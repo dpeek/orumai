@@ -17,10 +17,19 @@ import {
   vaultItemTypeOrder,
 } from "./vault-item-content.ts";
 import { vaultItemPaths } from "./vault-item-icon.ts";
-import { screenHeader, workspaceDrawerMedia } from "./workspace.ts";
+import {
+  screenHeader,
+  workspaceDrawerMedia,
+  WorkspaceLayout,
+  workspaceLayoutButton,
+  workspaceSidebarHeader,
+  workspaceSplitMedia,
+} from "./workspace.ts";
 
 const HeaderState = Schema.Struct({
   title: Schema.String,
+  layout: Schema.NullOr(WorkspaceLayout),
+  canToggleLayout: Schema.Boolean,
   showNew: Schema.Boolean,
   showFilters: Schema.Boolean,
   showBack: Schema.Boolean,
@@ -38,6 +47,7 @@ const Message = defineMessageUnion({
   Menu: { message: DropdownMenu.Message },
   Filters: { message: Sheet.Message },
   Back: {},
+  ToggledSplitView: {},
   Completed: {},
 });
 type Message = typeof Message.Type;
@@ -50,6 +60,7 @@ const ports = {
   outbound: {
     newItem: Port.outbound(ItemType),
     back: Port.outbound(Schema.Null),
+    toggleSplitView: Port.outbound(Schema.Null),
   },
 };
 const toMenu = (message: typeof DropdownMenu.Message.Type) =>
@@ -78,6 +89,14 @@ const Back = Command.define("VaultPanelBack", {
   messages: [Message.Completed],
   execute: () =>
     Port.emit(ports.outbound.back, null).pipe(Effect.as(Message.Completed())),
+});
+const ToggleSplitView = Command.define("ToggleVaultSplitView", {
+  args: {},
+  messages: [Message.Completed],
+  execute: () =>
+    Port.emit(ports.outbound.toggleSplitView, null).pipe(
+      Effect.as(Message.Completed()),
+    ),
 });
 const newItemMenu = DropdownMenu.create<`${ItemType}`>();
 const foldMenu = Update.foldChild({
@@ -110,6 +129,7 @@ const update = (
     Menu: ({ message }) => foldMenu(model, message),
     Filters: ({ message }) => foldFilters(model, message),
     Back: () => ({ model, commands: [Back({})] }),
+    ToggledSplitView: () => ({ model, commands: [ToggleSplitView({})] }),
     Completed: () => ({ model }),
   });
 
@@ -117,7 +137,12 @@ export const mountVaultWorkspaceHeader = (
   container: HTMLElement,
   sidebar: HTMLElement,
   navigation: HTMLElement,
-  handlers: { newItem: (type: ItemType) => void; back: () => void },
+  handlers: {
+    newItem: (type: ItemType) => void;
+    back: () => void;
+    toggleSplitView: () => void;
+    changedWidth: (wide: boolean) => void;
+  },
 ) => {
   // Only navigation state and item type constants cross into Foldkit.
   const MountFilters = Mount.define("MountVaultFilters", {
@@ -128,29 +153,29 @@ export const mountVaultWorkspaceHeader = (
         () => Effect.sync(() => sidebar.append(navigation)),
       ).pipe(Effect.as(Message.Completed())),
   });
-  const view = ({ state, menu, filters }: Model, h: HtmlBuilder<Message>) =>
-    h.div(
+  const view = ({ state, menu, filters }: Model, h: HtmlBuilder<Message>) => {
+    const split = state.layout?.wide && state.layout.split;
+    const back = state.showBack
+      ? button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: "Back",
+            disabled: state.busy,
+            onClick: Message.Back(),
+            children: [backIcon(h)],
+          },
+          h,
+        )
+      : h.empty;
+    return h.div(
       [h.Class("vault-header-mount")],
       [
         screenHeader(
           {
             title: state.title,
             navigation: [
-              ...(state.showBack
-                ? [
-                    button(
-                      {
-                        variant: "ghost",
-                        size: "icon-sm",
-                        ariaLabel: "Back",
-                        disabled: state.busy,
-                        onClick: Message.Back(),
-                        children: [backIcon(h)],
-                      },
-                      h,
-                    ),
-                  ]
-                : []),
+              ...(split ? [] : [back]),
               ...(state.showFilters
                 ? [
                     h.div(
@@ -175,6 +200,16 @@ export const mountVaultWorkspaceHeader = (
                   ]
                 : []),
             ],
+            endControls: state.layout
+              ? [
+                  workspaceLayoutButton(
+                    state.layout,
+                    Message.ToggledSplitView(),
+                    h,
+                    !state.canToggleLayout,
+                  ),
+                ]
+              : undefined,
             primaryAction: state.showNew
               ? newItemMenu.view(
                   {
@@ -200,6 +235,10 @@ export const mountVaultWorkspaceHeader = (
           },
           h,
         ),
+        split
+          ? screenHeader({ pane: "detail", endControls: [back] }, h)
+          : h.empty,
+        workspaceSidebarHeader("Vault", h),
         Sheet.sheet(
           {
             model: filters,
@@ -211,6 +250,7 @@ export const mountVaultWorkspaceHeader = (
         ),
       ],
     );
+  };
   const handle = Runtime.embed(
     Runtime.makeElement({
       Model,
@@ -221,6 +261,8 @@ export const mountVaultWorkspaceHeader = (
         model: {
           state: {
             title: "Vault",
+            layout: null,
+            canToggleLayout: false,
             showNew: false,
             showFilters: false,
             showBack: false,
@@ -236,17 +278,23 @@ export const mountVaultWorkspaceHeader = (
   );
   handle.ports.newItem.subscribe(handlers.newItem);
   handle.ports.back.subscribe(handlers.back);
+  handle.ports.toggleSplitView.subscribe(handlers.toggleSplitView);
   const media = matchMedia(workspaceDrawerMedia);
+  const splitMedia = matchMedia(workspaceSplitMedia);
   const closeFilters = () => handle.ports.closeFilters.send(null);
   const updateViewport = (event: MediaQueryListEvent) => {
     if (!event.matches) closeFilters();
   };
+  const updateWidth = ({ matches }: MediaQueryListEvent) =>
+    handlers.changedWidth(matches);
   media.addEventListener("change", updateViewport);
+  splitMedia.addEventListener("change", updateWidth);
   return {
     update: (state: HeaderState) => handle.ports.header.send(state),
     closeFilters,
     dispose: () => {
       media.removeEventListener("change", updateViewport);
+      splitMedia.removeEventListener("change", updateWidth);
       handle.dispose();
     },
   };

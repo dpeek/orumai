@@ -2649,7 +2649,10 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         },
         h,
       ),
-      sidebar: calendarNavigation(model, "sidebar", h),
+      sidebar: {
+        title: "Calendar",
+        content: calendarNavigation(model, "sidebar", h),
+      },
       list,
       hasSelection: false,
       sheet: Sheet.sheet(

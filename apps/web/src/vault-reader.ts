@@ -88,6 +88,7 @@ import {
   vaultRowFocus,
 } from "./vault-item-list.ts";
 import { mountVaultWorkspaceHeader } from "./vault-workspace-header.ts";
+import { readWorkspaceLayout } from "./workspace.ts";
 
 export const vaultReader = CustomElement.define({
   tag: "orumai-vault-reader",
@@ -104,6 +105,7 @@ type ListedItem = {
   iconHost?: string;
 };
 type VaultView = "active" | "archive" | "trash";
+const splitViewKey = "orumai.vault.splitView";
 const vaultViews = { active: "All items", archive: "Archive", trash: "Trash" };
 const viewIcons = {
   active: ["M3 7h18v13H3zM7 7V4h10v3"],
@@ -420,12 +422,17 @@ class VaultReader extends HTMLElement {
   #vault: UnlockedVault | null = null;
   #pending: AbortController | null = null;
   #workspace: VaultWorkspace | null = null;
+  #layout: ReturnType<typeof readWorkspaceLayout> = {
+    wide: false,
+    split: false,
+  };
   #view: VaultView = "active";
   #itemType: ItemType | undefined;
   #folderId: string | undefined;
   #selectedId: string | undefined;
   #checked = new Set<string>();
   #panelBack: (() => void) | undefined;
+  #browsingItem = false;
   #disposeMoveMenu: (() => void) | undefined;
   #disposeItemList: (() => void) | undefined;
   #busy = false;
@@ -466,6 +473,7 @@ class VaultReader extends HTMLElement {
     this.#selectedId = undefined;
     this.#checked.clear();
     this.#panelBack = undefined;
+    this.#browsingItem = false;
     this.querySelectorAll("form").forEach((form) => form.reset());
     this.replaceChildren();
   }
@@ -501,17 +509,43 @@ class VaultReader extends HTMLElement {
     this.#updateNavigation();
   }
 
+  #canToggleLayout() {
+    return (
+      !this.#busy &&
+      (this.#browsingItem || !this.#workspace?.root.hasAttribute("data-panel"))
+    );
+  }
+
+  #toggleSplitView() {
+    if (!this.#vault || !this.#layout.wide || !this.#canToggleLayout()) return;
+    const split = !this.#layout.split;
+    this.#layout = { ...this.#layout, split };
+    try {
+      localStorage.setItem(splitViewKey, String(split));
+    } catch {
+      // The layout still applies when storage is unavailable.
+    }
+    if (!split && this.#browsingItem) this.#showBrowse();
+    else this.#updateNavigation();
+  }
+
   #updateNavigation() {
     const workspace = this.#workspace;
-    if (!workspace) return;
+    if (!workspace || !this.#vault) return;
     const { root, header, filters, listPane, detail } = workspace;
     const hasPanel = root.hasAttribute("data-panel");
     const editing = detail.classList.contains("vault-editor");
+    const split = this.#layout.wide && this.#layout.split;
+    root.classList.toggle("workspace-split", split);
+    root.classList.toggle("workspace-stacked", !split);
     filters.inert = this.#busy || editing;
-    listPane.inert = this.#busy || hasPanel;
+    listPane.inert =
+      this.#busy || (hasPanel && (!split || !this.#browsingItem));
     detail.inert = this.#busy || !hasPanel;
     header.update({
       title: vaultViews[this.#view],
+      layout: this.#layout,
+      canToggleLayout: this.#canToggleLayout(),
       showBack: this.#panelBack !== undefined,
       showFilters: !editing,
       showNew: !editing && this.#view === "active",
@@ -520,6 +554,8 @@ class VaultReader extends HTMLElement {
   }
 
   #showUnlock(failure?: UnlockFailure) {
+    const { root, listPane, results } =
+      this.#workspace ?? this.#mountWorkspace();
     const errorId = "vault-unlock-error";
     const feedback = failure
       ? createAlert({
@@ -560,19 +596,31 @@ class VaultReader extends HTMLElement {
         },
         (vault) => {
           this.#vault = vault;
-          this.#mountWorkspace();
+          delete root.dataset.locked;
+          listPane.setAttribute("aria-label", "Vault items");
+          results.replaceChildren();
+          results.scrollTop = 0;
           this.#showItems("active");
         },
         () => this.#showUnlock(error),
       );
     });
-    form.classList.add("vault-unlock-form");
+    form.classList.add("vault-access-content");
+    const setupNotice = this.dataset.setupNotice;
+    if (setupNotice)
+      form.prepend(
+        createAlert({
+          message: setupNotice,
+          severity: "error",
+          announcement: "alert",
+        }),
+      );
     if (feedback) {
       input.setAttribute("aria-describedby", errorId);
       if (failure?.invalidPassword) input.setAttribute("aria-invalid", "true");
       form.insertBefore(feedback, button);
     }
-    this.replaceChildren(form);
+    results.replaceChildren(form);
     input.focus({ preventScroll: true });
   }
 
@@ -595,8 +643,10 @@ class VaultReader extends HTMLElement {
   }
 
   #mountWorkspace() {
+    this.#layout = readWorkspaceLayout(splitViewKey);
     const root = create("div");
     root.className = "vault-workspace workspace workspace-stacked";
+    root.dataset.locked = "";
     const headerMount = create("div");
     headerMount.id = "vault-workspace-controls";
     headerMount.className = "vault-header-mount";
@@ -673,7 +723,7 @@ class VaultReader extends HTMLElement {
 
     const listPane = create("section");
     listPane.className = "vault-list-pane workspace-list";
-    listPane.setAttribute("aria-label", "Vault items");
+    listPane.setAttribute("aria-label", "Unlock vault");
     const listHeader = create("div");
     listHeader.className = "vault-list-header";
     const search = create("input");
@@ -728,6 +778,11 @@ class VaultReader extends HTMLElement {
         this.#stopWork();
         this.#panelBack();
       },
+      toggleSplitView: () => this.#toggleSplitView(),
+      changedWidth: (wide) => {
+        this.#layout = { ...this.#layout, wide };
+        this.#updateNavigation();
+      },
     });
     this.#workspace = {
       root,
@@ -746,6 +801,7 @@ class VaultReader extends HTMLElement {
       detailContent,
     };
     search.addEventListener("input", () => this.#renderResults(true));
+    return this.#workspace;
   }
 
   #afterClosingFilters(run: () => void) {
@@ -765,12 +821,17 @@ class VaultReader extends HTMLElement {
 
   #showPanel(
     nodes: HTMLElement[],
-    { editing = false, back }: { editing?: boolean; back?: () => void } = {},
+    {
+      editing = false,
+      browsingItem = false,
+      back,
+    }: { editing?: boolean; browsingItem?: boolean; back?: () => void } = {},
   ) {
     const workspace = this.#workspace;
     if (!workspace) return;
     workspace.root.dataset.panel = "";
     this.#panelBack = back;
+    this.#browsingItem = browsingItem;
     workspace.detail.classList.toggle("vault-editor", editing);
     workspace.detailContent.replaceChildren(...nodes);
     workspace.detail.scrollTop = 0;
@@ -848,6 +909,7 @@ class VaultReader extends HTMLElement {
     this.#selectItem();
     delete root.dataset.panel;
     this.#panelBack = undefined;
+    this.#browsingItem = false;
     detail.classList.remove("vault-editor");
     detailContent.replaceChildren();
     this.#updateNavigation();
@@ -2085,7 +2147,10 @@ class VaultReader extends HTMLElement {
     const show = (password?: string) => {
       const status = create("p", "Opening item…");
       status.setAttribute("role", "status");
-      this.#showPanel([status], { back: this.#showBrowse });
+      this.#showPanel([status], {
+        back: this.#showBrowse,
+        browsingItem: !edit,
+      });
       let failure = "Could not read this item.";
       void this.#run(
         async (signal) => {
@@ -2340,7 +2405,7 @@ class VaultReader extends HTMLElement {
           ? [this.#itemDetailSections(item, details, folder?.title)]
           : []),
       ],
-      { back: this.#showBrowse },
+      { back: this.#showBrowse, browsingItem: true },
     );
     if (this.#workspace?.detail === document.activeElement) titleNode.focus();
   }

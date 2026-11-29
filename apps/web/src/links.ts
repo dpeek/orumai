@@ -9,6 +9,8 @@ import {
   item,
   ItemActionMenu,
   itemGroup,
+  linkIconPaths,
+  navigationLinks,
   outlineIcon,
   trashIconPaths,
 } from "@orumai/ui";
@@ -18,17 +20,19 @@ import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
   deleteLink,
+  linksPage,
   parseLinkInput,
   readLinks,
   saveLink,
 } from "./links-client.ts";
 import { Notification } from "./notifications.ts";
 import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
-import { screenHeader } from "./workspace.ts";
+import { screenHeader, workspace } from "./workspace.ts";
 
 export const creationUrlId = "create-link-url";
 const creationErrorId = `${creationUrlId}-error`;
 const actionsId = "saved-link-actions";
+const allLinksLabel = "All links";
 const invalidUrl = "Enter a valid HTTP or HTTPS URL without credentials.";
 const actions = [
   {
@@ -199,7 +203,9 @@ const RecoverDeletedLinkFocus = Command.define("RecoverDeletedLinkFocus", {
           if (document.activeElement === document.body) {
             if (neighborId === null) {
               document
-                .querySelector<HTMLElement>(".links .workspace-header")
+                .querySelector<HTMLElement>(
+                  ".links-workspace .workspace-header",
+                )
                 ?.focus();
             } else {
               const trigger = document.getElementById(
@@ -582,16 +588,62 @@ const savedLinkRow = (
   );
 };
 
+const savedLinksList = (
+  model: Model,
+  disabled: boolean,
+  h: HtmlBuilder<Message>,
+) =>
+  h.section(
+    [h.Class("workspace-list"), h.AriaLabel("Saved links")],
+    [
+      h.div(
+        [h.Class("workspace-results")],
+        [
+          h.div(
+            [h.Class("links-list-content")],
+            [
+              ...(model.loadError
+                ? [h.p([h.Role("alert")], [model.loadError])]
+                : []),
+              model.records === null
+                ? disabled || model.request !== null
+                  ? h.p([h.Role("status")], ["Loading links…"])
+                  : h.button(
+                      [h.Type("button"), h.OnClick(Message.Retried())],
+                      ["Retry"],
+                    )
+                : model.records.length === 0
+                  ? h.p([], ["No saved links yet."])
+                  : itemGroup(
+                      model.records.map((link) =>
+                        savedLinkRow(
+                          link,
+                          model,
+                          disabled || model.request !== null,
+                          h,
+                        ),
+                      ),
+                      h,
+                    ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+
 type ViewInputs = { disabled: boolean };
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
   (model, { disabled }, h) =>
-    h.section(
-      [h.Class("links"), h.OnUnmount(Message.UnmountedLinks())],
-      [
-        screenHeader(
+    workspace(
+      {
+        className: "links-workspace",
+        layout: "stacked",
+        attributes: [h.OnUnmount(Message.UnmountedLinks())],
+        header: screenHeader(
           {
-            title: "Links",
+            title: allLinksLabel,
             feedback: [
               h.p(
                 [h.Class("workspace-header-progress"), h.Role("status")],
@@ -601,31 +653,27 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
           },
           h,
         ),
-        ...(model.loadError ? [h.p([h.Role("alert")], [model.loadError])] : []),
-        ...(model.records === null
-          ? [
-              disabled || model.request !== null
-                ? h.p([h.Role("status")], ["Loading links…"])
-                : h.button(
-                    [h.Type("button"), h.OnClick(Message.Retried())],
-                    ["Retry"],
-                  ),
-            ]
-          : [
-              model.records.length === 0
-                ? h.p([], ["No saved links yet."])
-                : itemGroup(
-                    model.records.map((link) =>
-                      savedLinkRow(
-                        link,
-                        model,
-                        disabled || model.request !== null,
-                        h,
-                      ),
-                    ),
-                    h,
-                  ),
-            ]),
-      ],
+        sidebar: {
+          title: "Links",
+          content: navigationLinks(
+            {
+              label: "Links navigation",
+              variant: "sidebar",
+              destinations: [
+                {
+                  href: linksPage,
+                  label: allLinksLabel,
+                  icon: outlineIcon(h, linkIconPaths),
+                  current: true,
+                },
+              ],
+            },
+            h,
+          ),
+        },
+        list: savedLinksList(model, disabled, h),
+        hasSelection: false,
+      },
+      h,
     ),
 );

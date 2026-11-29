@@ -998,6 +998,7 @@ export const view = Submodel.defineView(function tasksView(
 ) {
   const tags = sortedTags(model);
   const { selectedId, folderSheet, list } = model;
+  const split = isSplitView(model);
   const listVisible = isListVisible(model);
   const label = taskListLabels[list];
   const loadStatus =
@@ -1009,11 +1010,33 @@ export const view = Submodel.defineView(function tasksView(
   // The load error stays visible after Add task closes, without announcing again.
   const loadErrorInDialog =
     (!model.index && model.creation) || model.error?.announcedInCreation;
+  const deleteAction = selectedId
+    ? button(
+        {
+          variant: "ghost",
+          size: "icon-sm",
+          ariaLabel: "Delete task",
+          dialogId: deleteDialogId,
+          attributes: [h.Key(deleteDialogId), h.Title("Delete task")],
+          disabled: !selectedTask(model) || model.request !== null,
+          onClick: Message.RequestedDelete(),
+          children: [outlineIcon(h, trashIconPaths)],
+        },
+        h,
+      )
+    : h.empty;
+  const editStatus = [
+    h.div(
+      [h.Class("task-save-state"), h.Role("status")],
+      [Object.values(model.edits).some(saving) ? "Saving…" : ""],
+    ),
+    ...editFeedback(model, h),
+  ];
   return workspace(
     {
       className: "tasks-workspace",
       attributes: [h.OnMount(WatchLayout())],
-      layout: isSplitView(model) ? "split" : "stacked",
+      layout: split ? "split" : "stacked",
       header: screenHeader(
         {
           title: listVisible ? label : undefined,
@@ -1050,33 +1073,10 @@ export const view = Submodel.defineView(function tasksView(
             : [],
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
-            ...(selectedId
-              ? [
-                  button(
-                    {
-                      variant: "ghost",
-                      size: "icon-sm",
-                      ariaLabel: "Delete task",
-                      dialogId: deleteDialogId,
-                      attributes: [
-                        h.Key(deleteDialogId),
-                        h.Title("Delete task"),
-                      ],
-                      disabled: !selectedTask(model) || model.request !== null,
-                      onClick: Message.RequestedDelete(),
-                      children: [outlineIcon(h, trashIconPaths)],
-                    },
-                    h,
-                  ),
-                ]
-              : []),
+            ...(split ? [] : [deleteAction]),
           ],
           feedback: [
-            h.div(
-              [h.Class("task-save-state"), h.Role("status")],
-              [Object.values(model.edits).some(saving) ? "Saving…" : ""],
-            ),
-            ...editFeedback(model, h),
+            ...(split ? [] : editStatus),
             visuallyHiddenStatus(loadStatus, h),
             alert(
               {
@@ -1092,7 +1092,17 @@ export const view = Submodel.defineView(function tasksView(
         },
         h,
       ),
-      sidebar: taskNavigation(list, h),
+      detailHeader: split
+        ? screenHeader(
+            {
+              pane: "detail",
+              endControls: [deleteAction],
+              feedback: editStatus,
+            },
+            h,
+          )
+        : h.empty,
+      sidebar: { title: "Tasks", content: taskNavigation(list, h) },
       list: taskList(model, tags, viewInputs, h),
       hasSelection: selectedId !== null,
       ...(selectedId

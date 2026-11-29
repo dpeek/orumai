@@ -8,12 +8,13 @@ import {
   item,
   ItemActionMenu,
   itemGroup,
+  navigationLinks,
   outlineIcon,
   skeleton,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import { fileSize, renderPdf } from "./file-display.ts";
@@ -34,6 +35,8 @@ import {
   fileActionsId,
   fileDeleteDialogId,
   filterOptionsId,
+  isListVisible,
+  isSplitView,
   matchesFileFilter,
   Message,
   selectedFile,
@@ -48,7 +51,33 @@ import { ItemId, type Tag } from "./items-contract.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { changed, uploading } from "./file-document-edits.ts";
 import { tagProperty } from "./tag-picker-view.ts";
-import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
+import {
+  screenHeader,
+  screenHeaderBack,
+  watchWorkspaceWidth,
+  workspace,
+  workspaceLayoutButton,
+} from "./workspace.ts";
+
+const allFilesLabel = "All files";
+
+const WatchLayout = Mount.defineStream("WatchFileLayout", {
+  messages: [Message.ChangedLayoutWidth],
+  execute: () =>
+    watchWorkspaceWidth().pipe(
+      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
+    ),
+});
+
+const FocusDetail = Mount.define("FocusFileDetail", {
+  messages: [Message.FocusUpdated],
+  execute: ({ element }) =>
+    Effect.sync(() => {
+      if (element instanceof HTMLElement)
+        element.focus({ preventScroll: true });
+      return Message.FocusUpdated();
+    }),
+});
 
 const RenderPdf = Mount.define("RenderFilePdf", {
   args: { id: ItemId },
@@ -502,28 +531,6 @@ const fileDetail = (
             file.authored
               ? documentTitle(model, file, h)
               : h.h2([], [file.name]),
-            savedFile
-              ? h.div(
-                  [h.Class("file-detail-actions")],
-                  [
-                    file.authored ? h.empty : downloadLink(file, h),
-                    button(
-                      {
-                        variant: "ghost",
-                        size: "icon-sm",
-                        ariaLabel: "Delete file",
-                        dialogId: fileDeleteDialogId,
-                        attributes: [h.Title("Delete file")],
-                        disabled:
-                          model.request !== null || model.deletion !== null,
-                        onClick: Message.RequestedDelete(),
-                        children: [outlineIcon(h, trashIconPaths)],
-                      },
-                      h,
-                    ),
-                  ],
-                )
-              : h.empty,
           ],
         ),
         file.authored
@@ -597,6 +604,8 @@ const fileDetail = (
       h.Key(id ?? ""),
       h.Class("workspace-detail task-detail file-detail"),
       h.AriaLabel("File details"),
+      h.Tabindex(-1),
+      h.OnMount(FocusDetail()),
     ],
     [detail()],
   );
@@ -737,6 +746,7 @@ const fileList = (
     [
       h.Class("workspace-list file-list"),
       h.AriaLabel("File list"),
+      h.Inert(!isListVisible(model)),
       h.OnUnmount(Message.Unmounted()),
     ],
     [
@@ -786,6 +796,9 @@ const fileList = (
 
 export const view = Submodel.defineView<Model, Message>((model, h) => {
   const tags = sortedTags(model);
+  const file = selectedFile(model);
+  const split = isSplitView(model);
+  const listVisible = isListVisible(model);
   const operation = model.request?.operation._tag;
   const loadStatus =
     operation === "Load"
@@ -793,13 +806,33 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         ? "Refreshing files…"
         : "Loading files…"
       : null;
+  const detailActions = file
+    ? [
+        ...(file.authored ? [] : [downloadLink(file, h)]),
+        button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: "Delete file",
+            dialogId: fileDeleteDialogId,
+            attributes: [h.Title("Delete file")],
+            disabled: model.request !== null || model.deletion !== null,
+            onClick: Message.RequestedDelete(),
+            children: [outlineIcon(h, trashIconPaths)],
+          },
+          h,
+        ),
+      ]
+    : [];
   return workspace(
     {
       className: "tasks-workspace files-workspace",
+      attributes: [h.OnMount(WatchLayout())],
+      layout: split ? "split" : "stacked",
       header: screenHeader(
         {
-          title: "Files",
-          navigation: model.selectedId
+          title: listVisible ? allFilesLabel : undefined,
+          navigation: !listVisible
             ? [
                 screenHeaderBack(
                   { href: filesPath, label: "Back to all files" },
@@ -807,7 +840,11 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
                 ),
               ]
             : [],
-          controls: [fileFilters(model, tags, h)],
+          controls: listVisible ? [fileFilters(model, tags, h)] : [],
+          endControls: [
+            workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
+            ...(split ? [] : detailActions),
+          ],
           feedback: [
             visuallyHiddenStatus(loadStatus, h),
             h.p(
@@ -839,6 +876,27 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         },
         h,
       ),
+      detailHeader: split
+        ? screenHeader({ pane: "detail", endControls: detailActions }, h)
+        : h.empty,
+      sidebar: {
+        title: "Files",
+        content: navigationLinks(
+          {
+            label: "Files navigation",
+            variant: "sidebar",
+            destinations: [
+              {
+                href: filesPath,
+                label: allFilesLabel,
+                icon: outlineIcon(h, filesIconPaths),
+                current: true,
+              },
+            ],
+          },
+          h,
+        ),
+      },
       hasSelection: model.selectedId !== null,
       sheet: deleteFileDialog(model, h),
       list: fileList(model, tags, h),

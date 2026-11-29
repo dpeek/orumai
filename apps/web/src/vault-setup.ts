@@ -11,7 +11,7 @@ import {
   VaultSetupStatus,
 } from "./vault-setup-contract.ts";
 import { createVaultSetup } from "./vault-crypto.ts";
-import { screenHeader } from "./workspace.ts";
+import { screenHeader, workspace } from "./workspace.ts";
 
 const formId = "vault-setup";
 const passwordId = "vault-master-password";
@@ -223,77 +223,86 @@ const passwordField = (
   );
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.section(
-    [
-      h.Class(
-        model.status?.initialized
-          ? "vault-setup vault-initialized"
-          : "vault-setup",
+export const view = Submodel.defineView<Model, Message>((model, h) => {
+  const error = model.error && !model.error.field ? model.error.message : null;
+  if (model.status?.initialized)
+    return vaultReader.withMessage(h)(
+      error ? [h.DataAttribute("setup-notice", error)] : [],
+    );
+
+  const content = model.status
+    ? [
+        h.h2([], ["Set up your vault"]),
+        h.p(
+          [h.Id(helpId)],
+          [
+            `Choose a separate master password with at least ${vaultPasswordMinimum} characters. You’ll need it to unlock your vault.`,
+          ],
+        ),
+        h.form(
+          [
+            h.Id(formId),
+            h.Class("vault-setup-form"),
+            h.Method("post"),
+            h.OnSubmit(Message.Submitted()),
+          ],
+          [
+            passwordField("password", model, h),
+            passwordField("confirmation", model, h),
+            button(
+              {
+                type: "submit",
+                disabled: model.pending,
+                focusableWhenDisabled: true,
+                children: [model.pending ? "Creating vault…" : "Create vault"],
+              },
+              h,
+            ),
+          ],
+        ),
+      ]
+    : model.pending || !model.error
+      ? [h.p([h.Role("status")], ["Checking vault status…"])]
+      : [];
+  const feedback = alert(
+    {
+      message: error,
+      severity: "error",
+      announcement: "alert",
+      action:
+        model.status === null && !model.pending
+          ? button(
+              {
+                variant: "outline",
+                size: "sm",
+                onClick: Message.Requested(),
+                children: ["Check vault status"],
+              },
+              h,
+            )
+          : undefined,
+    },
+    h,
+  );
+
+  return workspace(
+    {
+      className: "vault-workspace",
+      layout: "stacked",
+      attributes: [h.AriaBusy(model.pending)],
+      header: screenHeader({ title: "Vault" }, h),
+      sidebar: { title: "Vault", content: h.empty },
+      list: h.div(
+        [h.Class("workspace-list")],
+        [
+          h.div(
+            [h.Class("workspace-results")],
+            [h.div([h.Class("vault-access-content")], [...content, feedback])],
+          ),
+        ],
       ),
-      h.AriaBusy(model.pending),
-    ],
-    [
-      screenHeader({ title: "Vault" }, h),
-      ...(model.status === null
-        ? model.pending || !model.error
-          ? [h.p([h.Role("status")], ["Checking vault status…"])]
-          : []
-        : model.status.initialized
-          ? [vaultReader.withMessage(h)()]
-          : [
-              h.h2([], ["Set up your vault"]),
-              h.p(
-                [h.Id(helpId)],
-                [
-                  `Choose a separate master password with at least ${vaultPasswordMinimum} characters. You’ll need it to unlock your vault.`,
-                ],
-              ),
-              h.form(
-                [
-                  h.Id(formId),
-                  h.Class("vault-setup-form"),
-                  h.Method("post"),
-                  h.OnSubmit(Message.Submitted()),
-                ],
-                [
-                  passwordField("password", model, h),
-                  passwordField("confirmation", model, h),
-                  button(
-                    {
-                      type: "submit",
-                      disabled: model.pending,
-                      focusableWhenDisabled: model.pending,
-                      children: [
-                        model.pending ? "Creating vault…" : "Create vault",
-                      ],
-                    },
-                    h,
-                  ),
-                ],
-              ),
-            ]),
-      alert(
-        {
-          message:
-            model.error && !model.error.field ? model.error.message : null,
-          severity: "error",
-          announcement: "alert",
-          action:
-            model.status === null && !model.pending
-              ? button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    onClick: Message.Requested(),
-                    children: ["Check vault status"],
-                  },
-                  h,
-                )
-              : undefined,
-        },
-        h,
-      ),
-    ],
-  ),
-);
+      hasSelection: false,
+    },
+    h,
+  );
+});

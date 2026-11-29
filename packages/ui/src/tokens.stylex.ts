@@ -27,3 +27,9 @@ export const alertColors = stylex.defineVars({
   warning: "var(--alert-warning)",
   error: "var(--alert-error)",
 });
+
+export const listRows = stylex.defineVars({
+  gap: "var(--list-row-gap)",
+  paddingBlock: "var(--list-row-padding-block)",
+  paddingInline: "var(--list-row-padding-inline)",
+});

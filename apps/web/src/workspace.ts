@@ -13,6 +13,7 @@ export const creationDialogId = "workspace-create-dialog";
 export const screenHeader = <Message>(
   props: {
     title?: string;
+    pane?: "detail";
     attributes?: readonly Attribute<Message>[];
     navigation?: readonly Html[];
     controls?: readonly Html[];
@@ -29,7 +30,12 @@ export const screenHeader = <Message>(
     : h.empty;
   return h.header(
     [
-      h.Class("workspace-header workspace-screen-header"),
+      h.Class(
+        props.pane === "detail"
+          ? "workspace-detail-header workspace-screen-header"
+          : "workspace-header workspace-screen-header",
+      ),
+      ...(props.pane === "detail" ? [h.Key("workspace-detail-header")] : []),
       h.Tabindex(-1),
       ...(props.attributes ?? []),
     ],
@@ -70,13 +76,23 @@ export const screenHeaderBack = <Message>(
     [backIcon(h)],
   );
 
+export const workspaceSidebarHeader = <Message>(
+  title: string,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [h.Class("workspace-sidebar-header")],
+    [h.span([h.Class("workspace-sidebar-title")], [title])],
+  );
+
 export const workspace = <Message>(
   props: {
     className: string;
     attributes?: readonly Attribute<Message>[];
     layout?: "stacked" | "split";
     header: Html;
-    sidebar?: Html;
+    detailHeader?: Html;
+    sidebar?: { title: string; content: Html };
     list: Html;
     detail?: Html;
     hasSelection: boolean;
@@ -94,8 +110,12 @@ export const workspace = <Message>(
     ],
     [
       props.header,
+      props.detailHeader ?? h.empty,
       ...(props.sidebar
-        ? [h.div([h.Class("workspace-sidebar")], [props.sidebar])]
+        ? [
+            workspaceSidebarHeader(props.sidebar.title, h),
+            h.div([h.Class("workspace-sidebar")], [props.sidebar.content]),
+          ]
         : []),
       props.list,
       ...(props.detail ? [props.detail] : []),
@@ -105,7 +125,7 @@ export const workspace = <Message>(
 
 export const workspaceDrawerMedia = "(max-width: 64rem)";
 
-const workspaceSplitMedia = "(min-width: 72rem)";
+export const workspaceSplitMedia = "(min-width: 72rem)";
 const columnsIconPath =
   "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 3v18";
 const listIconPath = "M3 6h18M3 12h12M3 18h18";
@@ -137,6 +157,7 @@ export const workspaceLayoutButton = <Message>(
   layout: typeof WorkspaceLayout.Type,
   onClick: Message,
   h: HtmlBuilder<Message>,
+  disabled = false,
 ) =>
   layout.wide
     ? button(
@@ -144,6 +165,7 @@ export const workspaceLayoutButton = <Message>(
           size: "icon-sm",
           variant: "ghost",
           ariaLabel: layout.split ? "Show list only" : "Show split view",
+          disabled,
           onClick,
           children: [
             outlineIcon(h, [layout.split ? listIconPath : columnsIconPath]),

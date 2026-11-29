@@ -2,10 +2,6 @@
   --task-editor-width: 44rem;
 }
 
-.tasks-workspace.workspace-split .workspace-list {
-  border-inline-end: 0;
-}
-
 .task-property-strip {
   display: flex;
   flex-wrap: wrap;
@@ -16,20 +12,27 @@
 .task-table {
   inline-size: 100%;
   table-layout: fixed;
-  border-spacing: 0;
+  border-spacing: 0 var(--list-row-gap);
+  margin-block: calc(var(--workspace-list-inset) - var(--list-row-gap));
   font-size: 0.875rem;
 }
 
 .task-table-scroll {
   container: task-list / inline-size;
-  padding-inline: clamp(0.375rem, 1vw, 0.875rem);
+  padding-inline: var(--workspace-list-inset);
   outline: none;
 }
 
 .task-table :is(th, td) {
   box-sizing: border-box;
-  padding: 0.375rem 0.5rem;
+  padding: var(--list-row-padding-block) var(--list-row-padding-inline);
   text-align: start;
+}
+
+@media (pointer: coarse) {
+  .task-table td {
+    block-size: 2.75rem;
+  }
 }
 
 .task-table th {
@@ -469,7 +472,7 @@
   font-size: 0.75rem;
 }
 
-.tasks-workspace .workspace-header {
+.tasks-workspace .workspace-screen-header {
   position: relative;
 }
 
@@ -480,7 +483,7 @@
 }
 
 @media (pointer: coarse) {
-  .tasks-workspace .workspace-header [aria-label="Delete task"] {
+  .tasks-workspace .workspace-screen-header [aria-label="Delete task"] {
     min-inline-size: 2.75rem;
     min-block-size: 2.75rem;
   }
@@ -527,48 +530,10 @@
   padding: 0 var(--task-dialog-padding) var(--task-dialog-padding);
 }
 
-.workspace.files-workspace {
-  grid-template:
-    "header" auto
-    "items" minmax(0, 1fr)
-    / minmax(0, 1fr);
-}
-
-.workspace.files-workspace .workspace-detail {
-  grid-area: items;
-}
-
-.files-workspace .workspace-list {
-  border-inline-end: 0;
-}
-
-@media (width > 64rem) {
-  .workspace.files-workspace[data-panel] {
-    grid-template:
-      "header header" auto
-      "items detail" minmax(0, 1fr)
-      / clamp(17rem, 29vw, 32rem) minmax(0, 1fr);
-  }
-
-  .workspace.files-workspace .workspace-detail {
-    grid-area: detail;
-  }
-
-  .files-workspace[data-panel] .workspace-list {
-    border-inline-end: 1px solid var(--border);
-  }
-}
-
 #file-filter-options {
   max-block-size: min(20rem, 50dvh);
   overflow: auto;
   overflow-wrap: anywhere;
-}
-
-.file-list [data-slot="item-group"] {
-  inline-size: min(calc(100% - 1.5rem), 48rem);
-  margin-inline: auto;
-  margin-block: 0.5rem;
 }
 
 .file-list [data-slot="item-link"] {
@@ -587,8 +552,9 @@
 }
 
 .file-list-skeleton {
+  display: grid;
+  gap: var(--list-row-gap);
   list-style: none;
-  margin: 0;
   padding: 0;
 }
 
@@ -597,7 +563,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.625rem clamp(0.75rem, 1.5vw, 1.25rem);
+  padding: var(--list-row-padding-block) var(--list-row-padding-inline);
   border-block-end: 1px solid var(--border);
 }
 
@@ -615,19 +581,10 @@
   gap: 0.375rem 0.75rem;
 }
 
-.file-detail-heading {
-  justify-content: space-between;
-}
-
 .file-detail-heading h2,
 .file-properties,
 .file-properties dd {
   margin: 0;
-}
-
-.file-detail-actions {
-  display: flex;
-  gap: 0.25rem;
 }
 
 .file-document-title {

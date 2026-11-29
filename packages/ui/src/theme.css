@@ -18,6 +18,9 @@
   --on-destructive: light-dark(#fff, #36150e);
   --control-radius: 0.5rem;
   --control-pill-radius: 9999px;
+  --list-row-gap: 0.125rem;
+  --list-row-padding-block: 0.25rem;
+  --list-row-padding-inline: 0.5rem;
   --alert-info: light-dark(#205f93, #96c5f0);
   --alert-success: light-dark(#247047, #8ddbb1);
   --alert-warning: light-dark(#7d4e0c, #f3cb85);

@@ -46,7 +46,11 @@ import {
 import { contactImage } from "./contact-image.ts";
 import { Action, ContactUndo, Notification } from "./notifications.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
-import { workspaceDrawerMedia } from "./workspace.ts";
+import {
+  readWorkspaceLayout,
+  workspaceDrawerMedia,
+  WorkspaceLayout,
+} from "./workspace.ts";
 
 export const dialogId = "person-profile-dialog";
 const formId = "person-profile-form";
@@ -56,6 +60,7 @@ export const contactActionMenu = ItemActionMenu.create<
   "open" | "edit" | "delete"
 >();
 const closedActions = ItemActionMenu.init(contactActionsId);
+const splitViewKey = "orumai.contacts.splitView";
 
 export const Model = Schema.Struct({
   self: Schema.NullOr(Person),
@@ -76,6 +81,7 @@ export const Model = Schema.Struct({
   saveRequest: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
   directory: Schema.Struct({
+    layout: WorkspaceLayout,
     folderSheet: Sheet.Model,
     selected: ContactsRoute.fields.id,
     records: Schema.NullOr(PeopleList.fields.people),
@@ -117,6 +123,7 @@ export const initial: Model = {
   saveRequest: null,
   error: null,
   directory: {
+    layout: { wide: false, split: false },
     folderSheet: Sheet.init({ id: "contact-folders" }),
     selected: null,
     records: null,
@@ -131,6 +138,14 @@ export const initial: Model = {
     restorations: {},
   },
 };
+
+export const init = (): Model => ({
+  ...initial,
+  directory: {
+    ...initial.directory,
+    layout: readWorkspaceLayout(splitViewKey),
+  },
+});
 
 export const Message = defineMessageUnion({
   GotFolderSheetMessage: { message: Sheet.Message },
@@ -160,6 +175,9 @@ export const Message = defineMessageUnion({
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
   VisitedDirectory: { id: ContactsRoute.fields.id, refresh: Schema.Boolean },
+  ChangedDirectoryLayoutWidth: { wide: Schema.Boolean },
+  ToggledDirectorySplitView: {},
+  FinishedSavingDirectorySplitView: {},
   RetriedDirectory: {},
   LoadedDirectory: { request: Schema.String, ...PeopleList.fields },
   DirectoryFailed: { request: Schema.String },
@@ -181,6 +199,7 @@ export const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   OpenContact: { id: PersonId },
+  OpenDirectory: { kind: ContactKind },
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
 });
@@ -224,6 +243,11 @@ export const displayName = (person: Person) =>
   (person.self ? "Your profile" : primaryEmail(person) || "Unnamed contact");
 
 type Directory = Model["directory"];
+export const isDirectorySplitView = ({ layout }: Directory) =>
+  layout.wide && layout.split;
+export const isDirectoryListVisible = (directory: Directory) =>
+  directory.selected === null || isDirectorySplitView(directory);
+
 const names = new Intl.Collator(undefined, { sensitivity: "base" });
 const compareContacts = (first: Person, second: Person) =>
   names.compare(displayName(first), displayName(second)) ||
@@ -380,6 +404,16 @@ const MutateContact = Command.define("MutateContact", {
         return Message.ContactMutationFailed({ request, error, status: 0 });
       }
     }),
+});
+
+const SaveSplitView = Command.define("SaveContactsSplitView", {
+  args: { split: Schema.Boolean },
+  messages: [Message.FinishedSavingDirectorySplitView],
+  execute: ({ split }) =>
+    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
+      Effect.ignore,
+      Effect.as(Message.FinishedSavingDirectorySplitView()),
+    ),
 });
 
 const FocusDirectory = Command.define("FocusPeopleDirectory", {
@@ -627,7 +661,12 @@ const editContact = (
   return {
     model: {
       ...model,
-      directory: { ...model.directory, edit: person, editError: null },
+      directory: {
+        ...model.directory,
+        actions: closedActions,
+        edit: person,
+        editError: null,
+      },
     },
     ...(model.directory.selected === person.id
       ? { commands: [FocusDirectoryEdit({ editing: true })] }
@@ -695,6 +734,22 @@ const foldContactActions = Update.foldChild({
       }
     },
 });
+
+const withDirectoryLayout = (
+  model: Model,
+  layout: Directory["layout"],
+): Model => {
+  const directory = { ...model.directory, layout };
+  const listBecameHidden =
+    isDirectoryListVisible(model.directory) &&
+    !isDirectoryListVisible(directory);
+  return {
+    ...model,
+    directory: listBecameHidden
+      ? { ...directory, actions: closedActions }
+      : directory,
+  };
+};
 
 export const update = (
   model: Model,
@@ -936,6 +991,32 @@ export const update = (
         };
       },
       SessionExpired: () => ({ model }),
+      ChangedDirectoryLayoutWidth: ({ wide }) => ({
+        model:
+          directory.layout.wide === wide
+            ? model
+            : withDirectoryLayout(model, { ...directory.layout, wide }),
+      }),
+      ToggledDirectorySplitView: () => {
+        if (!directoryVisible || !directory.layout.wide || directory.edit)
+          return { model };
+        const split = !directory.layout.split;
+        return {
+          model: withDirectoryLayout(model, { ...directory.layout, split }),
+          commands: [SaveSplitView({ split })],
+          ...(!split && directory.selected
+            ? {
+                outMessage: OutMessage.OpenDirectory({
+                  kind:
+                    directory.records?.find(
+                      ({ id }) => id === directory.selected,
+                    )?.kind ?? "person",
+                }),
+              }
+            : {}),
+        };
+      },
+      FinishedSavingDirectorySplitView: () => ({ model }),
       VisitedDirectory: ({ id, refresh }) => {
         const edit =
           !refresh && directory.edit?.id === id ? directory.edit : null;

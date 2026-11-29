@@ -9,7 +9,7 @@ import {
   spinner,
   trashIconPaths,
 } from "@orumai/ui";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { Submodel } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
@@ -28,6 +28,8 @@ import {
   directoryContacts,
   displayName,
   editForm,
+  isDirectoryListVisible,
+  isDirectorySplitView,
   Message,
   type Model,
   primaryEmail,
@@ -35,7 +37,13 @@ import {
   profileHeader,
   toContactActionMessage,
 } from "./people.ts";
-import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
+import {
+  screenHeader,
+  screenHeaderBack,
+  watchWorkspaceWidth,
+  workspace,
+  workspaceLayoutButton,
+} from "./workspace.ts";
 
 type DirectoryMessage = typeof Message.Type;
 type Directory = (typeof Model.Type)["directory"];
@@ -68,6 +76,14 @@ const FocusDetail = Mount.define("FocusPersonDetail", {
         element.focus({ preventScroll: true });
       return Message.Mounted();
     }),
+});
+
+const WatchLayout = Mount.defineStream("WatchContactsLayout", {
+  messages: [Message.ChangedDirectoryLayoutWidth],
+  execute: () =>
+    watchWorkspaceWidth().pipe(
+      Stream.map((wide) => Message.ChangedDirectoryLayoutWidth({ wide })),
+    ),
 });
 
 const loading = (label: string, h: HtmlBuilder<DirectoryMessage>) =>
@@ -178,7 +194,7 @@ const listView = (
     [
       h.Class("workspace-list people-list"),
       h.AriaLabel(label),
-      h.Inert(directory.selected !== null),
+      h.Inert(!isDirectoryListVisible(directory) || directory.edit !== null),
       h.Tabindex(-1),
       h.OnUnmount(Message.UnmountedDirectory()),
     ],
@@ -232,6 +248,41 @@ const addressList = (
       ]
     : [];
 
+const contactActions = (
+  person: Person,
+  directory: Directory,
+  h: HtmlBuilder<DirectoryMessage>,
+) => [
+  button(
+    {
+      variant: "ghost",
+      size: "icon-sm",
+      ariaLabel: "Edit contact",
+      attributes: [h.Id(detailEditButtonId), h.Title("Edit contact")],
+      disabled: !canEditContact(directory, person),
+      onClick: Message.EditedRecord(),
+      children: [outlineIcon(h, editIconPaths)],
+    },
+    h,
+  ),
+  ...(person.self
+    ? []
+    : [
+        button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: "Delete contact",
+            attributes: [h.Title("Delete contact")],
+            disabled: !canDeleteContact(directory, person),
+            onClick: Message.RequestedDelete(),
+            children: [outlineIcon(h, trashIconPaths)],
+          },
+          h,
+        ),
+      ]),
+];
+
 const detailView = (
   selected: string,
   person: Person | undefined,
@@ -252,42 +303,12 @@ const detailView = (
                 size: "lg",
                 imageMounted: Message.Mounted(),
               }),
-              h.div(
-                [h.Class("people-detail-actions")],
-                [
-                  button(
-                    {
-                      variant: "ghost",
-                      size: "icon-sm",
-                      ariaLabel: "Edit contact",
-                      attributes: [
-                        h.Id(detailEditButtonId),
-                        h.Title("Edit contact"),
-                      ],
-                      disabled: !canEditContact(directory, person),
-                      onClick: Message.EditedRecord(),
-                      children: [outlineIcon(h, editIconPaths)],
-                    },
-                    h,
+              isDirectorySplitView(directory)
+                ? h.empty
+                : h.div(
+                    [h.Class("people-detail-actions")],
+                    contactActions(person, directory, h),
                   ),
-                  ...(person.self
-                    ? []
-                    : [
-                        button(
-                          {
-                            variant: "ghost",
-                            size: "icon-sm",
-                            ariaLabel: "Delete contact",
-                            attributes: [h.Title("Delete contact")],
-                            disabled: !canDeleteContact(directory, person),
-                            onClick: Message.RequestedDelete(),
-                            children: [outlineIcon(h, trashIconPaths)],
-                          },
-                          h,
-                        ),
-                      ]),
-                ],
-              ),
               person.self && person.name
                 ? "Your profile"
                 : person.kind === "company"
@@ -324,7 +345,9 @@ export const view = Submodel.defineView<
   DirectoryMessage,
   { section: ContactKind }
 >((directory, { section }, h) => {
-  const { selected, folderSheet } = directory;
+  const { selected, folderSheet, layout } = directory;
+  const split = isDirectorySplitView(directory);
+  const listVisible = isDirectoryListVisible(directory);
   const person = directory.records?.find(({ id }) => id === selected);
   const currentSection = person?.kind ?? section;
   const backLabel = `Back to ${sectionLabels[currentSection]}`;
@@ -332,12 +355,17 @@ export const view = Submodel.defineView<
     Message.GotFolderSheetMessage({ message });
   return workspace(
     {
-      className: "workspace-stacked people-workspace",
+      className: "people-workspace",
+      layout: split ? "split" : "stacked",
+      attributes: [h.OnMount(WatchLayout())],
       header: screenHeader(
         {
-          title: person ? displayName(person) : sectionLabels[currentSection],
+          title:
+            !listVisible && person
+              ? displayName(person)
+              : sectionLabels[currentSection],
           navigation: [
-            ...(selected
+            ...(!listVisible
               ? [
                   screenHeaderBack(
                     {
@@ -367,10 +395,33 @@ export const view = Submodel.defineView<
               ],
             ),
           ],
+          endControls: [
+            workspaceLayoutButton(
+              layout,
+              Message.ToggledDirectorySplitView(),
+              h,
+              directory.edit !== null,
+            ),
+          ],
         },
         h,
       ),
-      sidebar: directoryNavigation(currentSection, h),
+      detailHeader: split
+        ? screenHeader(
+            {
+              pane: "detail",
+              endControls:
+                person && directory.edit?.id !== selected
+                  ? contactActions(person, directory, h)
+                  : [],
+            },
+            h,
+          )
+        : h.empty,
+      sidebar: {
+        title: "Contacts",
+        content: directoryNavigation(currentSection, h),
+      },
       list: listView(directory, currentSection, h),
       ...(selected
         ? { detail: detailView(selected, person, directory, h) }

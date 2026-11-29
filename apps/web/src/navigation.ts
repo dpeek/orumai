@@ -1,4 +1,4 @@
-import { vaultPath, workspacePath } from "@orumai/core";
+import { vaultPath } from "@orumai/core";
 import {
   button,
   calendarIconPaths,
@@ -23,11 +23,10 @@ import { mapMessage } from "foldkit/mount";
 import { calendarPath } from "./calendar-contract.ts";
 import { filesPath } from "./files-contract.ts";
 import { mailPath } from "./inbox-contract.ts";
+import { linksPage } from "./links-client.ts";
 import { contactsPath } from "./people-contract.ts";
 import { settingsPath } from "./settings-navigation.ts";
 import { tasksPath } from "./tasks-contract.ts";
-
-export const linksPage = `${workspacePath}/links`;
 
 export const Page = Schema.Literals([
   "links",

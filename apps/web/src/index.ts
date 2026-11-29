@@ -68,6 +68,7 @@ import {
   mailRouteFor,
 } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
+import { linksPage } from "./links-client.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import { mcpAuthorizePath, mcpLoginQuery } from "./mcp-access-contract.ts";
@@ -133,9 +134,7 @@ const pageFor = (pathname: string): Page | null => {
   if (settingsSectionFor(pathname)) return "settings";
   const path = pathname.replace(/\/$/u, "");
   if (path === vaultPath) return "vault";
-  return path === workspacePath || path === AppNavigation.linksPage
-    ? "links"
-    : null;
+  return path === workspacePath || path === linksPage ? "links" : null;
 };
 
 const settingsSheetId = "settings-sections";
@@ -319,6 +318,15 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
     write: (model, people) => ({ ...model, people }),
     toParentMessage: toPeopleMessage,
     foldOutMessage: (out: People.OutMessage) => (model) => {
+      if (out._tag === "OpenDirectory")
+        return model.peopleRoute?.id
+          ? {
+              model,
+              commands: [
+                Navigate({ href: contactsListPath(out.kind), mode: "push" }),
+              ],
+            }
+          : { model };
       if (out._tag !== "OpenContact") return applyNotification(model, out);
       return model.peopleRoute?.id === out.id
         ? { model }
@@ -670,7 +678,7 @@ const foldFilesFeature = Update.foldChild({
         return model.page === "files"
           ? {
               model,
-              commands: [Navigate({ href: filesPath, mode: "replace" })],
+              commands: [Navigate({ href: filesPath, mode: out.mode })],
             }
           : { model };
       return Update.combine(model, [
@@ -1289,11 +1297,11 @@ const update = (
         mailSettings: MailSettings.initial,
         vaultSetup: VaultSetup.initial,
         inbox: Inbox.init(),
-        people: People.initial,
+        people: People.init(),
         calendar: Calendar.initial(),
         calendarRoute: model.calendarRoute,
         tasks: Tasks.init(),
-        files: Files.initial,
+        files: Files.init(),
         fileRoute: model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
         creationMenu: null,
@@ -2064,7 +2072,7 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         },
         h,
       ),
-      sidebar: navigation,
+      sidebar: { title: "Settings", content: navigation },
       hasSelection: false,
       list: h.div(
         [h.Class("workspace-list")],

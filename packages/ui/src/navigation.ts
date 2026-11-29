@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
-import { controls } from "./tokens.stylex.ts";
+import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
 
 const styles = stylex.create({
@@ -10,7 +10,7 @@ const styles = stylex.create({
     margin: 0,
     padding: 0,
   },
-  menu: { display: "grid", gap: "0.25rem" },
+  menu: { display: "grid", gap: listRows.gap },
   tabs: {
     display: "inline-flex",
     gap: "0.125rem",
@@ -36,8 +36,10 @@ const styles = stylex.create({
   },
   sidebarLink: {
     justifyContent: "space-between",
-    minBlockSize: "2rem",
-    paddingInline: "0.5rem",
+    boxSizing: "border-box",
+    minBlockSize: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
+    paddingBlock: listRows.paddingBlock,
+    paddingInline: listRows.paddingInline,
     lineHeight: "1.25rem",
     fontWeight: 400,
   },
@@ -50,9 +52,7 @@ const styles = stylex.create({
     fontWeight: 500,
   },
   sidebarButton: {
-    boxSizing: "border-box",
     inlineSize: "100%",
-    paddingBlock: 0,
     borderStyle: "none",
     fontFamily: "inherit",
     textAlign: "start",

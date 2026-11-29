@@ -35,6 +35,7 @@ import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { checkIndex } from "./workspace-changes.ts";
+import { readWorkspaceLayout, WorkspaceLayout } from "./workspace.ts";
 
 export const createUploadInputId = "create-file-upload";
 export const fileDeleteDialogId = "file-delete-dialog";
@@ -42,6 +43,7 @@ export const creationTitleId = "file-create-title";
 export const fileActionsId = "file-actions";
 export const fileActionMenu = ItemActionMenu.create<"open" | "download">();
 const closedActions = ItemActionMenu.init(fileActionsId);
+const splitViewKey = "orumai.files.splitView";
 const Creation = Schema.Struct({
   id: ItemId,
   title: Schema.String,
@@ -90,6 +92,7 @@ const Operation = Schema.Union([
 type Operation = typeof Operation.Type;
 export const Model = Schema.Struct({
   index: Schema.NullOr(FileIndex),
+  layout: WorkspaceLayout,
   selectedId: Schema.NullOr(ItemId),
   tagFilter: Schema.NullOr(ItemId),
   actions: ItemActionMenu.Model,
@@ -118,6 +121,7 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const initial: Model = {
   index: null,
+  layout: { wide: false, split: false },
   selectedId: null,
   tagFilter: null,
   actions: closedActions,
@@ -134,8 +138,21 @@ export const initial: Model = {
   refreshPending: false,
   error: null,
 };
+
+export const init = (): Model => ({
+  ...initial,
+  layout: readWorkspaceLayout(splitViewKey),
+});
+
+export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
+export const isListVisible = (model: Model) =>
+  model.selectedId === null || isSplitView(model);
+
 export const Message = defineMessageUnion({
   Opened: { id: Schema.NullOr(ItemId), refresh: Schema.Boolean },
+  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ToggledSplitView: {},
+  FinishedSavingSplitView: {},
   Retried: {},
   RefreshRequested: {},
   RefreshCompleted: {
@@ -202,11 +219,21 @@ export const Message = defineMessageUnion({
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   OpenFile: { id: ItemId },
-  OpenList: {},
+  OpenList: { mode: Schema.Literals(["push", "replace"]) },
   UploadFailed: { error: Schema.String },
   SessionExpired: {},
 });
 export type OutMessage = typeof OutMessage.Type;
+
+const SaveSplitView = Command.define("SaveFileSplitView", {
+  args: { split: Schema.Boolean },
+  messages: [Message.FinishedSavingSplitView],
+  execute: ({ split }) =>
+    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
+      Effect.ignore,
+      Effect.as(Message.FinishedSavingSplitView()),
+    ),
+});
 
 const OpenFileRow = Command.define("OpenFileRow", {
   args: { id: ItemId },
@@ -714,6 +741,13 @@ const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => ({
     : null,
 });
 
+const withLayout = (model: Model, layout: Model["layout"]): Model => {
+  const next = { ...model, layout };
+  return isListVisible(model) && !isListVisible(next)
+    ? { ...next, ...closedFilterMenu, actions: closedActions }
+    : next;
+};
+
 const transition = (
   model: Model,
   message: Message,
@@ -723,6 +757,24 @@ const transition = (
   return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
+      ChangedLayoutWidth: ({ wide }) => ({
+        model:
+          model.layout.wide === wide
+            ? model
+            : withLayout(model, { ...model.layout, wide }),
+      }),
+      ToggledSplitView: () => {
+        if (!model.layout.wide) return { model };
+        const split = !model.layout.split;
+        return {
+          model: withLayout(model, { ...model.layout, split }),
+          commands: [SaveSplitView({ split })],
+          ...(!split && model.selectedId
+            ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
+            : {}),
+        };
+      },
+      FinishedSavingSplitView: () => ({ model }),
       Opened: ({ id, refresh }) => {
         const current =
           refresh || id !== model.selectedId
@@ -1053,7 +1105,7 @@ const transition = (
           model: { ...result.model, deletion: null },
           ...(model.deletion?.completed &&
           model.deletion.id === model.selectedId
-            ? { outMessage: OutMessage.OpenList() }
+            ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
             : {}),
         };
       },
@@ -1078,7 +1130,7 @@ const transition = (
           : {
               model: next,
               ...(id === model.selectedId
-                ? { outMessage: OutMessage.OpenList() }
+                ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
                 : {}),
             };
       },

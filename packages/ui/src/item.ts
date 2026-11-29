@@ -1,11 +1,11 @@
 import * as stylex from "@stylexjs/stylex";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { controls } from "./tokens.stylex.ts";
+import { controls, listRows } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
   group: {
     display: "grid",
-    gap: "0.5rem",
+    gap: listRows.gap,
     listStyle: "none",
     marginBlock: "1rem 0",
     padding: 0,
@@ -26,11 +26,13 @@ const styles = stylex.create({
   row: {
     display: "flex",
     alignItems: "center",
+    boxSizing: "border-box",
+    minBlockSize: { default: null, "@media (pointer: coarse)": "2.75rem" },
     gap: "0.75rem",
-    paddingBlock: "0.5rem",
-    paddingInline: "0.75rem 0.5rem",
+    paddingBlock: listRows.paddingBlock,
+    paddingInline: listRows.paddingInline,
   },
-  panel: { paddingBlockEnd: "0.625rem", paddingInline: "0.75rem" },
+  panel: { paddingBlockEnd: "0.625rem", paddingInline: listRows.paddingInline },
   link: {
     display: "flex",
     alignItems: "center",

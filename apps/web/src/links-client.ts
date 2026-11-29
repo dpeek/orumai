@@ -1,3 +1,4 @@
+import { workspacePath } from "@orumai/core";
 import {
   Link,
   LinkList,
@@ -7,6 +8,8 @@ import {
   SaveLink,
 } from "@orumai/core/links";
 import { Effect, Schema } from "effect";
+
+export const linksPage = `${workspacePath}/links`;
 
 const isSaveLink = Schema.is(SaveLink);
 const bareWebAddress =

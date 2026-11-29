@@ -11,7 +11,7 @@ import {
 import { Effect, Schema } from "effect";
 import { Command, Submodel, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
-import { linksPage } from "./navigation.ts";
+import { linksPage } from "./links-client.ts";
 
 export const Model = Schema.Struct({
   approvalId: Schema.NullOr(ExtensionRequestId),

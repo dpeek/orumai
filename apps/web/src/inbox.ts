@@ -3543,7 +3543,9 @@ const entryView = (
                   [h.Class("inbox-conversation-title")],
                   [
                     h.h1([], [conversationSubject(messages)]),
-                    conversationActions(model, h),
+                    isSplitView(model)
+                      ? h.empty
+                      : conversationActions(model, h),
                   ],
                 ),
                 ...(participantAvatars.length
@@ -3789,6 +3791,7 @@ const inboxView = (
   };
   const mailbox = mailboxes?.find(({ id }) => id === selectedMailbox());
   const unavailable = mailboxes !== null && !mailbox;
+  const split = isSplitView(model);
   const listVisible = isListVisible(model);
   const showPrioritySwitch = listVisible && isInboxView(model.folder);
   const listIndicator = listVisible
@@ -3815,7 +3818,7 @@ const inboxView = (
     {
       className: "inbox",
       attributes: [h.OnMount(WatchLayout())],
-      layout: isSplitView(model) ? "split" : "stacked",
+      layout: split ? "split" : "stacked",
       header: screenHeader(
         {
           title:
@@ -3896,11 +3899,25 @@ const inboxView = (
         },
         h,
       ),
-      sidebar: folderNavigation(model, mailboxes, h),
+      detailHeader: split
+        ? screenHeader(
+            {
+              pane: "detail",
+              endControls: model.selected
+                ? [conversationActions(model, h)]
+                : [],
+            },
+            h,
+          )
+        : h.empty,
+      sidebar: {
+        title: "Mail",
+        content: folderNavigation(model, mailboxes, h),
+      },
       list:
         unavailable || mailboxesError
           ? h.div(
-              [h.Class("inbox-status"), h.Role("status")],
+              [h.Class("workspace-list inbox-status"), h.Role("status")],
               [
                 h.p(
                   [],
