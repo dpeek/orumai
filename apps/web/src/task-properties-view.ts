@@ -70,7 +70,7 @@ export const assigneeOptions = (["owner", "oru", ""] as const).map((value) => ({
 
 const chevron = ["m7 10 5 5 5-5"];
 
-const dateLabel = (date: string) => {
+export const taskDueDateLabel = (date: string) => {
   const day = Temporal.PlainDate.from(date);
   const year =
     day.year === Temporal.Now.plainDateISO().year ? undefined : "numeric";
@@ -195,7 +195,7 @@ export const taskProperty = (
     dueOn: "",
   }[field];
   if (field === "dueOn") {
-    displayed = task.dueOn ? dateLabel(task.dueOn) : "Set due date";
+    displayed = task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date";
     trigger = valueContent(
       field,
       task.dueOn ?? "",
@@ -214,7 +214,7 @@ export const taskProperty = (
           name,
           content: h.span(
             [h.Class("task-date-choice")],
-            [h.span([], [name]), h.span([], [dateLabel(date)])],
+            [h.span([], [name]), h.span([], [taskDueDateLabel(date)])],
           ),
         })),
         { id: calendarChoice, name: "Pick from calendar…" },

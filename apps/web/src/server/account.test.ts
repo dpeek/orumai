@@ -59,6 +59,7 @@ import {
   filesChanged,
   StoredFile,
 } from "../files-contract.ts";
+import { homeApi, HomeFeed } from "../home-contract.ts";
 import { Tag, tagApi, tagsApi, tagsChanged } from "../items-contract.ts";
 import {
   TaskAttachment,
@@ -396,6 +397,159 @@ it("serves the workspace shell for direct visits under /app", async () => {
     expect(response.status).toBe(404);
     expect(response.headers.get("location")).toBeNull();
   }
+});
+
+it("loads bounded Home sources independently using account, Inbox and unread state", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, signIn, cookies, db } = await setup(sqlite);
+  const cookie = cookies(await signIn(password));
+  const feed = async (query = "") => {
+    const response = await call(homeApi + query, undefined, cookie);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    return Schema.decodeUnknownSync(HomeFeed)(await response.json());
+  };
+  expect((await call(homeApi)).status).toBe(401);
+  expect(await feed()).toEqual({ tasks: [], documents: [], mail: [] });
+
+  const now = Date.now();
+  const day = 86_400_000;
+  sqlite.exec(`
+    INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, '1');
+    INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('work', 'owner', 'Work');
+  `);
+  const addItem = (
+    account: string,
+    kind: "task" | "file",
+    title: string,
+    updatedAt: number,
+  ) => {
+    const id = crypto.randomUUID();
+    sqlite
+      .query(
+        `
+      INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `,
+      )
+      .run(
+        account,
+        id,
+        kind,
+        title,
+        crypto.randomUUID(),
+        now - 20 * day,
+        updatedAt,
+      );
+    return id;
+  };
+  const task = (
+    account: string,
+    title: string,
+    updatedAt: number,
+    status: string,
+    assignee: string | null,
+  ) => {
+    const id = addItem(account, "task", title, updatedAt);
+    sqlite
+      .query(
+        `
+      INSERT INTO tasks (account_id, item_id, status, assignee, due_on)
+      VALUES (?, ?, ?, ?, '2027-01-10')
+    `,
+      )
+      .run(account, id, status, assignee);
+    return id;
+  };
+  const assigned = Array.from({ length: 6 }, (_, index) =>
+    task("owner", `Assigned ${index}`, now - 30 + index, "in-review", "owner"),
+  );
+  task("owner", "Canceled", now, "canceled", "owner");
+  task("owner", "Completed", now, "completed", "owner");
+  task("owner", "Assigned to Oru", now, "in-progress", "oru");
+  task("owner", "Unassigned", now, "in-progress", null);
+  task("other", "Another account", now, "in-progress", "owner");
+  const document = (title: string, updatedAt: number, authored = true) => {
+    const id = addItem("owner", "file", title, updatedAt);
+    sqlite
+      .query(
+        `
+      INSERT INTO files (account_id, item_id, media_type, size, document_key)
+      VALUES ('owner', ?, 'text/markdown', 10, ?)
+    `,
+      )
+      .run(id, authored ? `body/${id}` : null);
+    return id;
+  };
+  const changed = document("Recently edited", now - 13 * day);
+  document("Out of date", now - 15 * day);
+  document("Markdown upload", now, false);
+  const signal = "known@example.test";
+  await setSenderRule(db, { address: signal, priority: "signal" });
+  const message = (
+    mailbox: string,
+    thread: string,
+    subject: string,
+    timestamp: number,
+    { unread = true, archived = false, from = signal, folder = "inbox" } = {},
+  ) => {
+    const id = `0-9999999999999-${crypto.randomUUID()}.eml`;
+    sqlite
+      .query(
+        `
+      INSERT INTO mail_index_messages
+        (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp, unread, archived)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      )
+      .run(
+        mailbox,
+        id,
+        thread,
+        folder,
+        from,
+        email,
+        subject,
+        timestamp,
+        Number(unread),
+        Number(archived),
+      );
+    return id;
+  };
+  const older = message("personal", "thread", "Team mail", now - 90);
+  const latest = message("personal", "thread", "Re: Team mail", now - 80, {
+    unread: false,
+  });
+  message("personal", "thread", "Sent reply", now, { folder: "sent" });
+  const newer = message("personal", "newer", "Another thread", now - 70);
+  message("personal", "archived", "Archived", now, { archived: true });
+  message("personal", "noise", "Noise", now, { from: "unknown@example.test" });
+  message("personal", "read", "Read", now, { unread: false });
+  message("work", "work", "Other mailbox", now);
+
+  const all = await feed("?mailbox=work");
+  expect(all.tasks?.map(({ id }) => id)).toEqual(assigned.slice(1).reverse());
+  expect(all.tasks?.[0]).toMatchObject({
+    status: "in-review",
+    dueOn: "2027-01-10",
+  });
+  expect(all.documents?.map(({ id }) => id)).toEqual([changed]);
+  expect(all.mail).toEqual([
+    { id: newer, title: "Another thread", updatedAt: now - 70 },
+    { id: latest, title: "Team mail", updatedAt: now - 80 },
+  ]);
+
+  sqlite
+    .query("UPDATE mail_index_messages SET unread = 0 WHERE id = ?")
+    .run(older);
+  expect(await feed("?source=mail")).toEqual({ mail: [all.mail?.[0]] });
+  sqlite.exec("ALTER TABLE files RENAME TO files_unavailable");
+  expect(await feed()).toEqual({
+    tasks: all.tasks,
+    documents: null,
+    mail: [all.mail?.[0]],
+  });
+  expect(await feed("?source=documents")).toEqual({ documents: null });
 });
 
 it("renames shared tags and cascades deletion through tasks and files", async () => {

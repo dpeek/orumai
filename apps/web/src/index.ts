@@ -60,9 +60,11 @@ import {
 import * as CliLogin from "./cli-login.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as ExtensionAccess from "./extension-access.ts";
+import * as Home from "./home.ts";
 import * as Inbox from "./inbox.ts";
 import {
   folderPath,
+  inboxChanged,
   mailMessagePage,
   MailRoute,
   mailRouteFor,
@@ -134,7 +136,8 @@ const pageFor = (pathname: string): Page | null => {
   if (settingsSectionFor(pathname)) return "settings";
   const path = pathname.replace(/\/$/u, "");
   if (path === vaultPath) return "vault";
-  return path === workspacePath || path === linksPage ? "links" : null;
+  if (path === workspacePath) return "home";
+  return path === linksPage ? "links" : null;
 };
 
 const settingsSheetId = "settings-sections";
@@ -153,6 +156,8 @@ const Model = Schema.Struct({
   mailSettings: MailSettings.Model,
   vaultSetup: VaultSetup.Model,
   inbox: Inbox.Model,
+  home: Home.Model,
+  homeView: Home.HomeView,
   people: People.Model,
   calendar: Calendar.Model,
   calendarRoute: Schema.NullOr(CalendarRoute),
@@ -199,11 +204,14 @@ const Message = defineMessageUnion({
   },
   GotVaultSetupMessage: { message: VaultSetup.Message },
   GotInboxMessage: { message: Inbox.Message },
+  GotHomeMessage: { message: Home.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
   GotTasksMessage: { message: Tasks.Message },
   GotFilesMessage: { message: Files.Message },
-  ItemViewsRefreshRequested: {},
+  ItemViewsRefreshRequested: {
+    source: Schema.optionalKey(Schema.Literals(["tasks", "files"])),
+  },
   OpenedCreationMenu: {},
   GotCreationDialogMessage: { message: Dialog.Message },
   FocusedCreationField: {},
@@ -496,6 +504,20 @@ const foldNotifications = Update.foldChild({
 });
 const toLinksMessage = (message: Links.Message) =>
   Message.GotLinksMessage({ message });
+const toHomeMessage = (message: typeof Home.Message.Type) =>
+  Message.GotHomeMessage({ message });
+const foldHome = Update.foldChild({
+  update: Home.update,
+  read: (model: Model) =>
+    model.account ? Option.some(model.home) : Option.none(),
+  write: (model, home) => ({ ...model, home }),
+  toParentMessage: toHomeMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
+const refreshHome = (model: Model) =>
+  model.page === "home" && !isApproval(model)
+    ? foldHome(model, Home.Message.RefreshRequested())
+    : { model };
 const foldLinksFeature = Update.foldChild({
   update: Links.update,
   read: (model: Model) =>
@@ -882,6 +904,7 @@ const isApproval = (model: Model) =>
   model.extensionAccess.approved;
 
 const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
+  if (model.page === "home") return foldHome(model, Home.closeDrawer());
   if (model.page === "settings")
     return foldSettingsSheet(model, Sheet.Message.RequestedClose());
   if (model.page === "calendar")
@@ -938,6 +961,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     {
       modelToDependencies: (model) => ({
         open:
+          model.home.drawer.isOpen ||
           model.inbox.folderSheet.isOpen ||
           model.people.directory.folderSheet.isOpen ||
           model.calendar.folderSheet.isOpen ||
@@ -982,12 +1006,18 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     deployment: change,
                   });
                 switch (change) {
+                  case inboxChanged:
+                    return toHomeMessage(Home.Message.RefreshRequested());
                   case tasksChanged:
-                    return toTasksMessage(Tasks.Message.RefreshRequested());
+                    return Message.ItemViewsRefreshRequested({
+                      source: "tasks",
+                    });
                   case filesChanged:
-                    return toFilesMessage(Files.Message.RefreshRequested());
+                    return Message.ItemViewsRefreshRequested({
+                      source: "files",
+                    });
                   default:
-                    return Message.ItemViewsRefreshRequested();
+                    return Message.ItemViewsRefreshRequested({});
                 }
               }),
             )
@@ -1001,7 +1031,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         active:
           model.account !== null &&
           !isApproval(model) &&
-          (model.page === "tasks" ||
+          (model.page === "home" ||
+            model.page === "tasks" ||
             model.page === "files" ||
             model.tasks.creation !== null),
       }),
@@ -1009,7 +1040,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         active
           ? Stream.fromSchedule(Schedule.spaced("30 seconds")).pipe(
               Stream.filter(() => document.visibilityState === "visible"),
-              Stream.map(() => Message.ItemViewsRefreshRequested()),
+              Stream.map(() => Message.ItemViewsRefreshRequested({})),
             )
           : Stream.empty,
     },
@@ -1044,6 +1075,8 @@ const loadPage = (
   previousPage?: Page,
 ): Update.Return<Model, Message> => {
   if (!model.account || isApproval(model)) return { model };
+  if (model.page === "home")
+    return previousPage === "home" ? { model } : refreshHome(model);
   if (model.page === "links")
     return foldLinks(model, Links.Message.Requested());
   if (model.calendarRoute)
@@ -1125,7 +1158,7 @@ const loadPage = (
 const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
   const fragment = Option.getOrUndefined(url.hash);
   const model: Model = {
-    page: pageFor(url.pathname) ?? "links",
+    page: pageFor(url.pathname) ?? "home",
     navigation: AppNavigation.initial,
     account: null,
     appearance: AccountSettings.initialAppearance,
@@ -1138,6 +1171,8 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     mailSettings: MailSettings.initial,
     vaultSetup: VaultSetup.initial,
     inbox: Inbox.initial,
+    home: Home.initial,
+    homeView: Home.homeViewFor(fragment),
     people: People.initial,
     calendar: Calendar.initial(),
     calendarRoute: calendarRouteFor(url.pathname),
@@ -1199,8 +1234,9 @@ const update = (
       return { model, commands: [Navigate({ href, mode: "load" })] };
     },
     ChangedUrl: ({ url }) => {
-      const page = pageFor(url.pathname) ?? "links";
+      const page = pageFor(url.pathname) ?? "home";
       const fragment = Option.getOrUndefined(url.hash);
+      const homeView = Home.homeViewFor(fragment);
       const settingsSection = settingsSectionFor(url.pathname, fragment);
       const mailRoute = mailRouteFor(url.pathname, fragment);
       const calendarRoute = calendarRouteFor(url.pathname);
@@ -1209,6 +1245,7 @@ const update = (
       const peopleRoute = contactsRouteFor(url.pathname);
       const sameRoute =
         page === model.page &&
+        (page !== "home" || homeView === model.homeView) &&
         settingsSection === model.settingsSection &&
         calendarRoute?.id === model.calendarRoute?.id &&
         taskRoute?.id === model.taskRoute?.id &&
@@ -1229,12 +1266,17 @@ const update = (
             closeNavigationOverflow,
             closeFolderSheet,
             (next) =>
+              next.page === "home" && page !== "home"
+                ? foldHome(next, Home.Message.Left())
+                : { model: next },
+            (next) =>
               next.creationMenu ? closeCreationMenu(next) : { model: next },
             (next) =>
               loadPage(
                 {
                   ...next,
                   page,
+                  homeView,
                   settingsSection,
                   calendarRoute,
                   taskRoute,
@@ -1297,6 +1339,8 @@ const update = (
         mailSettings: MailSettings.initial,
         vaultSetup: VaultSetup.initial,
         inbox: Inbox.init(),
+        home: Home.initial,
+        homeView: model.homeView,
         people: People.init(),
         calendar: Calendar.initial(),
         calendarRoute: model.calendarRoute,
@@ -1623,13 +1667,28 @@ const update = (
       !model.files.creation
         ? { model }
         : foldFiles(model, message),
-    ItemViewsRefreshRequested: () =>
+    ItemViewsRefreshRequested: ({ source }) =>
       Update.combine(model, [
+        refreshHome,
         (current) =>
-          update(current, toTasksMessage(Tasks.Message.RefreshRequested())),
+          source === "files"
+            ? { model: current }
+            : update(current, toTasksMessage(Tasks.Message.RefreshRequested())),
         (current) =>
-          update(current, toFilesMessage(Files.Message.RefreshRequested())),
+          source === "tasks"
+            ? { model: current }
+            : update(current, toFilesMessage(Files.Message.RefreshRequested())),
       ]),
+    GotHomeMessage: ({ message }) => {
+      if (
+        message._tag === "SessionExpired" &&
+        model.home.request === message.request
+      )
+        return update(model, Message.LoadedAccount({ account: null }));
+      return message._tag === "RefreshRequested"
+        ? refreshHome(model)
+        : foldHome(model, message);
+    },
     OpenedCreationMenu: () =>
       model.account &&
       !isApproval(model) &&
@@ -1786,13 +1845,17 @@ const update = (
           }),
         );
       if (message._tag === "LiveChanged" && model.page !== "mail")
-        return foldInbox(
-          model,
-          Inbox.Message.LiveChanged({
-            version: message.version,
-            refreshView: false,
-          }),
-        );
+        return Update.combine(model, [
+          (next) =>
+            foldInbox(
+              next,
+              Inbox.Message.LiveChanged({
+                version: message.version,
+                refreshView: false,
+              }),
+            ),
+          refreshHome,
+        ]);
       if (
         message._tag === "RequestedBack" &&
         model.account &&
@@ -2219,6 +2282,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
     };
   }
   const title = {
+    home: "Home",
     links: "Links",
     mail: "Mail",
     calendar: "Calendar",
@@ -2250,6 +2314,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           [h.Class("page"), h.AriaLabel(title)],
           [
             {
+              home: () =>
+                h.submodel({
+                  slotId: "home",
+                  view: Home.view,
+                  model: model.home,
+                  viewInputs: { view: model.homeView },
+                  toParentMessage: toHomeMessage,
+                }),
               links: () =>
                 h.submodel({
                   slotId: "links",

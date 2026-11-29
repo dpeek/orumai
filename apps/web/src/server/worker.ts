@@ -30,6 +30,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { accountPath } from "../account-contract.ts";
+import { homeApi, HomeSource } from "../home-contract.ts";
 import { inboxApiPath } from "../inbox-contract.ts";
 import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
@@ -87,6 +88,7 @@ import {
 } from "./password-recovery.ts";
 import { collectFileObjects } from "./files-store.ts";
 import { filesRoutes } from "./files.ts";
+import { readHome } from "./home.ts";
 import { tasksRoutes } from "./tasks.ts";
 import { collectTaskAttachments } from "./task-attachments-store.ts";
 import { collectAttachments } from "./vault/attachments.ts";
@@ -472,6 +474,30 @@ export default {
           { error: "temporarily_unavailable" },
           { status: 503, headers: privateHeaders },
         );
+      }
+    }
+    if (path === homeApi && request.method === "GET") {
+      const reply = (body: unknown, status = 200) =>
+        Response.json(body, { status, headers: privateHeaders });
+      try {
+        const session = await verifyBrowserSession();
+        if (!session) return reply({ error: "Sign in required" }, 401);
+        if (session.subjectId !== ownerId)
+          return reply({ error: "Request not allowed" }, 403);
+        const source = url.searchParams.get("source");
+        if (source !== null && !Schema.is(HomeSource)(source))
+          return reply({ error: "Invalid Home source" }, 400);
+        const account = session.subjectId;
+        const feed = await readHome(
+          env.DB,
+          account,
+          async () => Boolean(await browserMailbox(defaultMailboxId, account)),
+          source,
+          Date.now(),
+        );
+        return reply(feed);
+      } catch {
+        return reply({ error: "Home is unavailable. Try again." }, 503);
       }
     }
     let mailRoutes: ReturnType<typeof inboxRoutes> = Layer.empty;

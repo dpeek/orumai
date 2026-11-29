@@ -40,6 +40,25 @@ const fileWithTagsProjection = `
     WHERE it.account_id = i.account_id AND it.item_id = i.id
   ) AS tags ${fileSource}`;
 const fileOrder = "ORDER BY i.created_at DESC, i.id DESC";
+
+export const recentDocuments = async (
+  db: D1Database,
+  account: string,
+  since: number,
+  now: number,
+  limit: number,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT i.id, i.title, i.updated_at AS updatedAt ${fileSource}
+       AND f.document_key IS NOT NULL AND i.updated_at BETWEEN ?2 AND ?3
+       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?4`,
+    )
+    .bind(account, since, now, limit)
+    .all<{ id: string; title: string; updatedAt: number }>();
+  return results;
+};
+
 const fileStatement = (db: D1Database, account: string, id: string) =>
   db.prepare(`${fileProjection} AND i.id = ?2`).bind(account, id);
 const decodeFile = ({ tagIds, documentKey, ...file }: FileRow): StoredFile => ({

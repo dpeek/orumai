@@ -658,6 +658,44 @@ export const readIndexedThreadPage = async (
   return results.map(presentMessage);
 };
 
+const latestConversationMessage = (incomingOnly: boolean) => `NOT EXISTS (
+  SELECT 1 FROM mail_index_messages newer
+  WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id AND newer.deleted = 0
+    ${incomingOnly ? "AND newer.folder = 'inbox'" : ""}
+    AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
+)`;
+
+const unreadConversationMembers = `FROM mail_index_messages member
+  WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id
+    AND member.folder = 'inbox' AND member.deleted = 0 AND member.unread = 1`;
+
+const incomingConversation = (archived: string) =>
+  `m.folder = 'inbox' AND m.archived = ${archived}`;
+const conversationPriority = (priority: string) =>
+  `${classifiedPriority("m")} = ${priority}`;
+
+export const unreadInboxConversations = async (
+  db: MailDatabase,
+  limit: number,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT m.id, m.subject, m.timestamp AS updatedAt
+       FROM mail_index_messages m
+       WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
+         AND ${incomingConversation("0")} AND ${conversationPriority("'signal'")}
+         AND ${latestConversationMessage(true)}
+         AND EXISTS (SELECT 1 ${unreadConversationMembers})
+       ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`,
+    )
+    .bind(limit)
+    .all<{ id: string; subject: string; updatedAt: number }>();
+  return results.map(({ subject, ...row }) => ({
+    ...row,
+    title: conversationSubject([{ subject }]),
+  }));
+};
+
 export const listConversations = async (
   db: MailDatabase,
   cursor: NonNullable<ReturnType<typeof conversationCursor>>,
@@ -674,9 +712,6 @@ export const listConversations = async (
   if (hasEmptyContactFilter(contacts)) return { messages: [], cursor: null };
   const contact = contactFilterQuery(contacts);
   const status = filters?.status ?? "all";
-  const unreadMembers = `FROM mail_index_messages member
-    WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id
-      AND member.folder = 'inbox' AND member.deleted = 0 AND member.unread = 1`;
   const statement = db.prepare(
     `
     WITH page_size(size) AS (VALUES (?3))
@@ -692,7 +727,7 @@ export const listConversations = async (
             ) ORDER BY member.timestamp, member.id)
             FROM mail_index_messages member
             WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id AND member.deleted = 0) AS metadata,
-           (SELECT count(*) ${unreadMembers}) AS unreadCount
+           (SELECT count(*) ${unreadConversationMembers}) AS unreadCount
     FROM mail_index_messages m
     ${
       all
@@ -703,16 +738,11 @@ export const listConversations = async (
     )`
         : ""
     }
-    WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0 ${all ? "" : "AND m.folder = 'inbox' AND m.archived = ?4"}
-      ${isInboxView(view) ? `AND ${classifiedPriority("m")} = ?5` : ""}
+    WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0 ${all ? "" : `AND ${incomingConversation("?4")}`}
+      ${isInboxView(view) ? `AND ${conversationPriority("?5")}` : ""}
       AND (?1 IS NULL OR (m.timestamp, m.id) < (?1, ?2))
-      AND NOT EXISTS (
-        SELECT 1 FROM mail_index_messages newer
-        WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id AND newer.deleted = 0
-          ${all ? "" : "AND newer.folder = 'inbox'"}
-          AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
-      )
-      ${status === "all" ? "" : `AND ${status === "read" ? "NOT " : ""}EXISTS (SELECT 1 ${unreadMembers})`}
+      AND ${latestConversationMessage(!all)}
+      ${status === "all" ? "" : `AND ${status === "read" ? "NOT " : ""}EXISTS (SELECT 1 ${unreadConversationMembers})`}
       ${contact.where}
       ${
         anchor

@@ -47,7 +47,7 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 type InboxChange = { inboxVersion: number | null };
 
 export const changes = Stream.callback<
-  Exclude<WorkspaceChange, typeof inboxChanged> | TaskDeployment | InboxChange
+  WorkspaceChange | TaskDeployment | InboxChange
 >(
   (queue) =>
     Effect.acquireRelease(
@@ -57,10 +57,7 @@ export const changes = Stream.callback<
         let latestDeployment: TaskDeployment | null | undefined;
         const checks = new AbortController();
         const changed = (
-          change:
-            | Exclude<WorkspaceChange, typeof inboxChanged>
-            | TaskDeployment
-            | InboxChange,
+          change: WorkspaceChange | TaskDeployment | InboxChange,
         ) => {
           if (!stopped) Queue.offerUnsafe(queue, change);
         };
@@ -125,7 +122,10 @@ export const changes = Stream.callback<
               }
             };
             socket.onmessage = ({ data }) => {
-              if (data === inboxChanged && watchMail) checkMail();
+              if (data === inboxChanged) {
+                if (watchMail) checkMail();
+                else if (watchWorkspace) changed(inboxChanged);
+              }
               if (!watchWorkspace) return;
               if (data === tasksChanged) checkDeployment();
               if (

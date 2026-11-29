@@ -1,4 +1,4 @@
-import { vaultPath } from "@orumai/core";
+import { vaultPath, workspacePath } from "@orumai/core";
 import {
   button,
   calendarIconPaths,
@@ -22,6 +22,7 @@ import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
 import { calendarPath } from "./calendar-contract.ts";
 import { filesPath } from "./files-contract.ts";
+import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
 import { contactsPath } from "./people-contract.ts";
@@ -29,6 +30,7 @@ import { settingsPath } from "./settings-navigation.ts";
 import { tasksPath } from "./tasks-contract.ts";
 
 export const Page = Schema.Literals([
+  "home",
   "links",
   "mail",
   "calendar",
@@ -46,6 +48,12 @@ export const contactsIconPaths = [
 ] as const;
 
 const destinations = [
+  {
+    page: "home",
+    href: workspacePath,
+    label: "Home",
+    paths: homeIconPaths,
+  },
   {
     page: "links",
     href: linksPage,
@@ -107,7 +115,13 @@ const destinations = [
   paths: readonly string[];
 }>;
 
-const primaryPages = new Set<Page>(["mail", "calendar", "tasks", "files"]);
+const primaryPages = new Set<Page>([
+  "home",
+  "mail",
+  "calendar",
+  "tasks",
+  "files",
+]);
 const overflowDestinations = destinations.filter(
   ({ page }) => !primaryPages.has(page),
 );
@@ -125,6 +139,7 @@ type Model = typeof Model.Type;
 
 export const initial: Model = {
   tooltips: {
+    home: Tooltip.init({ id: "nav-home" }),
     links: Tooltip.init({ id: "nav-links" }),
     mail: Tooltip.init({ id: "nav-mail" }),
     calendar: Tooltip.init({ id: "nav-calendar" }),

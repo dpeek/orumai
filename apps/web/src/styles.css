@@ -412,6 +412,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .file-list-skeleton,
+.home-source-feedback,
 .links-list-content,
 .people-list-status,
 .vault-list-header,
@@ -425,6 +426,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .file-list-skeleton,
+.home-source-feedback,
 .links-list-content,
 .vault-items {
   margin-block: var(--workspace-list-inset);
@@ -453,6 +455,22 @@ orumai-vault-reader {
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
+}
+
+.home-source-feedback {
+  display: grid;
+  gap: 0.5rem;
+  padding-inline: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.home-source-feedback:empty {
+  display: none;
+}
+
+.home-source-feedback p {
+  margin-block: 0.25rem;
 }
 
 .vault-row [data-slot="item-content"] {
@@ -1295,9 +1313,9 @@ orumai-vault-reader {
     inset: auto env(safe-area-inset-right, 0px) var(--mobile-nav-bottom)
       env(safe-area-inset-left, 0px);
     inline-size: min(
-      20rem,
+      23rem,
       calc(
-        100% - 2rem - env(safe-area-inset-left, 0px) -
+        100% - 0.5rem - env(safe-area-inset-left, 0px) -
           env(safe-area-inset-right, 0px)
       )
     );
@@ -1307,7 +1325,7 @@ orumai-vault-reader {
     grid-auto-columns: minmax(0, 1fr);
     justify-items: center;
     gap: 0;
-    padding: var(--mobile-nav-padding) 0.375rem;
+    padding: var(--mobile-nav-padding) 0.125rem;
     border: 0;
     border-radius: 999px;
     box-shadow:
