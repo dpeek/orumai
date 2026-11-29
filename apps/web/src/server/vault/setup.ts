@@ -9,7 +9,7 @@ import {
   VaultSetupStatus,
 } from "../../vault-setup-contract.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
-import { AppAuth, type authHttp } from "../auth.ts";
+import { requireOwnerSession, type authHttp } from "../auth.ts";
 import { initializePersonalVault, readPersonalVault } from "./personal.ts";
 
 const sessionRequired = () => jsonError(401, "Sign in to set up your vault.");
@@ -42,8 +42,7 @@ export const vaultSetupRoutes = (
       "GET",
       vaultSetupPath,
       Effect.gen(function* () {
-        const auth = yield* AppAuth;
-        const session = yield* auth.requireSession;
+        const session = yield* requireOwnerSession;
         const vault = yield* Effect.tryPromise(() =>
           readPersonalVault(db, session.subjectId),
         );
@@ -59,6 +58,7 @@ export const vaultSetupRoutes = (
       }).pipe(
         Effect.catchTags({
           AuthenticationRequired: sessionRequired,
+          HookDenied: () => jsonError(403, "Request not allowed."),
           UnknownError: unavailable,
         }),
       ),
@@ -69,8 +69,7 @@ export const vaultSetupRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            const auth = yield* AppAuth;
-            const session = yield* auth.requireSession;
+            const session = yield* requireOwnerSession;
             const input = yield* HttpServerRequest.schemaBodyJson(VaultSetup, {
               onExcessProperty: "error",
             }).pipe(

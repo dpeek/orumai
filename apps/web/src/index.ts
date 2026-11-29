@@ -50,7 +50,7 @@ import type { Document, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountSettings from "./account-settings.ts";
-import { Account, AuthApi } from "./auth-contract.ts";
+import { Account, AuthApi, instanceOwnerId } from "./auth-contract.ts";
 import * as Calendar from "./calendar.ts";
 import {
   calendarListPath,
@@ -86,6 +86,7 @@ import {
 } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
 import {
+  pilotSettings,
   settingsNavigation,
   SettingsSection,
   settingsSectionFor,
@@ -112,6 +113,7 @@ import {
   TaskRoute,
   taskRouteFor,
   tasksChanged,
+  tasksPath,
 } from "./tasks-contract.ts";
 import {
   createView as taskCreateView,
@@ -515,7 +517,7 @@ const foldHome = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 const refreshHome = (model: Model) =>
-  model.page === "home" && !isApproval(model)
+  model.page === "home" && isOwner(model) && !isApproval(model)
     ? foldHome(model, Home.Message.RefreshRequested())
     : { model };
 const foldLinksFeature = Update.foldChild({
@@ -773,7 +775,11 @@ const foldCreationMenu = Update.foldChild({
   foldOutMessage:
     (out): Update.Step<Model, Message> =>
     (model) => {
-      if (out._tag !== "Selected") return { model };
+      if (
+        out._tag !== "Selected" ||
+        (!isOwner(model) && !pilotCreation.has(out.value))
+      )
+        return { model };
       switch (out.value) {
         case "event":
           return foldCalendar(
@@ -898,6 +904,7 @@ const SignOut = Command.define("SignOut", {
 });
 
 const isApproval = (model: Model) =>
+  connectingBitwarden ||
   connectingMcp ||
   model.cliLogin !== null ||
   model.extensionAccess.approvalId !== null ||
@@ -981,18 +988,21 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     },
   ),
   workspaceChanges: entry(
-    { generation: Schema.NullOr(Schema.Int) },
+    { generation: Schema.NullOr(Schema.Int), isOwner: Schema.Boolean },
     {
       modelToDependencies: (model) => ({
+        isOwner: isOwner(model),
         generation:
           model.account !== null && !isApproval(model)
             ? model.notifications.generation
             : null,
       }),
-      dependenciesToStream: ({ generation }) =>
+      dependenciesToStream: ({ generation, isOwner }) =>
         generation !== null
-          ? workspaceChanges.pipe(
+          ? workspaceChanges(isOwner).pipe(
               Stream.map((change) => {
+                if (change === "session-expired")
+                  return Message.LoadedAccount({ account: null });
                 if (typeof change !== "string" && "inboxVersion" in change)
                   return toInboxMessage(
                     Inbox.Message.LiveChanged({
@@ -1070,11 +1080,24 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   ),
 }));
 
+const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
+
+const pilotCreation = new Set(["task", "document", "link", "upload"]);
+
 const loadPage = (
   model: Model,
   previousPage?: Page,
 ): Update.Return<Model, Message> => {
   if (!model.account || isApproval(model)) return { model };
+  if (!isOwner(model)) {
+    const path = !AppNavigation.pilotPages.has(model.page)
+      ? tasksPath
+      : model.settingsSection && !pilotSettings.has(model.settingsSection)
+        ? settingsSectionPath("account")
+        : null;
+    if (path)
+      return { model, commands: [Navigate({ href: path, mode: "replace" })] };
+  }
   if (model.page === "home")
     return previousPage === "home" ? { model } : refreshHome(model);
   if (model.page === "links")
@@ -1093,7 +1116,7 @@ const loadPage = (
     return Update.combine(model, [
       (next) => foldTasks(next, opened),
       (next) =>
-        refresh
+        refresh && isOwner(next)
           ? foldPeople(next, People.Message.RequestedSelf())
           : { model: next },
     ]);
@@ -1140,7 +1163,10 @@ const loadPage = (
             _tag: "DismissNotification",
             key: AccountSettings.notificationKey,
           }),
-        (next) => foldPeople(next, People.Message.RequestedSelf()),
+        (next) =>
+          isOwner(next)
+            ? foldPeople(next, People.Message.RequestedSelf())
+            : { model: next },
       ]);
     case "mail":
       return foldMailSettings(model, MailSettings.Message.Requested());
@@ -1357,13 +1383,16 @@ const update = (
         links: Links.initial,
         notifications: Notifications.clear(model.notifications),
         reloadDialog: Dialog.init({ id: reloadDialogId }),
-        connectedClients: ConnectedClients.initial,
+        connectedClients: {
+          ...ConnectedClients.initial,
+          allowBitwarden: account?.id === instanceOwnerId,
+        },
         cliLogin,
         extensionAccess: ExtensionAccess.initial(),
         pending: false,
         error: null,
       };
-      if (account && connectingBitwarden)
+      if (account?.id === instanceOwnerId && connectingBitwarden)
         return {
           model: next,
           commands: [Navigate({ href: bitwardenAuthorization, mode: "load" })],
@@ -1371,7 +1400,7 @@ const update = (
       if (account && cliLogin)
         return foldCliLogin(next, CliLogin.Message.Requested());
       const result = loadPage(next);
-      if (!account || isApproval(next)) return result;
+      if (!account || !isOwner(next) || isApproval(next)) return result;
       const unread = foldInbox(result.model, Inbox.Message.RefreshedUnread());
       return {
         model: unread.model,
@@ -1993,46 +2022,50 @@ const update = (
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
-  h.section(
-    [h.Class("settings-section"), h.AriaLabelledBy("settings-profile")],
-    [
-      h.h2([h.Id("settings-profile")], ["Profile"]),
-      itemGroup(
-        [
-          item(
-            {
-              key: "settings-profile",
-              title: model.people.self?.name || "Your profile",
-              media: People.profileAvatar(
-                h,
-                model.people.self,
-                model.people.self?.managedAddresses[0] ??
-                  model.account?.email ??
-                  "",
-                {
-                  imageMounted: toPeopleMessage(People.Message.Mounted()),
-                },
-              ),
-              action: button(
-                {
-                  size: "sm",
-                  variant: "outline",
-                  dialogId: People.dialogId,
-                  onClick: toPeopleMessage(
-                    People.Message.Opened({ address: null }),
-                  ),
-                  children: ["Edit profile"],
-                },
-                h,
-              ),
-            },
-            h,
-          ),
-        ],
-        h,
-      ),
-    ],
-  ),
+  ...(isOwner(model)
+    ? [
+        h.section(
+          [h.Class("settings-section"), h.AriaLabelledBy("settings-profile")],
+          [
+            h.h2([h.Id("settings-profile")], ["Profile"]),
+            itemGroup(
+              [
+                item(
+                  {
+                    key: "settings-profile",
+                    title: model.people.self?.name || "Your profile",
+                    media: People.profileAvatar(
+                      h,
+                      model.people.self,
+                      model.people.self?.managedAddresses[0] ??
+                        model.account?.email ??
+                        "",
+                      {
+                        imageMounted: toPeopleMessage(People.Message.Mounted()),
+                      },
+                    ),
+                    action: button(
+                      {
+                        size: "sm",
+                        variant: "outline",
+                        dialogId: People.dialogId,
+                        onClick: toPeopleMessage(
+                          People.Message.Opened({ address: null }),
+                        ),
+                        children: ["Edit profile"],
+                      },
+                      h,
+                    ),
+                  },
+                  h,
+                ),
+              ],
+              h,
+            ),
+          ],
+        ),
+      ]
+    : []),
   ...(model.account
     ? [
         AccountSettings.appearanceView(
@@ -2074,7 +2107,7 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
 
 const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const section = model.settingsSection ?? "account";
-  const navigation = settingsNavigation(section, h);
+  const navigation = settingsNavigation(section, isOwner(model), h);
   const content = {
     account: () => accountSettingsView(model, h),
     notifications: () => [
@@ -2215,6 +2248,8 @@ const signInView = (model: Model, h: HtmlBuilder<Message>) =>
   );
 
 const approvalView = (model: Model, h: HtmlBuilder<Message>) => {
+  if (connectingBitwarden && !isOwner(model))
+    return h.p([], ["Bitwarden access is unavailable for this account."]);
   if (connectingMcp)
     return h.a([h.Href(mcpAuthorizePath)], ["Continue to MCP approval"]);
   if (model.cliLogin)
@@ -2302,6 +2337,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         AppNavigation.navigationView(
           model.page,
           Inbox.visibleUnreadCount(model.inbox),
+          isOwner(model),
           model.navigation,
           {
             dialogId: model.creationDialog.id,
@@ -2438,6 +2474,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     model: menu,
                     items: creationItems.filter(
                       ({ value }) =>
+                        (isOwner(model) || pilotCreation.has(value)) &&
                         (value !== "email" ||
                           Inbox.composeSender(model.inbox)) &&
                         (value !== "upload" ||

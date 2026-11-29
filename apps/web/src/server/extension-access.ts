@@ -13,7 +13,7 @@ import { ByteSize, Clock, Data, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 
 const isSecret = Schema.is(ExtensionSecret);
 const isRequestId = Schema.is(ExtensionRequestId);
@@ -44,6 +44,7 @@ export const requireExtensionToken = Effect.fnUntraced(function* (
     WHERE t.digest = ${digest} AND t.revoked_at IS NULL
       AND (t.expires_at IS NULL OR t.expires_at > ${now}) AND a.active = 1
       AND (${scope ?? null} IS NULL OR t.scope = ${scope ?? null})
+      AND (t.scope = 'links' OR a.id = ${ownerId})
   `;
   if (!token) return yield* new InvalidExtensionToken();
   return token;
@@ -96,11 +97,14 @@ export const extensionAccessRoutes = (http: ReturnType<typeof authHttp>) =>
             if (input._tag === "None")
               return yield* jsonError(400, "Invalid extension request");
             const { id, digest, scope = "links" } = input.value;
+            if (scope === "vault-read" && session.subjectId !== ownerId)
+              return yield* denied();
             const now = yield* Clock.currentTimeMillis;
             const sql = yield* SqlClient.SqlClient;
             const [token] = yield* sql<{ id: string }>`
             INSERT INTO extension_tokens (id, owner_id, digest, created_at, scope)
-            VALUES (${id}, ${session.subjectId}, ${digest}, ${now}, ${scope})
+            SELECT ${id}, id, ${digest}, ${now}, ${scope}
+            FROM accounts WHERE id = ${session.subjectId} AND active = 1
             ON CONFLICT DO NOTHING RETURNING id
           `;
             if (!token)

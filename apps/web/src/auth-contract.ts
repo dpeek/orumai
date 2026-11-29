@@ -2,6 +2,8 @@ import * as AuthContract from "@yielded/auth/AuthContract";
 import { Schema } from "effect";
 import { ThemePreference } from "./account-contract.ts";
 
+export const instanceOwnerId = "owner";
+
 export const Account = Schema.Struct({
   id: Schema.String.pipe(Schema.brand("AccountId")),
   email: Schema.String,

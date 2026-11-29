@@ -16,17 +16,11 @@ import {
 } from "../mail-settings-contract.ts";
 import { normalizePersonEmail } from "../people-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, ownerId, type authHttp } from "./auth.ts";
+import { ownerId, requireOwnerSession, type authHttp } from "./auth.ts";
 import { ensureDefaultMailbox } from "./mailbox.ts";
 
 const routeDomain = (address: string) =>
   mailDomains.find((domain) => address.endsWith(`@${domain}`));
-
-// Shared Mail settings currently grant route management to any signed-in account.
-const requireRouteManager = Effect.gen(function* () {
-  const auth = yield* AppAuth;
-  return yield* auth.requireSession;
-});
 
 export const mailSettingsRoutes = (
   http: ReturnType<typeof authHttp>,
@@ -44,14 +38,13 @@ export const mailSettingsRoutes = (
       )
       .bind(accountId)
       .all<Mailbox>();
-  const signedIn = Effect.flatMap(AppAuth, (auth) => auth.requireSession);
   const errors = {
     AuthenticationRequired: () => jsonError(401, "Sign in required"),
     HookDenied: () => jsonError(403, "Request not allowed"),
     UnknownError: () => jsonError(503, "Mail settings are unavailable."),
   };
   const readRoutes = Effect.gen(function* () {
-    const { subjectId } = yield* requireRouteManager;
+    const { subjectId } = yield* requireOwnerSession;
     const [routes, destinations, owned] = yield* Effect.tryPromise(async () => {
       await bootstrap(subjectId);
       return Promise.all([
@@ -88,7 +81,7 @@ export const mailSettingsRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            yield* requireRouteManager;
+            yield* requireOwnerSession;
             const input: Effect.Effect<
               { route: InboundRoute; previous: InboundRoute | null },
               unknown,
@@ -163,7 +156,7 @@ export const mailSettingsRoutes = (
     http
       .protect(
         Effect.gen(function* () {
-          yield* requireRouteManager;
+          yield* requireOwnerSession;
           const body = yield* HttpServerRequest.schemaBodyJson(
             InboundRoute,
           ).pipe(Effect.option);
@@ -198,18 +191,13 @@ export const mailSettingsRoutes = (
     HttpRouter.add(
       "GET",
       mailSettingsApiPath,
-      readRoutes.pipe(
-        Effect.catchTags({
-          AuthenticationRequired: errors.AuthenticationRequired,
-          UnknownError: errors.UnknownError,
-        }),
-      ),
+      readRoutes.pipe(Effect.catchTags(errors)),
     ),
     HttpRouter.add(
       "GET",
       mailboxesApiPath,
       Effect.gen(function* () {
-        const { subjectId } = yield* signedIn;
+        const { subjectId } = yield* requireOwnerSession;
         const { results } = yield* Effect.tryPromise(async () => {
           await bootstrap(subjectId);
           return mailboxes(subjectId);
@@ -218,12 +206,7 @@ export const mailSettingsRoutes = (
           { mailboxes: results },
           { headers: privateHeaders },
         );
-      }).pipe(
-        Effect.catchTags({
-          AuthenticationRequired: errors.AuthenticationRequired,
-          UnknownError: errors.UnknownError,
-        }),
-      ),
+      }).pipe(Effect.catchTags(errors)),
     ),
     HttpRouter.add(
       "POST",
@@ -231,7 +214,7 @@ export const mailSettingsRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            const { subjectId } = yield* signedIn;
+            const { subjectId } = yield* requireOwnerSession;
             const body = yield* HttpServerRequest.schemaBodyJson(
               NewMailbox,
             ).pipe(Effect.option);

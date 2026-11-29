@@ -122,6 +122,12 @@ const primaryPages = new Set<Page>([
   "tasks",
   "files",
 ]);
+export const pilotPages = new Set<Page>([
+  "links",
+  "tasks",
+  "files",
+  "settings",
+]);
 const overflowDestinations = destinations.filter(
   ({ page }) => !primaryPages.has(page),
 );
@@ -261,6 +267,7 @@ const overflowNavigation = <ParentMessage>(
 export const navigationView = <ParentMessage>(
   page: Page,
   unreadCount: number,
+  isOwner: boolean,
   model: Model,
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
@@ -273,55 +280,59 @@ export const navigationView = <ParentMessage>(
       h.OnMount(mapMessage(WatchNavigationLayout(), toParentMessage)),
     ],
     [
-      ...destinations.map((destination) => {
-        const count = destination.page === "mail" ? unreadCount : 0;
-        return Tooltip.tooltip(
-          {
-            model: model.tooltips[destination.page],
-            content: destination.label,
-            toParentMessage: (message) =>
-              toParentMessage(
-                Message.GotTooltipMessage({
-                  target: destination.page,
-                  message,
-                }),
-              ),
-            renderTrigger: (attributes) =>
-              h.a(
-                [
-                  ...attributes,
-                  h.Class("app-nav-link"),
-                  ...(!primaryPages.has(destination.page)
-                    ? [h.DataAttribute("overflow", "")]
-                    : []),
-                  h.Href(destination.href),
-                  h.AriaLabel(
-                    count
-                      ? `${destination.label}, ${count} unread`
-                      : destination.label,
-                  ),
-                  ...(page === destination.page ? [h.AriaCurrent("page")] : []),
-                ],
-                [
-                  h.svg(
-                    [
-                      h.ViewBox("0 0 24 24"),
-                      h.Fill("none"),
-                      h.Stroke("currentColor"),
-                      h.StrokeWidth("1.75"),
-                      h.StrokeLinecap("round"),
-                      h.StrokeLinejoin("round"),
-                      h.AriaHidden(true),
-                    ],
-                    destination.paths.map((path) => h.path([h.D(path)], [])),
-                  ),
-                  ...(count ? [unreadBadge(h, count)] : []),
-                ],
-              ),
-          },
-          h,
-        );
-      }),
+      ...destinations
+        .filter(({ page }) => isOwner || pilotPages.has(page))
+        .map((destination) => {
+          const count = destination.page === "mail" ? unreadCount : 0;
+          return Tooltip.tooltip(
+            {
+              model: model.tooltips[destination.page],
+              content: destination.label,
+              toParentMessage: (message) =>
+                toParentMessage(
+                  Message.GotTooltipMessage({
+                    target: destination.page,
+                    message,
+                  }),
+                ),
+              renderTrigger: (attributes) =>
+                h.a(
+                  [
+                    ...attributes,
+                    h.Class("app-nav-link"),
+                    ...(isOwner && !primaryPages.has(destination.page)
+                      ? [h.DataAttribute("overflow", "")]
+                      : []),
+                    h.Href(destination.href),
+                    h.AriaLabel(
+                      count
+                        ? `${destination.label}, ${count} unread`
+                        : destination.label,
+                    ),
+                    ...(page === destination.page
+                      ? [h.AriaCurrent("page")]
+                      : []),
+                  ],
+                  [
+                    h.svg(
+                      [
+                        h.ViewBox("0 0 24 24"),
+                        h.Fill("none"),
+                        h.Stroke("currentColor"),
+                        h.StrokeWidth("1.75"),
+                        h.StrokeLinecap("round"),
+                        h.StrokeLinejoin("round"),
+                        h.AriaHidden(true),
+                      ],
+                      destination.paths.map((path) => h.path([h.D(path)], [])),
+                    ),
+                    ...(count ? [unreadBadge(h, count)] : []),
+                  ],
+                ),
+            },
+            h,
+          );
+        }),
       h.div(
         [h.Class("app-nav-create")],
         [
@@ -354,6 +365,6 @@ export const navigationView = <ParentMessage>(
           ),
         ],
       ),
-      overflowNavigation(page, model, toParentMessage, h),
+      ...(isOwner ? [overflowNavigation(page, model, toParentMessage, h)] : []),
     ],
   );

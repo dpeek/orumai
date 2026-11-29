@@ -3,6 +3,8 @@ import type {
   WebSocket as CloudflareWebSocket,
 } from "@cloudflare/workers-types";
 import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { inboxChanged } from "../inbox-contract.ts";
+import { defaultMailboxId } from "../mail-settings-contract.ts";
 import {
   isTaskQueueChange,
   type WorkspaceChange,
@@ -10,62 +12,66 @@ import {
 import { ownerId } from "./auth.ts";
 import { hasCliScope } from "./cli-tokens.ts";
 
-export const inboxSessionHeaders = {
+export const workspaceSocketName = (accountId: string) =>
+  accountId === ownerId ? defaultMailboxId : `workspace:${accountId}`;
+
+export const workspaceSessionHeaders = {
+  account: "x-oneapp-workspace-account",
   id: "x-oneapp-inbox-session-id",
   revision: "x-oneapp-inbox-security-revision",
   mailbox: "x-oneapp-inbox-mailbox",
 };
 export const runnerSocketTokenHeader = "x-oneapp-runner-token-id";
 
-type InboxSocketSession = {
+type BrowserSocketSession = {
+  accountId: string;
   sessionId: string;
   securityRevision: string;
-  mailboxId: string;
+  mailboxId: string | null;
 };
 type RunnerSocketSession = { runnerTokenId: string };
-type SocketSession = InboxSocketSession | RunnerSocketSession;
+export type SocketSession = BrowserSocketSession | RunnerSocketSession;
 
 export const socketSession = (headers: {
   get(name: string): string | null;
 }): SocketSession | null => {
   const runnerTokenId = headers.get(runnerSocketTokenHeader);
   if (runnerTokenId) return { runnerTokenId };
-  const sessionId = headers.get(inboxSessionHeaders.id);
-  const securityRevision = headers.get(inboxSessionHeaders.revision);
-  const mailboxId = headers.get(inboxSessionHeaders.mailbox);
-  return sessionId && securityRevision && mailboxId
-    ? { sessionId, securityRevision, mailboxId }
+  const accountId = headers.get(workspaceSessionHeaders.account);
+  const sessionId = headers.get(workspaceSessionHeaders.id);
+  const securityRevision = headers.get(workspaceSessionHeaders.revision);
+  const mailboxId = headers.get(workspaceSessionHeaders.mailbox);
+  return accountId && sessionId && securityRevision
+    ? { accountId, sessionId, securityRevision, mailboxId }
     : null;
 };
 
 const activeBrowserSessions = async (
   db: D1Database,
-  sessions: InboxSocketSession[],
+  sessions: BrowserSocketSession[],
   now: number,
 ) => {
-  const mailboxId = sessions[0]?.mailboxId;
-  if (!mailboxId) return new Map<string, string>();
-  const ids = new Set(sessions.map(({ sessionId }) => sessionId));
+  if (!sessions.length) return new Set<number>();
   const { results } = await db
     .prepare(
       `
-    SELECT s.session_id AS sessionId, s.security_revision AS securityRevision
-    FROM oneapp_auth_sessions s
+    SELECT requested.key AS position
+    FROM json_each(?) requested
+    JOIN oneapp_auth_sessions s
+      ON s.session_id = json_extract(requested.value, '$.sessionId')
+      AND s.subject_id = json_extract(requested.value, '$.accountId')
+      AND s.security_revision = json_extract(requested.value, '$.securityRevision')
     JOIN accounts a ON a.id = s.subject_id AND a.security_revision = s.security_revision
-    JOIN mailboxes b ON b.owner_account_id = a.id
-    WHERE b.id = ? AND a.active = 1
-      AND s.expires_at > ? AND s.absolute_expires_at > ?
-      AND s.session_id IN (SELECT value FROM json_each(?))
-    `,
+    WHERE a.active = 1 AND s.expires_at > ? AND s.absolute_expires_at > ?
+      AND (json_extract(requested.value, '$.mailboxId') IS NULL OR EXISTS (
+        SELECT 1 FROM mailboxes b
+        WHERE b.id = json_extract(requested.value, '$.mailboxId') AND b.owner_account_id = a.id
+      ))
+  `,
     )
-    .bind(mailboxId, now, now, JSON.stringify([...ids]))
-    .all<InboxSocketSession>();
-  return new Map(
-    results.map(({ sessionId, securityRevision }) => [
-      sessionId,
-      securityRevision,
-    ]),
-  );
+    .bind(JSON.stringify(sessions), now, now)
+    .all<{ position: number }>();
+  return new Set(results.map(({ position }) => position));
 };
 
 const activeRunnerTokens = async (
@@ -93,6 +99,18 @@ const activeRunnerTokens = async (
   );
 };
 
+export const isActiveSocketSession = async (
+  db: D1Database,
+  session: SocketSession,
+) => {
+  const now = Date.now();
+  return "runnerTokenId" in session
+    ? (await activeRunnerTokens(db, new Set([session.runnerTokenId]), now)).has(
+        session.runnerTokenId,
+      )
+    : (await activeBrowserSessions(db, [session], now)).has(0);
+};
+
 type WorkspaceSocket = Pick<
   CloudflareWebSocket,
   "readyState" | "deserializeAttachment" | "send" | "close"
@@ -102,20 +120,27 @@ export const publishWorkspaceChange = async (
   db: D1Database,
   sockets: WorkspaceSocket[],
   change: WorkspaceChange,
+  accountId?: string,
 ) => {
-  const taskQueueChange = isTaskQueueChange(change);
-  const browserSessions: InboxSocketSession[] = [];
+  const browserSessions: BrowserSocketSession[] = [];
   const runnerIds = new Set<string>();
   const clients = sockets.flatMap((socket) => {
     if (socket.readyState !== WebSocket.OPEN) return [];
     const session = socket.deserializeAttachment() as SocketSession | null;
+    const index = browserSessions.length;
     if (session && "runnerTokenId" in session) {
-      if (!taskQueueChange) return [];
+      if (accountId !== ownerId || !isTaskQueueChange(change)) return [];
       runnerIds.add(session.runnerTokenId);
-    } else if (session) {
+    } else if (session?.accountId) {
+      if (
+        change === inboxChanged
+          ? !session.mailboxId
+          : session.accountId !== accountId
+      )
+        return [];
       browserSessions.push(session);
     }
-    return [{ socket, session }];
+    return [{ socket, session, index }];
   });
   if (clients.length === 0) return;
 
@@ -125,13 +150,12 @@ export const publishWorkspaceChange = async (
     activeBrowserSessions(db, browserSessions, now),
     activeRunnerTokens(db, runnerIds, now),
   ]);
-  for (const { socket, session } of clients) {
+  for (const { socket, session, index } of clients) {
     const active =
       session &&
       ("runnerTokenId" in session
         ? runners.has(session.runnerTokenId)
-        : session.mailboxId === browserSessions[0]?.mailboxId &&
-          browser.get(session.sessionId) === session.securityRevision);
+        : !!session.accountId && browser.has(index));
     try {
       if (active) socket.send(change);
       else socket.close(1008, "Session ended");

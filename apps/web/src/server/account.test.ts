@@ -1,4 +1,9 @@
 import {
+  disablePilotPath,
+  invitationsPath,
+  redeemInvitationPath,
+} from "../account-invitation-contract.ts";
+import {
   inboundRoutesApiPath,
   mailboxesApiPath,
   mailboxUrl,
@@ -171,6 +176,7 @@ import {
   publishWorkspaceChange,
   runnerSocketTokenHeader,
   socketSession,
+  workspaceSocketName,
 } from "./workspace-events.ts";
 import {
   collectMailTrash,
@@ -2839,7 +2845,7 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
     tasksChanged,
     tagsChanged,
   ] as const)
-    await publishWorkspaceChange(env.DB, clients, change);
+    await publishWorkspaceChange(env.DB, clients, change, "owner");
   expect(browserClient.send.mock.calls).toEqual([
     [inboxChanged],
     [filesChanged],
@@ -2866,7 +2872,7 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
   ).toBe(204);
   expect((await connect(runner.token)).status).toBe(401);
   expect((await connect(expiring.token)).status).toBe(401);
-  await publishWorkspaceChange(env.DB, clients, tasksChanged);
+  await publishWorkspaceChange(env.DB, clients, tasksChanged, "owner");
   expect(validClient.close).toHaveBeenCalledWith(1008, "Session ended");
   expect(expiringClient.close).toHaveBeenCalledWith(1008, "Session ended");
   expect(validClient.send).toHaveBeenCalledTimes(2);
@@ -4264,10 +4270,8 @@ const setupMcp = async (
   sqlite: Database,
   bindings?: Parameters<typeof setup>[1],
 ) => {
-  const { call, request, signIn, cookies, db, env } = await setup(
-    sqlite,
-    bindings,
-  );
+  const fixture = await setup(sqlite, bindings);
+  const { call, request, signIn, cookies } = fixture;
   const session = cookies(await signIn(password));
   const origin = "https://oneapp.example";
   const resource = `${origin}/mcp`;
@@ -4283,7 +4287,7 @@ const setupMcp = async (
       body: new URLSearchParams(fields),
     });
 
-  const connect = async (scopes?: string[]) => {
+  const connect = async (scopes?: string[], browserSession = session) => {
     const verifier = Base64Url.encode(
       crypto.getRandomValues(new Uint8Array(32)),
     );
@@ -4302,10 +4306,10 @@ const setupMcp = async (
     });
     const start = await request(
       `${mcpOAuth.paths.authorize}?${authorization}`,
-      { headers: { cookie: session } },
+      { headers: { cookie: browserSession } },
     );
     expect(start.status).toBe(303);
-    const consentCookie = [session, cookies(start)].join("; ");
+    const consentCookie = [browserSession, cookies(start)].join("; ");
     const consent = await request(mcpOAuth.paths.authorize, {
       headers: { cookie: consentCookie },
     });
@@ -4356,10 +4360,7 @@ const setupMcp = async (
     return Schema.decodeUnknownSync(McpGrantList)(await response.json());
   };
   return {
-    call,
-    request,
-    env,
-    db,
+    ...fixture,
     session,
     origin,
     resource,
@@ -4370,6 +4371,678 @@ const setupMcp = async (
     listGrants,
   };
 };
+
+const pilotEmail = "pilot@example.net";
+const pilotPassword = "example pilot private passphrase";
+
+const invitePilot = async (
+  fixture: Awaited<ReturnType<typeof setupMcp>>,
+  address = pilotEmail,
+) => {
+  const response = await fixture.call(
+    invitationsPath,
+    { email: address },
+    fixture.session,
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    accountId: string;
+    expiresAt: number;
+  };
+  expect(body).not.toHaveProperty("link");
+  expect(fixture.messages.at(-1)?.to).toBe(address);
+  const link = fixture.messages.at(-1)?.text.match(/https:\/\/\S+/u)?.[0];
+  expect(new URL(link!).pathname).toBe("/accept-invitation");
+  return { ...body, secret: new URL(link!).hash.slice(1) };
+};
+
+const screenPilotPasswords = () =>
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("")),
+  );
+
+it("binds pilot invitations to an email and consumes them once during Yielded Auth registration", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupMcp(sqlite);
+  const { call, cookies, session, signIn, provision } = fixture;
+  const expired = await invitePilot(fixture, "expired@example.net");
+  sqlite.run(
+    "UPDATE account_invitations SET expires_at = ? WHERE account_id = ?",
+    [Date.now() - 1, expired.accountId],
+  );
+  const redeem = (secret: string, newPassword = pilotPassword) =>
+    call(redeemInvitationPath, {
+      secret,
+      newPassword,
+      email: "ignored@example.net",
+    });
+  expect((await redeem(expired.secret)).status).toBe(410);
+  expect((await signIn(pilotPassword, "expired@example.net")).status).toBe(400);
+
+  expect((await call("/api/auth/register", { email: pilotEmail })).status).toBe(
+    404,
+  );
+  expect((await call(invitationsPath, { email: pilotEmail })).status).toBe(401);
+  expect((await call(invitationsPath, { email }, session)).status).toBe(409);
+  const replaced = await invitePilot(fixture);
+  const invitation = await invitePilot(fixture);
+  expect((await redeem(replaced.secret)).status).toBe(410);
+
+  screenPilotPasswords();
+  try {
+    const attempts = await Promise.all([
+      redeem(invitation.secret),
+      redeem(invitation.secret),
+    ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([204, 410]);
+    expect((await redeem(invitation.secret)).status).toBe(410);
+    expect((await signIn(pilotPassword, "ignored@example.net")).status).toBe(
+      400,
+    );
+    const pilot = cookies(await signIn(pilotPassword, pilotEmail));
+    expect(
+      await (await call("/api/me", undefined, pilot)).json(),
+    ).toMatchObject({
+      id: invitation.accountId,
+      email: pilotEmail,
+      emailVerified: true,
+    });
+    expect(
+      await (await call("/api/me", undefined, session)).json(),
+    ).toMatchObject({
+      id: "owner",
+      email,
+    });
+    expect(
+      sqlite.query("SELECT count(*) AS count FROM accounts").get(),
+    ).toEqual({ count: 2 });
+    await provision({});
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 20_000);
+
+it("isolates both pilot workspaces and revokes a disabled account's connections", async () => {
+  using sqlite = new Database(":memory:");
+  const channels = new Map<
+    string,
+    Array<{
+      readyState: number;
+      deserializeAttachment: () => ReturnType<typeof socketSession>;
+      send: ReturnType<typeof vi.fn<(change: unknown) => void>>;
+      close: ReturnType<typeof vi.fn<(code: number, reason: string) => void>>;
+    }>
+  >();
+  const disconnect = vi.fn(async (account: string) => {
+    for (const socket of channels.get(workspaceSocketName(account)) ?? [])
+      socket.close(1008, "Session ended");
+  });
+  let lastSocket: NonNullable<ReturnType<typeof channels.get>>[number];
+  const stored = new Map<string, Uint8Array<ArrayBuffer>>();
+  const fixture = await setupMcp(sqlite, {
+    FILE_UPLOADS: {
+      put: async (key: string, value: ArrayBuffer | Uint8Array) => {
+        const bytes = ArrayBuffer.isView(value)
+          ? Uint8Array.from(value)
+          : new Uint8Array(value);
+        stored.set(key, bytes);
+        return { size: bytes.byteLength };
+      },
+      get: async (key: string) => {
+        const bytes = stored.get(key);
+        return bytes
+          ? {
+              size: bytes.byteLength,
+              body: new Response(bytes).body,
+              arrayBuffer: async () => bytes.slice().buffer,
+            }
+          : null;
+      },
+      delete: async (key: string) => {
+        stored.delete(key);
+      },
+    } as unknown as WorkerEnv["FILE_UPLOADS"],
+    INBOX_UPDATES: {
+      getByName: (name: string) => ({
+        fetch: async (_url: string, init: RequestInit) => {
+          const session = socketSession(new Headers(init.headers));
+          lastSocket = {
+            readyState: WebSocket.OPEN,
+            deserializeAttachment: () => session,
+            send: vi.fn(),
+            close: vi.fn(),
+          };
+          channels.set(name, [...(channels.get(name) ?? []), lastSocket]);
+          return new Response(null, { status: 204 });
+        },
+        publish: (
+          change: Parameters<typeof publishWorkspaceChange>[2],
+          account: string,
+        ) =>
+          publishWorkspaceChange(
+            fixture.env.DB,
+            channels.get(name) ?? [],
+            change,
+            account,
+          ),
+        disconnectAccount: disconnect,
+      }),
+    } as unknown as WorkerEnv["INBOX_UPDATES"],
+  });
+  const {
+    call,
+    request,
+    session: owner,
+    signIn,
+    cookies,
+    origin,
+    connect,
+    names,
+    useTool,
+  } = fixture;
+  const invitation = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = cookies(await signIn(pilotPassword, pilotEmail));
+  expect(pilot).toBeTruthy();
+  const api = (
+    cookie: string,
+    path: string,
+    method = "GET",
+    body?: unknown,
+    extra?: Record<string, string>,
+  ) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+        ...extra,
+      },
+      body:
+        body instanceof Uint8Array
+          ? Uint8Array.from(body)
+          : body === undefined
+            ? undefined
+            : JSON.stringify(body),
+    });
+  const socketFor = async (cookie: string) => {
+    expect(
+      (
+        await api(cookie, workspaceEventsPath, "GET", undefined, {
+          upgrade: "websocket",
+        })
+      ).status,
+    ).toBe(204);
+    return lastSocket!;
+  };
+  const ownerSocket = await socketFor(owner);
+  const pilotSocket = await socketFor(pilot);
+  expect(pilotSocket.deserializeAttachment()).toMatchObject({
+    accountId: invitation.accountId,
+    mailboxId: null,
+  });
+  expect(
+    (
+      await api(
+        pilot,
+        mailboxUrl(workspaceEventsPath, "restricted"),
+        "GET",
+        undefined,
+        { upgrade: "websocket" },
+      )
+    ).status,
+  ).toBe(403);
+  const json = async <A>(
+    response: Promise<Response>,
+    status: number,
+  ): Promise<A> => {
+    const received = await response;
+    expect(received.status).toBe(status);
+    return received.json() as Promise<A>;
+  };
+  const png = Uint8Array.fromBase64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAwsAAAAASUVORK5CYII=",
+  );
+  const createRecords = async (cookie: string, label: string) => {
+    const tag = await json<Tag>(
+      api(cookie, tagsApi, "POST", { name: label }),
+      200,
+    );
+    const task = await json<Task>(
+      api(cookie, tasksApi, "POST", {
+        id: crypto.randomUUID(),
+        title: label,
+        tagIds: [tag.id],
+      }),
+      201,
+    );
+    const attachment = await json<typeof TaskAttachment.Type>(
+      api(cookie, taskAttachmentsApi(task.id), "POST", png, {
+        "content-type": "application/octet-stream",
+        [fileNameHeader]: label + ".png",
+      }),
+      201,
+    );
+    const file = await json<StoredFile>(
+      api(cookie, filesApi, "POST", png, {
+        "content-type": "application/octet-stream",
+        [fileNameHeader]: label + ".png",
+      }),
+      201,
+    );
+    const document = await json<FileDocument>(
+      api(cookie, fileDocumentsApi, "POST", {
+        title: label,
+        markdown: "# " + label,
+        tagIds: [tag.id],
+      }),
+      201,
+    );
+    const link = await json<{ id: string; url: string }>(
+      api(cookie, linksPath, "POST", { url: "https://example.net/" + label }),
+      201,
+    );
+    return { label, tag, task, attachment, file, document, link };
+  };
+  const first = await createRecords(owner, "Owner-reference");
+  await fixture.awaitDeliveries();
+  expect(pilotSocket.send).not.toHaveBeenCalled();
+  expect(ownerSocket.send.mock.calls.flat()).toEqual(
+    expect.arrayContaining([tasksChanged, filesChanged, tagsChanged]),
+  );
+  ownerSocket.send.mockClear();
+  const second = await createRecords(pilot, "Pilot-reference");
+  await fixture.awaitDeliveries();
+  expect(ownerSocket.send).not.toHaveBeenCalled();
+  expect(pilotSocket.send.mock.calls.flat()).toEqual(
+    expect.arrayContaining([tasksChanged, filesChanged, tagsChanged]),
+  );
+  const pilotReconnected = await socketFor(pilot);
+  expect(
+    await json<unknown>(api(pilot, filesApi + "?since=0"), 200),
+  ).toMatchObject({
+    files: expect.arrayContaining([
+      { ...second.file },
+      { ...second.document.file },
+    ]),
+  });
+
+  const exercise = async (
+    cookie: string,
+    own: typeof first,
+    foreign: typeof first,
+  ) => {
+    expect(await json<unknown>(api(cookie, tasksApi), 200)).toMatchObject({
+      tasks: [own.task],
+    });
+    expect(await json<unknown>(api(cookie, tagsApi), 200)).toEqual([own.tag]);
+    expect(await json<unknown>(api(cookie, linksPath), 200)).toEqual([
+      own.link,
+    ]);
+    const image = taskAttachmentApi(own.task.id, own.attachment.id);
+    const foreignImage = taskAttachmentApi(
+      foreign.task.id,
+      foreign.attachment.id,
+    );
+    expect(
+      new Uint8Array(await (await api(cookie, image)).arrayBuffer()),
+    ).toEqual(png);
+    expect(
+      new Uint8Array(
+        await (
+          await api(cookie, fileContentApi(own.file.id, "download"))
+        ).arrayBuffer(),
+      ),
+    ).toEqual(png);
+    expect(
+      await json<unknown>(
+        api(cookie, fileDocumentApi(own.document.file.id)),
+        200,
+      ),
+    ).toEqual(own.document);
+    for (const path of [
+      taskAttachmentsApi(foreign.task.id),
+      foreignImage,
+      fileApi(foreign.file.id),
+      fileContentApi(foreign.file.id, "download"),
+      fileDocumentApi(foreign.document.file.id),
+    ])
+      expect((await api(cookie, path)).status).toBe(404);
+    expect((await api(cookie, foreignImage, "DELETE")).status).toBe(404);
+    expect(
+      (await api(cookie, linkPath(foreign.link.id), "DELETE")).status,
+    ).toBe(404);
+    expect((await api(cookie, tagApi(foreign.tag.id), "DELETE")).status).toBe(
+      404,
+    );
+    expect(
+      (await api(cookie, taskApi(foreign.task.id), "PUT", foreign.task)).status,
+    ).toBe(404);
+    expect(
+      (await api(cookie, fileApi(foreign.file.id), "DELETE", foreign.file))
+        .status,
+    ).toBe(404);
+    const update = {
+      revision: foreign.document.file.revision,
+      title: "Mixed account",
+      markdown: "private",
+    };
+    expect(
+      (
+        await api(
+          cookie,
+          fileDocumentApi(foreign.document.file.id),
+          "PUT",
+          update,
+        )
+      ).status,
+    ).toBe(404);
+    const task = await json<Task>(
+      api(cookie, taskApi(own.task.id), "PUT", {
+        ...own.task,
+        title: own.label + " edited",
+      }),
+      200,
+    );
+    const document = await json<FileDocument>(
+      api(cookie, fileDocumentApi(own.document.file.id), "PUT", {
+        ...update,
+        revision: own.document.file.revision,
+      }),
+      200,
+    );
+    expect(task.title).toContain("edited");
+    expect(document.markdown).toBe("private");
+    return { task, document };
+  };
+  const updatedOwner = await exercise(owner, first, second);
+  const updatedPilot = await exercise(pilot, second, first);
+  await fixture.awaitDeliveries();
+  expect(pilotReconnected.send.mock.calls.flat()).toEqual(
+    expect.arrayContaining([tasksChanged, filesChanged]),
+  );
+
+  for (const path of [
+    inboxApiPath,
+    mailSettingsApiPath,
+    mailboxesApiPath,
+    calendarApi,
+    peopleApiPath,
+    vaultSetupPath,
+    latestTaskDeploymentPath,
+  ])
+    expect((await api(pilot, path)).status).toBe(403);
+  for (const method of ["POST", "PUT", "DELETE"])
+    expect((await api(pilot, inboundRoutesApiPath, method, {})).status).toBe(
+      403,
+    );
+  expect(
+    (
+      await api(pilot, disablePilotPath, "POST", {
+        accountId: invitation.accountId,
+      })
+    ).status,
+  ).toBe(403);
+  expect((await api(owner, mailSettingsApiPath)).status).toBe(200);
+
+  const scopes = [
+    tasksReadScope,
+    tasksWriteScope,
+    filesReadScope,
+    mailReadScope,
+    mailSendScope,
+    contactsReadScope,
+  ];
+  const ownerMcp = await connect(scopes);
+  const pilotMcp = await connect(scopes, pilot);
+  const tools = await names(pilotMcp.access_token);
+  expect(tools).toEqual(expect.arrayContaining(["list_tasks", "get_file"]));
+  for (const name of [
+    "search_mail",
+    "send_mail",
+    "search_contacts",
+    "claim_task_run",
+  ])
+    expect(tools).not.toContain(name);
+  for (const [credential, foreign] of [
+    [pilotMcp, first],
+    [ownerMcp, second],
+  ] as const) {
+    const token = credential.access_token;
+    expect(
+      (await useTool(token, "list_tasks", { query: foreign.label })).result
+        ?.structuredContent,
+    ).toMatchObject({ tasks: [] });
+    expect(
+      (await useTool(token, "get_task", { id: foreign.task.id })).result
+        ?.isError,
+    ).toBe(true);
+    expect(
+      (await useTool(token, "get_file", { id: foreign.file.id })).result
+        ?.isError,
+    ).toBe(true);
+  }
+
+  const cliSecret =
+    "one_" + Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const cliHeaders = { authorization: "Bearer " + cliSecret };
+  const cli = await json<{ id: string }>(
+    api("", cliLoginPath, "POST", { label: "Pilot fixture" }, cliHeaders),
+    201,
+  );
+  expect(
+    (
+      await api(pilot, cliLoginPath + "/" + cli.id, "POST", {
+        approve: true,
+        scopes: cliLinkScopes,
+      })
+    ).status,
+  ).toBe(204);
+  expect(
+    (
+      await api(
+        "",
+        cliLoginPath + "/" + cli.id + "/poll",
+        "POST",
+        undefined,
+        cliHeaders,
+      )
+    ).status,
+  ).toBe(204);
+  expect(
+    await json<unknown>(api("", linksPath, "GET", undefined, cliHeaders), 200),
+  ).toEqual([second.link]);
+  expect(
+    (await api("", taskRunnerMcpPath, "POST", {}, cliHeaders)).status,
+  ).toBe(403);
+  const runner = await json<{ id: string }>(
+    api(
+      "",
+      cliLoginPath,
+      "POST",
+      { label: "Runner fixture", scopes: taskRunnerScopes },
+      {
+        authorization:
+          "Bearer one_" +
+          Base64Url.encode(crypto.getRandomValues(new Uint8Array(32))),
+      },
+    ),
+    201,
+  );
+  expect(
+    (
+      await api(pilot, cliLoginPath + "/" + runner.id, "POST", {
+        approve: true,
+        scopes: taskRunnerScopes,
+      })
+    ).status,
+  ).toBe(403);
+
+  const extensionSecret =
+    "one_ext_" + Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const extension = {
+    id: crypto.randomUUID(),
+    digest: await digestSecret(extensionSecret),
+  };
+  expect(
+    (
+      await api(pilot, extensionAccessPath, "POST", {
+        ...extension,
+        scope: "vault-read",
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (await api(pilot, extensionAccessPath, "POST", extension)).status,
+  ).toBe(204);
+  const extensionHeaders = { authorization: "Bearer " + extensionSecret };
+  const extensionLink = await json<{ id: string }>(
+    api(
+      "",
+      linksPath,
+      "POST",
+      { url: "https://example.net/extension" },
+      extensionHeaders,
+    ),
+    201,
+  );
+  expect((await api(owner, linkPath(extensionLink.id), "DELETE")).status).toBe(
+    404,
+  );
+  expect((await api(pilot, linkPath(extensionLink.id), "DELETE")).status).toBe(
+    204,
+  );
+  expect(
+    (await api("", extensionVaultPath, "GET", undefined, extensionHeaders))
+      .status,
+  ).toBe(401);
+
+  for (const [cookie, records, updated] of [
+    [owner, first, updatedOwner],
+    [pilot, second, updatedPilot],
+  ] as const) {
+    expect(
+      (
+        await api(
+          cookie,
+          taskAttachmentApi(records.task.id, records.attachment.id),
+          "DELETE",
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (await api(cookie, linkPath(records.link.id), "DELETE")).status,
+    ).toBe(204);
+    expect(
+      (await api(cookie, fileApi(records.file.id), "DELETE", records.file))
+        .status,
+    ).toBe(204);
+    expect(
+      (
+        await api(
+          cookie,
+          fileApi(updated.document.file.id),
+          "DELETE",
+          updated.document.file,
+        )
+      ).status,
+    ).toBe(204);
+    expect((await api(cookie, tagApi(records.tag.id), "DELETE")).status).toBe(
+      204,
+    );
+  }
+  for (const [cookie, updated] of [
+    [owner, updatedOwner],
+    [pilot, updatedPilot],
+  ] as const) {
+    const task = await json<Task>(
+      api(cookie, tasksApi, "POST", {
+        id: crypto.randomUUID(),
+        title: "Delete fixture",
+      }),
+      201,
+    );
+    expect((await api(cookie, taskApi(task.id), "DELETE", task)).status).toBe(
+      204,
+    );
+    expect(await json<unknown>(api(cookie, tasksApi), 200)).toMatchObject({
+      tasks: [{ id: updated.task.id }],
+    });
+  }
+
+  expect(
+    (
+      await api(owner, disablePilotPath, "POST", {
+        accountId: invitation.accountId,
+      })
+    ).status,
+  ).toBe(204);
+  expect(disconnect).toHaveBeenCalledWith(invitation.accountId);
+  expect(pilotReconnected.close).toHaveBeenCalledWith(1008, "Session ended");
+  expect(ownerSocket.close).not.toHaveBeenCalled();
+  expect((await signIn(pilotPassword, pilotEmail)).status).toBe(400);
+  expect((await api(pilot, "/api/me")).status).toBe(401);
+  expect(
+    (
+      await api(pilot, workspaceEventsPath, "GET", undefined, {
+        upgrade: "websocket",
+      })
+    ).status,
+  ).toBe(401);
+  expect((await api("", linksPath, "GET", undefined, cliHeaders)).status).toBe(
+    401,
+  );
+  expect(
+    (
+      await api(
+        "",
+        linksPath,
+        "POST",
+        { url: "https://example.net/revoked" },
+        extensionHeaders,
+      )
+    ).status,
+  ).toBe(401);
+  expect(
+    (
+      await api(
+        "",
+        "/mcp",
+        "POST",
+        {},
+        { authorization: "Bearer " + pilotMcp.access_token },
+      )
+    ).status,
+  ).toBe(401);
+  const refresh = await fixture.form(mcpOAuth.paths.token, {
+    grant_type: "refresh_token",
+    client_id: codexClientId,
+    resource: fixture.resource,
+    refresh_token: pilotMcp.refresh_token,
+  });
+  expect(refresh.status).toBe(400);
+  expect((await api(owner, "/api/me")).status).toBe(200);
+  expect(
+    sqlite
+      .query("SELECT account_id FROM items WHERE id = ?")
+      .get(updatedPilot.task.id),
+  ).toEqual({ account_id: invitation.accountId });
+}, 25_000);
 
 it("issues MCP link scopes and exposes only the tools a grant authorises", async () => {
   using sqlite = new Database(":memory:");

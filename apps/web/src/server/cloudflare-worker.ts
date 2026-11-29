@@ -12,7 +12,11 @@ import type { WorkspaceChange } from "../workspace-change-contract.ts";
 import { createCompanyAvatarRenderer } from "./bitwarden/company-avatar-image.ts";
 import { createSvgRasterizer } from "./bitwarden/website-icon-svg.ts";
 import worker from "./worker.ts";
-import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
+import {
+  isActiveSocketSession,
+  publishWorkspaceChange,
+  socketSession,
+} from "./workspace-events.ts";
 
 const rasterizeSvg = createSvgRasterizer(resvgModule);
 const renderCompanyAvatar = createCompanyAvatarRenderer(photonModule);
@@ -34,17 +38,32 @@ declare const Response: typeof import("@cloudflare/workers-types").Response;
 
 export class InboxUpdates extends DurableObject<{ DB: D1Database }> {
   fetch(request: CloudflareRequest) {
-    const session = socketSession(request.headers);
-    if (!session) return new Response(null, { status: 403 });
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const session = socketSession(request.headers);
+      if (!session || !(await isActiveSocketSession(this.env.DB, session)))
+        return new Response(null, { status: 403 });
 
-    const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment(session);
-    return new Response(null, { status: 101, webSocket: pair[0] });
+      const pair = new WebSocketPair();
+      const tag = "accountId" in session ? session.accountId : "runner";
+      this.ctx.acceptWebSocket(pair[1], [tag]);
+      pair[1].serializeAttachment(session);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    });
   }
 
-  async publish(change: WorkspaceChange = inboxChanged) {
-    await publishWorkspaceChange(this.env.DB, this.ctx.getWebSockets(), change);
+  async publish(change: WorkspaceChange = inboxChanged, accountId?: string) {
+    await publishWorkspaceChange(
+      this.env.DB,
+      this.ctx.getWebSockets(),
+      change,
+      accountId,
+    );
+  }
+
+  disconnectAccount(accountId: string) {
+    for (const socket of this.ctx.getWebSockets(accountId))
+      if (socket.readyState === WebSocket.OPEN)
+        socket.close(1008, "Session ended");
   }
 
   webSocketMessage(socket: CloudflareWebSocket) {

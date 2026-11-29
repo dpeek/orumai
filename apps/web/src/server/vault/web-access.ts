@@ -2,7 +2,7 @@ import { ByteSize, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { vaultItemBodyLimit } from "../../vault-items-contract.ts";
 import { jsonError } from "../api-response.ts";
-import { AppAuth } from "../auth.ts";
+import type { requireOwnerSession } from "../auth.ts";
 import type { PersonalVault } from "./personal.ts";
 
 const authorizedBrowserVault = `
@@ -14,13 +14,9 @@ const authorizedBrowserVault = `
     AND s.session_id = ? AND s.expires_at > ? AND s.absolute_expires_at > ?
 `;
 
-export const requireSession = Effect.flatMap(
-  AppAuth,
-  (auth) => auth.requireSession,
-);
 export const browserAuthorization = (
   vault: PersonalVault,
-  session: Effect.Success<typeof requireSession>,
+  session: Effect.Success<typeof requireOwnerSession>,
 ) => ({
   query: authorizedBrowserVault,
   parameters: (now: number) => [

@@ -311,7 +311,7 @@ The production stack configures an Email Routing catch-all for each of `dpeek.co
 
 Before cutover, inspect the token selected in **Workers & Pages → oneapp-web-production → Settings → Builds → API token**. Preserve its deployment permissions and grant **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across all zones in the production account. Use that Workers Builds credential to verify the cutover. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
-The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, any signed-in account can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `team@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. A mailbox owner can open their mailboxes from Mail or Mail settings.
+The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, the instance owner can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `team@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. The instance owner can open their mailboxes from Mail or Mail settings.
 
 The outbound identity `mail@dpeek.com` belongs to Personal independently of inbound rules. Production uses the `dpeek.com` zone ID in `ACCOUNT_EMAIL_ZONE_ID` for Email Sending. Outbound mailbox mail becomes available once Cloudflare verifies the sending domain. Account email continues to use `accounts@APP_DOMAIN`.
 
@@ -336,6 +336,19 @@ In **Settings → Account**, request a code to verify the current email or use y
 Use **Change email** in the same panel to enter the new address and your current password. The code must be confirmed within five minutes in the session that requested it. Orumai then switches the sign-in address, signs out browser sessions, and sends a notice to the previous address.
 
 **Forgot password?** on the sign-in screen sends a single-use link to the verified sign-in address. It expires in five minutes and can be opened in another browser or on another device. Submitting a new password signs out all browser sessions. Sign in again with the new password.
+
+### Pilot accounts
+
+The instance owner can issue invitations and disable pilot accounts from the repository root. Pass the intended stage's origin explicitly. Set `ORUMAI_OPERATOR_EMAIL` to the owner's current sign-in address and pipe the current password from a secret source on stdin.
+
+```sh
+printf '%s' "$owner_password" | bun run pilot:account invite recipient@example.net --origin "$stage_origin"
+printf '%s' "$owner_password" | bun run pilot:account disable "$account_id" --origin "$stage_origin"
+```
+
+The invitation command prints the account ID and expiry. The stage emails the recipient a link that verifies their address when they use it to set a password. A link expires after 24 hours and can be used once. Issuing another invitation supersedes an unused link for the same address. Disabling the account preserves its records, signs out its browsers, and revokes its CLI, extension, and MCP access.
+
+On a loopback test stage, pass `--dev-env` with the local sign-in file and `--local-link-file` with a new path to receive the test link in a private file. Verify the owner and the invited user on the test stage before inviting the production recipient. Exercise Tasks, tags, attachments, Files, Markdown, and Links from both accounts, including direct URLs, search, downloads, workspace refresh and reconnect, and supported clients. Confirm the pilot cannot access Mail, inbound routes, Vault, or the task runner. Test invitation expiry and reuse, then disable the test pilot and confirm its sessions and connected clients lose access while the owner remains signed in.
 
 `GET /api/health` is public. The web app uses a session for `GET /api/me` and for reading and changing links.
 

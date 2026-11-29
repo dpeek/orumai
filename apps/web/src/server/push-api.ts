@@ -5,7 +5,7 @@ import {
   PushEndpointInput,
   PushSubscriptionInput,
 } from "../push-contract.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { requireOwnerSession, type authHttp } from "./auth.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import {
   defaultMailboxId,
@@ -16,8 +16,7 @@ import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 
 export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
   const owner = Effect.gen(function* () {
-    const auth = yield* AppAuth;
-    const session = yield* auth.requireSession;
+    const session = yield* requireOwnerSession;
     yield* Effect.tryPromise(async () => {
       await ensureDefaultMailbox(env.DB);
       await requireMailbox(env.DB, defaultMailboxId, session.subjectId);

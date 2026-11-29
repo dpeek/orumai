@@ -23,7 +23,8 @@ import {
 } from "../account-contract.ts";
 import { Account } from "../auth-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { restoreInvitationVerification } from "./account-invitations.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import { newPasswordRejectionMessage } from "./password-policy.ts";
 
 const noContent = () =>
@@ -51,6 +52,7 @@ const readAccount = Effect.fnUntraced(function* (
 
 export const accountRoutes = (
   http: ReturnType<typeof authHttp>,
+  db: Parameters<typeof restoreInvitationVerification>[0],
   email: {
     enabled: boolean;
     accepted: () => boolean;
@@ -64,11 +66,19 @@ export const accountRoutes = (
       Effect.gen(function* () {
         const auth = yield* AppAuth;
         const session = yield* auth.requireSession;
-        const account = yield* readAccount(
+        let account = yield* readAccount(
           session.subjectId,
           session.claims.email,
         );
         if (!account) return yield* sessionRequired();
+        if (account.verified_at === null && session.subjectId !== ownerId) {
+          yield* Effect.tryPromise(() =>
+            restoreInvitationVerification(db, session.subjectId),
+          );
+          account =
+            (yield* readAccount(session.subjectId, session.claims.email)) ??
+            account;
+        }
         return yield* HttpServerResponse.schemaJson(Account)(
           {
             id: Account.fields.id.make(session.subjectId),

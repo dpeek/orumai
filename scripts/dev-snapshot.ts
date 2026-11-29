@@ -107,10 +107,7 @@ export const snapshotOwner = (db: Database): string => {
         "WHERE a.id = 'owner' AND a.active = 1 AND i.namespace = 'email' AND i.active = 1",
     )
     .get();
-  const accounts = db
-    .query<{ count: number }, []>("SELECT count(*) AS count FROM accounts")
-    .get();
-  if (accounts?.count !== 1 || !row?.value)
+  if (!row?.value)
     throw new Error(
       "The snapshot must contain one active Orumai owner with an email address.",
     );
@@ -138,6 +135,19 @@ const copyDatabase = async (source: Database, target: WorkerEnv["DB"]) => {
   const hasTable = source.query<{ name: string }, [string]>(
     "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?",
   );
+  // Preserve foreign keys for restored application data without carrying over
+  // production passwords, invitations or connected credentials.
+  const accounts = source
+    .query<{ id: string }, []>("SELECT id FROM accounts WHERE id <> 'owner'")
+    .all();
+  for (const { id } of accounts)
+    await target
+      .prepare(
+        "INSERT INTO accounts (id, active, security_revision) VALUES (?, 0, ?)",
+      )
+      .bind(id, crypto.randomUUID())
+      .run();
+
   let copied = 0;
   for (const table of dataTables) {
     if (!hasTable.get(table)) continue;

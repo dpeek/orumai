@@ -12,7 +12,7 @@ import {
   VaultLifecycleChange,
 } from "../../vault-items-contract.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
-import type { authHttp } from "../auth.ts";
+import { requireOwnerSession, type authHttp } from "../auth.ts";
 import {
   deleteAttachment,
   downloadAttachment,
@@ -26,7 +26,6 @@ import {
   itemWriteErrors,
   noVault,
   readItemBody,
-  requireSession,
   staleVault,
 } from "./web-access.ts";
 
@@ -72,7 +71,7 @@ export const vaultAttachmentRoutes = (
   const { DB: db, VAULT_FILES: bucket } = env;
   const operate = (method: "POST" | "PUT" | "GET" | "DELETE") => {
     const handler = Effect.gen(function* () {
-      const session = yield* requireSession;
+      const session = yield* requireOwnerSession;
       const { item, attachment } = yield* HttpRouter.params;
       if (
         !bucket ||

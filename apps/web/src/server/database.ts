@@ -35,6 +35,19 @@ export const accounts = sqliteTable("accounts", {
   theme: text({ enum: ThemePreference.literals }).notNull().default("system"),
 });
 
+export const accountInvitations = sqliteTable(
+  "account_invitations",
+  {
+    accountId: text("account_id").primaryKey().notNull(),
+    email: text().notNull(),
+    digest: text().notNull().unique(),
+    expiresAt: integer("expires_at").notNull(),
+    consumedAt: integer("consumed_at"),
+    redemptionId: text("redemption_id"),
+  },
+  (table) => [index("account_invitations_email").on(table.email)],
+);
+
 export const accountEmailChanges = sqliteTable("account_email_changes", {
   subjectId: text("subject_id")
     .primaryKey()
@@ -165,8 +178,12 @@ const PersistenceLive = Persistence.layer.pipe(
   Layer.provide(
     Layer.succeed(Persistence.Provisioning, {
       password: {
-        values: () =>
-          Effect.succeed({ id: ownerId, active: true, securityRevision: "1" }),
+        values: ({ registration }) =>
+          Effect.succeed({
+            id: registration.invitation?.accountId ?? ownerId,
+            active: true,
+            securityRevision: registration.invitation?.redemptionId ?? "1",
+          }),
       },
     }),
   ),

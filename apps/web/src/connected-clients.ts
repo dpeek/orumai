@@ -32,6 +32,7 @@ const Connections = Schema.Array(Connection);
 const ClientTypes = Schema.Array(ClientType);
 
 export const Model = Schema.Struct({
+  allowBitwarden: Schema.Boolean,
   connections: Schema.NullOr(Connections),
   unavailable: ClientTypes,
   request: Schema.NullOr(
@@ -48,6 +49,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
+  allowBitwarden: true,
   connections: null,
   unavailable: [],
   request: null,
@@ -133,17 +135,19 @@ const readConnections = async (
 };
 
 const Load = Command.define("LoadConnectedClients", {
-  args: { request: Schema.String },
+  args: { request: Schema.String, allowBitwarden: Schema.Boolean },
   messages: [Message.Loaded],
-  execute: ({ request }) =>
+  execute: ({ request, allowBitwarden }) =>
     Effect.promise(async (signal) => {
       const results = await Promise.all(
-        ClientType.literals.map((type) =>
-          readConnections(type, signal).then(
-            (connections) => ({ type, connections }),
-            () => ({ type, connections: null }),
+        ClientType.literals
+          .filter((type) => allowBitwarden || type !== "Bitwarden")
+          .map((type) =>
+            readConnections(type, signal).then(
+              (connections) => ({ type, connections }),
+              () => ({ type, connections: null }),
+            ),
           ),
-        ),
       );
       const connections: Connection[] = [];
       const unavailable: ClientType[] = [];
@@ -194,7 +198,7 @@ export const update = (model: Model, message: Message, visible = true) =>
             request: { _tag: "Load", id: request },
             error: "",
           },
-          commands: [Load({ request })],
+          commands: [Load({ request, allowBitwarden: model.allowBitwarden })],
         };
       },
       Loaded: ({ request, connections, unavailable }) => {

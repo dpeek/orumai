@@ -11,6 +11,7 @@ import {
 } from "./apps/web/src/password-recovery-contract.ts";
 import type { InboxUpdates } from "./apps/web/src/server/cloudflare-worker.ts";
 import { mailDomains } from "./apps/web/src/mail-settings-contract.ts";
+import { acceptInvitationPage } from "./apps/web/src/account-invitation-contract.ts";
 import { provisionOwner } from "./apps/web/src/server/provision-owner.ts";
 
 const Database = Cloudflare.D1.Database("Database", {
@@ -121,6 +122,7 @@ export const Web = Cloudflare.Worker(
         "/connect/mcp",
         forgotPasswordPage,
         resetPasswordPage,
+        acceptInvitationPage,
       ],
     };
     return {

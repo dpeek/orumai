@@ -45,142 +45,165 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 };
 
 type InboxChange = { inboxVersion: number | null };
+type Update =
+  | WorkspaceChange
+  | TaskDeployment
+  | InboxChange
+  | "session-expired";
 
-export const changes = Stream.callback<
-  WorkspaceChange | TaskDeployment | InboxChange
->(
-  (queue) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        let stopped = false;
-        let mailVersion = -1;
-        let latestDeployment: TaskDeployment | null | undefined;
-        const checks = new AbortController();
-        const changed = (
-          change: WorkspaceChange | TaskDeployment | InboxChange,
-        ) => {
-          if (!stopped) Queue.offerUnsafe(queue, change);
-        };
-        const checkMail = coalescedCheck(checks.signal, async () => {
-          const result = await checkIndex(
-            selectedMailboxUrl(inboxVersionPath),
-            mailVersion,
-            InboxVersion,
-            checks.signal,
-          );
-          if (result === "expired") changed({ inboxVersion: null });
-          else if (result !== "unchanged") {
-            mailVersion = result.version;
-            changed({ inboxVersion: mailVersion });
-          }
-        });
-        const checkDeployment = coalescedCheck(checks.signal, async () => {
-          const response = await fetch(latestTaskDeploymentPath, {
-            signal: checks.signal,
-            cache: "no-store",
+export const changes = (isOwner: boolean) =>
+  Stream.callback<Update>(
+    (queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          let stopped = false;
+          let mailVersion = -1;
+          let latestDeployment: TaskDeployment | null | undefined;
+          const checks = new AbortController();
+          const changed = (change: Update) => {
+            if (!stopped) Queue.offerUnsafe(queue, change);
+          };
+          const checkMail = coalescedCheck(checks.signal, async () => {
+            const result = await checkIndex(
+              selectedMailboxUrl(inboxVersionPath),
+              mailVersion,
+              InboxVersion,
+              checks.signal,
+            );
+            if (result === "expired") changed({ inboxVersion: null });
+            else if (result !== "unchanged") {
+              mailVersion = result.version;
+              changed({ inboxVersion: mailVersion });
+            }
           });
-          if (!response.ok) return;
-          const deployment = decodeDeployment(await response.json());
-          if (latestDeployment === undefined) {
-            latestDeployment = deployment;
-          } else if (
-            deployment &&
-            (!latestDeployment ||
-              (deployment.id !== latestDeployment.id &&
-                (deployment.finishedAt > latestDeployment.finishedAt ||
-                  (deployment.finishedAt === latestDeployment.finishedAt &&
-                    deployment.id > latestDeployment.id))))
-          ) {
-            // Removing or reclaiming a task can expose an older successful run.
-            latestDeployment = deployment;
-            changed(deployment);
-          }
-        });
-        const refresh = () => {
-          checkMail();
-          checkDeployment();
-          changed(tagsChanged);
-        };
-        const connect = (mailboxId: string, watchMail: boolean) => {
-          const watchWorkspace = mailboxId === defaultMailboxId;
-          const url = new URL(
-            mailboxUrl(workspaceEventsPath, mailboxId),
-            window.location.href,
-          );
-          url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-          let socket: WebSocket;
-          let retry: number | undefined;
-          let delay = 1000;
-          const open = () => {
-            socket = new WebSocket(url);
-            socket.onopen = () => {
-              delay = 1000;
-              if (watchMail) checkMail();
-              if (watchWorkspace) {
-                checkDeployment();
-                changed(tagsChanged);
-              }
-            };
-            socket.onmessage = ({ data }) => {
-              if (data === inboxChanged) {
+          const checkDeployment = coalescedCheck(checks.signal, async () => {
+            const response = await fetch(latestTaskDeploymentPath, {
+              signal: checks.signal,
+              cache: "no-store",
+            });
+            if (!response.ok) return;
+            const deployment = decodeDeployment(await response.json());
+            if (latestDeployment === undefined) {
+              latestDeployment = deployment;
+            } else if (
+              deployment &&
+              (!latestDeployment ||
+                (deployment.id !== latestDeployment.id &&
+                  (deployment.finishedAt > latestDeployment.finishedAt ||
+                    (deployment.finishedAt === latestDeployment.finishedAt &&
+                      deployment.id > latestDeployment.id))))
+            ) {
+              // Removing or reclaiming a task can expose an older successful run.
+              latestDeployment = deployment;
+              changed(deployment);
+            }
+          });
+          const checkSession = coalescedCheck(checks.signal, async () => {
+            const response = await fetch("/api/me", {
+              signal: checks.signal,
+              cache: "no-store",
+            });
+            if (response.status === 401) changed("session-expired");
+          });
+          const refresh = () => {
+            if (isOwner) {
+              checkMail();
+              checkDeployment();
+            } else {
+              checkSession();
+            }
+            changed(tagsChanged);
+          };
+          const connect = (mailboxId: string | null, watchMail: boolean) => {
+            const watchWorkspace =
+              mailboxId === null || mailboxId === defaultMailboxId;
+            const url = new URL(
+              mailboxId
+                ? mailboxUrl(workspaceEventsPath, mailboxId)
+                : workspaceEventsPath,
+              window.location.href,
+            );
+            url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+            let socket: WebSocket;
+            let retry: number | undefined;
+            let delay = 1000;
+            const open = () => {
+              socket = new WebSocket(url);
+              socket.onopen = () => {
+                delay = 1000;
                 if (watchMail) checkMail();
-                else if (watchWorkspace) changed(inboxChanged);
-              }
-              if (!watchWorkspace) return;
-              if (data === tasksChanged) checkDeployment();
-              if (
-                data === tasksChanged ||
-                data === filesChanged ||
-                data === tagsChanged
-              )
-                changed(data);
+                if (watchWorkspace) {
+                  if (isOwner) checkDeployment();
+                  changed(tagsChanged);
+                }
+              };
+              socket.onmessage = ({ data }) => {
+                if (data === inboxChanged) {
+                  if (watchMail) checkMail();
+                  else if (isOwner && watchWorkspace) changed(inboxChanged);
+                }
+                if (!watchWorkspace) return;
+                if (isOwner && data === tasksChanged) checkDeployment();
+                if (
+                  data === tasksChanged ||
+                  data === filesChanged ||
+                  data === tagsChanged
+                )
+                  changed(data);
+              };
+              socket.onclose = (event) => {
+                if (stopped) return;
+                if (event.code === 1008) refresh();
+                retry = window.setTimeout(open, delay);
+                delay = Math.min(delay * 2, 30_000);
+              };
             };
-            socket.onclose = (event) => {
-              if (stopped) return;
-              if (event.code === 1008) refresh();
-              retry = window.setTimeout(open, delay);
-              delay = Math.min(delay * 2, 30_000);
+            open();
+            return () => {
+              window.clearTimeout(retry);
+              socket.close();
             };
           };
-          open();
+          const resumed = () => {
+            if (document.visibilityState !== "hidden") refresh();
+          };
+          document.addEventListener("visibilitychange", resumed);
+          window.addEventListener("online", resumed);
+          window.addEventListener("focus", resumed);
+          const poll = window.setInterval(() => {
+            if (document.visibilityState === "visible") {
+              if (isOwner) checkMail();
+              else checkSession();
+            }
+          }, 30_000);
+          if (isOwner) {
+            checkMail();
+            checkDeployment();
+          }
+          const mailboxId = isOwner ? selectedMailbox() : null;
+          const stopWorkspace = connect(
+            isOwner ? defaultMailboxId : null,
+            mailboxId === defaultMailboxId,
+          );
+          const stopMailbox =
+            mailboxId && mailboxId !== defaultMailboxId
+              ? connect(mailboxId, true)
+              : undefined;
           return () => {
-            window.clearTimeout(retry);
-            socket.close();
+            document.removeEventListener("visibilitychange", resumed);
+            window.removeEventListener("online", resumed);
+            window.removeEventListener("focus", resumed);
+            stopped = true;
+            checks.abort();
+            window.clearInterval(poll);
+            stopWorkspace();
+            stopMailbox?.();
           };
-        };
-        const resumed = () => {
-          if (document.visibilityState !== "hidden") refresh();
-        };
-        document.addEventListener("visibilitychange", resumed);
-        window.addEventListener("online", resumed);
-        window.addEventListener("focus", resumed);
-        const poll = window.setInterval(() => {
-          if (document.visibilityState === "visible") checkMail();
-        }, 30_000);
-        checkMail();
-        checkDeployment();
-        const mailboxId = selectedMailbox();
-        const stopWorkspace = connect(
-          defaultMailboxId,
-          mailboxId === defaultMailboxId,
-        );
-        const stopMailbox =
-          mailboxId === defaultMailboxId ? undefined : connect(mailboxId, true);
-        return () => {
-          document.removeEventListener("visibilitychange", resumed);
-          window.removeEventListener("online", resumed);
-          window.removeEventListener("focus", resumed);
-          stopped = true;
-          checks.abort();
-          window.clearInterval(poll);
-          stopWorkspace();
-          stopMailbox?.();
-        };
-      }),
-      (stop) => Effect.sync(stop),
-    ).pipe(Effect.andThen(Effect.never)),
-  { bufferSize: 16, strategy: "sliding" },
-);
+        }),
+        (stop) => Effect.sync(stop),
+      ).pipe(Effect.andThen(Effect.never)),
+    { bufferSize: 16, strategy: "sliding" },
+  );
 
 export const checkIndex = async <A>(
   path: string,

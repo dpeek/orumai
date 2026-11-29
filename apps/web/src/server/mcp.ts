@@ -174,7 +174,7 @@ const createServer = (
     scopes.includes(ReadCalendar)
   )
     registerCalendarTools(server, origin, db, ownerId);
-  if (actor.kind === "owner") {
+  if (actor.kind === "owner" && ownerId === appOwnerId) {
     const ownedMailStore = async () => {
       const { id } = await requireMailbox(db, defaultMailboxId, ownerId);
       return scopeMailStore(env, id);

@@ -7,10 +7,9 @@ import {
   bitwardenDevicesPath,
 } from "../../bitwarden-device-contract.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
-import { AppAuth, type authHttp } from "../auth.ts";
+import { requireOwnerSession, type authHttp } from "../auth.ts";
 import { deviceLifetimeMillis } from "./tokens.ts";
 
-const requireSession = Effect.flatMap(AppAuth, (auth) => auth.requireSession);
 const authRequired = () => jsonError(401, "Sign in required");
 const isDeviceId = Schema.is(BitwardenDeviceId);
 
@@ -20,7 +19,7 @@ export const bitwardenDeviceRoutes = (http: ReturnType<typeof authHttp>) =>
       "GET",
       bitwardenDevicesPath,
       Effect.gen(function* () {
-        const session = yield* requireSession;
+        const session = yield* requireOwnerSession;
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
         // The original connection time is encoded in the fixed session expiry.
@@ -42,7 +41,12 @@ export const bitwardenDeviceRoutes = (http: ReturnType<typeof authHttp>) =>
           devices,
           { headers: privateHeaders },
         );
-      }).pipe(Effect.catchTag("AuthenticationRequired", authRequired)),
+      }).pipe(
+        Effect.catchTags({
+          AuthenticationRequired: authRequired,
+          HookDenied: () => jsonError(403, "Request not allowed"),
+        }),
+      ),
     ),
     HttpRouter.add(
       "DELETE",
@@ -50,7 +54,7 @@ export const bitwardenDeviceRoutes = (http: ReturnType<typeof authHttp>) =>
       http
         .protect(
           Effect.gen(function* () {
-            const session = yield* requireSession;
+            const session = yield* requireOwnerSession;
             const { id } = yield* HttpRouter.params;
             if (!isDeviceId(id))
               return yield* jsonError(400, "Invalid device ID");

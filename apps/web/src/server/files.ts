@@ -30,7 +30,7 @@ import {
   privateHeaders,
   readFileName,
 } from "./api-response.ts";
-import { AppAuth, ownerId, type authHttp } from "./auth.ts";
+import { AppAuth, type authHttp } from "./auth.ts";
 import { detectFilePreviewType } from "../file-preview-type.ts";
 import {
   createDocument,
@@ -65,8 +65,6 @@ export const filesRoutes = (
     Effect.gen(function* () {
       const auth = yield* AppAuth;
       const { subjectId } = yield* auth.requireSession;
-      if (subjectId !== ownerId)
-        return yield* jsonError(403, "Request not allowed");
       return yield* handler(subjectId);
     });
 

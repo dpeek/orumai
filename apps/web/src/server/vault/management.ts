@@ -20,7 +20,7 @@ import {
 import { scheduleAttachmentCleanup } from "./attachments.ts";
 import { importPersonalVault } from "./import.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
-import type { authHttp } from "../auth.ts";
+import { requireOwnerSession, type authHttp } from "../auth.ts";
 import { changeFolder, createFolder, projectFolder } from "./folders.ts";
 import { projectItem } from "./items.ts";
 import { changeItemSelection } from "./lifecycle.ts";
@@ -30,7 +30,6 @@ import {
   itemWriteErrors,
   noVault,
   readItemBody,
-  requireSession,
   staleVault,
 } from "./web-access.ts";
 
@@ -58,7 +57,7 @@ export const vaultManagementRoutes = (
       `${vaultFoldersPath}/:id`,
       secure(
         Effect.gen(function* () {
-          const session = yield* requireSession;
+          const session = yield* requireOwnerSession;
           const { id } = yield* HttpRouter.params;
           if (!isItemId(id)) return yield* jsonError(404, "Folder not found.");
           const input = yield* readItemBody(
@@ -113,7 +112,7 @@ export const vaultManagementRoutes = (
       vaultFoldersPath,
       secure(
         Effect.gen(function* () {
-          const session = yield* requireSession;
+          const session = yield* requireOwnerSession;
           const input = yield* readItemBody(CreateVaultFolder);
           if (input._tag === "None")
             return yield* jsonError(400, "Invalid encrypted folder.");
@@ -139,7 +138,7 @@ export const vaultManagementRoutes = (
       vaultImportPath,
       secure(
         Effect.gen(function* () {
-          const session = yield* requireSession;
+          const session = yield* requireOwnerSession;
           const input = yield* readItemBody(
             Schema.Struct({
               keyId: CreateVaultFolder.fields.keyId,
@@ -181,7 +180,7 @@ export const vaultManagementRoutes = (
       vaultBulkPath,
       secure(
         Effect.gen(function* () {
-          const session = yield* requireSession;
+          const session = yield* requireOwnerSession;
           const input = yield* readItemBody(VaultBulkChange);
           if (input._tag === "None")
             return yield* jsonError(400, "Invalid vault selection.");

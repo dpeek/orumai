@@ -1,17 +1,19 @@
 import {
   CliScope,
+  taskRunnerScope,
   CliToken,
   CliTokenList,
   CliTokenSecret,
   cliTokensPath,
   currentCliTokenPath,
 } from "@orumai/core/cli-auth";
+import { mailImportScope } from "@orumai/core/mail-import";
 import { Clock, Data, Effect, Layer, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 
 const isTokenSecret = Schema.is(CliTokenSecret);
 const decodeScopes = Schema.decodeUnknownOption(
@@ -64,7 +66,11 @@ export const requireCliScope = Effect.fnUntraced(function* (
   scope: typeof CliScope.Type,
 ) {
   const token = yield* requireCliToken;
-  if (!hasCliScope(token.scopes, scope))
+  if (
+    !hasCliScope(token.scopes, scope) ||
+    (token.ownerId !== ownerId &&
+      (scope === taskRunnerScope || scope === mailImportScope))
+  )
     return yield* new InsufficientCliScope({ scope });
   return token;
 });

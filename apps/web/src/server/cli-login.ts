@@ -13,7 +13,7 @@ import { Hex } from "effect/encoding";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import {
   invalidTokenResponse,
   requireCliDigest,
@@ -158,6 +158,12 @@ export const cliLoginRoutes = (http: ReturnType<typeof authHttp>) =>
             const decision = yield* readInput(CliLoginDecision);
             if (decision._tag === "None")
               return yield* jsonError(400, "Invalid approval decision");
+            if (
+              decision.value.approve &&
+              session.subjectId !== ownerId &&
+              decision.value.scopes[0] !== cliLinkScopes[0]
+            )
+              return yield* denied();
             const now = yield* Clock.currentTimeMillis;
             const sql = yield* SqlClient.SqlClient;
             const [updated] = yield* sql<{ id: string }>`
@@ -167,6 +173,7 @@ export const cliLoginRoutes = (http: ReturnType<typeof authHttp>) =>
                 scopes = ${decision.value.approve ? JSON.stringify(decision.value.scopes) : null}
             WHERE id = ${id} AND expires_at > ${now}
               AND owner_id IS NULL AND denied_at IS NULL
+              AND EXISTS (SELECT 1 FROM accounts WHERE id = ${session.subjectId} AND active = 1)
               AND (${!decision.value.approve} OR coalesce(scopes, ${JSON.stringify(cliLinkScopes)}) = ${decision.value.approve ? JSON.stringify(decision.value.scopes) : ""})
             RETURNING id
           `;

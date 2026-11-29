@@ -2,6 +2,7 @@ import {
   Auth,
   Email,
   Http,
+  Hooks,
   Password,
   Schema as AuthSchema,
   Sessions,
@@ -10,13 +11,20 @@ import * as PasswordScrypt from "@yielded/auth/PasswordScrypt";
 import * as WebCrypto from "@yielded/auth/WebCrypto";
 import { DateTime, Effect, Layer, Schema } from "effect";
 import { Kdf } from "effect/crypto";
-import { AuthApi } from "../auth-contract.ts";
+import { AuthApi, instanceOwnerId } from "../auth-contract.ts";
 
 export const AppAuth = Auth.make(AuthApi, {
   sessions: Sessions.stateful(),
   strategies: {
     password: Password.make({
-      registration: Schema.Struct({}),
+      registration: Schema.Struct({
+        invitation: Schema.optionalKey(
+          Schema.Struct({
+            accountId: AuthSchema.SubjectId,
+            redemptionId: Schema.String.check(Schema.isUUID(4)),
+          }),
+        ),
+      }),
       policy: {
         ...Password.defaultPasswordMethodPolicy,
         requireImmediateInvalidation: true,
@@ -39,7 +47,15 @@ export const sessionCookieName = "__Host-effect-auth-session";
 export const authHttp = (origin: string) =>
   Http.make(AppAuth, { origin, cookie: { name: sessionCookieName } });
 
-export const ownerId = AuthSchema.SubjectId.make("owner");
+export const ownerId = AuthSchema.SubjectId.make(instanceOwnerId);
+
+export const requireOwnerSession = Effect.gen(function* () {
+  const auth = yield* AppAuth;
+  const session = yield* auth.requireSession;
+  if (session.subjectId !== ownerId)
+    return yield* Hooks.HookDenied.make({ reason: "policy" });
+  return session;
+});
 
 export const passwordRequirement: Sessions.AuthenticationRequirement = {
   alternatives: [

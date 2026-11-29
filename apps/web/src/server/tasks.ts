@@ -77,8 +77,6 @@ export const tasksRoutes = (
     Effect.gen(function* () {
       const auth = yield* AppAuth;
       const { subjectId } = yield* auth.requireSession;
-      if (subjectId !== ownerId)
-        return yield* jsonError(403, "Request not allowed");
       return yield* handler(subjectId);
     });
   const handle = <E, R>(
@@ -231,6 +229,8 @@ export const tasksRoutes = (
       handle(
         authenticated((account) =>
           Effect.gen(function* () {
+            if (account !== ownerId)
+              return yield* jsonError(403, "Request not allowed");
             const deployment = yield* Effect.tryPromise(() =>
               latestTaskDeployment(db, account),
             );

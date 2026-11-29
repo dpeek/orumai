@@ -5,6 +5,11 @@ import { Effect, Option, Redacted, Schema } from "effect";
 import { Command, Runtime, Update } from "foldkit";
 import type { Document, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import {
+  acceptInvitationPage,
+  InvitationSecret,
+  redeemInvitationPath,
+} from "./account-invitation-contract.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import {
@@ -65,10 +70,20 @@ const submit = <Success extends Message>(
   );
 
 export const isRecoveryPage = (pathname: string) =>
-  pathname === forgotPasswordPage || pathname === resetPasswordPage;
+  pathname === forgotPasswordPage ||
+  pathname === resetPasswordPage ||
+  pathname === acceptInvitationPage;
 
 export const run = (pathname: string) => {
+  const inviting = pathname === acceptInvitationPage;
   const resetting = pathname === resetPasswordPage;
+  const settingPassword = resetting || inviting;
+  let invitation: Redacted.Redacted<string> | undefined;
+  if (inviting && location.hash) {
+    const secret = location.hash.slice(1);
+    history.replaceState(history.state, "", acceptInvitationPage);
+    if (Schema.is(InvitationSecret)(secret)) invitation = Redacted.make(secret);
+  }
   let link =
     Option.none<
       Effect.Success<ReturnType<typeof EmailDelivery.parseLinkFragment>>
@@ -96,16 +111,11 @@ export const run = (pathname: string) => {
             );
           }
           const values = new FormData(element);
-          if (!resetting) {
+          if (!settingPassword) {
             return submit(
               passwordResetPath,
               { email: values.get("email") },
               Message.Requested(),
-            );
-          }
-          if (Option.isNone(link)) {
-            return Effect.succeed(
-              Message.Failed({ error: "Request a new reset link." }),
             );
           }
           const newPassword = values.get("new-password");
@@ -114,6 +124,24 @@ export const run = (pathname: string) => {
           if (newPassword !== confirmPassword) {
             return Effect.succeed(
               Message.Failed({ error: "The new passwords do not match." }),
+            );
+          }
+          if (invitation) {
+            return submit(
+              redeemInvitationPath,
+              { secret: Redacted.value(invitation), newPassword },
+              Message.ResetComplete(),
+            ).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  if (result._tag === "ResetComplete") invitation = undefined;
+                }),
+              ),
+            );
+          }
+          if (Option.isNone(link)) {
+            return Effect.succeed(
+              Message.Failed({ error: "Reopen the link from your email." }),
             );
           }
           return submit(
@@ -137,8 +165,8 @@ export const run = (pathname: string) => {
 
   const init = (): Update.Return<Model, Message> => ({
     model: {
-      phase: resetting
-        ? Option.isSome(link)
+      phase: settingPassword
+        ? invitation || Option.isSome(link)
           ? "reset"
           : "invalid"
         : "request",
@@ -181,7 +209,11 @@ export const run = (pathname: string) => {
     });
 
   const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
-    const title = resetting ? "Reset password" : "Forgot password";
+    const title = inviting
+      ? "Accept your invitation"
+      : resetting
+        ? "Reset password"
+        : "Forgot password";
     const passwordField = (id: string, label: string) =>
       field(
         label,
@@ -249,24 +281,34 @@ export const run = (pathname: string) => {
           h.p(
             [],
             [
-              "Use at least 15 characters. Resetting your password signs out all browsers.",
+              inviting
+                ? "Set a password of at least 15 characters for your Orumai account."
+                : "Use at least 15 characters. Resetting your password signs out all browsers.",
             ],
           ),
           passwordField("new-password", "New password"),
           passwordField("confirm-password", "Confirm new password"),
           formError(),
-          submitButton("Reset password", "Resetting…"),
+          submitButton(
+            inviting ? "Create account" : "Reset password",
+            inviting ? "Creating account…" : "Resetting…",
+          ),
         ]),
       "reset-complete": () =>
         h.p(
           [h.Role("status")],
-          ["Password reset. Sign in with your new password."],
+          [
+            inviting
+              ? "Your email is verified. Sign in with the invited address and your new password."
+              : "Password reset. Sign in with your new password.",
+          ],
         ),
       invalid: () =>
         alert(
           {
-            message:
-              "This reset link is invalid or missing. Reopen it from your email or request a new link.",
+            message: inviting
+              ? "Reopen the invitation link from your email or ask the Orumai administrator for a new one."
+              : "This reset link is invalid or missing. Reopen it from your email or request a new link.",
             severity: "error",
             announcement: "alert",
           },
@@ -283,7 +325,8 @@ export const run = (pathname: string) => {
           h.div(
             [h.Class("password-recovery-links")],
             [
-              ...(model.phase === "invalid" || model.phase === "reset"
+              ...(!inviting &&
+              (model.phase === "invalid" || model.phase === "reset")
                 ? [h.a([h.Href(forgotPasswordPage)], ["Request a new link"])]
                 : []),
               h.a([h.Href(workspacePath)], ["Back to sign in"]),

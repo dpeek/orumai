@@ -29,6 +29,8 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import { acceptInvitationPage } from "../account-invitation-contract.ts";
+import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { homeApi, HomeSource } from "../home-contract.ts";
 import { inboxApiPath } from "../inbox-contract.ts";
@@ -97,7 +99,8 @@ import { vaultManagementRoutes } from "./vault/management.ts";
 import { vaultItemRoutes } from "./vault/items.ts";
 import { vaultSetupRoutes } from "./vault/setup.ts";
 import {
-  inboxSessionHeaders,
+  workspaceSessionHeaders,
+  workspaceSocketName,
   runnerSocketTokenHeader,
 } from "./workspace-events.ts";
 
@@ -233,11 +236,13 @@ export default {
       else void work;
     };
     const notifyItemChange: NotifyItemChange = (account, change) => {
-      if (account !== ownerId || !env.INBOX_UPDATES) return;
+      if (!env.INBOX_UPDATES) return;
       defer(
         (async () => {
           try {
-            await env.INBOX_UPDATES.getByName(defaultMailboxId).publish(change);
+            await env.INBOX_UPDATES.getByName(
+              workspaceSocketName(account),
+            ).publish(change, account);
           } catch {
             console.warn(`Could not publish ${change}`);
           }
@@ -254,7 +259,9 @@ export default {
         renderCompanyAvatar,
       );
     const recoveryPage =
-      path === forgotPasswordPage || path === resetPasswordPage;
+      path === forgotPasswordPage ||
+      path === resetPasswordPage ||
+      path === acceptInvitationPage;
     if ((isWorkspacePath(path) || recoveryPage) && env.ASSETS) {
       const method = request.method;
       if (method !== "GET" && method !== "HEAD")
@@ -435,16 +442,27 @@ export default {
         const session = await verifyBrowserSession();
         if (!session)
           return new Response(null, { status: 401, headers: privateHeaders });
-        const mailboxId = requestedMailbox(url);
-        if (!(await browserMailbox(mailboxId, session.subjectId)))
+        const mailboxId =
+          url.searchParams.get(mailboxParameter) ??
+          (session.subjectId === ownerId ? defaultMailboxId : null);
+        if (
+          mailboxId &&
+          (session.subjectId !== ownerId ||
+            !(await browserMailbox(mailboxId, session.subjectId)))
+        )
           return new Response(null, { status: 403, headers: privateHeaders });
         // Return the native response so its WebSocket survives the upgrade.
-        return await env.INBOX_UPDATES.getByName(mailboxId).fetch(request.url, {
+        return await env.INBOX_UPDATES.getByName(
+          mailboxId ?? workspaceSocketName(session.subjectId),
+        ).fetch(request.url, {
           headers: {
             upgrade: "websocket",
-            [inboxSessionHeaders.mailbox]: mailboxId,
-            [inboxSessionHeaders.id]: session.sessionId,
-            [inboxSessionHeaders.revision]: session.securityRevision,
+            ...(mailboxId
+              ? { [workspaceSessionHeaders.mailbox]: mailboxId }
+              : {}),
+            [workspaceSessionHeaders.account]: session.subjectId,
+            [workspaceSessionHeaders.id]: session.sessionId,
+            [workspaceSessionHeaders.revision]: session.securityRevision,
           },
         });
       } catch {
@@ -459,13 +477,13 @@ export default {
           env,
           async () => {
             const session = await verifyBrowserSession();
-            return (
-              session && {
-                ownerId: session.subjectId,
-                sessionId: session.sessionId,
-                securityRevision: session.securityRevision,
-              }
-            );
+            return session?.subjectId === ownerId
+              ? {
+                  ownerId: session.subjectId,
+                  sessionId: session.sessionId,
+                  securityRevision: session.securityRevision,
+                }
+              : null;
           },
           defer,
         );
@@ -512,7 +530,10 @@ export default {
           },
         );
       const mailboxId = requestedMailbox(url);
-      if (!(await browserMailbox(mailboxId, session.subjectId)))
+      if (
+        session.subjectId !== ownerId ||
+        !(await browserMailbox(mailboxId, session.subjectId))
+      )
         return Response.json(
           { error: "Select a mailbox you own." },
           {
@@ -550,7 +571,8 @@ export default {
         mcpLoginRoute,
         mcpRoutes(env, notifyItemChange, defer),
         Layer.mergeAll(
-          accountRoutes(http, {
+          accountInvitationRoutes(http, env, emailTransport !== disabledEmail),
+          accountRoutes(http, env.DB, {
             enabled: emailTransport !== disabledEmail,
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),

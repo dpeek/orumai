@@ -14,12 +14,11 @@ import {
 } from "../../vault-items-contract.ts";
 import { itemContent, validateDetails } from "../../vault-item-content.ts";
 import { jsonError, privateHeaders } from "../api-response.ts";
-import type { authHttp } from "../auth.ts";
+import { requireOwnerSession, type authHttp } from "../auth.ts";
 import { projectFolder, readFolders } from "./folders.ts";
 import {
   browserAuthorization,
   readItemBody,
-  requireSession,
   itemWriteErrors,
   noVault,
   staleVault,
@@ -96,7 +95,7 @@ export const vaultItemRoutes = (
       "GET",
       vaultItemsPath,
       Effect.gen(function* () {
-        const session = yield* requireSession;
+        const session = yield* requireOwnerSession;
         const vault = yield* Effect.tryPromise(() =>
           readPersonalVault(db, session.subjectId),
         );
@@ -127,6 +126,7 @@ export const vaultItemRoutes = (
         Effect.catchTags({
           AuthenticationRequired: () =>
             jsonError(401, "Sign in to open your vault."),
+          HookDenied: itemWriteErrors.HookDenied,
           UnknownError: () => jsonError(503, "Could not load your vault."),
         }),
       ),
@@ -135,7 +135,7 @@ export const vaultItemRoutes = (
       "GET",
       `${vaultItemsPath}/:id`,
       Effect.gen(function* () {
-        const session = yield* requireSession;
+        const session = yield* requireOwnerSession;
         const { id } = yield* HttpRouter.params;
         if (!isItemId(id))
           return yield* jsonError(404, "Vault item not found.");
@@ -159,7 +159,7 @@ export const vaultItemRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            const session = yield* requireSession;
+            const session = yield* requireOwnerSession;
             const input = yield* readItemBody(CreateVaultItem);
             if (input._tag === "None")
               return yield* jsonError(400, "Encrypted vault item is invalid.");
@@ -231,7 +231,7 @@ export const vaultItemRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            const session = yield* requireSession;
+            const session = yield* requireOwnerSession;
             const { id } = yield* HttpRouter.params;
             if (!isItemId(id))
               return yield* jsonError(400, "Invalid vault item ID.");
@@ -278,7 +278,7 @@ export const vaultItemRoutes = (
       http
         .protect(
           Effect.gen(function* () {
-            const session = yield* requireSession;
+            const session = yield* requireOwnerSession;
             const { id, action } = yield* HttpRouter.params;
             if (!isItemId(id) || !isLifecycleAction(action))
               return yield* jsonError(404, "Vault item action not found.");

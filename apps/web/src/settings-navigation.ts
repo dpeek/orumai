@@ -69,20 +69,29 @@ export const settingsSectionFor = (pathname: string, fragment?: string) => {
   );
 };
 
+export const pilotSettings = new Set<SettingsSection>([
+  "account",
+  "tags",
+  "clients",
+]);
+
 export const settingsNavigation = <Message>(
   section: SettingsSection,
+  isOwner: boolean,
   h: HtmlBuilder<Message>,
 ) =>
   navigationLinks(
     {
       label: "Settings sections",
       variant: "sidebar",
-      destinations: SettingsSection.literals.map((id) => ({
-        href: settingsSectionPath(id),
-        label: settingsSectionLabel(id),
-        icon: outlineIcon(h, destinations[id].paths),
-        current: id === section,
-      })),
+      destinations: SettingsSection.literals
+        .filter((id) => isOwner || pilotSettings.has(id))
+        .map((id) => ({
+          href: settingsSectionPath(id),
+          label: settingsSectionLabel(id),
+          icon: outlineIcon(h, destinations[id].paths),
+          current: id === section,
+        })),
     },
     h,
   );
