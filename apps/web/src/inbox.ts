@@ -3762,15 +3762,6 @@ const folderNavigation = (
         },
         h,
       ),
-      h.hr([h.Class("mailbox-nav-divider")]),
-      navigationLinks(
-        {
-          label: "Mail settings",
-          variant: "sidebar",
-          destinations: [{ href: mailSettingsPath, label: "Mail settings" }],
-        },
-        h,
-      ),
     ],
   );
 
