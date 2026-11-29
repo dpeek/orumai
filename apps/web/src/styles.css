@@ -651,7 +651,6 @@ orumai-vault-reader {
 .workspace-sidebar-header {
   min-inline-size: 0;
   padding: 0.5rem 1rem;
-  border-block-end: 1px solid var(--border);
 }
 
 @media (width > 64rem) {
