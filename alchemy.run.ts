@@ -39,7 +39,7 @@ const ProfilePhotos = Cloudflare.R2.Bucket("ProfilePhotos", {
 const [primaryMailDomain, orumaiMailDomain, winterpeekMailDomain] = mailDomains;
 const inboxSenderAddress = `mail@${primaryMailDomain}`;
 const productionDomain = "app.dpeek.com";
-const productionAlias = "omurai.app";
+const productionAlias = "orumai.app";
 
 const resolveZoneId = (hostname: string) =>
   Effect.gen(function* () {
@@ -151,6 +151,7 @@ export const Web = Cloudflare.Worker(
       ],
     };
     return {
+      ...(production ? { name: "orumai" } : {}),
       ...(dev
         ? {
             vite: {

@@ -195,8 +195,8 @@ const email = "owner@example.net";
 const password = "p".repeat(43);
 const productionBindings = {
   APP_ORIGIN: "https://app.dpeek.com",
-  APP_ALIAS_ORIGIN: "https://omurai.app",
-  EMAIL_FROM: "team@omurai.app",
+  APP_ALIAS_ORIGIN: "https://orumai.app",
+  EMAIL_FROM: "team@orumai.app",
 };
 const productionOrigins = [
   productionBindings.APP_ORIGIN,

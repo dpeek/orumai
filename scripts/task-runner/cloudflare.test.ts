@@ -14,7 +14,7 @@ const build = {
   build_trigger_metadata: { branch: "main", commit_hash: sha },
 };
 
-it("resolves the Omurai Worker and uses its tag to query production builds", async () => {
+it("resolves the Orumai Worker and uses its tag to query production builds", async () => {
   const source = await mkdtemp(join(tmpdir(), "orumai-cloudflare-"));
   const bin = join(source, "node_modules", ".bin");
   vi.stubEnv("ORUMAI_CLOUDFLARE_WORKER_TAG", undefined);
@@ -25,8 +25,8 @@ it("resolves the Omurai Worker and uses its tag to query production builds", asy
       join(bin, "cf"),
       `#!/bin/sh
 case "$*" in
-  '--quiet workers scripts search --name omurai')
-    printf '%s\\n' '[{"script_name":"omurai","id":"worker-tag"}]' ;;
+  '--quiet workers scripts search --name orumai')
+    printf '%s\\n' '[{"script_name":"orumai","id":"worker-tag"}]' ;;
   '--quiet workers scripts search --name '*)
     printf '%s\\n' '[]' ;;
   '--quiet builds list --external-script-id worker-tag --per-page 100 --page 1')
@@ -39,7 +39,7 @@ esac
     const signal = AbortSignal.timeout(5_000);
     const cloudflare = await cloudflareBuilds(source, signal);
     expect(await cloudflare.checks(signal).exact(sha)).toMatchObject({
-      buildUrl: expect.stringContaining("/services/view/omurai/production/"),
+      buildUrl: expect.stringContaining("/services/view/orumai/production/"),
       conclusion: "success",
     });
   } finally {
@@ -67,7 +67,7 @@ it("matches the exact commit on main and excludes preview builds", () => {
   expect(buildForCommit(retries, sha, "account")).toEqual({
     sha,
     buildUrl:
-      "https://dash.cloudflare.com/account/workers/services/view/omurai/production/builds/production-build",
+      "https://dash.cloudflare.com/account/workers/services/view/orumai/production/builds/production-build",
     conclusion: "success",
   });
   expect(buildForCommit(retries, "b".repeat(40))).toBeUndefined();
