@@ -3,7 +3,7 @@ import type {
   MailSource,
   SnapshotInventory,
   SnapshotManifest,
-} from "../../packages/core/src/mail-snapshot.ts";
+} from "@orumai/core/mail-snapshot";
 import type { MailImportMetadata } from "../../apps/web/src/server/mail-import.ts";
 import { MailSampleError } from "./errors.ts";
 import { sha256 } from "./files.ts";

@@ -1,5 +1,5 @@
 import { Effect, Redacted, Schema } from "effect";
-import { CliTokenSecret } from "../../packages/core/src/cli-auth.ts";
+import { CliTokenSecret } from "@orumai/core/cli-auth";
 import {
   MailImportDestination,
   MailImportPlan,
@@ -8,12 +8,12 @@ import {
   MailImportCompletion,
   mailImportPath,
   mailImportPlanMaxBytes,
-} from "../../packages/core/src/mail-import.ts";
+} from "@orumai/core/mail-import";
 import type {
   SnapshotInventory,
   SnapshotManifest,
   MailMapping,
-} from "../../packages/core/src/mail-snapshot.ts";
+} from "@orumai/core/mail-snapshot";
 import { credentials, serverOrigin } from "../../apps/cli/src/credentials.ts";
 import { MailSampleError } from "./errors.ts";
 import { sourceId } from "./snapshot.ts";

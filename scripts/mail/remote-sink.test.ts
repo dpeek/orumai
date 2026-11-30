@@ -1,6 +1,6 @@
 import { expect, it, vi } from "@effect/vitest";
 import { openRemoteMailSink } from "./remote-sink.ts";
-import type { MailImportPlan } from "../../packages/core/src/mail-import.ts";
+import type { MailImportPlan } from "@orumai/core/mail-import";
 
 const plan: MailImportPlan = {
   version: 1,

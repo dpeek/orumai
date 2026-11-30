@@ -1,8 +1,5 @@
-import { defaultServerUrl } from "../packages/core/src/index.ts";
-import {
-  CliTokenSecret,
-  taskRunnerScopes,
-} from "../packages/core/src/cli-auth.ts";
+import { defaultServerUrl } from "@orumai/core";
+import { CliTokenSecret, taskRunnerScopes } from "@orumai/core/cli-auth";
 import { serverOrigin } from "../apps/cli/src/credentials.ts";
 import { browserLogin } from "../apps/cli/src/login.ts";
 import { taskPath } from "../apps/web/src/tasks-contract.ts";

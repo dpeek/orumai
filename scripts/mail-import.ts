@@ -1,10 +1,10 @@
 import { openRemoteMailSink, planRemoteImport } from "./mail/remote-sink.ts";
 import { serverOrigin } from "../apps/cli/src/credentials.ts";
-import { MailboxId } from "../packages/core/src/mail-import.ts";
+import { MailboxId } from "@orumai/core/mail-import";
 import { resolve, join } from "node:path";
 import { parseArgs } from "node:util";
 import { Schema } from "effect";
-import { MailMapping } from "../packages/core/src/mail-snapshot.ts";
+import { MailMapping } from "@orumai/core/mail-snapshot";
 import { atomicJson, withFileLock, hashFile, sha256 } from "./mail/files.ts";
 import { validateSnapshot } from "./mail/snapshot.ts";
 import { mappingHash, previewMapping, replaySnapshot } from "./mail/replay.ts";

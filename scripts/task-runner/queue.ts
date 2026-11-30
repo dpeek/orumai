@@ -2,7 +2,7 @@ import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { taskRunnerMcpPath } from "../../packages/core/src/cli-auth.ts";
+import { taskRunnerMcpPath } from "@orumai/core/cli-auth";
 import { Schema } from "effect";
 import { ItemId, Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
 import {

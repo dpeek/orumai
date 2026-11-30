@@ -3,7 +3,7 @@ import {
   SnapshotInventory,
   SnapshotManifest,
   type SnapshotMessage,
-} from "../../packages/core/src/mail-snapshot.ts";
+} from "@orumai/core/mail-snapshot";
 import { Schema } from "effect";
 import type { ImapFlow } from "imapflow";
 import { createHash } from "node:crypto";

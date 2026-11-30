@@ -6,7 +6,7 @@ import type {
   MailMapping,
   SnapshotInventory,
   SnapshotManifest,
-} from "../../packages/core/src/mail-snapshot.ts";
+} from "@orumai/core/mail-snapshot";
 import {
   mappingHash,
   previewMapping,
