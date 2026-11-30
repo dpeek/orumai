@@ -94,26 +94,6 @@
   list-style: none;
 }
 
-.chat-message-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 0.625rem;
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-}
-
-.chat-message-meta time {
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
-.chat-message-body {
-  margin: 0.25rem 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .chat-composer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

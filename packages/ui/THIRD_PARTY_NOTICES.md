@@ -35,6 +35,11 @@ CreaseUI revision for native document elements.
 
 `src/kbd.ts` adapts the StyleX Kbd from the same CreaseUI revision.
 
+`src/bubble.ts` and `src/message.ts` adapt the CreaseUI StyleX
+[Bubble](https://creaseui.com/docs/components/bubble) and
+[Message](https://creaseui.com/docs/components/message) layout for plain-text
+team chat using Orumai theme tokens.
+
 MIT License
 
 Copyright (c) 2026 Potti1234

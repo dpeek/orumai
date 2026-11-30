@@ -1,7 +1,12 @@
 import {
   alert,
+  bubble,
   button,
+  chatIconPaths,
+  empty,
   field,
+  message,
+  outlineIcon,
   sidebarClassNames,
   sidebarItemClassName,
   textarea,
@@ -444,35 +449,40 @@ const chatHistory = (
           )
         : h.empty,
       model.messages.length === 0
-        ? h.p([h.Class("chat-placeholder")], ["No messages yet."])
+        ? empty(
+            { title: "No messages yet", icon: outlineIcon(h, chatIconPaths) },
+            h,
+          )
         : h.ol(
-            [h.Class("chat-messages")],
-            model.messages.map((message) => {
-              const date = new Date(message.sentAt);
-              const author =
-                message.authorId === accountId
-                  ? "You"
-                  : (message.authorEmail ?? "Team member");
-              return h.li(
-                [
-                  h.Key(String(message.sequence)),
-                  h.Id(`chat-message-${id}-${message.sequence}`),
-                ],
-                [
-                  h.div(
-                    [h.Class("chat-message-meta")],
-                    [
-                      h.strong([], [author]),
-                      h.time(
-                        [h.Datetime(date.toISOString())],
-                        [dateTime.format(date)],
-                      ),
-                    ],
-                  ),
-                  h.p([h.Class("chat-message-body")], [message.body]),
-                ],
-              );
-            }),
+            [h.Class("chat-messages"), h.Role("list")],
+            model.messages.map(
+              ({ authorId, authorEmail, body, sentAt, sequence }) => {
+                const date = new Date(sentAt);
+                const author =
+                  authorId === accountId
+                    ? "You"
+                    : (authorEmail ?? "Team member");
+                return h.li(
+                  [
+                    h.Key(String(sequence)),
+                    h.Id(`chat-message-${id}-${sequence}`),
+                  ],
+                  [
+                    message(
+                      {
+                        author,
+                        timestamp: h.time(
+                          [h.Datetime(date.toISOString())],
+                          [dateTime.format(date)],
+                        ),
+                        content: bubble(body, h),
+                      },
+                      h,
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
     ],
   );
@@ -550,13 +560,13 @@ export const view = Submodel.defineView<Model, Message, { accountId: string }>(
         h.DataAttribute("channel-open", String(model.id !== null)),
       ],
       [
-        screenHeader({ title: "Chat", attributes: [h.Class("chat-title")] }, h),
+        screenHeader({ title: "Chat", className: "chat-title" }, h),
         channelsView(model, h),
         screenHeader(
           {
             pane: "detail",
             title: channel ? `#${channel.name}` : "Chat",
-            attributes: [h.Class("chat-channel-title")],
+            className: "chat-channel-title",
             navigation: [
               screenHeaderBack(
                 { href: chatPath, label: "Back to channels" },

@@ -17,6 +17,11 @@ export const mailIconPaths = [
   "m3 7 9 6 9-6",
 ] as const;
 
+export const chatIconPaths = [
+  "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.7-4.2A8.5 8.5 0 1 1 21 11.5Z",
+  "M8 10h8m-8 4h5",
+] as const;
+
 export const calendarIconPaths = [
   "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
   "M3 10h18M8 3v4m8-4v4m-8 8h2m4 0h2",

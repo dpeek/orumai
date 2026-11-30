@@ -14,6 +14,7 @@ export const screenHeader = <Message>(
   props: {
     title?: string;
     pane?: "detail";
+    className?: string;
     attributes?: readonly Attribute<Message>[];
     navigation?: readonly Html[];
     controls?: readonly Html[];
@@ -31,9 +32,15 @@ export const screenHeader = <Message>(
   return h.header(
     [
       h.Class(
-        props.pane === "detail"
-          ? "workspace-detail-header workspace-screen-header"
-          : "workspace-header workspace-screen-header",
+        [
+          props.pane === "detail"
+            ? "workspace-detail-header"
+            : "workspace-header",
+          "workspace-screen-header",
+          props.className,
+        ]
+          .filter(Boolean)
+          .join(" "),
       ),
       ...(props.pane === "detail" ? [h.Key("workspace-detail-header")] : []),
       h.Tabindex(-1),

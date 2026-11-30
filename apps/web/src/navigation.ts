@@ -2,6 +2,7 @@ import { vaultPath, workspacePath } from "@orumai/core";
 import {
   button,
   calendarIconPaths,
+  chatIconPaths,
   ellipsisIcon,
   filesIconPaths,
   kbd,
@@ -54,10 +55,7 @@ const mainDestinations = [
     page: "chat",
     href: chatPath,
     label: "Chat",
-    paths: [
-      "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.7-4.2A8.5 8.5 0 1 1 21 11.5Z",
-      "M8 10h8m-8 4h5",
-    ],
+    paths: chatIconPaths,
   },
   {
     page: "calendar",
