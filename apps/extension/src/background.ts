@@ -1,16 +1,12 @@
 import { defaultServerUrl } from "@orumai/core";
-import {
-  digestSecret,
-  ExtensionRequestId,
-  ExtensionScope,
-} from "@orumai/core/extension-auth";
+import { digestSecret, ExtensionRequestId } from "@orumai/core/extension-auth";
 import { Schema } from "effect";
-import { readConnection } from "./access.ts";
+import { readConnection, readLegacyConnectionIds } from "./access.ts";
 
 const ApprovalMessage = Schema.Struct({
   type: Schema.Literal("approve-oneapp-extension"),
   id: ExtensionRequestId,
-  scope: Schema.optionalKey(ExtensionScope),
+  scope: Schema.Literals(["links", "links-and-vault"]),
 });
 const isApprovalMessage = Schema.is(ApprovalMessage);
 
@@ -25,8 +21,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
 
   const tabId = sender.tab.id;
   const readApproval = async () => {
-    const scope = message.scope ?? "links";
-    const connection = await readConnection(scope);
+    const connection = await readConnection();
     if (
       connection?.id !== message.id ||
       connection.approvalTab !== tabId ||
@@ -36,7 +31,8 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
     return {
       id: connection.id,
       digest: await digestSecret(connection.secret),
-      scope,
+      scope: message.scope,
+      replaces: await readLegacyConnectionIds(),
     };
   };
   void readApproval().then(respond, () => respond(null));

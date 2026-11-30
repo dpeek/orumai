@@ -78,6 +78,7 @@ const makeRuntime = () =>
           user_worker: [
             "/app",
             "/app/*",
+            "/connect/bitwarden",
             "/api/*",
             "/identity/*",
             "/icons/*",

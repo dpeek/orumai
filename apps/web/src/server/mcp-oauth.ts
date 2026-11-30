@@ -1,3 +1,4 @@
+import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { linksReadScope, linksWriteScope } from "@orumai/core/links";
 import { OAuthScope, OAuthServer } from "@yielded/auth";
 import { OAuthServerPersistence } from "@yielded/auth-persistence";
@@ -25,7 +26,6 @@ import {
   McpGrantList,
   mcpGrantsPath,
   mcpLoginPath,
-  mcpLoginQuery,
   tasksReadScope,
   tasksWriteScope,
 } from "../mcp-access-contract.ts";
@@ -36,7 +36,7 @@ import {
   sessionCookieName,
   type authHttp,
 } from "./auth.ts";
-import { McpConsentRenderer } from "./mcp-consent.ts";
+import { mcpConsentRenderer } from "./mcp-consent.ts";
 
 export const ReadLinks = OAuthScope.make(linksReadScope);
 export const WriteLinks = OAuthScope.make(linksWriteScope);
@@ -103,6 +103,7 @@ const BrowserIdentity = Layer.effect(
 export const mcpOAuthLayer = (
   origin: string,
   secret: Redacted.Redacted<string>,
+  db: WorkerEnv["DB"],
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -132,7 +133,7 @@ export const mcpOAuthLayer = (
     }),
   ).pipe(
     Layer.provide(BrowserIdentity),
-    Layer.provide(McpConsentRenderer),
+    Layer.provide(mcpConsentRenderer(db)),
     Layer.provide(
       FetchHttpClient.layer.pipe(
         Layer.provide(
@@ -146,14 +147,6 @@ export const mcpOAuthLayer = (
     Layer.provide(OAuthServerPersistence.layer),
     Layer.provide(CryptoLive),
   );
-
-export const mcpLoginRoute = HttpRouter.add(
-  "GET",
-  mcpLoginPath,
-  HttpServerResponse.redirect(`/?${mcpLoginQuery}=1`, {
-    headers: privateHeaders,
-  }),
-);
 
 const owner = Effect.flatMap(AppAuth, (auth) => auth.requireSession);
 const authRequired = () => jsonError(401, "Sign in required");

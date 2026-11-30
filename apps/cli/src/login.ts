@@ -2,6 +2,7 @@ import {
   CliLoginApproval,
   CliTokenLabel,
   type CliRequestedScopes,
+  cliConnectionPage,
   cliLoginQuery,
   cliLoginInterval,
   cliLoginPath,
@@ -55,7 +56,7 @@ export const browserLogin = Effect.fnUntraced(function* (
   });
   yield* requireSuccess(response);
   const { id, code } = yield* readResponse(CliLoginApproval, response);
-  const url = `${origin}/?${cliLoginQuery}=${id}`;
+  const url = `${origin}${cliConnectionPage}?${cliLoginQuery}=${id}`;
   yield* Console.log(
     `Open ${url}\nCheck that the code in your browser matches ${code}, then choose Connect CLI.`,
   );

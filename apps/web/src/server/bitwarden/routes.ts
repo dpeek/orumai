@@ -48,6 +48,13 @@ import {
 } from "./tokens.ts";
 import * as Wire from "./wire.ts";
 
+import {
+  escapeHtml,
+  readConnectionAccount,
+  renderConnectionPage,
+} from "../connection-page.ts";
+import { vaultPath, workspacePath } from "@orumai/core";
+
 const connectorScript = "/identity/oneapp-connector.js";
 const ciphersPath = "/api/ciphers";
 const cipherItemPath =
@@ -69,20 +76,21 @@ export const isBitwardenPath = (path: string) =>
   isManagementPath(path) ||
   isAttachmentPath(path);
 
-const html = (body: string, status = 200, form = false) =>
-  new Response(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect Bitwarden to Orumai</title><main>${body}</main></html>`,
-    {
-      status,
-      headers: {
-        ...privateHeaders,
-        "content-type": "text/html; charset=utf-8",
-        "referrer-policy": form ? "same-origin" : "no-referrer",
-        "content-security-policy":
-          "default-src 'none'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-      },
+const html = (
+  page: Parameters<typeof renderConnectionPage>[0],
+  status = 200,
+  form = false,
+) =>
+  new Response(renderConnectionPage(page), {
+    status,
+    headers: {
+      ...privateHeaders,
+      "content-type": "text/html; charset=utf-8",
+      "referrer-policy": form ? "same-origin" : "no-referrer",
+      "content-security-policy":
+        "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
-  );
+  });
 const redirect = (location: URL) =>
   new Response(null, {
     status: 303,
@@ -213,10 +221,18 @@ const authorize = async (
 
     const browser = await browserIdentity();
     if (!browser) return redirect(bitwardenSignInUrl(url));
-    const vault = await readPersonalVault(env.DB, browser.ownerId);
+    const [vault, account] = await Promise.all([
+      readPersonalVault(env.DB, browser.ownerId),
+      readConnectionAccount(env.DB, browser.ownerId),
+    ]);
     if (!vault)
       return html(
-        "<h1>Vault setup required</h1><p>This Orumai account does not have a personal vault yet.</p>",
+        {
+          title: "Set up your vault",
+          account,
+          content: `<p>Create your Orumai vault, then restart the connection from Bitwarden.</p>
+          <a class="connection-button connection-primary" href="${vaultPath}">Open Vault</a>`,
+        },
         409,
       );
     const consent = randomSecret();
@@ -229,9 +245,26 @@ const authorize = async (
       challenge,
       await digest(consent),
     );
+    const client =
+      clientId === "desktop" ? "Bitwarden Desktop" : "the Bitwarden extension";
     return html(
-      `<h1>Connect Bitwarden to Orumai</h1><form method="post" action="${bitwardenAuthorizePath}">
-      <input type="hidden" name="approval" value="${consent}"><button type="submit">Connect vault</button></form>`,
+      {
+        title: `Connect ${client}`,
+        account,
+        content: `
+        <section aria-labelledby="connection-permissions">
+          <h2 id="connection-permissions">Requested access</h2>
+          <ul class="connection-permissions">
+            <li>Read and edit your encrypted vault items. Your vault unlocks in Bitwarden.</li>
+          </ul>
+        </section>
+        <p>After connecting, return to Bitwarden to unlock your vault.</p>
+        <form class="connection-actions" method="post" action="${bitwardenAuthorizePath}">
+          <input type="hidden" name="approval" value="${consent}">
+          <a class="connection-button connection-secondary" href="${workspacePath}">Cancel</a>
+          <button class="connection-button connection-primary" type="submit">Connect vault</button>
+        </form>`,
+      },
       200,
       true,
     );
@@ -252,7 +285,11 @@ const authorize = async (
   );
   if (!approval)
     return html(
-      "<h1>Start a new Bitwarden sign-in</h1><p>This approval has expired or already been used. Open Bitwarden and select Use single sign-on again.</p>",
+      {
+        title: "Start a new Bitwarden sign-in",
+        content:
+          "<p>This approval has expired or already been used. Open Bitwarden and select Use single sign-on again.</p>",
+      },
       400,
     );
   const callback = callbackFor(env.APP_ORIGIN, approval.clientId);
@@ -260,10 +297,10 @@ const authorize = async (
   callback.searchParams.set("state", approval.state);
   if (approval.clientId === "browser") return redirect(callback);
   // A direct click lets the browser hand off the external URL after the POST.
-  const href = callback.href.replaceAll("&", "&amp;");
-  return html(
-    `<h1>Finish signing in to Bitwarden</h1><p><a href="${href}">Open Bitwarden</a></p>`,
-  );
+  return html({
+    title: "Finish signing in to Bitwarden",
+    content: `<p><a href="${escapeHtml(callback.href)}" class="connection-button connection-primary">Open Bitwarden</a></p>`,
+  });
 };
 
 const token = async (request: Request, env: WorkerEnv) => {
@@ -359,9 +396,10 @@ export const bitwardenFetch = async (
   if (path === bitwardenConnectorPath || path === connectorScript) {
     if (request.method !== "GET") return error("method_not_allowed", 405);
     return path === bitwardenConnectorPath
-      ? html(
-          `<p>Return to the Bitwarden extension.</p><script src="${connectorScript}"></script>`,
-        )
+      ? html({
+          title: "Return to Bitwarden",
+          content: `<p>Finish signing in from the Bitwarden extension.</p><script src="${connectorScript}"></script>`,
+        })
       : new Response(connector, {
           headers: {
             ...privateHeaders,

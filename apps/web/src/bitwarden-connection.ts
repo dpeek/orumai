@@ -1,12 +1,17 @@
 export const bitwardenAuthorizePath = "/identity/connect/authorize";
 export const bitwardenTokenPath = "/identity/connect/token";
 export const bitwardenConnectorPath = "/sso-connector.html";
+export const bitwardenSignInPath = "/connect/bitwarden";
 export const bitwardenSignInQuery = "connectBitwarden";
 
 const ssoFragment = "#/sso?";
 
 export const authorizationFromFragment = (url: URL) => {
-  if (url.pathname !== "/" || !url.hash.startsWith(ssoFragment)) return null;
+  if (
+    (url.pathname !== "/" && url.pathname !== bitwardenSignInPath) ||
+    !url.hash.startsWith(ssoFragment)
+  )
+    return null;
   const input = new URLSearchParams(url.hash.slice(ssoFragment.length));
   const params = new URLSearchParams({
     client_id: input.get("clientId") ?? "",
@@ -21,8 +26,7 @@ export const authorizationFromFragment = (url: URL) => {
 };
 
 export const bitwardenSignInUrl = (requestUrl: URL) => {
-  const handoff = new URL("/", requestUrl.origin);
-  handoff.searchParams.set(bitwardenSignInQuery, "1");
+  const handoff = new URL(bitwardenSignInPath, requestUrl.origin);
   const params = new URLSearchParams({
     clientId: requestUrl.searchParams.get("client_id") ?? "",
     redirectUri: requestUrl.searchParams.get("redirect_uri") ?? "",

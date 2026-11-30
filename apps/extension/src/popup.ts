@@ -2,8 +2,8 @@ import { appName, defaultServerUrl, workspacePath } from "@orumai/core";
 import { currentExtensionPath } from "@orumai/core/extension-auth";
 import { linksPath, SaveLink } from "@orumai/core/links";
 import { alert, button } from "@orumai/ui";
-import { Effect, Schema } from "effect";
-import { Command, Runtime, type Update } from "foldkit";
+import { Effect, Queue, Schema, Stream } from "effect";
+import { Command, Mount, Runtime, type Update } from "foldkit";
 import type { Document, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
@@ -15,7 +15,12 @@ import {
 } from "./access.ts";
 import { mountVaultPopup } from "./vault.ts";
 
-const Status = Schema.Literals(["disconnected", "pending", "connected"]);
+const Status = Schema.Literals([
+  "disconnected",
+  "pending",
+  "connected",
+  "links-only",
+]);
 const Model = Schema.Struct({
   status: Schema.NullOr(Status),
   busy: Schema.Boolean,
@@ -41,6 +46,23 @@ type Message = typeof Message.Type;
 const failed = (error: string) => () =>
   Effect.succeed(Message.Failed({ error }));
 const validLink = Schema.is(SaveLink);
+
+const MountVault = Mount.defineStream("MountExtensionVault", {
+  messages: [Message.LostAccess],
+  execute: ({ element }) =>
+    element instanceof HTMLElement
+      ? Stream.callback<typeof Message.LostAccess.Type>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              mountVaultPopup(element, () => {
+                Queue.offerUnsafe(queue, Message.LostAccess());
+              }),
+            ),
+            (unmount) => Effect.sync(unmount),
+          ),
+        )
+      : Stream.empty,
+});
 
 const Check = Command.define("CheckExtensionAccess", {
   args: {},
@@ -89,7 +111,7 @@ const Save = Command.define("SaveCurrentTab", {
         signal,
       );
       if (response.status === 401) {
-        await clearConnection();
+        await clearConnection(connection.id);
         return Message.LostAccess();
       }
       if (response.status !== 201) throw new Error("Save failed");
@@ -118,8 +140,8 @@ const Disconnect = Command.define("DisconnectExtension", {
         );
         if (response.status !== 204 && response.status !== 401)
           throw new Error("Disconnect failed");
+        await clearConnection(connection.id);
       }
-      await clearConnection();
       return Message.Disconnected();
     }).pipe(Effect.catch(failed("Could not disconnect. Try again."))),
 });
@@ -175,62 +197,82 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
       h,
     );
 
+  const connected =
+    model.status === "connected" || model.status === "links-only";
   return {
     title: appName,
     body: h.div(
-      [h.Class("link-actions")],
+      [],
       [
         ...(model.status === "connected"
           ? [
-              action("Save this tab", Message.ClickedSave()),
-              h.div(
-                [h.Class("actions")],
+              h.section(
                 [
-                  h.a(
-                    [
-                      h.Href(new URL(workspacePath, defaultServerUrl).href),
-                      h.Target("_blank"),
-                      h.Rel("noopener noreferrer"),
-                    ],
-                    ["Open Orumai"],
-                  ),
-                  action("Disconnect", Message.ClickedDisconnect(), true),
+                  h.Id("vault-root"),
+                  h.AriaLabelledBy("vault-popup-heading"),
+                  h.OnMount(MountVault()),
                 ],
+                [],
               ),
             ]
-          : model.status === "disconnected"
-            ? [action("Connect to save links", Message.ClickedConnect(), true)]
-            : model.status === "pending"
+          : []),
+        h.div(
+          [
+            h.Class(
+              connected ? "link-actions connected-actions" : "link-actions",
+            ),
+          ],
+          [
+            ...(connected
               ? [
-                  h.p([], ["Approve the connection in the Orumai tab."]),
-                  action("Check connection", Message.ClickedCheck()),
+                  action("Save this tab", Message.ClickedSave()),
+                  h.div(
+                    [h.Class("actions")],
+                    [
+                      h.a(
+                        [
+                          h.Href(new URL(workspacePath, defaultServerUrl).href),
+                          h.Target("_blank"),
+                          h.Rel("noopener noreferrer"),
+                        ],
+                        ["Open Orumai"],
+                      ),
+                      action("Disconnect", Message.ClickedDisconnect(), true),
+                    ],
+                  ),
                 ]
-              : model.busy
-                ? [h.p([h.Role("status")], ["Checking connection…"])]
-                : [action("Retry", Message.ClickedCheck())]),
-        alert(
-          {
-            message: model.notice || null,
-            severity: "success",
-            announcement: "status",
-          },
-          h,
-        ),
-        alert(
-          {
-            message: model.error || null,
-            severity: "error",
-            announcement: "alert",
-          },
-          h,
+              : model.status === "disconnected"
+                ? [action("Connect extension", Message.ClickedConnect())]
+                : model.status === "pending"
+                  ? [
+                      h.p([], ["Approve the connection in the Orumai tab."]),
+                      action("Check connection", Message.ClickedCheck()),
+                    ]
+                  : model.busy
+                    ? [h.p([h.Role("status")], ["Checking connection…"])]
+                    : [action("Retry", Message.ClickedCheck())]),
+            alert(
+              {
+                message: model.notice || null,
+                severity: "success",
+                announcement: "status",
+              },
+              h,
+            ),
+            alert(
+              {
+                message: model.error || null,
+                severity: "error",
+                announcement: "alert",
+              },
+              h,
+            ),
+          ],
         ),
       ],
     ),
   };
 };
-
-const vaultRoot = document.getElementById("vault-root");
-if (vaultRoot) mountVaultPopup(vaultRoot);
 
 Runtime.run(
   Runtime.makeApplication({

@@ -7,23 +7,13 @@ import {
 import "./mail-editor.ts";
 import "./markdown-editor.ts";
 import * as PushSettings from "./push-settings.ts";
-import {
-  clearPushAfterSignOut,
-  registerServiceWorker,
-} from "./push-browser.ts";
-import {
-  authorizationFromFragment,
-  bitwardenSignInQuery,
-} from "./bitwarden-connection.ts";
+import { registerServiceWorker } from "./push-browser.ts";
 import { appName, vaultPath, workspacePath } from "@orumai/core";
 import {
-  alert,
   button,
   calendarIconPaths,
   CommandMenu,
   Dialog,
-  field,
-  input,
   item,
   itemGroup,
   linkIconPaths,
@@ -36,7 +26,6 @@ import {
   taskIconPaths,
   uploadIconPaths,
 } from "@orumai/ui";
-import * as Client from "@yielded/auth/Client";
 import { Effect, Option, Schedule, Schema, Stream } from "effect";
 import {
   Command,
@@ -52,16 +41,16 @@ import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountSettings from "./account-settings.ts";
 import * as AdminSettings from "./admin-settings.ts";
-import { Account, AuthApi, instanceOwnerId } from "./auth-contract.ts";
+import { Account, instanceOwnerId } from "./auth-contract.ts";
+import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
+import { legacyConnectionTarget } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import {
   calendarListPath,
   CalendarRoute,
   calendarRouteFor,
 } from "./calendar-contract.ts";
-import * as CliLogin from "./cli-login.ts";
 import * as ConnectedClients from "./connected-clients.ts";
-import * as ExtensionAccess from "./extension-access.ts";
 import * as Home from "./home.ts";
 import * as Inbox from "./inbox.ts";
 import {
@@ -75,10 +64,8 @@ import * as Links from "./links.ts";
 import { linksPage } from "./links-client.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
-import { mcpAuthorizePath, mcpLoginQuery } from "./mcp-access-contract.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
-import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import * as People from "./people.ts";
 import {
   ContactsRoute,
@@ -189,8 +176,6 @@ const Model = Schema.Struct({
   notifications: Notifications.Model,
   reloadDialog: Dialog.Model,
   connectedClients: ConnectedClients.Model,
-  cliLogin: Schema.NullOr(CliLogin.Model),
-  extensionAccess: ExtensionAccess.Model,
   pending: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
 });
@@ -239,19 +224,11 @@ const Message = defineMessageUnion({
   ConfirmedReload: {},
   GotConnectedClientsMessage: { message: ConnectedClients.Message },
   GotTagSettingsMessage: { message: TagSettings.Message },
-  GotCliLoginMessage: { message: CliLogin.Message },
-  GotExtensionAccessMessage: { message: ExtensionAccess.Message },
   RequestFailed: { error: Schema.String },
 });
 type Message = typeof Message.Type;
 
-const AuthClient = Client.make(AuthApi, { baseUrl: window.location.origin });
 const initialUrl = new URL(window.location.href);
-const bitwardenAuthorization = authorizationFromFragment(initialUrl);
-const connectingBitwarden =
-  bitwardenAuthorization !== null &&
-  initialUrl.searchParams.get(bitwardenSignInQuery) === "1";
-const connectingMcp = initialUrl.searchParams.get(mcpLoginQuery) === "1";
 const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
 ) => Message.GotAccountSettingsMessage({ message });
@@ -417,25 +394,6 @@ const foldTagSettings = (
     foldOutMessage: () => (model) =>
       update(model, Message.LoadedAccount({ account: null })),
   })(parent, message);
-const toCliLoginMessage = (message: typeof CliLogin.Message.Type) =>
-  Message.GotCliLoginMessage({ message });
-const foldCliLogin = Update.foldChild({
-  update: CliLogin.update,
-  read: (model: Model) => Option.fromNullishOr(model.cliLogin),
-  write: (model, cliLogin) => ({ ...model, cliLogin }),
-  toParentMessage: toCliLoginMessage,
-});
-const toExtensionAccessMessage = (
-  message: typeof ExtensionAccess.Message.Type,
-) => Message.GotExtensionAccessMessage({ message });
-const foldExtensionAccess = Update.foldChild({
-  update: ExtensionAccess.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.extensionAccess) : Option.none(),
-  write: (model, extensionAccess) => ({ ...model, extensionAccess }),
-  toParentMessage: toExtensionAccessMessage,
-});
-
 const applyNotification = (
   model: Model,
   outcome: Inbox.OutMessage,
@@ -542,7 +500,7 @@ const foldHome = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 const refreshHome = (model: Model) =>
-  model.page === "home" && isOwner(model) && !isApproval(model)
+  model.page === "home" && isOwner(model)
     ? foldHome(model, Home.Message.RefreshRequested())
     : { model };
 const foldLinksFeature = Update.foldChild({
@@ -845,13 +803,6 @@ const canonicalMailNavigation = (url: Url.Url, route: Model["mailRoute"]) => {
   }
 };
 
-const readAccount = Effect.tryPromise(async () => {
-  const response = await fetch("/api/me", { cache: "no-store" });
-  if (response.status === 401) return null;
-  if (!response.ok) throw new Error("Account request failed");
-  return Schema.decodeUnknownSync(Account)(await response.json());
-});
-
 const LoadAccount = Command.define("LoadAccount", {
   args: {},
   messages: [Message.LoadedAccount, Message.SessionCheckFailed],
@@ -866,46 +817,9 @@ const SignIn = Command.define("SignIn", {
   args: {},
   messages: [Message.LoadedAccount, Message.RequestFailed],
   execute: () =>
-    Effect.gen(function* () {
-      const form = document.getElementById("sign-in");
-      if (!(form instanceof HTMLFormElement)) {
-        return Message.RequestFailed({
-          error: "Could not read the sign-in form.",
-        });
-      }
-
-      // Keep the password out of Foldkit messages, state, and command arguments.
-      const values = new FormData(form);
-      form.reset();
-      const email = values.get("email");
-      const password = values.get("password");
-      if (typeof email !== "string" || typeof password !== "string") {
-        return Message.RequestFailed({
-          error: "Enter your email and password.",
-        });
-      }
-
-      const client = yield* AuthClient;
-      yield* client.auth.signIn({ email, password });
-      const account = yield* readAccount;
-      if (account && connectingMcp) window.location.replace(mcpAuthorizePath);
-      return account
-        ? Message.LoadedAccount({ account })
-        : Message.RequestFailed({
-            error: "Could not start a session. Try again.",
-          });
-    }).pipe(
-      Effect.provide(AuthClient.layerFetch),
-      Effect.catch((error) =>
-        Effect.succeed(
-          Message.RequestFailed({
-            error:
-              error._tag === "PasswordRejected"
-                ? "Email or password is incorrect."
-                : "Could not sign in. Try again.",
-          }),
-        ),
-      ),
+    signIn.pipe(
+      Effect.map((account) => Message.LoadedAccount({ account })),
+      Effect.catch((error) => Effect.succeed(Message.RequestFailed({ error }))),
     ),
 });
 
@@ -913,27 +827,11 @@ const SignOut = Command.define("SignOut", {
   args: {},
   messages: [Message.LoadedAccount, Message.RequestFailed],
   execute: () =>
-    Effect.gen(function* () {
-      const client = yield* AuthClient;
-      yield* client.auth.signOut();
-      yield* Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore);
-      return Message.LoadedAccount({ account: null });
-    }).pipe(
-      Effect.provide(AuthClient.layerFetch),
-      Effect.catch(() =>
-        Effect.succeed(
-          Message.RequestFailed({ error: "Could not sign out. Try again." }),
-        ),
-      ),
+    signOut.pipe(
+      Effect.as(Message.LoadedAccount({ account: null })),
+      Effect.catch((error) => Effect.succeed(Message.RequestFailed({ error }))),
     ),
 });
-
-const isApproval = (model: Model) =>
-  connectingBitwarden ||
-  connectingMcp ||
-  model.cliLogin !== null ||
-  model.extensionAccess.approvalId !== null ||
-  model.extensionAccess.approved;
 
 const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
   if (model.page === "home") return { model };
@@ -977,7 +875,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     { active: Schema.Boolean },
     {
       modelToDependencies: (model) => ({
-        active: model.account !== null && !isApproval(model),
+        active: model.account !== null,
       }),
       dependenciesToStream: ({ active }) =>
         active
@@ -1017,9 +915,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       modelToDependencies: (model) => ({
         isOwner: isOwner(model),
         generation:
-          model.account !== null && !isApproval(model)
-            ? model.notifications.generation
-            : null,
+          model.account !== null ? model.notifications.generation : null,
       }),
       dependenciesToStream: ({ generation, isOwner }) =>
         generation !== null
@@ -1064,7 +960,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       modelToDependencies: (model) => ({
         active:
           model.account !== null &&
-          !isApproval(model) &&
           (model.page === "home" ||
             model.page === "tasks" ||
             model.page === "files" ||
@@ -1145,7 +1040,7 @@ const loadPage = (
   model: Model,
   previousPage?: Page,
 ): Update.Return<Model, Message> => {
-  if (!model.account || isApproval(model)) return { model };
+  if (!model.account) return { model };
   if (!isOwner(model)) {
     const path = !AppNavigation.pilotPages.has(model.page)
       ? tasksPath
@@ -1280,8 +1175,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     notifications: Notifications.init(),
     reloadDialog: Dialog.init({ id: reloadDialogId }),
     connectedClients: ConnectedClients.initial,
-    cliLogin: CliLogin.initial(),
-    extensionAccess: ExtensionAccess.initial(),
     pending: false,
     error: null,
   };
@@ -1303,7 +1196,6 @@ const update = (
         request._tag === "Internal" ? Url.toString(request.url) : request.href;
       if (
         request._tag === "Internal" &&
-        !isApproval(model) &&
         pageFor(request.url.pathname) &&
         mailboxFromSearch(Option.getOrElse(request.url.search, () => "")) ===
           selectedMailbox()
@@ -1426,7 +1318,6 @@ const update = (
           },
     LoadedAccount: ({ account }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
-      const cliLogin = CliLogin.initial();
       const next: Model = {
         page: model.page,
         navigation: AppNavigation.init(),
@@ -1465,20 +1356,11 @@ const update = (
           ...ConnectedClients.initial,
           allowBitwarden: account?.id === instanceOwnerId,
         },
-        cliLogin,
-        extensionAccess: ExtensionAccess.initial(),
         pending: false,
         error: null,
       };
-      if (account?.id === instanceOwnerId && connectingBitwarden)
-        return {
-          model: next,
-          commands: [Navigate({ href: bitwardenAuthorization, mode: "load" })],
-        };
-      if (account && cliLogin)
-        return foldCliLogin(next, CliLogin.Message.Requested());
       const result = loadPage(next);
-      if (!account || !isOwner(next) || isApproval(next)) return result;
+      if (!account || !isOwner(next)) return result;
       const unread = foldInbox(result.model, Inbox.Message.RefreshedUnread());
       return {
         model: unread.model,
@@ -1815,7 +1697,6 @@ const update = (
     },
     OpenedCreationMenu: () =>
       model.account &&
-      !isApproval(model) &&
       !model.creationMenu &&
       model.pendingCreateAction === null &&
       !creationEditor(model)
@@ -2121,9 +2002,6 @@ const update = (
     GotConnectedClientsMessage: ({ message }) =>
       foldConnectedClients(model, message),
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
-    GotCliLoginMessage: ({ message }) => foldCliLogin(model, message),
-    GotExtensionAccessMessage: ({ message }) =>
-      foldExtensionAccess(model, message),
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
@@ -2343,80 +2221,6 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
-const signInView = (model: Model, h: HtmlBuilder<Message>) =>
-  h.form(
-    [h.Id("sign-in"), h.Method("post"), h.OnSubmit(Message.SubmittedSignIn())],
-    [
-      ...(model.cliLogin
-        ? [h.p([], ["Sign in to connect the Orumai CLI."])]
-        : model.extensionAccess.approvalId
-          ? [h.p([], ["Sign in to connect the Orumai extension."])]
-          : []),
-      field(
-        "Email",
-        input(
-          [
-            h.Id("email"),
-            h.Name("email"),
-            h.Type("email"),
-            h.Autocomplete("username"),
-            h.Required(true),
-          ],
-          h,
-        ),
-        h,
-      ),
-      field(
-        "Password",
-        input(
-          [
-            h.Id("password"),
-            h.Name("password"),
-            h.Type("password"),
-            h.Autocomplete("current-password"),
-            h.Required(true),
-          ],
-          h,
-        ),
-        h,
-      ),
-      alert(
-        { message: model.error, severity: "error", announcement: "alert" },
-        h,
-      ),
-      button(
-        {
-          type: "submit",
-          disabled: model.pending,
-          focusableWhenDisabled: true,
-          children: [model.pending ? "Signing in…" : "Sign in"],
-        },
-        h,
-      ),
-      h.a([h.Href(forgotPasswordPage)], ["Forgot password?"]),
-    ],
-  );
-
-const approvalView = (model: Model, h: HtmlBuilder<Message>) => {
-  if (connectingBitwarden && !isOwner(model))
-    return h.p([], ["Bitwarden access is unavailable for this account."]);
-  if (connectingMcp)
-    return h.a([h.Href(mcpAuthorizePath)], ["Continue to MCP approval"]);
-  if (model.cliLogin)
-    return h.submodel({
-      slotId: "cli-login",
-      view: CliLogin.view,
-      model: model.cliLogin,
-      toParentMessage: toCliLoginMessage,
-    });
-  return h.submodel({
-    slotId: "extension-access",
-    view: ExtensionAccess.view,
-    model: model.extensionAccess,
-    toParentMessage: toExtensionAccessMessage,
-  });
-};
-
 const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   if (model.sessionCheck === "checking") {
     return {
@@ -2443,29 +2247,22 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       ),
     };
   }
-  const error = h.p([h.Role("alert")], [model.error ?? ""]);
-  if (!model.account || isApproval(model)) {
+  if (!model.account) {
     return {
       title: appName,
       body: h.main(
         [h.Class("standalone")],
         [
           h.h1([], [appName]),
-          ...(connectingBitwarden && !model.account
-            ? [h.p([], ["Sign in to connect Bitwarden to Orumai."])]
-            : []),
-          ...(connectingMcp && !model.account
-            ? [h.p([], ["Sign in to connect Codex to Orumai."])]
-            : []),
           ...(model.signInNotice
             ? [h.p([h.Role("status")], [model.signInNotice])]
             : []),
-          model.account ? approvalView(model, h) : signInView(model, h),
-          ...(model.account ? [error] : []),
+          signInView(model, Message.SubmittedSignIn(), h),
         ],
       ),
     };
   }
+  const error = h.p([h.Role("alert")], [model.error ?? ""]);
   const title = {
     home: "Home",
     links: "Links",
@@ -2787,13 +2584,7 @@ const updateWithTheme = (model: Model, message: Message) => {
   return result;
 };
 
-// Extension and Bitwarden approvals can arrive in fragments that the Worker never sees.
-const rootHandoff =
-  initialUrl.pathname === "/" &&
-  (connectingBitwarden ||
-    connectingMcp ||
-    CliLogin.initial() !== null ||
-    ExtensionAccess.initial().approvalId !== null);
+const connectionTarget = legacyConnectionTarget(initialUrl);
 
 const showPageNotFound = () => {
   document.title = `Page not found · ${appName}`;
@@ -2808,11 +2599,11 @@ const showPageNotFound = () => {
   document.getElementById("root")?.append(main);
 };
 
-if (bitwardenAuthorization && !connectingBitwarden) {
-  window.location.replace(bitwardenAuthorization);
+if (connectionTarget) {
+  window.location.replace(connectionTarget);
 } else if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
-} else if (pageFor(initialUrl.pathname) || rootHandoff) {
+} else if (pageFor(initialUrl.pathname)) {
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);
   if (window.isSecureContext && "serviceWorker" in navigator)

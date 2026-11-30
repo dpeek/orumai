@@ -24,7 +24,7 @@ it("allows login without a server flag and advertises the default origin", () =>
   const help = Bun.spawnSync([...command, "--help"], { stderr: "pipe" });
 
   expect(help.exitCode).toBe(0);
-  expect(help.stdout.toString()).toContain("https://app.dpeek.com");
+  expect(help.stdout.toString()).toContain("https://orumai.app");
   expect(help.stdout.toString()).not.toContain("--manual-token");
 
   const browserLogin = Bun.spawnSync(

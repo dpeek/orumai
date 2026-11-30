@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isWorkspacePath } from "@orumai/core";
 import { defineConfig } from "vite";
 import { stylexOptions } from "../../scripts/stylex-options.ts";
+import { connectionPages } from "./src/connection-routes.ts";
 
 const pdfPackage = JSON.parse(
   readFileSync(new URL(import.meta.resolve("pdfjs-dist/package.json")), "utf8"),
@@ -41,15 +42,19 @@ export default defineConfig({
           const pathname = request.url?.split("?")[0];
           if (
             pathname &&
-            isWorkspacePath(pathname) &&
+            (isWorkspacePath(pathname) ||
+              pathname === "/connect" ||
+              connectionPages.includes(pathname)) &&
             (request.method === "GET" || request.method === "HEAD")
           ) {
-            request.url = "/index.html";
+            request.url = isWorkspacePath(pathname)
+              ? "/index.html"
+              : "/connect.html";
             return next();
           }
-          if (pathname === "/mcp-consent.css") {
+          if (pathname === "/connection-page.css") {
             // Let Vite resolve the shared theme import before serving CSS.
-            request.url = "/src/mcp-consent.css?direct";
+            request.url = "/src/connection-page.css?direct";
             return next();
           }
           if (pathname !== `/pdf.worker-${pdfPackage.version}.mjs`)

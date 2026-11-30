@@ -1,9 +1,11 @@
-import { vaultPath } from "@orumai/core";
+import { vaultPath, workspacePath } from "@orumai/core";
+import { alert, button } from "@orumai/ui";
 import {
   ExtensionApproval,
   ExtensionRequestId,
   extensionAccessPath,
   extensionApprovalHash,
+  extensionConnectionHash,
   extensionId,
   ExtensionScope,
   vaultExtensionApprovalHash,
@@ -15,21 +17,29 @@ import { linksPage } from "./links-client.ts";
 
 export const Model = Schema.Struct({
   approvalId: Schema.NullOr(ExtensionRequestId),
-  scope: ExtensionScope,
+  scope: Schema.NullOr(ExtensionScope),
   approved: Schema.Boolean,
   pending: Schema.Boolean,
   error: Schema.String,
 });
 type Model = typeof Model.Type;
 
-export function initial(): Model {
-  const hash = window.location.hash;
-  const vault = hash.startsWith(vaultExtensionApprovalHash);
-  const prefix = vault ? vaultExtensionApprovalHash : extensionApprovalHash;
-  const id = hash.startsWith(prefix) ? hash.slice(prefix.length) : null;
+export function initial(url: URL): Model {
+  const hash = url.hash;
+  const prefix = [
+    extensionConnectionHash,
+    extensionApprovalHash,
+    vaultExtensionApprovalHash,
+  ].find((candidate) => hash.startsWith(candidate));
+  const id = prefix ? hash.slice(prefix.length) : null;
   return {
     approvalId: Schema.is(ExtensionRequestId)(id) ? id : null,
-    scope: vault ? "vault-read" : "links",
+    scope:
+      prefix === vaultExtensionApprovalHash
+        ? "vault-read"
+        : prefix === extensionApprovalHash
+          ? "links"
+          : null,
     approved: false,
     pending: false,
     error: "",
@@ -37,7 +47,7 @@ export function initial(): Model {
 }
 
 export const Message = defineMessageUnion({
-  RequestedApproval: {},
+  RequestedApproval: { scope: ExtensionScope },
   Approved: {},
   Failed: { error: Schema.String },
 });
@@ -52,6 +62,7 @@ const Approve = Command.define("ApproveChromeExtension", {
   messages: [Message.Approved, Message.Failed],
   execute: ({ id, scope }) =>
     Effect.tryPromise(async (signal) => {
+      const hash = window.location.hash;
       const runtime =
         typeof chrome === "undefined" ? undefined : chrome.runtime;
       if (!runtime?.sendMessage)
@@ -97,11 +108,7 @@ const Approve = Command.define("ApproveChromeExtension", {
         });
       if (response.status !== 204)
         throw new Error("Could not approve the extension");
-      const prefix =
-        scope === "vault-read"
-          ? vaultExtensionApprovalHash
-          : extensionApprovalHash;
-      if (window.location.hash === prefix + id)
+      if (window.location.hash === hash)
         window.history.replaceState(
           null,
           "",
@@ -120,12 +127,14 @@ const Approve = Command.define("ApproveChromeExtension", {
 export const update = (model: Model, message: Message) => {
   const pending = { ...model, pending: true, error: "" };
   return Message.match<Update.Return<Model, Message>>(message, {
-    RequestedApproval: () =>
+    RequestedApproval: ({ scope }) =>
       model.pending || !model.approvalId
         ? { model }
         : {
             model: pending,
-            commands: [Approve({ id: model.approvalId, scope: model.scope })],
+            commands: [
+              Approve({ id: model.approvalId, scope: model.scope ?? scope }),
+            ],
           },
     Approved: () => ({
       model: { ...model, approvalId: null, approved: true, pending: false },
@@ -134,59 +143,86 @@ export const update = (model: Model, message: Message) => {
   });
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
-  const vault = model.scope === "vault-read";
-  const button = (label: string, message: Message) =>
-    h.button(
-      [h.Type("button"), h.Disabled(model.pending), h.OnClick(message)],
-      [label],
-    );
-  return h.section(
-    [h.Id("extension-access")],
-    [
-      h.h2(
+type ViewInputs = { scope: typeof ExtensionScope.Type };
+
+export const view = Submodel.defineView<Model, Message, ViewInputs>(
+  (model, { scope }, h) => {
+    const canSave = scope !== "vault-read";
+    const canReadVault = scope !== "links";
+    if (model.approved)
+      return h.div(
         [],
         [
-          vault
-            ? "Connect the Orumai extension to your vault"
-            : "Connect the Orumai extension",
+          h.p(
+            [h.Role("status")],
+            ["Extension connected. Return to Chrome to use it."],
+          ),
+          h.a(
+            [h.Href(scope === "vault-read" ? vaultPath : linksPage)],
+            [scope === "vault-read" ? "Open Vault" : "Open Links"],
+          ),
         ],
-      ),
-      ...(model.approvalId
-        ? [
-            h.p(
-              [],
+      );
+    return h.div(
+      [],
+      [
+        h.section(
+          [h.AriaLabelledBy("connection-permissions")],
+          [
+            h.h2([h.Id("connection-permissions")], ["Requested access"]),
+            h.ul(
+              [h.Class("connection-permissions")],
               [
-                vault
-                  ? "Allow this Chrome extension to read encrypted login records. Unlocking and matching happen in Chrome. You can revoke access in Settings under Connected clients."
-                  : "Allow this Chrome extension to save links to your account until you revoke access.",
+                ...(canSave
+                  ? [h.li([], ["Save links to your Orumai account."])]
+                  : []),
+                ...(canReadVault
+                  ? [
+                      h.li(
+                        [],
+                        [
+                          "Read encrypted vault logins. Unlocking and matching happen in Chrome.",
+                        ],
+                      ),
+                    ]
+                  : []),
               ],
             ),
-            button(
-              vault ? "Allow read-only vault access" : "Connect",
-              Message.RequestedApproval(),
-            ),
-          ]
-        : []),
-      h.p(
-        [h.Role("status")],
-        [
-          model.approved
-            ? vault
-              ? "Vault access approved. Reopen the extension on the tab you want to sign in to."
-              : "Extension connected. You can return to the tab you want to save."
-            : "",
-        ],
-      ),
-      h.p([h.Role("alert")], [model.error]),
-      ...(model.approved
-        ? [
+          ],
+        ),
+        h.p([], ["You can revoke access in Settings under Clients."]),
+        alert(
+          { message: model.error, severity: "error", announcement: "alert" },
+          h,
+        ),
+        h.div(
+          [h.Class("connection-actions")],
+          [
             h.a(
-              [h.Href(vault ? vaultPath : linksPage)],
-              [vault ? "Open Vault" : "Back to Links"],
+              [
+                h.Href(workspacePath),
+                h.Class("connection-button connection-secondary"),
+              ],
+              ["Cancel"],
             ),
-          ]
-        : []),
-    ],
-  );
-});
+            button(
+              {
+                disabled: model.pending,
+                focusableWhenDisabled: true,
+                onClick: Message.RequestedApproval({ scope }),
+                children: [
+                  model.pending
+                    ? "Connecting…"
+                    : scope === "vault-read"
+                      ? "Connect vault"
+                      : "Connect extension",
+                ],
+              },
+              h,
+            ),
+          ],
+        ),
+      ],
+    );
+  },
+);

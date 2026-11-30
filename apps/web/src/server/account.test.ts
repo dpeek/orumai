@@ -1,3 +1,5 @@
+import { authorizationFromFragment } from "../bitwarden-connection.ts";
+import { connectionPages } from "../connection-routes.ts";
 import {
   disablePilotPath,
   invitationsPath,
@@ -23,7 +25,12 @@ import {
   taskRunnerMcpPath,
   taskRunnerScopes,
 } from "@orumai/core/cli-auth";
-import { extensionAccessPath, digestSecret } from "@orumai/core/extension-auth";
+import {
+  currentExtensionPath,
+  digestSecret,
+  extensionAccessPath,
+  extensionScopeHeader,
+} from "@orumai/core/extension-auth";
 import {
   linkPath,
   linksPath,
@@ -194,8 +201,8 @@ import { generateVAPIDKeys } from "web-push";
 const email = "owner@example.net";
 const password = "p".repeat(43);
 const productionBindings = {
-  APP_ORIGIN: "https://app.dpeek.com",
-  APP_ALIAS_ORIGIN: "https://orumai.app",
+  APP_ORIGIN: "https://orumai.app",
+  APP_ALIAS_ORIGIN: "https://app.dpeek.com",
   EMAIL_FROM: "team@orumai.app",
 };
 const productionOrigins = [
@@ -2774,6 +2781,19 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   });
 });
 
+it("serves connection pages as private browser documents", async () => {
+  using sqlite = new Database(":memory:");
+  const { request } = await setup(sqlite);
+  for (const path of connectionPages) {
+    const page = await request(path, {});
+    expect(page.status).toBe(200);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(page.headers.get("x-frame-options")).toBe("DENY");
+    expect((await request(path, { method: "POST" })).status).toBe(405);
+  }
+});
+
 testOnHosts("checks workspace socket origin", async (origin) => {
   using sqlite = new Database(":memory:");
   const otherOrigin =
@@ -3539,9 +3559,13 @@ it("allows the owner to delete and recover stored mail before automatic expiry",
   ).toBe(400);
 });
 
-it("issues scoped CLI tokens and applies read and write scopes to the Links API", async () => {
+testOnHosts("scopes CLI tokens and extension grants", async (origin) => {
   using sqlite = new Database(":memory:");
-  const { call, request, signIn, cookies } = await setup(sqlite);
+  const { call, request, signIn, cookies } = await setup(
+    sqlite,
+    productionBindings,
+    origin,
+  );
   const session = cookies(await signIn(password));
   const credential = (
     secret: string,
@@ -3624,7 +3648,7 @@ it("issues scoped CLI tokens and applies read and write scopes to the Links API"
     method: "DELETE",
     headers: {
       cookie: session,
-      origin: "https://oneapp.example",
+      origin,
       "x-effect-auth-csrf": "1",
     },
   });
@@ -3798,6 +3822,106 @@ it("requires explicit read-only extension access and projects only active encryp
     ).status,
   ).toBe(204);
   expect((await use(extensionVaultPath)).status).toBe(401);
+});
+
+it("unifies extension access and replaces only the specified legacy grants", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, request, signIn, cookies } = await setup(sqlite);
+  const session = cookies(await signIn(password));
+  const fixture = async (scope: "links" | "vault-read" | "links-and-vault") => {
+    const secret = `one_ext_${Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)))}`;
+    return {
+      secret,
+      grant: {
+        id: crypto.randomUUID(),
+        digest: await digestSecret(secret),
+        scope,
+      },
+    };
+  };
+  const links = await fixture("links");
+  const vault = await fixture("vault-read");
+  const other = await fixture("links");
+  const combined = await fixture("links-and-vault");
+  const requestWith = (
+    secret: string,
+    path: string,
+    method = "GET",
+    body?: object,
+  ) =>
+    request(path, {
+      method,
+      headers: {
+        authorization: `Bearer ${secret}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+  for (const { grant } of [links, vault, other])
+    expect((await call(extensionAccessPath, grant, session)).status).toBe(204);
+  const replaces = [links.grant.id, vault.grant.id];
+  expect(
+    (
+      await call(
+        extensionAccessPath,
+        { ...combined.grant, digest: links.grant.digest, replaces },
+        session,
+      )
+    ).status,
+  ).toBe(409);
+  for (const { secret } of [links, vault])
+    expect((await requestWith(secret, currentExtensionPath)).status).toBe(204);
+
+  expect(
+    (await call(extensionAccessPath, { ...combined.grant, replaces }, session))
+      .status,
+  ).toBe(204);
+  expect(
+    (
+      await call(
+        extensionAccessPath,
+        { ...combined.grant, replaces: [other.grant.id] },
+        session,
+      )
+    ).status,
+  ).toBe(409);
+  expect((await requestWith(other.secret, currentExtensionPath)).status).toBe(
+    204,
+  );
+  for (const { secret } of [links, vault])
+    expect((await requestWith(secret, currentExtensionPath)).status).toBe(401);
+
+  const status = await requestWith(combined.secret, currentExtensionPath);
+  expect(status.status).toBe(204);
+  expect(status.headers.get(extensionScopeHeader)).toBe("links-and-vault");
+  expect(
+    (
+      await call(
+        vaultSetupPath,
+        await createVaultSetup("combined extension fixture password", email),
+        session,
+      )
+    ).status,
+  ).toBe(201);
+  const save = () =>
+    requestWith(combined.secret, linksPath, "POST", {
+      url: "https://example.net/combined-extension",
+    });
+  expect((await save()).status).toBe(201);
+  const snapshot = await requestWith(combined.secret, extensionVaultPath);
+  expect(snapshot.status).toBe(200);
+  expect(await snapshot.json()).toMatchObject({ logins: [] });
+  expect((await requestWith(combined.secret, linksPath)).status).toBe(401);
+  expect((await requestWith(combined.secret, vaultItemsPath)).status).toBe(401);
+
+  expect(
+    (await requestWith(combined.secret, currentExtensionPath, "DELETE")).status,
+  ).toBe(204);
+  expect((await save()).status).toBe(401);
+  expect((await requestWith(combined.secret, extensionVaultPath)).status).toBe(
+    401,
+  );
 });
 
 const defaultMcpScopes = [
@@ -5015,16 +5139,25 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     id: crypto.randomUUID(),
     digest: await digestSecret(extensionSecret),
   };
-  expect(
-    (
-      await api(pilot, extensionAccessPath, "POST", {
-        ...extension,
-        scope: "vault-read",
-      })
-    ).status,
-  ).toBe(403);
+  for (const scope of ["vault-read", "links-and-vault"]) {
+    expect(
+      (await api(pilot, extensionAccessPath, "POST", { ...extension, scope }))
+        .status,
+    ).toBe(403);
+  }
   expect(
     (await api(pilot, extensionAccessPath, "POST", extension)).status,
+  ).toBe(204);
+  const ownerExtension = {
+    id: crypto.randomUUID(),
+    digest: await digestSecret(
+      `one_ext_${Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)))}`,
+    ),
+    scope: "links-and-vault",
+    replaces: [extension.id],
+  };
+  expect(
+    (await api(owner, extensionAccessPath, "POST", ownerExtension)).status,
   ).toBe(204);
   const extensionHeaders = { authorization: "Bearer " + extensionSecret };
   const extensionLink = await json<{ id: string }>(
@@ -7926,10 +8059,13 @@ testOnHosts("redeems password reset links once", async (origin) => {
   }
 });
 
-it("authorizes Bitwarden Desktop and binds its code and refresh token to the desktop client", async () => {
+testOnHosts("binds Bitwarden Desktop tokens to its client", async (origin) => {
   using sqlite = new Database(":memory:");
-  const { request, signIn, cookies } = await setup(sqlite);
-  const origin = "https://oneapp.example";
+  const { request, signIn, cookies } = await setup(
+    sqlite,
+    productionBindings,
+    origin,
+  );
   const cookie = cookies(await signIn(password));
   sqlite.run(
     `INSERT INTO personal_vaults (id, owner_id, kdf_salt, kdf_iterations, wrapped_key,
@@ -7988,7 +8124,9 @@ it("authorizes Bitwarden Desktop and binds its code and refresh token to the des
   expect(approved.headers.get("cache-control")).toBe("no-store");
   expect(approved.headers.get("referrer-policy")).toBe("no-referrer");
   const handoff = await approved.text();
-  const href = handoff.match(/<a href="([^"]+)">Open Bitwarden<\/a>/u)?.[1];
+  const href = handoff.match(
+    /<a href="([^"]+)"[^>]*>Open Bitwarden<\/a>/u,
+  )?.[1];
   expect(href).toBeDefined();
   expect(handoff).not.toContain("Connect vault");
   const target = new URL(href!.replaceAll("&amp;", "&"));
@@ -8122,11 +8260,13 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   })}`;
   const guest = await request(authorize, {});
   expect(guest.status).toBe(303);
-  expect(
-    new URL(guest.headers.get("location")!).searchParams.get(
-      "connectBitwarden",
-    ),
-  ).toBe("1");
+  const signInLocation = new URL(guest.headers.get("location")!);
+  expect(signInLocation.pathname).toBe("/connect/bitwarden");
+  const resumed = new URL(authorizationFromFragment(signInLocation)!, origin);
+  expect(resumed.pathname).toBe(authorization);
+  expect(Object.fromEntries(resumed.searchParams)).toEqual(
+    Object.fromEntries(new URL(authorize, origin).searchParams),
+  );
 
   const cookie = cookies(await signIn(password));
   const otherBrowser = cookies(await signIn(password));

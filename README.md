@@ -186,14 +186,14 @@ Folder mappings are recorded separately from the snapshot and bound to the desti
 Deploy the import adapter and its `mail_import_runs` migration before uploading. First validate the snapshot and adapter limits offline:
 
 ```sh
-bun run mail:import --snapshot .mail-snapshots/icloud --server https://app.dpeek.com --mailbox personal --dry-run
+bun run mail:import --snapshot .mail-snapshots/icloud --server https://orumai.app --mailbox personal --dry-run
 ```
 
 Authorize a dedicated import credential through the browser, then upload:
 
 ```sh
-bun apps/cli/src/index.ts auth login --mail-import --server https://app.dpeek.com
-bun run mail:import --snapshot .mail-snapshots/icloud --server https://app.dpeek.com --mailbox personal
+bun apps/cli/src/index.ts auth login --mail-import --server https://orumai.app
+bun run mail:import --snapshot .mail-snapshots/icloud --server https://orumai.app --mailbox personal
 ```
 
 The browser approval grants `mail:import` for 24 hours. This permission allows importing originals, reading import receipts, and completing eligible imported conversations in mailboxes owned by the signed-in owner. It grants no Links access; ordinary Links CLI credentials grant no import access. Login replaces the CLI's saved credential for that server. Use `oru auth logout` (or `bun apps/cli/src/index.ts auth logout`) after importing to revoke it. An expired credential can be replaced with another import login before resuming. Automation may supply `ONEAPP_IMPORT_TOKEN` through the environment instead of the CLI credential store; do not put tokens in command arguments or commit them.
@@ -231,7 +231,7 @@ Install the standalone Command Line Tools with `xcode-select --install` or use a
 
 The macOS build bundles the static [Orumai icon](apps/apple/Orumai.icns). Open the [spiral explorer](doc/brand/spiral-explorer.html) in a browser to revisit the settings used for the mark.
 
-The app loads `https://app.dpeek.com/app` and keeps its own Orumai sign-in session. Links to other sites open in your default browser.
+The app loads `https://orumai.app/app` and keeps its own Orumai sign-in session. Links to other sites open in your default browser.
 
 ## Local production backups
 
@@ -279,7 +279,7 @@ Ordinary restarts reuse the current data, including local edits. A successful pu
 
 ## Cloudflare production
 
-The `OneApp/production` stage serves `https://orumai.app` and `https://app.dpeek.com` from the same `orumai` Worker, with shared production accounts and data. Browser cookies are scoped to each hostname, so sign in on each one you use. The former `OneApp/preview` stage was retired after the cutover.
+The canonical URL for `OneApp/production` is `https://orumai.app`. During the transition, the same `orumai` Worker also serves `https://app.dpeek.com`, with shared production accounts and data. Browser cookies are scoped to each hostname, so sign in again when switching to `orumai.app`. The former `OneApp/preview` stage was retired after the cutover.
 
 The Alchemy stack deploys the Foldkit web app and Effect API to one Worker. It creates a D1 database per stage, applies the committed Drizzle migrations, and provisions the owner through Yielded Auth.
 
@@ -371,7 +371,7 @@ oru links delete <id>
 oru auth logout
 ```
 
-`oru auth login` defaults to `https://app.dpeek.com`. Pass `--server <url>` for a different deployment.
+`oru auth login` defaults to `https://orumai.app`. Pass `--server <url>` for a different deployment.
 
 Run `oru auth login` to start sign-in. The CLI opens a browser approval page and waits for your decision. Check that the code on the page matches your terminal, then choose **Connect CLI**. The request expires after five minutes. Use `--no-browser` to print the approval link for use on another device and `--name <label>` to name this device.
 
@@ -381,18 +381,20 @@ New CLI tokens grant `links:read` to list links and `links:write` to save and de
 
 Run `bun run --filter @orumai/extension build`. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and choose **Load unpacked**. Select the `apps/extension/dist` directory.
 
-Open Orumai from the Chrome toolbar and select **Connect to Orumai**. Approve the connection in the Orumai tab, signing in first if needed. On the page you want to keep, open the extension and select **Save this tab**. Saved links appear in the web app and in `oru links list`.
+To switch an existing unpacked installation to `orumai.app`, rebuild and select **Reload** on Orumai in `chrome://extensions`.
 
-New extension credentials only allow saving links and stay active until revoked. Use **Disconnect** in Chrome or **Settings → Clients** in the web app to revoke one. Credentials issued under the previous 30-day policy keep their original expiry.
+Open Orumai from the Chrome toolbar and select **Connect extension**. Approve the requested access in the Orumai tab, signing in first if needed. One connection lets the owner save tabs to Links and read encrypted vault logins. Unlock the vault in Chrome with your vault master password. Pilot accounts can save tabs to Links.
+
+Use **Disconnect** in Chrome or **Settings → Clients** in Orumai to revoke the connection. If you previously connected Links and Vault separately, connect once after updating the extension. Approval replaces your previous grants for that Chrome installation and account.
 
 ## MCP
 
-Orumai serves Streamable HTTP at `https://app.dpeek.com/mcp`. The `links:read` scope exposes `list_links`, which returns links newest first with a `nextOffset` for paging. The `links:write` scope exposes `save_link` and `delete_link`.
+Orumai serves Streamable HTTP at `https://orumai.app/mcp`. The `links:read` scope exposes `list_links`, which returns links newest first with a `nextOffset` for paging. The `links:write` scope exposes `save_link` and `delete_link`.
 
 Register the server with Codex:
 
 ```sh
-codex mcp add orumai --url https://app.dpeek.com/mcp
+codex mcp add orumai --url https://orumai.app/mcp
 ```
 
 Codex supplies its client ID automatically through its OAuth client metadata. Approve access in your browser. If the approval page doesn't open, run `codex mcp login orumai`. Start a new Codex session to use the tools. Existing registrations can continue to use their configured name, such as `oneapp`. For a setup that used `ONEAPP_MCP_TOKEN`, remove that MCP registration and add it again with the command above.

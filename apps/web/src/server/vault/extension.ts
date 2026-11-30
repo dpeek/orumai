@@ -58,7 +58,7 @@ export const extensionVaultRoutes = HttpRouter.add(
       FROM extension_tokens t
       JOIN accounts a ON a.id = t.owner_id
       LEFT JOIN personal_vaults v ON v.owner_id = a.id
-      WHERE t.id = ${token.id} AND t.scope = 'vault-read' AND a.active = 1
+      WHERE t.id = ${token.id} AND t.scope IN ('vault-read', 'links-and-vault') AND a.active = 1
         AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
     `;
     if (!vault) return yield* invalidExtensionResponse();

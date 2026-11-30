@@ -4,9 +4,16 @@ import { Hex } from "effect/encoding";
 export const extensionId = "nbcieagefnhllcdacdgpddokcdcnllee";
 export const extensionAccessPath = "/api/extension-access";
 export const currentExtensionPath = `${extensionAccessPath}/current`;
+export const extensionScopeHeader = "x-orumai-extension-scope";
+export const extensionConnectionPage = "/connect/extension";
+export const extensionConnectionHash = "#request=";
 export const extensionApprovalHash = "#connect-extension=";
 export const vaultExtensionApprovalHash = "#connect-vault-extension=";
-export const ExtensionScope = Schema.Literals(["links", "vault-read"]);
+export const ExtensionScope = Schema.Literals([
+  "links",
+  "vault-read",
+  "links-and-vault",
+]);
 export type ExtensionScope = typeof ExtensionScope.Type;
 
 export const ExtensionRequestId = Schema.String.check(Schema.isUUID(4));
@@ -17,6 +24,9 @@ export const ExtensionApproval = Schema.Struct({
   id: ExtensionRequestId,
   digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
   scope: Schema.optionalKey(ExtensionScope),
+  replaces: Schema.optionalKey(
+    Schema.Array(ExtensionRequestId).check(Schema.isMaxLength(2)),
+  ),
 });
 export const ExtensionAccess = Schema.Struct({
   id: ExtensionRequestId,

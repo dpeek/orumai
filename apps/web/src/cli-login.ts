@@ -1,4 +1,5 @@
 import { workspacePath } from "@orumai/core";
+import { alert, button, spinner } from "@orumai/ui";
 import {
   CliRequestedScopes,
   CliLoginApproval,
@@ -17,14 +18,22 @@ export const Model = Schema.Struct({
   approval: Schema.NullOr(CliLoginApproval),
   decision: Schema.NullOr(Schema.Boolean),
   pending: Schema.Boolean,
+  expired: Schema.Boolean,
   error: Schema.String,
 });
 type Model = typeof Model.Type;
 
-export function initial(): Model | null {
-  const id = new URL(window.location.href).searchParams.get(cliLoginQuery);
+export function initial(url: URL): Model | null {
+  const id = url.searchParams.get(cliLoginQuery);
   return Schema.is(CliLoginId)(id)
-    ? { id, approval: null, decision: null, pending: false, error: "" }
+    ? {
+        id,
+        approval: null,
+        decision: null,
+        pending: false,
+        expired: false,
+        error: "",
+      }
     : null;
 }
 
@@ -33,6 +42,7 @@ export const Message = defineMessageUnion({
   Decided: { approve: Schema.Boolean },
   Loaded: { approval: CliLoginApproval },
   Finished: { approved: Schema.Boolean },
+  Expired: {},
   Failed: { error: Schema.String },
 });
 type Message = typeof Message.Type;
@@ -43,15 +53,14 @@ const unavailable =
 
 const Load = Command.define("LoadCliLogin", {
   args: { id: CliLoginId },
-  messages: [Message.Loaded, Message.Failed],
+  messages: [Message.Loaded, Message.Expired, Message.Failed],
   execute: ({ id }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(`${cliLoginPath}/${id}`, {
         cache: "no-store",
         signal,
       });
-      if (response.status === 410)
-        return Message.Failed({ error: unavailable });
+      if (response.status === 410) return Message.Expired();
       if (!response.ok) throw new Error("Could not load CLI login");
       return Message.Loaded({
         approval: Schema.decodeUnknownSync(CliLoginApproval)(
@@ -67,7 +76,7 @@ const Load = Command.define("LoadCliLogin", {
 
 const Decide = Command.define("DecideCliLogin", {
   args: { id: CliLoginId, approve: Schema.Boolean, scopes: CliRequestedScopes },
-  messages: [Message.Finished, Message.Failed],
+  messages: [Message.Finished, Message.Expired, Message.Failed],
   execute: ({ id, approve, scopes }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(`${cliLoginPath}/${id}`, {
@@ -79,8 +88,7 @@ const Decide = Command.define("DecideCliLogin", {
         body: JSON.stringify(approve ? { approve, scopes } : { approve }),
         signal,
       });
-      if (response.status === 410)
-        return Message.Failed({ error: unavailable });
+      if (response.status === 410) return Message.Expired();
       if (response.status === 401)
         return Message.Failed({
           error: "Your session expired. Reload the page to sign in.",
@@ -128,79 +136,110 @@ export const update = (model: Model, message: Message) => {
     Finished: ({ approved }) => ({
       model: { ...model, decision: approved, pending: false },
     }),
+    Expired: () => ({ model: { ...model, expired: true, pending: false } }),
     Failed: ({ error }) => ({ model: { ...model, pending: false, error } }),
   });
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.section(
-    [h.Class("cli-approval")],
-    [
-      h.h2([], ["Connect the Orumai CLI"]),
-      ...(model.decision !== null
-        ? [
-            h.p(
-              [h.Role("status")],
-              [
-                model.decision
-                  ? "Approved. Return to your terminal to finish."
-                  : "CLI login declined.",
-              ],
+export const view = Submodel.defineView<Model, Message>((model, h) => {
+  const back = h.a([h.Href(workspacePath)], ["Back to Orumai"]);
+  if (model.decision !== null)
+    return h.div(
+      [],
+      [
+        h.p(
+          [h.Role("status")],
+          [
+            model.decision
+              ? "Approved. Return to your terminal to finish."
+              : "CLI login declined.",
+          ],
+        ),
+        back,
+      ],
+    );
+  if (model.expired)
+    return h.div(
+      [],
+      [
+        alert(
+          { message: unavailable, severity: "error", announcement: "alert" },
+          h,
+        ),
+        back,
+      ],
+    );
+  if (!model.approval)
+    return model.pending
+      ? spinner("Loading approval request…", h)
+      : h.div(
+          [],
+          [
+            alert(
+              {
+                message: model.error,
+                severity: "error",
+                announcement: "alert",
+              },
+              h,
             ),
-            h.a([h.Href(workspacePath)], ["Back to Orumai"]),
-          ]
-        : model.approval
-          ? [
-              h.p(
-                [],
-                [
-                  model.approval.scopes?.some(
-                    (scope) => scope === "mail:import",
-                  )
-                    ? `Allow ${model.approval.label} to import mail into your mailboxes and mark eligible imported conversations complete for 24 hours. This also allows reading import receipts.`
-                    : model.approval.scopes?.[0] === taskRunnerScope
-                      ? `Allow ${model.approval.label} to read tasks, tags, and screenshots, create, edit, and delete tasks, and create tags until you revoke access.`
-                      : `Allow ${model.approval.label} to read, save, and delete links until you revoke access.`,
-                ],
-              ),
-              h.p(
-                [],
-                [
-                  "Connect only if you started this login and the code matches your terminal.",
-                ],
-              ),
-              h.code([], [model.approval.code]),
-              h.div(
-                [h.Class("cli-approval-actions")],
-                [
-                  h.button(
-                    [
-                      h.Type("button"),
-                      h.Disabled(model.pending),
-                      h.OnClick(Message.Decided({ approve: true })),
-                    ],
-                    ["Connect CLI"],
-                  ),
-                  h.button(
-                    [
-                      h.Type("button"),
-                      h.Disabled(model.pending),
-                      h.OnClick(Message.Decided({ approve: false })),
-                    ],
-                    ["Decline"],
-                  ),
-                ],
-              ),
-            ]
-          : model.pending
-            ? [h.p([h.Role("status")], ["Loading approval request…"])]
-            : [
-                h.button(
-                  [h.Type("button"), h.OnClick(Message.Requested())],
-                  ["Retry"],
-                ),
-              ]),
-      h.p([h.Role("alert")], [model.error]),
+            button({ onClick: Message.Requested(), children: ["Retry"] }, h),
+          ],
+        );
+
+  const { label, code, scopes } = model.approval;
+  const permission =
+    scopes?.[0] === "mail:import"
+      ? "Import mail, read import receipts, and mark eligible imported conversations complete for 24 hours."
+      : scopes?.[0] === taskRunnerScope
+        ? "Read tasks, tags, and screenshots, create, edit, and delete tasks, and create tags until access is revoked."
+        : "Read, save, and delete links until access is revoked.";
+
+  return h.div(
+    [],
+    [
+      h.p([], ["Device ", h.strong([], [label])]),
+      h.section(
+        [h.AriaLabelledBy("connection-permissions")],
+        [
+          h.h2([h.Id("connection-permissions")], ["Requested access"]),
+          h.ul([h.Class("connection-permissions")], [h.li([], [permission])]),
+        ],
+      ),
+      h.p(
+        [],
+        [
+          "Connect only if you started this login and this code matches your terminal.",
+        ],
+      ),
+      h.code([h.Class("connection-code")], [code]),
+      alert(
+        { message: model.error, severity: "error", announcement: "alert" },
+        h,
+      ),
+      h.div(
+        [h.Class("connection-actions")],
+        [
+          button(
+            {
+              variant: "outline",
+              disabled: model.pending,
+              onClick: Message.Decided({ approve: false }),
+              children: ["Decline"],
+            },
+            h,
+          ),
+          button(
+            {
+              disabled: model.pending,
+              focusableWhenDisabled: true,
+              onClick: Message.Decided({ approve: true }),
+              children: [model.pending ? "Responding…" : "Connect CLI"],
+            },
+            h,
+          ),
+        ],
+      ),
     ],
-  ),
-);
+  );
+});

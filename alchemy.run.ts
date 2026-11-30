@@ -1,7 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as dns from "@distilled.cloud/cloudflare/dns";
 import { taskRunnerMcpPath } from "./packages/core/src/cli-auth.ts";
-import { workspacePath } from "./packages/core/src/index.ts";
+import { defaultServerUrl, workspacePath } from "./packages/core/src/index.ts";
 import * as Alchemy from "alchemy";
 import * as Output from "alchemy/Output";
 import { Config, Effect, Layer, Option, Redacted, Stream } from "effect";
@@ -12,6 +12,7 @@ import {
 import type { InboxUpdates } from "./apps/web/src/server/cloudflare-worker.ts";
 import { mailDomains } from "./apps/web/src/mail-settings-contract.ts";
 import { acceptInvitationPage } from "./apps/web/src/account-invitation-contract.ts";
+import { connectionPages } from "./apps/web/src/connection-routes.ts";
 import { provisionOwner } from "./apps/web/src/server/provision-owner.ts";
 
 const Database = Cloudflare.D1.Database("Database", {
@@ -38,8 +39,8 @@ const ProfilePhotos = Cloudflare.R2.Bucket("ProfilePhotos", {
 
 const [primaryMailDomain, orumaiMailDomain, winterpeekMailDomain] = mailDomains;
 const inboxSenderAddress = `mail@${primaryMailDomain}`;
-const productionDomain = "app.dpeek.com";
-const productionAlias = "orumai.app";
+const productionDomain = new URL(defaultServerUrl).hostname;
+const productionAlias = "app.dpeek.com";
 
 const resolveZoneId = (hostname: string) =>
   Effect.gen(function* () {
@@ -101,10 +102,10 @@ export const Web = Cloudflare.Worker(
     const externalAuthSecrets = yield* Config.Boolean(
       "ONEAPP_EXTERNAL_AUTH_SECRETS",
     ).pipe(Config.withDefault(false));
-    const accountEmailDomain = production ? productionAlias : hostname;
+    const accountEmailDomain = production ? orumaiMailDomain : hostname;
     const accountEmailZone = production
       ? (yield* resolveSendingZone("ResolveAccountSendingZone", {
-          hostname: productionAlias,
+          hostname: orumaiMailDomain,
         })).zoneId
       : yield* Config.option(Config.String("ACCOUNT_EMAIL_ZONE_ID")).pipe(
           Config.map(Option.getOrUndefined),
@@ -144,7 +145,7 @@ export const Web = Cloudflare.Worker(
         taskRunnerMcpPath,
         "/oauth/mcp/*",
         "/.well-known/*",
-        "/connect/mcp",
+        ...connectionPages,
         forgotPasswordPage,
         resetPasswordPage,
         acceptInvitationPage,

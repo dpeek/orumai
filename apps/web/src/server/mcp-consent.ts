@@ -1,4 +1,4 @@
-import { appName } from "@orumai/core";
+import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { linksReadScope, linksWriteScope } from "@orumai/core/links";
 import { OAuthServer } from "@yielded/auth";
 import { Effect, Layer } from "effect";
@@ -9,9 +9,15 @@ import {
   mailReadScope,
   mailSendScope,
   mailTriageScope,
+  mcpSwitchAccountPath,
   tasksReadScope,
   tasksWriteScope,
 } from "../mcp-access-contract.ts";
+import {
+  escapeHtml,
+  readConnectionAccount,
+  renderConnectionPage,
+} from "./connection-page.ts";
 
 const scopeLabels = new Map<string, string>([
   [linksReadScope, "Read your saved links"],
@@ -32,16 +38,10 @@ const scopeLabels = new Map<string, string>([
   [calendarReadScope, "Read your calendars and event details"],
 ]);
 
-const escapeHtml = (value: string) =>
-  value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-
-export const renderMcpConsent = (consent: OAuthServer.Consent) => {
-  const client = escapeHtml(consent.clientName);
+export const renderMcpConsent = (
+  consent: OAuthServer.Consent,
+  account?: Awaited<ReturnType<typeof readConnectionAccount>>,
+) => {
   const callback = new URL(consent.redirectUri);
   const clientHost = consent.registered
     ? ""
@@ -50,42 +50,34 @@ export const renderMcpConsent = (consent: OAuthServer.Consent) => {
     .map((scope) => `<li>${escapeHtml(scopeLabels.get(scope) ?? scope)}</li>`)
     .join("");
 
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Allow ${client}? · ${appName}</title>
-    <link rel="stylesheet" href="/mcp-consent.css">
-  </head>
-  <body>
-    <main aria-labelledby="consent-title">
-      <header>
-        <p class="app-name">${appName}</p>
-        <h1 id="consent-title">Allow ${client}?</h1>
-      </header>
-      <section aria-labelledby="permissions-title">
-        <h2 id="permissions-title">Requested access</h2>
-        <ul class="permissions">${permissions}</ul>
+  return renderConnectionPage({
+    title: `Connect ${consent.clientName}`,
+    account,
+    content: `
+      <section aria-labelledby="connection-permissions">
+        <h2 id="connection-permissions">Requested access</h2>
+        <ul class="connection-permissions">${permissions}</ul>
       </section>
-      <dl>
+      <dl class="connection-details">
         ${clientHost}
-        <div><dt>Account</dt><dd>${escapeHtml(consent.subjectId)}</dd></div>
         <div><dt>Resource</dt><dd>${escapeHtml(consent.resource)}</dd></div>
         <div><dt>Returns to</dt><dd>${escapeHtml(callback.host)}</dd></div>
       </dl>
-      ${callback.protocol === "http:" ? '<p class="notice">A local application will receive this authorization. Only allow access if you started this connection.</p>' : ""}
-      <form method="post" action="${escapeHtml(consent.action)}">
+      ${callback.protocol === "http:" ? "<p>A local application will receive this authorization. Only connect if you started this request.</p>" : ""}
+      <form class="connection-actions" method="post" action="${escapeHtml(consent.action)}">
         <input type="hidden" name="csrf" value="${escapeHtml(consent.csrf)}">
-        <button class="secondary" name="decision" value="deny">Deny</button>
-        <button class="primary" name="decision" value="approve">Allow</button>
+        <button class="connection-button connection-secondary" name="decision" value="deny">Decline</button>
+        <button class="connection-button connection-primary" name="decision" value="approve">Connect</button>
       </form>
-      <a class="account-link" href="${escapeHtml(consent.loginPath)}">Use another account</a>
-    </main>
-  </body>
-</html>`;
+      <p><a href="${mcpSwitchAccountPath}">Use another account</a></p>`,
+  });
 };
 
-export const McpConsentRenderer = Layer.succeed(OAuthServer.ConsentRenderer, {
-  render: (consent) => Effect.succeed(renderMcpConsent(consent)),
-});
+export const mcpConsentRenderer = (db: WorkerEnv["DB"]) =>
+  Layer.succeed(OAuthServer.ConsentRenderer, {
+    render: (consent) =>
+      Effect.tryPromise({
+        try: () => readConnectionAccount(db, consent.subjectId),
+        catch: () => OAuthServer.Unavailable.make({}),
+      }).pipe(Effect.map((account) => renderMcpConsent(consent, account))),
+  });

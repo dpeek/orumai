@@ -2,6 +2,8 @@ import { Schema } from "effect";
 
 export const mcpLoginPath = "/connect/mcp";
 export const mcpLoginQuery = "connect-mcp";
+export const mcpSwitchAccountQuery = "switch-account";
+export const mcpSwitchAccountPath = `${mcpLoginPath}?${mcpSwitchAccountQuery}=1`;
 export const mcpAuthorizePath = "/oauth/mcp/authorize";
 export const mcpGrantsPath = "/api/mcp-grants";
 export const tasksReadScope = "tasks:read";

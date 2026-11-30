@@ -1,4 +1,5 @@
 import * as D1Client from "@effect/sql-d1/D1Client";
+import type { ExtensionScope } from "@orumai/core/extension-auth";
 import { AuthPersistence } from "@yielded/auth-persistence-drizzle/D1";
 import {
   Auth,
@@ -104,7 +105,7 @@ export const extensionTokens = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     digest: text().notNull().unique(),
-    scope: text().$type<"links" | "vault-read">().notNull().default("links"),
+    scope: text().$type<ExtensionScope>().notNull().default("links"),
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at"),
     revokedAt: integer("revoked_at"),

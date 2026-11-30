@@ -9,13 +9,19 @@ const stylexCss = new URL("stylex.css", output);
 await rm(output, { recursive: true, force: true });
 await cp(new URL("./public/", import.meta.url), output, { recursive: true });
 await Bun.build({
-  entrypoints: [fileURLToPath(new URL("./index.html", import.meta.url))],
+  entrypoints: ["index.html", "connect.html"].map((file) =>
+    fileURLToPath(new URL(file, import.meta.url)),
+  ),
   outdir: fileURLToPath(output),
   target: "browser",
   publicPath: "/",
   // Bun resolves root-relative HTML links against the working directory.
-  // Keep these links pointed at the files copied from public/ above.
-  external: [resolve("manifest.webmanifest"), resolve("apple-touch-icon.png")],
+  // Keep these links pointed at the assets built and copied separately.
+  external: [
+    resolve("manifest.webmanifest"),
+    resolve("apple-touch-icon.png"),
+    resolve("connection-page.css"),
+  ],
   minify: true,
   splitting: true,
   plugins: [
@@ -30,21 +36,23 @@ await Bun.build({
 const css = await Bun.file(stylexCss).text();
 const stylexFileName = `stylex-${Bun.hash(css).toString(36)}.css`;
 await rename(stylexCss, new URL(stylexFileName, output));
-const html = new URL("index.html", output);
-const document = await Bun.file(html).text();
-await Bun.write(
-  html,
-  document.replace(
-    "</head>",
-    `<link rel="stylesheet" href="/${stylexFileName}"></head>`,
-  ),
-);
+for (const file of ["index.html", "connect.html"]) {
+  const html = new URL(file, output);
+  const document = await Bun.file(html).text();
+  await Bun.write(
+    html,
+    document.replace(
+      "</head>",
+      `<link rel="stylesheet" href="/${stylexFileName}"></head>`,
+    ),
+  );
+}
 await Bun.build({
   entrypoints: [
-    fileURLToPath(new URL("./src/mcp-consent.css", import.meta.url)),
+    fileURLToPath(new URL("./src/connection-page.css", import.meta.url)),
   ],
   outdir: fileURLToPath(output),
-  naming: "mcp-consent.css",
+  naming: "connection-page.css",
   minify: true,
   throw: true,
 });

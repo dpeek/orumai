@@ -32,6 +32,7 @@ import {
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
 import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
+import { connectionPages } from "../connection-routes.ts";
 import { homeApi, HomeSource } from "../home-contract.ts";
 import { inboxApiPath } from "../inbox-contract.ts";
 import { mailboxParameter } from "../mail-settings-contract.ts";
@@ -78,7 +79,6 @@ import { mcpRoutes } from "./mcp.ts";
 import {
   mcpGrantRoutes,
   defaultMcpScopes,
-  mcpLoginRoute,
   mcpOAuth,
   mcpOAuthLayer,
 } from "./mcp-oauth.ts";
@@ -267,7 +267,11 @@ export default {
       path === forgotPasswordPage ||
       path === resetPasswordPage ||
       path === acceptInvitationPage;
-    if ((isWorkspacePath(path) || recoveryPage) && env.ASSETS) {
+    const connectionPage = connectionPages.includes(path);
+    if (
+      (isWorkspacePath(path) || recoveryPage || connectionPage) &&
+      env.ASSETS
+    ) {
       const method = request.method;
       if (method !== "GET" && method !== "HEAD")
         return new Response(null, {
@@ -275,8 +279,17 @@ export default {
           headers: { allow: "GET, HEAD" },
         });
       const page = await env.ASSETS.fetch(
-        new Request(new URL("/", url), { method }),
+        new Request(new URL(connectionPage ? "/connect" : "/", url), {
+          method,
+        }),
       );
+      if (connectionPage) {
+        const headers = new Headers(page.headers);
+        headers.set("cache-control", "no-store");
+        headers.set("referrer-policy", "no-referrer");
+        headers.set("x-frame-options", "DENY");
+        return new Response(page.body, { status: page.status, headers });
+      }
       if (!recoveryPage) return page;
       const headers = new Headers(page.headers);
       headers.set(
@@ -573,7 +586,6 @@ export default {
       Layer.mergeAll(
         health,
         mcpOAuth.routes,
-        mcpLoginRoute,
         mcpRoutes(env, notifyItemChange, defer),
         Layer.mergeAll(
           accountInvitationRoutes(http, env, emailTransport !== disabledEmail),
@@ -615,6 +627,7 @@ export default {
           mcpOAuthLayer(
             env.APP_ORIGIN,
             Redacted.make(env.MCP_OAUTH_SECRET),
+            env.DB,
           ).pipe(Layer.provide(database)),
         ),
         Layer.provide(

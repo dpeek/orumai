@@ -107,7 +107,9 @@ const readConnections = async (
           name:
             scope === "vault-read"
               ? "Chrome extension · Vault logins"
-              : "Chrome extension",
+              : scope === "links-and-vault"
+                ? "Chrome extension · Links and Vault"
+                : "Chrome extension",
         }),
       );
     case "MCP":

@@ -17,15 +17,9 @@ import {
   inputClassName,
 } from "@orumai/ui";
 import { Schema } from "effect";
-import {
-  connect,
-  connectionStatus,
-  readConnection,
-  serverRequest,
-} from "./access.ts";
+import { clearConnection, readConnection, serverRequest } from "./access.ts";
 import { httpsPage, matchesLoginUri } from "./vault-matching.ts";
 
-const scope = "vault-read";
 const decodeSnapshot = Schema.decodeUnknownSync(ExtensionVaultSnapshot);
 
 type Field = "username" | "password";
@@ -44,14 +38,7 @@ type Unlocked = {
 
 type State =
   | {
-      status:
-        | "checking"
-        | "pending"
-        | "disconnected"
-        | "revoked"
-        | "locked"
-        | "unavailable"
-        | "uninitialized";
+      status: "locked" | "uninitialized";
     }
   | { status: "unlocked"; vault: Unlocked };
 
@@ -126,10 +113,10 @@ async function findMatches(
   };
 }
 
-export function mountVaultPopup(root: HTMLElement) {
+export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
-  let state: State = { status: "checking" };
+  let state: State = { status: "locked" };
   let prompt: { id: string; field: Field } | undefined;
   let busy = false;
   let notice = "";
@@ -143,16 +130,13 @@ export function mountVaultPopup(root: HTMLElement) {
     render();
   };
 
-  window.addEventListener(
-    "pagehide",
-    () => {
-      controller.abort();
-      state = { status: "locked" };
-      prompt = undefined;
-      root.replaceChildren();
-    },
-    { once: true },
-  );
+  const unmount = () => {
+    controller.abort();
+    state = { status: "locked" };
+    prompt = undefined;
+    root.replaceChildren();
+  };
+  window.addEventListener("pagehide", unmount, { once: true, signal });
 
   const run = async (work: () => Promise<void>, failure: string) => {
     if (busy || signal.aborted) return;
@@ -180,35 +164,26 @@ export function mountVaultPopup(root: HTMLElement) {
     }
   };
 
-  const check = () =>
-    run(async () => {
-      state = { status: "unavailable" };
-      const status = await connectionStatus(signal, scope);
-      signal.throwIfAborted();
-      state = { status: status === "connected" ? "locked" : status };
-    }, "Could not check vault access. Try again.");
-
-  const approve = () =>
-    run(async () => {
-      await connect(scope);
-      signal.throwIfAborted();
-      state = { status: "pending" };
-    }, "Could not open the approval page. Try again.");
-
   const readSnapshot = async () => {
-    const connection = await readConnection(scope);
+    const connection = await readConnection();
     const response =
       connection &&
       (await serverRequest(extensionVaultPath, connection.secret, {}, signal));
     signal.throwIfAborted();
-    if (!response || response.status === 401 || response.status === 404) {
-      state = {
-        status: response?.status === 404 ? "uninitialized" : "revoked",
-      };
+    if (!connection || response?.status === 401) {
+      state = { status: "locked" };
+      prompt = undefined;
+      if (connection) await clearConnection(connection.id);
+      signal.throwIfAborted();
+      onLostAccess();
+      return null;
+    }
+    if (response?.status === 404) {
+      state = { status: "uninitialized" };
       prompt = undefined;
       return null;
     }
-    if (!response.ok) throw new Error("Could not read vault");
+    if (!response?.ok) throw new Error("Could not read vault");
     return {
       connectionId: connection.id,
       snapshot: decodeSnapshot(await response.json()),
@@ -357,30 +332,6 @@ export function mountVaultPopup(root: HTMLElement) {
     heading.id = "vault-popup-heading";
     root.replaceChildren(heading);
     switch (state.status) {
-      case "checking":
-        root.append(element("p", "Checking vault access…"));
-        break;
-      case "pending":
-        root.append(
-          element("p", "Approve read-only vault access in the Orumai tab."),
-          action("Check vault access", check),
-        );
-        break;
-      case "disconnected":
-        root.append(
-          element("p", "Connect your vault to find logins for this tab."),
-          action("Connect vault", approve),
-        );
-        break;
-      case "revoked":
-        root.append(
-          element("p", "Vault access expired or was revoked."),
-          action("Reconnect vault", approve),
-        );
-        break;
-      case "unavailable":
-        root.append(action("Retry vault access", check));
-        break;
       case "uninitialized": {
         const link = element("a", "Open Vault in Orumai");
         link.href = new URL(vaultPath, defaultServerUrl).href;
@@ -389,7 +340,15 @@ export function mountVaultPopup(root: HTMLElement) {
         root.append(
           element("p", "Set up your vault in Orumai to use it here."),
           link,
-          action("Check vault access", check, true),
+          action(
+            "Check vault setup",
+            () => {
+              void run(async () => {
+                if (await readSnapshot()) state = { status: "locked" };
+              }, "Could not check vault setup. Try again.");
+            },
+            true,
+          ),
         );
         break;
       }
@@ -459,5 +418,5 @@ export function mountVaultPopup(root: HTMLElement) {
   }
 
   render();
-  void check();
+  return unmount;
 }

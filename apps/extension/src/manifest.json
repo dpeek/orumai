@@ -5,8 +5,8 @@
   "description": "Copy matching vault logins and save links to Orumai.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxHo4MyNYA+3FtSMwn1GxbdAOcvLIj/C7clhZUNA0J114N/fslxM+YioaUg1vLezX3GYIXYMdn94gf2H4q6Q+OBgmfGeg1qEnvsdtOCoQBvIXU1SB9R9m2+Bv/+tju8xWe7sljmzyJYXCDj1KmNaLMfys6AS85nGsG/J8KY5dQYbumBNw03lTetIVnz7zaDg+6nHDL5g9Ox4sNjht7EeVE9pKWVxqphvy/rmdod0UZuyRO4I/FVU252zGerCE8ev40VuORfniEKYvYCKsUbAASwPWgS+nZodkEyKcja5z10IDa7UMWuiT7+tldi+PiQannEItOPCWOQp6dDCQJ9mPNQIDAQAB",
   "permissions": ["activeTab", "storage", "clipboardWrite"],
-  "host_permissions": ["https://app.dpeek.com/*"],
-  "externally_connectable": { "matches": ["https://app.dpeek.com/*"] },
+  "host_permissions": ["https://orumai.app/*"],
+  "externally_connectable": { "matches": ["https://orumai.app/*"] },
   "background": { "service_worker": "background.js", "type": "module" },
   "icons": {
     "16": "icons/orumai-16.png",

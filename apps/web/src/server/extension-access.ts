@@ -1,3 +1,4 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
 import {
   currentExtensionPath,
   digestSecret,
@@ -6,7 +7,7 @@ import {
   ExtensionApproval,
   extensionAccessPath,
   ExtensionRequestId,
-  type ExtensionScope,
+  extensionScopeHeader,
   ExtensionSecret,
 } from "@orumai/core/extension-auth";
 import { ByteSize, Clock, Data, Effect, Layer, Schema } from "effect";
@@ -26,7 +27,7 @@ export const invalidExtensionResponse = () =>
   jsonError(401, "Extension access is invalid, expired, or revoked");
 
 export const requireExtensionToken = Effect.fnUntraced(function* (
-  scope?: ExtensionScope,
+  scope?: "links" | "vault-read",
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const secret = /^Bearer (\S+)$/iu.exec(
@@ -43,7 +44,7 @@ export const requireExtensionToken = Effect.fnUntraced(function* (
     FROM extension_tokens t JOIN accounts a ON a.id = t.owner_id
     WHERE t.digest = ${digest} AND t.revoked_at IS NULL
       AND (t.expires_at IS NULL OR t.expires_at > ${now}) AND a.active = 1
-      AND (${scope ?? null} IS NULL OR t.scope = ${scope ?? null})
+      AND (${scope ?? null} IS NULL OR t.scope IN (${scope ?? null}, 'links-and-vault'))
       AND (t.scope = 'links' OR a.id = ${ownerId})
   `;
   if (!token) return yield* new InvalidExtensionToken();
@@ -96,17 +97,31 @@ export const extensionAccessRoutes = (http: ReturnType<typeof authHttp>) =>
             );
             if (input._tag === "None")
               return yield* jsonError(400, "Invalid extension request");
-            const { id, digest, scope = "links" } = input.value;
-            if (scope === "vault-read" && session.subjectId !== ownerId)
+            const { id, digest, scope = "links", replaces = [] } = input.value;
+            if (scope !== "links" && session.subjectId !== ownerId)
               return yield* denied();
             const now = yield* Clock.currentTimeMillis;
-            const sql = yield* SqlClient.SqlClient;
-            const [token] = yield* sql<{ id: string }>`
+            const sql = yield* D1Client;
+            const insert = sql<{ id: string }>`
             INSERT INTO extension_tokens (id, owner_id, digest, created_at, scope)
             SELECT ${id}, id, ${digest}, ${now}, ${scope}
             FROM accounts WHERE id = ${session.subjectId} AND active = 1
             ON CONFLICT DO NOTHING RETURNING id
           `;
+            // A replay or failed insert must leave the previous grants intact.
+            const [token] = replaces.length
+              ? (yield* sql.batch([
+                  sql`
+                    UPDATE extension_tokens SET revoked_at = ${now}
+                    WHERE owner_id = ${session.subjectId} AND revoked_at IS NULL
+                      AND scope IN ('links', 'vault-read')
+                      AND id IN (${replaces[0] ?? null}, ${replaces[1] ?? null})
+                      AND EXISTS (SELECT 1 FROM accounts WHERE id = ${session.subjectId} AND active = 1)
+                      AND NOT EXISTS (SELECT 1 FROM extension_tokens WHERE id = ${id} OR digest = ${digest})
+                  `,
+                  insert,
+                ]))[1]
+              : yield* insert;
             if (!token)
               return yield* jsonError(
                 409,
@@ -152,7 +167,12 @@ export const extensionAccessRoutes = (http: ReturnType<typeof authHttp>) =>
       "GET",
       currentExtensionPath,
       requireExtensionToken().pipe(
-        Effect.as(noContent()),
+        Effect.map(({ scope }) =>
+          HttpServerResponse.empty({
+            status: 204,
+            headers: { ...privateHeaders, [extensionScopeHeader]: scope },
+          }),
+        ),
         Effect.catchTag("InvalidExtensionToken", invalidExtensionResponse),
       ),
     ),

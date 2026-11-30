@@ -5,6 +5,7 @@ import { linksReadScope, linksWriteScope } from "./links.ts";
 export const cliTokensPath = "/api/cli-tokens";
 export const currentCliTokenPath = `${cliTokensPath}/current`;
 export const cliLoginPath = "/api/cli-login";
+export const cliConnectionPage = "/connect/cli";
 export const cliLoginQuery = "connect-cli";
 
 export const CliTokenSecret = Schema.String.check(
