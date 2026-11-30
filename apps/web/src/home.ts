@@ -2,8 +2,11 @@ import { workspacePath } from "@orumai/core";
 import {
   alert,
   button,
+  mailIconPaths,
   navigationLinks,
+  outlineIcon,
   spinner,
+  taskIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Schema } from "effect";
@@ -20,6 +23,15 @@ export const homeIconPaths = [
   "m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z",
   "M9 21v-7h6v7",
 ] as const;
+
+const recordIconPaths = {
+  tasks: taskIconPaths,
+  documents: [
+    "M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z",
+    "M14 2v5h5M8 12h7m-7 4h7",
+  ],
+  mail: mailIconPaths,
+} satisfies Record<HomeSource, readonly string[]>;
 
 export const Selection = Schema.Struct({
   source: HomeSource,
@@ -197,9 +209,11 @@ const listView = Submodel.defineView<
                 {
                   label: "Recent records",
                   variant: "sidebar",
+                  truncateLabels: true,
                   destinations: rows.map((row) => ({
                     href: recordPath(row),
                     label: row.title,
+                    icon: outlineIcon(h, recordIconPaths[row.source]),
                     current:
                       selection?.source === row.source &&
                       selection.id === row.id,

@@ -60,6 +60,17 @@ const styles = stylex.create({
     outline: { ":focus-visible": `2px solid ${controls.focus}` },
   },
   iconLabel: { display: "inline-flex", alignItems: "center", gap: "0.5rem" },
+  truncatableIconLabel: {
+    display: "inline-grid",
+    gridTemplateColumns: "auto minmax(0, 1fr)",
+    minInlineSize: 0,
+  },
+  truncatedLabel: {
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   tabLink: {
     minBlockSize: "2rem",
     paddingInline: "0.75rem",
@@ -129,11 +140,23 @@ export const navigationLinks = <Message>(
     label: string;
     destinations: ReadonlyArray<Destination>;
     variant: "sidebar" | "tabs" | "pills";
+    truncateLabels?: boolean;
   },
   h: HtmlBuilder<Message>,
 ): Html => {
   const sidebar = props.variant === "sidebar";
   const pills = props.variant === "pills";
+  const labelClassName = stylex.props(
+    styles.iconLabel,
+    props.truncateLabels === true && styles.truncatableIconLabel,
+  ).className;
+  const renderLabel = (label: string) =>
+    props.truncateLabels
+      ? h.span(
+          [h.Class(stylex.props(styles.truncatedLabel).className ?? "")],
+          [label],
+        )
+      : label;
   return h.nav(
     [h.AriaLabel(props.label)],
     [
@@ -175,8 +198,11 @@ export const navigationLinks = <Message>(
                 ],
                 [
                   icon
-                    ? h.span([h.Class(sidebarClassNames.label)], [icon, label])
-                    : label,
+                    ? h.span(
+                        [h.Class(labelClassName ?? "")],
+                        [icon, renderLabel(label)],
+                      )
+                    : renderLabel(label),
                   ...(unread ? [unreadBadge(h, unread)] : []),
                 ],
               ),

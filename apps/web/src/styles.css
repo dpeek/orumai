@@ -489,10 +489,6 @@ orumai-vault-reader {
   --workspace-list-width: var(--workspace-sidebar-width);
 }
 
-.home-list [data-slot="navigation-link"] {
-  overflow-wrap: anywhere;
-}
-
 @media (width > 64rem) {
   .home-back {
     display: none;
