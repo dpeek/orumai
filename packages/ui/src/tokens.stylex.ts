@@ -28,6 +28,10 @@ export const alertColors = stylex.defineVars({
   error: "var(--alert-error)",
 });
 
+export const avatarSizes = stylex.defineVars({
+  standard: "2.5rem",
+});
+
 export const listRows = stylex.defineVars({
   gap: "var(--list-row-gap)",
   paddingBlock: "var(--list-row-padding-block)",

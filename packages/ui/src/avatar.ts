@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
-import { controls } from "./tokens.stylex.ts";
+import { avatarSizes, controls } from "./tokens.stylex.ts";
 
 const Message = defineMessageUnion({ CompletedAvatarImageMount: {} });
 
@@ -31,8 +31,8 @@ const styles = stylex.create({
   root: {
     display: "grid",
     placeItems: "center",
-    inlineSize: "2.5rem",
-    blockSize: "2.5rem",
+    inlineSize: avatarSizes.standard,
+    blockSize: avatarSizes.standard,
     borderRadius: "50%",
     overflow: "hidden",
     backgroundColor: controls.hover,

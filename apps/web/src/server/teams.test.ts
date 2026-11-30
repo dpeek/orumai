@@ -7,9 +7,14 @@ import {
   redeemInvitationPath,
 } from "../account-invitation-contract.ts";
 import {
+  chatAuthorPhotoApi,
+  chatCandidatesApi,
+  chatChannelApi,
   chatChannelChanged,
   chatChannelsApi,
   chatMembershipsChanged,
+  chatMemberApi,
+  chatMembersApi,
   chatMessagesApi,
   type ChatChannels,
 } from "../chat-contract.ts";
@@ -33,6 +38,8 @@ import { email, password, setupWorker } from "./worker-test-fixture.ts";
 
 it("scopes invitations and team ownership to each account and preserves private records after removal", async () => {
   using sqlite = new Database(":memory:");
+  const photoKey = crypto.randomUUID();
+  const photoBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xff, 0xd9]);
   const makeSocket = (session: ReturnType<typeof socketSession>) => ({
     readyState: WebSocket.OPEN,
     deserializeAttachment: () => session,
@@ -66,6 +73,10 @@ it("scopes invitations and team ownership to each account and preserves private 
         size: bytes.byteLength,
       }),
     } as unknown as WorkerEnv["FILE_UPLOADS"],
+    PROFILE_PHOTOS: {
+      get: async (key: string) =>
+        key === photoKey ? { body: new Response(photoBytes).body } : null,
+    } as unknown as WorkerEnv["PROFILE_PHOTOS"],
   });
   const owner = cookies(await signIn(password));
   expect(owner).toBeTruthy();
@@ -148,20 +159,28 @@ it("scopes invitations and team ownership to each account and preserves private 
   });
 
   const pending = (await list(pilot.cookie)).invitations;
-  const general = (await detail(first.id, owner)).generalChannelId;
-  const pilotGeneral = (await detail(second.id, pilot.cookie)).generalChannelId;
+  const chatList = async (cookie: string): Promise<typeof ChatChannels.Type> =>
+    (await call(chatChannelsApi, undefined, cookie)).json();
+  expect(await chatList(owner)).toEqual([]);
+  expect(await chatList(pilot.cookie)).toEqual([]);
+  const createChannel = async (name: string, cookie: string) => {
+    const id = crypto.randomUUID().replaceAll("-", "");
+    const response = await call(chatChannelsApi, { id, name }, cookie);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ id, name, role: "owner" });
+    return id;
+  };
+  const general = await createChannel(first.name, owner);
+  const pilotGeneral = await createChannel(second.name, pilot.cookie);
   expect(general).not.toBe(pilotGeneral);
   const history = chatMessagesApi(general);
   const pilotHistory = chatMessagesApi(pilotGeneral);
-  const chatList = async (cookie: string): Promise<typeof ChatChannels.Type> =>
-    (await call(chatChannelsApi, undefined, cookie)).json();
   expect((await call(chatChannelsApi)).status).toBe(401);
   expect(await chatList(pilot.cookie)).toEqual([
     {
       id: pilotGeneral,
-      name: "general",
-      teamId: second.id,
-      teamName: second.name,
+      name: second.name,
+      role: "owner",
     },
   ]);
   expect(await chatList(other.cookie)).toEqual([]);
@@ -187,6 +206,7 @@ it("scopes invitations and team ownership to each account and preserves private 
   expect((await accept(pending[0]!.id, owner)).status).toBe(404);
   expect((await accept(pending[0]!.id, pilot.cookie)).status).toBe(204);
   expect((await accept(pending[0]!.id, pilot.cookie)).status).toBe(204);
+  expect(await membershipDenied(pilot.cookie)).toEqual([404, 404]);
 
   expect(await list(pilot.cookie)).toEqual({
     teams: [{ ...first, role: "member" }, second],
@@ -218,6 +238,37 @@ it("scopes invitations and team ownership to each account and preserves private 
   expect((await invite(second.id, other.address, owner)).status).toBe(403);
   expect((await remove(second.id, pilot.accountId, owner)).status).toBe(403);
 
+  const changeChannelMember = (
+    channel: string,
+    accountId: string,
+    cookie: string,
+    method: "PUT" | "DELETE",
+  ) =>
+    request(chatMemberApi(channel, accountId), {
+      method,
+      headers: { cookie, origin, "x-effect-auth-csrf": "1" },
+    });
+  const renameChannel = (channel: string, name: string, cookie: string) =>
+    request(chatChannelApi(channel), {
+      method: "PATCH",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify({ name }),
+    });
+  const lookup = `${chatCandidatesApi(general)}?q=pilot`;
+  expect(await (await call(lookup, undefined, owner)).json()).toEqual([
+    { id: pilot.accountId, email: pilot.address, name: null },
+  ]);
+  expect((await call(lookup, undefined, other.cookie)).status).toBe(404);
+  expect(
+    (await changeChannelMember(pilotGeneral, "owner", pilot.cookie, "PUT"))
+      .status,
+  ).toBe(204);
+
   const connect = async (cookie: string) => {
     const response = await request(workspaceEventsPath, {
       headers: { upgrade: "websocket", origin, cookie },
@@ -229,6 +280,39 @@ it("scopes invitations and team ownership to each account and preserves private 
   const ownerSocket = await connect(owner);
   const pilotSocket = await connect(pilot.cookie);
   const otherSocket = await connect(other.cookie);
+  expect(
+    (await changeChannelMember(general, pilot.accountId, owner, "PUT")).status,
+  ).toBe(204);
+  await awaitDeliveries();
+  expect(pilotSocket.send.mock.calls).toEqual([[chatMembershipsChanged]]);
+  expect(
+    await (await call(chatMembersApi(general), undefined, owner)).json(),
+  ).toMatchObject([
+    { id: "owner", role: "owner" },
+    { id: pilot.accountId, role: "member" },
+  ]);
+  expect(await (await call(lookup, undefined, owner)).json()).toEqual([]);
+  expect((await call(lookup, undefined, pilot.cookie)).status).toBe(403);
+  expect(
+    (await changeChannelMember(general, other.accountId, pilot.cookie, "PUT"))
+      .status,
+  ).toBe(403);
+  expect(
+    (await changeChannelMember(general, "owner", owner, "DELETE")).status,
+  ).toBe(409);
+  expect((await renameChannel(general, "Changed", pilot.cookie)).status).toBe(
+    403,
+  );
+  expect((await renameChannel(general, "Owner’s channel", owner)).status).toBe(
+    204,
+  );
+  await awaitDeliveries();
+  expect((await chatList(pilot.cookie))[0]).toEqual({
+    id: general,
+    name: "Owner’s channel",
+    role: "member",
+  });
+  for (const socket of sockets) socket.send.mockClear();
   expect((await chatList(pilot.cookie)).map(({ id }) => id)).toEqual([
     general,
     pilotGeneral,
@@ -240,6 +324,13 @@ it("scopes invitations and team ownership to each account and preserves private 
     requestId = crypto.randomUUID(),
   ) => call(path, { requestId, body }, cookie);
   const firstPost = crypto.randomUUID();
+  sqlite
+    .query(
+      `INSERT INTO people (id, account_id, name, photo, revision)
+       VALUES (?, 'owner', 'Team Owner', ?, ?)
+       ON CONFLICT (account_id) DO UPDATE SET name = excluded.name, photo = excluded.photo`,
+    )
+    .run(crypto.randomUUID(), photoKey, crypto.randomUUID());
   expect(
     (await send(history, "  <b>First</b>\nPlain text  ", owner, firstPost))
       .status,
@@ -258,10 +349,32 @@ it("scopes invitations and team ownership to each account and preserves private 
     await (await call(history, undefined, pilot.cookie)).json(),
   ).toMatchObject({
     messages: [
-      { sequence: 1, authorEmail: email, body: "<b>First</b>\nPlain text" },
+      {
+        sequence: 1,
+        authorEmail: email,
+        authorName: "Team Owner",
+        authorPhoto: photoKey,
+        body: "<b>First</b>\nPlain text",
+      },
     ],
     hasMore: false,
   });
+  const avatar = chatAuthorPhotoApi(general, "owner", photoKey);
+  expect((await call(avatar)).status).toBe(401);
+  expect((await call(avatar, undefined, other.cookie)).status).toBe(404);
+  expect(
+    (
+      await call(
+        chatAuthorPhotoApi(pilotGeneral, "owner", photoKey),
+        undefined,
+        pilot.cookie,
+      )
+    ).status,
+  ).toBe(404);
+  const image = await call(avatar, undefined, pilot.cookie);
+  expect(image.status).toBe(200);
+  expect(image.headers.get("content-type")).toBe("image/jpeg");
+  expect(new Uint8Array(await image.arrayBuffer())).toEqual(photoBytes);
   const replies = await Promise.all(
     Array.from({ length: 51 }, () => send(history, "Reply", pilot.cookie)),
   );
@@ -309,7 +422,13 @@ it("scopes invitations and team ownership to each account and preserves private 
   await awaitDeliveries();
   for (const socket of sockets) socket.send.mockClear();
   expect((await remove(first.id, pilot.accountId, owner)).status).toBe(204);
+  expect((await call(history, undefined, pilot.cookie)).status).toBe(200);
+  expect(
+    (await changeChannelMember(general, pilot.accountId, owner, "DELETE"))
+      .status,
+  ).toBe(204);
   expect(await membershipDenied(pilot.cookie)).toEqual([404, 404]);
+  expect((await call(avatar, undefined, pilot.cookie)).status).toBe(404);
   expect((await send(history, "After removal", owner)).status).toBe(201);
   // Model an already queued fan-out that captured the former member.
   await publishWorkspaceChange(

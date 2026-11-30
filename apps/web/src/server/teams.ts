@@ -39,7 +39,6 @@ const noContent = () =>
 export const teamRoutes = (
   http: ReturnType<typeof authHttp>,
   db: D1Database,
-  notifyMemberships: (accountId: string) => void,
 ) => {
   const handle = <E, R>(
     effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
@@ -102,20 +101,12 @@ export const teamRoutes = (
     if (body._tag === "None")
       return yield* jsonError(400, "Enter a team name.");
     const id = crypto.randomUUID();
-    const channelId = crypto.randomUUID().replaceAll("-", "");
     yield* Effect.tryPromise(() =>
-      db.batch([
-        db
-          .prepare("INSERT INTO teams (id, name, owner_id) VALUES (?, ?, ?)")
-          .bind(id, body.value.name, accountId),
-        db
-          .prepare(
-            "INSERT INTO chat_channels (id, team_id, name) VALUES (?, ?, 'general')",
-          )
-          .bind(channelId, id),
-      ]),
+      db
+        .prepare("INSERT INTO teams (id, name, owner_id) VALUES (?, ?, ?)")
+        .bind(id, body.value.name, accountId)
+        .run(),
     );
-    notifyMemberships(accountId);
     return HttpServerResponse.empty({ status: 201, headers: privateHeaders });
   });
 
@@ -124,9 +115,9 @@ export const teamRoutes = (
       db
         .prepare(
           `
-        SELECT t.name, c.id AS generalChannelId,
+        SELECT t.name,
           CASE WHEN t.owner_id = ?2 THEN 'owner' ELSE 'member' END AS role
-        FROM teams t JOIN chat_channels c ON c.team_id = t.id AND c.name = 'general'
+        FROM teams t
         WHERE t.id = ?1 AND (t.owner_id = ?2 OR EXISTS (
           SELECT 1 FROM team_memberships m
           WHERE m.team_id = t.id AND m.account_id = ?2 AND m.accepted_at IS NOT NULL
@@ -136,7 +127,6 @@ export const teamRoutes = (
         .bind(id, accountId)
         .first<{
           name: string;
-          generalChannelId: string;
           role: "owner" | "member";
         }>(),
     );
@@ -268,7 +258,6 @@ export const teamRoutes = (
         .all(),
     );
     if (!results.length) return yield* jsonError(404, "Invitation not found.");
-    notifyMemberships(accountId);
     return noContent();
   });
 
@@ -294,7 +283,6 @@ export const teamRoutes = (
         .all(),
     );
     if (!results.length) return yield* jsonError(404, "Member not found.");
-    notifyMemberships(accountId);
     return noContent();
   });
 

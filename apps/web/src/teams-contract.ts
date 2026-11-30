@@ -1,6 +1,5 @@
 import { Schema } from "effect";
 import { InviteAccount } from "./account-invitation-contract.ts";
-import { ChatChannelId } from "./chat-contract.ts";
 
 export const teamsApi = "/api/teams";
 export const teamApi = (id: string) => `${teamsApi}/${id}` as const;
@@ -31,7 +30,6 @@ export const TeamList = Schema.Struct({
 });
 export const TeamDetail = Schema.Struct({
   ...Team.fields,
-  generalChannelId: ChatChannelId,
   members: Schema.Array(
     Schema.Struct({
       accountId: Schema.String,

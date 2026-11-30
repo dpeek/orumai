@@ -1,5 +1,6 @@
 import {
   button,
+  editIconPaths,
   item,
   ItemActionMenu,
   itemGroup,
@@ -49,7 +50,6 @@ type DirectoryMessage = typeof Message.Type;
 type Directory = (typeof Model.Type)["directory"];
 
 const sectionLabels = { person: "People", company: "Companies" };
-const editIconPaths = ["m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4"];
 
 const directoryNavigation = (
   section: ContactKind,

@@ -611,8 +611,8 @@ export default {
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
-          teamRoutes(http, env.DB, notifyMemberships),
-          chatRoutes(http, env.DB, notifyChannel),
+          teamRoutes(http, env.DB),
+          chatRoutes(http, env, notifyChannel, notifyMemberships),
           pushRoutes(http, env),
           emailChangeRoutes(
             http,

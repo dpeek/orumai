@@ -22,6 +22,10 @@ export const chatIconPaths = [
   "M8 10h8m-8 4h5",
 ] as const;
 
+export const editIconPaths = [
+  "m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4",
+] as const;
+
 export const calendarIconPaths = [
   "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
   "M3 10h18M8 3v4m8-4v4m-8 8h2m4 0h2",
@@ -37,6 +41,15 @@ export const cloudIconPaths = [
 ] as const;
 
 // Lucide icons. See THIRD_PARTY_NOTICES.md.
+export const hashIconPaths = [
+  "M4 9h16",
+  "M4 15h16",
+  "M10 3l-2 18",
+  "M16 3l-2 18",
+] as const;
+export const messageCircleIconPaths = [
+  "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719",
+] as const;
 const circleIconPath = "M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0Z";
 export const circleDashedIconPaths = [
   "M10.1 2.182a10 10 0 0 1 3.8 0",

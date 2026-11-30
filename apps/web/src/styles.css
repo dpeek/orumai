@@ -80,6 +80,7 @@ dialog .notification-host {
   --top-safe-area: env(safe-area-inset-top, 0px);
   --nav-size: 3.75rem;
   --workspace-inset: 0px;
+  --layout-border: color-mix(in srgb, var(--border) 60%, transparent);
   min-height: 100svh;
   background: var(--surface);
   color: var(--text);
@@ -113,7 +114,7 @@ body:has(.app-shell, .session-check-loading) {
   align-items: center;
   gap: 0.5rem;
   padding-block: calc(1rem + var(--top-safe-area)) 1rem;
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--layout-border);
   background: var(--nav-surface);
 }
 
@@ -279,7 +280,7 @@ orumai-vault-reader {
     );
     container-type: size;
     overflow: auto;
-    border: 1px solid var(--border);
+    border: 1px solid var(--layout-border);
     border-radius: 0.5rem;
     background: var(--surface);
   }
@@ -323,7 +324,7 @@ orumai-vault-reader {
 
   .workspace-split .workspace-header,
   .workspace-split > .workspace-list {
-    border-inline-end: 1px solid var(--border);
+    border-inline-end: 1px solid var(--layout-border);
   }
 }
 
@@ -367,7 +368,7 @@ orumai-vault-reader {
   flex-direction: column;
   gap: 1rem;
   padding: var(--workspace-list-inset);
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--layout-border);
   background: var(--surface);
 }
 
@@ -612,7 +613,7 @@ orumai-vault-reader {
     /* Reserve space for the item list and selection footer on short screens. */
     max-block-size: clamp(6rem, calc(100dvh - 25rem), 42dvh);
     border-inline-end: 0;
-    border-block-end: 1px solid var(--border);
+    border-block-end: 1px solid var(--layout-border);
   }
 
   .workspace .workspace-detail {
@@ -639,7 +640,7 @@ orumai-vault-reader {
 
   .workspace-sidebar {
     max-block-size: none;
-    border-inline-end: 1px solid var(--border);
+    border-inline-end: 1px solid var(--layout-border);
     border-block-end: 0;
   }
 
@@ -699,7 +700,7 @@ orumai-vault-reader {
     grid-area: sidebar-header;
     display: flex;
     align-items: center;
-    border-inline-end: 1px solid var(--border);
+    border-inline-end: 1px solid var(--layout-border);
   }
 }
 
@@ -2645,7 +2646,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 
 .mailbox-nav-divider {
   border: 0;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--layout-border);
   margin: 0.5rem 0.75rem;
 }
 

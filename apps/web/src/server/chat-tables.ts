@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  index,
   integer,
   primaryKey,
   sqliteTable,
@@ -8,18 +9,29 @@ import {
   unique,
 } from "drizzle-orm/sqlite-core";
 import { accounts } from "./database.ts";
-import { teams, teamMemberships } from "./team-tables.ts";
 
-export const chatChannels = sqliteTable(
-  "chat_channels",
+export const chatChannels = sqliteTable("chat_channels", {
+  id: text().primaryKey().notNull(),
+  ownerId: text("owner_id")
+    .notNull()
+    .references(() => accounts.id),
+  name: text().notNull(),
+});
+
+export const chatChannelMemberships = sqliteTable(
+  "chat_channel_memberships",
   {
-    id: text().primaryKey().notNull(),
-    teamId: text("team_id")
+    channelId: text("channel_id")
       .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
-    name: text().notNull(),
+      .references(() => chatChannels.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id),
   },
-  (table) => [unique().on(table.teamId, table.name)],
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.accountId] }),
+    index("chat_channel_memberships_account_id").on(table.accountId),
+  ],
 );
 
 export const chatMessages = sqliteTable(
@@ -47,11 +59,7 @@ export const chatChannelMembers = sqliteView("chat_channel_members", {
   channelId: text("channel_id").notNull(),
   accountId: text("account_id").notNull(),
 }).as(sql`
-  SELECT c.id AS channel_id, t.owner_id AS account_id
-  FROM ${chatChannels} c JOIN ${teams} t ON t.id = c.team_id
-  WHERE c.name = 'general'
+  SELECT id AS channel_id, owner_id AS account_id FROM ${chatChannels}
   UNION ALL
-  SELECT c.id, m.account_id
-  FROM ${chatChannels} c JOIN ${teamMemberships} m ON m.team_id = c.team_id
-  WHERE c.name = 'general' AND m.accepted_at IS NOT NULL
+  SELECT channel_id, account_id FROM ${chatChannelMemberships}
 `);

@@ -65,8 +65,9 @@ SOFTWARE.
 ## Lucide
 
 `src/icons.ts` adapts `circle-check`, `circle-dashed`, `circle-dot-dashed`,
-`circle-x`, `clock`, `flame`, `signal-high`, `signal-low`, `signal-medium`, and
-`user-check` from [Lucide](https://github.com/lucide-icons/lucide). Lucide's
+`circle-x`, `clock`, `flame`, `hash`, `message-circle`, `signal-high`,
+`signal-low`, `signal-medium`, and `user-check` from
+[Lucide](https://github.com/lucide-icons/lucide). Lucide's
 Feather-derived icons also carry the MIT license below.
 
 ISC License

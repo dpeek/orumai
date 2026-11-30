@@ -1,33 +1,38 @@
 import {
+  Tooltip,
   alert,
-  bubble,
+  avatar,
   button,
   chatIconPaths,
+  editIconPaths,
   empty,
-  field,
+  hashIconPaths,
+  inputGroupControlClassName,
+  kbd,
   message,
+  navigationLinks,
   outlineIcon,
-  sidebarClassNames,
-  sidebarItemClassName,
-  textarea,
+  plusIcon,
+  spinnerIcon,
 } from "@orumai/ui";
-import { Effect, Schema } from "effect";
-import { Command, Submodel, Update } from "foldkit";
+import { Effect, Option, Schema } from "effect";
+import { Command, Navigation, Submodel, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import * as ChannelEditor from "./chat-channel-editor.ts";
 import {
   ChatChannelId,
   ChatChannels,
   ChatHistory,
   ChatMessage,
+  chatAuthorPhotoApi,
   chatChannelPath,
   chatChannelsApi,
   chatMessageLimit,
   chatMessagesApi,
-  chatPath,
 } from "./chat-contract.ts";
-import { settingsSectionPath } from "./settings-route.ts";
-import { screenHeader, screenHeaderBack } from "./workspace.ts";
+import { profileInitials } from "./people.ts";
+import { screenHeader } from "./workspace.ts";
 
 const Selection = Schema.NullOr(ChatChannelId);
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
@@ -47,6 +52,8 @@ export const Model = Schema.Struct({
   draftId: Schema.NullOr(Schema.String),
   loadError: Schema.NullOr(Schema.String),
   sendError: Schema.NullOr(Schema.String),
+  sendTooltip: Tooltip.Model,
+  channelEditor: ChannelEditor.Model,
 });
 type Model = typeof Model.Type;
 
@@ -65,6 +72,8 @@ export const initial: Model = {
   draftId: null,
   loadError: null,
   sendError: null,
+  sendTooltip: Tooltip.init({ id: "chat-send" }),
+  channelEditor: ChannelEditor.initial,
 };
 
 export const Message = defineMessageUnion({
@@ -80,14 +89,30 @@ export const Message = defineMessageUnion({
   LoadedOlder: { request: Schema.String, history: HistoryResult },
   EditedDraft: { value: Schema.String },
   Submitted: {},
+  GotSendTooltipMessage: { message: Tooltip.Message },
+  GotChannelEditorMessage: { message: ChannelEditor.Message },
+  NavigatedToChannel: {},
   Sent: {
     id: ChatChannelId,
     request: Schema.String,
     result: Schema.Literals(["sent", "denied", "failed"]),
   },
   Scrolled: {},
+  MountedAuthorAvatar: {},
 });
 type Message = typeof Message.Type;
+
+const toSendTooltipMessage = (message: typeof Tooltip.Message.Type) =>
+  Message.GotSendTooltipMessage({ message });
+
+const foldSendTooltip = Update.foldChild({
+  update: Tooltip.update,
+  read: (model: Model) =>
+    model.ready ? Option.some(model.sendTooltip) : Option.none(),
+  write: (model, sendTooltip) => ({ ...model, sendTooltip }),
+  toParentMessage: toSendTooltipMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
 
 const getHistory = async (id: string, search: string, signal: AbortSignal) => {
   const response = await fetch(chatMessagesApi(id) + search, { signal });
@@ -213,6 +238,44 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
   };
 };
 
+const navigateToChannel = Command.define("NavigateToChatChannel", {
+  args: { id: ChatChannelId, mode: Schema.Literals(["push", "replace"]) },
+  messages: [Message.NavigatedToChannel],
+  execute: ({ id, mode }) => {
+    const navigate =
+      mode === "replace" ? Navigation.replaceUrl : Navigation.pushUrl;
+    return navigate(chatChannelPath(id)).pipe(
+      Effect.as(Message.NavigatedToChannel()),
+    );
+  },
+});
+
+const openFirstChannel = (model: Model): Update.Return<Model, Message> => {
+  const first = model.channels?.[0];
+  return first
+    ? {
+        model,
+        commands: [navigateToChannel({ id: first.id, mode: "replace" })],
+      }
+    : { model };
+};
+
+const toChannelEditorMessage = (message: typeof ChannelEditor.Message.Type) =>
+  Message.GotChannelEditorMessage({ message });
+const foldChannelEditor = Update.foldChild({
+  update: ChannelEditor.update,
+  read: (model: Model) => Option.some(model.channelEditor),
+  write: (model, channelEditor) => ({ ...model, channelEditor }),
+  toParentMessage: toChannelEditorMessage,
+  foldOutMessage: (message) => (model) =>
+    message._tag === "Created"
+      ? {
+          model,
+          commands: [navigateToChannel({ id: message.id, mode: "push" })],
+        }
+      : refresh(model),
+});
+
 const forgetChannel = (model: Model): Model => ({
   ...initial,
   id: model.id,
@@ -238,8 +301,9 @@ export const update = (
         (model.id && !channels.some(({ id }) => id === model.id))
       ) {
         const denied = forgetChannel(loaded);
-        return model.queued ? refresh(denied) : { model: denied };
+        return model.queued ? refresh(denied) : openFirstChannel(denied);
       }
+      if (model.id === null && channels.length) return openFirstChannel(loaded);
       const next = history
         ? {
             ...loaded,
@@ -307,6 +371,9 @@ export const update = (
       model.sending
         ? { model }
         : { model: { ...model, draft: value, draftId: null, sendError: null } },
+    GotSendTooltipMessage: ({ message }) => foldSendTooltip(model, message),
+    GotChannelEditorMessage: ({ message }) => foldChannelEditor(model, message),
+    NavigatedToChannel: () => ({ model }),
     Submitted: () => {
       const body = model.draft.trim();
       if (
@@ -338,17 +405,19 @@ export const update = (
       return refresh({ ...model, draft: "", draftId: null, sending: false });
     },
     Scrolled: () => ({ model }),
+    MountedAuthorAvatar: () => ({ model }),
   });
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
+const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const messageGroupWindowMs = 10 * 60 * 1000;
 
-const channelsView = (model: Model, h: HtmlBuilder<Message>) => {
-  const teams = Map.groupBy(model.channels ?? [], ({ teamId }) => teamId);
-  return h.nav(
-    [h.Class("chat-channels"), h.AriaLabel("Channels")],
+const channelsView = (model: Model, h: HtmlBuilder<Message>) =>
+  h.div(
+    [h.Class("chat-channels")],
     [
       model.id === null ? loadFeedback(model.loadError, h) : h.empty,
       model.channels === null && !model.loadError
@@ -357,47 +426,27 @@ const channelsView = (model: Model, h: HtmlBuilder<Message>) => {
             ["Loading channels…"],
           )
         : h.empty,
-      ...Array.from(teams, ([id, channels]) =>
-        h.section(
-          [h.Key(id)],
-          [
-            h.h2([], [channels[0]!.teamName]),
-            h.ul(
-              [h.Class(sidebarClassNames.list)],
-              channels.map((channel) =>
-                h.li(
-                  [h.Key(channel.id)],
-                  [
-                    h.a(
-                      [
-                        h.Href(chatChannelPath(channel.id)),
-                        h.DataAttribute("slot", "navigation-link"),
-                        h.Class(sidebarItemClassName(channel.id === model.id)),
-                        ...(channel.id === model.id
-                          ? [h.AriaCurrent("page")]
-                          : []),
-                      ],
-                      [`#${channel.name}`],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      model.channels?.length === 0
-        ? h.div(
-            [h.Class("chat-empty")],
-            [
-              h.p([], ["Join or create a team to start chatting."]),
-              h.a([h.Href(settingsSectionPath("teams"))], ["Settings → Teams"]),
-            ],
+      model.channels?.length
+        ? navigationLinks(
+            {
+              label: "Channels",
+              variant: "sidebar",
+              truncateLabels: true,
+              destinations: model.channels.map((channel) => ({
+                href: chatChannelPath(channel.id),
+                label: channel.name,
+                icon: outlineIcon(h, hashIconPaths),
+                current: channel.id === model.id,
+              })),
+            },
+            h,
           )
+        : h.empty,
+      model.channels?.length === 0
+        ? h.p([h.Class("chat-empty")], ["Create a channel to start chatting."])
         : h.empty,
     ],
   );
-};
 
 const loadFeedback = (error: string | null, h: HtmlBuilder<Message>) =>
   error
@@ -420,6 +469,83 @@ const loadFeedback = (error: string | null, h: HtmlBuilder<Message>) =>
         ],
       )
     : h.empty;
+
+const chatMessages = (
+  id: string,
+  accountId: string,
+  messages: Model["messages"],
+  h: HtmlBuilder<Message>,
+) => {
+  const today = new Date().toDateString();
+  return h.ol(
+    [h.Class("chat-messages"), h.Role("list")],
+    messages.map(
+      (
+        {
+          authorId,
+          authorEmail,
+          authorName,
+          authorPhoto,
+          body,
+          sentAt,
+          sequence,
+        },
+        index,
+      ) => {
+        const previous = messages[index - 1];
+        const continuation =
+          previous?.authorId === authorId &&
+          Math.abs(sentAt - previous.sentAt) <= messageGroupWindowMs;
+        const date = new Date(sentAt);
+        const timestamp = date.toDateString() === today ? time : dateTime;
+        const author =
+          authorName ||
+          (authorId === accountId ? "You" : (authorEmail ?? "Team member"));
+        return h.li(
+          [
+            h.Key(String(sequence)),
+            h.Id(`chat-message-${id}-${sequence}`),
+            ...(continuation ? [h.DataAttribute("continuation", "")] : []),
+          ],
+          [
+            message(
+              {
+                author,
+                continuation,
+                avatar: continuation
+                  ? h.empty
+                  : avatar(
+                      {
+                        fallback: profileInitials(
+                          authorName ?? "",
+                          authorEmail ?? "",
+                        ),
+                        src: authorPhoto
+                          ? chatAuthorPhotoApi(
+                              id,
+                              encodeURIComponent(authorId),
+                              authorPhoto,
+                            )
+                          : null,
+                        fit: "cover",
+                        imageMounted: Message.MountedAuthorAvatar(),
+                      },
+                      h,
+                    ),
+                timestamp: h.time(
+                  [h.Datetime(date.toISOString())],
+                  [timestamp.format(date)],
+                ),
+                content: h.p([h.Class("chat-message-text")], [body]),
+              },
+              h,
+            ),
+          ],
+        );
+      },
+    ),
+  );
+};
 
 const chatHistory = (
   id: string,
@@ -453,37 +579,7 @@ const chatHistory = (
             { title: "No messages yet", icon: outlineIcon(h, chatIconPaths) },
             h,
           )
-        : h.ol(
-            [h.Class("chat-messages"), h.Role("list")],
-            model.messages.map(
-              ({ authorId, authorEmail, body, sentAt, sequence }) => {
-                const date = new Date(sentAt);
-                const author =
-                  authorId === accountId
-                    ? "You"
-                    : (authorEmail ?? "Team member");
-                return h.li(
-                  [
-                    h.Key(String(sequence)),
-                    h.Id(`chat-message-${id}-${sequence}`),
-                  ],
-                  [
-                    message(
-                      {
-                        author,
-                        timestamp: h.time(
-                          [h.Datetime(date.toISOString())],
-                          [dateTime.format(date)],
-                        ),
-                        content: bubble(body, h),
-                      },
-                      h,
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
+        : chatMessages(id, accountId, model.messages, h),
     ],
   );
 
@@ -495,28 +591,62 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
         { message: model.sendError, severity: "error", announcement: "alert" },
         h,
       ),
-      field(
-        "Message",
-        textarea(
-          [
-            h.Rows(2),
+      h.div(
+        [h.Class("chat-composer-input")],
+        [
+          h.textarea([
+            h.Class(inputGroupControlClassName(true)),
+            h.DataAttribute("slot", "textarea"),
+            h.AriaLabel("Message"),
+            h.AriaDescription("Enter to send. Shift+Enter for a new line."),
+            h.EnterKeyHint("send"),
+            h.Rows(model.draft.split("\n", 6).length),
             h.Maxlength(chatMessageLimit),
             h.Value(model.draft),
             h.Readonly(model.sending),
             h.OnInput((value) => Message.EditedDraft({ value })),
-          ],
-          h,
-        ),
-        h,
-      ),
-      button(
-        {
-          type: "submit",
-          disabled: model.sending || !model.draft.trim(),
-          focusableWhenDisabled: true,
-          children: [model.sending ? "Sending…" : "Send"],
-        },
-        h,
+            h.OnKeyDownPreventDefault((key, modifiers) =>
+              key === "Enter" &&
+              !modifiers.shiftKey &&
+              !modifiers.ctrlKey &&
+              !modifiers.altKey &&
+              !modifiers.metaKey
+                ? Option.some(Message.Submitted())
+                : Option.none(),
+            ),
+          ]),
+          Tooltip.tooltip(
+            {
+              model: model.sendTooltip,
+              content: ["Send message", kbd("↵", h)],
+              placement: "top-end",
+              toParentMessage: toSendTooltipMessage,
+              renderTrigger: (attributes) => {
+                const disabled = model.sending || !model.draft.trim();
+                return button(
+                  {
+                    size: "icon-sm",
+                    disabled,
+                    focusableWhenDisabled: true,
+                    ariaLabel: model.sending ? "Sending…" : "Send message",
+                    attributes: [
+                      ...attributes,
+                      h.Type(disabled ? "button" : "submit"),
+                      h.AriaKeyshortcuts("Enter"),
+                    ],
+                    children: [
+                      model.sending
+                        ? spinnerIcon(h, 16)
+                        : outlineIcon(h, ["M12 19V5m-7 7 7-7 7 7"]),
+                    ],
+                  },
+                  h,
+                );
+              },
+            },
+            h,
+          ),
+        ],
       ),
     ],
   );
@@ -531,13 +661,7 @@ const threadContent = (
       [h.Class("chat-placeholder"), h.Role("status")],
       ["This channel is unavailable."],
     );
-  if (model.id === null)
-    return model.channels?.length
-      ? h.p(
-          [h.Class("chat-placeholder")],
-          ["Choose a channel to start chatting."],
-        )
-      : h.empty;
+  if (model.id === null) return h.empty;
   if (!model.ready)
     return model.loadError
       ? h.empty
@@ -551,6 +675,20 @@ const threadContent = (
   );
 };
 
+const newChannelButton = (h: HtmlBuilder<Message>) =>
+  button(
+    {
+      size: "icon-sm",
+      variant: "ghost",
+      ariaLabel: "New channel",
+      dialogId: ChannelEditor.dialogId,
+      attributes: [h.Title("New channel")],
+      onClick: toChannelEditorMessage(ChannelEditor.Message.OpenedCreate()),
+      children: [plusIcon(h, "16")],
+    },
+    h,
+  );
+
 export const view = Submodel.defineView<Model, Message, { accountId: string }>(
   (model, { accountId }, h) => {
     const channel = model.channels?.find(({ id }) => id === model.id);
@@ -560,44 +698,62 @@ export const view = Submodel.defineView<Model, Message, { accountId: string }>(
         h.DataAttribute("channel-open", String(model.id !== null)),
       ],
       [
-        screenHeader({ title: "Chat", className: "chat-title" }, h),
+        screenHeader(
+          {
+            title: "Chat",
+            className: "chat-title",
+            endControls: [newChannelButton(h)],
+          },
+          h,
+        ),
         channelsView(model, h),
         screenHeader(
           {
             pane: "detail",
             title: channel ? `#${channel.name}` : "Chat",
             className: "chat-channel-title",
-            navigation: [
-              screenHeaderBack(
-                { href: chatPath, label: "Back to channels" },
-                h,
-              ),
+            controls:
+              channel?.role === "owner"
+                ? [
+                    button(
+                      {
+                        size: "icon-sm",
+                        variant: "ghost",
+                        ariaLabel: "Edit channel",
+                        attributes: [h.Title("Edit channel")],
+                        dialogId: ChannelEditor.dialogId,
+                        onClick: toChannelEditorMessage(
+                          ChannelEditor.Message.OpenedManage({ channel }),
+                        ),
+                        children: [outlineIcon(h, editIconPaths)],
+                      },
+                      h,
+                    ),
+                  ]
+                : [],
+            endControls: [
+              h.div([h.Class("chat-mobile-create")], [newChannelButton(h)]),
             ],
-            endControls: channel
-              ? [
-                  h.span(
-                    [h.Class("chat-team-name"), h.Title(channel.teamName)],
-                    [channel.teamName],
-                  ),
-                ]
-              : [],
           },
           h,
         ),
         h.section(
           [
             h.Class("chat-thread"),
-            h.AriaLabel(
-              channel
-                ? `#${channel.name} in ${channel.teamName}`
-                : "Conversation",
-            ),
+            h.AriaLabel(channel ? `#${channel.name}` : "Conversation"),
           ],
           [
             model.id !== null ? loadFeedback(model.loadError, h) : h.empty,
             threadContent(model, accountId, h),
           ],
         ),
+        h.submodel({
+          slotId: ChannelEditor.dialogId,
+          model: model.channelEditor,
+          view: ChannelEditor.view,
+          viewInputs: {},
+          toParentMessage: toChannelEditorMessage,
+        }),
       ],
     );
   },
