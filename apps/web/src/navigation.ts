@@ -129,6 +129,7 @@ const primaryPages = new Set<Page>([
 ]);
 export const pilotPages = new Set<Page>([
   "chat",
+  "calendar",
   "links",
   "tasks",
   "files",

@@ -1013,7 +1013,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
 
 const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
 
-const pilotCreation = new Set(["task", "document", "link", "upload"]);
+const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
 
 const showsHomeSource = (model: Model, source: HomeSource) =>
   model.page === "home" && model.homeSelection?.source === source;

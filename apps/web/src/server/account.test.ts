@@ -53,6 +53,7 @@ import { bitwardenDevicesPath } from "../bitwarden-device-contract.ts";
 import {
   calendarApi,
   calendarImportLimit,
+  CalendarWeek,
   defaultCalendarId,
 } from "../calendar-contract.ts";
 import {
@@ -3650,6 +3651,204 @@ const screenPilotPasswords = () => {
   return screening;
 };
 
+it("isolates Calendar reads and writes for the owner and an invited account", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupMcp(sqlite, productionBindings);
+  const { call, request, session: owner, signIn, cookies, origin } = fixture;
+  const readWeek = async (cookie: string) => {
+    const response = await call(
+      `${calendarApi}?start=2026-09-28&timeZone=UTC`,
+      undefined,
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(CalendarWeek)(await response.json());
+  };
+  const calendar = (id: string) => `${calendarApi}/calendars/${id}`;
+  const event = (id: string) => `${calendarApi}/events/${id}`;
+  const exportPath = (id: string) => `${calendarApi}/export?calendarId=${id}`;
+  const write = (
+    cookie: string,
+    path: string,
+    method: "PUT" | "DELETE",
+    value: unknown,
+    revision?: string,
+  ) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        ...(revision ? { "if-match": revision } : {}),
+      },
+      body: JSON.stringify(value),
+    });
+  const draft = (title: string) => ({
+    title,
+    location: "",
+    description: "",
+    allDay: true,
+    start: "2026-09-29",
+    end: "2026-09-30",
+    timeZone: "UTC",
+    reminder: false,
+  });
+  const createCalendar = async (cookie: string, title: string) => {
+    const calendarId = crypto.randomUUID();
+    const id = crypto.randomUUID();
+    expect(
+      (await call(calendar(calendarId), { name: "Plans" }, cookie)).status,
+    ).toBe(200);
+    expect(
+      (
+        await write(cookie, event(id), "PUT", {
+          calendarId,
+          draft: draft(title),
+          revision: null,
+        })
+      ).status,
+    ).toBe(204);
+    return { calendarId, id, title };
+  };
+
+  const ownerRecord = await createCalendar(owner, "Owner plans");
+  const invitation = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = cookies(await signIn(pilotPassword, pilotEmail));
+  expect(await readWeek(pilot)).toMatchObject({
+    calendars: [{ id: defaultCalendarId, name: "Personal" }],
+    events: [],
+  });
+  const pilotRecord = await createCalendar(pilot, "Invited plans");
+  const accounts = [
+    { cookie: owner, record: ownerRecord },
+    { cookie: pilot, record: pilotRecord },
+  ] as const;
+
+  const checkWeek = async (
+    cookie: string,
+    { calendarId, id, title }: typeof ownerRecord,
+  ) => {
+    const week = await readWeek(cookie);
+    expect(week.calendars).toMatchObject([
+      { id: defaultCalendarId, name: "Personal" },
+      { id: calendarId, name: "Plans" },
+    ]);
+    expect(week.events).toMatchObject([{ id, calendarId, title }]);
+    return week.events[0]!.revision;
+  };
+
+  for (const [account, other] of [
+    accounts,
+    [accounts[1], accounts[0]],
+  ] as const) {
+    const { cookie, record } = account;
+    const foreign = other.record;
+    const revision = await checkWeek(cookie, record);
+    const foreignRevision = await checkWeek(other.cookie, foreign);
+    const exported = await call(
+      exportPath(record.calendarId),
+      undefined,
+      cookie,
+    );
+    expect(exported.status).toBe(200);
+    const ics = await exported.text();
+    expect(ics).toContain(`SUMMARY:${record.title}`);
+    expect(
+      (await call(exportPath(foreign.calendarId), undefined, cookie)).status,
+    ).toBe(404);
+    for (const path of ["/import/preview", "/import"]) {
+      expect(
+        (
+          await call(
+            calendarApi + path,
+            { calendarId: foreign.calendarId, ics },
+            cookie,
+          )
+        ).status,
+      ).toBe(404);
+    }
+    expect(
+      (
+        await write(cookie, calendar(foreign.calendarId), "PUT", {
+          name: "Renamed",
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await write(cookie, event(crypto.randomUUID()), "PUT", {
+          calendarId: foreign.calendarId,
+          draft: draft("Created in foreign calendar"),
+          revision: null,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await write(cookie, event(record.id), "PUT", {
+          calendarId: foreign.calendarId,
+          draft: draft("Moved to foreign calendar"),
+          revision,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await write(cookie, event(foreign.id), "PUT", {
+          draft: draft("Edited foreign event"),
+          revision: foreignRevision,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await write(
+          cookie,
+          event(foreign.id),
+          "DELETE",
+          undefined,
+          foreignRevision,
+        )
+      ).status,
+    ).toBe(204);
+    expect(await checkWeek(cookie, record)).toBe(revision);
+    expect(await checkWeek(other.cookie, foreign)).toBe(foreignRevision);
+  }
+
+  const edited = { ...pilotRecord, title: "Updated invited plans" };
+  const revision = await checkWeek(pilot, pilotRecord);
+  expect(
+    (
+      await write(pilot, event(edited.id), "PUT", {
+        draft: draft(edited.title),
+        revision,
+      })
+    ).status,
+  ).toBe(204);
+  const editedRevision = await checkWeek(pilot, edited);
+  expect(
+    (await write(pilot, event(edited.id), "DELETE", undefined, editedRevision))
+      .status,
+  ).toBe(204);
+  expect((await readWeek(pilot)).events).toEqual([]);
+  await checkWeek(owner, ownerRecord);
+});
+
 it("redeems pilot invitations once", async () => {
   using sqlite = new Database(":memory:");
   const fixture = await setupMcp(sqlite, productionBindings);
@@ -4217,7 +4416,6 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     inboxApiPath,
     mailSettingsApiPath,
     mailboxesApiPath,
-    calendarApi,
     peopleApiPath,
     vaultSetupPath,
     latestTaskDeploymentPath,

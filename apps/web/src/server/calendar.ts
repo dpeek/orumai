@@ -22,7 +22,7 @@ import {
   jsonError,
   privateHeaders,
 } from "./api-response.ts";
-import { AppAuth, ownerId, type authHttp } from "./auth.ts";
+import { AppAuth, type authHttp } from "./auth.ts";
 import {
   calendarOccurrences,
   calendarRange,
@@ -312,8 +312,6 @@ export const calendarRoutes = (
       http.protect(
         Effect.gen(function* () {
           const account = yield* session;
-          if (account.subjectId !== ownerId)
-            return yield* jsonError(403, "Request not allowed");
           const body = yield* importBody;
           if (
             body._tag === "None" ||
@@ -351,8 +349,6 @@ export const calendarRoutes = (
       http.protect(
         Effect.gen(function* () {
           const { subjectId } = yield* session;
-          if (subjectId !== ownerId)
-            return yield* jsonError(403, "Request not allowed");
           const { id } = yield* HttpRouter.params;
           if (!isCalendarId(id) || (create && id === defaultCalendarId))
             return yield* missing();
@@ -429,8 +425,6 @@ export const calendarRoutes = (
       handle(
         Effect.gen(function* () {
           const account = yield* session;
-          if (account.subjectId !== ownerId)
-            return yield* jsonError(403, "Request not allowed");
           const input = yield* query;
           if (input._tag === "None")
             return yield* jsonError(400, "Choose a week and a time zone.");
@@ -456,8 +450,6 @@ export const calendarRoutes = (
       handle(
         Effect.gen(function* () {
           const account = yield* session;
-          if (account.subjectId !== ownerId)
-            return yield* jsonError(403, "Request not allowed");
           const query = yield* exportQuery;
           if (query._tag === "None") return yield* missing();
           const calendarId = query.value.calendarId ?? defaultCalendarId;
@@ -495,8 +487,6 @@ export const calendarRoutes = (
         http.protect(
           Effect.gen(function* () {
             const account = yield* session;
-            if (account.subjectId !== ownerId)
-              return yield* jsonError(403, "Request not allowed");
             const { id } = yield* HttpRouter.params;
             const input = yield* editBody;
             if (!id || !uuid.test(id) || input._tag === "None")
@@ -630,8 +620,6 @@ export const calendarRoutes = (
         http.protect(
           Effect.gen(function* () {
             const account = yield* session;
-            if (account.subjectId !== ownerId)
-              return yield* jsonError(403, "Request not allowed");
             const { id } = yield* HttpRouter.params;
             const request = yield* HttpServerRequest.HttpServerRequest;
             const revision = request.headers["if-match"];
