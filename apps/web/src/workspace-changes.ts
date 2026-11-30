@@ -1,6 +1,10 @@
 import { selectedMailbox, selectedMailboxUrl } from "./mailbox-client.ts";
 import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
+import {
+  chatMembershipsChanged,
+  isChatChannelChange,
+} from "./chat-contract.ts";
 import { filesChanged } from "./files-contract.ts";
 import {
   inboxChanged,
@@ -46,10 +50,7 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 
 type InboxChange = { inboxVersion: number | null };
 type Update =
-  | WorkspaceChange
-  | TaskDeployment
-  | InboxChange
-  | "session-expired";
+  WorkspaceChange | TaskDeployment | InboxChange | "session-expired";
 
 export const changes = (isOwner: boolean) =>
   Stream.callback<Update>(
@@ -113,6 +114,7 @@ export const changes = (isOwner: boolean) =>
               checkSession();
             }
             changed(tagsChanged);
+            changed(chatMembershipsChanged);
           };
           const connect = (mailboxId: string | null, watchMail: boolean) => {
             const watchWorkspace =
@@ -135,6 +137,7 @@ export const changes = (isOwner: boolean) =>
                 if (watchWorkspace) {
                   if (isOwner) checkDeployment();
                   changed(tagsChanged);
+                  changed(chatMembershipsChanged);
                 }
               };
               socket.onmessage = ({ data }) => {
@@ -147,7 +150,9 @@ export const changes = (isOwner: boolean) =>
                 if (
                   data === tasksChanged ||
                   data === filesChanged ||
-                  data === tagsChanged
+                  data === tagsChanged ||
+                  data === chatMembershipsChanged ||
+                  isChatChannelChange(data)
                 )
                   changed(data);
               };
@@ -174,6 +179,7 @@ export const changes = (isOwner: boolean) =>
             if (document.visibilityState === "visible") {
               if (isOwner) checkMail();
               else checkSession();
+              changed(chatMembershipsChanged);
             }
           }, 30_000);
           if (isOwner) {

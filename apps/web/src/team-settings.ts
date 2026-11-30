@@ -1,6 +1,7 @@
 import {
   alert,
   button,
+  buttonClassName,
   Dialog,
   field,
   input,
@@ -13,6 +14,7 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { chatChannelPath } from "./chat-contract.ts";
 import { settingsSectionPath, teamSettingsPath } from "./settings-route.ts";
 import {
   acceptTeamInvitationApi,
@@ -469,6 +471,19 @@ const teamDetailView = (
           data.role === "owner"
             ? "You own this team."
             : "You’re a member of this team.",
+        ],
+      ),
+      h.div(
+        [],
+        [
+          h.a(
+            [
+              h.Href(chatChannelPath(data.generalChannelId)),
+              h.Class(buttonClassName({ variant: "outline", size: "sm" })),
+              h.DataAttribute("slot", "button"),
+            ],
+            ["Open Chat"],
+          ),
         ],
       ),
     ],

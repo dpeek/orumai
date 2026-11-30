@@ -80,3 +80,8 @@ export {
 } from "./task-tables.ts";
 export { fileChanges, fileObjects, files } from "./file-tables.ts";
 export { teams, teamMemberships } from "./team-tables.ts";
+export {
+  chatChannels,
+  chatMessages,
+  chatChannelMembers,
+} from "./chat-tables.ts";

@@ -31,6 +31,11 @@ import {
 } from "effect/http";
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
 import { teamRoutes } from "./teams.ts";
+import { channelAccounts, chatRoutes } from "./chat.ts";
+import {
+  chatChannelChanged,
+  chatMembershipsChanged,
+} from "../chat-contract.ts";
 import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
@@ -42,6 +47,7 @@ import {
   taskRunnerEventsPath,
   workspaceEventsPath,
   type NotifyItemChange,
+  type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import {
   forgotPasswordPage,
@@ -236,18 +242,33 @@ export default {
       if (context) context.waitUntil(work);
       else void work;
     };
-    const notifyItemChange: NotifyItemChange = (account, change) => {
+    const publishChange = async (account: string, change: WorkspaceChange) => {
+      if (!env.INBOX_UPDATES) return;
+      try {
+        await env.INBOX_UPDATES.getByName(workspaceSocketName(account)).publish(
+          change,
+          account,
+        );
+      } catch {
+        console.warn("Could not publish workspace change");
+      }
+    };
+    const notifyItemChange: NotifyItemChange = (account, change) =>
+      defer(publishChange(account, change));
+    const notifyMemberships = (account: string) =>
+      defer(publishChange(account, chatMembershipsChanged));
+    const notifyChannel = (channelId: string) => {
       if (!env.INBOX_UPDATES) return;
       defer(
-        (async () => {
-          try {
-            await env.INBOX_UPDATES.getByName(
-              workspaceSocketName(account),
-            ).publish(change, account);
-          } catch {
-            console.warn(`Could not publish ${change}`);
-          }
-        })(),
+        channelAccounts(env.DB, channelId)
+          .then((accounts) =>
+            Promise.all(
+              accounts.map((account) =>
+                publishChange(account, chatChannelChanged(channelId)),
+              ),
+            ),
+          )
+          .catch(() => console.warn("Could not publish chat change")),
       );
     };
     if (path.startsWith("/icons/"))
@@ -590,7 +611,8 @@ export default {
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
-          teamRoutes(http, env.DB),
+          teamRoutes(http, env.DB, notifyMemberships),
+          chatRoutes(http, env.DB, notifyChannel),
           pushRoutes(http, env),
           emailChangeRoutes(
             http,

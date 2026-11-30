@@ -1,6 +1,7 @@
 @import "@orumai/ui/theme.css";
 @import "./tasks.css";
 @import "./filter-menu.css";
+@import "./chat.css";
 
 :root {
   color-scheme: light dark;

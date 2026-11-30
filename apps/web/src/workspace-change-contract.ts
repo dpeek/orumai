@@ -1,3 +1,4 @@
+import { chatChannelChanged, chatMembershipsChanged } from "./chat-contract.ts";
 import type { filesChanged } from "./files-contract.ts";
 import type { inboxChanged } from "./inbox-contract.ts";
 import { tagsChanged } from "./items-contract.ts";
@@ -11,5 +12,9 @@ export const isTaskQueueChange = (change: unknown) =>
 
 export type ItemChange =
   typeof filesChanged | typeof tagsChanged | typeof tasksChanged;
-export type WorkspaceChange = ItemChange | typeof inboxChanged;
+export type WorkspaceChange =
+  | ItemChange
+  | typeof inboxChanged
+  | typeof chatMembershipsChanged
+  | ReturnType<typeof chatChannelChanged>;
 export type NotifyItemChange = (account: string, change: ItemChange) => void;

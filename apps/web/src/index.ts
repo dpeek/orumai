@@ -47,6 +47,12 @@ import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import { calendarListPath } from "./calendar-contract.ts";
+import * as Chat from "./chat.ts";
+import {
+  changedChatChannel,
+  chatMembershipsChanged,
+  isChatChannelChange,
+} from "./chat-contract.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as Home from "./home.ts";
 import type { HomeSource } from "./home-contract.ts";
@@ -127,6 +133,7 @@ const Model = Schema.Struct({
   home: Home.Model,
   people: People.Model,
   calendar: Calendar.Model,
+  chat: Chat.Model,
   tasks: Tasks.Model,
   files: Files.Model,
   creationDialog: Dialog.Model,
@@ -170,6 +177,7 @@ const Message = defineMessageUnion({
   GotHomeMessage: { message: Home.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
+  GotChatMessage: { message: Chat.Message },
   GotTasksMessage: { message: Tasks.Message },
   GotFilesMessage: { message: Files.Message },
   ItemViewsRefreshRequested: {
@@ -286,6 +294,18 @@ const foldTeamSettings = Update.foldChild({
       : Option.none(),
   write: (model, teamSettings) => ({ ...model, teamSettings }),
   toParentMessage: toTeamSettingsMessage,
+});
+
+const toChatMessage = (message: typeof Chat.Message.Type) =>
+  Message.GotChatMessage({ message });
+const foldChat = Update.foldChild({
+  update: Chat.update,
+  read: (model: Model) =>
+    model.account && model.page === "chat"
+      ? Option.some(model.chat)
+      : Option.none(),
+  write: (model, chat) => ({ ...model, chat }),
+  toParentMessage: toChatMessage,
 });
 
 const toInboxMessage = (message: typeof Inbox.Message.Type) =>
@@ -914,6 +934,18 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     generation,
                     deployment: change,
                   });
+                if (
+                  change === chatMembershipsChanged ||
+                  isChatChannelChange(change)
+                )
+                  return toChatMessage(
+                    Chat.Message.Changed({
+                      id:
+                        change === chatMembershipsChanged
+                          ? null
+                          : changedChatChannel(change),
+                    }),
+                  );
                 switch (change) {
                   case inboxChanged:
                     return toHomeMessage(Home.Message.RefreshRequested());
@@ -1037,6 +1069,8 @@ const loadPage = (
     ]);
   if (model.page === "links")
     return foldLinks(model, Links.Message.Requested());
+  if (model.chatRoute)
+    return foldChat(model, Chat.Message.Opened(model.chatRoute));
   if (model.calendarRoute)
     return foldCalendar(
       model,
@@ -1163,6 +1197,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
+    chat: Chat.initial,
     tasks: Tasks.initial,
     files: Files.initial,
     creationDialog: Dialog.init({ id: creationDialogId }),
@@ -1235,7 +1270,13 @@ const update = (
             : { model: next },
         (next) =>
           loadPage(
-            { ...next, ...route, pendingCreateAction: null, error: null },
+            {
+              ...next,
+              ...route,
+              chat: route.page === "chat" ? next.chat : Chat.initial,
+              pendingCreateAction: null,
+              error: null,
+            },
             model.page,
           ),
         (next) =>
@@ -1301,6 +1342,8 @@ const update = (
         people: People.init(),
         calendar: Calendar.initial(),
         calendarRoute: model.calendarRoute,
+        chat: Chat.initial,
+        chatRoute: model.chatRoute,
         tasks: Tasks.init(),
         files: Files.init(),
         fileRoute: model.fileRoute,
@@ -1609,6 +1652,7 @@ const update = (
       };
     },
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
+    GotChatMessage: ({ message }) => foldChat(model, message),
     GotTasksMessage: ({ message }) =>
       message._tag === "RefreshRequested" &&
       model.page !== "tasks" &&
@@ -2248,6 +2292,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
     home: "Home",
     links: "Links",
     mail: "Mail",
+    chat: "Chat",
     calendar: "Calendar",
     tasks: "Tasks",
     files: "Files",
@@ -2316,6 +2361,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: Calendar.view,
                   model: model.calendar,
                   toParentMessage: toCalendarMessage,
+                }),
+              chat: () =>
+                h.submodel({
+                  slotId: "chat",
+                  view: Chat.view,
+                  model: model.chat,
+                  viewInputs: { accountId: model.account?.id ?? "" },
+                  toParentMessage: toChatMessage,
                 }),
               tasks: () =>
                 h.submodel({

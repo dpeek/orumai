@@ -3,6 +3,7 @@ import type {
   WebSocket as CloudflareWebSocket,
 } from "@cloudflare/workers-types";
 import { taskRunnerScope } from "@orumai/core/cli-auth";
+import { changedChatChannel, isChatChannelChange } from "../chat-contract.ts";
 import { inboxChanged } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { ownerId } from "./auth.ts";
+import { canReadChannel } from "./chat.ts";
 import { hasCliScope } from "./cli-tokens.ts";
 
 export const workspaceSocketName = (accountId: string) =>
@@ -150,6 +152,12 @@ export const publishWorkspaceChange = async (
     activeBrowserSessions(db, browserSessions, now),
     activeRunnerTokens(db, runnerIds, now),
   ]);
+  if (
+    isChatChannelChange(change) &&
+    (!accountId ||
+      !(await canReadChannel(db, changedChatChannel(change), accountId)))
+  )
+    return;
   for (const { socket, session, index } of clients) {
     const active =
       session &&

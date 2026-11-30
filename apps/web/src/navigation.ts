@@ -22,6 +22,7 @@ import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
 import { calendarPath } from "./calendar-contract.ts";
+import { chatPath } from "./chat-contract.ts";
 import { filesPath } from "./files-contract.ts";
 import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
@@ -48,6 +49,15 @@ const mainDestinations = [
     href: mailPath,
     label: "Mail",
     paths: mailIconPaths,
+  },
+  {
+    page: "chat",
+    href: chatPath,
+    label: "Chat",
+    paths: [
+      "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.7-4.2A8.5 8.5 0 1 1 21 11.5Z",
+      "M8 10h8m-8 4h5",
+    ],
   },
   {
     page: "calendar",
@@ -114,11 +124,13 @@ const mobileDestinations = [
 const primaryPages = new Set<Page>([
   "home",
   "mail",
+  "chat",
   "calendar",
   "tasks",
   "files",
 ]);
 export const pilotPages = new Set<Page>([
+  "chat",
   "links",
   "tasks",
   "files",
@@ -146,6 +158,7 @@ export const init = (): Model => ({
     home: Tooltip.init({ id: "nav-home" }),
     links: Tooltip.init({ id: "nav-links" }),
     mail: Tooltip.init({ id: "nav-mail" }),
+    chat: Tooltip.init({ id: "nav-chat" }),
     calendar: Tooltip.init({ id: "nav-calendar" }),
     tasks: Tooltip.init({ id: "nav-tasks" }),
     files: Tooltip.init({ id: "nav-files" }),

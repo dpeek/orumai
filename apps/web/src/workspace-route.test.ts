@@ -4,6 +4,7 @@ import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
 
 const item = "522f353b-1de7-4595-8b40-11a8d7f66230";
 const otherItem = "522f353b-1de7-4595-8b40-11a8d7f66231";
+const channel = "96fb9f0001ac472581b1ff5867554232";
 const mailKey = `0-8199999999990-${item}`;
 const received = `${mailKey}.eml`;
 const routeFor = (href: string) => {
@@ -19,6 +20,8 @@ const route = (href: string) => {
 it("parses canonical workspace direct links with feature selections", () => {
   expect(route("/app/").page).toBe("home");
   expect(route("/app/links").page).toBe("links");
+  expect(route("/app/chat").chatRoute).toEqual({ id: null });
+  expect(route(`/app/chat/${channel}`).chatRoute).toEqual({ id: channel });
   expect(route("/app/vault").page).toBe("vault");
   expect(route("/app/calendar/default")).toMatchObject({
     page: "calendar",
@@ -90,6 +93,7 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
     [`/app#tasks/${item}`, `/app#tasks/${otherItem}`],
     [`/app#tasks/${item}`, `/app#documents/${item}`],
     [`/app#mail/${received}`, "/app"],
+    ["/app/chat", `/app/chat/${channel}`],
     ["/app/calendar", "/app/calendar/default"],
     ["/app/tasks", "/app/tasks/complete"],
     ["/app/tasks", `/app/tasks/${item}`],
@@ -122,6 +126,7 @@ it("leaves recovery, connection, and retired root links outside workspace routin
     "/connect/mcp",
     "/connect/bitwarden",
     `/app/mail/all/${received}#message`,
+    "/app/chat/invalid",
     "/app/settings/unknown",
     "/app/settings/teams/invalid",
   ]) {
