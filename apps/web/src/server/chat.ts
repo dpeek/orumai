@@ -1,4 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import { Schema as AuthSchema } from "@yielded/auth";
 import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
@@ -7,15 +8,24 @@ import {
   ChatChannel,
   ChatChannelId,
   ChatChannels,
+  ChatConversationId,
+  ChatDirectMessageEmail,
+  ChatDirectMessageLookup,
+  ChatDirectMessages,
   ChatHistory,
   ChatMembers,
   CreateChatChannel,
+  FirstDirectMessageResult,
   PostChatMessage,
+  PostFirstDirectMessage,
   RenameChatChannel,
   chatAuthorPhotoApi,
   chatCandidatesApi,
   chatChannelApi,
   chatChannelsApi,
+  chatDirectMessageLookupApi,
+  chatDirectMessagesApi,
+  chatFirstDirectMessageApi,
   chatMemberApi,
   chatMembersApi,
   chatMessagesApi,
@@ -25,36 +35,43 @@ import { PersonId } from "../people-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { AppAuth, type authHttp } from "./auth.ts";
 
-export const channelAccounts = async (db: D1Database, channelId: string) => {
+export const conversationAccounts = async (
+  db: D1Database,
+  conversationId: string,
+) => {
   const { results } = await db
     .prepare(
-      "SELECT account_id AS id FROM chat_channel_members WHERE channel_id = ?",
+      "SELECT account_id AS id FROM chat_conversation_members WHERE conversation_id = ?",
     )
-    .bind(channelId)
+    .bind(conversationId)
     .all<{ id: string }>();
   return results.map(({ id }) => id);
 };
 
-export const canReadChannel = async (
+export const canReadConversation = async (
   db: D1Database,
-  channelId: string,
+  conversationId: string,
   accountId: string,
 ) =>
   (await db
     .prepare(
-      "SELECT 1 FROM chat_channel_members WHERE channel_id = ? AND account_id = ?",
+      "SELECT 1 FROM chat_conversation_members WHERE conversation_id = ? AND account_id = ?",
     )
-    .bind(channelId, accountId)
+    .bind(conversationId, accountId)
     .first()) !== null;
 
 const pageSize = 50;
 const channelNotFound = () => jsonError(404, "Channel not found.");
+const conversationNotFound = () => jsonError(404, "Conversation not found.");
 const authorPhotoNotFound = () => jsonError(404, "Author photo not found.");
 const noContent = () =>
   HttpServerResponse.empty({ status: 204, headers: privateHeaders });
-const readChannelBody = <A>(schema: Schema.Decoder<A>) =>
+const readBody = <A>(schema: Schema.Decoder<A>, maxKiB = 4) =>
   HttpServerRequest.schemaBodyJson(schema).pipe(
-    Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(4)),
+    Effect.provideService(
+      HttpServerRequest.MaxBodySize,
+      ByteSize.kibibytes(maxKiB),
+    ),
     Effect.option,
   );
 const signInEmail = `(SELECT value FROM oneapp_auth_identifiers
@@ -71,8 +88,51 @@ const channelParams = Effect.gen(function* () {
   return { accountId, channelId };
 });
 
+const conversationParams = Effect.gen(function* () {
+  const accountId = yield* sessionAccount;
+  const { conversationId } = yield* HttpRouter.params;
+  return { accountId, conversationId };
+});
+
 const cursorValue = (value: string) =>
   /^\d+$/u.test(value) && Number.isSafeInteger(Number(value));
+
+// SQLite's binary ordering gives the pair the same key in either direction.
+const pairKey =
+  "participant_one_id = min(?1, ?2) AND participant_two_id = max(?1, ?2)";
+const normalizeEmail = Schema.decodeUnknownOption(AuthSchema.Email);
+
+// Authorization, cursor assignment, and deduplication run in one write.
+const writeMessage = (
+  db: D1Database,
+  target: { conversationId: string } | { recipientId: string },
+  accountId: string,
+  input: typeof PostChatMessage.Type,
+) => {
+  const byId = "conversationId" in target;
+  return db
+    .prepare(
+      `
+    INSERT INTO chat_messages (conversation_id, sequence, author_id, request_id, body, sent_at)
+    SELECT member.conversation_id,
+      1 + COALESCE((SELECT MAX(sequence) FROM chat_messages WHERE conversation_id = member.conversation_id), 0),
+      member.account_id, ?3, ?4, ?5
+    FROM chat_conversation_members member
+    WHERE member.conversation_id = ${
+      byId ? "?1" : `(SELECT id FROM chat_conversations WHERE ${pairKey})`
+    } AND member.account_id = ?2
+    ON CONFLICT (conversation_id, author_id, request_id) DO NOTHING
+    RETURNING sequence
+  `,
+    )
+    .bind(
+      byId ? target.conversationId : target.recipientId,
+      accountId,
+      input.requestId,
+      input.body,
+      Date.now(),
+    );
+};
 
 export const chatRoutes = (
   http: ReturnType<typeof authHttp>,
@@ -80,7 +140,7 @@ export const chatRoutes = (
     DB: db,
     PROFILE_PHOTOS: photos,
   }: { DB: D1Database; PROFILE_PHOTOS: WorkerEnv["PROFILE_PHOTOS"] },
-  notifyChannel: (channelId: string) => void,
+  notifyConversation: (conversationId: string) => void,
   notifyMemberships: (accountId: string) => void,
 ) => {
   const handle = <E, R>(
@@ -122,6 +182,125 @@ export const chatRoutes = (
     });
   });
 
+  const listDirectMessages = Effect.gen(function* () {
+    const accountId = yield* sessionAccount;
+    const { results } = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `
+        SELECT c.id, a.id AS peerId, p.name, ${signInEmail} AS email
+        FROM chat_conversations c
+        JOIN accounts a ON a.id = CASE
+          WHEN c.participant_one_id = ?1 THEN c.participant_two_id
+          ELSE c.participant_one_id END
+        LEFT JOIN people p ON p.account_id = a.id
+        WHERE c.participant_one_id = ?1 OR c.participant_two_id = ?1
+        ORDER BY coalesce(p.name, email) COLLATE NOCASE, c.id
+      `,
+        )
+        .bind(accountId)
+        .all<{
+          id: string;
+          peerId: string;
+          name: string | null;
+          email: string | null;
+        }>(),
+    );
+    return yield* HttpServerResponse.schemaJson(ChatDirectMessages)(
+      results.map(({ id, peerId, name, email }) => ({
+        id,
+        peer: { id: peerId, name, email },
+      })),
+      { headers: privateHeaders },
+    );
+  });
+
+  const lookupDirectRecipient = Effect.gen(function* () {
+    const accountId = yield* sessionAccount;
+    const input = yield* readBody(
+      Schema.Struct({ email: ChatDirectMessageEmail }),
+    );
+    if (input._tag === "None")
+      return yield* jsonError(400, "Enter an account email address.");
+    const email = normalizeEmail(input.value.email);
+    const recipient =
+      email._tag === "Some"
+        ? yield* Effect.tryPromise(() =>
+            db
+              .prepare(
+                `
+            SELECT a.id, p.name, i.value AS email, c.id AS conversationId
+            FROM oneapp_auth_identifiers i
+            JOIN accounts a ON a.id = i.subject_id
+            LEFT JOIN people p ON p.account_id = a.id
+            LEFT JOIN chat_conversations c
+              ON c.participant_one_id = min(a.id, ?1)
+              AND c.participant_two_id = max(a.id, ?1)
+            WHERE i.namespace = 'email' AND i.value = ?2 AND i.active = 1
+              AND a.active = 1 AND a.id <> ?1
+          `,
+              )
+              .bind(accountId, email.value)
+              .first<NonNullable<typeof ChatDirectMessageLookup.Type>>(),
+          )
+        : null;
+    return yield* HttpServerResponse.schemaJson(ChatDirectMessageLookup)(
+      recipient,
+      { headers: privateHeaders },
+    );
+  });
+
+  const postFirstDirectMessage = Effect.gen(function* () {
+    const accountId = yield* sessionAccount;
+    const input = yield* readBody(PostFirstDirectMessage, 32);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Enter a valid message and recipient.");
+    const { recipientId } = input.value;
+    const email = normalizeEmail(input.value.email);
+    if (email._tag === "None" || recipientId === accountId)
+      return yield* conversationNotFound();
+
+    // The batch commits the conversation and its first message together.
+    const [created, posted, selected] = yield* Effect.tryPromise(() =>
+      db.batch<{ id?: string; sequence?: number }>([
+        db
+          .prepare(
+            `
+          INSERT INTO chat_conversations (id, participant_one_id, participant_two_id)
+          SELECT ?3, min(?1, ?2), max(?1, ?2)
+          FROM accounts a JOIN oneapp_auth_identifiers i ON i.subject_id = a.id
+          WHERE a.id = ?1 AND a.active = 1
+            AND i.namespace = 'email' AND i.value = ?4 AND i.active = 1
+          ON CONFLICT (participant_one_id, participant_two_id) DO NOTHING
+          RETURNING id
+        `,
+          )
+          .bind(
+            recipientId,
+            accountId,
+            crypto.randomUUID().replaceAll("-", ""),
+            email.value,
+          ),
+        writeMessage(db, { recipientId }, accountId, input.value),
+        db
+          .prepare(`SELECT id FROM chat_conversations WHERE ${pairKey}`)
+          .bind(recipientId, accountId),
+      ]),
+    );
+    const id = selected?.results[0]?.id;
+    if (!id) return yield* conversationNotFound();
+    if (created?.results.length) {
+      notifyMemberships(accountId);
+      notifyMemberships(recipientId);
+    } else if (posted?.results.length) {
+      notifyConversation(id);
+    }
+    return yield* HttpServerResponse.schemaJson(FirstDirectMessageResult)(
+      { id },
+      { status: posted?.results.length ? 201 : 200, headers: privateHeaders },
+    );
+  });
+
   const forOwner = <E, R>(
     operation: (context: {
       channelId: string;
@@ -152,20 +331,32 @@ export const chatRoutes = (
 
   const create = Effect.gen(function* () {
     const ownerId = yield* sessionAccount;
-    const input = yield* readChannelBody(CreateChatChannel);
+    const input = yield* readBody(CreateChatChannel);
     if (input._tag === "None")
       return yield* jsonError(400, "Enter a channel name.");
     const { id, name } = input.value;
-    const channel = yield* Effect.tryPromise(() =>
-      db
-        .prepare(
-          `INSERT INTO chat_channels (id, name, owner_id) VALUES (?1, ?2, ?3)
+    const [created] = yield* Effect.tryPromise(() =>
+      db.batch<typeof ChatChannel.Type>([
+        db
+          .prepare(
+            `INSERT INTO chat_channels (id, name, owner_id)
+           SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+             SELECT 1 FROM chat_conversations WHERE id = ?1 AND channel_id IS NULL
+           )
            ON CONFLICT (id) DO UPDATE SET id = excluded.id WHERE owner_id = ?3
            RETURNING id, name, 'owner' AS role`,
-        )
-        .bind(id, name, ownerId)
-        .first<typeof ChatChannel.Type>(),
+          )
+          .bind(id, name, ownerId),
+        db
+          .prepare(
+            `INSERT INTO chat_conversations (id, channel_id)
+           SELECT id, id FROM chat_channels WHERE id = ? AND owner_id = ?
+           ON CONFLICT (id) DO NOTHING`,
+          )
+          .bind(id, ownerId),
+      ]),
     );
+    const channel = created?.results[0];
     if (!channel)
       return yield* jsonError(409, "Could not allocate that channel.");
     notifyMemberships(ownerId);
@@ -177,7 +368,7 @@ export const chatRoutes = (
 
   const rename = forOwner(({ channelId, ownerId }) =>
     Effect.gen(function* () {
-      const input = yield* readChannelBody(RenameChatChannel);
+      const input = yield* readBody(RenameChatChannel);
       if (input._tag === "None")
         return yield* jsonError(400, "Enter a channel name.");
       yield* Effect.tryPromise(() =>
@@ -189,7 +380,7 @@ export const chatRoutes = (
           .run(),
       );
       const accounts = yield* Effect.tryPromise(() =>
-        channelAccounts(db, channelId),
+        conversationAccounts(db, channelId),
       );
       for (const account of accounts) notifyMemberships(account);
       return noContent();
@@ -291,8 +482,9 @@ export const chatRoutes = (
   );
 
   const history = Effect.gen(function* () {
-    const { accountId, channelId } = yield* channelParams;
-    if (!Schema.is(ChatChannelId)(channelId)) return yield* channelNotFound();
+    const { accountId, conversationId } = yield* conversationParams;
+    if (!Schema.is(ChatConversationId)(conversationId))
+      return yield* conversationNotFound();
     const query = yield* HttpServerRequest.ParsedSearchParams;
     const { before, after } = query;
     if (
@@ -311,21 +503,21 @@ export const chatRoutes = (
           `
         SELECT m.sequence, m.author_id AS authorId, i.value AS authorEmail,
           p.name AS authorName, p.photo AS authorPhoto, m.body, m.sent_at AS sentAt
-        FROM chat_channel_members member
-        LEFT JOIN chat_messages m ON m.channel_id = member.channel_id
+        FROM chat_conversation_members member
+        LEFT JOIN chat_messages m ON m.conversation_id = member.conversation_id
           AND ${ascending ? "m.sequence > ?3" : "(?3 IS NULL OR m.sequence < ?3)"}
         LEFT JOIN oneapp_auth_identifiers i
           ON i.subject_id = m.author_id AND i.namespace = 'email' AND i.active = 1
         LEFT JOIN people p ON p.account_id = m.author_id
-        WHERE member.channel_id = ?1 AND member.account_id = ?2
+        WHERE member.conversation_id = ?1 AND member.account_id = ?2
         ORDER BY m.sequence ${ascending ? "ASC" : "DESC"}
         LIMIT ?4
       `,
         )
-        .bind(channelId, accountId, after ?? before ?? null, pageSize + 1)
+        .bind(conversationId, accountId, after ?? before ?? null, pageSize + 1)
         .all<(typeof ChatHistory.Type.messages)[number] | { sequence: null }>(),
     );
-    if (!results.length) return yield* channelNotFound();
+    if (!results.length) return yield* conversationNotFound();
     const messages = results
       .slice(0, pageSize)
       .filter((row) => row.sequence !== null);
@@ -337,24 +529,27 @@ export const chatRoutes = (
   });
 
   const authorPhoto = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
-    const { channelId, authorId, key } = yield* HttpRouter.params;
-    if (!Schema.is(ChatChannelId)(channelId) || !Schema.is(PersonId)(key))
+    const { accountId, conversationId } = yield* conversationParams;
+    const { authorId, key } = yield* HttpRouter.params;
+    if (
+      !Schema.is(ChatConversationId)(conversationId) ||
+      !Schema.is(PersonId)(key)
+    )
       return yield* authorPhotoNotFound();
     const image = yield* Effect.tryPromise(async () => {
       const permitted = await db
         .prepare(
           `
-        SELECT 1 FROM chat_channel_members member
+        SELECT 1 FROM chat_conversation_members member
         JOIN people p ON p.account_id = ?3 AND p.photo = ?4
-        WHERE member.channel_id = ?1 AND member.account_id = ?2
+        WHERE member.conversation_id = ?1 AND member.account_id = ?2
           AND EXISTS (
             SELECT 1 FROM chat_messages m
-            WHERE m.channel_id = member.channel_id AND m.author_id = p.account_id
+            WHERE m.conversation_id = member.conversation_id AND m.author_id = p.account_id
           )
       `,
         )
-        .bind(channelId, accountId, authorId, key)
+        .bind(conversationId, accountId, authorId, key)
         .first();
       return permitted ? photos.get(key) : null;
     });
@@ -371,48 +566,22 @@ export const chatRoutes = (
   });
 
   const post = Effect.gen(function* () {
-    const { accountId, channelId } = yield* channelParams;
-    if (!Schema.is(ChatChannelId)(channelId)) return yield* channelNotFound();
-    const input = yield* HttpServerRequest.schemaBodyJson(PostChatMessage).pipe(
-      Effect.provideService(
-        HttpServerRequest.MaxBodySize,
-        ByteSize.kibibytes(32),
-      ),
-      Effect.option,
-    );
+    const { accountId, conversationId } = yield* conversationParams;
+    if (!Schema.is(ChatConversationId)(conversationId))
+      return yield* conversationNotFound();
+    const input = yield* readBody(PostChatMessage, 32);
     if (input._tag === "None")
       return yield* jsonError(400, "Enter a valid message.");
-    // Authorization, cursor assignment, and deduplication run in one write.
     const { results } = yield* Effect.tryPromise(() =>
-      db
-        .prepare(
-          `
-        INSERT INTO chat_messages (channel_id, sequence, author_id, request_id, body, sent_at)
-        SELECT member.channel_id,
-          1 + COALESCE((SELECT MAX(sequence) FROM chat_messages WHERE channel_id = ?1), 0),
-          member.account_id, ?3, ?4, ?5
-        FROM chat_channel_members member
-        WHERE member.channel_id = ?1 AND member.account_id = ?2
-        ON CONFLICT (channel_id, author_id, request_id) DO NOTHING
-        RETURNING sequence
-      `,
-        )
-        .bind(
-          channelId,
-          accountId,
-          input.value.requestId,
-          input.value.body,
-          Date.now(),
-        )
-        .all<{ sequence: number }>(),
+      writeMessage(db, { conversationId }, accountId, input.value).all(),
     );
-    if (results.length) notifyChannel(channelId);
+    if (results.length) notifyConversation(conversationId);
     else if (
       !(yield* Effect.tryPromise(() =>
-        canReadChannel(db, channelId, accountId),
+        canReadConversation(db, conversationId, accountId),
       ))
     )
-      return yield* channelNotFound();
+      return yield* conversationNotFound();
     return HttpServerResponse.empty({
       status: results.length ? 201 : 204,
       headers: privateHeaders,
@@ -422,6 +591,17 @@ export const chatRoutes = (
   return Layer.mergeAll(
     HttpRouter.add("GET", chatChannelsApi, handle(list)),
     HttpRouter.add("POST", chatChannelsApi, handle(http.protect(create))),
+    HttpRouter.add("GET", chatDirectMessagesApi, handle(listDirectMessages)),
+    HttpRouter.add(
+      "POST",
+      chatDirectMessageLookupApi,
+      handle(http.protect(lookupDirectRecipient)),
+    ),
+    HttpRouter.add(
+      "POST",
+      chatFirstDirectMessageApi,
+      handle(http.protect(postFirstDirectMessage)),
+    ),
     HttpRouter.add(
       "PATCH",
       chatChannelApi(":channelId"),
@@ -439,15 +619,30 @@ export const chatRoutes = (
       chatMemberApi(":channelId", ":accountId"),
       handle(http.protect(removeMember)),
     ),
-    HttpRouter.add("GET", chatMessagesApi(":channelId"), handle(history)),
+    HttpRouter.add("GET", chatMessagesApi(":conversationId"), handle(history)),
     HttpRouter.add(
       "GET",
-      chatAuthorPhotoApi(":channelId", ":authorId", ":key"),
+      chatAuthorPhotoApi(":conversationId", ":authorId", ":key"),
       handle(authorPhoto),
     ),
     HttpRouter.add(
       "POST",
-      chatMessagesApi(":channelId"),
+      chatMessagesApi(":conversationId"),
+      handle(http.protect(post)),
+    ),
+    HttpRouter.add(
+      "GET",
+      `${chatChannelApi(":conversationId")}/messages`,
+      handle(history),
+    ),
+    HttpRouter.add(
+      "GET",
+      `${chatChannelApi(":conversationId")}/authors/:authorId/photo/:key`,
+      handle(authorPhoto),
+    ),
+    HttpRouter.add(
+      "POST",
+      `${chatChannelApi(":conversationId")}/messages`,
       handle(http.protect(post)),
     ),
   );

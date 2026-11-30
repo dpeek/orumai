@@ -83,6 +83,8 @@ export { teams, teamMemberships } from "./team-tables.ts";
 export {
   chatChannels,
   chatChannelMemberships,
+  chatConversations,
   chatMessages,
   chatChannelMembers,
+  chatConversationMembers,
 } from "./chat-tables.ts";

@@ -1,7 +1,7 @@
 import { vaultPath, workspacePath } from "@orumai/core";
 import { Schema } from "effect";
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
-import { ChatChannelId, chatRouteFor } from "./chat-contract.ts";
+import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
@@ -35,7 +35,7 @@ export const WorkspaceRoute = Schema.Struct({
   settingsSection: Schema.NullOr(SettingsSection),
   settingsTeamId: Schema.NullOr(TeamId),
   mailRoute: Schema.NullOr(MailRoute),
-  chatRoute: Schema.NullOr(Schema.Struct({ id: Schema.NullOr(ChatChannelId) })),
+  chatRoute: Schema.NullOr(Schema.Struct({ id: ChatSelection })),
   calendarRoute: Schema.NullOr(CalendarRoute),
   taskRoute: Schema.NullOr(TaskRoute),
   fileRoute: Schema.NullOr(FileRoute),

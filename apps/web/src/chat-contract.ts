@@ -3,12 +3,18 @@ import { Schema } from "effect";
 import { PersonId } from "./people-contract.ts";
 
 export const chatPath = `${workspacePath}/chat`;
-export const chatChannelPath = (id: string) => `${chatPath}/${id}`;
+export const chatConversationPath = (id: string) => `${chatPath}/${id}`;
+export const newChatDirectMessage = "new";
 export const chatChannelsApi = "/api/chat/channels";
 export const chatChannelApi = (id: string) =>
   `${chatChannelsApi}/${id}` as const;
+export const chatDirectMessagesApi = "/api/chat/direct-messages";
+export const chatDirectMessageLookupApi = `${chatDirectMessagesApi}/lookup`;
+export const chatFirstDirectMessageApi = `${chatDirectMessagesApi}/messages`;
+const chatConversationApi = (id: string) =>
+  `/api/chat/conversations/${id}` as const;
 export const chatMessagesApi = (id: string) =>
-  `${chatChannelApi(id)}/messages` as const;
+  `${chatConversationApi(id)}/messages` as const;
 export const chatMembersApi = (id: string) =>
   `${chatChannelApi(id)}/members` as const;
 export const chatMemberApi = (id: string, accountId: string) =>
@@ -16,16 +22,20 @@ export const chatMemberApi = (id: string, accountId: string) =>
 export const chatCandidatesApi = (id: string) =>
   `${chatChannelApi(id)}/candidates` as const;
 export const chatAuthorPhotoApi = (id: string, authorId: string, key: string) =>
-  `${chatChannelApi(id)}/authors/${authorId}/photo/${key}` as const;
+  `${chatConversationApi(id)}/authors/${authorId}/photo/${key}` as const;
 
-export const ChatChannelId = Schema.String.check(
+export const ChatConversationId = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{32}$/u),
+);
+export const ChatChannelId = ChatConversationId;
+export const ChatSelection = Schema.NullOr(
+  Schema.Union([ChatConversationId, Schema.Literal(newChatDirectMessage)]),
 );
 export const chatRouteFor = (pathname: string) => {
   const path = pathname.replace(/\/$/u, "");
   if (path === chatPath) return { id: null };
   const id = path.slice(chatPath.length + 1);
-  return path.startsWith(`${chatPath}/`) && Schema.is(ChatChannelId)(id)
+  return path.startsWith(`${chatPath}/`) && Schema.is(ChatSelection)(id)
     ? { id }
     : null;
 };
@@ -56,6 +66,20 @@ export const ChatCandidates = Schema.Array(ChatUser);
 export const ChatMembers = Schema.Array(
   Schema.Struct({ ...ChatUser.fields, role: ChatChannelRole }),
 );
+export const ChatDirectMessage = Schema.Struct({
+  id: ChatConversationId,
+  peer: ChatUser,
+});
+export const ChatDirectMessages = Schema.Array(ChatDirectMessage);
+export const ChatDirectRecipient = Schema.Struct({
+  ...ChatUser.fields,
+  email: Schema.String,
+  conversationId: Schema.NullOr(ChatConversationId),
+});
+export const ChatDirectMessageLookup = Schema.NullOr(ChatDirectRecipient);
+export const ChatDirectMessageEmail = Schema.String.check(
+  Schema.isMaxLength(chatPeopleSearchLimit),
+);
 export const ChatMessage = Schema.Struct({
   sequence: Schema.Int,
   authorId: Schema.String,
@@ -76,6 +100,14 @@ export const PostChatMessage = Schema.Struct({
   body: Schema.Trim.pipe(
     Schema.check(Schema.isMinLength(1), Schema.isMaxLength(chatMessageLimit)),
   ),
+});
+export const PostFirstDirectMessage = Schema.Struct({
+  ...PostChatMessage.fields,
+  recipientId: Schema.String,
+  email: ChatDirectMessageEmail,
+});
+export const FirstDirectMessageResult = Schema.Struct({
+  id: ChatConversationId,
 });
 
 export const chatMembershipsChanged = "chat-memberships-changed";

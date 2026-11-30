@@ -31,7 +31,7 @@ import {
 } from "effect/http";
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
 import { teamRoutes } from "./teams.ts";
-import { channelAccounts, chatRoutes } from "./chat.ts";
+import { conversationAccounts, chatRoutes } from "./chat.ts";
 import {
   chatChannelChanged,
   chatMembershipsChanged,
@@ -257,14 +257,14 @@ export default {
       defer(publishChange(account, change));
     const notifyMemberships = (account: string) =>
       defer(publishChange(account, chatMembershipsChanged));
-    const notifyChannel = (channelId: string) => {
+    const notifyConversation = (conversationId: string) => {
       if (!env.INBOX_UPDATES) return;
       defer(
-        channelAccounts(env.DB, channelId)
+        conversationAccounts(env.DB, conversationId)
           .then((accounts) =>
             Promise.all(
               accounts.map((account) =>
-                publishChange(account, chatChannelChanged(channelId)),
+                publishChange(account, chatChannelChanged(conversationId)),
               ),
             ),
           )
@@ -612,7 +612,7 @@ export default {
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
           teamRoutes(http, env.DB),
-          chatRoutes(http, env, notifyChannel, notifyMemberships),
+          chatRoutes(http, env, notifyConversation, notifyMemberships),
           pushRoutes(http, env),
           emailChangeRoutes(
             http,

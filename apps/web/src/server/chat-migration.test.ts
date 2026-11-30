@@ -56,7 +56,7 @@ it("preserves channel IDs, history, and accepted membership when separating Chat
   ).toEqual([{ account_id: "member" }, { account_id: "owner" }]);
   expect(db.query("SELECT * FROM chat_messages").all()).toEqual([
     {
-      channel_id: rows[0]!.id,
+      conversation_id: rows[0]!.id,
       sequence: 1,
       author_id: "member",
       request_id: "request",
@@ -64,5 +64,12 @@ it("preserves channel IDs, history, and accepted membership when separating Chat
       sent_at: 10,
     },
   ]);
+  expect(
+    db.query("SELECT id, channel_id FROM chat_conversations ORDER BY id").all(),
+  ).toEqual(
+    originalChannels
+      .map(({ id }) => ({ id, channel_id: id }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  );
   expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
 });

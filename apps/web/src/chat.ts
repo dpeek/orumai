@@ -1,4 +1,5 @@
 import {
+  DropdownMenu,
   Tooltip,
   alert,
   avatar,
@@ -20,26 +21,38 @@ import { Command, Navigation, Submodel, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as ChannelEditor from "./chat-channel-editor.ts";
+import * as DirectMessageDialog from "./chat-direct-message-dialog.ts";
 import {
-  ChatChannelId,
   ChatChannels,
+  ChatConversationId,
+  ChatDirectMessages,
+  ChatDirectRecipient,
   ChatHistory,
   ChatMessage,
+  ChatSelection,
+  FirstDirectMessageResult,
   chatAuthorPhotoApi,
-  chatChannelPath,
   chatChannelsApi,
+  chatConversationPath,
+  chatDirectMessagesApi,
+  chatFirstDirectMessageApi,
   chatMessageLimit,
   chatMessagesApi,
+  chatPath,
+  newChatDirectMessage,
 } from "./chat-contract.ts";
 import { profileInitials } from "./people.ts";
 import { screenHeader } from "./workspace.ts";
 
-const Selection = Schema.NullOr(ChatChannelId);
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
+const CreateMenuLocation = Schema.Literals(["sidebar", "detail"]);
+const createMenu = DropdownMenu.create<"channel" | "direct">();
 
 export const Model = Schema.Struct({
-  id: Selection,
+  id: ChatSelection,
   channels: Schema.NullOr(ChatChannels),
+  directMessages: Schema.NullOr(ChatDirectMessages),
+  recipient: Schema.NullOr(ChatDirectRecipient),
   messages: Schema.Array(ChatMessage),
   ready: Schema.Boolean,
   hasOlder: Schema.Boolean,
@@ -53,13 +66,20 @@ export const Model = Schema.Struct({
   loadError: Schema.NullOr(Schema.String),
   sendError: Schema.NullOr(Schema.String),
   sendTooltip: Tooltip.Model,
+  createMenus: Schema.Struct({
+    sidebar: DropdownMenu.Model,
+    detail: DropdownMenu.Model,
+  }),
   channelEditor: ChannelEditor.Model,
+  directMessageDialog: DirectMessageDialog.Model,
 });
 type Model = typeof Model.Type;
 
 export const initial: Model = {
   id: null,
   channels: null,
+  directMessages: null,
+  recipient: null,
   messages: [],
   ready: false,
   hasOlder: false,
@@ -73,15 +93,21 @@ export const initial: Model = {
   loadError: null,
   sendError: null,
   sendTooltip: Tooltip.init({ id: "chat-send" }),
+  createMenus: {
+    sidebar: DropdownMenu.init({ id: "chat-create-sidebar" }),
+    detail: DropdownMenu.init({ id: "chat-create-detail" }),
+  },
   channelEditor: ChannelEditor.initial,
+  directMessageDialog: DirectMessageDialog.initial,
 };
 
 export const Message = defineMessageUnion({
-  Opened: { id: Selection },
-  Changed: { id: Selection },
+  Opened: { id: ChatSelection },
+  Changed: { id: Schema.NullOr(ChatConversationId) },
   Loaded: {
     request: Schema.String,
     channels: ChatChannels,
+    directMessages: ChatDirectMessages,
     history: Schema.NullOr(HistoryResult),
   },
   LoadFailed: { request: Schema.String },
@@ -90,12 +116,20 @@ export const Message = defineMessageUnion({
   EditedDraft: { value: Schema.String },
   Submitted: {},
   GotSendTooltipMessage: { message: Tooltip.Message },
+  GotCreateMenuMessage: {
+    location: CreateMenuLocation,
+    message: DropdownMenu.Message,
+  },
   GotChannelEditorMessage: { message: ChannelEditor.Message },
-  NavigatedToChannel: {},
+  GotDirectMessageDialogMessage: { message: DirectMessageDialog.Message },
+  NavigatedToConversation: {},
   Sent: {
-    id: ChatChannelId,
+    id: ChatSelection,
     request: Schema.String,
-    result: Schema.Literals(["sent", "denied", "failed"]),
+    result: Schema.Union([
+      Schema.Literals(["sent", "denied", "failed"]),
+      FirstDirectMessageResult,
+    ]),
   },
   Scrolled: {},
   MountedAuthorAvatar: {},
@@ -125,7 +159,7 @@ const getHistory = async (id: string, search: string, signal: AbortSignal) => {
 const load = Command.define("LoadChat", {
   args: {
     request: Schema.String,
-    id: Selection,
+    id: Schema.NullOr(ChatConversationId),
     after: Schema.NullOr(Schema.Int),
   },
   messages: [Message.Loaded, Message.LoadFailed],
@@ -150,16 +184,24 @@ const load = Command.define("LoadChat", {
           cursor = last.sequence;
         }
       };
-      const [channels, history] = await Promise.all([
+      const getDirectMessages = async () => {
+        const response = await fetch(chatDirectMessagesApi, { signal });
+        if (!response.ok) throw new Error("Could not load direct messages");
+        return Schema.decodeUnknownSync(ChatDirectMessages)(
+          await response.json(),
+        );
+      };
+      const [channels, directMessages, history] = await Promise.all([
         getChannels(),
+        getDirectMessages(),
         getMessages(),
       ]);
-      return Message.Loaded({ request, channels, history });
+      return Message.Loaded({ request, channels, directMessages, history });
     }).pipe(Effect.orElseSucceed(() => Message.LoadFailed({ request }))),
 });
 
 const loadOlder = Command.define("LoadOlderChat", {
-  args: { request: Schema.String, id: ChatChannelId, before: Schema.Int },
+  args: { request: Schema.String, id: ChatConversationId, before: Schema.Int },
   messages: [Message.LoadedOlder, Message.LoadFailed],
   execute: ({ request, id, before }) =>
     Effect.tryPromise(async (signal) =>
@@ -171,21 +213,39 @@ const loadOlder = Command.define("LoadOlderChat", {
 });
 
 const send = Command.define("SendChatMessage", {
-  args: { id: ChatChannelId, request: Schema.String, body: Schema.String },
+  args: {
+    id: ChatSelection,
+    recipient: Schema.NullOr(ChatDirectRecipient),
+    request: Schema.String,
+    body: Schema.String,
+  },
   messages: [Message.Sent],
-  execute: ({ id, request, body }) =>
+  execute: ({ id, recipient, request, body }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(chatMessagesApi(id), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      if (id === null) return Message.Sent({ id, request, result: "failed" });
+      const first = id === newChatDirectMessage && recipient;
+      const response = await fetch(
+        first ? chatFirstDirectMessageApi : chatMessagesApi(id),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify({
+            requestId: request,
+            body,
+            ...(first ? { recipientId: first.id, email: first.email } : {}),
+          }),
+          signal,
         },
-        body: JSON.stringify({ requestId: request, body }),
-        signal,
-      });
+      );
       const result = response.ok
-        ? "sent"
+        ? first
+          ? Schema.decodeUnknownSync(FirstDirectMessageResult)(
+              await response.json(),
+            )
+          : "sent"
         : response.status === 401 || response.status === 404
           ? "denied"
           : "failed";
@@ -198,7 +258,7 @@ const send = Command.define("SendChatMessage", {
 });
 
 const scroll = Command.define("ScrollChatHistory", {
-  args: { id: ChatChannelId, previous: Schema.NullOr(Schema.Int) },
+  args: { id: ChatConversationId, previous: Schema.NullOr(Schema.Int) },
   messages: [Message.Scrolled],
   execute: ({ id, previous }) =>
     Effect.promise(
@@ -231,31 +291,31 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
     commands: [
       load({
         request,
-        id: model.id,
+        id: model.id === newChatDirectMessage ? null : model.id,
         after: model.ready ? (model.messages.at(-1)?.sequence ?? 0) : null,
       }),
     ],
   };
 };
 
-const navigateToChannel = Command.define("NavigateToChatChannel", {
-  args: { id: ChatChannelId, mode: Schema.Literals(["push", "replace"]) },
-  messages: [Message.NavigatedToChannel],
+const navigateToConversation = Command.define("NavigateToChatConversation", {
+  args: { id: ChatSelection, mode: Schema.Literals(["push", "replace"]) },
+  messages: [Message.NavigatedToConversation],
   execute: ({ id, mode }) => {
     const navigate =
       mode === "replace" ? Navigation.replaceUrl : Navigation.pushUrl;
-    return navigate(chatChannelPath(id)).pipe(
-      Effect.as(Message.NavigatedToChannel()),
+    return navigate(id === null ? chatPath : chatConversationPath(id)).pipe(
+      Effect.as(Message.NavigatedToConversation()),
     );
   },
 });
 
-const openFirstChannel = (model: Model): Update.Return<Model, Message> => {
-  const first = model.channels?.[0];
+const openFirstConversation = (model: Model): Update.Return<Model, Message> => {
+  const first = model.channels?.[0] ?? model.directMessages?.[0];
   return first
     ? {
         model,
-        commands: [navigateToChannel({ id: first.id, mode: "replace" })],
+        commands: [navigateToConversation({ id: first.id, mode: "replace" })],
       }
     : { model };
 };
@@ -271,16 +331,83 @@ const foldChannelEditor = Update.foldChild({
     message._tag === "Created"
       ? {
           model,
-          commands: [navigateToChannel({ id: message.id, mode: "push" })],
+          commands: [navigateToConversation({ id: message.id, mode: "push" })],
         }
       : refresh(model),
 });
 
-const forgetChannel = (model: Model): Model => ({
+const toDirectMessageDialogMessage = (
+  message: typeof DirectMessageDialog.Message.Type,
+) => Message.GotDirectMessageDialogMessage({ message });
+const foldDirectMessageDialog = Update.foldChild({
+  update: DirectMessageDialog.update,
+  read: (model: Model) => Option.some(model.directMessageDialog),
+  write: (model, directMessageDialog) => ({ ...model, directMessageDialog }),
+  toParentMessage: toDirectMessageDialogMessage,
+  foldOutMessage:
+    ({ recipient }) =>
+    (model) => {
+      if (recipient.conversationId)
+        return {
+          model,
+          commands: [
+            navigateToConversation({
+              id: recipient.conversationId,
+              mode: "push",
+            }),
+          ],
+        };
+      if (model.id === newChatDirectMessage)
+        return model.recipient?.id === recipient.id
+          ? { model }
+          : {
+              model: {
+                ...model,
+                recipient,
+                ready: true,
+                draft: "",
+                draftId: null,
+                sendError: null,
+                sending: false,
+              },
+            };
+      return {
+        model: { ...model, recipient },
+        commands: [
+          navigateToConversation({ id: newChatDirectMessage, mode: "push" }),
+        ],
+      };
+    },
+});
+
+const foldCreateMenu = (location: typeof CreateMenuLocation.Type) =>
+  Update.foldChild({
+    update: createMenu.update,
+    read: (model: Model) => Option.some(model.createMenus[location]),
+    write: (model, menu) => ({
+      ...model,
+      createMenus: { ...model.createMenus, [location]: menu },
+    }),
+    toParentMessage: (message) =>
+      Message.GotCreateMenuMessage({ location, message }),
+    foldOutMessage:
+      ({ value }) =>
+      (model) =>
+        value === "channel"
+          ? foldChannelEditor(model, ChannelEditor.Message.OpenedCreate())
+          : foldDirectMessageDialog(
+              model,
+              DirectMessageDialog.Message.Opened(),
+            ),
+  });
+
+const forgetConversation = (model: Model): Model => ({
   ...initial,
   id: model.id,
   unavailable: true,
   channels: model.channels?.filter(({ id }) => id !== model.id) ?? null,
+  directMessages:
+    model.directMessages?.filter(({ id }) => id !== model.id) ?? null,
   request: model.request,
   queued: model.queued,
 });
@@ -290,20 +417,40 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
-    Opened: ({ id }) => refresh({ ...initial, id, channels: model.channels }),
+    Opened: ({ id }) => {
+      const recipient = id === newChatDirectMessage ? model.recipient : null;
+      return refresh({
+        ...initial,
+        id,
+        channels: model.channels,
+        directMessages: model.directMessages,
+        recipient,
+        ready: recipient !== null,
+      });
+    },
     Changed: ({ id }) =>
       id === null || id === model.id ? refresh(model) : { model },
-    Loaded: ({ request, channels, history }) => {
+    Loaded: ({ request, channels, directMessages, history }) => {
       if (model.request !== request) return { model };
-      const loaded = { ...model, channels, request: null, loadError: null };
-      if (
-        history === "denied" ||
-        (model.id && !channels.some(({ id }) => id === model.id))
-      ) {
-        const denied = forgetChannel(loaded);
-        return model.queued ? refresh(denied) : openFirstChannel(denied);
+      const loaded = {
+        ...model,
+        channels,
+        directMessages,
+        request: null,
+        loadError: null,
+      };
+      if (history === "denied") {
+        const denied = forgetConversation(loaded);
+        return model.queued ? refresh(denied) : openFirstConversation(denied);
       }
-      if (model.id === null && channels.length) return openFirstChannel(loaded);
+      if (
+        model.id === null &&
+        (channels.length || directMessages.length) &&
+        !model.queued &&
+        !model.channelEditor.dialog.isOpen &&
+        !model.directMessageDialog.dialog.isOpen
+      )
+        return openFirstConversation(loaded);
       const next = history
         ? {
             ...loaded,
@@ -314,7 +461,9 @@ export const update = (
           }
         : loaded;
       const result = model.queued ? refresh(next) : { model: next };
-      return model.id && history?.messages.length
+      return model.id &&
+        model.id !== newChatDirectMessage &&
+        history?.messages.length
         ? {
             ...result,
             commands: [
@@ -346,7 +495,13 @@ export const update = (
     },
     RequestedOlder: () => {
       const before = model.messages[0]?.sequence;
-      if (!model.id || !before || model.olderRequest || !model.hasOlder)
+      if (
+        !model.id ||
+        model.id === newChatDirectMessage ||
+        !before ||
+        model.olderRequest ||
+        !model.hasOlder
+      )
         return { model };
       const request = crypto.randomUUID();
       return {
@@ -358,7 +513,7 @@ export const update = (
       model.olderRequest !== request
         ? { model }
         : history === "denied"
-          ? refresh(forgetChannel({ ...model, request: null }))
+          ? refresh(forgetConversation({ ...model, request: null }))
           : {
               model: {
                 ...model,
@@ -372,8 +527,12 @@ export const update = (
         ? { model }
         : { model: { ...model, draft: value, draftId: null, sendError: null } },
     GotSendTooltipMessage: ({ message }) => foldSendTooltip(model, message),
+    GotCreateMenuMessage: ({ location, message }) =>
+      foldCreateMenu(location)(model, message),
     GotChannelEditorMessage: ({ message }) => foldChannelEditor(model, message),
-    NavigatedToChannel: () => ({ model }),
+    GotDirectMessageDialogMessage: ({ message }) =>
+      foldDirectMessageDialog(model, message),
+    NavigatedToConversation: () => ({ model }),
     Submitted: () => {
       const body = model.draft.trim();
       if (
@@ -387,13 +546,30 @@ export const update = (
       const request = model.draftId ?? crypto.randomUUID();
       return {
         model: { ...model, draftId: request, sending: true, sendError: null },
-        commands: [send({ id: model.id, request, body })],
+        commands: [
+          send({ id: model.id, recipient: model.recipient, request, body }),
+        ],
       };
     },
     Sent: ({ id, request, result }) => {
       if (model.id !== id || model.draftId !== request) return { model };
+      if (typeof result === "object")
+        return {
+          model,
+          commands: [
+            navigateToConversation({ id: result.id, mode: "replace" }),
+          ],
+        };
       if (result === "denied")
-        return refresh(forgetChannel({ ...model, request: null }));
+        return id === newChatDirectMessage
+          ? {
+              model: {
+                ...model,
+                sending: false,
+                sendError: "This account is unavailable.",
+              },
+            }
+          : refresh(forgetConversation({ ...model, request: null }));
       if (result === "failed")
         return {
           model: {
@@ -415,36 +591,61 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const messageGroupWindowMs = 10 * 60 * 1000;
 
-const channelsView = (model: Model, h: HtmlBuilder<Message>) =>
+const peerLabel = (peer: { name: string | null; email: string | null }) =>
+  peer.name || peer.email || "Orumai account";
+
+const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
   h.div(
-    [h.Class("chat-channels")],
+    [h.Class("chat-conversations")],
     [
       model.id === null ? loadFeedback(model.loadError, h) : h.empty,
-      model.channels === null && !model.loadError
+      (model.channels === null || model.directMessages === null) &&
+      !model.loadError
         ? h.p(
             [h.Class("chat-placeholder"), h.Role("status")],
-            ["Loading channels…"],
+            ["Loading conversations…"],
           )
         : h.empty,
-      model.channels?.length
-        ? navigationLinks(
-            {
-              label: "Channels",
-              variant: "sidebar",
-              truncateLabels: true,
-              destinations: model.channels.map((channel) => ({
-                href: chatChannelPath(channel.id),
-                label: channel.name,
-                icon: outlineIcon(h, hashIconPaths),
-                current: channel.id === model.id,
-              })),
-            },
-            h,
-          )
-        : h.empty,
-      model.channels?.length === 0
-        ? h.p([h.Class("chat-empty")], ["Create a channel to start chatting."])
-        : h.empty,
+      ...[
+        {
+          label: "Channels",
+          destinations: model.channels?.map(({ id, name }) => ({
+            href: chatConversationPath(id),
+            label: name,
+            icon: outlineIcon(h, hashIconPaths),
+            current: id === model.id,
+          })),
+        },
+        {
+          label: "Direct messages",
+          destinations: model.directMessages?.map(({ id, peer }) => ({
+            href: chatConversationPath(id),
+            label: peerLabel(peer),
+            icon: outlineIcon(h, chatIconPaths),
+            current: id === model.id,
+          })),
+        },
+      ].map(({ label, destinations }) =>
+        destinations
+          ? h.section(
+              [h.Class("chat-conversation-list"), h.Key(label)],
+              [
+                h.h2([], [label]),
+                destinations.length
+                  ? navigationLinks(
+                      {
+                        label,
+                        variant: "sidebar",
+                        truncateLabels: true,
+                        destinations,
+                      },
+                      h,
+                    )
+                  : h.empty,
+              ],
+            )
+          : h.empty,
+      ),
     ],
   );
 
@@ -500,7 +701,7 @@ const chatMessages = (
         const timestamp = date.toDateString() === today ? time : dateTime;
         const author =
           authorName ||
-          (authorId === accountId ? "You" : (authorEmail ?? "Team member"));
+          (authorId === accountId ? "You" : (authorEmail ?? "Orumai account"));
         return h.li(
           [
             h.Key(String(sequence)),
@@ -659,9 +860,27 @@ const threadContent = (
   if (model.unavailable)
     return h.p(
       [h.Class("chat-placeholder"), h.Role("status")],
-      ["This channel is unavailable."],
+      ["This conversation is unavailable."],
     );
   if (model.id === null) return h.empty;
+  if (model.id === newChatDirectMessage && !model.recipient)
+    return h.div(
+      [h.Class("chat-placeholder")],
+      [
+        button(
+          {
+            size: "sm",
+            variant: "outline",
+            dialogId: DirectMessageDialog.initial.dialog.id,
+            onClick: toDirectMessageDialogMessage(
+              DirectMessageDialog.Message.Opened(),
+            ),
+            children: ["Find an account"],
+          },
+          h,
+        ),
+      ],
+    );
   if (!model.ready)
     return model.loadError
       ? h.empty
@@ -675,16 +894,31 @@ const threadContent = (
   );
 };
 
-const newChannelButton = (h: HtmlBuilder<Message>) =>
-  button(
+const createConversationMenu = (
+  model: Model,
+  location: typeof CreateMenuLocation.Type,
+  h: HtmlBuilder<Message>,
+) =>
+  createMenu.view(
     {
-      size: "icon-sm",
-      variant: "ghost",
-      ariaLabel: "New channel",
-      dialogId: ChannelEditor.dialogId,
-      attributes: [h.Title("New channel")],
-      onClick: toChannelEditorMessage(ChannelEditor.Message.OpenedCreate()),
-      children: [plusIcon(h, "16")],
+      model: model.createMenus[location],
+      label: "Create conversation",
+      trigger: plusIcon(h, "16"),
+      placement: "bottom-end",
+      items: [
+        {
+          action: "channel",
+          label: "Create channel",
+          icon: outlineIcon(h, hashIconPaths),
+        },
+        {
+          action: "direct",
+          label: "New direct message",
+          icon: outlineIcon(h, chatIconPaths),
+        },
+      ],
+      toParentMessage: (message) =>
+        Message.GotCreateMenuMessage({ location, message }),
     },
     h,
   );
@@ -692,25 +926,36 @@ const newChannelButton = (h: HtmlBuilder<Message>) =>
 export const view = Submodel.defineView<Model, Message, { accountId: string }>(
   (model, { accountId }, h) => {
     const channel = model.channels?.find(({ id }) => id === model.id);
+    const peer =
+      model.id === newChatDirectMessage
+        ? model.recipient
+        : model.directMessages?.find(({ id }) => id === model.id)?.peer;
+    const title = channel
+      ? `#${channel.name}`
+      : peer
+        ? peerLabel(peer)
+        : model.id === newChatDirectMessage
+          ? "New direct message"
+          : "Chat";
     return h.div(
       [
         h.Class("workspace chat-workspace"),
-        h.DataAttribute("channel-open", String(model.id !== null)),
+        h.DataAttribute("conversation-open", String(model.id !== null)),
       ],
       [
         screenHeader(
           {
             title: "Chat",
             className: "chat-title",
-            endControls: [newChannelButton(h)],
+            endControls: [createConversationMenu(model, "sidebar", h)],
           },
           h,
         ),
-        channelsView(model, h),
+        conversationsView(model, h),
         screenHeader(
           {
             pane: "detail",
-            title: channel ? `#${channel.name}` : "Chat",
+            title,
             className: "chat-channel-title",
             controls:
               channel?.role === "owner"
@@ -732,16 +977,16 @@ export const view = Submodel.defineView<Model, Message, { accountId: string }>(
                   ]
                 : [],
             endControls: [
-              h.div([h.Class("chat-mobile-create")], [newChannelButton(h)]),
+              h.div(
+                [h.Class("chat-mobile-create")],
+                [createConversationMenu(model, "detail", h)],
+              ),
             ],
           },
           h,
         ),
         h.section(
-          [
-            h.Class("chat-thread"),
-            h.AriaLabel(channel ? `#${channel.name}` : "Conversation"),
-          ],
+          [h.Class("chat-thread"), h.AriaLabel(title)],
           [
             model.id !== null ? loadFeedback(model.loadError, h) : h.empty,
             threadContent(model, accountId, h),
@@ -753,6 +998,13 @@ export const view = Submodel.defineView<Model, Message, { accountId: string }>(
           view: ChannelEditor.view,
           viewInputs: {},
           toParentMessage: toChannelEditorMessage,
+        }),
+        h.submodel({
+          slotId: DirectMessageDialog.initial.dialog.id,
+          model: model.directMessageDialog,
+          view: DirectMessageDialog.view,
+          viewInputs: {},
+          toParentMessage: toDirectMessageDialogMessage,
         }),
       ],
     );

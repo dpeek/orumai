@@ -11,7 +11,7 @@ import {
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { ownerId } from "./auth.ts";
-import { canReadChannel } from "./chat.ts";
+import { canReadConversation } from "./chat.ts";
 import { hasCliScope } from "./cli-tokens.ts";
 
 export const workspaceSocketName = (accountId: string) =>
@@ -155,7 +155,7 @@ export const publishWorkspaceChange = async (
   if (
     isChatChannelChange(change) &&
     (!accountId ||
-      !(await canReadChannel(db, changedChatChannel(change), accountId)))
+      !(await canReadConversation(db, changedChatChannel(change), accountId)))
   )
     return;
   for (const { socket, session, index } of clients) {
