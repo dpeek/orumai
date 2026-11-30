@@ -10,9 +10,11 @@ import {
   taskAttachmentLimit,
 } from "../../apps/web/src/task-attachment-contract.ts";
 import { Task } from "../../apps/web/src/tasks-contract.ts";
-import type {
-  TaskRunClaim,
-  TaskRunUpdate,
+import {
+  TaskRunClaimReceipt,
+  TaskRunUpdateReceipt,
+  type TaskRunClaim,
+  type TaskRunUpdate,
 } from "../../apps/web/src/task-run-contract.ts";
 
 const TaskPage = Schema.Struct({
@@ -31,10 +33,6 @@ const TaskDetails = Schema.Struct({
   }),
 });
 const Receipt = Schema.Struct({ id: ItemId, revision: ItemId });
-const Claim = Schema.Struct({ revision: Schema.NullOr(ItemId) });
-const RunReceipt = Schema.Struct({
-  status: Schema.Literals(["updated", "stale", "completion-skipped"]),
-});
 const readyTag = "ready";
 
 export class TaskQueue {
@@ -137,7 +135,7 @@ export class TaskQueue {
     runId: string,
     source: typeof TaskRunClaim.Type.source = "ready-tag",
   ) {
-    const claim = await this.read(Claim, "claim_task_run", {
+    const claim = await this.read(TaskRunClaimReceipt, "claim_task_run", {
       taskId,
       revision,
       runId,
@@ -147,7 +145,7 @@ export class TaskQueue {
   }
 
   async report(taskId: string, runId: string, update: TaskRunUpdate) {
-    const receipt = await this.read(RunReceipt, "update_task_run", {
+    const receipt = await this.read(TaskRunUpdateReceipt, "update_task_run", {
       taskId,
       runId,
       update,

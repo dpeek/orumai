@@ -13,6 +13,7 @@ import { ItemId } from "../../apps/web/src/items-contract.ts";
 import {
   TaskRunSummary,
   type TaskRunUpdate,
+  type TaskRunUpdateReceipt,
 } from "../../apps/web/src/task-run-contract.ts";
 import type { ProductionDeployment } from "./cloudflare.ts";
 import { recordRunEvent } from "./events.ts";
@@ -100,7 +101,7 @@ export async function watchDeployments(options: {
     taskId: string,
     runId: string,
     update: TaskRunUpdate,
-  ) => Promise<"updated" | "stale" | "completion-skipped">;
+  ) => Promise<typeof TaskRunUpdateReceipt.Type.status>;
 }) {
   const { directory, origin, repository, signal, implementationFinished } =
     options;

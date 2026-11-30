@@ -3,7 +3,12 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { ItemId, Tag, TagCreate, tagsChanged } from "../items-contract.ts";
 import { TaskAttachment } from "../task-attachment-contract.ts";
-import { TaskRunClaim, TaskRunUpdate } from "../task-run-contract.ts";
+import {
+  TaskRunClaim,
+  TaskRunClaimReceipt,
+  TaskRunUpdate,
+  TaskRunUpdateReceipt,
+} from "../task-run-contract.ts";
 import {
   Task,
   TaskAssignee,
@@ -121,9 +126,7 @@ export const registerTaskRunnerTools = (
       description:
         "Claim a not-started task at the supplied revision. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
       inputSchema: standardSchema(TaskRunClaim),
-      outputSchema: standardSchema(
-        Schema.Struct({ revision: Schema.NullOr(ItemId) }),
-      ),
+      outputSchema: standardSchema(TaskRunClaimReceipt),
     },
     (input) =>
       runTool("Could not claim the task.", async () => {
@@ -145,11 +148,7 @@ export const registerTaskRunnerTools = (
           update: TaskRunUpdate,
         }),
       ),
-      outputSchema: standardSchema(
-        Schema.Struct({
-          status: Schema.Literals(["updated", "stale", "completion-skipped"]),
-        }),
-      ),
+      outputSchema: standardSchema(TaskRunUpdateReceipt),
     },
     ({ taskId, runId, update }) =>
       runTool("Could not update the task run.", async () => {

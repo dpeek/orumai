@@ -57,6 +57,9 @@ export const TaskRunClaim = Schema.Struct({
   runId: ItemId,
   source: Schema.optionalKey(Schema.Literals(taskRunClaimSources)),
 });
+export const TaskRunClaimReceipt = Schema.Struct({
+  revision: Schema.NullOr(ItemId),
+});
 export const TaskRunUpdate = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("implementation") }),
   Schema.Struct({ phase: Schema.Literal("waiting-to-publish") }),
@@ -83,6 +86,9 @@ export const TaskRunUpdate = Schema.Union([
   }),
 ]);
 export type TaskRunUpdate = typeof TaskRunUpdate.Type;
+export const TaskRunUpdateReceipt = Schema.Struct({
+  status: Schema.Literals(["updated", "stale", "completion-skipped"]),
+});
 
 export const isTaskRunInterrupted = (run: TaskRun, now: number) =>
   run.expiresAt !== null && run.expiresAt <= now;
