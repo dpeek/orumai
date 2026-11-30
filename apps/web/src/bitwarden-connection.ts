@@ -2,7 +2,6 @@ export const bitwardenAuthorizePath = "/identity/connect/authorize";
 export const bitwardenTokenPath = "/identity/connect/token";
 export const bitwardenConnectorPath = "/sso-connector.html";
 export const bitwardenSignInPath = "/connect/bitwarden";
-export const bitwardenSignInQuery = "connectBitwarden";
 
 const ssoFragment = "#/sso?";
 

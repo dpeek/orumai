@@ -110,7 +110,7 @@ it("focuses a matching window and navigates an existing window to a different me
     navigate: vi.fn(async (_url: string) => window),
   };
   const approval = {
-    url: `${origin}/?connect-mcp=1`,
+    url: `${origin}/connect/mcp`,
     focus: vi.fn(async () => {}),
     navigate: vi.fn(async (_url: string) => approval),
   };

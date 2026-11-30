@@ -1,9 +1,9 @@
-import { workspacePath } from "@orumai/core";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Schema } from "effect";
 import { normalizePersonEmail, PersonEmail } from "./people-contract.ts";
+import { settingsSectionPath } from "./settings-route.ts";
 
-export const mailSettingsPath = `${workspacePath}/settings/mail`;
+export const mailSettingsPath = settingsSectionPath("mail");
 export const mailSettingsApiPath = "/api/mail-settings";
 export const mailboxesApiPath = `${mailSettingsApiPath}/mailboxes`;
 export const inboundRoutesApiPath = `${mailSettingsApiPath}/routes`;

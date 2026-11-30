@@ -192,16 +192,12 @@ export const mailRouteFor = (
       isSentMessageId(segment)
     )
       return { folder, id: segment, ...focus };
-    if (folder === "sent") continue;
+    if (folder === "sent" || segment.endsWith(inboxFileSuffix)) continue;
 
-    let id = segment;
-    if (folder === "all" || folder === "trash") {
-      // Bare reverse-timestamp IDs in All mail already identify sent copies.
-      if (segment.startsWith(receivedRoutePrefix))
-        id = segment.slice(receivedRoutePrefix.length);
-      else if (!segment.endsWith(inboxFileSuffix)) continue;
-    }
-    if (!id.endsWith(inboxFileSuffix)) id += inboxFileSuffix;
+    const prefix =
+      folder === "all" || folder === "trash" ? receivedRoutePrefix : "";
+    if (!segment.startsWith(prefix)) continue;
+    const id = segment.slice(prefix.length) + inboxFileSuffix;
     if (isInboxMessageId(id)) return { folder, id, ...focus };
   }
   return null;

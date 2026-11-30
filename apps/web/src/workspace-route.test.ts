@@ -1,0 +1,123 @@
+import { expect, it } from "@effect/vitest";
+import { mailMessageLink } from "./inbox-contract.ts";
+import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
+
+const item = "522f353b-1de7-4595-8b40-11a8d7f66230";
+const otherItem = "522f353b-1de7-4595-8b40-11a8d7f66231";
+const mailKey = `0-8199999999990-${item}`;
+const received = `${mailKey}.eml`;
+const routeFor = (href: string) => {
+  const url = new URL(href, "https://orumai.app");
+  return workspaceRouteFor(url.pathname, url.hash.slice(1));
+};
+const route = (href: string) => {
+  const result = routeFor(href);
+  if (!result) throw new Error(`Unknown workspace route ${href}`);
+  return result;
+};
+
+it("parses canonical workspace direct links with feature selections", () => {
+  expect(route("/app/").page).toBe("home");
+  expect(route("/app/links").page).toBe("links");
+  expect(route("/app/vault").page).toBe("vault");
+  expect(route("/app/calendar/default")).toMatchObject({
+    page: "calendar",
+    calendarRoute: { id: "default" },
+  });
+  expect(route("/app/tasks/complete")).toMatchObject({
+    page: "tasks",
+    taskRoute: { id: null, list: "complete" },
+  });
+  expect(route(`/app/tasks/${item}`).taskRoute).toEqual({
+    id: item,
+    list: null,
+  });
+  expect(route(`/app/files/${item}`)).toMatchObject({
+    page: "files",
+    fileRoute: { id: item },
+  });
+  expect(route("/app/contacts/companies")).toMatchObject({
+    page: "contacts",
+    peopleRoute: { id: null, section: "company" },
+  });
+  expect(route(`/app/contacts/${item}`).peopleRoute).toEqual({
+    id: item,
+    section: "person",
+  });
+  expect(route("/app/mail").mailRoute).toEqual({ folder: "inbox", id: null });
+  expect(route("/app/settings/clients")).toMatchObject({
+    page: "settings",
+    settingsSection: "clients",
+  });
+});
+
+it("scopes Home selections and message focus to their respective pages", () => {
+  for (const [source, id] of [
+    ["tasks", item],
+    ["documents", item],
+    ["mail", received],
+  ] as const) {
+    expect(route(`/app#${source}/${id}`).homeSelection).toEqual({ source, id });
+    expect(route(`/app/tasks#${source}/${id}`).homeSelection).toBeNull();
+  }
+  expect(route("/app#tasks/invalid").homeSelection).toBeNull();
+  expect(route(mailMessageLink(received))).toMatchObject({
+    page: "mail",
+    mailRoute: { folder: "all", id: received, focusMessage: true },
+  });
+  expect(route(`/app/mail/${mailKey}#message`).mailRoute).toEqual({
+    folder: "inbox",
+    id: received,
+  });
+});
+
+it("distinguishes selections and ignores URL parts outside workspace routing", () => {
+  const account = route("/app/settings");
+  const model = { ...account, pending: true };
+  expect(sameWorkspaceRoute(route("/app/settings/#cli-access"), model)).toBe(
+    true,
+  );
+  expect(
+    sameWorkspaceRoute(route("/app/mail?mailbox=test"), route("/app/mail")),
+  ).toBe(true);
+  for (const [from, to] of [
+    ["/app", "/app/mail"],
+    [`/app#tasks/${item}`, `/app#tasks/${otherItem}`],
+    [`/app#tasks/${item}`, `/app#documents/${item}`],
+    [`/app#mail/${received}`, "/app"],
+    ["/app/calendar", "/app/calendar/default"],
+    ["/app/tasks", "/app/tasks/complete"],
+    ["/app/tasks", `/app/tasks/${item}`],
+    ["/app/files", `/app/files/${item}`],
+    ["/app/contacts", "/app/contacts/companies"],
+    ["/app/contacts", `/app/contacts/${item}`],
+    ["/app/mail", "/app/mail/sent"],
+    ["/app/mail", `/app/mail/${mailKey}`],
+    [
+      mailMessageLink(received),
+      mailMessageLink(received).replace("#message", ""),
+    ],
+    ["/app/settings", "/app/settings/clients"],
+  ] as const) {
+    expect(sameWorkspaceRoute(route(from), route(to)), `${from} → ${to}`).toBe(
+      false,
+    );
+  }
+});
+
+it("leaves recovery, connection, and retired root links outside workspace routing", () => {
+  for (const path of [
+    "/",
+    "/#cli-access",
+    "/forgot-password",
+    "/connect/cli",
+    "/connect/extension",
+    "/connect/mcp",
+    "/connect/bitwarden",
+    `/app/mail/all/${received}#message`,
+    "/app/settings/unknown",
+  ]) {
+    expect(routeFor(path)).toBeNull();
+  }
+  expect(route("/app/settings#cli-access").settingsSection).toBe("account");
+});

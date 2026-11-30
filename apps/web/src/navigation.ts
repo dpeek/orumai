@@ -27,21 +27,9 @@ import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
 import { contactsPath } from "./people-contract.ts";
-import { settingsPath } from "./settings-navigation.ts";
+import { settingsPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
-
-export const Page = Schema.Literals([
-  "home",
-  "links",
-  "mail",
-  "calendar",
-  "tasks",
-  "files",
-  "vault",
-  "contacts",
-  "settings",
-]);
-type Page = typeof Page.Type;
+import { Page } from "./workspace-route.ts";
 
 export const contactsIconPaths = [
   "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87",

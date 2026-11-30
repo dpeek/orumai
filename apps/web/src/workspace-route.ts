@@ -1,0 +1,73 @@
+import { vaultPath, workspacePath } from "@orumai/core";
+import { Schema } from "effect";
+import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
+import { FileRoute, fileRouteFor } from "./files-contract.ts";
+import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
+import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
+import { linksPage } from "./links-client.ts";
+import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
+import { SettingsSection, settingsSectionFor } from "./settings-route.ts";
+import { TaskRoute, taskRouteFor } from "./tasks-contract.ts";
+
+export const Page = Schema.Literals([
+  "home",
+  "links",
+  "mail",
+  "calendar",
+  "tasks",
+  "files",
+  "vault",
+  "contacts",
+  "settings",
+]);
+export type Page = typeof Page.Type;
+
+export const WorkspaceRoute = Schema.Struct({
+  page: Page,
+  homeSelection: Schema.NullOr(HomeSelection),
+  settingsSection: Schema.NullOr(SettingsSection),
+  mailRoute: Schema.NullOr(MailRoute),
+  calendarRoute: Schema.NullOr(CalendarRoute),
+  taskRoute: Schema.NullOr(TaskRoute),
+  fileRoute: Schema.NullOr(FileRoute),
+  peopleRoute: Schema.NullOr(ContactsRoute),
+});
+type WorkspaceRoute = typeof WorkspaceRoute.Type;
+
+export const homeRoute: WorkspaceRoute = {
+  page: "home",
+  homeSelection: null,
+  settingsSection: null,
+  mailRoute: null,
+  calendarRoute: null,
+  taskRoute: null,
+  fileRoute: null,
+  peopleRoute: null,
+};
+
+export const workspaceRouteFor = (
+  pathname: string,
+  fragment?: string,
+): WorkspaceRoute | null => {
+  const mailRoute = mailRouteFor(pathname, fragment);
+  if (mailRoute) return { ...homeRoute, page: "mail", mailRoute };
+  const calendarRoute = calendarRouteFor(pathname);
+  if (calendarRoute) return { ...homeRoute, page: "calendar", calendarRoute };
+  const taskRoute = taskRouteFor(pathname);
+  if (taskRoute) return { ...homeRoute, page: "tasks", taskRoute };
+  const fileRoute = fileRouteFor(pathname);
+  if (fileRoute) return { ...homeRoute, page: "files", fileRoute };
+  const peopleRoute = contactsRouteFor(pathname);
+  if (peopleRoute) return { ...homeRoute, page: "contacts", peopleRoute };
+  const settingsSection = settingsSectionFor(pathname);
+  if (settingsSection)
+    return { ...homeRoute, page: "settings", settingsSection };
+  const path = pathname.replace(/\/$/u, "");
+  if (path === vaultPath) return { ...homeRoute, page: "vault" };
+  if (path === linksPage) return { ...homeRoute, page: "links" };
+  if (path === workspacePath)
+    return { ...homeRoute, homeSelection: homeSelectionFor(fragment) };
+  return null;
+};
+
+export const sameWorkspaceRoute = Schema.toEquivalence(WorkspaceRoute);

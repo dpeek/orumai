@@ -59,7 +59,7 @@ import {
   minutesInDay,
   slotMinutes,
 } from "./calendar-timeline.ts";
-import { settingsSectionPath } from "./settings-navigation.ts";
+import { settingsSectionPath } from "./settings-route.ts";
 import { screenHeader, workspace, workspaceDrawerMedia } from "./workspace.ts";
 
 const Surface = Schema.Literals(["sidebar", "sheet"]);

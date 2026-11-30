@@ -8,6 +8,21 @@ export const homeItemLimit = 5;
 export const HomeSource = Schema.Literals(["tasks", "documents", "mail"]);
 export type HomeSource = typeof HomeSource.Type;
 
+export const HomeSelection = Schema.Struct({
+  source: HomeSource,
+  id: Schema.String,
+});
+export type HomeSelection = typeof HomeSelection.Type;
+
+export const homeSelectionFor = (fragment?: string): HomeSelection | null => {
+  const [source, id, extra] = (fragment ?? "").split("/");
+  return extra === undefined &&
+    Schema.is(HomeSource)(source) &&
+    Schema.is(source === "mail" ? InboxMessageId : ItemId)(id)
+    ? { source, id }
+    : null;
+};
+
 const summary = { title: Schema.String, updatedAt: Schema.Number };
 const HomeTask = Schema.Struct({
   ...summary,

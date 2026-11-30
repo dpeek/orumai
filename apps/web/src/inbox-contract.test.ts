@@ -27,12 +27,12 @@ it("uses /app/mail for the inbox and its folders", () => {
   expect(mailRouteFor(`/mail/all/received/${key}`)).toBeNull();
 });
 
-it("routes clean and original .eml links for received mail", () => {
+it("routes received mail without exposing the stored .eml suffix", () => {
   for (const folder of ["inbox", "noise", "archive"] as const) {
     const path = mailMessagePage(folder, inboxId);
     expect(path).toBe(`${folderPath(folder)}/${key}`);
     expect(mailRouteFor(path)).toEqual({ folder, id: inboxId });
-    expect(mailRouteFor(`${path}.eml`)).toEqual({ folder, id: inboxId });
+    expect(mailRouteFor(`${path}.eml`)).toBeNull();
   }
 
   const isoId =
@@ -50,7 +50,8 @@ it("distinguishes received and sent mail with matching key stems", () => {
     expect(received).toBe(`/app/mail/${folder}/received/${key}`);
     expect(sent).toBe(`/app/mail/${folder}/${key}`);
     expect(mailRouteFor(received)).toEqual({ folder, id: inboxId });
-    expect(mailRouteFor(`${sent}.eml`)).toEqual({ folder, id: inboxId });
+    expect(mailRouteFor(`${sent}.eml`)).toBeNull();
+    expect(mailRouteFor(`${received}.eml`)).toBeNull();
     expect(mailRouteFor(sent)).toEqual({ folder, id: key });
   }
   expect(mailRouteFor(mailMessagePage("sent", key))).toEqual({

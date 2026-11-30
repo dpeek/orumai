@@ -302,7 +302,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
     [h.Class("settings-section"), h.AriaLabel("Clients")],
     [
       h.p(
-        [h.Id("cli-access"), h.Class("account-hint")],
+        [h.Class("account-hint")],
         ["Run ", h.code([], ["oru auth login"]), " to connect a CLI device."],
       ),
       ...(model.connections === null

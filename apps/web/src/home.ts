@@ -14,9 +14,12 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { homeApi, HomeFeed, HomeSource } from "./home-contract.ts";
-import { InboxMessageId } from "./inbox-contract.ts";
-import { ItemId } from "./items-contract.ts";
+import {
+  homeApi,
+  HomeFeed,
+  HomeSelection,
+  HomeSource,
+} from "./home-contract.ts";
 import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
 
 export const homeIconPaths = [
@@ -33,27 +36,10 @@ const recordIconPaths = {
   mail: mailIconPaths,
 } satisfies Record<HomeSource, readonly string[]>;
 
-export const Selection = Schema.Struct({
-  source: HomeSource,
-  id: Schema.String,
-});
-export type Selection = typeof Selection.Type;
-
-export const selectionFor = (
-  fragment: string | undefined,
-): Selection | null => {
-  const [source, id, extra] = (fragment ?? "").split("/");
-  return extra === undefined &&
-    Schema.is(HomeSource)(source) &&
-    Schema.is(source === "mail" ? InboxMessageId : ItemId)(id)
-    ? { source, id }
-    : null;
-};
-
-const recordPath = ({ source, id }: Selection) =>
+const recordPath = ({ source, id }: HomeSelection) =>
   `${workspacePath}#${source}/${id}`;
 
-export const selectionMissing = (selection: Selection, feed: HomeFeed) =>
+export const selectionMissing = (selection: HomeSelection, feed: HomeFeed) =>
   feed[selection.source]?.some(({ id }) => id === selection.id) === false;
 
 export const Model = Schema.Struct({
@@ -75,7 +61,7 @@ export const Message = defineMessageUnion({
   Loaded: { request: Schema.String, feed: HomeFeed },
   SessionExpired: { request: Schema.String },
   Left: {},
-  ReturnedToList: { selection: Selection },
+  ReturnedToList: { selection: HomeSelection },
   FocusedList: {},
 });
 type Message = typeof Message.Type;
@@ -120,7 +106,7 @@ const load = (
 };
 
 const FocusList = Command.define("FocusHomeList", {
-  args: { selection: Selection },
+  args: { selection: HomeSelection },
   messages: [Message.FocusedList],
   execute: ({ selection }) =>
     focus(`.home-workspace a[href="${recordPath(selection)}"]`, {
@@ -163,7 +149,7 @@ export const update = (
 const listView = Submodel.defineView<
   Model,
   Message,
-  { selection: Selection | null }
+  { selection: HomeSelection | null }
 >((model, { selection }, h) => {
   const rows = HomeSource.literals
     .flatMap((source) =>
@@ -238,7 +224,7 @@ const listView = Submodel.defineView<
 
 export const view = <ParentMessage>(
   model: Model,
-  selection: Selection | null,
+  selection: HomeSelection | null,
   detail: Html,
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,

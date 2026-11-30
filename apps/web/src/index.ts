@@ -8,7 +8,7 @@ import "./mail-editor.ts";
 import "./markdown-editor.ts";
 import * as PushSettings from "./push-settings.ts";
 import { registerServiceWorker } from "./push-browser.ts";
-import { appName, vaultPath, workspacePath } from "@orumai/core";
+import { appName, workspacePath } from "@orumai/core";
 import {
   button,
   calendarIconPaths,
@@ -43,54 +43,31 @@ import * as AccountSettings from "./account-settings.ts";
 import * as AdminSettings from "./admin-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
-import { legacyConnectionTarget } from "./connection-routes.ts";
+import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
-import {
-  calendarListPath,
-  CalendarRoute,
-  calendarRouteFor,
-} from "./calendar-contract.ts";
+import { calendarListPath } from "./calendar-contract.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as Home from "./home.ts";
+import type { HomeSource } from "./home-contract.ts";
 import * as Inbox from "./inbox.ts";
-import {
-  folderPath,
-  inboxChanged,
-  mailMessagePage,
-  MailRoute,
-  mailRouteFor,
-} from "./inbox-contract.ts";
+import { folderPath, inboxChanged, mailMessagePage } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
-import { linksPage } from "./links-client.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as People from "./people.ts";
-import {
-  ContactsRoute,
-  contactPath,
-  contactsListPath,
-  contactsRouteFor,
-} from "./people-contract.ts";
+import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
 import {
   canAccessSettings,
   settingsNavigation,
-  SettingsSection,
-  settingsSectionFor,
   settingsSectionLabel,
-  settingsSectionPath,
 } from "./settings-navigation.ts";
+import { settingsSectionPath } from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
 import * as Files from "./files.ts";
-import {
-  filesChanged,
-  filePath,
-  filesPath,
-  FileRoute,
-  fileRouteFor,
-} from "./files-contract.ts";
+import { filesChanged, filePath, filesPath } from "./files-contract.ts";
 import {
   createView as documentCreateView,
   detailView as fileDetailView,
@@ -98,13 +75,7 @@ import {
 } from "./files-view.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment } from "./task-run-contract.ts";
-import {
-  taskListPath,
-  TaskRoute,
-  taskRouteFor,
-  tasksChanged,
-  tasksPath,
-} from "./tasks-contract.ts";
+import { taskListPath, tasksChanged, tasksPath } from "./tasks-contract.ts";
 import {
   createView as taskCreateView,
   detailView as taskDetailView,
@@ -124,32 +95,24 @@ import {
   workspaceDrawerMedia,
 } from "./workspace.ts";
 import { changes as workspaceChanges } from "./workspace-changes.ts";
-
-type Page = typeof AppNavigation.Page.Type;
-const pageFor = (pathname: string): Page | null => {
-  if (mailRouteFor(pathname)) return "mail";
-  if (calendarRouteFor(pathname)) return "calendar";
-  if (taskRouteFor(pathname)) return "tasks";
-  if (fileRouteFor(pathname)) return "files";
-  if (contactsRouteFor(pathname)) return "contacts";
-  if (settingsSectionFor(pathname)) return "settings";
-  const path = pathname.replace(/\/$/u, "");
-  if (path === vaultPath) return "vault";
-  if (path === workspacePath) return "home";
-  return path === linksPage ? "links" : null;
-};
+import {
+  homeRoute,
+  type Page,
+  sameWorkspaceRoute,
+  WorkspaceRoute,
+  workspaceRouteFor,
+} from "./workspace-route.ts";
 
 const settingsSheetId = "settings-sections";
 const reloadDialogId = "reload-app-dialog";
 const Model = Schema.Struct({
-  page: AppNavigation.Page,
+  ...WorkspaceRoute.fields,
   navigation: AppNavigation.Model,
   account: Schema.NullOr(Account),
   appearance: AccountSettings.Appearance,
   sessionCheck: Schema.Literals(["checking", "failed", "resolved"]),
   accountSettings: AccountSettings.Model,
   adminSettings: AdminSettings.Model,
-  settingsSection: Schema.NullOr(SettingsSection),
   settingsSheet: Sheet.Model,
   tagSettings: TagSettings.Model,
   pushSettings: PushSettings.Model,
@@ -158,19 +121,13 @@ const Model = Schema.Struct({
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   home: Home.Model,
-  homeSelection: Schema.NullOr(Home.Selection),
   people: People.Model,
   calendar: Calendar.Model,
-  calendarRoute: Schema.NullOr(CalendarRoute),
   tasks: Tasks.Model,
   files: Files.Model,
-  fileRoute: Schema.NullOr(FileRoute),
   creationDialog: Dialog.Model,
   creationMenu: Schema.NullOr(CommandMenu.Model),
   pendingCreateAction: Schema.NullOr(Schema.Literals(["email", "contact"])),
-  taskRoute: Schema.NullOr(TaskRoute),
-  mailRoute: Schema.NullOr(MailRoute),
-  peopleRoute: Schema.NullOr(ContactsRoute),
   signInNotice: Schema.NullOr(Schema.String),
   links: Links.Model,
   notifications: Notifications.Model,
@@ -229,6 +186,9 @@ const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 
 const initialUrl = new URL(window.location.href);
+const routeForUrl = (url: Url.Url) =>
+  workspaceRouteFor(url.pathname, Option.getOrUndefined(url.hash));
+
 const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
 ) => Message.GotAccountSettingsMessage({ message });
@@ -792,17 +752,6 @@ const foldCreationMenu = Update.foldChild({
     },
 });
 
-const canonicalMailNavigation = (url: Url.Url, route: Model["mailRoute"]) => {
-  if (!route?.id) return;
-  const pathname = mailMessagePage(route.folder, route.id);
-  if (url.pathname !== pathname) {
-    return Navigate({
-      href: Url.toString({ ...url, pathname }),
-      mode: "replace",
-    });
-  }
-};
-
 const LoadAccount = Command.define("LoadAccount", {
   args: {},
   messages: [Message.LoadedAccount, Message.SessionCheckFailed],
@@ -1004,7 +953,7 @@ const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
 
 const pilotCreation = new Set(["task", "document", "link", "upload"]);
 
-const showsHomeSource = (model: Model, source: Home.Selection["source"]) =>
+const showsHomeSource = (model: Model, source: HomeSource) =>
   model.page === "home" && model.homeSelection?.source === source;
 
 const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
@@ -1139,16 +1088,14 @@ const loadPage = (
 };
 
 const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
-  const fragment = Option.getOrUndefined(url.hash);
   const model: Model = {
-    page: pageFor(url.pathname) ?? "home",
+    ...(routeForUrl(url) ?? homeRoute),
     navigation: AppNavigation.init(),
     account: null,
     appearance: AccountSettings.initialAppearance,
     sessionCheck: "checking",
     accountSettings: AccountSettings.initial,
     adminSettings: AdminSettings.initial,
-    settingsSection: settingsSectionFor(url.pathname, fragment),
     settingsSheet: Sheet.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
     pushSettings: PushSettings.initial,
@@ -1157,19 +1104,13 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     home: Home.initial,
-    homeSelection: Home.selectionFor(fragment),
     people: People.initial,
     calendar: Calendar.initial(),
-    calendarRoute: calendarRouteFor(url.pathname),
     tasks: Tasks.initial,
     files: Files.initial,
-    fileRoute: fileRouteFor(url.pathname),
     creationDialog: Dialog.init({ id: creationDialogId }),
     creationMenu: null,
     pendingCreateAction: null,
-    taskRoute: taskRouteFor(url.pathname),
-    mailRoute: mailRouteFor(url.pathname, fragment),
-    peopleRoute: contactsRouteFor(url.pathname),
     signInNotice: null,
     links: Links.initial,
     notifications: Notifications.init(),
@@ -1178,12 +1119,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     pending: false,
     error: null,
   };
-  const commands: NonNullable<
-    Update.Return<Model, Message>["commands"]
-  >[number][] = [LoadAccount({})];
-  const mailNavigation = canonicalMailNavigation(url, model.mailRoute);
-  if (mailNavigation) commands.push(mailNavigation);
-  return { model, commands };
+  return { model, commands: [LoadAccount({})] };
 };
 
 const update = (
@@ -1196,7 +1132,7 @@ const update = (
         request._tag === "Internal" ? Url.toString(request.url) : request.href;
       if (
         request._tag === "Internal" &&
-        pageFor(request.url.pathname) &&
+        routeForUrl(request.url) &&
         mailboxFromSearch(Option.getOrElse(request.url.search, () => "")) ===
           selectedMailbox()
       ) {
@@ -1216,79 +1152,36 @@ const update = (
       return { model, commands: [Navigate({ href, mode: "load" })] };
     },
     ChangedUrl: ({ url }) => {
-      const page = pageFor(url.pathname) ?? "home";
-      const fragment = Option.getOrUndefined(url.hash);
-      const homeSelection =
-        page === "home" ? Home.selectionFor(fragment) : null;
-      const settingsSection = settingsSectionFor(url.pathname, fragment);
-      const mailRoute = mailRouteFor(url.pathname, fragment);
-      const calendarRoute = calendarRouteFor(url.pathname);
-      const taskRoute = taskRouteFor(url.pathname);
-      const fileRoute = fileRouteFor(url.pathname);
-      const peopleRoute = contactsRouteFor(url.pathname);
-      const sameRoute =
-        page === model.page &&
-        homeSelection?.source === model.homeSelection?.source &&
-        homeSelection?.id === model.homeSelection?.id &&
-        settingsSection === model.settingsSection &&
-        calendarRoute?.id === model.calendarRoute?.id &&
-        taskRoute?.id === model.taskRoute?.id &&
-        taskRoute?.list === model.taskRoute?.list &&
-        fileRoute?.id === model.fileRoute?.id &&
-        mailRoute?.folder === model.mailRoute?.folder &&
-        mailRoute?.id === model.mailRoute?.id &&
-        mailRoute?.focusMessage === model.mailRoute?.focusMessage &&
-        peopleRoute?.id === model.peopleRoute?.id &&
-        peopleRoute?.section === model.peopleRoute?.section;
-      const result = sameRoute
-        ? { model }
-        : Update.combine(model, [
-            (next) =>
-              next.page === "tasks" || showsHomeSource(next, "tasks")
-                ? foldTasks(next, Tasks.Message.LeftTaskView())
-                : { model: next },
-            closeNavigationOverflow,
-            closeFolderSheet,
-            (next) =>
-              next.page === "home" && page !== "home"
-                ? foldHome(next, Home.Message.Left())
-                : { model: next },
-            (next) =>
-              next.creationMenu ? closeCreationMenu(next) : { model: next },
-            (next) =>
-              loadPage(
-                {
-                  ...next,
-                  page,
-                  homeSelection,
-                  settingsSection,
-                  calendarRoute,
-                  taskRoute,
-                  fileRoute,
-                  mailRoute,
-                  peopleRoute,
-                  pendingCreateAction: null,
-                  error: null,
-                },
-                model.page,
-              ),
-            (next) =>
-              next.page === "home" && !next.homeSelection && model.homeSelection
-                ? foldHome(
-                    next,
-                    Home.Message.ReturnedToList({
-                      selection: model.homeSelection,
-                    }),
-                  )
-                : { model: next },
-          ]);
-      const canonicalNavigation = canonicalMailNavigation(url, mailRoute);
-      return canonicalNavigation
-        ? {
-            ...result,
-            commands: [...(result.commands ?? []), canonicalNavigation],
-          }
-        : result;
+      const route = routeForUrl(url) ?? homeRoute;
+      if (sameWorkspaceRoute(route, model)) return { model };
+      return Update.combine(model, [
+        (next) =>
+          next.page === "tasks" || showsHomeSource(next, "tasks")
+            ? foldTasks(next, Tasks.Message.LeftTaskView())
+            : { model: next },
+        closeNavigationOverflow,
+        closeFolderSheet,
+        (next) =>
+          next.page === "home" && route.page !== "home"
+            ? foldHome(next, Home.Message.Left())
+            : { model: next },
+        (next) =>
+          next.creationMenu ? closeCreationMenu(next) : { model: next },
+        (next) =>
+          loadPage(
+            { ...next, ...route, pendingCreateAction: null, error: null },
+            model.page,
+          ),
+        (next) =>
+          next.page === "home" && !next.homeSelection && model.homeSelection
+            ? foldHome(
+                next,
+                Home.Message.ReturnedToList({
+                  selection: model.homeSelection,
+                }),
+              )
+            : { model: next },
+      ]);
     },
     RequestedFolderSheetClose: () => closeFolderSheet(model),
     GotSettingsSheetMessage: ({ message }) => foldSettingsSheet(model, message),
@@ -2584,7 +2477,7 @@ const updateWithTheme = (model: Model, message: Message) => {
   return result;
 };
 
-const connectionTarget = legacyConnectionTarget(initialUrl);
+const bitwardenAuthorization = rootBitwardenAuthorization(initialUrl);
 
 const showPageNotFound = () => {
   document.title = `Page not found · ${appName}`;
@@ -2599,11 +2492,11 @@ const showPageNotFound = () => {
   document.getElementById("root")?.append(main);
 };
 
-if (connectionTarget) {
-  window.location.replace(connectionTarget);
+if (bitwardenAuthorization) {
+  window.location.replace(bitwardenAuthorization);
 } else if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
-} else if (pageFor(initialUrl.pathname)) {
+} else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);
   if (window.isSecureContext && "serviceWorker" in navigator)
@@ -2625,9 +2518,6 @@ if (connectionTarget) {
       container: document.getElementById("root"),
     }),
   );
-} else if (initialUrl.pathname === "/" && initialUrl.hash === "#cli-access") {
-  initialUrl.pathname = settingsSectionPath("clients");
-  window.location.replace(initialUrl);
 } else if (initialUrl.pathname === "/") {
   void Effect.runPromise(
     readAccount.pipe(Effect.orElseSucceed(() => null)),
