@@ -40,9 +40,10 @@ export const AccountPasswordPolicy = Layer.succeed(
             new TextEncoder().encode(value),
           );
           const hash = new Uint8Array(bytes).toHex().toUpperCase();
+          // Workers returns redirects in manual mode, so the status check rejects them.
           const response = await fetch(
             `https://api.pwnedpasswords.com/range/${hash.slice(0, 5)}`,
-            { headers: { "Add-Padding": "true" }, redirect: "error", signal },
+            { headers: { "Add-Padding": "true" }, redirect: "manual", signal },
           );
           if (!response.ok) throw new Error("Password screening unavailable");
           const prefix = hash.slice(5) + ":";

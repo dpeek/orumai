@@ -4484,11 +4484,15 @@ const invitePilot = async (
   return { ...body, secret: link.hash.slice(1) };
 };
 
-const screenPilotPasswords = () =>
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("")),
-  );
+const screenPilotPasswords = () => {
+  const screening = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.redirect !== "manual")
+      throw new TypeError("Unsupported redirect mode for the Worker");
+    return new Response("");
+  });
+  vi.stubGlobal("fetch", screening);
+  return screening;
+};
 
 testOnHosts("redeems pilot invitations once", async (origin) => {
   using sqlite = new Database(":memory:");
@@ -4525,8 +4529,20 @@ testOnHosts("redeems pilot invitations once", async (origin) => {
   const invitation = await invitePilot(fixture);
   expect((await redeem(replaced.secret)).status).toBe(410);
 
-  screenPilotPasswords();
+  const screening = screenPilotPasswords();
   try {
+    screening.mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://example.net/" },
+      }),
+    );
+    const redirected = await redeem(invitation.secret);
+    expect(redirected.status).toBe(503);
+    expect(await redirected.json()).toEqual({
+      error: "Password screening is unavailable. Try again shortly.",
+    });
+
     const attempts = await Promise.all([
       redeem(invitation.secret),
       redeem(invitation.secret),
