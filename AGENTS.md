@@ -4,6 +4,13 @@
 - Verify with `bun check` and `bun run test` (Vitest on Bun with `@effect/vitest`). `bun run verify` also formats files. Use `bun run build` to check app builds.
 - Use `agent-browser` to verify the local web UI. Invoke it with `"$ORUMAI_BROWSER"` when provided by the task runner or `bun run agent-browser` from the repo root. Use `skills list` to discover bundled skills and `skills get core` to read the usage guide.
 
+## Task and backlog management
+
+Use the Orumai MCP (sometimes registered as `oneapp`) for project tasks. Use
+`list_tasks` with `status: "not-started"` to view the backlog, `create_task` to add
+an item, and `get_task` followed by `update_task` with the current revision to edit
+one. See [MCP setup](README.md#mcp) for access.
+
 ## Library references
 
 Use `bun.lock` for resolved versions. Verify APIs against installed source before relying on upstream examples.
@@ -17,4 +24,4 @@ Use `bun.lock` for resolved versions. Verify APIs against installed source befor
 
 - `apps/web/src/server/schema.ts` is the Drizzle schema entry point. Use `bun run db:generate` after schema changes and review the generated SQL.
 - Production is the `OneApp/production` stage at `https://app.dpeek.com`. Use `bun --env-file=.env.production run deploy --stage production`. This builds the web app and deploys it through `scripts/deploy.ts`. The web workspace's `dev` script serves the frontend only.
-- Inspect production logs and traces under the `oneapp-web-production` Worker in Cloudflare Observability.
+- Inspect production logs and traces under the `omurai` Worker in Cloudflare Observability.

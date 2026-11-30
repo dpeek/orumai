@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { GitSha } from "./git.ts";
 import { captureCommand, commandEnv, gitEnv } from "./workflow.ts";
 
-const workerName = "oneapp-web-production";
+const workerName = "omurai";
 const mainRef = "refs/heads/main";
 const pageSize = 100;
 

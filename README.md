@@ -242,7 +242,7 @@ age-keygen -o /path/to/oneapp-backup.agekey
 age-keygen -y /path/to/oneapp-backup.agekey
 
 CLOUDFLARE_ACCOUNT_ID=<account-id> bun run backup:capture \
-  --worker oneapp-web-production --recipient <age-public-key>
+  --worker omurai --recipient <age-public-key>
 ```
 
 Capture uses the same Cloudflare profile or API token as deployment. It reads the deployed Worker's bindings to find D1 and the Inbox, Sent, ProfilePhotos, VaultFiles, and FileUploads buckets. The token must be able to read Worker bindings and R2 objects and export D1. Cloudflare can pause D1 queries during an export. Run captures in a quiet window. [D1 export API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/export/) · [R2 object API](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/objects/)
@@ -279,7 +279,7 @@ Ordinary restarts reuse the current data, including local edits. A successful pu
 
 ## Cloudflare production
 
-Orumai uses the existing `OneApp/production` stage and `oneapp-web-production` Worker to serve `app.dpeek.com`. The former `OneApp/preview` stage was retired after the cutover.
+Orumai uses the existing `OneApp/production` stage and `omurai` Worker to serve `app.dpeek.com`. The former `OneApp/preview` stage was retired after the cutover.
 
 The Alchemy stack deploys the Foldkit web app and Effect API to one Worker. It creates a D1 database per stage, applies the committed Drizzle migrations, and provisions the owner through Yielded Auth.
 
@@ -307,9 +307,9 @@ Set `ONEAPP_EXTERNAL_AUTH_SECRETS=true` for an existing Worker whose `AUTH_SECRE
 
 Set `ACCOUNT_EMAIL_ZONE_ID` to the Cloudflare DNS zone ID that owns `APP_DOMAIN` to enable account email. Alchemy onboards that hostname for Email Sending and the Worker sends from `accounts@APP_DOMAIN`. Leave this setting unset on preview deployments that should not send mail.
 
-The production stack configures an Email Routing catch-all for each of `dpeek.com`, `orumai.app`, and `winterpeek.com`. Each catch-all points to `oneapp-web-production`. The stack removes the apex null MX for `winterpeek.com` before Cloudflare provisions the Email Routing MX records.
+The production stack configures an Email Routing catch-all for each of `dpeek.com`, `orumai.app`, and `winterpeek.com`. Each catch-all points to `omurai`. The stack removes the apex null MX for `winterpeek.com` before Cloudflare provisions the Email Routing MX records.
 
-Before cutover, inspect the token selected in **Workers & Pages → oneapp-web-production → Settings → Builds → API token**. Preserve its deployment permissions and grant **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across all zones in the production account. Use that Workers Builds credential to verify the cutover. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+Before cutover, inspect the token selected in **Workers & Pages → omurai → Settings → Builds → API token**. Preserve its deployment permissions and grant **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across all zones in the production account. Use that Workers Builds credential to verify the cutover. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
 The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, the instance owner can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `team@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. The instance owner can open their mailboxes from Mail or Mail settings.
 
@@ -327,7 +327,7 @@ Mail loads remote images through the server after displaying the message. Likely
 
 The Orumai vault and Bitwarden clients request website icons from Orumai at `/icons/<hostname>/icon.png`. On a cache miss, the Worker tries the site’s HTTPS favicon and checks its homepage for icon links. It serves raster icons and caches successful lookups for seven days and misses for one hour. IP literals and private DNS addresses are blocked. The web vault shows a generic icon for protected logins and when no website icon is available. Icon requests contain the login hostname, which can appear in Cloudflare’s Worker request logs.
 
-Cloudflare stores invocation logs and traces at 100% sampling and groups recurring errors in Workers Issues. Query strings are redacted from request URLs in telemetry. Open **Workers & Pages → oneapp-web-production → Observability** to inspect production logs and traces. [Cloudflare Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/) also documents the telemetry API.
+Cloudflare stores invocation logs and traces at 100% sampling and groups recurring errors in Workers Issues. Query strings are redacted from request URLs in telemetry. Open **Workers & Pages → omurai → Observability** to inspect production logs and traces. [Cloudflare Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/) also documents the telemetry API.
 
 Open `/app` at the URL printed at the end of the deploy and sign in with the configured email and password. Under **Links** (`/app/links`), enter an HTTP or HTTPS URL and press Enter. Use **Delete** next to a saved link to remove it. **Settings** (`/app/settings`) opens Account, with separate pages for Notifications and Clients.
 
@@ -440,7 +440,7 @@ bun --no-env-file run tasks:runner --dry-run
 bun --no-env-file run tasks:runner --once
 ```
 
-The runner uses the Cloudflare CLI installed by Bun. It can reuse an existing `cf` login. To sign in, run `./node_modules/.bin/cf auth login`. Set `CLOUDFLARE_AUTH_PROFILE` to select a named profile and `CLOUDFLARE_ACCOUNT_ID` to select an account. For a service, supply `CLOUDFLARE_API_TOKEN` with **Workers CI Read**, `CLOUDFLARE_ACCOUNT_ID`, and `ORUMAI_CLOUDFLARE_WORKER_TAG` in the runner's environment. If the Worker tag is omitted, the credential also needs **Workers Scripts Read** so the runner can look up `oneapp-web-production` by name. [Cloudflare Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/)
+The runner uses the Cloudflare CLI installed by Bun. It can reuse an existing `cf` login. To sign in, run `./node_modules/.bin/cf auth login`. Set `CLOUDFLARE_AUTH_PROFILE` to select a named profile and `CLOUDFLARE_ACCOUNT_ID` to select an account. For a service, supply `CLOUDFLARE_API_TOKEN` with **Workers CI Read**, `CLOUDFLARE_ACCOUNT_ID`, and `ORUMAI_CLOUDFLARE_WORKER_TAG` in the runner's environment. If the Worker tag is omitted, the credential also needs **Workers Scripts Read** so the runner can look up `omurai` by name. [Cloudflare Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/)
 
 Approve the runner in your browser. `--login --no-browser` prints the approval URL for a machine without a browser. The runner stores its task credential in the OS credential store, separately from `oru auth login`. A service can also supply an approved credential as `ORUMAI_RUNNER_TOKEN` through its secret store. Revoke the credential under **Settings → Clients**. Use `--server <origin>` on each command to work against a different Orumai server.
 
@@ -458,4 +458,4 @@ The Codex sandbox allows writes to the runner account's Bun package cache, resol
 
 For each task, the runner starts a fresh development server on a free localhost port and opens an isolated headless browser. Agents get the dev URL in `ORUMAI_DEV_URL`, the generated local sign-in file in `ORUMAI_DEV_ENV_FILE`, and the browser CLI in `ORUMAI_BROWSER`. The runner stops the browser and dev process group when the agent exits, including on failure. The server log is saved as `dev.log` alongside the run log.
 
-Run logs live under `$XDG_STATE_HOME/orumai-task-runner` or `~/.local/state/orumai-task-runner`. `run.jsonl` records the push SHA and deployment result. The runner reads Workers Builds for `oneapp-web-production` through `cf` while working on the next task. Pending deployments resume after restart. A successful production build on the pushed commit or the current `main` tip containing it marks the task **Completed** through MCP, provided the task still has the claimed revision. A failed build stays **In progress** and can be retried in Cloudflare. The runner stops tracking after 30 minutes without a successful deployment and leaves the task open for review. Failed implementation runs retain their checkout. To retry implementation, review the log and move the task back to **Not started**.
+Run logs live under `$XDG_STATE_HOME/orumai-task-runner` or `~/.local/state/orumai-task-runner`. `run.jsonl` records the push SHA and deployment result. The runner reads Workers Builds for `omurai` through `cf` while working on the next task. Pending deployments resume after restart. A successful production build on the pushed commit or the current `main` tip containing it marks the task **Completed** through MCP, provided the task still has the claimed revision. A failed build stays **In progress** and can be retried in Cloudflare. The runner stops tracking after 30 minutes without a successful deployment and leaves the task open for review. Failed implementation runs retain their checkout. To retry implementation, review the log and move the task back to **Not started**.

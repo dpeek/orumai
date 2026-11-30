@@ -1,5 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { buildForCommit } from "./cloudflare.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { vi } from "vitest";
+import { buildForCommit, cloudflareBuilds } from "./cloudflare.ts";
 
 const sha = "a".repeat(40);
 const build = {
@@ -9,6 +13,40 @@ const build = {
   build_outcome: "success",
   build_trigger_metadata: { branch: "main", commit_hash: sha },
 };
+
+it("resolves the Omurai Worker and uses its tag to query production builds", async () => {
+  const source = await mkdtemp(join(tmpdir(), "orumai-cloudflare-"));
+  const bin = join(source, "node_modules", ".bin");
+  vi.stubEnv("ORUMAI_CLOUDFLARE_WORKER_TAG", undefined);
+  vi.stubEnv("CLOUDFLARE_AUTH_PROFILE", undefined);
+  try {
+    await mkdir(bin, { recursive: true });
+    await writeFile(
+      join(bin, "cf"),
+      `#!/bin/sh
+case "$*" in
+  '--quiet workers scripts search --name omurai')
+    printf '%s\\n' '[{"script_name":"omurai","id":"worker-tag"}]' ;;
+  '--quiet workers scripts search --name '*)
+    printf '%s\\n' '[]' ;;
+  '--quiet builds list --external-script-id worker-tag --per-page 100 --page 1')
+    printf '%s\\n' '${JSON.stringify([build])}' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o700 },
+    );
+    const signal = AbortSignal.timeout(5_000);
+    const cloudflare = await cloudflareBuilds(source, signal);
+    expect(await cloudflare.checks(signal).exact(sha)).toMatchObject({
+      buildUrl: expect.stringContaining("/services/view/omurai/production/"),
+      conclusion: "success",
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(source, { recursive: true, force: true });
+  }
+});
 
 it("matches the exact commit on main and excludes preview builds", () => {
   const retries = [
@@ -29,7 +67,7 @@ it("matches the exact commit on main and excludes preview builds", () => {
   expect(buildForCommit(retries, sha, "account")).toEqual({
     sha,
     buildUrl:
-      "https://dash.cloudflare.com/account/workers/services/view/oneapp-web-production/production/builds/production-build",
+      "https://dash.cloudflare.com/account/workers/services/view/omurai/production/builds/production-build",
     conclusion: "success",
   });
   expect(buildForCommit(retries, "b".repeat(40))).toBeUndefined();
