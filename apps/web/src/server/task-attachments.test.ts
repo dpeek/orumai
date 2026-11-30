@@ -1,10 +1,11 @@
-import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
+import type { R2Bucket } from "@cloudflare/workers-types";
 import { expect, it } from "@effect/vitest";
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import {
   taskAttachmentApi,
   taskAttachmentObjectKey,
 } from "../task-attachment-contract.ts";
+import { testD1Database } from "./d1-test-adapter.ts";
 import {
   collectTaskAttachments,
   createTaskAttachment,
@@ -23,26 +24,7 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
     new Bun.Glob("*/migration.sql").scanSync(path),
   ).sort())
     sqlite.exec(await Bun.file(path + file).text());
-  const prepare = (sql: string, parameters: SQLQueryBindings[] = []) => {
-    const read = () => sqlite.query(sql).all(...parameters);
-    return {
-      bind: (...parameters: SQLQueryBindings[]) => prepare(sql, parameters),
-      first: async () => read()[0] ?? null,
-      all: async () => ({ results: read() }),
-      run: async () => {
-        const results = read();
-        const meta = sqlite
-          .query<{ changes: number }, []>("SELECT changes() AS changes")
-          .get();
-        return { results, meta };
-      },
-    };
-  };
-  const db = {
-    prepare,
-    batch: (statements: ReturnType<typeof prepare>[]) =>
-      Promise.all(statements.map((statement) => statement.run())),
-  } as unknown as D1Database;
+  const db = testD1Database(sqlite);
   sqlite.exec(
     "INSERT INTO accounts (id, active, security_revision) VALUES ('owner', 1, '1'), ('other', 1, '1')",
   );

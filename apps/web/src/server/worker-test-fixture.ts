@@ -1,7 +1,8 @@
 import type { RateLimit, SendEmail } from "@cloudflare/workers-types";
-import type { Database, SQLQueryBindings } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { ConfigProvider, Effect } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { testD1Database } from "./d1-test-adapter.ts";
 import { ensureDefaultMailbox, mailDatabase } from "./mailbox.ts";
 import { ensureOwner } from "./provision-owner.ts";
 import worker from "./worker.ts";
@@ -40,31 +41,6 @@ export const setupWorker = async (
   }
 
   sqlite.exec("PRAGMA foreign_keys = ON");
-  const totalChanges = sqlite.query<{ changes: number }, []>(
-    "SELECT total_changes() AS changes",
-  );
-  const bind = (sql: string, params: SQLQueryBindings[]) => {
-    const execute = () => {
-      const before = totalChanges.get()!.changes;
-      const results = sqlite.query(sql).all(...params);
-      return {
-        results,
-        meta: { changes: totalChanges.get()!.changes - before },
-      };
-    };
-    return {
-      execute,
-      all: async () => execute(),
-      run: async () => execute(),
-      first: async (column?: string) => {
-        const row = sqlite
-          .query<Record<string, unknown>, SQLQueryBindings[]>(sql)
-          .get(...params);
-        return column === undefined ? row : (row?.[column] ?? null);
-      },
-      raw: async () => sqlite.query(sql).values(...params),
-    };
-  };
   let emailAvailable = true;
   const messages: { from: string; to: string; text: string }[] = [];
   const deliveries: Promise<unknown>[] = [];
@@ -106,16 +82,7 @@ export const setupWorker = async (
         for (const id of Array.isArray(ids) ? ids : [ids]) objects.delete(id);
       },
     },
-    DB: {
-      prepare: (sql: string) => ({
-        ...bind(sql, []),
-        bind: (...params: SQLQueryBindings[]) => bind(sql, params),
-      }),
-      batch: async (statements: ReturnType<typeof bind>[]) =>
-        sqlite.transaction(() =>
-          statements.map((statement) => statement.execute()),
-        )(),
-    },
+    DB: testD1Database(sqlite),
     APP_ORIGIN: "https://oneapp.example",
     AUTH_SECRET: "x".repeat(43),
     MCP_OAUTH_SECRET: "y".repeat(43),
