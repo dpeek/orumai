@@ -1200,7 +1200,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
   const fragment = Option.getOrUndefined(url.hash);
   const model: Model = {
     page: pageFor(url.pathname) ?? "home",
-    navigation: AppNavigation.initial,
+    navigation: AppNavigation.init(),
     account: null,
     appearance: AccountSettings.initialAppearance,
     sessionCheck: "checking",
@@ -1369,7 +1369,7 @@ const update = (
       const cliLogin = CliLogin.initial();
       const next: Model = {
         page: model.page,
-        navigation: AppNavigation.initial,
+        navigation: AppNavigation.init(),
         account,
         appearance: AccountSettings.initialAppearance,
         sessionCheck: "resolved",

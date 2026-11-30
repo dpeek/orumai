@@ -149,8 +149,18 @@ body:has(.app-shell, .session-check-loading) {
   color: var(--text);
 }
 
-.app-nav-create {
-  margin-block-start: auto;
+.app-nav-destination {
+  display: flex;
+}
+
+@media (width > 40rem) {
+  .app-nav-create {
+    margin-block-end: 0.25rem;
+  }
+
+  .app-nav-settings {
+    margin-block-start: auto;
+  }
 }
 
 .app-nav-more {
@@ -1341,12 +1351,13 @@ orumai-vault-reader {
     border-radius: 999px;
   }
 
-  .app-nav > span {
+  .app-nav-destination,
+  .app-nav-destination > span {
     justify-content: center;
     inline-size: 100%;
   }
 
-  .app-nav > span:has(> [data-overflow]) {
+  .app-nav-destination[data-overflow] {
     display: none;
   }
 
@@ -1358,7 +1369,6 @@ orumai-vault-reader {
   .app-nav-create {
     display: grid;
     place-items: center;
-    margin-block-start: 0;
   }
 
   .app-nav-more > div {
@@ -1469,7 +1479,7 @@ orumai-vault-reader {
   }
 }
 
-@media (width > 40rem) and (max-height: 31rem) {
+@media (width > 40rem) and (max-height: 35rem) {
   .app-shell > .app-nav {
     overflow-y: auto;
   }

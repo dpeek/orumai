@@ -47,18 +47,12 @@ export const contactsIconPaths = [
   "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm3-3.87a4 4 0 0 1 0 7.75",
 ] as const;
 
-const destinations = [
+const mainDestinations = [
   {
     page: "home",
     href: workspacePath,
     label: "Home",
     paths: homeIconPaths,
-  },
-  {
-    page: "links",
-    href: linksPage,
-    label: "Links",
-    paths: linkIconPaths,
   },
   {
     page: "mail",
@@ -99,21 +93,37 @@ const destinations = [
     label: "Contacts",
     paths: contactsIconPaths,
   },
-  {
-    page: "settings",
-    href: settingsPath,
-    label: "Settings",
-    paths: [
-      "M12 8.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5Z",
-      "M10 3h4l.6 2.3 1.6.9 2.3-.6 2 3.5-1.7 1.7v2.4l1.7 1.7-2 3.5-2.3-.6-1.6.9L14 21h-4l-.6-2.3-1.6-.9-2.3.6-2-3.5 1.7-1.7v-2.4L3.5 9.1l2-3.5 2.3.6 1.6-.9L10 3Z",
-    ],
-  },
-] as const satisfies ReadonlyArray<{
-  page: Page;
-  href: string;
-  label: string;
-  paths: readonly string[];
-}>;
+] as const;
+
+const linksDestination = {
+  page: "links",
+  href: linksPage,
+  label: "Links",
+  paths: linkIconPaths,
+} as const;
+
+const settingsDestination = {
+  page: "settings",
+  href: settingsPath,
+  label: "Settings",
+  paths: [
+    "M12 8.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5Z",
+    "M10 3h4l.6 2.3 1.6.9 2.3-.6 2 3.5-1.7 1.7v2.4l1.7 1.7-2 3.5-2.3-.6-1.6.9L14 21h-4l-.6-2.3-1.6-.9-2.3.6-2-3.5 1.7-1.7v-2.4L3.5 9.1l2-3.5 2.3.6 1.6-.9L10 3Z",
+  ],
+} as const;
+
+const desktopDestinations = [
+  ...mainDestinations,
+  linksDestination,
+  settingsDestination,
+];
+const [homeDestination, ...otherMainDestinations] = mainDestinations;
+const mobileDestinations = [
+  homeDestination,
+  linksDestination,
+  ...otherMainDestinations,
+  settingsDestination,
+];
 
 const primaryPages = new Set<Page>([
   "home",
@@ -128,7 +138,7 @@ export const pilotPages = new Set<Page>([
   "files",
   "settings",
 ]);
-const overflowDestinations = destinations.filter(
+const overflowDestinations = mobileDestinations.filter(
   ({ page }) => !primaryPages.has(page),
 );
 const mobileNavMedia = "(max-width: 40rem)";
@@ -138,12 +148,14 @@ type TooltipTarget = typeof TooltipTarget.Type;
 export const creationShortcut = "C";
 
 export const Model = Schema.Struct({
+  mobile: Schema.Boolean,
   tooltips: Schema.Record(TooltipTarget, Tooltip.Model),
   overflow: Popover.Model,
 });
 type Model = typeof Model.Type;
 
-export const initial: Model = {
+export const init = (): Model => ({
+  mobile: matchMedia(mobileNavMedia).matches,
   tooltips: {
     home: Tooltip.init({ id: "nav-home" }),
     links: Tooltip.init({ id: "nav-links" }),
@@ -157,9 +169,10 @@ export const initial: Model = {
     create: Tooltip.init({ id: "nav-create" }),
   },
   overflow: Popover.init({ id: "nav-more" }),
-};
+});
 
 export const Message = defineMessageUnion({
+  ChangedLayout: { mobile: Schema.Boolean },
   GotTooltipMessage: { target: TooltipTarget, message: Tooltip.Message },
   GotOverflowMessage: { message: Popover.Message },
 });
@@ -199,21 +212,28 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match(message, {
+    ChangedLayout: ({ mobile }) => {
+      if (model.mobile === mobile) return { model };
+      const next = { ...model, mobile };
+      return mobile
+        ? { model: next }
+        : foldOverflow(next, Popover.Message.RequestedClose());
+    },
     GotTooltipMessage: ({ target, message }) =>
       foldTooltip(model, target, message),
     GotOverflowMessage: ({ message }) => foldOverflow(model, message),
   });
 
 const WatchNavigationLayout = Mount.defineStream("WatchNavigationLayout", {
-  messages: [Message.GotOverflowMessage],
-  execute: () =>
-    Stream.fromEventListener<MediaQueryListEvent>(
-      matchMedia(mobileNavMedia),
-      "change",
-    ).pipe(
-      Stream.filter(({ matches }) => !matches),
-      Stream.map(closeOverflow),
-    ),
+  messages: [Message.ChangedLayout],
+  execute: () => {
+    const media = matchMedia(mobileNavMedia);
+    return Stream.fromEventListener<MediaQueryListEvent>(media, "change").pipe(
+      Stream.map(({ matches }) => matches),
+      Stream.prepend([media.matches]),
+      Stream.map((mobile) => Message.ChangedLayout({ mobile })),
+    );
+  },
 });
 
 const overflowNavigation = <ParentMessage>(
@@ -272,99 +292,111 @@ export const navigationView = <ParentMessage>(
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
-) =>
-  h.nav(
+) => {
+  const links = (model.mobile ? mobileDestinations : desktopDestinations)
+    .filter(({ page }) => isOwner || pilotPages.has(page))
+    .map((destination) => {
+      const count = destination.page === "mail" ? unreadCount : 0;
+      const link = Tooltip.tooltip(
+        {
+          model: model.tooltips[destination.page],
+          content: destination.label,
+          toParentMessage: (message) =>
+            toParentMessage(
+              Message.GotTooltipMessage({
+                target: destination.page,
+                message,
+              }),
+            ),
+          renderTrigger: (attributes) =>
+            h.a(
+              [
+                ...attributes,
+                h.Class("app-nav-link"),
+                h.Href(destination.href),
+                h.AriaLabel(
+                  count
+                    ? `${destination.label}, ${count} unread`
+                    : destination.label,
+                ),
+                ...(page === destination.page ? [h.AriaCurrent("page")] : []),
+              ],
+              [
+                h.svg(
+                  [
+                    h.ViewBox("0 0 24 24"),
+                    h.Fill("none"),
+                    h.Stroke("currentColor"),
+                    h.StrokeWidth("1.75"),
+                    h.StrokeLinecap("round"),
+                    h.StrokeLinejoin("round"),
+                    h.AriaHidden(true),
+                  ],
+                  destination.paths.map((path) => h.path([h.D(path)], [])),
+                ),
+                ...(count ? [unreadBadge(h, count)] : []),
+              ],
+            ),
+        },
+        h,
+      );
+      return h.div(
+        [
+          h.Key(destination.page),
+          h.Class(
+            destination.page === "settings"
+              ? "app-nav-destination app-nav-settings"
+              : "app-nav-destination",
+          ),
+          ...(isOwner && !primaryPages.has(destination.page)
+            ? [h.DataAttribute("overflow", "")]
+            : []),
+        ],
+        [link],
+      );
+    });
+  const createButton = h.div(
+    [h.Key("create"), h.Class("app-nav-create")],
+    [
+      Tooltip.tooltip(
+        {
+          model: model.tooltips.create,
+          content: ["Create", kbd(creationShortcut, h)],
+          toParentMessage: (message) =>
+            toParentMessage(
+              Message.GotTooltipMessage({ target: "create", message }),
+            ),
+          renderTrigger: (attributes) =>
+            button(
+              {
+                variant: "ghost",
+                size: "icon",
+                ariaLabel: "Create",
+                dialogId: create.dialogId,
+                onClick: create.onClick,
+                attributes: [
+                  ...attributes,
+                  h.Attribute("aria-keyshortcuts", creationShortcut),
+                ],
+                children: [plusIcon(h, "22")],
+              },
+              h,
+            ),
+        },
+        h,
+      ),
+    ],
+  );
+
+  return h.nav(
     [
       h.Class("app-nav"),
       h.AriaLabel("Main navigation"),
       h.OnMount(mapMessage(WatchNavigationLayout(), toParentMessage)),
     ],
     [
-      ...destinations
-        .filter(({ page }) => isOwner || pilotPages.has(page))
-        .map((destination) => {
-          const count = destination.page === "mail" ? unreadCount : 0;
-          return Tooltip.tooltip(
-            {
-              model: model.tooltips[destination.page],
-              content: destination.label,
-              toParentMessage: (message) =>
-                toParentMessage(
-                  Message.GotTooltipMessage({
-                    target: destination.page,
-                    message,
-                  }),
-                ),
-              renderTrigger: (attributes) =>
-                h.a(
-                  [
-                    ...attributes,
-                    h.Class("app-nav-link"),
-                    ...(isOwner && !primaryPages.has(destination.page)
-                      ? [h.DataAttribute("overflow", "")]
-                      : []),
-                    h.Href(destination.href),
-                    h.AriaLabel(
-                      count
-                        ? `${destination.label}, ${count} unread`
-                        : destination.label,
-                    ),
-                    ...(page === destination.page
-                      ? [h.AriaCurrent("page")]
-                      : []),
-                  ],
-                  [
-                    h.svg(
-                      [
-                        h.ViewBox("0 0 24 24"),
-                        h.Fill("none"),
-                        h.Stroke("currentColor"),
-                        h.StrokeWidth("1.75"),
-                        h.StrokeLinecap("round"),
-                        h.StrokeLinejoin("round"),
-                        h.AriaHidden(true),
-                      ],
-                      destination.paths.map((path) => h.path([h.D(path)], [])),
-                    ),
-                    ...(count ? [unreadBadge(h, count)] : []),
-                  ],
-                ),
-            },
-            h,
-          );
-        }),
-      h.div(
-        [h.Class("app-nav-create")],
-        [
-          Tooltip.tooltip(
-            {
-              model: model.tooltips.create,
-              content: ["Create", kbd(creationShortcut, h)],
-              toParentMessage: (message) =>
-                toParentMessage(
-                  Message.GotTooltipMessage({ target: "create", message }),
-                ),
-              renderTrigger: (attributes) =>
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon",
-                    ariaLabel: "Create",
-                    dialogId: create.dialogId,
-                    onClick: create.onClick,
-                    attributes: [
-                      ...attributes,
-                      h.Attribute("aria-keyshortcuts", creationShortcut),
-                    ],
-                    children: [plusIcon(h, "22")],
-                  },
-                  h,
-                ),
-            },
-            h,
-          ),
-        ],
-      ),
+      ...(model.mobile ? [...links, createButton] : [createButton, ...links]),
       ...(isOwner ? [overflowNavigation(page, model, toParentMessage, h)] : []),
     ],
   );
+};
