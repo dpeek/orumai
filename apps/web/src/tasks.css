@@ -626,6 +626,11 @@
   min-inline-size: 0;
 }
 
+.file-markdown-source textarea {
+  display: block;
+  font-family: ui-monospace, monospace;
+}
+
 .file-properties {
   font-size: 0.875rem;
 }

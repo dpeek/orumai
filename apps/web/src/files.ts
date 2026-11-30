@@ -114,6 +114,7 @@ export const Model = Schema.Struct({
   ),
   previewFailed: Schema.Boolean,
   documents: Schema.Record(ItemId, Edits.Draft),
+  editingRawMarkdown: Schema.Boolean,
   documentLoadFailed: Schema.NullOr(ItemId),
   deleteDialog: Dialog.Model,
   deletion: Schema.NullOr(
@@ -143,6 +144,7 @@ export const initial: Model = {
   rename: null,
   previewFailed: false,
   documents: {},
+  editingRawMarkdown: false,
   documentLoadFailed: null,
   deleteDialog: Dialog.init({ id: fileDeleteDialogId }),
   deletion: null,
@@ -201,6 +203,7 @@ export const Message = defineMessageUnion({
     document: FileDocument,
     conflict: Schema.Boolean,
   },
+  ToggledRawMarkdown: { id: ItemId },
   EditedDocument: { id: ItemId, field: Edits.Field, value: Schema.String },
   BlurredDocument: { id: ItemId },
   DocumentDebounced: { id: ItemId, timer: ItemId },
@@ -840,6 +843,7 @@ const transition = (
                 selectedId: id,
                 tagPicker: null,
                 previewFailed: false,
+                editingRawMarkdown: false,
                 documentLoadFailed: null,
               };
         return refresh || !next.index
@@ -1018,6 +1022,18 @@ const transition = (
               outMessage: OutMessage.OpenFile({ id: file.id }),
             }
           : { model: next };
+      },
+      ToggledRawMarkdown: ({ id }) => {
+        const draft = model.documents[id];
+        // Keep the rich editor mounted while it settles a pasted image.
+        return id === model.selectedId && draft && !Edits.uploading(draft)
+          ? {
+              model: {
+                ...model,
+                editingRawMarkdown: !model.editingRawMarkdown,
+              },
+            }
+          : { model };
       },
       EditedDocument: ({ id, field, value }) => {
         const draft = model.documents[id];

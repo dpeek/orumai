@@ -12,6 +12,7 @@ import {
   navigationLinks,
   outlineIcon,
   skeleton,
+  textarea,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
@@ -387,6 +388,11 @@ const documentEditor = (
       ],
     );
   const editor = markdownEditor.withMessage(h);
+  const editMarkdown = (value: string) =>
+    Message.EditedDocument({ id: file.id, field: "markdown", value });
+  const blur = Message.BlurredDocument({ id: file.id });
+  const excess = draft.markdown.length - documentMarkdownLimit;
+  const limitErrorId = `file-markdown-limit-${file.id}`;
   const saving =
     model.request?.operation._tag === "SaveDocument" &&
     model.request.operation.id === file.id;
@@ -398,26 +404,54 @@ const documentEditor = (
   return h.div(
     [h.Class("file-document-editor")],
     [
-      editor([
-        h.Key(file.id),
-        editor.Value(draft.markdown),
-        editor.Label("Document body"),
-        editor.Placeholder("Write something…"),
-        editor.Limit(documentMarkdownLimit),
-        editor.ReadOnly(false),
-        editor.ImageCollection(fileImagesApi(file.id)),
-        editor.Revision(draft.saved.file.revision),
-        editor.InlineImageUploads(draft.uploads),
-        editor.OnDescriptionEdited((value) =>
-          Message.EditedDocument({ id: file.id, field: "markdown", value }),
-        ),
-        editor.OnDescriptionBlurred(() =>
-          Message.BlurredDocument({ id: file.id }),
-        ),
-        editor.OnDescriptionImagePasted((image) =>
-          Message.PickedDocumentImage({ documentId: file.id, ...image }),
-        ),
-      ]),
+      model.editingRawMarkdown
+        ? h.div(
+            [h.Class("file-markdown-source")],
+            [
+              textarea<Message>(
+                [
+                  h.AriaLabel("Raw Markdown"),
+                  h.Rows(14),
+                  h.Spellcheck(false),
+                  h.Value(draft.markdown),
+                  h.Placeholder("Write something…"),
+                  h.AriaInvalid(excess > 0),
+                  ...(excess > 0 ? [h.AriaDescribedBy(limitErrorId)] : []),
+                  h.OnInput(editMarkdown),
+                  h.OnBlur(blur),
+                ],
+                h,
+              ),
+              h.p(
+                [
+                  h.Id(limitErrorId),
+                  h.Role("status"),
+                  h.Class("task-description-error"),
+                ],
+                excess > 0
+                  ? [
+                      `Remove ${excess.toLocaleString()} ${excess === 1 ? "character" : "characters"} to save. The Markdown limit is ${documentMarkdownLimit.toLocaleString()} characters.`,
+                    ]
+                  : [],
+              ),
+            ],
+          )
+        : editor([
+            h.Key(file.id),
+            editor.Value(draft.markdown),
+            editor.Label("Document body"),
+            editor.Placeholder("Write something…"),
+            editor.Limit(documentMarkdownLimit),
+            editor.ReadOnly(false),
+            editor.ImageCollection(fileImagesApi(file.id)),
+            editor.Revision(draft.saved.file.revision),
+            editor.InlineImageUploads(draft.uploads),
+            editor.OnDescriptionEdited(editMarkdown),
+            editor.OnDescriptionBlurred(() => blur),
+            editor.OnDescriptionImagePasted((image) =>
+              Message.PickedDocumentImage({ documentId: file.id, ...image }),
+            ),
+          ]),
       h.p(
         [h.Role("status"), h.Class("task-save-state")],
         [
@@ -428,7 +462,7 @@ const documentEditor = (
                 !message &&
                 !uploading(draft) &&
                 draft.title.trim() &&
-                draft.markdown.length <= documentMarkdownLimit
+                excess <= 0
               ? "Saving…"
               : "",
         ],
@@ -951,8 +985,29 @@ const fileList = (
 
 const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
   const file = selectedFile(model);
+  const id = model.selectedId;
+  const draft = id ? model.documents[id] : undefined;
+  const markdownToggle =
+    id && draft && (file?.authored || changed(draft))
+      ? button(
+          {
+            variant: "quiet",
+            size: "icon-sm",
+            ariaLabel: "Edit raw Markdown",
+            attributes: [
+              h.Title("Edit raw Markdown"),
+              h.AriaPressed(String(model.editingRawMarkdown)),
+            ],
+            disabled: uploading(draft),
+            onClick: Message.ToggledRawMarkdown({ id }),
+            children: [outlineIcon(h, ["m9 6-6 6 6 6", "m15 6 6 6-6 6"])],
+          },
+          h,
+        )
+      : h.empty;
   return file
     ? [
+        markdownToggle,
         ...(file.authored ? [] : [downloadLink(file, h)]),
         button(
           {
@@ -968,7 +1023,7 @@ const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
           h,
         ),
       ]
-    : [];
+    : [markdownToggle];
 };
 
 const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
