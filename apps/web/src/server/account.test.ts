@@ -4424,7 +4424,15 @@ it("binds pilot invitations to an email and consumes them once during Yielded Au
     404,
   );
   expect((await call(invitationsPath, { email: pilotEmail })).status).toBe(401);
+  expect(
+    (await call(invitationsPath, { email: "invalid" }, session)).status,
+  ).toBe(400);
   expect((await call(invitationsPath, { email }, session)).status).toBe(409);
+  fixture.setEmailAvailable(false);
+  expect(
+    (await call(invitationsPath, { email: pilotEmail }, session)).status,
+  ).toBe(503);
+  fixture.setEmailAvailable(true);
   const replaced = await invitePilot(fixture);
   const invitation = await invitePilot(fixture);
   expect((await redeem(replaced.secret)).status).toBe(410);
@@ -4448,6 +4456,10 @@ it("binds pilot invitations to an email and consumes them once during Yielded Au
       email: pilotEmail,
       emailVerified: true,
     });
+    expect(
+      (await call(invitationsPath, { email: "other@example.net" }, pilot))
+        .status,
+    ).toBe(403);
     expect(
       await (await call("/api/me", undefined, session)).json(),
     ).toMatchObject({

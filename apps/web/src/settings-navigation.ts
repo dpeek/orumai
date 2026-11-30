@@ -11,6 +11,7 @@ export const SettingsSection = Schema.Literals([
   "mail",
   "clients",
   "tags",
+  "admin",
 ]);
 type SettingsSection = typeof SettingsSection.Type;
 
@@ -49,6 +50,11 @@ const destinations = {
       "M7.5 7.5h.01",
     ],
   },
+  admin: {
+    href: `${settingsPath}/admin`,
+    label: "Admin",
+    paths: ["M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z", "m9 12 2 2 4-4"],
+  },
 } satisfies Record<
   SettingsSection,
   { href: string; label: string; paths: readonly string[] }
@@ -69,11 +75,10 @@ export const settingsSectionFor = (pathname: string, fragment?: string) => {
   );
 };
 
-export const pilotSettings = new Set<SettingsSection>([
-  "account",
-  "tags",
-  "clients",
-]);
+const pilotSettings = new Set<SettingsSection>(["account", "tags", "clients"]);
+
+export const canAccessSettings = (section: SettingsSection, isOwner: boolean) =>
+  isOwner || pilotSettings.has(section);
 
 export const settingsNavigation = <Message>(
   section: SettingsSection,
@@ -85,7 +90,7 @@ export const settingsNavigation = <Message>(
       label: "Settings sections",
       variant: "sidebar",
       destinations: SettingsSection.literals
-        .filter((id) => isOwner || pilotSettings.has(id))
+        .filter((id) => canAccessSettings(id, isOwner))
         .map((id) => ({
           href: settingsSectionPath(id),
           label: settingsSectionLabel(id),

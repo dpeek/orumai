@@ -50,6 +50,7 @@ import type { Document, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountSettings from "./account-settings.ts";
+import * as AdminSettings from "./admin-settings.ts";
 import { Account, AuthApi, instanceOwnerId } from "./auth-contract.ts";
 import * as Calendar from "./calendar.ts";
 import {
@@ -86,7 +87,7 @@ import {
 } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
 import {
-  pilotSettings,
+  canAccessSettings,
   settingsNavigation,
   SettingsSection,
   settingsSectionFor,
@@ -151,6 +152,7 @@ const Model = Schema.Struct({
   appearance: AccountSettings.Appearance,
   sessionCheck: Schema.Literals(["checking", "failed", "resolved"]),
   accountSettings: AccountSettings.Model,
+  adminSettings: AdminSettings.Model,
   settingsSection: Schema.NullOr(SettingsSection),
   settingsSheet: Sheet.Model,
   tagSettings: TagSettings.Model,
@@ -197,6 +199,7 @@ const Message = defineMessageUnion({
   LoadedAccount: { account: Schema.NullOr(Account) },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
+  GotAdminSettingsMessage: { message: AdminSettings.Message },
   GotSettingsSheetMessage: { message: Sheet.Message },
   GotPushSettingsMessage: { message: PushSettings.Message },
   GotMailSettingsMessage: { message: MailSettings.Message },
@@ -241,6 +244,16 @@ const connectingMcp = initialUrl.searchParams.get(mcpLoginQuery) === "1";
 const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
 ) => Message.GotAccountSettingsMessage({ message });
+
+const toAdminSettingsMessage = (message: typeof AdminSettings.Message.Type) =>
+  Message.GotAdminSettingsMessage({ message });
+const foldAdminSettings = Update.foldChild({
+  update: AdminSettings.update,
+  read: (model: Model) =>
+    isOwner(model) ? Option.some(model.adminSettings) : Option.none(),
+  write: (model, adminSettings) => ({ ...model, adminSettings }),
+  toParentMessage: toAdminSettingsMessage,
+});
 
 const toAppearanceMessage = (
   message: typeof AccountSettings.AppearanceMessage.Type,
@@ -1092,7 +1105,8 @@ const loadPage = (
   if (!isOwner(model)) {
     const path = !AppNavigation.pilotPages.has(model.page)
       ? tasksPath
-      : model.settingsSection && !pilotSettings.has(model.settingsSection)
+      : model.settingsSection &&
+          !canAccessSettings(model.settingsSection, false)
         ? settingsSectionPath("account")
         : null;
     if (path)
@@ -1176,6 +1190,7 @@ const loadPage = (
       return foldConnectedClients(model, ConnectedClients.Message.Requested());
     case "tags":
       return foldTagSettings(model, TagSettings.Message.Requested());
+    case "admin":
     case null:
       return { model };
   }
@@ -1190,6 +1205,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     appearance: AccountSettings.initialAppearance,
     sessionCheck: "checking",
     accountSettings: AccountSettings.initial,
+    adminSettings: AdminSettings.initial,
     settingsSection: settingsSectionFor(url.pathname, fragment),
     settingsSheet: Sheet.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
@@ -1358,6 +1374,7 @@ const update = (
         appearance: AccountSettings.initialAppearance,
         sessionCheck: "resolved",
         accountSettings: AccountSettings.initial,
+        adminSettings: AdminSettings.initial,
         settingsSection: model.settingsSection,
         settingsSheet: Sheet.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
@@ -1466,6 +1483,7 @@ const update = (
         ? update(model, Message.GotAccountSettingsMessage({ message }))
         : { model },
     GotPushSettingsMessage: ({ message }) => foldPushSettings(model, message),
+    GotAdminSettingsMessage: ({ message }) => foldAdminSettings(model, message),
     GotMailSettingsMessage: ({ message }) =>
       message._tag === "SessionExpired" &&
       MailSettings.isCurrentRequest(model.mailSettings, message.request)
@@ -2106,8 +2124,12 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
 ];
 
 const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
-  const section = model.settingsSection ?? "account";
-  const navigation = settingsNavigation(section, isOwner(model), h);
+  const owner = isOwner(model);
+  const requestedSection = model.settingsSection ?? "account";
+  const section = canAccessSettings(requestedSection, owner)
+    ? requestedSection
+    : "account";
+  const navigation = settingsNavigation(section, owner, h);
   const content = {
     account: () => accountSettingsView(model, h),
     notifications: () => [
@@ -2135,6 +2157,14 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         view: TagSettings.view,
         model: model.tagSettings,
         toParentMessage: toTagSettingsMessage,
+      }),
+    ],
+    admin: () => [
+      h.submodel({
+        slotId: "admin-settings",
+        view: AdminSettings.view,
+        model: model.adminSettings,
+        toParentMessage: toAdminSettingsMessage,
       }),
     ],
   }[section]();
