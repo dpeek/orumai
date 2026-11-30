@@ -45,6 +45,11 @@ it("parses canonical workspace direct links with feature selections", () => {
     section: "person",
   });
   expect(route("/app/mail").mailRoute).toEqual({ folder: "inbox", id: null });
+  expect(route(`/app/settings/teams/${item}/`)).toMatchObject({
+    page: "settings",
+    settingsSection: "teams",
+    settingsTeamId: item,
+  });
   expect(route("/app/settings/clients")).toMatchObject({
     page: "settings",
     settingsSection: "clients",
@@ -98,6 +103,8 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
       mailMessageLink(received).replace("#message", ""),
     ],
     ["/app/settings", "/app/settings/clients"],
+    ["/app/settings/teams", `/app/settings/teams/${item}`],
+    [`/app/settings/teams/${item}`, `/app/settings/teams/${otherItem}`],
   ] as const) {
     expect(sameWorkspaceRoute(route(from), route(to)), `${from} → ${to}`).toBe(
       false,
@@ -116,6 +123,7 @@ it("leaves recovery, connection, and retired root links outside workspace routin
     "/connect/bitwarden",
     `/app/mail/all/${received}#message`,
     "/app/settings/unknown",
+    "/app/settings/teams/invalid",
   ]) {
     expect(routeFor(path)).toBeNull();
   }

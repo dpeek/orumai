@@ -30,6 +30,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
+import { teamRoutes } from "./teams.ts";
 import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
@@ -589,6 +590,7 @@ export default {
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
+          teamRoutes(http, env.DB),
           pushRoutes(http, env),
           emailChangeRoutes(
             http,

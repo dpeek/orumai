@@ -25,6 +25,13 @@ const destinations = {
     label: "Clients",
     paths: ["M16 14H3V4h15v5M6 18h7", "M16 9h5v11h-5z"],
   },
+  teams: {
+    label: "Teams",
+    paths: [
+      "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9",
+      "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM16 3.1a4 4 0 0 1 0 7.8",
+    ],
+  },
   tags: {
     label: "Tags",
     paths: [
@@ -44,7 +51,12 @@ const destinations = {
 export const settingsSectionLabel = (section: SettingsSection) =>
   destinations[section].label;
 
-const pilotSettings = new Set<SettingsSection>(["account", "tags", "clients"]);
+const pilotSettings = new Set<SettingsSection>([
+  "account",
+  "tags",
+  "clients",
+  "teams",
+]);
 
 export const canAccessSettings = (section: SettingsSection, isOwner: boolean) =>
   isOwner || pilotSettings.has(section);

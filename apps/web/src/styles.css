@@ -2028,7 +2028,8 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   justify-self: start;
 }
 
-.settings-tag-form {
+.settings-tag-form,
+.settings-team-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -2638,4 +2639,10 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   border: 0;
   border-block-start: 1px solid var(--border);
   margin: 0.5rem 0.75rem;
+}
+
+.settings-teams {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
 }

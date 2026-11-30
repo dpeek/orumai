@@ -66,6 +66,7 @@ import {
 } from "./settings-navigation.ts";
 import { settingsSectionPath } from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
+import * as TeamSettings from "./team-settings.ts";
 import * as Files from "./files.ts";
 import { filesChanged, filePath, filesPath } from "./files-contract.ts";
 import {
@@ -115,6 +116,7 @@ const Model = Schema.Struct({
   adminSettings: AdminSettings.Model,
   settingsSheet: Sheet.Model,
   tagSettings: TagSettings.Model,
+  teamSettings: TeamSettings.Model,
   pushSettings: PushSettings.Model,
   mailSettings: MailSettings.Model,
   vaultSetup: VaultSetup.Model,
@@ -181,6 +183,7 @@ const Message = defineMessageUnion({
   ConfirmedReload: {},
   GotConnectedClientsMessage: { message: ConnectedClients.Message },
   GotTagSettingsMessage: { message: TagSettings.Message },
+  GotTeamSettingsMessage: { message: TeamSettings.Message },
   RequestFailed: { error: Schema.String },
 });
 type Message = typeof Message.Type;
@@ -256,6 +259,18 @@ const foldMailSettings = Update.foldChild({
     model.account ? Option.some(model.mailSettings) : Option.none(),
   write: (model, mailSettings) => ({ ...model, mailSettings }),
   toParentMessage: toMailSettingsMessage,
+});
+
+const toTeamSettingsMessage = (message: typeof TeamSettings.Message.Type) =>
+  Message.GotTeamSettingsMessage({ message });
+const foldTeamSettings = Update.foldChild({
+  update: TeamSettings.update,
+  read: (model: Model) =>
+    model.account && model.settingsSection === "teams"
+      ? Option.some(model.teamSettings)
+      : Option.none(),
+  write: (model, teamSettings) => ({ ...model, teamSettings }),
+  toParentMessage: toTeamSettingsMessage,
 });
 
 const toInboxMessage = (message: typeof Inbox.Message.Type) =>
@@ -1079,6 +1094,11 @@ const loadPage = (
       return foldPushSettings(model, PushSettings.Message.Requested());
     case "clients":
       return foldConnectedClients(model, ConnectedClients.Message.Requested());
+    case "teams":
+      return foldTeamSettings(
+        { ...model, teamSettings: TeamSettings.initial },
+        TeamSettings.Message.Requested({ teamId: model.settingsTeamId }),
+      );
     case "tags":
       return foldTagSettings(model, TagSettings.Message.Requested());
     case "admin":
@@ -1098,6 +1118,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     adminSettings: AdminSettings.initial,
     settingsSheet: Sheet.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
+    teamSettings: TeamSettings.initial,
     pushSettings: PushSettings.initial,
     mailSettings: MailSettings.initial,
     vaultSetup: VaultSetup.initial,
@@ -1168,6 +1189,10 @@ const update = (
         (next) =>
           next.creationMenu ? closeCreationMenu(next) : { model: next },
         (next) =>
+          next.settingsSection === "teams"
+            ? foldTeamSettings(next, TeamSettings.Message.Left())
+            : { model: next },
+        (next) =>
           loadPage(
             { ...next, ...route, pendingCreateAction: null, error: null },
             model.page,
@@ -1220,8 +1245,10 @@ const update = (
         accountSettings: AccountSettings.initial,
         adminSettings: AdminSettings.initial,
         settingsSection: model.settingsSection,
+        settingsTeamId: model.settingsTeamId,
         settingsSheet: Sheet.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
+        teamSettings: TeamSettings.initial,
         pushSettings: PushSettings.initial,
         mailSettings: MailSettings.initial,
         vaultSetup: VaultSetup.initial,
@@ -1895,6 +1922,7 @@ const update = (
     GotConnectedClientsMessage: ({ message }) =>
       foldConnectedClients(model, message),
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
+    GotTeamSettingsMessage: ({ message }) => foldTeamSettings(model, message),
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
@@ -2040,6 +2068,14 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         view: ConnectedClients.view,
         model: model.connectedClients,
         toParentMessage: toConnectedClientsMessage,
+      }),
+    ],
+    teams: () => [
+      h.submodel({
+        slotId: "team-settings",
+        view: TeamSettings.view,
+        model: model.teamSettings,
+        toParentMessage: toTeamSettingsMessage,
       }),
     ],
     tags: () => [
