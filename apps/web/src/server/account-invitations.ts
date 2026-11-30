@@ -15,21 +15,61 @@ import {
   DisablePilot,
   disablePilotPath,
   InviteAccount,
+  InvitationId,
   invitationsPath,
+  PendingInvitations,
+  PlatformUsers,
   RedeemInvitation,
   redeemInvitationPath,
+  resendInvitationPath,
+  usersPath,
+  withdrawInvitationPath,
 } from "../account-invitation-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, requireOwnerSession, type authHttp } from "./auth.ts";
+import {
+  AppAuth,
+  ownerId,
+  requireOwnerSession,
+  type authHttp,
+} from "./auth.ts";
 import { digest } from "./digest.ts";
 import { newPasswordRejectionMessage } from "./password-policy.ts";
 import { workspaceSocketName } from "./workspace-events.ts";
 
 const invitationLifetime = 24 * 60 * 60_000;
 const unavailable = () =>
-  jsonError(410, "This invitation has expired or has already been used.");
+  jsonError(
+    410,
+    "This invitation is no longer valid. Ask the administrator for a new link.",
+  );
+const noLongerPending = () =>
+  jsonError(
+    409,
+    "This invitation is no longer pending. Check the refreshed list.",
+  );
+const emailUnavailable = () =>
+  jsonError(503, "Account email delivery is unavailable. Try again later.");
 const noContent = () =>
   HttpServerResponse.empty({ status: 204, headers: privateHeaders });
+const isInvitationId = Schema.is(InvitationId);
+const pending =
+  "consumed_at IS NULL AND expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const pilotAccount = `a.id <> ?1 AND EXISTS (
+  SELECT 1 FROM account_invitations
+  WHERE account_id = a.id AND consumed_at IS NOT NULL
+)`;
+
+const createInvitation = Effect.fnUntraced(function* () {
+  const accountId = crypto.randomUUID();
+  const secret = Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = yield* Effect.promise(() => digest(secret));
+  return {
+    accountId,
+    secret,
+    hash,
+    expiresAt: Date.now() + invitationLifetime,
+  };
+});
 
 const readBody = <A>(schema: Schema.Decoder<A>) =>
   HttpServerRequest.schemaBodyJson(schema).pipe(
@@ -71,8 +111,9 @@ export const accountInvitationRoutes = (
     new URL(env.APP_ORIGIN).hostname === "127.0.0.1";
   const handle = <E, R>(
     effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+    fallback = "The invitation service is unavailable. Try again.",
   ) =>
-    http.protect(effect).pipe(
+    effect.pipe(
       Effect.catch((error) => {
         const failure: unknown = error;
         const tag =
@@ -89,26 +130,113 @@ export const accountInvitationRoutes = (
           );
         if (Schema.is(Password.NewPasswordRejected)(error))
           return jsonError(400, newPasswordRejectionMessage(error.reason));
-        return jsonError(
-          503,
-          "The invitation service is unavailable. Try again.",
-        );
+        return jsonError(503, fallback);
       }),
       Effect.withTracerEnabled(false),
     );
+
+  const listUsers = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const { results } = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `
+        SELECT a.id, a.active, a.active = 1 AND ${pilotAccount} AS canDisable,
+          (SELECT value FROM oneapp_auth_identifiers
+            WHERE subject_id = a.id AND namespace = 'email' AND active = 1
+            ORDER BY value LIMIT 1) AS email,
+          p.id AS profileId, p.name, p.photo
+        FROM accounts a LEFT JOIN people p ON p.account_id = a.id
+        ORDER BY a.id = ?1 DESC, email IS NULL, email, a.id
+      `,
+        )
+        .bind(ownerId)
+        .all<{
+          id: string;
+          email: string | null;
+          active: number;
+          canDisable: number;
+          profileId: string | null;
+          name: string | null;
+          photo: string | null;
+        }>(),
+    );
+    return yield* HttpServerResponse.schemaJson(PlatformUsers)(
+      results.map(
+        ({ id, email, active, canDisable, profileId, name, photo }) => ({
+          id,
+          email,
+          active: active === 1,
+          canDisable: canDisable === 1 && isInvitationId(id),
+          profile: profileId
+            ? { id: profileId, name: name ?? "", photo, self: id === ownerId }
+            : null,
+        }),
+      ),
+      { headers: privateHeaders },
+    );
+  });
+
+  const listInvitations = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const { results } = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `
+        SELECT account_id AS id, email, expires_at AS expiresAt
+        FROM account_invitations WHERE ${pending}
+        ORDER BY expires_at DESC, email, account_id
+      `,
+        )
+        .all<(typeof PendingInvitations.Type)[number]>(),
+    );
+    return yield* HttpServerResponse.schemaJson(PendingInvitations)(results, {
+      headers: privateHeaders,
+    });
+  });
+
+  const deliver = Effect.fnUntraced(function* (
+    email: string,
+    {
+      accountId,
+      secret,
+      expiresAt,
+    }: Effect.Success<ReturnType<typeof createInvitation>>,
+  ) {
+    const link = new URL(acceptInvitationPage, env.APP_ORIGIN);
+    link.hash = secret;
+    if (!local) {
+      const delivery = yield* EmailDelivery.EmailDelivery;
+      const result = yield* delivery
+        .send({
+          to: AuthSchema.Email.make(email),
+          subject: `Your invitation to ${appName}`,
+          text: Redacted.make(
+            `Open this link to verify your email and set your Orumai password: ${link.href}\n\nThe link expires in 24 hours and can be used once.`,
+          ),
+        })
+        .pipe(Effect.result);
+      if (result._tag === "Failure")
+        return yield* jsonError(
+          503,
+          "Could not confirm email delivery. Use Resend on the pending invitation to try again.",
+        );
+    }
+    return yield* HttpServerResponse.json(
+      { accountId, expiresAt, ...(local ? { link: link.href } : {}) },
+      { status: 201, headers: privateHeaders },
+    );
+  });
 
   const issue = Effect.gen(function* () {
     yield* requireOwnerSession;
     const body = yield* readBody(InviteAccount);
     if (body._tag === "None")
       return yield* jsonError(400, "Enter a valid email address.");
-    if (!local && !emailEnabled)
-      return yield* jsonError(503, "Account email delivery is unavailable.");
+    if (!local && !emailEnabled) return yield* emailUnavailable();
     const { email } = body.value;
-    const accountId = crypto.randomUUID();
-    const secret = Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
-    const hash = yield* Effect.promise(() => digest(secret));
-    const expiresAt = Date.now() + invitationLifetime;
+    const invitation = yield* createInvitation();
+    const { accountId, hash, expiresAt } = invitation;
     const [, inserted] = yield* Effect.tryPromise(() =>
       db.batch([
         db
@@ -139,22 +267,65 @@ export const accountInvitationRoutes = (
         "That email address already belongs to an account.",
       );
 
-    const link = new URL(acceptInvitationPage, env.APP_ORIGIN);
-    link.hash = secret;
-    if (!local) {
-      const delivery = yield* EmailDelivery.EmailDelivery;
-      yield* delivery.send({
-        to: email,
-        subject: `Your invitation to ${appName}`,
-        text: Redacted.make(
-          `Open this link to verify your email and set your Orumai password: ${link.href}\n\nThe link expires in 24 hours and can be used once.`,
-        ),
-      });
-    }
-    return yield* HttpServerResponse.json(
-      { accountId, expiresAt, ...(local ? { link: link.href } : {}) },
-      { status: 201, headers: privateHeaders },
+    return yield* deliver(email, invitation);
+  });
+
+  const resend = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const { id } = yield* HttpRouter.params;
+    if (!isInvitationId(id)) return yield* noLongerPending();
+    if (!local && !emailEnabled) return yield* emailUnavailable();
+    const invitation = yield* createInvitation();
+    // Keep the old row so a redemption that already read it still reaches
+    // the registration trigger and is rejected after the link is superseded.
+    const [inserted] = yield* Effect.tryPromise(() =>
+      db.batch<{ email: string }>([
+        db
+          .prepare(
+            `
+          INSERT INTO account_invitations (account_id, email, digest, expires_at)
+          SELECT ?1, email, ?2, ?3 FROM account_invitations
+          WHERE account_id = ?4 AND ${pending}
+          RETURNING email
+        `,
+          )
+          .bind(
+            invitation.accountId,
+            invitation.hash,
+            invitation.expiresAt,
+            id,
+          ),
+        db
+          .prepare(
+            `
+          UPDATE account_invitations SET expires_at = 0 WHERE account_id = ?1
+          AND EXISTS (SELECT 1 FROM account_invitations WHERE account_id = ?2)
+        `,
+          )
+          .bind(id, invitation.accountId),
+      ]),
     );
+    const replacement = inserted?.results[0];
+    if (!replacement) return yield* noLongerPending();
+    return yield* deliver(replacement.email, invitation);
+  });
+
+  const withdraw = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const { id } = yield* HttpRouter.params;
+    if (!isInvitationId(id)) return yield* noLongerPending();
+    const result = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `
+        UPDATE account_invitations SET expires_at = 0
+        WHERE account_id = ? AND ${pending} RETURNING account_id
+      `,
+        )
+        .bind(id)
+        .first(),
+    );
+    return result ? noContent() : yield* noLongerPending();
   });
 
   const redeem = Effect.gen(function* () {
@@ -237,17 +408,22 @@ export const accountInvitationRoutes = (
     if (body._tag === "None")
       return yield* jsonError(400, "Enter the pilot account ID.");
     const { accountId } = body.value;
+    const ineligible = () =>
+      jsonError(
+        409,
+        "This account is no longer eligible to be disabled. Check the refreshed list.",
+      );
     const pilot = yield* Effect.tryPromise(() =>
       db
         .prepare(
           `
-      SELECT account_id FROM account_invitations WHERE account_id = ? AND consumed_at IS NOT NULL
+      SELECT a.id FROM accounts a WHERE a.id = ?2 AND a.active = 1 AND ${pilotAccount}
     `,
         )
-        .bind(accountId)
+        .bind(ownerId, accountId)
         .first(),
     );
-    if (!pilot) return yield* jsonError(404, "Pilot account not found.");
+    if (!pilot) return yield* ineligible();
     const now = Date.now();
     const revision = crypto.randomUUID();
     const [account] = yield* Effect.tryPromise(() =>
@@ -255,7 +431,7 @@ export const accountInvitationRoutes = (
         db
           .prepare(
             `UPDATE accounts SET active = 0, security_revision = ?
-        WHERE id = ? RETURNING id`,
+        WHERE id = ? AND active = 1 RETURNING id`,
           )
           .bind(revision, accountId),
         db
@@ -298,8 +474,7 @@ export const accountInvitationRoutes = (
           .bind(accountId),
       ]),
     );
-    if (account?.results.length !== 1)
-      return yield* jsonError(404, "Pilot account not found.");
+    if (account?.results.length !== 1) return yield* ineligible();
     yield* Effect.tryPromise(() =>
       env.INBOX_UPDATES.getByName(
         workspaceSocketName(accountId),
@@ -309,8 +484,31 @@ export const accountInvitationRoutes = (
   });
 
   return Layer.mergeAll(
-    HttpRouter.add("POST", invitationsPath, handle(issue)),
-    HttpRouter.add("POST", redeemInvitationPath, handle(redeem)),
-    HttpRouter.add("POST", disablePilotPath, handle(disable)),
+    HttpRouter.add(
+      "GET",
+      usersPath,
+      handle(listUsers, "Could not load users. Try again."),
+    ),
+    HttpRouter.add("GET", invitationsPath, handle(listInvitations)),
+    HttpRouter.add("POST", invitationsPath, handle(http.protect(issue))),
+    HttpRouter.add(
+      "POST",
+      resendInvitationPath(":id"),
+      handle(http.protect(resend)),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      withdrawInvitationPath(":id"),
+      handle(http.protect(withdraw)),
+    ),
+    HttpRouter.add("POST", redeemInvitationPath, handle(http.protect(redeem))),
+    HttpRouter.add(
+      "POST",
+      disablePilotPath,
+      handle(
+        http.protect(disable),
+        "Could not confirm that the account was disabled. Check the refreshed list.",
+      ),
+    ),
   );
 };

@@ -3,6 +3,8 @@ import { Schema } from "effect";
 import { TeamId } from "./teams-contract.ts";
 
 export const settingsPath = `${workspacePath}/settings`;
+export const isLegacyAdminPath = (pathname: string) =>
+  pathname.replace(/\/$/u, "") === `${settingsPath}/admin`;
 export const SettingsSection = Schema.Literals([
   "account",
   "notifications",
@@ -10,7 +12,8 @@ export const SettingsSection = Schema.Literals([
   "clients",
   "teams",
   "tags",
-  "admin",
+  "users",
+  "invitations",
 ]);
 export type SettingsSection = typeof SettingsSection.Type;
 
@@ -29,6 +32,7 @@ export const settingsTeamFor = (pathname: string) => {
 
 export const settingsSectionFor = (pathname: string) => {
   if (settingsTeamFor(pathname)) return "teams";
+  if (isLegacyAdminPath(pathname)) return "users";
   const path = pathname.replace(/\/$/u, "");
   return (
     SettingsSection.literals.find(

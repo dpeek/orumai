@@ -39,9 +39,16 @@ const destinations = {
       "M7.5 7.5h.01",
     ],
   },
-  admin: {
-    label: "Admin",
-    paths: ["M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z", "m9 12 2 2 4-4"],
+  users: {
+    label: "Users",
+    paths: [
+      "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9",
+      "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM16 3.1a4 4 0 0 1 0 7.8",
+    ],
+  },
+  invitations: {
+    label: "Invitations",
+    paths: ["M2 5h20v14H2z", "m2 5 10 8L22 5"],
   },
 } satisfies Record<
   SettingsSection,

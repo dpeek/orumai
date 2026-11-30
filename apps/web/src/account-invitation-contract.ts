@@ -1,11 +1,35 @@
 import { Schema } from "effect";
 import { accountPath } from "./account-contract.ts";
 import { RequestPasswordReset } from "./password-recovery-contract.ts";
+import { PersonSummary } from "./people-contract.ts";
 
 export const acceptInvitationPage = "/accept-invitation";
 export const invitationsPath = `${accountPath}/invitations`;
 export const redeemInvitationPath = `${invitationsPath}/redeem`;
+export const resendInvitationPath = (id: string) =>
+  `${invitationsPath}/${id}/resend` as const;
+export const withdrawInvitationPath = (id: string) =>
+  `${invitationsPath}/${id}` as const;
+export const usersPath = `${accountPath}/users`;
 export const disablePilotPath = `${accountPath}/disable-pilot`;
+
+export const InvitationId = Schema.String.check(Schema.isUUID(4));
+export const PendingInvitations = Schema.Array(
+  Schema.Struct({
+    id: InvitationId,
+    email: Schema.String,
+    expiresAt: Schema.Int,
+  }),
+);
+export const PlatformUsers = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    email: Schema.NullOr(Schema.String),
+    active: Schema.Boolean,
+    canDisable: Schema.Boolean,
+    profile: Schema.NullOr(PersonSummary),
+  }),
+);
 
 export const InviteAccount = RequestPasswordReset;
 export const InvitationSecret = Schema.String.check(
@@ -18,5 +42,5 @@ export const RedeemInvitation = Schema.Struct({
   ),
 });
 export const DisablePilot = Schema.Struct({
-  accountId: Schema.String.check(Schema.isUUID(4)),
+  accountId: InvitationId,
 });

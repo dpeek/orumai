@@ -40,7 +40,8 @@ import type { Document, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountSettings from "./account-settings.ts";
-import * as AdminSettings from "./admin-settings.ts";
+import * as InvitationSettings from "./invitation-settings.ts";
+import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
@@ -64,7 +65,7 @@ import {
   settingsNavigation,
   settingsSectionLabel,
 } from "./settings-navigation.ts";
-import { settingsSectionPath } from "./settings-route.ts";
+import { isLegacyAdminPath, settingsSectionPath } from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
 import * as TeamSettings from "./team-settings.ts";
 import * as Files from "./files.ts";
@@ -113,7 +114,8 @@ const Model = Schema.Struct({
   appearance: AccountSettings.Appearance,
   sessionCheck: Schema.Literals(["checking", "failed", "resolved"]),
   accountSettings: AccountSettings.Model,
-  adminSettings: AdminSettings.Model,
+  invitationSettings: InvitationSettings.Model,
+  userSettings: UserSettings.Model,
   settingsSheet: Sheet.Model,
   tagSettings: TagSettings.Model,
   teamSettings: TeamSettings.Model,
@@ -153,7 +155,8 @@ const Message = defineMessageUnion({
   LoadedAccount: { account: Schema.NullOr(Account) },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
-  GotAdminSettingsMessage: { message: AdminSettings.Message },
+  GotInvitationSettingsMessage: { message: InvitationSettings.Message },
+  GotUserSettingsMessage: { message: UserSettings.Message },
   GotSettingsSheetMessage: { message: Sheet.Message },
   GotPushSettingsMessage: { message: PushSettings.Message },
   GotMailSettingsMessage: { message: MailSettings.Message },
@@ -196,14 +199,26 @@ const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
 ) => Message.GotAccountSettingsMessage({ message });
 
-const toAdminSettingsMessage = (message: typeof AdminSettings.Message.Type) =>
-  Message.GotAdminSettingsMessage({ message });
-const foldAdminSettings = Update.foldChild({
-  update: AdminSettings.update,
+const toInvitationSettingsMessage = (
+  message: typeof InvitationSettings.Message.Type,
+) => Message.GotInvitationSettingsMessage({ message });
+const foldInvitationSettings = Update.foldChild({
+  update: InvitationSettings.update,
   read: (model: Model) =>
-    isOwner(model) ? Option.some(model.adminSettings) : Option.none(),
-  write: (model, adminSettings) => ({ ...model, adminSettings }),
-  toParentMessage: toAdminSettingsMessage,
+    isOwner(model) ? Option.some(model.invitationSettings) : Option.none(),
+  write: (model, invitationSettings) => ({ ...model, invitationSettings }),
+  toParentMessage: toInvitationSettingsMessage,
+});
+const toUserSettingsMessage = (message: typeof UserSettings.Message.Type) =>
+  Message.GotUserSettingsMessage({ message });
+const foldUserSettings = Update.foldChild({
+  update: UserSettings.update,
+  read: (model: Model) =>
+    isOwner(model) && model.settingsSection === "users"
+      ? Option.some(model.userSettings)
+      : Option.none(),
+  write: (model, userSettings) => ({ ...model, userSettings }),
+  toParentMessage: toUserSettingsMessage,
 });
 
 const toAppearanceMessage = (
@@ -1101,7 +1116,27 @@ const loadPage = (
       );
     case "tags":
       return foldTagSettings(model, TagSettings.Message.Requested());
-    case "admin":
+    case "invitations":
+      return foldInvitationSettings(
+        model,
+        InvitationSettings.Message.Requested(),
+      );
+    case "users":
+      return Update.combine<Model, Message>(model, [
+        (next) =>
+          isLegacyAdminPath(window.location.pathname)
+            ? {
+                model: next,
+                commands: [
+                  Navigate({
+                    href: settingsSectionPath("users"),
+                    mode: "replace",
+                  }),
+                ],
+              }
+            : { model: next },
+        (next) => foldUserSettings(next, UserSettings.Message.Requested()),
+      ]);
     case null:
       return { model };
   }
@@ -1115,7 +1150,8 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     appearance: AccountSettings.initialAppearance,
     sessionCheck: "checking",
     accountSettings: AccountSettings.initial,
-    adminSettings: AdminSettings.initial,
+    invitationSettings: InvitationSettings.initial,
+    userSettings: UserSettings.initial,
     settingsSheet: Sheet.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
     teamSettings: TeamSettings.initial,
@@ -1174,7 +1210,8 @@ const update = (
     },
     ChangedUrl: ({ url }) => {
       const route = routeForUrl(url) ?? homeRoute;
-      if (sameWorkspaceRoute(route, model)) return { model };
+      if (sameWorkspaceRoute(route, model))
+        return isLegacyAdminPath(url.pathname) ? loadPage(model) : { model };
       return Update.combine(model, [
         (next) =>
           next.page === "tasks" || showsHomeSource(next, "tasks")
@@ -1191,6 +1228,10 @@ const update = (
         (next) =>
           next.settingsSection === "teams"
             ? foldTeamSettings(next, TeamSettings.Message.Left())
+            : { model: next },
+        (next) =>
+          next.settingsSection === "users" && route.settingsSection !== "users"
+            ? foldUserSettings(next, UserSettings.Message.Left())
             : { model: next },
         (next) =>
           loadPage(
@@ -1243,7 +1284,8 @@ const update = (
         appearance: AccountSettings.initialAppearance,
         sessionCheck: "resolved",
         accountSettings: AccountSettings.initial,
-        adminSettings: AdminSettings.initial,
+        invitationSettings: InvitationSettings.initial,
+        userSettings: UserSettings.initial,
         settingsSection: model.settingsSection,
         settingsTeamId: model.settingsTeamId,
         settingsSheet: Sheet.init({ id: settingsSheetId }),
@@ -1346,7 +1388,9 @@ const update = (
         ? update(model, Message.GotAccountSettingsMessage({ message }))
         : { model },
     GotPushSettingsMessage: ({ message }) => foldPushSettings(model, message),
-    GotAdminSettingsMessage: ({ message }) => foldAdminSettings(model, message),
+    GotInvitationSettingsMessage: ({ message }) =>
+      foldInvitationSettings(model, message),
+    GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
     GotMailSettingsMessage: ({ message }) =>
       message._tag === "SessionExpired" &&
       MailSettings.isCurrentRequest(model.mailSettings, message.request)
@@ -2086,12 +2130,20 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         toParentMessage: toTagSettingsMessage,
       }),
     ],
-    admin: () => [
+    invitations: () => [
       h.submodel({
-        slotId: "admin-settings",
-        view: AdminSettings.view,
-        model: model.adminSettings,
-        toParentMessage: toAdminSettingsMessage,
+        slotId: "invitation-settings",
+        view: InvitationSettings.view,
+        model: model.invitationSettings,
+        toParentMessage: toInvitationSettingsMessage,
+      }),
+    ],
+    users: () => [
+      h.submodel({
+        slotId: "user-settings",
+        view: UserSettings.view,
+        model: model.userSettings,
+        toParentMessage: toUserSettingsMessage,
       }),
     ],
   }[section]();

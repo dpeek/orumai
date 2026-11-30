@@ -4,6 +4,9 @@ import {
   disablePilotPath,
   invitationsPath,
   redeemInvitationPath,
+  resendInvitationPath,
+  usersPath,
+  withdrawInvitationPath,
 } from "../account-invitation-contract.ts";
 import {
   inboundRoutesApiPath,
@@ -3732,6 +3735,131 @@ it("redeems pilot invitations once", async () => {
   }
 });
 
+it("lists pending invitations and replaces or withdraws only a current link", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupMcp(sqlite, productionBindings);
+  const { call, request, session, cookies, signIn, messages } = fixture;
+  const withdraw = (id: string, cookie = session) =>
+    request(withdrawInvitationPath(id), {
+      method: "DELETE",
+      headers: { cookie, origin: fixture.origin, "x-effect-auth-csrf": "1" },
+    });
+  const resend = (id: string, cookie = session) =>
+    call(resendInvitationPath(id), {}, cookie);
+  const redeem = (secret: string) =>
+    call(redeemInvitationPath, { secret, newPassword: pilotPassword });
+  const list = async () => {
+    const response = await call(invitationsPath, undefined, session);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+
+  const expired = await invitePilot(fixture, "expired-list@example.net");
+  sqlite.run(
+    "UPDATE account_invitations SET expires_at = 0 WHERE account_id = ?",
+    [expired.accountId],
+  );
+  expect((await resend(expired.accountId)).status).toBe(409);
+  expect((await withdraw(expired.accountId)).status).toBe(409);
+  const original = await invitePilot(fixture, "withdraw-list@example.net");
+  expect(await list()).toEqual([
+    {
+      id: original.accountId,
+      email: "withdraw-list@example.net",
+      expiresAt: original.expiresAt,
+    },
+  ]);
+
+  fixture.setEmailAvailable(false);
+  const failed = await resend(original.accountId);
+  expect(failed.status).toBe(503);
+  expect(await failed.json()).toMatchObject({
+    error: expect.stringContaining("Use Resend"),
+  });
+  const [retry] = (await list()) as { id: string }[];
+  expect(retry!.id).not.toBe(original.accountId);
+  expect((await redeem(original.secret)).status).toBe(410);
+  fixture.setEmailAvailable(true);
+
+  const started = Date.now();
+  const replacement = await resend(retry!.id);
+  expect(replacement.status).toBe(201);
+  const { accountId, expiresAt } = (await replacement.json()) as {
+    accountId: string;
+    expiresAt: number;
+  };
+  expect(accountId).not.toBe(retry!.id);
+  expect(expiresAt).toBeGreaterThanOrEqual(started + 86_400_000);
+  expect(expiresAt).toBeLessThanOrEqual(Date.now() + 86_400_000);
+  expect(messages.at(-1)?.to).toBe("withdraw-list@example.net");
+  const secret = new URL(
+    messages.at(-1)!.text.match(/https:\/\/\S+/u)![0],
+  ).hash.slice(1);
+  expect(secret).not.toBe(original.secret);
+  expect((await resend(retry!.id)).status).toBe(409);
+  expect((await withdraw(retry!.id)).status).toBe(409);
+
+  const invite = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect((await redeem(invite.secret)).status).toBe(204);
+    const pilot = cookies(await signIn(pilotPassword, pilotEmail));
+    for (const path of [usersPath, invitationsPath]) {
+      expect((await call(path)).status).toBe(401);
+      expect((await call(path, undefined, pilot)).status).toBe(403);
+    }
+    expect((await resend(accountId, pilot)).status).toBe(403);
+    expect((await withdraw(accountId, pilot)).status).toBe(403);
+    expect((await resend(invite.accountId)).status).toBe(409);
+    expect((await withdraw(invite.accountId)).status).toBe(409);
+    expect((await withdraw(accountId)).status).toBe(204);
+    expect(await list()).toEqual([]);
+    expect((await redeem(secret)).status).toBe(410);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("rejects redemption already in progress when an admin supersedes or withdraws its link", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupMcp(sqlite, productionBindings);
+  const { call, session, request, origin } = fixture;
+  const redeem = (secret: string) =>
+    call(redeemInvitationPath, { secret, newPassword: pilotPassword });
+  const screening = screenPilotPasswords();
+  try {
+    for (const action of ["resend", "withdraw"] as const) {
+      const invite = await invitePilot(fixture, `${action}-race@example.net`);
+      const screeningStarted = Promise.withResolvers<void>();
+      const resumeScreening = Promise.withResolvers<Response>();
+      screening.mockImplementationOnce(() => {
+        screeningStarted.resolve();
+        return resumeScreening.promise;
+      });
+      const redemption = redeem(invite.secret);
+      await screeningStarted.promise;
+      try {
+        const result =
+          action === "resend"
+            ? await call(resendInvitationPath(invite.accountId), {}, session)
+            : await request(withdrawInvitationPath(invite.accountId), {
+                method: "DELETE",
+                headers: { cookie: session, origin, "x-effect-auth-csrf": "1" },
+              });
+        expect(result.status).toBe(action === "resend" ? 201 : 204);
+      } finally {
+        resumeScreening.resolve(new Response(""));
+      }
+      expect((await redemption).status).toBe(410);
+    }
+    expect(sqlite.query("SELECT id FROM accounts").all()).toEqual([
+      { id: "owner" },
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("isolates both pilot workspaces and revokes a disabled account's connections", async () => {
   using sqlite = new Database(":memory:");
   const channels = new Map<
@@ -3861,6 +3989,53 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
   };
   const ownerSocket = await socketFor(owner);
   const pilotSocket = await socketFor(pilot);
+  const json = async <A>(
+    response: Promise<Response>,
+    status: number,
+  ): Promise<A> => {
+    const received = await response;
+    expect(received.status).toBe(status);
+    return received.json() as Promise<A>;
+  };
+  const otherAccountId = crypto.randomUUID();
+  const profile = {
+    id: crypto.randomUUID(),
+    name: "Pilot profile",
+    photo: crypto.randomUUID(),
+  };
+  sqlite.run(
+    "INSERT INTO accounts (id, active, security_revision) VALUES (?, 1, '1')",
+    [otherAccountId],
+  );
+  sqlite.run(
+    "INSERT INTO people (id, account_id, name, photo, revision) VALUES (?, ?, ?, ?, '1')",
+    [profile.id, invitation.accountId, profile.name, profile.photo],
+  );
+  expect(await json<unknown>(api(owner, usersPath), 200)).toEqual([
+    { id: "owner", email, active: true, canDisable: false, profile: null },
+    {
+      id: invitation.accountId,
+      email: pilotEmail,
+      active: true,
+      canDisable: true,
+      profile: { ...profile, self: false },
+    },
+    {
+      id: otherAccountId,
+      email: null,
+      active: true,
+      canDisable: false,
+      profile: null,
+    },
+  ]);
+  expect(
+    (await api(owner, disablePilotPath, "POST", { accountId: "owner" })).status,
+  ).toBe(400);
+  expect(
+    (await api(owner, disablePilotPath, "POST", { accountId: otherAccountId }))
+      .status,
+  ).toBe(409);
+  expect(disconnect).not.toHaveBeenCalled();
   expect(pilotSocket.deserializeAttachment()).toMatchObject({
     accountId: invitation.accountId,
     mailboxId: null,
@@ -3876,14 +4051,6 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
       )
     ).status,
   ).toBe(403);
-  const json = async <A>(
-    response: Promise<Response>,
-    status: number,
-  ): Promise<A> => {
-    const received = await response;
-    expect(received.status).toBe(status);
-    return received.json() as Promise<A>;
-  };
   const png = Uint8Array.fromBase64(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAwsAAAAASUVORK5CYII=",
   );
@@ -4271,6 +4438,21 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     ).status,
   ).toBe(204);
   expect(disconnect).toHaveBeenCalledWith(invitation.accountId);
+  expect(await json<unknown>(api(owner, usersPath), 200)).toContainEqual({
+    id: invitation.accountId,
+    email: pilotEmail,
+    active: false,
+    canDisable: false,
+    profile: { ...profile, self: false },
+  });
+  expect(
+    (
+      await api(owner, disablePilotPath, "POST", {
+        accountId: invitation.accountId,
+      })
+    ).status,
+  ).toBe(409);
+  expect(disconnect).toHaveBeenCalledTimes(1);
   expect(pilotReconnected.close).toHaveBeenCalledWith(1008, "Session ended");
   expect(ownerSocket.close).not.toHaveBeenCalled();
   expect((await signIn(pilotPassword, pilotEmail)).status).toBe(400);

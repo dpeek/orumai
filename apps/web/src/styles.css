@@ -2029,14 +2029,21 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 .settings-tag-form,
-.settings-team-form {
+.settings-team-form,
+.settings-invitation-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 0.5rem;
 }
 
-.settings-tag-actions {
+.settings-invitation-sections {
+  display: grid;
+  gap: 1.75rem;
+}
+
+.settings-tag-actions,
+.settings-invitation-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
