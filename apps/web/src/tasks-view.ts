@@ -934,6 +934,7 @@ const taskDetail = (
   tags: readonly Tag[],
   viewInputs: ViewInputs,
   h: HtmlBuilder<Message>,
+  header?: Html,
 ) => {
   const saved = selectedTask(model);
   const task = saved && editedTask(model, saved);
@@ -947,6 +948,7 @@ const taskDetail = (
       h.OnMount(FocusDetail()),
     ],
     [
+      header ?? h.empty,
       ...(!task
         ? [
             h.p(
@@ -976,6 +978,66 @@ const taskDetail = (
     ],
   );
 };
+
+const taskDeleteAction = (model: Model, h: HtmlBuilder<Message>) =>
+  model.selectedId
+    ? button(
+        {
+          variant: "ghost",
+          size: "icon-sm",
+          ariaLabel: "Delete task",
+          dialogId: deleteDialogId,
+          attributes: [h.Key(deleteDialogId), h.Title("Delete task")],
+          disabled: !selectedTask(model) || model.request !== null,
+          onClick: Message.RequestedDelete(),
+          children: [outlineIcon(h, trashIconPaths)],
+        },
+        h,
+      )
+    : h.empty;
+
+const taskEditStatus = (model: Model, h: HtmlBuilder<Message>) => [
+  h.div(
+    [h.Class("task-save-state"), h.Role("status")],
+    [Object.values(model.edits).some(saving) ? "Saving…" : ""],
+  ),
+  ...editFeedback(model, h),
+];
+
+export const detailView = Submodel.defineView<Model, Message, ViewInputs>(
+  (model, viewInputs, h) =>
+    model.selectedId
+      ? taskDetail(
+          model.selectedId,
+          model,
+          sortedTags(model),
+          viewInputs,
+          h,
+          screenHeader(
+            {
+              pane: "detail",
+              endControls: [taskDeleteAction(model, h)],
+              feedback: [
+                ...taskEditStatus(model, h),
+                alert(
+                  {
+                    message: model.error?.message ?? null,
+                    severity: "error",
+                    announcement: "status",
+                    action:
+                      model.error && !model.index
+                        ? retryTasksButton(h)
+                        : undefined,
+                  },
+                  h,
+                ),
+              ],
+            },
+            h,
+          ),
+        )
+      : h.empty,
+);
 
 const taskNavigation = (current: TaskList, h: HtmlBuilder<Message>) =>
   navigationLinks(
@@ -1010,28 +1072,8 @@ export const view = Submodel.defineView(function tasksView(
   // The load error stays visible after Add task closes, without announcing again.
   const loadErrorInDialog =
     (!model.index && model.creation) || model.error?.announcedInCreation;
-  const deleteAction = selectedId
-    ? button(
-        {
-          variant: "ghost",
-          size: "icon-sm",
-          ariaLabel: "Delete task",
-          dialogId: deleteDialogId,
-          attributes: [h.Key(deleteDialogId), h.Title("Delete task")],
-          disabled: !selectedTask(model) || model.request !== null,
-          onClick: Message.RequestedDelete(),
-          children: [outlineIcon(h, trashIconPaths)],
-        },
-        h,
-      )
-    : h.empty;
-  const editStatus = [
-    h.div(
-      [h.Class("task-save-state"), h.Role("status")],
-      [Object.values(model.edits).some(saving) ? "Saving…" : ""],
-    ),
-    ...editFeedback(model, h),
-  ];
+  const deleteAction = taskDeleteAction(model, h);
+  const editStatus = taskEditStatus(model, h);
   return workspace(
     {
       className: "tasks-workspace",

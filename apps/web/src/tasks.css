@@ -1,7 +1,3 @@
-.workspace.tasks-workspace {
-  --task-editor-width: 44rem;
-}
-
 .task-property-strip {
   display: flex;
   flex-wrap: wrap;
@@ -365,7 +361,7 @@
   overflow-wrap: anywhere;
 }
 
-.tasks-workspace .task-detail {
+.task-detail {
   padding: 0.875rem clamp(0.75rem, 2vw, 1.5rem)
     calc(1.5rem + var(--mobile-nav-clearance, 0px));
   outline: none;
@@ -373,7 +369,7 @@
 
 .task-detail > * {
   box-sizing: border-box;
-  max-inline-size: var(--task-editor-width);
+  max-inline-size: 44rem;
   margin-inline: auto;
 }
 

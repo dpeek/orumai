@@ -330,10 +330,6 @@ orumai-vault-reader {
   grid-area: items;
 }
 
-.inbox {
-  --inbox-content-width: 48rem;
-}
-
 .workspace-stacked[data-panel] .workspace-list {
   visibility: hidden;
 }
@@ -422,6 +418,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .file-list-skeleton,
+.home-list nav,
 .home-source-feedback,
 .links-list-content,
 .people-list-status,
@@ -436,6 +433,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .file-list-skeleton,
+.home-list nav,
 .home-source-feedback,
 .links-list-content,
 .vault-items {
@@ -479,8 +477,18 @@ orumai-vault-reader {
   display: none;
 }
 
-.home-source-feedback p {
-  margin-block: 0.25rem;
+.home-workspace {
+  --workspace-list-width: var(--workspace-sidebar-width);
+}
+
+.home-list [data-slot="navigation-link"] {
+  overflow-wrap: anywhere;
+}
+
+@media (width > 64rem) {
+  .home-back {
+    display: none;
+  }
 }
 
 .vault-row [data-slot="item-content"] {
@@ -1554,7 +1562,7 @@ button {
 }
 
 .inbox-reader-content {
-  inline-size: min(calc(100% - 1.5rem), var(--inbox-content-width));
+  inline-size: min(calc(100% - 1.5rem), 48rem);
   margin-inline: auto;
 }
 

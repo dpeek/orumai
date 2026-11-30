@@ -717,6 +717,32 @@ it("keeps automatic mark-read failures inline and ignores mismatched or old comp
   expect(manualRetry.model.readRequests[first]!.userInitiated).toBe(true);
 });
 
+it("keeps mail unread in the Home reader until explicitly marked read", () => {
+  const opened = Inbox.update(
+    reader(),
+    Inbox.Message.Opened({ folder: "inbox", id: first, preview: true }),
+  );
+  const entry = { ...mailEntry, unread: true };
+  const loaded = Inbox.update(
+    { ...opened.model, entryRequest: "load" },
+    Inbox.Message.LoadedEntry({ request: "load", entry }),
+  );
+  expect(loaded.model.entry?.id).toBe(first);
+  expect(loaded.model.readRequests[first]).toBeUndefined();
+  expect(
+    Inbox.update(loaded.model, menuAction("toggleUnread")).model.readRequests[
+      first
+    ]?.unread,
+  ).toBe(false);
+
+  const openedInMail = Inbox.update(
+    loaded.model,
+    Inbox.Message.Opened({ folder: "inbox", id: first }),
+  );
+  expect(openedInMail.model.entry).toBeNull();
+  expect(openedInMail.model.preview).toBe(false);
+});
+
 it("inserts a newly unread conversation in place and only catches up for other versions", () => {
   const state = reader();
   const summary: typeof ConversationSummary.Type = {

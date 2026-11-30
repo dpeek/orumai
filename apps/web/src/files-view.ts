@@ -508,6 +508,8 @@ const fileDetail = (
   model: Model,
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
+  header?: Html,
+  dialog?: Html,
 ) => {
   const savedFile = selectedFile(model);
   const id = model.selectedId;
@@ -607,7 +609,7 @@ const fileDetail = (
       h.Tabindex(-1),
       h.OnMount(FocusDetail()),
     ],
-    [detail()],
+    [header ?? h.empty, detail(), dialog ?? h.empty],
   );
 };
 
@@ -794,19 +796,9 @@ const fileList = (
   );
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
-  const tags = sortedTags(model);
+const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
   const file = selectedFile(model);
-  const split = isSplitView(model);
-  const listVisible = isListVisible(model);
-  const operation = model.request?.operation._tag;
-  const loadStatus =
-    operation === "Load"
-      ? model.index
-        ? "Refreshing files…"
-        : "Loading files…"
-      : null;
-  const detailActions = file
+  return file
     ? [
         ...(file.authored ? [] : [downloadLink(file, h)]),
         button(
@@ -824,6 +816,59 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         ),
       ]
     : [];
+};
+
+const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
+  alert(
+    {
+      message: model.error,
+      severity: "error",
+      announcement: "status",
+      action:
+        model.error && (!model.index || model.documentLoadFailed !== null)
+          ? button(
+              {
+                variant: "outline",
+                size: "sm",
+                onClick: Message.Retried(),
+                children: ["Retry"],
+              },
+              h,
+            )
+          : undefined,
+    },
+    h,
+  );
+
+export const detailView = Submodel.defineView<Model, Message>((model, h) =>
+  fileDetail(
+    model,
+    sortedTags(model),
+    h,
+    screenHeader(
+      {
+        pane: "detail",
+        endControls: fileDetailActions(model, h),
+        feedback: [fileLoadError(model, h)],
+      },
+      h,
+    ),
+    deleteFileDialog(model, h),
+  ),
+);
+
+export const view = Submodel.defineView<Model, Message>((model, h) => {
+  const tags = sortedTags(model);
+  const split = isSplitView(model);
+  const listVisible = isListVisible(model);
+  const operation = model.request?.operation._tag;
+  const loadStatus =
+    operation === "Load"
+      ? model.index
+        ? "Refreshing files…"
+        : "Loading files…"
+      : null;
+  const detailActions = fileDetailActions(model, h);
   return workspace(
     {
       className: "tasks-workspace files-workspace",
@@ -851,27 +896,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
               [h.Role("status"), h.Class("workspace-header-progress")],
               operation === "Upload" ? ["Uploading file…"] : [],
             ),
-            alert(
-              {
-                message: model.error,
-                severity: "error",
-                announcement: "status",
-                action:
-                  model.error &&
-                  (!model.index || model.documentLoadFailed !== null)
-                    ? button(
-                        {
-                          variant: "outline",
-                          size: "sm",
-                          onClick: Message.Retried(),
-                          children: ["Retry"],
-                        },
-                        h,
-                      )
-                    : undefined,
-              },
-              h,
-            ),
+            fileLoadError(model, h),
           ],
         },
         h,

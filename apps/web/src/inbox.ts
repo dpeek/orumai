@@ -224,6 +224,7 @@ export const Model = Schema.Struct({
   readFailed: Schema.NullOr(InboxMessageId),
   selected: Schema.NullOr(MailMessageId),
   focusMessage: Schema.Boolean,
+  preview: Schema.Boolean,
   middleRevealed: Schema.Boolean,
   active: Schema.NullOr(MessageLocation),
   thread: Schema.NullOr(Conversation),
@@ -281,6 +282,7 @@ export const initial: Model = {
   readFailed: null,
   selected: null,
   focusMessage: false,
+  preview: false,
   middleRevealed: false,
   active: null,
   thread: null,
@@ -316,7 +318,11 @@ const isListVisible = (model: Model) =>
   model.selected === null || isSplitView(model);
 
 export const Message = defineMessageUnion({
-  Opened: { ...MailRoute.fields, refresh: Schema.optionalKey(Schema.Boolean) },
+  Opened: {
+    ...MailRoute.fields,
+    refresh: Schema.optionalKey(Schema.Boolean),
+    preview: Schema.optionalKey(Schema.Boolean),
+  },
   ChangedLayoutWidth: { wide: Schema.Boolean },
   ToggledSplitView: {},
   FinishedSavingSplitView: {},
@@ -1773,7 +1779,13 @@ const transition = (model: Model, message: Message): Result =>
         : result;
     },
     UnmountedList: () => ({ model: { ...model, rowActions } }),
-    Opened: ({ id, folder, focusMessage = false, refresh }) => {
+    Opened: ({
+      id,
+      folder,
+      focusMessage = false,
+      refresh,
+      preview = false,
+    }) => {
       const base =
         folder === model.folder
           ? model
@@ -1801,12 +1813,15 @@ const transition = (model: Model, message: Message): Result =>
               liveChangeQueued: model.liveChangeQueued,
             };
       const next =
-        base.selected === id && base.focusMessage === focusMessage
+        base.selected === id &&
+        base.focusMessage === focusMessage &&
+        base.preview === preview
           ? base
           : {
               ...base,
               selected: id,
               focusMessage,
+              preview,
               filters: Filters.resetMenu(base.filters),
               conversationMenu: initial.conversationMenu,
               messageMenu: initial.messageMenu,
@@ -2507,7 +2522,10 @@ const transition = (model: Model, message: Message): Result =>
         imageError: false,
       };
       const read =
-        model.folder !== "trash" && "receivedAt" in entry && entry.unread
+        !model.preview &&
+        model.folder !== "trash" &&
+        "receivedAt" in entry &&
+        entry.unread
           ? setUnread(next, [entry.id], false)
           : { model: next };
       const images = entry.remoteImages?.available
@@ -3543,7 +3561,7 @@ const entryView = (
                   [h.Class("inbox-conversation-title")],
                   [
                     h.h1([], [conversationSubject(messages)]),
-                    isSplitView(model)
+                    isSplitView(model) && !model.preview
                       ? h.empty
                       : conversationActions(model, h),
                   ],
@@ -3772,14 +3790,10 @@ type ViewInputs = {
   mailboxesError: string;
 };
 
-const inboxView = (
-  snapshot: Model,
-  { mailboxes, mailboxesError }: ViewInputs,
-  h: HtmlBuilder<Message>,
-) => {
+const readerModel = (snapshot: Model): Model => {
   const entry = snapshot.entry;
   const pending = entry && snapshot.readRequests[entry.id];
-  const model = {
+  return {
     ...snapshot,
     list: visibleList(snapshot),
     thread: projectThread(snapshot),
@@ -3789,6 +3803,18 @@ const inboxView = (
         : entry,
     unreadCount: visibleUnreadCount(snapshot),
   };
+};
+
+export const detailView = Submodel.defineView<Model, Message>((model, h) =>
+  model.selected ? entryView(readerModel(model), model.selected, h) : h.empty,
+);
+
+const inboxView = (
+  snapshot: Model,
+  { mailboxes, mailboxesError }: ViewInputs,
+  h: HtmlBuilder<Message>,
+) => {
+  const model = readerModel(snapshot);
   const mailbox = mailboxes?.find(({ id }) => id === selectedMailbox());
   const onlyMailbox = mailboxes?.length === 1 ? mailboxes[0] : undefined;
   const unavailable = mailboxes !== null && !mailbox;
