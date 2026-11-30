@@ -13,7 +13,7 @@ import {
   readTaskAttachment,
   removeTaskAttachment,
 } from "./task-attachments-store.ts";
-import { createTask, deleteTask, updateTask } from "./tasks-store.ts";
+import { createTask, deleteTask, getTask, updateTask } from "./tasks-store.ts";
 
 it("keeps screenshots private by task and retries cleanup after revoking access", async () => {
   using sqlite = new Database(":memory:");
@@ -237,8 +237,8 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
       { ...current, description },
       now,
     );
-    expect(result.changed).toBe(true);
-    current = result.task!;
+    expect(result.status).toBe("updated");
+    if (result.status === "updated") current = result.task;
   };
   await save(`${reference}\n\n${reference}`, 7_300_001);
   expect(
@@ -260,7 +260,16 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
     },
     7_300_003,
   );
-  expect(conflict.changed).toBe(false);
+  expect(conflict).toEqual({ status: "stale", task: current });
+  expect(
+    await updateTask(
+      db,
+      "other",
+      elsewhere,
+      { ...current, description: "" },
+      7_300_003,
+    ),
+  ).toEqual({ status: "missing" });
   expect(
     await readTaskAttachment(db, bucket, "owner", elsewhere, inlineId),
   ).not.toBeNull();
@@ -284,6 +293,6 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
     { ...current, description: reference },
     10_900_007,
   );
-  expect(tooLate.changed).toBe(false);
-  expect(tooLate.task?.description).toBe("");
+  expect(tooLate).toEqual({ status: "unavailable" });
+  expect(await getTask(db, "owner", elsewhere)).toEqual(current);
 });

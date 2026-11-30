@@ -320,17 +320,20 @@ export const tasksRoutes = (
               const result = yield* Effect.tryPromise(() =>
                 updateTask(db, account, id, input.value, now),
               );
-              if (!result.task) return yield* jsonError(404, "Task not found.");
-              if (result.changed) {
-                notifyItemChange(account, tasksChanged);
-                return yield* json(result.task);
+              switch (result.status) {
+                case "updated":
+                  notifyItemChange(account, tasksChanged);
+                  return yield* json(result.task);
+                case "missing":
+                  return yield* jsonError(404, "Task not found.");
+                case "stale":
+                  return yield* json(result.task, 409);
+                case "unavailable":
+                  return yield* jsonError(
+                    400,
+                    "One or more tags or images are unavailable.",
+                  );
               }
-              if (result.task.revision !== input.value.revision)
-                return yield* json(result.task, 409);
-              return yield* jsonError(
-                400,
-                "One or more tags or images are unavailable.",
-              );
             }),
           ),
         ),

@@ -343,13 +343,17 @@ export const registerTaskTools = (
             { ...task, ...fields, tagIds: [...tags], revision },
             Date.now(),
           );
-          if (!update.task) return toolFailure("Task not found.");
-          if (update.changed) {
-            notifyItemChange(account, tasksChanged);
-            return receipt(update.task);
+          switch (update.status) {
+            case "updated":
+              notifyItemChange(account, tasksChanged);
+              return receipt(update.task);
+            case "missing":
+              return toolFailure("Task not found.");
+            case "stale":
+              return stale();
+            case "unavailable":
+              return toolFailure("One or more tags or images are unavailable.");
           }
-          if (update.task.revision !== revision) return stale();
-          return toolFailure("One or more tags or images are unavailable.");
         }),
     );
     server.registerTool(

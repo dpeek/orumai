@@ -210,13 +210,19 @@ export const createTask = async (
   };
 };
 
+type TaskUpdateResult =
+  | { status: "updated"; task: Task }
+  | { status: "missing" }
+  | { status: "stale"; task: Task }
+  | { status: "unavailable" };
+
 export const updateTask = async (
   db: D1Database,
   account: string,
   id: string,
   input: typeof TaskUpdate.Type,
   now: number,
-) => {
+): Promise<TaskUpdateResult> => {
   const revision = crypto.randomUUID();
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
   const previous = await db
@@ -284,10 +290,12 @@ export const updateTask = async (
     taskStatement(db, account, id),
   ]);
   const row = writes.at(-1)!.results[0];
-  return {
-    changed: item!.meta.changes > 0,
-    task: row ? decodeTask(row) : null,
-  };
+  if (!row) return { status: "missing" };
+  if (item!.meta.changes > 0)
+    return { status: "updated", task: decodeTask(row) };
+  if (row.revision !== input.revision)
+    return { status: "stale", task: decodeTask(row) };
+  return { status: "unavailable" };
 };
 
 export const deleteTask = async (
