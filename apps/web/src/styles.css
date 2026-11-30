@@ -455,7 +455,15 @@ orumai-vault-reader {
 }
 
 .vault-list-header {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
   padding-block-start: var(--workspace-list-inset);
+}
+
+.vault-list-header input {
+  flex: 1;
+  min-inline-size: 0;
 }
 
 .workspace-results {

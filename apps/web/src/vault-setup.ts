@@ -11,6 +11,7 @@ import {
   VaultSetupStatus,
 } from "./vault-setup-contract.ts";
 import { createVaultSetup } from "./vault-crypto.ts";
+import type { VaultAutoLock } from "./vault-session.ts";
 import { screenHeader, workspace } from "./workspace.ts";
 
 const formId = "vault-setup";
@@ -223,12 +224,17 @@ const passwordField = (
   );
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
+export const view = Submodel.defineView<
+  Model,
+  Message,
+  { autoLock: VaultAutoLock }
+>((model, { autoLock }, h) => {
   const error = model.error && !model.error.field ? model.error.message : null;
   if (model.status?.initialized)
-    return vaultReader.withMessage(h)(
-      error ? [h.DataAttribute("setup-notice", error)] : [],
-    );
+    return vaultReader.withMessage(h)([
+      h.DataAttribute("auto-lock", autoLock),
+      ...(error ? [h.DataAttribute("setup-notice", error)] : []),
+    ]);
 
   const content = model.status
     ? [

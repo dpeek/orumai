@@ -7,6 +7,11 @@ export const linkIconPaths = [
   "M14 11a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7L12 18",
 ] as const;
 
+export const lockIconPaths = [
+  "M7.5 10V7a4.5 4.5 0 1 1 9 0v3",
+  "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM12 14v3",
+] as const;
+
 export const mailIconPaths = [
   "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
   "m3 7 9 6 9-6",

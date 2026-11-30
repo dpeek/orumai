@@ -8,6 +8,7 @@ import {
   createFileInput,
   createNativeSelect,
   inputClassName,
+  lockIconPaths,
   sidebarClassNames,
   sidebarItemClassName,
 } from "@orumai/ui";
@@ -88,6 +89,11 @@ import {
   vaultRowFocus,
 } from "./vault-item-list.ts";
 import { mountVaultWorkspaceHeader } from "./vault-workspace-header.ts";
+import {
+  forgetVaultKey,
+  rememberedVaultKey,
+  rememberVaultKey,
+} from "./vault-session.ts";
 import { readWorkspaceLayout } from "./workspace.ts";
 
 export const vaultReader = CustomElement.define({
@@ -439,7 +445,29 @@ class VaultReader extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener("pagehide", this.#onPageHide);
-    this.#showUnlock();
+    const remembered =
+      this.dataset.autoLock === "sign-out" ? rememberedVaultKey() : undefined;
+    if (!remembered) {
+      this.#showUnlock();
+      return;
+    }
+    const { results } = this.#mountWorkspace();
+    results.replaceChildren(statusMessage("Opening vault…"));
+    void this.#run(
+      async (signal) =>
+        openSnapshot(
+          await this.#readSnapshot(remembered.keyId, signal),
+          remembered.key,
+          signal,
+        ),
+      (vault) => this.#showUnlocked(vault),
+      () => {
+        forgetVaultKey();
+        this.#showUnlock({
+          message: "Could not reopen your vault. Unlock it to try again.",
+        });
+      },
+    );
   }
 
   disconnectedCallback() {
@@ -447,10 +475,13 @@ class VaultReader extends HTMLElement {
     this.#clear();
   }
 
-  #onPageHide = () => {
+  #onPageHide = () => this.#lock();
+
+  #lock() {
+    forgetVaultKey();
     this.#clear();
     this.#showUnlock();
-  };
+  }
 
   #stopWork() {
     this.#pending?.abort();
@@ -532,15 +563,18 @@ class VaultReader extends HTMLElement {
   #updateNavigation() {
     const workspace = this.#workspace;
     if (!workspace || !this.#vault) return;
-    const { root, header, filters, listPane, detail } = workspace;
+    const { root, header, filters, search, status, results, bulk, detail } =
+      workspace;
     const hasPanel = root.hasAttribute("data-panel");
     const editing = detail.classList.contains("vault-editor");
     const split = this.#layout.wide && this.#layout.split;
     root.classList.toggle("workspace-split", split);
     root.classList.toggle("workspace-stacked", !split);
     filters.inert = this.#busy || editing;
-    listPane.inert =
+    const listControlsInert =
       this.#busy || (hasPanel && (!split || !this.#browsingItem));
+    for (const control of [search, status, results, bulk])
+      control.inert = listControlsInert;
     detail.inert = this.#busy || !hasPanel;
     header.update({
       title: vaultViews[this.#view],
@@ -554,8 +588,7 @@ class VaultReader extends HTMLElement {
   }
 
   #showUnlock(failure?: UnlockFailure) {
-    const { root, listPane, results } =
-      this.#workspace ?? this.#mountWorkspace();
+    const { results } = this.#workspace ?? this.#mountWorkspace();
     const errorId = "vault-unlock-error";
     const feedback = failure
       ? createAlert({
@@ -595,12 +628,9 @@ class VaultReader extends HTMLElement {
           return openSnapshot(snapshot, key, signal);
         },
         (vault) => {
-          this.#vault = vault;
-          delete root.dataset.locked;
-          listPane.setAttribute("aria-label", "Vault items");
-          results.replaceChildren();
-          results.scrollTop = 0;
-          this.#showItems("active");
+          if (this.dataset.autoLock === "sign-out")
+            rememberVaultKey({ key: vault.key, keyId: vault.parameters.keyId });
+          this.#showUnlocked(vault);
         },
         () => this.#showUnlock(error),
       );
@@ -622,6 +652,18 @@ class VaultReader extends HTMLElement {
     }
     results.replaceChildren(form);
     input.focus({ preventScroll: true });
+  }
+
+  #showUnlocked(vault: UnlockedVault) {
+    const workspace = this.#workspace;
+    if (!workspace) return;
+    const { root, listPane, results } = workspace;
+    this.#vault = vault;
+    delete root.dataset.locked;
+    listPane.setAttribute("aria-label", "Vault items");
+    results.replaceChildren();
+    results.scrollTop = 0;
+    this.#showItems("active");
   }
 
   #toolbar(...actions: (HTMLElement | undefined)[]) {
@@ -734,7 +776,17 @@ class VaultReader extends HTMLElement {
     search.setAttribute("aria-label", "Search items by title");
     search.autocomplete = "off";
     search.spellcheck = false;
-    listHeader.append(search);
+    const lock = create("button");
+    lock.type = "button";
+    lock.dataset.slot = "button";
+    lock.className = buttonClassName({ variant: "ghost", size: "icon" });
+    lock.setAttribute("aria-label", "Lock vault now");
+    const icon = vaultIcon(lockIconPaths);
+    icon.setAttribute("width", "16");
+    icon.setAttribute("height", "16");
+    lock.append(icon);
+    lock.addEventListener("click", () => this.#lock());
+    listHeader.append(search, lock);
     const status = create("div");
     status.className = "vault-list-status";
     const bulk = create("footer");
@@ -744,7 +796,12 @@ class VaultReader extends HTMLElement {
     results.className = "vault-results workspace-results";
     listPane.append(listHeader, status, results, bulk);
     listPane.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.defaultPrevented || bulk.hidden)
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        bulk.hidden ||
+        bulk.inert
+      )
         return;
       event.preventDefault();
       bulk
@@ -1100,18 +1157,17 @@ class VaultReader extends HTMLElement {
     }
   }
 
-  async #readSnapshot(vault: UnlockedVault, signal: AbortSignal) {
+  async #readSnapshot(keyId: string, signal: AbortSignal) {
     const response = await fetch(vaultItemsPath, { cache: "no-store", signal });
     if (!response.ok) throw new Error("Vault reload failed");
     const snapshot = decodeSnapshot(await response.json());
-    if (snapshot.keyId !== vault.parameters.keyId)
-      throw new Error("Vault key changed");
+    if (snapshot.keyId !== keyId) throw new Error("Vault key changed");
     return snapshot;
   }
 
   async #reload(vault: UnlockedVault, signal: AbortSignal) {
     return openSnapshot(
-      await this.#readSnapshot(vault, signal),
+      await this.#readSnapshot(vault.parameters.keyId, signal),
       vault.key,
       signal,
     );
@@ -1619,7 +1675,10 @@ class VaultReader extends HTMLElement {
                 : "Could not update this attachment. Try again.";
             throw error;
           }
-          const snapshot = await this.#readSnapshot(vault, signal);
+          const snapshot = await this.#readSnapshot(
+            vault.parameters.keyId,
+            signal,
+          );
           const active = snapshot.items.find(({ id }) => id === current.id);
           const item =
             active ?? snapshot.trash.find(({ id }) => id === current.id);
@@ -2085,7 +2144,10 @@ class VaultReader extends HTMLElement {
       error.hidden = true;
       void this.#run(
         async (signal) => {
-          const snapshot = await this.#readSnapshot(vault, signal);
+          const snapshot = await this.#readSnapshot(
+            vault.parameters.keyId,
+            signal,
+          );
           const active = snapshot.items.find((item) => item.id === id);
           const latest =
             active ?? snapshot.trash.find((item) => item.id === id);

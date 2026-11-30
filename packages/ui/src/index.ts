@@ -46,6 +46,7 @@ export {
   filesIconPaths,
   flameIconPaths,
   linkIconPaths,
+  lockIconPaths,
   mailIconPaths,
   noiseIconPath,
   outlineIcon,

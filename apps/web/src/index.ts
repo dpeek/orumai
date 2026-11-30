@@ -28,6 +28,7 @@ import {
   itemGroup,
   linkIconPaths,
   mailIconPaths,
+  nativeSelect,
   outlineIcon,
   plusIcon,
   Sheet,
@@ -124,6 +125,12 @@ import {
 } from "./tasks-view.ts";
 import * as VaultSetup from "./vault-setup.ts";
 import {
+  forgetVaultKey,
+  readVaultAutoLock,
+  saveVaultAutoLock,
+  VaultAutoLock,
+} from "./vault-session.ts";
+import {
   creationDialogId,
   screenHeader,
   workspace,
@@ -161,6 +168,7 @@ const Model = Schema.Struct({
   pushSettings: PushSettings.Model,
   mailSettings: MailSettings.Model,
   vaultSetup: VaultSetup.Model,
+  vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   home: Home.Model,
   homeSelection: Schema.NullOr(Home.Selection),
@@ -210,6 +218,7 @@ const Message = defineMessageUnion({
     message: AccountSettings.Message,
   },
   GotVaultSetupMessage: { message: VaultSetup.Message },
+  SelectedVaultAutoLock: { value: Schema.String },
   GotInboxMessage: { message: Inbox.Message },
   GotHomeMessage: { message: Home.Message },
   GotPeopleMessage: { message: People.Message },
@@ -261,6 +270,7 @@ const toAppearanceMessage = (
   message: typeof AccountSettings.AppearanceMessage.Type,
 ) => Message.GotAppearanceMessage({ message });
 const isThemePreference = Schema.is(ThemePreference);
+const isVaultAutoLock = Schema.is(VaultAutoLock);
 const foldAccountDialog = Update.foldChild({
   update: Dialog.update,
   read: (model: Model) => Option.some(model.accountSettings.modal),
@@ -1249,6 +1259,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     pushSettings: PushSettings.initial,
     mailSettings: MailSettings.initial,
     vaultSetup: VaultSetup.initial,
+    vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     home: Home.initial,
     homeSelection: Home.selectionFor(fragment),
@@ -1414,6 +1425,7 @@ const update = (
             commands: [SignOut({})],
           },
     LoadedAccount: ({ account }) => {
+      if (account?.id !== model.account?.id) forgetVaultKey();
       const cliLogin = CliLogin.initial();
       const next: Model = {
         page: model.page,
@@ -1429,6 +1441,7 @@ const update = (
         pushSettings: PushSettings.initial,
         mailSettings: MailSettings.initial,
         vaultSetup: VaultSetup.initial,
+        vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(),
         home: Home.initial,
         homeSelection: model.homeSelection,
@@ -1891,6 +1904,13 @@ const update = (
       model: { ...model, pending: false, error },
     }),
     GotVaultSetupMessage: ({ message }) => foldVaultSetup(model, message),
+    SelectedVaultAutoLock: ({ value }) => {
+      if (!model.account || !isOwner(model) || !isVaultAutoLock(value))
+        return { model };
+      saveVaultAutoLock(model.account.id, value);
+      if (value === "navigation") forgetVaultKey();
+      return { model: { ...model, vaultAutoLock: value } };
+    },
     GotPeopleMessage: ({ message }) => {
       const { selfRequest, loadRequest, saveRequest, directory } = model.people;
       if (
@@ -2160,6 +2180,39 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
           h,
           toAppearanceMessage,
         ),
+        ...(isOwner(model)
+          ? [
+              h.section(
+                [
+                  h.Class("settings-section"),
+                  h.AriaLabelledBy("settings-vault"),
+                ],
+                [
+                  h.h2([h.Id("settings-vault")], ["Vault"]),
+                  nativeSelect(
+                    {
+                      label: "Vault auto-lock",
+                      value: model.vaultAutoLock,
+                      options: [
+                        { value: "navigation", label: "Lock on navigation" },
+                        { value: "sign-out", label: "Lock on sign out" },
+                      ],
+                      attributes: [h.AriaDescribedBy("vault-auto-lock-help")],
+                      onChange: (value) =>
+                        Message.SelectedVaultAutoLock({ value }),
+                    },
+                    h,
+                  ),
+                  h.p(
+                    [h.Id("vault-auto-lock-help")],
+                    [
+                      "This setting applies to this browser. Refreshing or closing the tab always locks the vault.",
+                    ],
+                  ),
+                ],
+              ),
+            ]
+          : []),
         h.section(
           [h.Class("settings-section"), h.AriaLabelledBy("settings-account")],
           [
@@ -2509,6 +2562,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   slotId: "vault-setup",
                   view: VaultSetup.view,
                   model: model.vaultSetup,
+                  viewInputs: { autoLock: model.vaultAutoLock },
                   toParentMessage: toVaultSetupMessage,
                 }),
               contacts: () =>
@@ -2759,6 +2813,8 @@ if (bitwardenAuthorization && !connectingBitwarden) {
 } else if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (pageFor(initialUrl.pathname) || rootHandoff) {
+  // Page history can restore this document and its JavaScript heap.
+  window.addEventListener("pagehide", forgetVaultKey);
   if (window.isSecureContext && "serviceWorker" in navigator)
     void registerServiceWorker().catch(() => {
       /* Settings exposes registration failures. */
