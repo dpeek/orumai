@@ -8,6 +8,7 @@ export const filesApi = "/api/files";
 export const filesChanged = "files.changed";
 export const filePath = (id: string) => `${filesPath}/${id}`;
 export const fileApi = (id: string) => `${filesApi}/${id}` as const;
+export const fileNameApi = (id: string) => `${fileApi(id)}/name` as const;
 export const fileDocumentsApi = `${filesApi}/documents`;
 export const fileDocumentApi = (id: string) =>
   `${fileApi(id)}/document` as const;
@@ -31,8 +32,9 @@ export const fileRouteFor = (
 
 export const fileUploadLimit = 16 * 1024 * 1024;
 export const fileNameHeader = "x-oneapp-filename";
+export const fileNameLimit = 255;
 export const FileName = Schema.NonEmptyString.check(
-  Schema.isMaxLength(255),
+  Schema.isMaxLength(fileNameLimit),
   Schema.isPattern(/^[^/\p{Cc}]+$/u),
 );
 export const FilePreviewType = Schema.Literals([
@@ -60,6 +62,13 @@ export const FileIndex = Schema.Struct({
 export const FileTagUpdate = Schema.Struct({
   revision: ItemId,
   tagIds: ItemTagIds,
+});
+export const FileRename = Schema.Struct({
+  revision: ItemId,
+  name: FileName.check(
+    Schema.isPattern(/\S/u),
+    Schema.isPattern(/^[^\p{Cs}]+$/u),
+  ),
 });
 export const FileDeletion = Schema.Struct({ revision: ItemId });
 export const documentTitleLimit = 200;

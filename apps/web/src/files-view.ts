@@ -5,6 +5,7 @@ import {
   empty,
   Dialog,
   filesIconPaths,
+  input,
   item,
   ItemActionMenu,
   itemGroup,
@@ -14,7 +15,7 @@ import {
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import { fileSize, renderPdf } from "./file-display.ts";
@@ -24,7 +25,9 @@ import {
   documentTitleLimit,
   fileContentApi,
   fileImagesApi,
+  fileNameLimit,
   filePath,
+  FileRename,
   filesPath,
   fileUploadLimit,
   type StoredFile,
@@ -39,6 +42,7 @@ import {
   isSplitView,
   matchesFileFilter,
   Message,
+  renameFileButtonId,
   selectedFile,
   tagPickerId,
   writingCreation,
@@ -98,6 +102,49 @@ const RenderPdf = Mount.define("RenderFilePdf", {
 
 const downloadIcon = (h: HtmlBuilder<Message>) =>
   outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"]);
+
+const fileIconPaths = ["M6 3h8l4 4v14H6zM14 3v5h4"];
+const fileTypes = {
+  image: {
+    label: "Image",
+    paths: ["M3 4h18v16H3z", "M3 16l5-5 4 4 3-3 6 6M15 8h.01"],
+  },
+  pdf: { label: "PDF", paths: [...fileIconPaths, "M9 17l2-5 4 5H9"] },
+  text: { label: "Text file", paths: [...fileIconPaths, "M9 12h6m-6 4h6"] },
+  document: {
+    label: "Markdown document",
+    paths: [
+      ...fileIconPaths,
+      "M8.5 16v-4l2 2 2-2v4m3-4v4m-1.5-1.5 1.5 1.5 1.5-1.5",
+    ],
+  },
+  audio: {
+    label: "Audio",
+    paths: [
+      "M9 18V6l11-2v12M9 18a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0Zm11-2a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0Z",
+    ],
+  },
+  video: { label: "Video", paths: ["M3 4h18v16H3z", "m10 8 6 4-6 4z"] },
+  archive: { label: "Archive", paths: ["M3 4h18v5H3zM5 9v11h14V9m-9 4h4"] },
+  other: { label: "File", paths: fileIconPaths },
+};
+
+const fileType = (file: StoredFile) => {
+  if (file.authored) return "document";
+  const type = file.previewType ?? file.mediaType;
+  if (type === "application/pdf") return "pdf";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("video/")) return "video";
+  if (type.startsWith("text/")) return "text";
+  if (
+    /^application\/(?:zip|gzip|x-7z-compressed|x-rar-compressed|vnd\.rar|x-tar)$/u.test(
+      type,
+    )
+  )
+    return "archive";
+  return "other";
+};
 
 const downloadLink = (file: StoredFile, h: HtmlBuilder<Message>) =>
   h.a(
@@ -223,6 +270,102 @@ const documentTitle = (
             [h.Role("status"), h.Class("task-title-error")],
             ["Enter a document title."],
           ),
+    ],
+  );
+};
+
+const uploadedFileTitle = (
+  model: Model,
+  file: StoredFile,
+  h: HtmlBuilder<Message>,
+) => {
+  const rename = model.rename;
+  if (rename?.id !== file.id)
+    return h.div(
+      [h.Class("file-name-heading")],
+      [
+        h.h2([], [file.name]),
+        button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: "Rename file",
+            attributes: [h.Id(renameFileButtonId), h.Title("Rename file")],
+            disabled: model.request !== null || model.deletion !== null,
+            onClick: Message.OpenedRename(),
+            children: [
+              outlineIcon(h, [
+                "m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4",
+              ]),
+            ],
+          },
+          h,
+        ),
+      ],
+    );
+  const saving = model.request?.operation._tag === "Rename";
+  const errorId = "file-rename-error";
+  return h.form(
+    [
+      h.Class("file-rename"),
+      h.OnSubmit(Message.SubmittedRename()),
+      h.OnKeyDownPreventDefault((key) =>
+        key === "Escape" && !saving
+          ? Option.some(Message.CanceledRename())
+          : Option.none(),
+      ),
+    ],
+    [
+      h.div(
+        [h.Class("file-rename-controls")],
+        [
+          input<Message>(
+            [
+              h.Type("text"),
+              h.AriaLabel("Filename"),
+              h.Value(rename.name),
+              h.Maxlength(fileNameLimit),
+              h.Readonly(saving),
+              h.Spellcheck(false),
+              h.AriaInvalid(!!rename.error && !Schema.is(FileRename)(rename)),
+              ...(rename.error ? [h.AriaDescribedBy(errorId)] : []),
+              h.OnInput((name) => Message.EditedRename({ name })),
+              h.OnMount(FocusDetail()),
+            ],
+            h,
+          ),
+          button(
+            {
+              type: "submit",
+              size: "sm",
+              disabled: model.request !== null || model.deletion !== null,
+              focusableWhenDisabled: saving,
+              attributes: [h.AriaBusy(saving)],
+              children: [saving ? "Saving…" : "Save"],
+            },
+            h,
+          ),
+          button(
+            {
+              variant: "ghost",
+              size: "sm",
+              disabled: saving,
+              onClick: Message.CanceledRename(),
+              children: ["Cancel"],
+            },
+            h,
+          ),
+        ],
+      ),
+      alert(
+        {
+          message: rename.error,
+          messageId: errorId,
+          severity: "error",
+          announcement: "alert",
+        },
+        h,
+      ),
     ],
   );
 };
@@ -532,7 +675,7 @@ const fileDetail = (
           [
             file.authored
               ? documentTitle(model, file, h)
-              : h.h2([], [file.name]),
+              : uploadedFileTitle(model, file, h),
           ],
         ),
         file.authored
@@ -544,20 +687,22 @@ const fileDetail = (
                   [],
                   [h.dt([], ["Media type"]), h.dd([], [file.mediaType])],
                 ),
-                h.div(
-                  [],
-                  [
-                    h.dt([], ["Size"]),
-                    h.dd(
+                fileType(file) === "image"
+                  ? h.empty
+                  : h.div(
+                      [],
                       [
-                        h.Title(
-                          `${new Intl.NumberFormat().format(file.size)} bytes`,
+                        h.dt([], ["Size"]),
+                        h.dd(
+                          [
+                            h.Title(
+                              `${new Intl.NumberFormat().format(file.size)} bytes`,
+                            ),
+                          ],
+                          [fileSize(file.size)],
                         ),
                       ],
-                      [fileSize(file.size)],
                     ),
-                  ],
-                ),
               ],
             ),
         savedFile
@@ -664,6 +809,17 @@ const fileRow = (
   tagMap: ReadonlyMap<string, string>,
   h: HtmlBuilder<Message>,
 ) => {
+  const type = fileType(file);
+  const { label, paths } = fileTypes[type];
+  const metadata = [
+    ...(type === "document" || type === "image"
+      ? []
+      : [h.span([], [fileSize(file.size)])]),
+    ...file.tagIds.flatMap((id) => {
+      const name = tagMap.get(id);
+      return name ? [h.span([h.Key(id), h.Class("task-tag")], [name])] : [];
+    }),
+  ];
   const items = [
     {
       action: "open",
@@ -687,6 +843,15 @@ const fileRow = (
       key: file.id,
       href: filePath(file.id),
       title: file.name,
+      media: h.span(
+        [
+          h.Class("file-type-icon"),
+          h.Role("img"),
+          h.AriaLabel(label),
+          h.Title(label),
+        ],
+        [outlineIcon(h, paths)],
+      ),
       attributes: ItemActionMenu.rowAttributes(file.id, toActionMenuMessage, h),
       linkAttributes: [
         ...ItemActionMenu.rowLinkAttributes(
@@ -698,21 +863,9 @@ const fileRow = (
         ),
         ...(model.selectedId === file.id ? [h.AriaCurrent("page")] : []),
       ],
-      description: h.div(
-        [h.Class("file-row-metadata")],
-        [
-          h.span(
-            [],
-            [file.authored ? "Markdown document" : fileSize(file.size)],
-          ),
-          ...file.tagIds.flatMap((id) => {
-            const name = tagMap.get(id);
-            return name
-              ? [h.span([h.Key(id), h.Class("task-tag")], [name])]
-              : [];
-          }),
-        ],
-      ),
+      description: metadata.length
+        ? h.div([h.Class("file-row-metadata")], metadata)
+        : undefined,
       action: fileActionMenu.view(
         {
           model: model.actions,

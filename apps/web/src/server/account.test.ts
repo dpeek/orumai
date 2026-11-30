@@ -59,6 +59,7 @@ import {
   fileImageKey,
   filePath,
   FileIndex,
+  fileNameApi,
   fileNameHeader,
   filesApi,
   filesChanged,
@@ -729,7 +730,7 @@ it("renames shared tags and cascades deletion through tasks and files", async ()
   expect(await file()).toMatchObject({ id: uploaded.id, tagIds: [review.id] });
 });
 
-it("requires session ownership for uploaded file metadata, previews and downloads", async () => {
+it("requires ownership for uploaded files and preserves their content when renamed", async () => {
   using sqlite = new Database(":memory:");
   const objects = new Map<string, ArrayBuffer>();
   const reads: string[] = [];
@@ -816,12 +817,66 @@ it("requires session ownership for uploaded file metadata, previews and download
   expect(preview.headers.get("cache-control")).toBe("no-store");
   expect(new Uint8Array(await preview.arrayBuffer())).toEqual(bytes);
 
+  const rename = (
+    id: string,
+    name: string,
+    revision: string,
+    session = cookie,
+  ) =>
+    request(fileNameApi(id), {
+      method: "PUT",
+      headers: {
+        cookie: session,
+        origin: env.APP_ORIGIN,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify({ revision, name }),
+    });
+  expect((await rename(file.id, "new.png", file.revision, "")).status).toBe(
+    401,
+  );
+  expect((await rename(foreign, "new.png", file.revision)).status).toBe(404);
+  for (const invalid of [
+    "",
+    "  ",
+    "folder/new.png",
+    "invalid\n.png",
+    "\ud800",
+    "x".repeat(256),
+  ])
+    expect((await rename(file.id, invalid, file.revision)).status).toBe(400);
+  const renamedName = 'Résumé "final".png';
+  const saved = await rename(file.id, renamedName, file.revision);
+  expect(saved.status).toBe(200);
+  const renamed = Schema.decodeUnknownSync(StoredFile)(await saved.json());
+  expect(renamed).toEqual({
+    ...file,
+    name: renamedName,
+    revision: renamed.revision,
+  });
+  expect(renamed.revision).not.toBe(file.revision);
+  const stale = await rename(file.id, "stale.png", file.revision);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual(renamed);
+  expect((await rename(file.id, renamedName, renamed.revision)).status).toBe(
+    200,
+  );
+  const refreshed = await request(filesApi + "?since=1", {
+    headers: { cookie },
+  });
+  expect(await refreshed.json()).toMatchObject({
+    version: 2,
+    files: [renamed],
+  });
+  expect([...objects.keys()]).toEqual([`owner/${file.id}`, `other/${foreign}`]);
+
   const download = await request(fileContentApi(file.id, "download"), {
     headers: { cookie },
   });
   expect(download.headers.get("content-type")).toBe("application/octet-stream");
   expect(download.headers.get("content-disposition")).toContain(
-    "filename*=UTF-8''R%C3%A9sum%C3%A9%20%22draft%22.png",
+    "filename*=UTF-8''R%C3%A9sum%C3%A9%20%22final%22.png",
   );
   expect(new Uint8Array(await download.arrayBuffer())).toEqual(bytes);
 });
@@ -882,6 +937,10 @@ it("keeps document Markdown and images private and retries file object cleanup",
   const documentUrl = fileDocumentApi(id);
   const imageUrl = fileImageApi(id, crypto.randomUUID());
   expect(original.file.authored).toBe(true);
+  expect(
+    (await write(fileNameApi(id), "PUT", { revision, name: "New name" }))
+      .status,
+  ).toBe(404);
   expect((await request(documentUrl, {})).status).toBe(401);
   expect((await read(fileContentApi(id, "download"))).status).toBe(404);
 

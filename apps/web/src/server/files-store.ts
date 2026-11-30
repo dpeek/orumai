@@ -5,6 +5,7 @@ import {
   type FileDocument,
   type FileDocumentCreate,
   type FileDocumentUpdate,
+  type FileRename,
   type FileTagUpdate,
   type StoredFile,
 } from "../files-contract.ts";
@@ -198,6 +199,34 @@ export const createFile = async (
     createdAt: now,
     tagIds: [],
     authored: false,
+  };
+};
+
+export const renameFile = async (
+  db: D1Database,
+  account: string,
+  id: string,
+  input: typeof FileRename.Type,
+  now: number,
+) => {
+  const revision = crypto.randomUUID();
+  const [item, , file] = await db.batch<FileRow>([
+    db
+      .prepare(
+        `UPDATE items SET revision = ?4, title = ?5, updated_at = ?6
+       WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
+       AND title <> ?5 AND EXISTS (
+         SELECT 1 FROM files WHERE account_id = ?1 AND item_id = ?2 AND document_key IS NULL
+       )`,
+      )
+      .bind(account, id, input.revision, revision, input.name, now),
+    incrementItemVersion(db, "file", "changes() = 1").bind(account),
+    fileStatement(db, account, id),
+  ]);
+  const row = file!.results[0];
+  return {
+    changed: item!.meta.changes > 0,
+    file: row?.documentKey === null ? decodeFile(row) : null,
   };
 };
 

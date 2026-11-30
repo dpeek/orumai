@@ -6,12 +6,14 @@ import {
   FileDeletion,
   FileDocumentCreate,
   FileDocumentUpdate,
+  FileRename,
   FileTagUpdate,
   fileDocumentApi,
   fileDocumentsApi,
   fileImageApi,
   fileContentApi,
   fileApi,
+  fileNameApi,
   fileNameHeader,
   filesApi,
   filesChanged,
@@ -43,6 +45,7 @@ import {
   getFile,
   readDocument,
   readDocumentImage,
+  renameFile,
   updateDocument,
   updateFileTags,
 } from "./files-store.ts";
@@ -219,6 +222,31 @@ export const filesRoutes = (
         if (file.revision !== input.value.revision)
           return yield* json(file, 409);
         return yield* jsonError(400, "One or more tags are unavailable.");
+      }),
+    ),
+    route("PUT", fileNameApi(":id"), (account) =>
+      Effect.gen(function* () {
+        const { id } = yield* HttpRouter.params;
+        if (!isId(id)) return yield* notFound();
+        const input = yield* HttpServerRequest.schemaBodyJson(FileRename).pipe(
+          Effect.provideService(
+            HttpServerRequest.MaxBodySize,
+            ByteSize.kibibytes(4),
+          ),
+          Effect.option,
+        );
+        if (input._tag === "None")
+          return yield* jsonError(400, "Check the filename.");
+        const now = yield* Clock.currentTimeMillis;
+        const { file, changed } = yield* Effect.tryPromise(() =>
+          renameFile(db, account, id, input.value, now),
+        );
+        if (!file) return yield* notFound();
+        if (changed) notifyItemChange(account, filesChanged);
+        return yield* json(
+          file,
+          changed || file.revision === input.value.revision ? 200 : 409,
+        );
       }),
     ),
     route("POST", fileDocumentsApi, (account) =>

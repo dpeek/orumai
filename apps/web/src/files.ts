@@ -9,6 +9,7 @@ import {
   fileDocumentApi,
   fileDocumentsApi,
   fileImageApi,
+  fileNameApi,
   DocumentMarkdown,
   DocumentTitle,
   FileDocument,
@@ -17,6 +18,7 @@ import {
   FileDeletion,
   FileIndex,
   FileName,
+  FileRename,
   fileNameHeader,
   filesApi,
   fileUploadLimit,
@@ -41,6 +43,7 @@ export const createUploadInputId = "create-file-upload";
 export const fileDeleteDialogId = "file-delete-dialog";
 export const creationTitleId = "file-create-title";
 export const fileActionsId = "file-actions";
+export const renameFileButtonId = "rename-file-button";
 export const fileActionMenu = ItemActionMenu.create<"open" | "download">();
 const closedActions = ItemActionMenu.init(fileActionsId);
 const splitViewKey = "orumai.files.splitView";
@@ -82,6 +85,7 @@ const Operation = Schema.Union([
   }),
   Schema.TaggedStruct("Delete", { id: ItemId, input: FileDeletion }),
   Schema.TaggedStruct("Upload", {}),
+  Schema.TaggedStruct("Rename", { id: ItemId, input: FileRename }),
   Schema.TaggedStruct("Tags", {
     id: ItemId,
     revision: ItemId,
@@ -100,6 +104,14 @@ export const Model = Schema.Struct({
   tagOptionsOpen: Schema.Boolean,
   tagPicker: Schema.NullOr(TagPicker),
   creation: Schema.NullOr(Creation),
+  rename: Schema.NullOr(
+    Schema.Struct({
+      id: ItemId,
+      revision: ItemId,
+      name: Schema.String,
+      error: Schema.NullOr(Schema.String),
+    }),
+  ),
   previewFailed: Schema.Boolean,
   documents: Schema.Record(ItemId, Edits.Draft),
   documentLoadFailed: Schema.NullOr(ItemId),
@@ -128,6 +140,7 @@ export const initial: Model = {
   ...closedFilterMenu,
   tagPicker: null,
   creation: null,
+  rename: null,
   previewFailed: false,
   documents: {},
   documentLoadFailed: null,
@@ -207,6 +220,15 @@ export const Message = defineMessageUnion({
   DeleteConflict: { request: ItemId, file: StoredFile },
   Loaded: { request: ItemId, index: FileIndex },
   Uploaded: { request: ItemId, file: StoredFile },
+  OpenedRename: {},
+  EditedRename: { name: Schema.String },
+  SubmittedRename: {},
+  CanceledRename: {},
+  Renamed: {
+    request: ItemId,
+    file: StoredFile,
+    conflict: Schema.Boolean,
+  },
   SavedTags: {
     request: ItemId,
     file: StoredFile,
@@ -271,6 +293,13 @@ const FocusRetryTarget = Command.define("FocusFileRetryTarget", {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
+const FocusRenameButton = Command.define("FocusRenameFileButton", {
+  messages: [Message.FocusUpdated],
+  execute: focus(`#${renameFileButtonId}`, { preventScroll: true }).pipe(
+    Effect.ignore,
+    Effect.as(Message.FocusUpdated()),
+  ),
+});
 const FocusTagFilter = Command.define("FocusFileTagFilter", {
   args: { target: Schema.Literals(["options", "button"]) },
   messages: [Message.FocusUpdated],
@@ -285,6 +314,7 @@ const FocusTagFilter = Command.define("FocusFileTagFilter", {
 const failureMessages = {
   Load: "Could not load files. Try again.",
   Upload: "Could not upload the file. Try again.",
+  Rename: "Could not rename the file. Try again.",
   Tags: "Could not save the file tags. Try again.",
   CreateDocument: "Could not create the document. Try again.",
   AddDraftTag: "Could not create the tag. Try again.",
@@ -303,6 +333,7 @@ const Request = Command.define("RequestFiles", {
     Message.Deleted,
     Message.DeleteConflict,
     Message.Uploaded,
+    Message.Renamed,
     Message.SavedTags,
     Message.Failed,
     Message.SessionExpired,
@@ -414,6 +445,22 @@ const Request = Command.define("RequestFiles", {
             return failed("Could not upload the file. Try again.");
           return Message.Uploaded({
             request,
+            file: Schema.decodeUnknownSync(StoredFile)(await response.json()),
+          });
+        }
+        case "Rename": {
+          const response = await send(
+            fileNameApi(operation.id),
+            writeJson("PUT", operation.input),
+          );
+          if (response.status === 401) return expired;
+          if (response.status === 404)
+            return failed("This file is unavailable.");
+          const conflict = response.status === 409;
+          if (!response.ok && !conflict) return failed(failureMessages.Rename);
+          return Message.Renamed({
+            request,
+            conflict,
             file: Schema.decodeUnknownSync(StoredFile)(await response.json()),
           });
         }
@@ -778,7 +825,12 @@ const transition = (
       Opened: ({ id, refresh }) => {
         const current =
           refresh || id !== model.selectedId
-            ? { ...model, ...closedFilterMenu, actions: closedActions }
+            ? {
+                ...model,
+                ...closedFilterMenu,
+                actions: closedActions,
+                rename: null,
+              }
             : model;
         const next =
           id === current.selectedId
@@ -1156,6 +1208,92 @@ const transition = (
           outMessage: OutMessage.OpenFile({ id: file.id }),
         };
       },
+      OpenedRename: () => {
+        const file = selectedFile(model);
+        if (
+          !file ||
+          file.authored ||
+          model.request ||
+          model.deletion ||
+          model.rename
+        )
+          return { model };
+        const { id, revision, name } = file;
+        return {
+          model: { ...model, rename: { id, revision, name, error: null } },
+        };
+      },
+      EditedRename: ({ name }) => {
+        const { rename } = model;
+        if (!rename || model.request?.operation._tag === "Rename")
+          return { model };
+        return {
+          model: { ...model, rename: { ...rename, name, error: null } },
+        };
+      },
+      SubmittedRename: () => {
+        const { rename } = model;
+        const file = selectedFile(model);
+        if (
+          !rename ||
+          file?.id !== rename.id ||
+          model.request ||
+          model.deletion
+        )
+          return { model };
+        const { id, revision, name } = rename;
+        if (name === file.name)
+          return {
+            model: { ...model, rename: null },
+            commands: [FocusRenameButton()],
+          };
+        const input = { revision, name };
+        if (!Schema.is(FileRename)(input))
+          return {
+            model: {
+              ...model,
+              rename: {
+                ...rename,
+                error:
+                  "Enter a valid filename without a forward slash or control characters.",
+              },
+            },
+          };
+        return start(
+          { ...model, rename: { ...rename, error: null } },
+          { _tag: "Rename", id, input },
+        );
+      },
+      CanceledRename: () =>
+        !model.rename || model.request?.operation._tag === "Rename"
+          ? { model }
+          : {
+              model: { ...model, rename: null },
+              commands: [FocusRenameButton()],
+            },
+      Renamed: ({ file, conflict }) => {
+        const { rename } = model;
+        const next = replaceFile(
+          { ...model, request: null, refreshPending: true },
+          file,
+        );
+        if (rename?.id !== file.id) return { model: next };
+        if (conflict && file.name !== rename.name)
+          return {
+            model: {
+              ...next,
+              rename: {
+                ...rename,
+                revision: file.revision,
+                error: `The current filename is “${file.name}”. Save again to use your name.`,
+              },
+            },
+          };
+        return {
+          model: { ...next, rename: null },
+          commands: [FocusRenameButton()],
+        };
+      },
       SavedTags: ({ file, tag, conflict }) => {
         const operation = model.request?.operation;
         const draft = model.documents[file.id];
@@ -1186,6 +1324,13 @@ const transition = (
       Failed: ({ error }) => {
         const operation = model.request?.operation;
         const next = { ...model, request: null };
+        if (operation?._tag === "Rename")
+          return {
+            model:
+              model.rename?.id === operation.id
+                ? { ...next, rename: { ...model.rename, error } }
+                : next,
+          };
         if (
           model.creation &&
           (operation?._tag === "CreateDocument" ||

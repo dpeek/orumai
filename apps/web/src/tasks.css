@@ -547,6 +547,11 @@
   gap: 0.25rem 0.5rem;
 }
 
+.file-type-icon {
+  display: flex;
+  color: var(--muted);
+}
+
 .file-list-skeleton {
   display: grid;
   gap: var(--list-row-gap);
@@ -581,6 +586,35 @@
 .file-properties,
 .file-properties dd {
   margin: 0;
+}
+
+.file-name-heading,
+.file-rename-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.file-name-heading {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-rename {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.file-rename-controls {
+  flex-wrap: wrap;
+}
+
+.file-rename-controls input {
+  flex: 1 1 12rem;
+}
+
+.file-rename > [data-slot="alert"]:has([role="alert"]:not(:empty)) {
+  margin-block-start: 0.5rem;
 }
 
 .file-document-title {
