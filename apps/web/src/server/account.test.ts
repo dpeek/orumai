@@ -192,12 +192,26 @@ import { generateVAPIDKeys } from "web-push";
 
 const email = "owner@example.net";
 const password = "p".repeat(43);
+const productionBindings = {
+  APP_ORIGIN: "https://app.dpeek.com",
+  APP_ALIAS_ORIGIN: "https://omurai.app",
+  EMAIL_FROM: "team@omurai.app",
+};
+const productionOrigins = [
+  productionBindings.APP_ORIGIN,
+  productionBindings.APP_ALIAS_ORIGIN,
+];
+const testOnHosts = (name: string, run: (origin: string) => Promise<void>) =>
+  it.each(productionOrigins)(name + " on %s", run, 20_000);
 
 const setup = async (
   sqlite: Database,
   inbox?: Partial<
     Pick<
       WorkerEnv,
+      | "APP_ORIGIN"
+      | "APP_ALIAS_ORIGIN"
+      | "EMAIL_FROM"
       | "INBOX_MESSAGES"
       | "INBOX_UPDATES"
       | "INBOX_EMAIL_FROM"
@@ -213,6 +227,7 @@ const setup = async (
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },
+  requestOrigin = inbox?.APP_ORIGIN ?? "https://oneapp.example",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   for (const entry of Array.from(
@@ -259,7 +274,6 @@ const setup = async (
   const env = {
     INBOX_MESSAGES: {},
     SENT_MESSAGES: {},
-    ...bindings,
     VAULT_FILES: {
       put: async (
         id: string,
@@ -313,6 +327,7 @@ const setup = async (
         messages.push(message);
       },
     },
+    ...bindings,
   } as unknown as WorkerEnv;
   const provision = (config: Record<string, string>) =>
     Effect.runPromise(
@@ -329,15 +344,15 @@ const setup = async (
     AUTH_SECRET: env.AUTH_SECRET,
   });
 
-  const request = (path: string, init: RequestInit) =>
-    worker.fetch(new Request(new URL(path, env.APP_ORIGIN), init), env, {
+  const request = (path: string | URL, init: RequestInit) =>
+    worker.fetch(new Request(new URL(path, requestOrigin), init), env, {
       waitUntil: (work) => deliveries.push(work),
     });
   const call = (
-    path: string,
+    path: string | URL,
     body?: object,
     cookie?: string,
-    origin = env.APP_ORIGIN,
+    origin = new URL(path, requestOrigin).origin,
   ) =>
     request(path, {
       method: body === undefined ? "GET" : "POST",
@@ -368,6 +383,7 @@ const setup = async (
       .run(address);
   return {
     env,
+    origin: requestOrigin,
     call,
     db: mailDatabase(env.DB, "personal"),
     request,
@@ -2699,21 +2715,31 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   });
 });
 
-it("only upgrades workspace sockets for a same-origin owner session", async () => {
+testOnHosts("checks workspace socket origin", async (origin) => {
   using sqlite = new Database(":memory:");
+  const otherOrigin =
+    origin === productionBindings.APP_ORIGIN
+      ? productionBindings.APP_ALIAS_ORIGIN
+      : productionBindings.APP_ORIGIN;
   const accept = vi.fn(
     async (_url: string, _init: RequestInit) =>
       new Response(null, { status: 204 }),
   );
-  const { request, signIn, cookies } = await setup(sqlite, {
-    INBOX_UPDATES: {
-      getByName: () => ({ fetch: accept }),
-    } as WorkerEnv["INBOX_UPDATES"],
-  });
+  const { request, signIn, cookies } = await setup(
+    sqlite,
+    {
+      ...productionBindings,
+      INBOX_UPDATES: {
+        getByName: () => ({ fetch: accept }),
+      } as WorkerEnv["INBOX_UPDATES"],
+    },
+    origin,
+  );
+  expect((await request("/app", {})).status).toBe(200);
   const cookie = cookies(await signIn(password));
   const headers = {
     upgrade: "websocket",
-    origin: "https://oneapp.example",
+    origin,
     "x-oneapp-inbox-session-id": "forged",
     "x-oneapp-inbox-security-revision": "forged",
     "x-oneapp-inbox-mailbox": "family",
@@ -2722,7 +2748,7 @@ it("only upgrades workspace sockets for a same-origin owner session", async () =
   expect(
     (
       await request(workspaceEventsPath, {
-        headers: { ...headers, cookie, origin: "https://other.example" },
+        headers: { ...headers, cookie, origin: otherOrigin },
       })
     ).status,
   ).toBe(403);
@@ -4269,11 +4295,11 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
 const setupMcp = async (
   sqlite: Database,
   bindings?: Parameters<typeof setup>[1],
+  requestOrigin?: string,
 ) => {
-  const fixture = await setup(sqlite, bindings);
-  const { call, request, signIn, cookies } = fixture;
+  const fixture = await setup(sqlite, bindings, requestOrigin);
+  const { call, request, signIn, cookies, origin } = fixture;
   const session = cookies(await signIn(password));
-  const origin = "https://oneapp.example";
   const resource = `${origin}/mcp`;
   const redirectUri = "http://127.0.0.1:52127/callback";
   const form = (
@@ -4390,10 +4416,13 @@ const invitePilot = async (
     expiresAt: number;
   };
   expect(body).not.toHaveProperty("link");
-  expect(fixture.messages.at(-1)?.to).toBe(address);
-  const link = fixture.messages.at(-1)?.text.match(/https:\/\/\S+/u)?.[0];
-  expect(new URL(link!).pathname).toBe("/accept-invitation");
-  return { ...body, secret: new URL(link!).hash.slice(1) };
+  const message = fixture.messages.at(-1);
+  expect(message).toMatchObject({ from: fixture.from, to: address });
+  const link = new URL(message!.text.match(/https:\/\/\S+/u)![0]);
+  expect(link.origin).toBe(fixture.origin);
+  expect(link.pathname).toBe("/accept-invitation");
+  expect((await fixture.request(link, {})).status).toBe(200);
+  return { ...body, secret: link.hash.slice(1) };
 };
 
 const screenPilotPasswords = () =>
@@ -4402,9 +4431,9 @@ const screenPilotPasswords = () =>
     vi.fn(async () => new Response("")),
   );
 
-it("binds pilot invitations to an email and consumes them once during Yielded Auth registration", async () => {
+testOnHosts("redeems pilot invitations once", async (origin) => {
   using sqlite = new Database(":memory:");
-  const fixture = await setupMcp(sqlite);
+  const fixture = await setupMcp(sqlite, productionBindings, origin);
   const { call, cookies, session, signIn, provision } = fixture;
   const expired = await invitePilot(fixture, "expired@example.net");
   sqlite.run(
@@ -4473,7 +4502,7 @@ it("binds pilot invitations to an email and consumes them once during Yielded Au
   } finally {
     vi.unstubAllGlobals();
   }
-}, 20_000);
+});
 
 it("isolates both pilot workspaces and revokes a disabled account's connections", async () => {
   using sqlite = new Database(":memory:");
@@ -7524,10 +7553,10 @@ it("stores the validated theme for the authenticated account across sessions", a
   });
 });
 
-it("verifies the signed-in address and changes the password with session invalidation", async () => {
+testOnHosts("verifies email and changes passwords", async (origin) => {
   using sqlite = new Database(":memory:");
   const { call, signIn, cookies, messages, from, setEmailAvailable } =
-    await setup(sqlite);
+    await setup(sqlite, productionBindings, origin);
   const newPassword = "example test password phrase";
   const signInResponse = await signIn(password);
   expect(signInResponse.status, await signInResponse.text()).toBe(200);
@@ -7604,6 +7633,7 @@ it("verifies the signed-in address and changes the password with session invalid
     expect(changed.status, await changed.text()).toBe(204);
     expect(cookies(changed)).toContain("__Host-effect-auth-session=");
     expect(messages).toHaveLength(2);
+    expect(messages[1]).toMatchObject({ from, to: email });
     expect(messages[1]?.text).toContain("password was changed");
     expect((await call("/api/me", undefined, session)).status).toBe(401);
     expect((await call("/api/me", undefined, otherSession)).status).toBe(401);
@@ -7612,11 +7642,15 @@ it("verifies the signed-in address and changes the password with session invalid
   } finally {
     vi.unstubAllGlobals();
   }
-}, 20_000);
+});
 
-it("changes the sign-in address after password and code verification and keeps owner bootstrap idempotent", async () => {
+testOnHosts("changes the sign-in address", async (origin) => {
   using sqlite = new Database(":memory:");
-  const { call, signIn, cookies, messages, provision } = await setup(sqlite);
+  const { call, signIn, cookies, messages, provision, from } = await setup(
+    sqlite,
+    productionBindings,
+    origin,
+  );
   const session = cookies(await signIn(password));
   const otherSession = cookies(await signIn(password));
   const newEmail = "new-owner@example.net";
@@ -7652,7 +7686,7 @@ it("changes the sign-in address after password and code verification and keeps o
   const change = (await request.json()) as { id: string; email: string };
   expect(change.email).toBe(newEmail);
   expect(messages).toHaveLength(1);
-  expect(messages[0]?.to).toBe(newEmail);
+  expect(messages[0]).toMatchObject({ from, to: newEmail });
   const code = messages[0]?.text.match(/\b\d{6}\b/)?.[0] ?? "";
   expect(code).toHaveLength(6);
   expect((await signIn(password, newEmail)).status).toBe(400);
@@ -7678,7 +7712,7 @@ it("changes the sign-in address after password and code verification and keeps o
   expect(await changed?.json()).toEqual({ oldAddressNotified: true });
   expect(outcomes.filter((response) => response.ok)).toHaveLength(1);
   expect(messages).toHaveLength(3);
-  expect(messages[2]).toMatchObject({ to: email });
+  expect(messages[2]).toMatchObject({ from, to: email });
   expect(messages[2]?.text).toContain("sign-in email was changed");
   expect((await call("/api/me", undefined, session)).status).toBe(401);
   expect((await call("/api/me", undefined, otherSession)).status).toBe(401);
@@ -7688,14 +7722,21 @@ it("changes the sign-in address after password and code verification and keeps o
   await expect(provision({ OWNER_EMAIL: email })).resolves.toEqual({
     ready: true,
   });
-  const signedIn = await signIn(password, newEmail);
+  const otherOrigin = productionOrigins.find((host) => host !== origin)!;
+  const signedIn = await call(new URL("/api/auth/signIn", otherOrigin), {
+    payload: { email: newEmail, password },
+  });
   expect(signedIn.status).toBe(200);
   const newSession = cookies(signedIn);
   expect(
-    await (await call(linksPath, undefined, newSession)).json(),
+    await (
+      await call(new URL(linksPath, otherOrigin), undefined, newSession)
+    ).json(),
   ).toMatchObject([{ url: savedUrl }]);
   expect(
-    await (await call("/api/me", undefined, newSession)).json(),
+    await (
+      await call(new URL("/api/me", otherOrigin), undefined, newSession)
+    ).json(),
   ).toMatchObject({
     id: "owner",
     email: newEmail,
@@ -7708,12 +7749,12 @@ it("changes the sign-in address after password and code verification and keeps o
       )
       .get(),
   ).toEqual({ identifier_value: newEmail });
-}, 20_000);
+});
 
-it("recovers only a verified address with a single-use link and revokes browser sessions", async () => {
+testOnHosts("redeems password reset links once", async (origin) => {
   using sqlite = new Database(":memory:");
-  const { call, signIn, cookies, messages, awaitDeliveries, from } =
-    await setup(sqlite);
+  const { call, request, signIn, cookies, messages, awaitDeliveries, from } =
+    await setup(sqlite, productionBindings, origin);
   const session = cookies(await signIn(password));
   const otherSession = cookies(await signIn(password));
   const requestReset = (address = email) =>
@@ -7745,7 +7786,7 @@ it("recovers only a verified address with a single-use link and revokes browser 
     return new URL(link);
   };
   const link = findLink(messages[0]!.text);
-  expect(link.origin).toBe("https://oneapp.example");
+  expect(link.origin).toBe(origin);
   expect(link.pathname).toBe(resetPasswordPage);
   expect(link.search).toBe("");
   expect(link.hash).toMatch(/^#eal1\./);
@@ -7753,7 +7794,7 @@ it("recovers only a verified address with a single-use link and revokes browser 
   await awaitDeliveries();
   expect(messages).toHaveLength(1);
 
-  const landing = await call(link.pathname);
+  const landing = await request(link, {});
   expect(landing.status).toBe(200);
   expect(landing.headers.get("cache-control")).toBe("no-store");
   expect(landing.headers.get("referrer-policy")).toBe("no-referrer");
@@ -7808,7 +7849,7 @@ it("recovers only a verified address with a single-use link and revokes browser 
   } finally {
     vi.unstubAllGlobals();
   }
-}, 20_000);
+});
 
 it("authorizes Bitwarden Desktop and binds its code and refresh token to the desktop client", async () => {
   using sqlite = new Database(":memory:");

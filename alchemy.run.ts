@@ -38,16 +38,30 @@ const ProfilePhotos = Cloudflare.R2.Bucket("ProfilePhotos", {
 
 const [primaryMailDomain, orumaiMailDomain, winterpeekMailDomain] = mailDomains;
 const inboxSenderAddress = `mail@${primaryMailDomain}`;
+const productionDomain = "app.dpeek.com";
+const productionAlias = "omurai.app";
+
+const resolveZoneId = (hostname: string) =>
+  Effect.gen(function* () {
+    const { accountId } = yield* Cloudflare.CloudflareEnvironment.current;
+    return yield* Cloudflare.Zone.resolveZoneId({
+      accountId,
+      zone: hostname,
+      hostname,
+    });
+  });
+
+const resolveSendingZone = Alchemy.Action(
+  "ResolveSendingZone",
+  Effect.fn(function* ({ hostname }: { hostname: string }) {
+    return { zoneId: yield* resolveZoneId(hostname) };
+  }),
+);
 
 const removeWinterpeekNullMx = Alchemy.Action(
   "RemoveWinterpeekNullMx",
   Effect.fn(function* (_input: { ownerReady: boolean; workerName: string }) {
-    const { accountId } = yield* Cloudflare.CloudflareEnvironment.current;
-    const zoneId = yield* Cloudflare.Zone.resolveZoneId({
-      accountId,
-      zone: winterpeekMailDomain,
-      hostname: winterpeekMailDomain,
-    });
+    const zoneId = yield* resolveZoneId(winterpeekMailDomain);
     yield* dns.listRecords
       .items({
         zoneId,
@@ -79,31 +93,42 @@ export const Web = Cloudflare.Worker(
       (yield* Config.Boolean("ONEAPP_DEV_SNAPSHOT").pipe(
         Config.withDefault(false),
       ));
-    const domain = yield* Config.option(Config.String("APP_DOMAIN"));
+    const hostname = production
+      ? productionDomain
+      : yield* Config.option(Config.String("APP_DOMAIN")).pipe(
+          Config.map(Option.getOrUndefined),
+        );
     const externalAuthSecrets = yield* Config.Boolean(
       "ONEAPP_EXTERNAL_AUTH_SECRETS",
     ).pipe(Config.withDefault(false));
-    const emailZone = yield* Config.option(
-      Config.String("ACCOUNT_EMAIL_ZONE_ID"),
-    );
-    const sending = yield* Effect.gen(function* () {
-      if (Option.isNone(emailZone)) return undefined;
-      const hostname = yield* Config.String("APP_DOMAIN");
-      return yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
-        zoneId: emailZone.value,
-        name: hostname,
-        previewEnabled: false,
-      });
-    });
-    const inboxSending =
-      production && Option.isSome(emailZone)
-        ? yield* Cloudflare.Email.SendingSubdomain("InboxSendingDomain", {
-            zoneId: emailZone.value,
-            name: primaryMailDomain,
+    const accountEmailDomain = production ? productionAlias : hostname;
+    const accountEmailZone = production
+      ? (yield* resolveSendingZone("ResolveAccountSendingZone", {
+          hostname: productionAlias,
+        })).zoneId
+      : yield* Config.option(Config.String("ACCOUNT_EMAIL_ZONE_ID")).pipe(
+          Config.map(Option.getOrUndefined),
+        );
+    const accountSender =
+      accountEmailDomain &&
+      `${production ? "team" : "accounts"}@${accountEmailDomain}`;
+    const accountSending =
+      accountEmailDomain && accountEmailZone
+        ? yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
+            zoneId: accountEmailZone,
+            name: accountEmailDomain,
             previewEnabled: false,
           })
         : undefined;
-    const from = `accounts@${Option.getOrUndefined(domain)}`;
+    const inboxSending = production
+      ? yield* Cloudflare.Email.SendingSubdomain("InboxSendingDomain", {
+          zoneId: (yield* resolveSendingZone("ResolveInboxSendingZone", {
+            hostname: primaryMailDomain,
+          })).zoneId,
+          name: primaryMailDomain,
+          previewEnabled: false,
+        })
+      : undefined;
     const assetRouting = {
       notFoundHandling: "none" as const,
       runWorkerFirst: [
@@ -147,8 +172,10 @@ export const Web = Cloudflare.Worker(
         date: "2026-11-01",
         flags: ["nodejs_compat", "global_fetch_strictly_public"],
       },
-      domain: Option.getOrUndefined(domain),
-      workersDev: { enabled: Option.isNone(domain), previewsEnabled: false },
+      domain: production
+        ? { name: productionDomain, aliases: [productionAlias] }
+        : hostname,
+      workersDev: { enabled: hostname === undefined, previewsEnabled: false },
       observability: {
         enabled: true,
         headSamplingRate: 1,
@@ -181,6 +208,9 @@ export const Web = Cloudflare.Worker(
         PROFILE_PHOTOS: ProfilePhotos,
         INBOX_UPDATES: Cloudflare.DurableObject<InboxUpdates>("InboxUpdates"),
         APP_ORIGIN: Cloudflare.Worker.URL,
+        ...(production
+          ? { APP_ALIAS_ORIGIN: `https://${productionAlias}` }
+          : {}),
         BITWARDEN_ICON_LIMIT: Cloudflare.RateLimit("BitwardenIconLimit", {
           namespaceId: 1004,
           simple: { limit: 300, period: 60 },
@@ -199,13 +229,13 @@ export const Web = Cloudflare.Worker(
           namespaceId: 1003,
           simple: { limit: 3, period: 60 },
         }),
-        ...(sending
+        ...(accountSending && accountSender
           ? {
-              EMAIL_FROM: sending.enabled.pipe(
-                Output.map((enabled) => (enabled ? from : "")),
+              EMAIL_FROM: accountSending.enabled.pipe(
+                Output.map((enabled) => (enabled ? accountSender : "")),
               ),
               ACCOUNT_EMAIL: Cloudflare.Email.SendEmail("AccountEmail", {
-                allowedSenderAddresses: [from],
+                allowedSenderAddresses: [accountSender],
               }),
             }
           : {}),

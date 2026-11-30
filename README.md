@@ -279,7 +279,7 @@ Ordinary restarts reuse the current data, including local edits. A successful pu
 
 ## Cloudflare production
 
-Orumai uses the existing `OneApp/production` stage and `omurai` Worker to serve `app.dpeek.com`. The former `OneApp/preview` stage was retired after the cutover.
+The `OneApp/production` stage serves `https://omurai.app` and `https://app.dpeek.com` from the same `omurai` Worker, with shared production accounts and data. Browser cookies are scoped to each hostname, so sign in on each one you use. The former `OneApp/preview` stage was retired after the cutover.
 
 The Alchemy stack deploys the Foldkit web app and Effect API to one Worker. It creates a D1 database per stage, applies the committed Drizzle migrations, and provisions the owner through Yielded Auth.
 
@@ -301,19 +301,21 @@ bun --env-file=.env.production scripts/alchemy.ts logs --stage production --reso
 
 For a new Cloudflare account, provision the remote store once with `bun --env-file=.env.production scripts/alchemy.ts state bootstrap` before CI deployment. CI needs access to the state-store Worker and Secrets Store in addition to the application resources; set `CI=true` so missing state infrastructure fails rather than being provisioned implicitly. [Alchemy’s state-store documentation](https://alchemy.run/state-store/) describes credentials and bootstrap behavior.
 
-The main deployment uses `APP_DOMAIN=app.dpeek.com`. Alchemy attaches the hostname to the Worker, and Cloudflare manages DNS and TLS. Stages with a custom domain serve traffic on that domain. Stages without one use their `workers.dev` URL.
+Alchemy attaches both production hostnames as Custom Domains, and Cloudflare manages DNS and TLS. The `omurai.app` and `dpeek.com` zones must be active in the production Cloudflare account. For other stages, set `APP_DOMAIN` to attach a custom hostname or leave it unset to use the stage's `workers.dev` URL. [Cloudflare Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
 Set `ONEAPP_EXTERNAL_AUTH_SECRETS=true` for an existing Worker whose `AUTH_SECRET` and `MCP_OAUTH_SECRET` bindings are managed directly in Cloudflare. This keeps their values out of the deployment environment.
 
-Set `ACCOUNT_EMAIL_ZONE_ID` to the Cloudflare DNS zone ID that owns `APP_DOMAIN` to enable account email. Alchemy onboards that hostname for Email Sending and the Worker sends from `accounts@APP_DOMAIN`. Leave this setting unset on preview deployments that should not send mail.
+Alchemy onboards `omurai.app` for Cloudflare Email Sending and limits the production account binding to `team@omurai.app`. Invitations, password resets, verification codes, and account change emails use this sender. Invitation and reset links use the hostname where they were requested. For a non-production stage, set `ACCOUNT_EMAIL_ZONE_ID` to the Cloudflare zone ID for its `APP_DOMAIN` to enable account email from `accounts@APP_DOMAIN`. [Cloudflare Email Sending setup](https://developers.cloudflare.com/email-service/get-started/send-emails/)
 
 The production stack configures an Email Routing catch-all for each of `dpeek.com`, `orumai.app`, and `winterpeek.com`. Each catch-all points to `omurai`. The stack removes the apex null MX for `winterpeek.com` before Cloudflare provisions the Email Routing MX records.
 
-Before cutover, inspect the token selected in **Workers & Pages → omurai → Settings → Builds → API token**. Preserve its deployment permissions and grant **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across all zones in the production account. Use that Workers Builds credential to verify the cutover. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+The production Workers Builds token needs access to both Custom Domain zones and to Email Sending on `omurai.app` and `dpeek.com`. The Email Routing setup also uses **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across the production mail zones. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
-The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, the instance owner can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `team@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. The instance owner can open their mailboxes from Mail or Mail settings.
+The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, the instance owner can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `orders@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. The instance owner can open their mailboxes from Mail or Mail settings.
 
-The outbound identity `mail@dpeek.com` belongs to Personal independently of inbound rules. Production uses the `dpeek.com` zone ID in `ACCOUNT_EMAIL_ZONE_ID` for Email Sending. Outbound mailbox mail becomes available once Cloudflare verifies the sending domain. Account email continues to use `accounts@APP_DOMAIN`.
+The outbound identity `mail@dpeek.com` belongs to Personal independently of inbound rules. Alchemy onboards it for Email Sending in the `dpeek.com` zone with a dedicated mailbox binding. Outbound mailbox mail becomes available once Cloudflare verifies the sending domain.
+
+After the production build, open `/app` over HTTPS and sign in on both hostnames. Check that both sessions see the same workspace data. Use test recipients to verify that invitations and password resets arrive from `team@omurai.app` and that their links open on the requesting hostname and can be redeemed. Confirm the From address on verification codes and email change messages. Send a message from Personal to confirm delivery from `mail@dpeek.com`.
 
 Confirm all intended production recipients have explicit rules before cutover. After the build, verify the catch-all and apex MX records on all three domains. Send test mail to two exact addresses on the same domain that point to different mailboxes and open both mailboxes in Mail. Send to an unassigned `dpeek.com` address and check that the Worker rejects it and Personal receives no message. Confirm the edited address and destination persist after the next build and that a deleted address still rejects mail.
 
