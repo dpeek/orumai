@@ -290,11 +290,25 @@ const writeJson = (
   headers: { "content-type": "application/json", "x-effect-auth-csrf": "1" },
   body: JSON.stringify(value),
 });
-const FocusRetryTarget = Command.define("FocusFileRetryTarget", {
+const fileHeaderSelector = ".files-workspace > .workspace-header";
+const FocusFileHeader = Command.define("FocusFileHeader", {
   messages: [Message.FocusUpdated],
-  execute: focus(".files-workspace > .workspace-header", {
+  execute: focus(fileHeaderSelector, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+});
+const FocusDeleteTrigger = Command.define("FocusFileDeleteTrigger", {
+  messages: [Message.FocusUpdated],
+  execute: focus(
+    `button[aria-controls="${fileDeleteDialogId}"]:not(:disabled)`,
+    {
+      preventScroll: true,
+    },
+  ).pipe(
+    Effect.catch(() => focus(fileHeaderSelector, { preventScroll: true })),
+    Effect.ignore,
+    Effect.as(Message.FocusUpdated()),
+  ),
 });
 const FocusRenameButton = Command.define("FocusRenameFileButton", {
   messages: [Message.FocusUpdated],
@@ -846,16 +860,20 @@ const transition = (
                 editingRawMarkdown: false,
                 documentLoadFailed: null,
               };
-        return refresh || !next.index
-          ? start(next, { _tag: "Load" })
-          : { model: next };
+        if (refresh || !next.index) return start(next, { _tag: "Load" });
+        return {
+          model: next,
+          ...(id === null && model.selectedId && !selectedFile(model)
+            ? { commands: [FocusFileHeader()] }
+            : {}),
+        };
       },
       Retried: () => {
         if (model.documentLoadFailed)
           return { model: { ...model, documentLoadFailed: null } };
         const result = start(model, { _tag: "Load" });
         return result.commands
-          ? { ...result, commands: [FocusRetryTarget(), ...result.commands] }
+          ? { ...result, commands: [FocusFileHeader(), ...result.commands] }
           : result;
       },
       RefreshRequested: () => ({
@@ -1168,14 +1186,21 @@ const transition = (
           result.model.deleteDialog.isOpen
         )
           return result;
-        return {
+        const closed = {
           ...result,
           model: { ...result.model, deletion: null },
-          ...(model.deletion?.completed &&
-          model.deletion.id === model.selectedId
-            ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
-            : {}),
         };
+        const { deletion } = model;
+        if (!deletion || deletion.id !== model.selectedId) return closed;
+        return deletion.completed
+          ? {
+              ...closed,
+              outMessage: OutMessage.OpenList({ mode: "replace" }),
+            }
+          : {
+              ...closed,
+              commands: [...(closed.commands ?? []), FocusDeleteTrigger()],
+            };
       },
       Deleted: ({ id }) => {
         const documents = { ...model.documents };

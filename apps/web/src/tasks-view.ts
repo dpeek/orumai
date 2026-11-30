@@ -642,61 +642,24 @@ const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const savingTask = !!deletion && saving(model.edits[deletion.id]);
   const task = selectedTask(model);
   const changed = !!deletion && task?.revision !== deletion.revision;
-  return Dialog.view(
+  return Dialog.deleteConfirmation(
     {
       model: deleteDialog,
       title: "Delete task?",
-      alertDescription: `“${deletion?.title ?? ""}” and its screenshots will be permanently deleted.`,
+      description: `“${deletion?.title ?? ""}” and its screenshots will be permanently deleted.`,
+      confirmLabel: "Delete task",
+      pending,
+      disabled: changed || savingTask,
+      error: deletion?.completed
+        ? null
+        : (deletion?.error ??
+          (changed
+            ? task
+              ? deleteConflictMessage
+              : "This task has been deleted."
+            : null)),
+      onConfirm: Message.ConfirmedDelete(),
       toParentMessage: toDeleteDialogMessage,
-      content: (initialFocus) =>
-        h.div(
-          [],
-          [
-            alert(
-              {
-                message: deletion?.completed
-                  ? null
-                  : (deletion?.error ??
-                    (changed
-                      ? task
-                        ? deleteConflictMessage
-                        : "This task has been deleted."
-                      : null)),
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: pending,
-                    attributes: initialFocus,
-                    onClick: toDeleteDialogMessage(
-                      Dialog.Message.RequestedClose(),
-                    ),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    variant: "destructive",
-                    disabled: pending || changed || savingTask,
-                    focusableWhenDisabled: pending,
-                    attributes: [h.AriaBusy(pending)],
-                    onClick: Message.ConfirmedDelete(),
-                    children: [pending ? "Deleting…" : "Delete task"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
     },
     h,
   );

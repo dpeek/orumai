@@ -2,7 +2,8 @@ import { Dialog } from "@foldkit/ui";
 import * as stylex from "@stylexjs/stylex";
 import { Predicate } from "effect";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
-import { buttonClassName } from "./button.ts";
+import { alert } from "./alert.ts";
+import { button, buttonClassName } from "./button.ts";
 import { outlineIcon } from "./icons.ts";
 import { controls } from "./tokens.stylex.ts";
 
@@ -261,3 +262,69 @@ export const view = <ParentMessage>(
     toParentMessage: props.toParentMessage,
   });
 };
+
+export const deleteConfirmation = <ParentMessage>(
+  props: Readonly<{
+    model: typeof Model.Type;
+    title: string;
+    description: string;
+    confirmLabel: string;
+    pending: boolean;
+    disabled: boolean;
+    error: string | null;
+    onConfirm: ParentMessage;
+    toParentMessage: (message: typeof Message.Type) => ParentMessage;
+  }>,
+  h: HtmlBuilder<ParentMessage>,
+): Html =>
+  view(
+    {
+      model: props.model,
+      title: props.title,
+      alertDescription: props.description,
+      toParentMessage: props.toParentMessage,
+      content: (initialFocus) =>
+        h.div(
+          [],
+          [
+            alert(
+              {
+                message: props.error,
+                severity: "error",
+                announcement: "alert",
+              },
+              h,
+            ),
+            footer(
+              [
+                button(
+                  {
+                    variant: "outline",
+                    disabled: props.pending,
+                    attributes: initialFocus,
+                    onClick: props.toParentMessage(Message.RequestedClose()),
+                    children: ["Cancel"],
+                  },
+                  h,
+                ),
+                button(
+                  {
+                    variant: "destructive",
+                    disabled: props.pending || props.disabled,
+                    focusableWhenDisabled: props.pending,
+                    attributes: [h.AriaBusy(props.pending)],
+                    onClick: props.onConfirm,
+                    children: [
+                      props.pending ? "Deleting…" : props.confirmLabel,
+                    ],
+                  },
+                  h,
+                ),
+              ],
+              h,
+            ),
+          ],
+        ),
+    },
+    h,
+  );

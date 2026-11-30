@@ -165,58 +165,21 @@ const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const pending = model.request?.operation._tag === "Delete";
   const file = selectedFile(model);
   const stale = !!deletion && deletion.revision !== file?.revision;
-  return Dialog.view(
+  return Dialog.deleteConfirmation(
     {
       model: model.deleteDialog,
       title: "Delete file?",
-      alertDescription: `“${deletion?.name ?? ""}” will be permanently deleted${file?.authored ? " along with its images" : ""}.`,
+      description: `“${deletion?.name ?? ""}” will be permanently deleted${file?.authored ? " along with its images" : ""}.`,
+      confirmLabel: "Delete file",
+      pending,
+      disabled: stale,
+      error: deletion?.completed
+        ? null
+        : stale
+          ? "This file changed elsewhere. Close this dialog and review the latest version before deleting."
+          : (deletion?.error ?? null),
+      onConfirm: Message.ConfirmedDelete(),
       toParentMessage: toDeleteDialogMessage,
-      content: (initialFocus) =>
-        h.div(
-          [],
-          [
-            alert(
-              {
-                message: deletion?.completed
-                  ? null
-                  : stale
-                    ? "This file changed elsewhere. Close this dialog and review the latest version before deleting."
-                    : (deletion?.error ?? null),
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: pending,
-                    attributes: initialFocus,
-                    onClick: toDeleteDialogMessage(
-                      Dialog.Message.RequestedClose(),
-                    ),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    variant: "destructive",
-                    disabled: pending || stale,
-                    focusableWhenDisabled: pending,
-                    attributes: [h.AriaBusy(pending)],
-                    onClick: Message.ConfirmedDelete(),
-                    children: [pending ? "Deleting…" : "Delete file"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
     },
     h,
   );
