@@ -72,10 +72,9 @@ export const describeRawMail = (
   };
 };
 
-export const describeStoredRawMail = async (
+export const readStoredRawHeaders = async (
   bucket: R2Bucket,
   object: R2Object,
-  folder: MailFolder,
 ) => {
   const raw = await bucket.get(object.key, {
     range: {
@@ -84,9 +83,14 @@ export const describeStoredRawMail = async (
     },
   });
   if (!raw) return null;
-  return describeRawMail(
-    object,
-    await parseRawHeaders(new Uint8Array(await raw.arrayBuffer())),
-    folder,
-  );
+  return parseRawHeaders(new Uint8Array(await raw.arrayBuffer()));
+};
+
+export const describeStoredRawMail = async (
+  bucket: R2Bucket,
+  object: R2Object,
+  folder: MailFolder,
+) => {
+  const email = await readStoredRawHeaders(bucket, object);
+  return email ? describeRawMail(object, email, folder) : null;
 };

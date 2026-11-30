@@ -10,15 +10,14 @@ import { addressParser } from "postal-mime";
 import {
   describeOutgoingAttachments,
   describeAttachments,
-  mailMimeOptions,
   receivedMessageLimit,
 } from "./mail-attachments.ts";
 import { readMailMime } from "./mail-content.ts";
 import {
   describeRawMail,
   describeStoredRawMail,
-  parseRawHeaders,
   rawMailFormat,
+  readStoredRawHeaders,
 } from "./raw-mail.ts";
 import {
   buildReplyHeaders,
@@ -254,16 +253,8 @@ export const readSentReplyTarget = async (
   if (!object) return null;
   if (object.customMetadata?.format === rawMailFormat) {
     await object.body.cancel();
-    const header = await bucket.get(id, {
-      range: {
-        offset: 0,
-        length: Math.min(object.size, mailMimeOptions.maxHeadersSize),
-      },
-    });
-    if (!header) return null;
-    const email = await parseRawHeaders(
-      new Uint8Array(await header.arrayBuffer()),
-    );
+    const email = await readStoredRawHeaders(bucket, object);
+    if (!email) return null;
     const mail = describeRawMail(object, email, "sent");
     return {
       to: mail.to,
