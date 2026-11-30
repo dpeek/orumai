@@ -196,15 +196,8 @@ import { generateVAPIDKeys } from "web-push";
 
 const productionBindings = {
   APP_ORIGIN: "https://orumai.app",
-  APP_ALIAS_ORIGIN: "https://app.dpeek.com",
   EMAIL_FROM: "team@orumai.app",
 };
-const productionOrigins = [
-  productionBindings.APP_ORIGIN,
-  productionBindings.APP_ALIAS_ORIGIN,
-];
-const testOnHosts = (name: string, run: (origin: string) => Promise<void>) =>
-  it.each(productionOrigins)(name + " on %s", run, 20_000);
 
 it("serves the workspace shell for direct visits under /app", async () => {
   using sqlite = new Database(":memory:");
@@ -2262,26 +2255,18 @@ it("serves connection pages as private browser documents", async () => {
   }
 });
 
-testOnHosts("checks workspace socket origin", async (origin) => {
+it("checks workspace socket origin", async () => {
   using sqlite = new Database(":memory:");
-  const otherOrigin =
-    origin === productionBindings.APP_ORIGIN
-      ? productionBindings.APP_ALIAS_ORIGIN
-      : productionBindings.APP_ORIGIN;
   const accept = vi.fn(
     async (_url: string, _init: RequestInit) =>
       new Response(null, { status: 204 }),
   );
-  const { request, signIn, cookies } = await setup(
-    sqlite,
-    {
-      ...productionBindings,
-      INBOX_UPDATES: {
-        getByName: () => ({ fetch: accept }),
-      } as WorkerEnv["INBOX_UPDATES"],
-    },
-    origin,
-  );
+  const { origin, request, signIn, cookies } = await setup(sqlite, {
+    ...productionBindings,
+    INBOX_UPDATES: {
+      getByName: () => ({ fetch: accept }),
+    } as WorkerEnv["INBOX_UPDATES"],
+  });
   expect((await request("/app", {})).status).toBe(200);
   const cookie = cookies(await signIn(password));
   const headers = {
@@ -2295,7 +2280,7 @@ testOnHosts("checks workspace socket origin", async (origin) => {
   expect(
     (
       await request(workspaceEventsPath, {
-        headers: { ...headers, cookie, origin: otherOrigin },
+        headers: { ...headers, cookie, origin: "https://another.example" },
       })
     ).status,
   ).toBe(403);
@@ -3027,12 +3012,11 @@ it("allows the owner to delete and recover stored mail before automatic expiry",
   ).toBe(400);
 });
 
-testOnHosts("scopes CLI tokens and extension grants", async (origin) => {
+it("scopes CLI tokens and extension grants", async () => {
   using sqlite = new Database(":memory:");
-  const { call, request, signIn, cookies } = await setup(
+  const { call, request, signIn, cookies, origin } = await setup(
     sqlite,
     productionBindings,
-    origin,
   );
   const session = cookies(await signIn(password));
   const credential = (
@@ -3946,9 +3930,8 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
 const setupMcp = async (
   sqlite: Database,
   bindings?: Parameters<typeof setup>[1],
-  requestOrigin?: string,
 ) => {
-  const fixture = await setup(sqlite, bindings, requestOrigin);
+  const fixture = await setup(sqlite, bindings);
   const { call, request, signIn, cookies, origin } = fixture;
   const session = cookies(await signIn(password));
   const resource = `${origin}/mcp`;
@@ -4086,9 +4069,9 @@ const screenPilotPasswords = () => {
   return screening;
 };
 
-testOnHosts("redeems pilot invitations once", async (origin) => {
+it("redeems pilot invitations once", async () => {
   using sqlite = new Database(":memory:");
-  const fixture = await setupMcp(sqlite, productionBindings, origin);
+  const fixture = await setupMcp(sqlite, productionBindings);
   const { call, cookies, session, signIn, provision } = fixture;
   const expired = await invitePilot(fixture, "expired@example.net");
   sqlite.run(
@@ -4763,19 +4746,44 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
 
 it("issues MCP link scopes and exposes only the tools a grant authorises", async () => {
   using sqlite = new Database(":memory:");
-  const { request, resource, form, connect, names, useTool, listGrants } =
-    await setupMcp(sqlite);
+  const {
+    origin,
+    request,
+    resource,
+    form,
+    connect,
+    names,
+    useTool,
+    listGrants,
+  } = await setupMcp(sqlite, productionBindings);
 
   const challenge = await request("/mcp", { method: "POST" });
   expect(challenge.status).toBe(401);
   expect(challenge.headers.get("www-authenticate")).toContain(
+    `resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+  );
+  expect(challenge.headers.get("www-authenticate")).toContain(
     `scope="${defaultMcpScopes.join(" ")}"`,
   );
-  for (const path of [
-    "/.well-known/oauth-protected-resource/mcp",
-    mcpOAuth.paths.metadata,
-  ]) {
+  for (const [path, metadata] of [
+    [
+      "/.well-known/oauth-protected-resource/mcp",
+      {
+        resource,
+        authorization_servers: [origin],
+      },
+    ],
+    [
+      mcpOAuth.paths.metadata,
+      {
+        issuer: origin,
+        authorization_endpoint: `${origin}${mcpOAuth.paths.authorize}`,
+        token_endpoint: `${origin}${mcpOAuth.paths.token}`,
+      },
+    ],
+  ] as const) {
     expect(await (await request(path, {})).json()).toMatchObject({
+      ...metadata,
       scopes_supported: [
         ...defaultMcpScopes,
         mailReadScope,
@@ -7229,10 +7237,10 @@ it("stores the validated theme for the authenticated account across sessions", a
   });
 });
 
-testOnHosts("verifies email and changes passwords", async (origin) => {
+it("verifies email and changes passwords", async () => {
   using sqlite = new Database(":memory:");
   const { call, signIn, cookies, messages, from, setEmailAvailable } =
-    await setup(sqlite, productionBindings, origin);
+    await setup(sqlite, productionBindings);
   const newPassword = "example test password phrase";
   const signInResponse = await signIn(password);
   expect(signInResponse.status, await signInResponse.text()).toBe(200);
@@ -7320,12 +7328,11 @@ testOnHosts("verifies email and changes passwords", async (origin) => {
   }
 });
 
-testOnHosts("changes the sign-in address", async (origin) => {
+it("changes the sign-in address", async () => {
   using sqlite = new Database(":memory:");
   const { call, signIn, cookies, messages, provision, from } = await setup(
     sqlite,
     productionBindings,
-    origin,
   );
   const session = cookies(await signIn(password));
   const otherSession = cookies(await signIn(password));
@@ -7398,21 +7405,14 @@ testOnHosts("changes the sign-in address", async (origin) => {
   await expect(provision({ OWNER_EMAIL: email })).resolves.toEqual({
     ready: true,
   });
-  const otherOrigin = productionOrigins.find((host) => host !== origin)!;
-  const signedIn = await call(new URL("/api/auth/signIn", otherOrigin), {
-    payload: { email: newEmail, password },
-  });
+  const signedIn = await signIn(password, newEmail);
   expect(signedIn.status).toBe(200);
   const newSession = cookies(signedIn);
   expect(
-    await (
-      await call(new URL(linksPath, otherOrigin), undefined, newSession)
-    ).json(),
+    await (await call(linksPath, undefined, newSession)).json(),
   ).toMatchObject([{ url: savedUrl }]);
   expect(
-    await (
-      await call(new URL("/api/me", otherOrigin), undefined, newSession)
-    ).json(),
+    await (await call("/api/me", undefined, newSession)).json(),
   ).toMatchObject({
     id: "owner",
     email: newEmail,
@@ -7427,10 +7427,18 @@ testOnHosts("changes the sign-in address", async (origin) => {
   ).toEqual({ identifier_value: newEmail });
 });
 
-testOnHosts("redeems password reset links once", async (origin) => {
+it("redeems password reset links once", async () => {
   using sqlite = new Database(":memory:");
-  const { call, request, signIn, cookies, messages, awaitDeliveries, from } =
-    await setup(sqlite, productionBindings, origin);
+  const {
+    call,
+    request,
+    signIn,
+    cookies,
+    messages,
+    awaitDeliveries,
+    from,
+    origin,
+  } = await setup(sqlite, productionBindings);
   const session = cookies(await signIn(password));
   const otherSession = cookies(await signIn(password));
   const requestReset = (address = email) =>
@@ -7527,12 +7535,30 @@ testOnHosts("redeems password reset links once", async (origin) => {
   }
 });
 
-testOnHosts("binds Bitwarden Desktop tokens to its client", async (origin) => {
+it("serves Bitwarden configuration for the canonical production origin", async () => {
   using sqlite = new Database(":memory:");
-  const { request, signIn, cookies } = await setup(
+  const { request, origin } = await setup(sqlite, productionBindings);
+  const config = await request("/api/config", {});
+  expect(config.status).toBe(200);
+  expect(await config.json()).toMatchObject({
+    server: { name: "Orumai", url: origin },
+    environment: {
+      vault: origin,
+      api: `${origin}/api`,
+      identity: `${origin}/identity`,
+      notifications: `${origin}/notifications`,
+    },
+  });
+  expect((await request("https://app.dpeek.com/api/config", {})).status).toBe(
+    403,
+  );
+});
+
+it("binds Bitwarden Desktop tokens to its client", async () => {
+  using sqlite = new Database(":memory:");
+  const { request, signIn, cookies, origin } = await setup(
     sqlite,
     productionBindings,
-    origin,
   );
   const cookie = cookies(await signIn(password));
   sqlite.run(

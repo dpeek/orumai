@@ -15,7 +15,6 @@ export const setupWorker = async (
     Pick<
       WorkerEnv,
       | "APP_ORIGIN"
-      | "APP_ALIAS_ORIGIN"
       | "EMAIL_FROM"
       | "INBOX_MESSAGES"
       | "INBOX_UPDATES"
@@ -32,7 +31,6 @@ export const setupWorker = async (
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },
-  requestOrigin = inbox?.APP_ORIGIN ?? "https://oneapp.example",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   for (const entry of Array.from(
@@ -149,6 +147,7 @@ export const setupWorker = async (
     AUTH_SECRET: env.AUTH_SECRET,
   });
 
+  const requestOrigin = env.APP_ORIGIN;
   const request = (path: string | URL, init: RequestInit) =>
     worker.fetch(new Request(new URL(path, requestOrigin), init), env, {
       waitUntil: (work) => deliveries.push(work),

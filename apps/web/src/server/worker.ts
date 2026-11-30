@@ -222,7 +222,7 @@ export default {
   },
   async fetch(
     request: Request,
-    bindings: WorkerEnv & {
+    env: WorkerEnv & {
       ASSETS?: { fetch(request: Request): Promise<Response> };
     },
     context?: { waitUntil(promise: Promise<unknown>): void },
@@ -230,11 +230,6 @@ export default {
     renderCompanyAvatar?: RenderCompanyAvatar,
   ): Promise<Response> {
     const url = new URL(request.url);
-    // Only a configured alias can override the origin used for CSRF and links.
-    const env =
-      url.origin === bindings.APP_ALIAS_ORIGIN
-        ? { ...bindings, APP_ORIGIN: url.origin }
-        : bindings;
     const path = url.pathname;
     const defer = (work: Promise<unknown>) => {
       if (context) context.waitUntil(work);

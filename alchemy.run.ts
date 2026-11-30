@@ -40,7 +40,6 @@ const ProfilePhotos = Cloudflare.R2.Bucket("ProfilePhotos", {
 const [primaryMailDomain, orumaiMailDomain, winterpeekMailDomain] = mailDomains;
 const inboxSenderAddress = `mail@${primaryMailDomain}`;
 const productionDomain = new URL(defaultServerUrl).hostname;
-const productionAlias = "app.dpeek.com";
 
 const resolveZoneId = (hostname: string) =>
   Effect.gen(function* () {
@@ -174,9 +173,7 @@ export const Web = Cloudflare.Worker(
         date: "2026-11-01",
         flags: ["nodejs_compat", "global_fetch_strictly_public"],
       },
-      domain: production
-        ? { name: productionDomain, aliases: [productionAlias] }
-        : hostname,
+      domain: hostname,
       workersDev: { enabled: hostname === undefined, previewsEnabled: false },
       observability: {
         enabled: true,
@@ -210,9 +207,6 @@ export const Web = Cloudflare.Worker(
         PROFILE_PHOTOS: ProfilePhotos,
         INBOX_UPDATES: Cloudflare.DurableObject<InboxUpdates>("InboxUpdates"),
         APP_ORIGIN: Cloudflare.Worker.URL,
-        ...(production
-          ? { APP_ALIAS_ORIGIN: `https://${productionAlias}` }
-          : {}),
         BITWARDEN_ICON_LIMIT: Cloudflare.RateLimit("BitwardenIconLimit", {
           namespaceId: 1004,
           simple: { limit: 300, period: 60 },

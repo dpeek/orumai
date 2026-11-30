@@ -19,7 +19,7 @@ it("escapes consent metadata and preserves the approval form", () => {
     clientId: "https://chatgpt.com/oauth/codex/client.json",
     registered: false,
     subjectId: Schema.SubjectId.make("owner"),
-    resource: "https://app.dpeek.com/mcp",
+    resource: "https://orumai.app/mcp",
     scopes: [
       linksReadScope,
       linksWriteScope,
