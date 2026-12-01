@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { generateRequestDetails } from "web-push";
 import { mailMessagePage } from "../inbox-contract.ts";
 import { isPushEndpoint } from "../push-contract.ts";
+import { defaultMailboxId } from "./mailbox.ts";
 import { activePushSubscription, pushLifetimeMs } from "./push-store.ts";
 
 export type PushEnv = {
@@ -118,11 +119,13 @@ export const deliverMailPush = async (
     const subscription = await db
       .prepare(
         `SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
-      JOIN mail_index_messages m ON m.mailbox_id = p.mailbox_id AND m.id = ?
-      WHERE p.id = ? AND p.mailbox_id = ? AND m.deleted = 0 AND m.unread = 1
+      JOIN mailboxes b ON b.owner_account_id = p.account_id AND b.id = ?1
+      JOIN mail_index_messages m ON m.mailbox_id = b.id AND m.id = ?2
+      WHERE p.id = ?3 AND p.mailbox_id IN (b.id, '${defaultMailboxId}')
+        AND m.deleted = 0 AND m.unread = 1
         AND ${activePushSubscription}`,
       )
-      .bind(job.message_id, job.subscription_id, job.mailbox_id, now, now)
+      .bind(job.mailbox_id, job.message_id, job.subscription_id, now, now)
       .first<PushSubscription>();
     if (!subscription) {
       await complete();

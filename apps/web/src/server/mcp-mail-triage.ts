@@ -27,7 +27,7 @@ type MailStore = Pick<WorkerEnv, "INBOX_UPDATES"> & { DB: MailDatabase };
 export const registerMailTriageTools = (
   server: McpServer,
   origin: string,
-  ownedMailStore: () => Promise<MailStore>,
+  ownedMailStore: (messageId: string) => Promise<MailStore>,
   defer: (work: Promise<unknown>) => void,
 ) => {
   const url = (id: string) => new URL(mailMessageLink(id), origin).href;
@@ -45,7 +45,7 @@ export const registerMailTriageTools = (
     },
     ({ messageId, read }) =>
       runTool("Could not change the mail read state.", async () => {
-        const store = await ownedMailStore();
+        const store = await ownedMailStore(messageId);
         const update = await setInboxUnread(store.DB, messageId, !read);
         if (update === "missing") return toolFailure("Mail message not found.");
         if (update === "changed") defer(notifyInbox(store));
@@ -66,7 +66,7 @@ export const registerMailTriageTools = (
     },
     ({ latestIncomingId, archived }) =>
       runTool("Could not change the mail archive state.", async () => {
-        const store = await ownedMailStore();
+        const store = await ownedMailStore(latestIncomingId);
         const update = await setThreadArchived(
           store.DB,
           latestIncomingId,

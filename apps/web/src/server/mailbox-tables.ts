@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
@@ -43,7 +44,9 @@ export const mailInboundRoutes = sqliteTable(
       .notNull()
       .references(() => mailboxes.id),
   },
-  (table) => [index("mail_inbound_routes_mailbox").on(table.mailboxId)],
+  (table) => [
+    uniqueIndex("mail_inbound_routes_one_address").on(table.mailboxId),
+  ],
 );
 
 // Retained during the Worker rollout so the previous version can still
@@ -54,3 +57,19 @@ export const mailDomainRoutes = sqliteTable("mail_domain_routes", {
     .notNull()
     .references(() => mailboxes.id),
 });
+
+export const mailboxGrants = sqliteTable(
+  "mailbox_grants",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    mailboxId: text("mailbox_id")
+      .notNull()
+      .references(() => mailboxes.id, { onDelete: "cascade" }),
+    canRead: integer("can_read", { mode: "boolean" }).notNull(),
+    canSendAs: integer("can_send_as", { mode: "boolean" }).notNull(),
+    canManage: integer("can_manage", { mode: "boolean" }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.mailboxId] })],
+);

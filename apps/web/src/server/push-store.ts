@@ -1,5 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import type { MailDatabase } from "./mailbox.ts";
+import { defaultMailboxId, type MailDatabase } from "./mailbox.ts";
 
 export const pushLifetimeMs = 24 * 60 * 60 * 1000;
 // Checked both when enqueueing and immediately before sending. A revoked or
@@ -23,8 +23,10 @@ export const enqueueMailPush = (
     .prepare(
       `INSERT OR IGNORE INTO mail_push_outbox
     (mailbox_id, message_id, subscription_id, created_at, next_attempt_at)
-    SELECT p.mailbox_id, ?, p.id, ?, ? FROM push_subscriptions p
-    WHERE p.mailbox_id = ? AND p.created_at <= ? AND ? > ? AND ${activePushSubscription}`,
+    SELECT b.id, ?, p.id, ?, ? FROM push_subscriptions p
+    JOIN mailboxes b ON b.id = ? AND b.owner_account_id = p.account_id
+    WHERE p.mailbox_id IN (b.id, '${defaultMailboxId}')
+      AND p.created_at <= ? AND ? > ? AND ${activePushSubscription}`,
     )
     .bind(
       id,

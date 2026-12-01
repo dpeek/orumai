@@ -1,6 +1,7 @@
 export {
   mailboxes,
   mailboxAddresses,
+  mailboxGrants,
   mailInboundRoutes,
   mailDomainRoutes,
 } from "./mailbox-tables.ts";

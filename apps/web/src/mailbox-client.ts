@@ -1,15 +1,11 @@
-import {
-  defaultMailboxId,
-  mailboxParameter,
-  mailboxUrl,
-} from "./mail-settings-contract.ts";
+import { mailboxParameter, mailboxUrl } from "./mail-settings-contract.ts";
 
 export const mailboxFromSearch = (search: string) =>
-  new URLSearchParams(search).get(mailboxParameter) ?? defaultMailboxId;
+  new URLSearchParams(search).get(mailboxParameter);
 
 export const selectedMailbox = () =>
   typeof window === "undefined"
-    ? defaultMailboxId
+    ? null
     : mailboxFromSearch(window.location.search);
 
 export const selectedMailboxUrl = (path: string) =>

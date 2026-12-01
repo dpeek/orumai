@@ -74,7 +74,8 @@ export const registerMailSendTools = (
   server: McpServer,
   origin: string,
   ownerId: string,
-  ownedMailStore: () => Promise<MailStore>,
+  ownedMailStore: (messageId?: string) => Promise<MailStore>,
+  mailboxIds: () => Promise<string[]>,
   defer: (work: Promise<unknown>) => void,
 ) => {
   const present = (delivery: MailDelivery) => {
@@ -148,7 +149,7 @@ export const registerMailSendTools = (
       const existing = await previous();
       if (existing) return replay(existing);
 
-      const identities = await mailboxIdentities(DB);
+      const identities = await mailboxIdentities(DB, await mailboxIds());
       const allowedFrom = mailboxSendAddress(
         store.INBOX_EMAIL_FROM,
         identities,
@@ -161,15 +162,18 @@ export const registerMailSendTools = (
       if (!sender)
         return toolFailure("Sending is unavailable for this mailbox.");
 
+      const deliveryStore = isReply
+        ? await ownedMailStore(args.messageId)
+        : store;
       let draft: typeof InboxDraft.Type;
       let reply: SentReply | undefined;
       let completeThrough: string | undefined;
       if (isReply) {
         const { messageId, mode } = args;
-        const target = (await hiddenMail(DB, messageId))
+        const target = (await hiddenMail(deliveryStore.DB, messageId))
           ? null
           : await readReplyTarget(
-              store,
+              deliveryStore,
               messageId,
               identities.map(({ address }) => address),
             );
@@ -222,7 +226,7 @@ export const registerMailSendTools = (
               ? await Effect.runPromise(
                   sendDraft(
                     sender.binding,
-                    store,
+                    deliveryStore,
                     defer,
                     { ...draft, ...body, from: sender.from },
                     reply,

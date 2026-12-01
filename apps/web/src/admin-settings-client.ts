@@ -7,7 +7,7 @@ export const adminRequest = <A>(
   path: string,
   fallback: string,
   decode: (response: Response) => Promise<A>,
-  mutation?: { method: "POST" | "DELETE"; body?: object },
+  mutation?: { method: "POST" | "PUT" | "DELETE"; body?: object },
 ) =>
   Effect.tryPromise({
     try: async (signal) => {

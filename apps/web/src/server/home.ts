@@ -6,7 +6,7 @@ import {
 } from "../home-contract.ts";
 import { recentDocuments } from "./files-store.ts";
 import { unreadInboxConversations } from "./mail-index.ts";
-import { defaultMailboxId, mailDatabase } from "./mailbox.ts";
+import { defaultMailboxId, mailDatabase, ownedMailboxIds } from "./mailbox.ts";
 import { listTasks } from "./tasks-store.ts";
 
 const documentWindowMs = 14 * 24 * 60 * 60 * 1000;
@@ -50,6 +50,7 @@ export const readHome = async (
       return unreadInboxConversations(
         mailDatabase(db, defaultMailboxId),
         homeItemLimit,
+        await ownedMailboxIds(db, account),
       );
     }),
   ]);

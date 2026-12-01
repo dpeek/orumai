@@ -1,4 +1,4 @@
-import { mailboxSql, type MailDatabase } from "./mailbox.ts";
+import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
 import type {
   MailPeople,
   MailPerson,
@@ -68,17 +68,19 @@ export const withSenderAppearances = async <T extends { people?: MailPeople }>(
 export const setSenderAppearance = (
   db: MailDatabase,
   { address, mode }: typeof SenderAppearanceUpdate.Type,
+  ids?: readonly string[],
 ) =>
   mode === "auto"
     ? db
         .prepare(
-          `DELETE FROM mail_sender_avatars WHERE mailbox_id = ${mailboxSql(db)} AND address = ?`,
+          `DELETE FROM mail_sender_avatars WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ?`,
         )
         .bind(normalizePersonEmail(address))
         .run()
     : db
         .prepare(
-          `INSERT INTO mail_sender_avatars (mailbox_id, address, kind) VALUES (${mailboxSql(db)}, ?, ?) ON CONFLICT(mailbox_id, address) DO UPDATE SET kind = excluded.kind`,
+          `INSERT INTO mail_sender_avatars (mailbox_id, address, kind)
+           SELECT id, ?, ? FROM mailboxes WHERE id IN ${mailScopeSql(db, ids)} ON CONFLICT(mailbox_id, address) DO UPDATE SET kind = excluded.kind`,
         )
         .bind(normalizePersonEmail(address), mode)
         .run();

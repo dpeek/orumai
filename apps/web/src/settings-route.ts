@@ -8,10 +8,10 @@ export const isLegacyAdminPath = (pathname: string) =>
 export const SettingsSection = Schema.Literals([
   "account",
   "notifications",
-  "mail",
   "clients",
   "teams",
   "tags",
+  "mail",
   "users",
   "invitations",
 ]);

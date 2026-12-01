@@ -8,6 +8,7 @@ import {
   defaultMailboxId,
   ensureDefaultMailbox,
   findMailbox,
+  indexedMessageMailbox,
   MailboxId,
   resolveMailRecipient,
   mailDatabase,
@@ -15,6 +16,8 @@ import {
   scopeMailStore,
   mailboxIdentities,
   mailboxSendAddress,
+  mailboxSetSql,
+  ownedMailboxIds,
 } from "./mailbox.ts";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import type { ForwardableEmailMessage } from "@cloudflare/workers-types";
@@ -40,7 +43,13 @@ import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
 import { homeApi, HomeSource } from "../home-contract.ts";
-import { inboxApiPath } from "../inbox-contract.ts";
+import {
+  inboxApiPath,
+  MailMessageId,
+  SentMessageId,
+  trashBatchApiPath,
+  TrashBatchId,
+} from "../inbox-contract.ts";
 import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
 import {
@@ -111,8 +120,35 @@ import {
   runnerSocketTokenHeader,
 } from "./workspace-events.ts";
 
-const requestedMailbox = (url: URL) =>
-  url.searchParams.get(mailboxParameter) ?? defaultMailboxId;
+const messageMailbox = async (
+  env: WorkerEnv,
+  ids: readonly string[],
+  id: string,
+) => {
+  const indexed = await indexedMessageMailbox(env.DB, ids, id);
+  if (indexed) return indexed.mailboxId;
+  const bucket = Schema.is(SentMessageId)(id)
+    ? env.SENT_MESSAGES
+    : env.INBOX_MESSAGES;
+  for (const mailboxId of ids) {
+    if (await mailboxBucket(bucket, mailboxId).head(id)) return mailboxId;
+  }
+  return defaultMailboxId;
+};
+
+const batchMailbox = async (
+  env: WorkerEnv,
+  ids: readonly string[],
+  batchId: string,
+) => {
+  const indexed = await env.DB.prepare(
+    `SELECT mailbox_id AS mailboxId FROM mail_index_messages
+     WHERE mailbox_id IN ${mailboxSetSql(ids)} AND trash_batch = ? LIMIT 1`,
+  )
+    .bind(batchId)
+    .first<{ mailboxId: string }>();
+  return indexed?.mailboxId ?? defaultMailboxId;
+};
 
 const health = HttpRouter.add(
   "GET",
@@ -564,39 +600,59 @@ export default {
             headers: privateHeaders,
           },
         );
-      const mailboxId = requestedMailbox(url);
+      const requested = url.searchParams.get(mailboxParameter);
       if (
         session.subjectId !== ownerId ||
-        !(await browserMailbox(mailboxId, session.subjectId))
+        !(await browserMailbox(
+          requested ?? defaultMailboxId,
+          session.subjectId,
+        ))
       )
         return Response.json(
           { error: "Select a mailbox you own." },
-          {
-            status: 403,
-            headers: privateHeaders,
-          },
+          { status: 403, headers: privateHeaders },
         );
-      const store = scopeMailStore(env, mailboxId);
-      const identities = await mailboxIdentities(store.DB);
+      const ids =
+        requested === null
+          ? await ownedMailboxIds(env.DB, session.subjectId)
+          : [requested];
+      const primary = requested ?? defaultMailboxId;
+      const identities = await mailboxIdentities(
+        mailDatabase(env.DB, primary),
+        ids,
+      );
+      const sender = mailboxSendAddress(env.INBOX_EMAIL_FROM, identities);
+      const mailboxAddresses = identities.map(({ address }) => address);
+      const receivingAddress =
+        identities.find(
+          ({ canReceive, canSend }) => canReceive === 1 && canSend === 1,
+        )?.address ??
+        identities.find(({ canReceive }) => canReceive === 1)?.address;
+      const storeFor = (id: string) => ({
+        ...scopeMailStore(env, id),
+        accountId: session.subjectId,
+        INBOX_EMAIL_FROM: sender,
+        receivingAddress,
+        mailboxAddresses,
+      });
+      const replyStore = async (id: string) =>
+        storeFor(await messageMailbox(env, ids, id));
+      let store = storeFor(primary);
+      if (ids.length > 1) {
+        const segments = path.slice(inboxApiPath.length + 1).split("/");
+        const id = segments.find(Schema.is(MailMessageId));
+        if (id) store = await replyStore(id);
+        else if (
+          path.startsWith(`${trashBatchApiPath}/`) &&
+          Schema.is(TrashBatchId)(segments[2])
+        )
+          store = storeFor(await batchMailbox(env, ids, segments[2]));
+      }
       mailRoutes = inboxRoutes(
         http,
-        {
-          ...store,
-          accountId: session.subjectId,
-          // Permission in the mailbox and support from the sending transport
-          // must both be present. Aliases never imply send-as permission.
-          INBOX_EMAIL_FROM: mailboxSendAddress(
-            env.INBOX_EMAIL_FROM,
-            identities,
-          ),
-          receivingAddress:
-            identities.find(
-              ({ canReceive, canSend }) => canReceive === 1 && canSend === 1,
-            )?.address ??
-            identities.find(({ canReceive }) => canReceive === 1)?.address,
-          mailboxAddresses: identities.map((identity) => identity.address),
-        },
+        store,
         defer,
+        ids.length > 1 ? { stores: ids.map(storeFor), replyStore } : undefined,
       );
     }
     const app = HttpRouter.toWebHandler(

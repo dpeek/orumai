@@ -1,4 +1,4 @@
-import { mailboxSql, type MailDatabase } from "./mailbox.ts";
+import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
 import type { R2Object, R2Bucket, R2Objects } from "@cloudflare/workers-types";
 import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -78,6 +78,7 @@ import {
   conversationCursor,
   inboxUnread,
   listConversations,
+  listIndexedFolder,
   readNoiseSenders,
   readThread,
   scanMail,
@@ -554,9 +555,13 @@ const deliverMail = Effect.fnUntraced(function* (
   });
 });
 
-const sendEmail = (env: InboxEnv, defer: (work: Promise<unknown>) => void) =>
+const sendEmail = (
+  defaultEnv: InboxEnv,
+  defer: (work: Promise<unknown>) => void,
+  replyStore?: (id: string) => Promise<InboxEnv>,
+) =>
   Effect.gen(function* () {
-    const sender = inboxSender(env);
+    const sender = inboxSender(defaultEnv);
     if (!sender)
       return yield* jsonError(503, "Sending is unavailable for this mailbox.");
     if (!(yield* isJsonRequest))
@@ -576,6 +581,11 @@ const sendEmail = (env: InboxEnv, defer: (work: Promise<unknown>) => void) =>
         400,
         "Enter valid recipients, a subject, and a message within the form limits.",
       );
+    const { replyToId, ...message } = draft.value;
+    const env =
+      replyToId && replyStore
+        ? yield* Effect.tryPromise(() => replyStore(replyToId))
+        : defaultEnv;
     if (
       !(yield* Effect.tryPromise(() =>
         sender.limit.limit({ key: env.accountId ?? ownerId }),
@@ -583,7 +593,6 @@ const sendEmail = (env: InboxEnv, defer: (work: Promise<unknown>) => void) =>
     )
       return yield* sendRateLimit();
 
-    const { replyToId, ...message } = draft.value;
     if (
       replyToId &&
       (yield* Effect.tryPromise(() => hiddenMail(env.DB, replyToId)))
@@ -664,7 +673,40 @@ export const inboxRoutes = (
   http: ReturnType<typeof authHttp>,
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
+  view?: {
+    stores: readonly InboxEnv[];
+    replyStore: (id: string) => Promise<InboxEnv>;
+  },
 ) => {
+  const stores = view?.stores ?? [env];
+  const ids = view?.stores.map(({ DB }) => DB.mailboxId);
+  const syncView = async (requirePeople = false) => {
+    const indexing = await Promise.all(
+      stores.map((store) => syncMailIndex(store, false, requirePeople)),
+    );
+    return indexing.some(Boolean);
+  };
+  const viewBodyPreviews = async <
+    T extends { id: string; mailboxId: string; lastMessageId?: string },
+  >(
+    messages: readonly T[],
+  ) => {
+    if (!view) return withBodyPreviews(env, messages);
+    const previews = await Promise.all(
+      stores.map(async (store) => {
+        const rows = messages.filter(
+          ({ mailboxId }) => mailboxId === store.DB.mailboxId,
+        );
+        const enriched = await withBodyPreviews(store, rows);
+        return new Map(rows.map((row, index) => [row, enriched[index]!]));
+      }),
+    );
+    const byMailbox = new Map(
+      stores.map(({ DB }, index) => [DB.mailboxId, previews[index]!]),
+    );
+    return messages.map((row) => byMailbox.get(row.mailboxId)?.get(row) ?? row);
+  };
+
   const list = (folder: MailFolder) =>
     Effect.gen(function* () {
       const query = yield* listQuery.pipe(Effect.option);
@@ -675,6 +717,49 @@ export const inboxRoutes = (
         address: env.receivingAddress ?? null,
         ...(sender ? { sender: sender.from } : {}),
       };
+      if (ids) {
+        const cursor = conversationCursor(
+          query.value.cursor,
+          folder === "sent" ? "all" : "inbox",
+        );
+        if (!cursor) return yield* jsonError(400, "Invalid page cursor");
+        const indexing = yield* Effect.tryPromise(() => syncView());
+        const page = yield* Effect.tryPromise(() =>
+          listIndexedFolder(env.DB, ids, folder, cursor),
+        );
+        const common = {
+          cursor: page.cursor,
+          ...mailbox,
+          ...(indexing ? { indexing } : {}),
+        };
+        if (folder === "sent") {
+          const messages = yield* Effect.tryPromise(() =>
+            viewBodyPreviews(
+              page.messages.map(({ timestamp, bodyPreview, ...message }) => ({
+                ...message,
+                sentAt: timestamp,
+                ...(bodyPreview ? { bodyPreview } : {}),
+              })),
+            ),
+          );
+          return yield* HttpServerResponse.schemaJson(SentPage)(
+            { ...common, messages },
+            { headers: privateHeaders },
+          );
+        }
+        return yield* HttpServerResponse.schemaJson(InboxPage)(
+          {
+            ...common,
+            messages: page.messages.map(({ timestamp, id, from, subject }) => ({
+              id,
+              from,
+              subject,
+              receivedAt: timestamp,
+            })),
+          },
+          { headers: privateHeaders },
+        );
+      }
       if (folder === "sent") {
         const indexing = yield* Effect.tryPromise(() => syncMailIndex(env));
         const page = yield* Effect.tryPromise(async () => {
@@ -883,11 +968,11 @@ export const inboxRoutes = (
       return yield* jsonError(400, "Invalid read status");
     const { unread } = body.value;
     const result = yield* Effect.tryPromise(async () => {
-      const updated = await setInboxUnreadStatus(env.DB, id, unread);
+      const updated = await setInboxUnreadStatus(env.DB, id, unread, ids);
       if (updated) return updated;
       const thread = await loadConversation(env, id);
       return thread.messages.some((message) => message.id === id)
-        ? setInboxUnreadStatus(env.DB, id, unread)
+        ? setInboxUnreadStatus(env.DB, id, unread, ids)
         : null;
     });
     if (!result) return yield* notFound();
@@ -953,8 +1038,19 @@ export const inboxRoutes = (
       Effect.gen(function* () {
         return yield* http.protect(
           Effect.gen(function* () {
-            yield* Effect.tryPromise(() => emptyMailTrash(env)).pipe(
-              Effect.ensuring(Effect.sync(() => defer(notifyInbox(env)))),
+            yield* Effect.tryPromise(() =>
+              Promise.allSettled(
+                stores.map(async (store) => {
+                  try {
+                    await emptyMailTrash(store);
+                  } finally {
+                    defer(notifyInbox(store));
+                  }
+                }),
+              ).then((results) => {
+                if (results.some((result) => result.status === "rejected"))
+                  throw new Error("Could not empty all mailboxes");
+              }),
             );
             return HttpServerResponse.empty({
               status: 204,
@@ -989,7 +1085,9 @@ export const inboxRoutes = (
             return yield* jsonError(400, "Invalid page cursor");
           cursor = decoded.value;
         }
-        const page = yield* Effect.tryPromise(() => listTrash(env.DB, cursor));
+        const page = yield* Effect.tryPromise(() =>
+          listTrash(env.DB, cursor, ids),
+        );
         return yield* HttpServerResponse.schemaJson(ConversationPage)(
           {
             ...page,
@@ -1081,7 +1179,7 @@ export const inboxRoutes = (
           participants.map(({ address }) => address),
         ),
       ),
-      withBodyPreviews(env, page.messages),
+      viewBodyPreviews(page.messages),
     ]);
     const profiles = new Map(matches.map((match) => [match.email, match]));
     return {
@@ -1107,11 +1205,17 @@ export const inboxRoutes = (
       const requirePeople = Boolean(
         filters?.people.length || filters?.companies.length,
       );
-      const indexing = yield* Effect.tryPromise(() =>
-        syncMailIndex(env, false, requirePeople),
-      );
+      const indexing = yield* Effect.tryPromise(() => syncView(requirePeople));
       const page = yield* Effect.tryPromise(() =>
-        conversationPage(env.DB, cursor, view, filters, env.mailboxAddresses),
+        conversationPage(
+          env.DB,
+          cursor,
+          view,
+          filters,
+          env.mailboxAddresses,
+          undefined,
+          ids,
+        ),
       );
       const sender = inboxSender(env);
       return yield* HttpServerResponse.schemaJson(ConversationPage)(
@@ -1139,7 +1243,7 @@ export const inboxRoutes = (
     );
     if (rule._tag === "None")
       return yield* jsonError(400, "Invalid sender priority");
-    yield* Effect.tryPromise(() => setSenderRule(env.DB, rule.value));
+    yield* Effect.tryPromise(() => setSenderRule(env.DB, rule.value, ids));
     yield* Effect.sync(() => defer(notifyInbox(env)));
     return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
   });
@@ -1159,7 +1263,9 @@ export const inboxRoutes = (
     );
     if (body._tag === "None")
       return yield* jsonError(400, "Invalid sender appearance");
-    yield* Effect.tryPromise(() => setSenderAppearance(env.DB, body.value));
+    yield* Effect.tryPromise(() =>
+      setSenderAppearance(env.DB, body.value, ids),
+    );
     defer(notifyInbox(env));
     return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
   });
@@ -1189,10 +1295,8 @@ export const inboxRoutes = (
         const { since } = yield* HttpServerRequest.ParsedSearchParams;
         const row = yield* Effect.tryPromise(() =>
           env.DB.prepare(
-            "SELECT version FROM mail_changes WHERE mailbox_id = ?",
-          )
-            .bind(env.DB.mailboxId)
-            .first<{ version: number }>(),
+            `SELECT sum(version) AS version FROM mail_changes WHERE mailbox_id IN ${mailScopeSql(env.DB, ids)}`,
+          ).first<{ version: number }>(),
         );
         const version = row?.version ?? 0;
         return since === String(version)
@@ -1207,7 +1311,7 @@ export const inboxRoutes = (
       "GET",
       inboxUnreadPath,
       Effect.gen(function* () {
-        const unread = yield* Effect.tryPromise(() => inboxUnread(env.DB));
+        const unread = yield* Effect.tryPromise(() => inboxUnread(env.DB, ids));
         const sender = inboxSender(env);
         return yield* HttpServerResponse.schemaJson(InboxUnread)(
           { ...unread, ...(sender ? { sender: sender.from } : {}) },
@@ -1352,7 +1456,7 @@ export const inboxRoutes = (
       `${inboxApiPath}/:id/attachments/:part/preview`,
       readAttachment(true),
     ),
-    send(inboxSendPath, sendEmail(env, defer)),
+    send(inboxSendPath, sendEmail(env, defer, view?.replyStore)),
     send(`${inboxApiPath}/:id/reply`, sendInlineReply(env, defer)),
   );
 };

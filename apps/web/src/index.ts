@@ -1434,11 +1434,7 @@ const update = (
     GotInvitationSettingsMessage: ({ message }) =>
       foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
-    GotMailSettingsMessage: ({ message }) =>
-      message._tag === "SessionExpired" &&
-      MailSettings.isCurrentRequest(model.mailSettings, message.request)
-        ? update(model, Message.LoadedAccount({ account: null }))
-        : foldMailSettings(model, message),
+    GotMailSettingsMessage: ({ message }) => foldMailSettings(model, message),
     GotAccountSettingsMessage: ({ message }) => {
       const account = model.account;
       if (!account) return { model };

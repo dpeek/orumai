@@ -1,4 +1,9 @@
-import { mailboxSql, type MailDatabase } from "./mailbox.ts";
+import {
+  mailDatabase,
+  mailboxSql,
+  mailScopeSql,
+  type MailDatabase,
+} from "./mailbox.ts";
 import type { R2Bucket, R2Object } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import {
@@ -251,12 +256,15 @@ const sentIndexScan = "sent:people";
 const inboxUnreadMessages =
   "folder = 'inbox' AND deleted = 0 AND unread = 1 AND archived = 0";
 
-export const inboxUnread = async (db: MailDatabase) => {
+export const inboxUnread = async (
+  db: MailDatabase,
+  ids?: readonly string[],
+) => {
   const row = await db
     .prepare(
       `
     SELECT count(*) AS unreadCount FROM mail_index_messages
-    WHERE mailbox_id = ${mailboxSql(db)} AND ${inboxUnreadMessages}
+    WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND ${inboxUnreadMessages}
   `,
     )
     .first<{ unreadCount: number }>();
@@ -301,8 +309,10 @@ export const setInboxUnreadStatus = async (
   db: MailDatabase,
   id: string,
   unread: boolean,
+  ids?: readonly string[],
 ) => {
   const scope = mailboxSql(db);
+  const view = mailScopeSql(db, ids);
   const status = db
     .prepare(
       `WITH incoming AS (
@@ -314,9 +324,9 @@ export const setInboxUnreadStatus = async (
     )
     SELECT unread, (SELECT id FROM incoming LIMIT 1) AS latestIncomingId,
       (SELECT json_group_array(id) FROM incoming WHERE unread = 1) AS unreadIncomingIds,
-      (SELECT count(*) FROM mail_index_messages WHERE mailbox_id = ${scope}
+      (SELECT count(*) FROM mail_index_messages WHERE mailbox_id IN ${view}
         AND ${inboxUnreadMessages}) AS unreadCount,
-      coalesce((SELECT version FROM mail_changes WHERE mailbox_id = ${scope}), 0) AS version
+      coalesce((SELECT sum(version) FROM mail_changes WHERE mailbox_id IN ${view}), 0) AS version
     FROM incoming WHERE id = ?1`,
     )
     .bind(id);
@@ -465,11 +475,12 @@ export const mailIndexCoverage = async (db: MailDatabase) => {
 export const searchIndexedMail = async (
   db: MailDatabase,
   query: MailSearch,
+  ids?: readonly string[],
 ) => {
   if (hasEmptyContactFilter(query.contacts)) return [];
   const contact = contactFilterQuery(query.contacts);
   const bodyWords = query.bodyWords;
-  const scope = mailboxSql(db);
+  const scope = mailScopeSql(db, ids);
   // Use the longest query term to narrow the phrase check within this mailbox.
   const anchor = bodyWords?.reduce((longest, word) =>
     word.length > longest.length ? word : longest,
@@ -506,10 +517,10 @@ export const searchIndexedMail = async (
       ${
         bodyWords
           ? `, body_matches AS MATERIALIZED (
-        SELECT term.message_id
+        SELECT term.mailbox_id, term.message_id
         FROM mail_body_terms term
         JOIN mail_body_text body ON body.mailbox_id = term.mailbox_id AND body.message_id = term.message_id
-        WHERE term.mailbox_id = ${scope} AND term.term = ?8 AND instr(body.words, ?9) > 0
+        WHERE term.mailbox_id IN ${scope} AND term.term = ?8 AND instr(body.words, ?9) > 0
       )`
           : ""
       }
@@ -532,7 +543,7 @@ export const searchIndexedMail = async (
       FROM mail_index_messages m
       ${
         bodyWords
-          ? `JOIN body_matches matched ON matched.message_id = m.id
+          ? `JOIN body_matches matched ON matched.mailbox_id = m.mailbox_id AND matched.message_id = m.id
       JOIN mail_body_text body ON body.mailbox_id = m.mailbox_id AND body.message_id = m.id`
           : ""
       }
@@ -541,14 +552,14 @@ export const searchIndexedMail = async (
         WHERE ${inThread("member")} AND member.folder = 'inbox'
         ORDER BY member.timestamp DESC, member.id DESC LIMIT 1
       )
-      WHERE m.mailbox_id = ${scope} AND m.deleted = 0
+      WHERE m.mailbox_id IN ${scope} AND m.deleted = 0
         AND (?5 IS NULL OR (m.timestamp, m.id) < (?5, ?6))
         AND ${matchesMessage("m")}
         AND NOT EXISTS (
           SELECT 1 FROM mail_index_messages newer
           WHERE ${inThread("newer")} AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
             AND ${matchesMessage("newer")}
-            ${bodyWords ? "AND newer.id IN (SELECT message_id FROM body_matches)" : ""}
+            ${bodyWords ? "AND newer.id IN (SELECT message_id FROM body_matches WHERE mailbox_id = newer.mailbox_id)" : ""}
         )
         ${viewFilters[query.view]}
         ${query.status === "all" ? "" : `AND ${query.status === "read" ? "NOT " : ""}EXISTS (SELECT 1 ${unreadMembers})`}
@@ -618,6 +629,39 @@ export const searchIndexedMail = async (
   return matches;
 };
 
+export const listIndexedFolder = async (
+  db: MailDatabase,
+  ids: readonly string[],
+  folder: MailFolder,
+  cursor: MailCursor,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT id, mailbox_id AS mailboxId, sender AS "from", recipient AS "to",
+       subject, timestamp, body_preview AS bodyPreview
+     FROM mail_index_messages
+     WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND folder = ?1 AND deleted = 0
+       AND (?2 IS NULL OR (timestamp, id) < (?2, ?3))
+     ORDER BY timestamp DESC, id DESC LIMIT 21`,
+    )
+    .bind(folder, cursor.timestamp, cursor.id)
+    .all<{
+      id: string;
+      mailboxId: string;
+      from: string;
+      to: string;
+      subject: string;
+      timestamp: number;
+      bodyPreview: string | null;
+    }>();
+  const messages = results.slice(0, 20);
+  const last = messages.at(-1);
+  return {
+    messages,
+    cursor: last && results.length > 20 ? `${last.timestamp}/${last.id}` : null,
+  };
+};
+
 export const readIndexedMailMessage = async (db: MailDatabase, id: string) => {
   const row = await db
     .prepare(
@@ -677,12 +721,13 @@ const conversationPriority = (priority: string) =>
 export const unreadInboxConversations = async (
   db: MailDatabase,
   limit: number,
+  ids?: readonly string[],
 ) => {
   const { results } = await db
     .prepare(
       `SELECT m.id, m.subject, m.timestamp AS updatedAt
        FROM mail_index_messages m
-       WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
+       WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0
          AND ${incomingConversation("0")} AND ${conversationPriority("'signal'")}
          AND ${latestConversationMessage(true)}
          AND EXISTS (SELECT 1 ${unreadConversationMembers})
@@ -703,6 +748,7 @@ export const listConversations = async (
   filters?: MailFilters,
   mailboxAddresses: readonly string[] = [],
   anchor?: string,
+  ids?: readonly string[],
 ) => {
   const all = view === "all";
   const incoming = all ? "incoming" : "m";
@@ -715,7 +761,7 @@ export const listConversations = async (
   const statement = db.prepare(
     `
     WITH page_size(size) AS (VALUES (?3))
-    SELECT m.id, m.sender AS "from", m.timestamp AS sortAt,
+    SELECT m.id, m.mailbox_id AS mailboxId, m.sender AS "from", m.timestamp AS sortAt,
            ${all ? "incoming.id" : "m.id"} AS latestIncomingId,
            ${all ? "coalesce(incoming.archived, 0)" : "m.archived"} AS archived,
            ${indexedSender(incoming)} AS senderAddress,
@@ -738,7 +784,7 @@ export const listConversations = async (
     )`
         : ""
     }
-    WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0 ${all ? "" : `AND ${incomingConversation("?4")}`}
+    WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0 ${all ? "" : `AND ${incomingConversation("?4")}`}
       ${isInboxView(view) ? `AND ${conversationPriority("?5")}` : ""}
       AND (?1 IS NULL OR (m.timestamp, m.id) < (?1, ?2))
       AND ${latestConversationMessage(!all)}
@@ -747,7 +793,7 @@ export const listConversations = async (
       ${
         anchor
           ? `AND m.thread_id = (
-        SELECT thread_id FROM mail_index_messages WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 0
+        SELECT thread_id FROM mail_index_messages WHERE mailbox_id = m.mailbox_id AND id = ? AND deleted = 0
       )`
           : ""
       }
@@ -768,6 +814,7 @@ export const listConversations = async (
       .all<{
         id: string;
         from: string;
+        mailboxId: string;
         sortAt: number;
         latestIncomingId: string | null;
         archived: number;
@@ -805,11 +852,22 @@ export const listConversations = async (
     limit = 100;
   }
   const page = matches.slice(0, pageSize);
-  const rules = await senderAppearanceRules(
-    db,
-    page.flatMap(({ members }) =>
-      members.flatMap(({ people }) =>
-        people.sender ? [people.sender.address] : [],
+  const memberAddresses = new Map<string, string[]>();
+  for (const { row, members } of page) {
+    const addresses = memberAddresses.get(row.mailboxId) ?? [];
+    for (const { people } of members) {
+      if (people.sender) addresses.push(people.sender.address);
+    }
+    memberAddresses.set(row.mailboxId, addresses);
+  }
+  const rules = new Map(
+    await Promise.all(
+      [...memberAddresses].map(
+        async ([id, addresses]) =>
+          [
+            id,
+            await senderAppearanceRules(mailDatabase(db, id), addresses),
+          ] as const,
       ),
     ),
   );
@@ -821,7 +879,7 @@ export const listConversations = async (
       const rule = senderRule(senderAddress, senderPriority);
       const members = rawMembers.map((member) => ({
         ...member,
-        people: applySenderAppearance(member.people, rules),
+        people: applySenderAppearance(member.people, rules.get(row.mailboxId)!),
       }));
       const lastMessage = members.at(-1);
       const avatarMessage =
@@ -926,19 +984,21 @@ export const readNoiseSenders = async (db: MailDatabase) => {
 export const setSenderRule = (
   db: MailDatabase,
   { address, priority }: typeof SenderRule.Type,
+  ids?: readonly string[],
 ) => {
   const sender = normalizePersonEmail(address);
   return priority === "automatic"
     ? db
         .prepare(
-          `DELETE FROM mail_sender_rules WHERE mailbox_id = ${mailboxSql(db)} AND address = ?`,
+          `DELETE FROM mail_sender_rules WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ?`,
         )
         .bind(sender)
         .run()
     : db
         .prepare(
           `
-        INSERT INTO mail_sender_rules (mailbox_id, address, priority) VALUES (${mailboxSql(db)}, ?, ?)
+        INSERT INTO mail_sender_rules (mailbox_id, address, priority)
+        SELECT id, ?, ? FROM mailboxes WHERE id IN ${mailScopeSql(db, ids)}
         ON CONFLICT(mailbox_id, address) DO UPDATE SET priority = excluded.priority
       `,
         )

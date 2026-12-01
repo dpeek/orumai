@@ -10,6 +10,7 @@ import {
 } from "../account-invitation-contract.ts";
 import {
   inboundRoutesApiPath,
+  mailboxAssignmentsApiPath,
   mailboxesApiPath,
   mailboxUrl,
   mailSettingsApiPath,
@@ -4434,6 +4435,67 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
   ).toBe(403);
   expect((await api(owner, mailSettingsApiPath)).status).toBe(200);
 
+  const assignmentPath = mailboxAssignmentsApiPath(invitation.accountId);
+  const box = await json<{ id: string }>(
+    api(owner, mailboxesApiPath, "POST", {
+      name: "grant-fixture",
+      domain: "dpeek.com",
+    }),
+    201,
+  );
+  const grant = {
+    mailboxId: box.id,
+    canRead: true,
+    canSendAs: false,
+    canManage: false,
+  };
+  expect(
+    (
+      await api(pilot, mailboxesApiPath, "POST", {
+        name: "denied",
+        domain: "dpeek.com",
+      })
+    ).status,
+  ).toBe(403);
+  for (const method of ["GET", "POST", "PUT", "DELETE"])
+    expect(
+      (
+        await api(
+          pilot,
+          assignmentPath,
+          method,
+          method === "GET" ? undefined : grant,
+        )
+      ).status,
+    ).toBe(403);
+  expect(
+    (
+      await api(owner, assignmentPath, "POST", {
+        ...grant,
+        mailboxId: "personal",
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (await api(owner, assignmentPath, "POST", { ...grant, canSendAs: true }))
+      .status,
+  ).toBe(409);
+  expect((await api(owner, assignmentPath, "POST", grant)).status).toBe(200);
+  expect((await api(owner, assignmentPath, "POST", grant)).status).toBe(409);
+  const edited = { ...grant, canRead: false, canManage: true };
+  expect((await api(owner, assignmentPath, "PUT", edited)).status).toBe(200);
+  expect(await (await api(owner, assignmentPath)).json()).toMatchObject({
+    grants: [edited],
+  });
+  expect((await api(pilot, mailboxUrl(inboxApiPath, box.id))).status).toBe(403);
+  expect(
+    (await api(owner, assignmentPath, "DELETE", { mailboxId: box.id })).status,
+  ).toBe(204);
+  expect(await (await api(owner, assignmentPath)).json()).toMatchObject({
+    grants: [],
+  });
+  expect((await api(owner, assignmentPath, "PUT", edited)).status).toBe(409);
+
   const scopes = [
     tasksReadScope,
     tasksWriteScope,
@@ -6145,17 +6207,70 @@ it("finds older archived replies and cites scoped mail in a task without marking
   });
 });
 
-it("routes apex SMTP recipients to their mailboxes and sends from the primary address", async () => {
+it("splits legacy routes while retaining owner history, links, attachments, receipts and authorized sending", async () => {
   using sqlite = new Database(":memory:");
   const address = "mail@dpeek.com";
+  const second = "david@dpeek.com";
+  const historicalId =
+    "0-8199999999990-00000000-0000-4000-8000-000000000001.eml";
+  const rawHistory = [
+    "From: sender@example.net",
+    `To: ${address}`,
+    "Subject: Historical attachment",
+    "Message-ID: <history@example.net>",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="fixture"',
+    "",
+    "--fixture",
+    "Content-Type: text/plain",
+    "",
+    "Legacy mail",
+    "--fixture",
+    "Content-Type: application/octet-stream; name=notes.txt",
+    "Content-Disposition: attachment; filename=notes.txt",
+    "",
+    "Historical attachment bytes",
+    "--fixture--",
+    "",
+  ].join("\r\n");
+  const stored = new Map<
+    string,
+    {
+      bytes: ArrayBuffer;
+      uploaded: Date;
+      customMetadata: Record<string, string>;
+    }
+  >();
+  stored.set(historicalId, {
+    bytes: new TextEncoder().encode(rawHistory).buffer,
+    uploaded: new Date(1800000000000),
+    customMetadata: {},
+  });
+  const object = (key: string) => {
+    const row = stored.get(key);
+    if (!row) return null;
+    const response = new Response(row.bytes);
+    return {
+      ...row,
+      key,
+      size: row.bytes.byteLength,
+      body: response.body,
+      text: () => response.text(),
+      arrayBuffer: () => response.arrayBuffer(),
+    };
+  };
   const put = vi.fn(
     async (
       key: string,
-      raw: ReadableStream,
-      options: { customMetadata: { envelopeTo: string } },
+      raw: BodyInit,
+      options: { customMetadata: Record<string, string> },
     ) => {
-      await new Response(raw).arrayBuffer();
-      return { key, uploaded: new Date(), ...options };
+      stored.set(key, {
+        bytes: await new Response(raw).arrayBuffer(),
+        uploaded: new Date(),
+        customMetadata: options.customMetadata,
+      });
+      return object(key)!;
     },
   );
   const publish = vi.fn(async () => {});
@@ -6167,117 +6282,156 @@ it("routes apex SMTP recipients to their mailboxes and sends from the primary ad
   const send = vi.fn(async (_message: EmailMessageBuilder) => ({
     messageId: "<apex-routing@example.net>",
   }));
-  const { env, call, cookies, request, signIn } = await setup(sqlite, {
-    INBOX_MESSAGES: {
-      put,
-      get: async () => null,
-      list: async () => ({ objects: [], truncated: false }),
-    } as unknown as WorkerEnv["INBOX_MESSAGES"],
-    INBOX_UPDATES: {
-      getByName: inbox,
-    } as unknown as WorkerEnv["INBOX_UPDATES"],
-    INBOX_EMAIL_FROM: address,
-    INBOX_SEND: { send } as SendEmail,
-    INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
-    SENT_MESSAGES: {
-      put: async () => ({}),
-      list: async () => ({ objects: [], truncated: false }),
-    } as unknown as WorkerEnv["SENT_MESSAGES"],
-  });
+  const { env, call, cookies, request, signIn } = await setup(
+    sqlite,
+    {
+      INBOX_MESSAGES: {
+        put,
+        head: async (id: string) => object(id),
+        get: async (id: string) => object(id),
+        list: async () => ({ objects: [], truncated: false }),
+      } as unknown as WorkerEnv["INBOX_MESSAGES"],
+      INBOX_UPDATES: {
+        getByName: inbox,
+      } as unknown as WorkerEnv["INBOX_UPDATES"],
+      INBOX_EMAIL_FROM: address,
+      INBOX_SEND: { send } as SendEmail,
+      INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
+      SENT_MESSAGES: {
+        put: async () => ({}),
+        list: async () => ({ objects: [], truncated: false }),
+      } as unknown as WorkerEnv["SENT_MESSAGES"],
+    },
+    (legacy) => {
+      legacy.exec(`
+      INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('solo', 'owner', 'Solo');
+      INSERT INTO mail_sender_rules (mailbox_id, address, priority) VALUES ('personal', 'sender@example.net', 'signal');
+      INSERT INTO mail_inbound_routes (address, mailbox_id)
+        VALUES ('${address}', 'personal'), ('${second}', 'personal'), ('solo@orumai.app', 'solo');
+      INSERT INTO mail_index_messages (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp)
+        VALUES ('personal', '${historicalId}', 'legacy', 'inbox', 'sender@example.net',
+                '${address}', 'Historical attachment', 1800000000000);
+      INSERT INTO mail_index_keys (mailbox_id, identity, thread_id)
+        VALUES ('personal', 'mail:${historicalId}', 'legacy');
+      INSERT INTO mail_imports (mailbox_id, source_id, message_id, sha256, metadata)
+        VALUES ('personal', 'fixture-receipt', '${historicalId}', 'fixture-hash', '{}');
+    `);
+    },
+  );
   const session = cookies(await signIn(password));
   expect((await call(mailSettingsApiPath)).status).toBe(401);
   expect((await call(inboundRoutesApiPath, {})).status).toBe(401);
-  const readRules = async () =>
-    (await call(mailSettingsApiPath, undefined, session)).json();
-  expect(await readRules()).toMatchObject({ routes: [] });
-  expect(
-    await (await call(conversationsApiPath, undefined, session)).json(),
-  ).toMatchObject({ address: null, sender: address });
-  const created = await call(mailboxesApiPath, { name: "  Work  " }, session);
-  expect(created.status).toBe(201);
-  const work = (await created.json()) as { id: string; name: string };
-  expect(work.name).toBe("Work");
-  const create = (address: string, mailboxId: string) =>
-    call(inboundRoutesApiPath, { address, mailboxId }, session);
-  const change = (method: "PUT" | "DELETE", body: object) =>
-    request(inboundRoutesApiPath, {
-      method,
-      headers: {
-        "content-type": "application/json",
-        "x-effect-auth-csrf": "1",
-        origin: env.APP_ORIGIN,
-        cookie: session,
-      },
-      body: JSON.stringify(body),
-    });
-  const original = { address: "dispatch@dpeek.com", mailboxId: "personal" };
-  const updated = { address: "orders@orumai.app", mailboxId: work.id };
-  const deleted = { address: "deleted@winterpeek.com", mailboxId: work.id };
-  expect((await create(address, "personal")).status).toBe(201);
-  expect((await create("Existing@dpeek.com", "personal")).status).toBe(201);
-  expect((await create(original.address, original.mailboxId)).status).toBe(201);
-  expect((await create(deleted.address, deleted.mailboxId)).status).toBe(201);
-  expect((await create("existing@dpeek.com", work.id)).status).toBe(409);
-  expect((await create("invalid@other.example", work.id)).status).toBe(400);
-  expect((await create("*@dpeek.com", work.id)).status).toBe(400);
-  expect((await create("incomplete@dpeek.com", "")).status).toBe(400);
-  expect(
-    (
-      await change("PUT", {
-        previous: original,
-        route: { ...updated, address: "existing@dpeek.com" },
-      })
-    ).status,
-  ).toBe(409);
-  expect(
-    (
-      await change("PUT", {
-        previous: original,
-        route: { ...updated, mailboxId: "missing" },
-      })
-    ).status,
-  ).toBe(409);
-  expect(await readRules()).toMatchObject({
-    routes: expect.arrayContaining([original, deleted]),
-  });
-  expect(
-    (await change("PUT", { previous: original, route: updated })).status,
-  ).toBe(200);
-  expect((await change("DELETE", deleted)).status).toBe(204);
-
-  await worker.scheduled({}, env);
-  expect(await readRules()).toMatchObject({
+  const get = (path: string) => call(path, undefined, session);
+  const configured = await (await get(mailSettingsApiPath)).json();
+  expect(configured).toMatchObject({
     domains: ["dpeek.com", "orumai.app", "winterpeek.com"],
-    mailboxes: [{ id: "personal", name: "Personal" }, work],
-    routes: [
-      { address: "existing@dpeek.com", mailboxId: "personal" },
-      { address, mailboxId: "personal" },
-      updated,
-    ],
+    mailboxes: expect.arrayContaining([
+      { id: "personal", name: "Personal", address: null },
+      { id: "solo", name: "Solo", address: "solo@orumai.app" },
+      expect.objectContaining({ address }),
+      expect.objectContaining({ address: second }),
+    ]),
   });
+  const byAddress = new Map<string, string>(
+    configured.mailboxes.map((mailbox: { address: string; id: string }) => [
+      mailbox.address,
+      mailbox.id,
+    ]),
+  );
+  expect(byAddress.get(address)).not.toBe(byAddress.get(second));
+  const pilotId = crypto.randomUUID();
+  sqlite
+    .query(
+      "INSERT INTO accounts (id, active, security_revision) VALUES (?, 1, '1')",
+    )
+    .run(pilotId);
+  const assignments = mailboxAssignmentsApiPath(pilotId);
+  const grant = { canRead: false, canSendAs: true, canManage: false };
   expect(
-    await (
-      await call(mailboxUrl(conversationsApiPath, work.id), undefined, session)
-    ).json(),
-  ).toMatchObject({ address: updated.address });
+    (
+      await call(
+        assignments,
+        { ...grant, mailboxId: byAddress.get(second)! },
+        session,
+      )
+    ).status,
+  ).toBe(409);
   expect(
-    await (
-      await call(mailboxUrl(conversationsApiPath, work.id), undefined, session)
-    ).json(),
-  ).not.toHaveProperty("sender");
+    (
+      await call(
+        assignments,
+        { ...grant, mailboxId: byAddress.get(address)! },
+        session,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await call(
+        assignments,
+        { ...grant, canSendAs: false, canRead: true, mailboxId: "personal" },
+        session,
+      )
+    ).status,
+  ).toBe(409);
+  expect(await (await get(assignments)).json()).toMatchObject({
+    grants: [{ ...grant, mailboxId: byAddress.get(address) }],
+  });
+  expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  expect(
+    sqlite
+      .query("SELECT mailbox_id, source_id, message_id FROM mail_imports")
+      .all(),
+  ).toEqual([
+    {
+      mailbox_id: "personal",
+      source_id: "fixture-receipt",
+      message_id: historicalId,
+    },
+  ]);
+  expect(
+    sqlite
+      .query(
+        "SELECT mailbox_id, can_send FROM mailbox_addresses WHERE address = ?",
+      )
+      .get(address),
+  ).toEqual({
+    mailbox_id: "personal",
+    can_send: 1,
+  });
+  const create = (name: string, domain = "dpeek.com") =>
+    call(mailboxesApiPath, { name, domain }, session);
+  const attempts = await Promise.all([
+    create("  Dispatch  "),
+    create("DISPATCH"),
+  ]);
+  expect(attempts.map(({ status }) => status).sort()).toEqual([201, 409]);
+  const dispatch = await attempts.find(({ ok }) => ok)!.json();
+  expect(dispatch).toMatchObject({ address: "dispatch@dpeek.com" });
+  expect(
+    sqlite
+      .query("SELECT id FROM mailboxes WHERE name = 'dispatch@dpeek.com'")
+      .all(),
+  ).toHaveLength(1);
+  expect((await create("mail")).status).toBe(409);
+  expect((await create("invalid", "other.example")).status).toBe(400);
+  expect((await create("*")).status).toBe(400);
+  expect(
+    (
+      await call(
+        inboundRoutesApiPath,
+        { address: "alias@dpeek.com", mailboxId: dispatch.id },
+        session,
+      )
+    ).status,
+  ).toBe(405);
 
   sqlite.exec(`
     INSERT INTO accounts (id, active, security_revision) VALUES ('team-fixture', 1, '1');
     INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('restricted', 'team-fixture', 'Restricted');
   `);
   expect(
-    (
-      await call(
-        mailboxUrl(conversationsApiPath, "restricted"),
-        undefined,
-        session,
-      )
-    ).status,
+    (await get(mailboxUrl(conversationsApiPath, "restricted"))).status,
   ).toBe(403);
   const socketHeaders = {
     upgrade: "websocket",
@@ -6293,17 +6447,12 @@ it("routes apex SMTP recipients to their mailboxes and sends from the primary ad
   ).toBe(403);
   expect(
     (
-      await request(mailboxUrl(workspaceEventsPath, work.id), {
+      await request(mailboxUrl(workspaceEventsPath, dispatch.id), {
         headers: socketHeaders,
       })
     ).status,
   ).toBe(204);
-  expect(inbox).toHaveBeenLastCalledWith(work.id);
-  expect(
-    new Headers(socket.mock.lastCall?.[1].headers).get(
-      "x-oneapp-inbox-mailbox",
-    ),
-  ).toBe(work.id);
+  expect(inbox).toHaveBeenLastCalledWith(dispatch.id);
 
   const receive = async (to: string) => {
     const from = "sender@example.net";
@@ -6336,67 +6485,69 @@ it("routes apex SMTP recipients to their mailboxes and sends from the primary ad
     },
   );
   try {
-    for (const to of [address, "existing@dpeek.com", updated.address]) {
+    for (const to of [address, second, dispatch.address]) {
       expect(await receive(to)).not.toHaveBeenCalled();
       const [key, , metadata] = put.mock.lastCall!;
-      const mailboxId = to === updated.address ? work.id : "personal";
-      expect(key.startsWith(`mailboxes/${work.id}/`)).toBe(
-        mailboxId === work.id,
-      );
+      expect(key).toContain(`mailboxes/${byAddress.get(to) ?? dispatch.id}/`);
       expect(metadata.customMetadata.envelopeTo).toBe(to);
-      expect(inbox).toHaveBeenLastCalledWith(mailboxId);
-      expect(
-        sqlite
-          .query("SELECT mailbox_id FROM mail_index_messages WHERE id = ?")
-          .get(key.split("/").at(-1)!),
-      ).toEqual({
-        mailbox_id: mailboxId,
-      });
     }
     for (const to of [
       "unlisted@dpeek.com",
       "unassigned@orumai.app",
-      original.address,
-      deleted.address,
       email,
       "mail@app.dpeek.com",
-    ]) {
+    ])
       expect(await receive(to)).toHaveBeenCalledWith("Unknown recipient");
-    }
     expect(put).toHaveBeenCalledTimes(3);
-    expect((await create(deleted.address, deleted.mailboxId)).status).toBe(201);
-    expect(await receive(deleted.address)).not.toHaveBeenCalled();
-    expect((await change("DELETE", deleted)).status).toBe(204);
   } finally {
     vi.unstubAllGlobals();
   }
-
-  const personal = await (
-    await call(allMailApiPath, undefined, session)
-  ).json();
-  expect(personal).toMatchObject({ address, sender: address });
+  expect(inbox).toHaveBeenCalledWith("personal");
+  const unified = await (await get(conversationsApiPath)).json();
+  expect(unified).toMatchObject({ address, sender: address });
   expect(
-    personal.messages.map(({ subject }: { subject: string }) => subject),
-  ).not.toContain(`Fixture for ${updated.address}`);
-  const selected = await (
-    await call(mailboxUrl(allMailApiPath, work.id), undefined, session)
-  ).json();
-  expect(
-    selected.messages.map(({ subject }: { subject: string }) => subject).sort(),
-  ).toEqual([
-    `Fixture for ${deleted.address}`,
-    `Fixture for ${updated.address}`,
-  ]);
-  expect(
-    (await call(inboxMessageApi(selected.messages[0].id), undefined, session))
-      .status,
-  ).toBe(404);
-  const response = await call(
-    inboxSendPath,
-    { to: "recipient@example.net", subject: "Apex sender", text: "Fixture" },
-    session,
+    unified.messages.map(({ subject }: { subject: string }) => subject),
+  ).toEqual(
+    expect.arrayContaining([
+      `Fixture for ${address}`,
+      `Fixture for ${second}`,
+      "Historical attachment",
+    ]),
   );
-  expect(response.status).toBe(204);
+  const selected = await (
+    await get(mailboxUrl(allMailApiPath, byAddress.get(second)!))
+  ).json();
+  expect(
+    selected.messages.map(({ subject }: { subject: string }) => subject),
+  ).toEqual([`Fixture for ${second}`]);
+  expect(
+    (
+      await get(
+        mailboxUrl(inboxMessageApi(historicalId), byAddress.get(second)!),
+      )
+    ).status,
+  ).toBe(404);
+  expect((await get(inboxMessageApi(selected.messages[0].id))).status).toBe(
+    200,
+  );
+  expect((await get(inboxMessageApi(historicalId))).status).toBe(200);
+  expect((await get(conversationApi(historicalId))).status).toBe(200);
+  const attachment = await get(inboxAttachmentApi(historicalId, 0));
+  expect(attachment.status).toBe(200);
+  expect((await attachment.text()).trim()).toBe("Historical attachment bytes");
+  expect(
+    (
+      await call(
+        inboxSendPath,
+        {
+          to: "recipient@example.net",
+          subject: "Apex sender",
+          text: "Fixture",
+        },
+        session,
+      )
+    ).status,
+  ).toBe(204);
   expect(send).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ from: address }),
   );
@@ -9788,7 +9939,7 @@ it("persists sender avatar overrides separately from Signal/Noise and restores a
   });
 });
 
-it("uses mailbox aliases for Reply All and never reads another mailbox's originals", async () => {
+it("excludes the account’s receiving addresses from Reply All and never reads another mailbox's originals", async () => {
   using sqlite = new Database(":memory:");
   const id = "0-8199999999990-00000000-0000-4000-8000-000000000000.eml";
   const privateId = "0-8199999999991-00000000-0000-4000-8000-000000000000.eml";
@@ -9822,7 +9973,10 @@ it("uses mailbox aliases for Reply All and never reads another mailbox's origina
       "mail@dpeek.com",
       "david@winterpeek.com",
     ],
-    INBOX_MESSAGES: { get } as unknown as WorkerEnv["INBOX_MESSAGES"],
+    INBOX_MESSAGES: {
+      get,
+      head: get,
+    } as unknown as WorkerEnv["INBOX_MESSAGES"],
   });
   const session = cookies(await signIn(password));
   expect(
@@ -9843,7 +9997,9 @@ it("uses mailbox aliases for Reply All and never reads another mailbox's origina
   expect(
     (await call(inboxAttachmentApi(privateId, 0), undefined, session)).status,
   ).toBe(404);
-  expect(get.mock.calls.every(([key]) => !key.includes("/"))).toBe(true);
+  expect(
+    get.mock.calls.every(([key]) => !key.startsWith("mailboxes/work/")),
+  ).toBe(true);
 });
 
 it("imports through a separately approved CLI permission with pinned plans, bounded uploads and resumable receipts", async () => {

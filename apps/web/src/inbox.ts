@@ -1,9 +1,4 @@
-import {
-  defaultMailboxId,
-  mailboxUrl,
-  mailSettingsPath,
-  type Mailbox,
-} from "./mail-settings-contract.ts";
+import { mailSettingsPath, type Mailbox } from "./mail-settings-contract.ts";
 import {
   mailFetch,
   selectedMailbox,
@@ -3747,17 +3742,16 @@ const folderNavigation = (
   h.div(
     [],
     [
-      ...(mailboxes && mailboxes.length > 1
+      ...(selectedMailbox() &&
+      mailboxes?.some(({ id }) => id === selectedMailbox())
         ? [
             navigationLinks(
               {
-                label: "Your mailboxes",
+                label: "Mailboxes",
                 variant: "sidebar",
-                destinations: mailboxes.map(({ id, name }) => ({
-                  href: mailboxUrl(mailPath, id),
-                  label: name,
-                  current: id === selectedMailbox(),
-                })),
+                destinations: [
+                  { href: mailPath, label: "All mailboxes", current: false },
+                ],
               },
               h,
             ),
@@ -3816,8 +3810,8 @@ const inboxView = (
 ) => {
   const model = readerModel(snapshot);
   const mailbox = mailboxes?.find(({ id }) => id === selectedMailbox());
-  const onlyMailbox = mailboxes?.length === 1 ? mailboxes[0] : undefined;
-  const unavailable = mailboxes !== null && !mailbox;
+  const unavailable =
+    selectedMailbox() !== null && mailboxes !== null && !mailbox;
   const split = isSplitView(model);
   const listVisible = isListVisible(model);
   const showPrioritySwitch = listVisible && isInboxView(model.folder);
@@ -3848,10 +3842,9 @@ const inboxView = (
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
-          title:
-            mailbox && mailbox.id !== defaultMailboxId
-              ? `${mailbox.name} · ${mailboxLabels[model.folder]}`
-              : mailboxLabels[model.folder],
+          title: mailbox
+            ? `${mailbox.name} · ${mailboxLabels[model.folder]}`
+            : mailboxLabels[model.folder],
           navigation: [
             ...(!listVisible
               ? [
@@ -3946,20 +3939,7 @@ const inboxView = (
           ? h.div(
               [h.Class("workspace-list inbox-status"), h.Role("status")],
               [
-                h.p(
-                  [],
-                  [
-                    mailboxesError ||
-                      (onlyMailbox
-                        ? h.a(
-                            [h.Href(mailboxUrl(mailPath, onlyMailbox.id))],
-                            [`Open ${onlyMailbox.name}`],
-                          )
-                        : mailboxes?.length
-                          ? "Select a mailbox you own."
-                          : "Create a mailbox in Mail settings to get started."),
-                  ],
-                ),
+                h.p([], [mailboxesError || "This mailbox is unavailable."]),
                 h.a([h.Href(mailSettingsPath)], ["Mail settings"]),
               ],
             )

@@ -30,6 +30,12 @@ export const mailDatabase = (db: D1Database, id: string): MailDatabase => {
 export const mailboxSql = (db: MailDatabase) =>
   `'${Schema.decodeUnknownSync(MailboxId)(db.mailboxId)}'`;
 
+export const mailboxSetSql = (ids: readonly string[]) =>
+  `(${ids.map((id) => `'${Schema.decodeUnknownSync(MailboxId)(id)}'`).join(", ")})`;
+
+export const mailScopeSql = (db: MailDatabase, ids?: readonly string[]) =>
+  ids ? mailboxSetSql(ids) : `(${mailboxSql(db)})`;
+
 export const findMailbox = (db: D1Database, id: string, accountId: string) => {
   return db
     .prepare(
@@ -38,6 +44,31 @@ export const findMailbox = (db: D1Database, id: string, accountId: string) => {
     .bind(id, accountId)
     .first<{ id: string; ownerAccountId: string; name: string }>();
 };
+
+export const ownedMailboxIds = async (db: D1Database, accountId: string) => {
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM mailboxes WHERE owner_account_id = ?
+     ORDER BY id = '${defaultMailboxId}' DESC, id`,
+    )
+    .bind(accountId)
+    .all<{ id: string }>();
+  return results.map(({ id }) => id);
+};
+
+export const indexedMessageMailbox = (
+  db: D1Database,
+  ids: readonly string[],
+  id: string,
+) =>
+  db
+    .prepare(
+      `SELECT mailbox_id AS mailboxId FROM mail_index_messages
+   WHERE mailbox_id IN ${mailboxSetSql(ids)} AND id = ?
+   ORDER BY mailbox_id = '${defaultMailboxId}' DESC, mailbox_id LIMIT 1`,
+    )
+    .bind(id)
+    .first<{ mailboxId: string }>();
 
 export const requireMailbox = async (
   db: D1Database,
@@ -73,17 +104,20 @@ export const ensureDefaultMailbox = async (
   }
 };
 
-export const mailboxIdentities = async (db: MailDatabase) => {
+export const mailboxIdentities = async (
+  db: MailDatabase,
+  ids?: readonly string[],
+) => {
+  const scope = mailScopeSql(db, ids);
   const { results } = await db
     .prepare(
       `SELECT address, max(canReceive) AS canReceive, max(canSend) AS canSend
        FROM (
-         SELECT address, 1 AS canReceive, 0 AS canSend FROM mail_inbound_routes WHERE mailbox_id = ?1
+         SELECT address, 1 AS canReceive, 0 AS canSend FROM mail_inbound_routes WHERE mailbox_id IN ${scope}
          UNION ALL
-         SELECT address, 0, can_send FROM mailbox_addresses WHERE mailbox_id = ?1 AND can_send = 1
+         SELECT address, 0, can_send FROM mailbox_addresses WHERE mailbox_id IN ${scope} AND can_send = 1
        ) GROUP BY address ORDER BY address`,
     )
-    .bind(db.mailboxId)
     .all<{ address: string; canReceive: number; canSend: number }>();
   return results;
 };

@@ -32,13 +32,20 @@ export const setupWorker = async (
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },
+  beforeMailboxMigration?: (sqlite: Database) => void,
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
-  for (const entry of Array.from(
+  const migrations = Array.from(
     new Bun.Glob("*/migration.sql").scanSync(migrationRoot),
-  ).sort()) {
-    sqlite.exec(await Bun.file(migrationRoot + entry).text());
-  }
+  ).sort();
+  const upgrade = beforeMailboxMigration
+    ? migrations.findIndex((file) => file.includes("_mailbox_assignments/"))
+    : migrations.length;
+  const migrate = async (files: string[]) => {
+    for (const entry of files)
+      sqlite.exec(await Bun.file(migrationRoot + entry).text());
+  };
+  await migrate(migrations.slice(0, upgrade));
 
   sqlite.exec("PRAGMA foreign_keys = ON");
   let emailAvailable = true;
@@ -51,8 +58,8 @@ export const setupWorker = async (
   >();
   const { receivingAddresses = [], ...bindings } = inbox ?? {};
   const env = {
-    INBOX_MESSAGES: {},
-    SENT_MESSAGES: {},
+    INBOX_MESSAGES: { list: async () => ({ objects: [], truncated: false }) },
+    SENT_MESSAGES: { list: async () => ({ objects: [], truncated: false }) },
     VAULT_FILES: {
       put: async (
         id: string,
@@ -146,12 +153,24 @@ export const setupWorker = async (
       .join("; ");
 
   await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
-  for (const address of receivingAddresses)
+  if (beforeMailboxMigration) {
+    beforeMailboxMigration(sqlite);
+    await migrate(migrations.slice(upgrade));
+  }
+  for (const [index, address] of receivingAddresses.entries()) {
+    const id = index === 0 ? "personal" : `test-receiving-${index}`;
+    if (index !== 0)
+      sqlite
+        .query(
+          "INSERT INTO mailboxes (id, owner_account_id, name) VALUES (?, 'owner', ?)",
+        )
+        .run(id, address);
     sqlite
       .query(
-        "INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES (?, 'personal')",
+        "INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES (?, ?)",
       )
-      .run(address);
+      .run(address, id);
+  }
   return {
     env,
     origin: requestOrigin,

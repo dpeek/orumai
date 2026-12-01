@@ -16,7 +16,13 @@ import {
   requireCliScope,
 } from "./cli-tokens.ts";
 import { deleteSavedLink, insertSavedLink, listSavedLinks } from "./links.ts";
-import { defaultMailboxId, requireMailbox, scopeMailStore } from "./mailbox.ts";
+import {
+  defaultMailboxId,
+  indexedMessageMailbox,
+  ownedMailboxIds,
+  requireMailbox,
+  scopeMailStore,
+} from "./mailbox.ts";
 import { registerCalendarTools } from "./mcp-calendar.ts";
 import { registerContactTools } from "./mcp-contacts.ts";
 import { registerFileTools } from "./mcp-files.ts";
@@ -175,14 +181,31 @@ const createServer = (
   )
     registerCalendarTools(server, origin, db, ownerId);
   if (actor.kind === "owner" && ownerId === appOwnerId) {
-    const ownedMailStore = async () => {
+    const mailboxIds = () => ownedMailboxIds(db, ownerId);
+    const ownedMailStore = async (messageId?: string) => {
       const { id } = await requireMailbox(db, defaultMailboxId, ownerId);
-      return scopeMailStore(env, id);
+      const indexed =
+        messageId &&
+        (await indexedMessageMailbox(db, await mailboxIds(), messageId));
+      return scopeMailStore(env, indexed ? indexed.mailboxId : id);
     };
     if (scopes.includes(ReadMail))
-      registerMailTools(server, origin, ownedMailStore, canReadContacts);
+      registerMailTools(
+        server,
+        origin,
+        ownedMailStore,
+        mailboxIds,
+        canReadContacts,
+      );
     if (scopes.includes(SendMail))
-      registerMailSendTools(server, origin, ownerId, ownedMailStore, defer);
+      registerMailSendTools(
+        server,
+        origin,
+        ownerId,
+        ownedMailStore,
+        mailboxIds,
+        defer,
+      );
     if (scopes.includes(TriageMail))
       registerMailTriageTools(server, origin, ownedMailStore, defer);
   }

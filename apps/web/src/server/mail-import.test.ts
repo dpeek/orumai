@@ -1060,16 +1060,21 @@ it("keeps mailbox identities independent of login and resolves only saved exact 
   await ensureDefaultMailbox(store.DB, "mail@app.example");
   expect(await resolveMailRecipient(store.DB, "mail@app.example")).toBeNull();
   sqlite.exec(`
+    INSERT INTO mailboxes (id, owner_account_id, name) VALUES
+      ('mail', 'owner', 'Mail'), ('david', 'owner', 'David');
     INSERT INTO mail_inbound_routes VALUES
       ('mail@app.example', 'personal'),
-      ('mail@dpeek.com', 'personal'),
-      ('david@winterpeek.com', 'personal');
+      ('mail@dpeek.com', 'mail'),
+      ('david@winterpeek.com', 'david');
   `);
+  const ids = ["personal", "mail", "david"];
   expect(
-    (await mailboxIdentities(store.DB)).map((identity) => identity.address),
+    (await mailboxIdentities(store.DB, ids)).map(
+      (identity) => identity.address,
+    ),
   ).toEqual(["david@winterpeek.com", "mail@app.example", "mail@dpeek.com"]);
   expect(
-    (await mailboxIdentities(store.DB)).find(
+    (await mailboxIdentities(store.DB, ids)).find(
       (identity) => identity.address === "mail@dpeek.com",
     )?.canSend,
   ).toBe(0);
@@ -1077,7 +1082,7 @@ it("keeps mailbox identities independent of login and resolves only saved exact 
     "INSERT INTO accounts (id, active, security_revision) VALUES ('family', 1, '1'); INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('family', 'family', 'Personal'); INSERT INTO mail_inbound_routes VALUES ('family@winterpeek.com', 'family');",
   );
   expect(await resolveMailRecipient(store.DB, "DAVID@WINTERPEEK.COM")).toBe(
-    "personal",
+    "david",
   );
   expect(await resolveMailRecipient(store.DB, "family@winterpeek.com")).toBe(
     "family",
@@ -1102,7 +1107,12 @@ it("keeps mailbox identities independent of login and resolves only saved exact 
     "personal",
   );
   await ensureDefaultMailbox(store.DB, "mail@app.example");
-  expect(await mailboxIdentities(store.DB)).toHaveLength(3);
+  expect(await mailboxIdentities(store.DB, ids)).toHaveLength(3);
+  expect(() =>
+    sqlite.exec(
+      "INSERT INTO mail_inbound_routes VALUES ('another@dpeek.com', 'mail')",
+    ),
+  ).toThrow(/UNIQUE constraint failed/u);
 });
 
 it("migrates existing inbound and disabled addresses and retires the legacy mailbox identity", async () => {
@@ -1129,7 +1139,12 @@ it("migrates existing inbound and disabled addresses and retires the legacy mail
     sqlite.exec(await Bun.file(root + file).text());
   expect(
     sqlite.query("SELECT * FROM mail_inbound_routes ORDER BY address").all(),
-  ).toEqual([{ address: "mail@dpeek.com", mailbox_id: "personal" }]);
+  ).toEqual([
+    {
+      address: "mail@dpeek.com",
+      mailbox_id: expect.stringMatching(/^receiving-/u),
+    },
+  ]);
   expect(
     sqlite
       .query("SELECT address FROM mailbox_addresses WHERE can_send = 1")

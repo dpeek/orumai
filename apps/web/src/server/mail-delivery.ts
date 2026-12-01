@@ -8,7 +8,8 @@ import {
 } from "../inbox-contract.ts";
 import { indexMail, setThreadArchived } from "./mail-index.ts";
 import { searchableMailText } from "./mail-body-index.ts";
-import type { MailDatabase } from "./mailbox.ts";
+import { ownerId } from "./auth.ts";
+import { defaultMailboxId, findMailbox, type MailDatabase } from "./mailbox.ts";
 import { describeSent, saveSent, type SentReply } from "./sent-mail.ts";
 
 export type MailSenderBindings = {
@@ -36,7 +37,13 @@ export const notifyInbox = async ({
 }: Pick<WorkerEnv, "INBOX_UPDATES"> & { DB: MailDatabase }) => {
   if (!INBOX_UPDATES) return;
   try {
-    await INBOX_UPDATES.getByName(DB.mailboxId).publish();
+    const ids = [DB.mailboxId];
+    if (
+      DB.mailboxId !== defaultMailboxId &&
+      (await findMailbox(DB, DB.mailboxId, ownerId))
+    )
+      ids.push(defaultMailboxId);
+    await Promise.all(ids.map((id) => INBOX_UPDATES.getByName(id).publish()));
   } catch {
     console.warn("Could not notify Inbox subscribers");
   }

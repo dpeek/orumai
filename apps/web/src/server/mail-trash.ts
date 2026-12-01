@@ -1,4 +1,4 @@
-import { mailboxSql, type MailDatabase } from "./mailbox.ts";
+import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { removeIndexedMail } from "./mail-index.ts";
 import type { DeletedMailCursor, MailFolder } from "../inbox-contract.ts";
@@ -99,11 +99,12 @@ export const restoreTrashBatch = async (db: MailDatabase, batchId: string) => {
 export const listTrash = async (
   db: MailDatabase,
   cursor?: typeof DeletedMailCursor.Type,
+  ids?: readonly string[],
 ) => {
   const { results } = await db
     .prepare(
       `SELECT id, folder, sender AS "from", subject, deleted_at AS deletedAt, trash_batch AS trashBatch FROM mail_index_messages
-    WHERE mailbox_id = ${mailboxSql(db)} AND deleted = 1 AND deleted_at > ? AND (deleted_at, id) < (?, ?)
+    WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND deleted = 1 AND deleted_at > ? AND (deleted_at, id) < (?, ?)
     ORDER BY deleted_at DESC, id DESC LIMIT 101`,
     )
     .bind(

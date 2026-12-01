@@ -35,7 +35,11 @@ import {
   searchIndexedMail,
 } from "./mail-index.ts";
 import { mailPreview } from "./mail-preview.ts";
-import { mailboxIdentities, type scopeMailStore } from "./mailbox.ts";
+import {
+  mailDatabase,
+  mailboxIdentities,
+  type scopeMailStore,
+} from "./mailbox.ts";
 import { result, runTool, standardSchema, toolFailure } from "./mcp-tool.ts";
 import { rawMailFormat } from "./raw-mail.ts";
 import { readSentRecord } from "./sent-mail.ts";
@@ -192,7 +196,8 @@ const bodyText = (body: Parameters<typeof readableMessage>[0]) => {
 export const registerMailTools = (
   server: McpServer,
   origin: string,
-  ownedMailStore: () => Promise<MailStore>,
+  ownedMailStore: (messageId?: string) => Promise<MailStore>,
+  mailboxIds: () => Promise<string[]>,
   canReadContacts: boolean,
 ) => {
   const url = (id: string) => new URL(mailMessageLink(id), origin).href;
@@ -258,36 +263,52 @@ export const registerMailTools = (
         if (bodyWords?.length === 0)
           return toolFailure("The body phrase must contain at least one word.");
         const { DB } = await ownedMailStore();
+        const ids = await mailboxIds();
         const contacts = filterByContact
           ? await resolveContactFilters(
               DB,
               { people: personIds, companies: companyIds },
               companyIds.length
-                ? (await mailboxIdentities(DB)).map(({ address }) => address)
+                ? (await mailboxIdentities(DB, ids)).map(
+                    ({ address }) => address,
+                  )
                 : [],
             )
           : {};
         // Read coverage before searching so that a backfill completing during
         // the request cannot mark earlier results as complete.
-        const indexCoverage =
-          (await mailIndexCoverage(DB)) === "incomplete" ||
-          (bodyWords && (await mailBodyIndexPending(DB)))
-            ? "incomplete"
-            : "complete";
-        const rows = await searchIndexedMail(DB, {
-          cursor: page,
-          limit: limit + 1,
-          view,
-          status,
-          subjectWords: subject?.trim().split(/\s+/u).filter(Boolean) ?? [],
-          ...(bodyWords ? { bodyWords } : {}),
-          participantEmail: participantEmail
-            ? normalizePersonEmail(participantEmail)
-            : null,
-          contacts,
-          fromInclusive: onOrAfter ? Date.parse(onOrAfter) : null,
-          toExclusive: onOrBefore ? Date.parse(onOrBefore) + 86_400_000 : null,
-        });
+        const coverage = await Promise.all(
+          ids.map(async (id) => {
+            const mailbox = mailDatabase(DB, id);
+            return (
+              (await mailIndexCoverage(mailbox)) === "incomplete" ||
+              (bodyWords && (await mailBodyIndexPending(mailbox)))
+            );
+          }),
+        );
+        const indexCoverage = coverage.some(Boolean)
+          ? "incomplete"
+          : "complete";
+        const rows = await searchIndexedMail(
+          DB,
+          {
+            cursor: page,
+            limit: limit + 1,
+            view,
+            status,
+            subjectWords: subject?.trim().split(/\s+/u).filter(Boolean) ?? [],
+            ...(bodyWords ? { bodyWords } : {}),
+            participantEmail: participantEmail
+              ? normalizePersonEmail(participantEmail)
+              : null,
+            contacts,
+            fromInclusive: onOrAfter ? Date.parse(onOrAfter) : null,
+            toExclusive: onOrBefore
+              ? Date.parse(onOrBefore) + 86_400_000
+              : null,
+          },
+          ids,
+        );
         return result({
           conversations: rows.slice(0, limit).map((row) => ({
             matchingMessageId: row.id,
@@ -321,7 +342,7 @@ export const registerMailTools = (
       runTool("Could not read the mail conversation.", async () => {
         const page = conversationCursor(cursor, "all");
         if (!page) return toolFailure("Invalid mail cursor.");
-        const store = await ownedMailStore();
+        const store = await ownedMailStore(messageId);
         const anchor = await readIndexedMailMessage(store.DB, messageId);
         if (!anchor) return toolFailure("Mail message not found.");
         const rows = await readIndexedThreadPage(
@@ -365,7 +386,7 @@ export const registerMailTools = (
     },
     ({ messageId }) =>
       runTool("Could not read the mail message.", async () => {
-        const store = await ownedMailStore();
+        const store = await ownedMailStore(messageId);
         const row = await readIndexedMailMessage(store.DB, messageId);
         if (!row) return toolFailure("Mail message not found.");
         const body = await readBody(store, row.folder, row.id);

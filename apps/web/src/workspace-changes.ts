@@ -189,7 +189,7 @@ export const changes = (isOwner: boolean) =>
           const mailboxId = isOwner ? selectedMailbox() : null;
           const stopWorkspace = connect(
             isOwner ? defaultMailboxId : null,
-            mailboxId === defaultMailboxId,
+            isOwner && (mailboxId === null || mailboxId === defaultMailboxId),
           );
           const stopMailbox =
             mailboxId && mailboxId !== defaultMailboxId
