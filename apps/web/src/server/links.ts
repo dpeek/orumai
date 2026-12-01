@@ -1,3 +1,4 @@
+import type { D1Database } from "@cloudflare/workers-types";
 import {
   Link,
   LinkId,
@@ -12,6 +13,16 @@ import {
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import {
+  linksAccountHeader,
+  linksSequenceHeader,
+} from "../links-sync-contract.ts";
+import {
+  notifySavedLinks,
+  readLinksSnapshot,
+  recordLinkDelete,
+  recordLinkInsert,
+} from "./links-outbox.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { AppAuth, type authHttp } from "./auth.ts";
 import {
@@ -38,7 +49,10 @@ const linkOwner = (scope: typeof LinkScope.Type, allowExtension = false) =>
 
     const auth = yield* AppAuth;
     const session = yield* auth.requireSession;
-    return { id: session.subjectId, browserSession: true };
+    const expected = request.headers[linksAccountHeader];
+    return expected === undefined || expected === session.subjectId
+      ? { id: session.subjectId, browserSession: true }
+      : null;
   });
 
 const authRequired = () => jsonError(401, "Sign in required");
@@ -59,22 +73,27 @@ export const listSavedLinks = Effect.fnUntraced(function* (
   return links.map((link) => ({ ...link, url: normalizeLinkUrl(link.url) }));
 });
 
-const listLinks = Effect.gen(function* () {
-  const owner = yield* linkOwner(linksReadScope);
-  const links = yield* listSavedLinks(owner.id);
-  return yield* HttpServerResponse.schemaJson(LinkList)(links, {
-    headers: privateHeaders,
-  });
-}).pipe(
-  Effect.catchTags({
-    AuthenticationRequired: authRequired,
-    InvalidCliToken: invalidTokenResponse,
-    InsufficientCliScope: insufficientCliScopeResponse,
-    InvalidExtensionToken: invalidExtensionResponse,
-  }),
-);
+const listLinks = (db: D1Database) =>
+  Effect.gen(function* () {
+    const owner = yield* linkOwner(linksReadScope);
+    if (!owner) return yield* jsonError(403, "Account changed");
+    const { links, sequence } = yield* Effect.tryPromise(() =>
+      readLinksSnapshot(db, owner.id),
+    );
+    return yield* HttpServerResponse.schemaJson(LinkList)(links, {
+      headers: { ...privateHeaders, [linksSequenceHeader]: String(sequence) },
+    });
+  }).pipe(
+    Effect.catchTags({
+      AuthenticationRequired: authRequired,
+      InvalidCliToken: invalidTokenResponse,
+      InsufficientCliScope: insufficientCliScopeResponse,
+      InvalidExtensionToken: invalidExtensionResponse,
+    }),
+  );
 
 export const insertSavedLink = Effect.fnUntraced(function* (
+  db: D1Database,
   ownerId: string,
   url: typeof SaveLink.Type.url,
 ) {
@@ -83,15 +102,15 @@ export const insertSavedLink = Effect.fnUntraced(function* (
     url: normalizeLinkUrl(url),
     savedAt: yield* Clock.currentTimeMillis,
   };
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`
-    INSERT INTO links (id, owner_id, url, saved_at)
-    VALUES (${link.id}, ${ownerId}, ${link.url}, ${link.savedAt})
-  `;
-  return link;
+  const sequence = yield* Effect.tryPromise(() =>
+    recordLinkInsert(db, ownerId, link),
+  );
+  const notify = yield* notifySavedLinks;
+  yield* Effect.sync(() => notify(ownerId));
+  return { link, sequence };
 });
 
-const saveLink = Effect.fnUntraced(function* (ownerId: string) {
+const saveLink = Effect.fnUntraced(function* (db: D1Database, ownerId: string) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const contentType = request.headers["content-type"]
     ?.split(";", 1)[0]
@@ -113,42 +132,62 @@ const saveLink = Effect.fnUntraced(function* (ownerId: string) {
       "Enter a valid HTTP or HTTPS URL without credentials",
     );
 
-  const link = yield* insertSavedLink(ownerId, input.value.url);
+  const { link, sequence } = yield* insertSavedLink(
+    db,
+    ownerId,
+    input.value.url,
+  );
   return yield* HttpServerResponse.schemaJson(Link)(link, {
     status: 201,
-    headers: privateHeaders,
+    headers: { ...privateHeaders, [linksSequenceHeader]: String(sequence) },
   });
 });
 
 export const deleteSavedLink = Effect.fnUntraced(function* (
+  db: D1Database,
   ownerId: string,
   id: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`
-    DELETE FROM links WHERE owner_id = ${ownerId} AND id = ${id}
-    RETURNING id
-  `;
-  return rows.length > 0;
+  const result = yield* Effect.tryPromise(() =>
+    recordLinkDelete(db, ownerId, id),
+  );
+  const notify = yield* notifySavedLinks;
+  if (result.removed) yield* Effect.sync(() => notify(ownerId));
+  return result;
 });
 
-const deleteLink = Effect.fnUntraced(function* (ownerId: string) {
+const deleteLink = Effect.fnUntraced(function* (
+  db: D1Database,
+  ownerId: string,
+) {
   const { id } = yield* HttpRouter.params;
   if (!Schema.is(LinkId)(id)) return yield* jsonError(400, "Invalid link ID");
-  if (!(yield* deleteSavedLink(ownerId, id)))
-    return yield* jsonError(404, "Link not found");
-  return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
+  const { removed, sequence } = yield* deleteSavedLink(db, ownerId, id);
+  const headers = {
+    ...privateHeaders,
+    [linksSequenceHeader]: String(sequence),
+  };
+  return removed
+    ? HttpServerResponse.empty({ status: 204, headers })
+    : HttpServerResponse.setHeaders(
+        yield* jsonError(404, "Link not found"),
+        headers,
+      );
 });
 
-export const linksRoutes = (http: ReturnType<typeof authHttp>) =>
+export const linksRoutes = (
+  http: ReturnType<typeof authHttp>,
+  db: D1Database,
+) =>
   Layer.mergeAll(
-    HttpRouter.add("GET", linksPath, listLinks),
+    HttpRouter.add("GET", linksPath, listLinks(db)),
     HttpRouter.add(
       "DELETE",
       `${linksPath}/:id`,
       Effect.gen(function* () {
         const owner = yield* linkOwner(linksWriteScope);
-        const remove = deleteLink(owner.id);
+        if (!owner) return yield* jsonError(403, "Account changed");
+        const remove = deleteLink(db, owner.id);
         return yield* owner.browserSession ? http.protect(remove) : remove;
       }).pipe(
         Effect.catchTags({
@@ -165,7 +204,8 @@ export const linksRoutes = (http: ReturnType<typeof authHttp>) =>
       linksPath,
       Effect.gen(function* () {
         const owner = yield* linkOwner(linksWriteScope, true);
-        const save = saveLink(owner.id);
+        if (!owner) return yield* jsonError(403, "Account changed");
+        const save = saveLink(db, owner.id);
         return yield* owner.browserSession ? http.protect(save) : save;
       }).pipe(
         Effect.catchTags({

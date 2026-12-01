@@ -1532,6 +1532,10 @@ button {
   margin-block: 0;
 }
 
+.links-filter {
+  margin-block-end: var(--workspace-list-inset);
+}
+
 .link-create-form {
   display: grid;
   gap: 1rem;

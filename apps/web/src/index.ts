@@ -43,7 +43,13 @@ import * as AccountSettings from "./account-settings.ts";
 import * as InvitationSettings from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
-import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
+import {
+  readAccount,
+  sessionChangeKey,
+  signIn,
+  signInView,
+  signOut,
+} from "./browser-session.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import { calendarListPath } from "./calendar-contract.ts";
@@ -59,6 +65,8 @@ import type { HomeSource } from "./home-contract.ts";
 import * as Inbox from "./inbox.ts";
 import { folderPath, inboxChanged, mailMessagePage } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
+import { clearCachedLinks } from "./links-cache.ts";
+import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
@@ -159,6 +167,8 @@ const Message = defineMessageUnion({
   SessionCheckFailed: {},
   SubmittedSignIn: {},
   ClickedSignOut: {},
+  BrowserSessionChanged: {},
+  ClearedLinksCache: {},
   LoadedAccount: { account: Schema.NullOr(Account) },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
@@ -812,6 +822,16 @@ const LoadAccount = Command.define("LoadAccount", {
     ),
 });
 
+const ClearLinksCache = Command.define("ClearSavedLinksCache", {
+  args: { keep: Schema.NullOr(Schema.String) },
+  messages: [Message.ClearedLinksCache],
+  execute: ({ keep }) =>
+    Effect.tryPromise(() => clearCachedLinks(keep ?? undefined)).pipe(
+      Effect.ignore,
+      Effect.as(Message.ClearedLinksCache()),
+    ),
+});
+
 const SignIn = Command.define("SignIn", {
   args: {},
   messages: [Message.LoadedAccount, Message.RequestFailed],
@@ -870,6 +890,46 @@ const isCreationShortcut = (event: KeyboardEvent) =>
   !isEditable(document.activeElement);
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
+  browserSession: entry(
+    {},
+    {
+      modelToDependencies: () => ({}),
+      dependenciesToStream: () =>
+        Stream.fromEventListener<StorageEvent>(window, "storage").pipe(
+          Stream.filter((event) => event.key === sessionChangeKey),
+          Stream.map(() => Message.BrowserSessionChanged()),
+        ),
+    },
+  ),
+  savedLinks: entry(
+    {
+      accountId: Schema.NullOr(Schema.String),
+      replica: Schema.NullOr(Schema.String),
+    },
+    {
+      modelToDependencies: (model) => ({
+        accountId: model.account?.id ?? null,
+        replica: model.links.replica,
+      }),
+      dependenciesToStream: ({ accountId, replica }) =>
+        accountId && replica
+          ? linksReplica(accountId).pipe(
+              Stream.map((change) =>
+                toLinksMessage(
+                  change.kind === "snapshot"
+                    ? Links.Message.ReplicaChanged({
+                        replica,
+                        snapshot: change.snapshot,
+                      })
+                    : change.kind === "denied"
+                      ? Links.Message.ReplicaDenied({ replica })
+                      : Links.Message.ReplicaUnavailable({ replica }),
+                ),
+              ),
+            )
+          : Stream.empty,
+    },
+  ),
   creationShortcut: entry(
     { active: Schema.Boolean },
     {
@@ -1316,6 +1376,14 @@ const update = (
             model: { ...model, pending: true, error: null },
             commands: [SignOut({})],
           },
+    BrowserSessionChanged: () => {
+      const reset = update(model, Message.LoadedAccount({ account: null }));
+      return {
+        model: { ...reset.model, sessionCheck: "checking" },
+        commands: [...(reset.commands ?? []), LoadAccount({})],
+      };
+    },
+    ClearedLinksCache: () => ({ model }),
     LoadedAccount: ({ account }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const next: Model = {
@@ -1354,7 +1422,7 @@ const update = (
         mailRoute: model.mailRoute,
         peopleRoute: model.peopleRoute,
         signInNotice: null,
-        links: Links.initial,
+        links: { ...Links.initial, accountId: account?.id ?? "" },
         notifications: Notifications.clear(model.notifications),
         reloadDialog: Dialog.init({ id: reloadDialogId }),
         connectedClients: {
@@ -1364,7 +1432,17 @@ const update = (
         pending: false,
         error: null,
       };
-      const result = loadPage(next);
+      const loaded = loadPage(next);
+      const result =
+        !account || model.account?.id !== account.id
+          ? {
+              ...loaded,
+              commands: [
+                ...(loaded.commands ?? []),
+                ClearLinksCache({ keep: account?.id ?? null }),
+              ],
+            }
+          : loaded;
       if (!account || !isOwner(next)) return result;
       const unread = foldInbox(result.model, Inbox.Message.RefreshedUnread());
       return {

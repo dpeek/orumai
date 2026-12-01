@@ -128,6 +128,20 @@ export const links = sqliteTable(
   ],
 );
 
+export const linkChanges = sqliteTable(
+  "link_changes",
+  {
+    sequence: integer().primaryKey({ autoIncrement: true }),
+    ownerId: text("owner_id").notNull(),
+    linkId: text("link_id").notNull(),
+    url: text(),
+    savedAt: integer("saved_at"),
+  },
+  (table) => [
+    index("link_changes_owner_sequence").on(table.ownerId, table.sequence),
+  ],
+);
+
 export const oauthGrants = sqliteTable(
   "yielded_oauth_server",
   {

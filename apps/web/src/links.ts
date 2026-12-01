@@ -22,9 +22,14 @@ import {
   deleteLink,
   linksPage,
   parseLinkInput,
-  readLinks,
   saveLink,
 } from "./links-client.ts";
+import {
+  LinkChange,
+  LinksSnapshot,
+  applyLinkChanges,
+  orderSavedLinks,
+} from "./links-sync-contract.ts";
 import { Notification } from "./notifications.ts";
 import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
 import { screenHeader, workspace } from "./workspace.ts";
@@ -58,6 +63,11 @@ const actions = [
 ] as const;
 const actionMenu = ItemActionMenu.create<(typeof actions)[number]["action"]>();
 export const Model = Schema.Struct({
+  accountId: Schema.String,
+  replica: Schema.NullOr(Schema.String),
+  sequence: Schema.NullOr(Schema.Int),
+  httpChanges: Schema.Array(LinkChange),
+  filter: Schema.String,
   records: Schema.NullOr(LinkList),
   actions: ItemActionMenu.Model,
   creation: Schema.NullOr(
@@ -70,7 +80,7 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
-      kind: Schema.Literals(["load", "create", "delete"]),
+      kind: Schema.Literals(["create", "delete"]),
       linkId: Schema.NullOr(Schema.String),
     }),
   ),
@@ -78,6 +88,11 @@ export const Model = Schema.Struct({
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {
+  accountId: "",
+  replica: null,
+  sequence: null,
+  httpChanges: [],
+  filter: "",
   records: null,
   actions: ItemActionMenu.init(actionsId),
   creation: null,
@@ -87,6 +102,10 @@ export const initial: Model = {
 export const Message = defineMessageUnion({
   Requested: {},
   Retried: {},
+  Filtered: { value: Schema.String },
+  ReplicaChanged: { replica: Schema.String, snapshot: LinksSnapshot },
+  ReplicaUnavailable: { replica: Schema.String },
+  ReplicaDenied: { replica: Schema.String },
   OpenedCreate: {},
   EditedCreateUrl: { url: Schema.String },
   SubmittedCreate: {},
@@ -97,9 +116,8 @@ export const Message = defineMessageUnion({
   OpenedSavedLink: {},
   CopiedUrl: { copied: Schema.Boolean },
   RecoveredDeletedLinkFocus: {},
-  Loaded: { request: Schema.String, links: LinkList },
-  Saved: { request: Schema.String, link: Link },
-  Deleted: { request: Schema.String, id: Schema.String },
+  Saved: { request: Schema.String, link: Link, sequence: Schema.Int },
+  Deleted: { request: Schema.String, id: Schema.String, sequence: Schema.Int },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
   CompletedLinkAvatarImageMount: {},
@@ -113,35 +131,19 @@ export const OutMessage = defineMessageUnion({
 });
 export type OutMessage = typeof OutMessage.Type;
 
-const Load = Command.define("LoadLinks", {
-  args: { request: Schema.String },
-  messages: [Message.Loaded, Message.SessionExpired, Message.Failed],
-  execute: ({ request }) =>
-    readLinks.pipe(
-      Effect.map((links) =>
-        links === null
-          ? Message.SessionExpired({ request })
-          : Message.Loaded({ request, links }),
-      ),
-      Effect.catch(() =>
-        Effect.succeed(
-          Message.Failed({
-            request,
-            error: "Could not load links. Try again.",
-          }),
-        ),
-      ),
-    ),
-});
 const Save = Command.define("StoreLink", {
-  args: { request: Schema.String, url: Schema.String },
+  args: {
+    request: Schema.String,
+    accountId: Schema.String,
+    url: Schema.String,
+  },
   messages: [Message.Saved, Message.SessionExpired, Message.Failed],
-  execute: ({ request, url }) =>
-    saveLink(url).pipe(
-      Effect.map((link) =>
-        link === null
+  execute: ({ request, accountId, url }) =>
+    saveLink(accountId, url).pipe(
+      Effect.map((result) =>
+        result === null
           ? Message.SessionExpired({ request })
-          : Message.Saved({ request, link }),
+          : Message.Saved({ request, ...result }),
       ),
       Effect.catch(() =>
         Effect.succeed(
@@ -154,14 +156,14 @@ const Save = Command.define("StoreLink", {
     ),
 });
 const Delete = Command.define("DeleteLink", {
-  args: { request: Schema.String, id: Schema.String },
+  args: { request: Schema.String, accountId: Schema.String, id: Schema.String },
   messages: [Message.Deleted, Message.SessionExpired, Message.Failed],
-  execute: ({ request, id }) =>
-    deleteLink(id).pipe(
-      Effect.map((deleted) =>
-        deleted
-          ? Message.Deleted({ request, id })
-          : Message.SessionExpired({ request }),
+  execute: ({ request, accountId, id }) =>
+    deleteLink(accountId, id).pipe(
+      Effect.map((sequence) =>
+        sequence === null
+          ? Message.SessionExpired({ request })
+          : Message.Deleted({ request, id, sequence }),
       ),
       Effect.catch(() =>
         Effect.succeed(
@@ -228,18 +230,43 @@ const savedAtFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
-const load = (model: Model): Update.Return<Model, Message> => {
-  if (model.request) return { model };
-  const request = crypto.randomUUID();
+const startReplica = (model: Model): Model => ({
+  ...model,
+  replica: crypto.randomUUID(),
+  loadError: null,
+});
+
+const visibleLinks = (model: Model) => {
+  const search = model.filter.trim().toLowerCase();
+  return (
+    model.records?.filter(({ url }) => url.toLowerCase().includes(search)) ?? []
+  );
+};
+
+const applyHttpChange = (model: Model, change: LinkChange): Model => {
+  if (model.sequence !== null && change.sequence <= model.sequence)
+    return model;
+  const id = change._tag === "Upsert" ? change.link.id : change.id;
+  const httpChanges = [
+    ...model.httpChanges.filter(
+      (pending) =>
+        (pending._tag === "Upsert" ? pending.link.id : pending.id) !== id,
+    ),
+    change,
+  ];
+  const remaining = model.records?.filter((link) => link.id !== id) ?? [];
   return {
-    model: {
-      ...model,
-      request: { id: request, kind: "load", linkId: null },
-      loadError: null,
-    },
-    commands: [Load({ request })],
+    ...model,
+    httpChanges,
+    records:
+      change._tag === "Upsert"
+        ? model.records !== null || model.replica !== null
+          ? orderSavedLinks([...remaining, change.link])
+          : null
+        : model.records && remaining,
   };
 };
+
 const notification = (
   key: string,
   variant: Notification["variant"],
@@ -263,15 +290,9 @@ const submitCreation = (model: Model): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
     model: { ...next, request: { id: request, kind: "create", linkId: null } },
-    commands: [Save({ request, ...link })],
+    commands: [Save({ request, accountId: model.accountId, ...link })],
   };
 };
-
-const withSavedLink = (records: Model["records"], link: typeof Link.Type) =>
-  records &&
-  [link, ...records.filter((item) => item.id !== link.id)].sort(
-    (a, b) => b.savedAt - a.savedAt || b.id.localeCompare(a.id),
-  );
 
 const toActionMenuMessage = (message: typeof ItemActionMenu.Message.Type) =>
   Message.GotActionMenu({ message });
@@ -285,7 +306,7 @@ const requestDeletion = (
   const request = crypto.randomUUID();
   return {
     model: { ...model, request: { id: request, kind: "delete", linkId: id } },
-    commands: [Delete({ request, id })],
+    commands: [Delete({ request, accountId: model.accountId, id })],
   };
 };
 
@@ -314,11 +335,44 @@ export const update = (
   // No late completion (including an old 401) can affect a subsequent request/session.
   if ("request" in message && message.request !== model.request?.id)
     return { model };
+  if ("replica" in message && message.replica !== model.replica)
+    return { model };
   return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
-      Requested: () => (model.records === null ? load(model) : { model }),
-      Retried: () => load(model),
+      Requested: () => ({
+        model: model.replica === null ? startReplica(model) : model,
+      }),
+      Retried: () => ({ model: model.request ? model : startReplica(model) }),
+      Filtered: ({ value }) => ({
+        model: { ...model, filter: value, actions: initial.actions },
+      }),
+      ReplicaChanged: ({ snapshot }) => {
+        if (model.sequence !== null && snapshot.sequence <= model.sequence)
+          return { model };
+        const httpChanges = model.httpChanges.filter(
+          ({ sequence }) => sequence > snapshot.sequence,
+        );
+        return {
+          model: {
+            ...model,
+            sequence: snapshot.sequence,
+            records: applyLinkChanges(snapshot, httpChanges).links,
+            httpChanges,
+            loadError: null,
+          },
+        };
+      },
+      ReplicaUnavailable: () => ({
+        model:
+          model.records === null
+            ? { ...model, loadError: "Could not load links. Try again." }
+            : model,
+      }),
+      ReplicaDenied: () => ({
+        model: initial,
+        outMessage: OutMessage.SessionExpired(),
+      }),
       OpenedCreate: () => ({
         model:
           model.creation || writingCreation(model)
@@ -363,39 +417,32 @@ export const update = (
             ),
       }),
       RecoveredDeletedLinkFocus: () => ({ model }),
-      Loaded: ({ links }) =>
-        model.request?.kind === "load"
-          ? {
-              model: {
-                ...model,
-                records: links,
-                request: null,
-                loadError: null,
-              },
-            }
-          : { model },
-      Saved: ({ link }) =>
+      Saved: ({ link, sequence }) =>
         writingCreation(model)
           ? {
               model: {
-                ...model,
-                records: withSavedLink(model.records, link),
+                ...applyHttpChange(
+                  model,
+                  LinkChange.cases.Upsert.make({ link, sequence }),
+                ),
                 creation: null,
                 request: null,
               },
               outMessage: OutMessage.Created(),
             }
           : { model },
-      Deleted: ({ id }) => {
+      Deleted: ({ id, sequence }) => {
         if (model.request?.kind !== "delete" || model.request.linkId !== id)
           return { model };
-        const index = model.records?.findIndex((link) => link.id === id) ?? -1;
-        const neighbor =
-          model.records?.[index + 1] ?? model.records?.[index - 1];
+        const visible = visibleLinks(model);
+        const index = visible.findIndex((link) => link.id === id);
+        const neighbor = visible[index + 1] ?? visible[index - 1];
         return {
           model: {
-            ...model,
-            records: model.records?.filter((link) => link.id !== id) ?? null,
+            ...applyHttpChange(
+              model,
+              LinkChange.cases.Remove.make({ id, sequence }),
+            ),
             request: null,
             actions:
               model.actions.row?.key === id ? initial.actions : model.actions,
@@ -414,7 +461,6 @@ export const update = (
       Failed: ({ error }) => {
         const kind = model.request?.kind;
         const next = { ...model, request: null };
-        if (kind === "load") return { model: { ...next, loadError: error } };
         if (kind === "create" && model.creation)
           return {
             model: {
@@ -592,8 +638,9 @@ const savedLinksList = (
   model: Model,
   disabled: boolean,
   h: HtmlBuilder<Message>,
-) =>
-  h.section(
+) => {
+  const visible = visibleLinks(model);
+  return h.section(
     [h.Class("workspace-list"), h.AriaLabel("Saved links")],
     [
       h.div(
@@ -605,8 +652,27 @@ const savedLinksList = (
               ...(model.loadError
                 ? [h.p([h.Role("alert")], [model.loadError])]
                 : []),
+              ...(model.records?.length
+                ? [
+                    h.div(
+                      [h.Class("links-filter")],
+                      [
+                        input(
+                          [
+                            h.Type("search"),
+                            h.AriaLabel("Filter saved links"),
+                            h.Placeholder("Filter saved links"),
+                            h.Value(model.filter),
+                            h.OnInput((value) => Message.Filtered({ value })),
+                          ],
+                          h,
+                        ),
+                      ],
+                    ),
+                  ]
+                : []),
               model.records === null
-                ? disabled || model.request !== null
+                ? model.loadError === null
                   ? h.p([h.Role("status")], ["Loading links…"])
                   : h.button(
                       [h.Type("button"), h.OnClick(Message.Retried())],
@@ -614,23 +680,26 @@ const savedLinksList = (
                     )
                 : model.records.length === 0
                   ? h.p([], ["No saved links yet."])
-                  : itemGroup(
-                      model.records.map((link) =>
-                        savedLinkRow(
-                          link,
-                          model,
-                          disabled || model.request !== null,
-                          h,
+                  : visible.length === 0
+                    ? h.p([h.Role("status")], ["No links match your filter."])
+                    : itemGroup(
+                        visible.map((link) =>
+                          savedLinkRow(
+                            link,
+                            model,
+                            disabled || model.request !== null,
+                            h,
+                          ),
                         ),
+                        h,
                       ),
-                      h,
-                    ),
             ],
           ),
         ],
       ),
     ],
   );
+};
 
 type ViewInputs = { disabled: boolean };
 

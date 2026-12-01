@@ -33,12 +33,12 @@ it("saves from an unloaded screen and still loads the full link list on first vi
   expect(update(pending, Message.SubmittedCreate()).commands).toBeUndefined();
   const { model: saved, outMessage } = update(
     pending,
-    Message.Saved({ request: pending.request!.id, link }),
+    Message.Saved({ request: pending.request!.id, link, sequence: 3 }),
   );
   expect(outMessage?._tag).toBe("Created");
   expect(saved.creation).toBeNull();
   expect(saved.records).toBeNull();
-  expect(update(saved, Message.Requested()).commands).toHaveLength(1);
+  expect(update(saved, Message.Requested()).model.replica).not.toBeNull();
 });
 
 it("updates a loaded list and closes the dialog after saving", () => {
@@ -48,7 +48,11 @@ it("updates a loaded list and closes the dialog after saving", () => {
     records: [older],
   });
   expect(commands?.[0]?.args).toMatchObject({ url: link.url });
-  const message = Message.Saved({ request: pending.request!.id, link });
+  const message = Message.Saved({
+    request: pending.request!.id,
+    link,
+    sequence: 3,
+  });
   const { model: saved, outMessage } = update(pending, message);
   expect(saved.records).toEqual([link, older]);
   expect(saved.creation).toBeNull();
@@ -84,11 +88,68 @@ it("deletes the open menu's link after reordering and focuses the surviving neig
 
   const { model: deleted, commands } = update(
     pending,
-    Message.Deleted({ request: pending.request!.id, id: older.id }),
+    Message.Deleted({
+      request: pending.request!.id,
+      id: older.id,
+      sequence: 3,
+    }),
   );
   expect(deleted.records).toEqual([link]);
   expect(deleted.actions.row).toBeNull();
   expect(commands?.[0]?.args).toEqual({
     neighborId: link.id,
   });
+});
+
+it("keeps HTTP results across an older snapshot and removes them after Sync confirms deletion", () => {
+  const entered = update(initial, Message.Requested()).model;
+  const replica = entered.replica!;
+  const { model: pending } = submittedCreation(entered);
+  const older = { ...link, id: "older-link", savedAt: 1 };
+  const saved = update(
+    pending,
+    Message.Saved({
+      request: pending.request!.id,
+      link,
+      sequence: 4,
+    }),
+  ).model;
+  expect(saved.records).toEqual([link]);
+
+  const restored = update(
+    saved,
+    Message.ReplicaChanged({
+      replica,
+      snapshot: { sequence: 2, links: [older] },
+    }),
+  ).model;
+  expect(restored.records).toEqual([link, older]);
+
+  const confirmed = update(
+    restored,
+    Message.ReplicaChanged({
+      replica,
+      snapshot: { sequence: 4, links: [link, older] },
+    }),
+  ).model;
+  expect(confirmed.records).toEqual([link, older]);
+  expect(confirmed.httpChanges).toEqual([]);
+
+  const removed = update(
+    confirmed,
+    Message.ReplicaChanged({
+      replica,
+      snapshot: { sequence: 5, links: [older] },
+    }),
+  ).model;
+  expect(removed.records).toEqual([older]);
+  expect(
+    update(
+      removed,
+      Message.ReplicaChanged({
+        replica,
+        snapshot: { sequence: 4, links: [link, older] },
+      }),
+    ).model,
+  ).toBe(removed);
 });

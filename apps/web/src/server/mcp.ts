@@ -15,6 +15,7 @@ import {
   invalidTokenResponse,
   requireCliScope,
 } from "./cli-tokens.ts";
+import { notifySavedLinks } from "./links-outbox.ts";
 import { deleteSavedLink, insertSavedLink, listSavedLinks } from "./links.ts";
 import {
   defaultMailboxId,
@@ -74,6 +75,7 @@ const createServer = (
   scopes: readonly McpScope[],
   notifyItemChange: NotifyItemChange,
   defer: (work: Promise<unknown>) => void,
+  notifyLinks: (accountId: string) => void,
 ) => {
   const { APP_ORIGIN: origin, DB: db, FILE_UPLOADS: bucket } = env;
   const ownerId = actor.accountId;
@@ -81,7 +83,11 @@ const createServer = (
     actor.kind === "owner" &&
     ownerId === appOwnerId &&
     scopes.includes(ReadContacts);
-  const run = Effect.runPromiseWith(Context.make(SqlClient.SqlClient, sql));
+  const run = Effect.runPromiseWith(
+    Context.make(SqlClient.SqlClient, sql).pipe(
+      Context.add(notifySavedLinks, notifyLinks),
+    ),
+  );
   const server = new McpServer({ name: appName, version: "1.0.0" });
   if (scopes.includes(WriteLinks)) {
     server.registerTool(
@@ -100,10 +106,10 @@ const createServer = (
       },
       ({ id }, { mcpReq: { signal } }) =>
         run(
-          deleteSavedLink(ownerId, id).pipe(
+          deleteSavedLink(db, ownerId, id).pipe(
             Effect.match({
-              onSuccess: (deleted) =>
-                deleted ? result({ id }) : toolFailure("Link not found."),
+              onSuccess: ({ removed }) =>
+                removed ? result({ id }) : toolFailure("Link not found."),
               onFailure: () => toolFailure("Could not delete the link."),
             }),
           ),
@@ -125,9 +131,9 @@ const createServer = (
       },
       ({ url }, { mcpReq: { signal } }) =>
         run(
-          insertSavedLink(ownerId, url).pipe(
+          insertSavedLink(db, ownerId, url).pipe(
             Effect.match({
-              onSuccess: (link) => result({ link }),
+              onSuccess: ({ link }) => result({ link }),
               onFailure: () => toolFailure("Could not save the link."),
             }),
           ),
@@ -234,6 +240,7 @@ export const mcpRoutes = (
   env: McpEnv,
   notifyItemChange: NotifyItemChange,
   defer: (work: Promise<unknown>) => void,
+  notifyLinks: (accountId: string) => void,
 ) => {
   const handle = <E, R>(
     authorize: Effect.Effect<
@@ -268,6 +275,7 @@ export const mcpRoutes = (
             access.scopes,
             notifyItemChange,
             defer,
+            notifyLinks,
           ),
         {
           maxRequestBodySize:

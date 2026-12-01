@@ -3,8 +3,14 @@ import * as Client from "@yielded/auth/Client";
 import { Effect, Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
+import { clearCachedLinks } from "./links-cache.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
+
+export const sessionChangeKey = "orumai-browser-session";
+const publishSessionChange = Effect.sync(() => {
+  localStorage.setItem(sessionChangeKey, crypto.randomUUID());
+}).pipe(Effect.ignoreCause);
 
 const AuthClient = Client.make(AuthApi, { baseUrl: window.location.origin });
 
@@ -43,6 +49,7 @@ export const signIn = Effect.gen(function* () {
   );
   if (!account)
     return yield* Effect.fail("Could not start a session. Try again.");
+  yield* publishSessionChange;
   return account;
 }).pipe(
   Effect.provide(AuthClient.layerFetch),
@@ -54,7 +61,14 @@ export const signIn = Effect.gen(function* () {
 export const signOut = Effect.gen(function* () {
   const client = yield* AuthClient;
   yield* client.auth.signOut();
-  yield* Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore);
+  yield* publishSessionChange;
+  yield* Effect.all(
+    [
+      Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore),
+      Effect.tryPromise(() => clearCachedLinks()).pipe(Effect.ignore),
+    ],
+    { concurrency: "unbounded" },
+  );
 }).pipe(
   Effect.provide(AuthClient.layerFetch),
   Effect.mapError(() => "Could not sign out. Try again."),

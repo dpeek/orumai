@@ -24,8 +24,10 @@ import type { ForwardableEmailMessage } from "@cloudflare/workers-types";
 import { isWorkspacePath } from "@orumai/core";
 import { cliLoginPath, taskRunnerScope } from "@orumai/core/cli-auth";
 import { EmailDelivery } from "@yielded/auth";
+import { Source } from "@yielded/sync";
+import { Cloudflare as SyncCloudflare } from "@yielded/sync-platform-cloudflare";
 import { ProofDispatchScheduler } from "@yielded/auth/Proofs";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
 import {
   HttpRouter,
   HttpServer,
@@ -90,6 +92,9 @@ import { backfillMailBodies, readStoredMailText } from "./mail-body-index.ts";
 import { indexMail, isMailingList } from "./mail-index.ts";
 import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
+import { SavedLinksSource, linksSyncPath } from "../links-sync-contract.ts";
+import { notifySavedLinks } from "./links-outbox.ts";
+import { deliverSavedLinks, retrySavedLinks } from "./links-sync-delivery.ts";
 import { linksRoutes } from "./links.ts";
 import { mcpRoutes } from "./mcp.ts";
 import {
@@ -226,6 +231,9 @@ export default {
   async scheduled(event: { scheduledTime?: number }, env: WorkerEnv) {
     await Promise.all([
       deliverMailPush(env),
+      retrySavedLinks(env).catch(() =>
+        console.warn("Could not retry saved link changes"),
+      ),
       deliverCalendarPush(env).catch(() =>
         console.warn("Could not process calendar push outbox"),
       ),
@@ -278,6 +286,8 @@ export default {
       if (context) context.waitUntil(work);
       else void work;
     };
+    const notifyLinks = (accountId: string) =>
+      defer(deliverSavedLinks(env, accountId));
     const publishChange = async (account: string, change: WorkspaceChange) => {
       if (!env.INBOX_UPDATES) return;
       try {
@@ -459,6 +469,52 @@ export default {
         ),
       );
     };
+    if (path.startsWith(`${linksSyncPath}/`)) {
+      const reject = (status: number) =>
+        new Response(null, { status, headers: privateHeaders });
+      try {
+        const address = await Effect.runPromise(
+          Source.matchPath(SavedLinksSource, path).pipe(
+            Effect.catchTag("ProtocolError", () =>
+              Effect.succeed(Option.none()),
+            ),
+          ),
+        );
+        if (Option.isNone(address)) return reject(404);
+        const session = await verifyBrowserSession();
+        if (!session) return reject(401);
+        if (session.subjectId !== address.value.id) return reject(403);
+        if (request.method === "HEAD") return reject(204);
+        if (request.method !== "GET") return reject(405);
+        if (request.headers.get("origin") !== new URL(env.APP_ORIGIN).origin)
+          return reject(403);
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+          return reject(426);
+        if (!env.SAVED_LINKS) return reject(503);
+
+        const object = env.SAVED_LINKS.getByName(session.subjectId);
+        await object.project();
+        const forwarded = await Effect.runPromise(
+          SyncCloudflare.prepareRequest(SavedLinksSource, {
+            request,
+            address: address.value,
+            identity: {
+              actorId: session.subjectId,
+              principal: {
+                _tag: "Browser",
+                accountId: session.subjectId,
+                sessionId: session.sessionId,
+                securityRevision: session.securityRevision,
+              },
+              expiresAtMillis: DateTime.toEpochMillis(session.expiresAt),
+            },
+          }),
+        );
+        return await object.fetch(forwarded);
+      } catch {
+        return reject(503);
+      }
+    }
     const browserMailbox = async (id: string, accountId: string) => {
       if (!Schema.is(MailboxId)(id)) return null;
       const mailbox = await findMailbox(env.DB, id, accountId);
@@ -659,7 +715,7 @@ export default {
       Layer.mergeAll(
         health,
         mcpOAuth.routes,
-        mcpRoutes(env, notifyItemChange, defer),
+        mcpRoutes(env, notifyItemChange, defer, notifyLinks),
         Layer.mergeAll(
           accountInvitationRoutes(http, env, emailTransport !== disabledEmail),
           accountRoutes(http, env.DB, {
@@ -677,7 +733,7 @@ export default {
             (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           ),
           passwordRecoveryRoutes(http, emailTransport !== disabledEmail),
-          linksRoutes(http),
+          linksRoutes(http, env.DB),
           mailRoutes,
           mailSettingsRoutes(http, env),
           mailImportRoutes(env, defer),
@@ -713,6 +769,7 @@ export default {
         ),
         HttpRouter.provideRequest(dependencies),
         HttpRouter.provideRequest(database),
+        HttpRouter.provideRequest(Layer.succeed(notifySavedLinks, notifyLinks)),
         Layer.provide(HttpServer.layerServices),
       ),
       {

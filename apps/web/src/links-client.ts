@@ -9,6 +9,11 @@ import {
 } from "@orumai/core/links";
 import { Effect, Schema } from "effect";
 
+import {
+  linksAccountHeader,
+  linksSequenceHeader,
+} from "./links-sync-contract.ts";
+
 export const linksPage = `${workspacePath}/links`;
 
 const isSaveLink = Schema.is(SaveLink);
@@ -34,38 +39,56 @@ export const parseLinkInput = (value: string): typeof SaveLink.Type | null => {
   return isSaveLink(input) ? { url: normalizeLinkUrl(input.url) } : null;
 };
 
-export const readLinks = Effect.tryPromise(async (signal) => {
-  const response = await fetch(linksPath, { signal, cache: "no-store" });
-  if (response.status === 401) return null;
-  if (!response.ok) throw new Error("Could not load links");
-  return Schema.decodeUnknownSync(LinkList)(await response.json());
-});
+const sequenceOf = (response: Response) =>
+  Number(response.headers.get(linksSequenceHeader) ?? 0);
 
-export const saveLink = (url: string) =>
+export const readLinks = (accountId: string) =>
+  Effect.tryPromise(async (signal) => {
+    const response = await fetch(linksPath, {
+      signal,
+      cache: "no-store",
+      headers: { [linksAccountHeader]: accountId },
+    });
+    if (response.status === 401 || response.status === 403) return null;
+    if (!response.ok) throw new Error("Could not load links");
+    return {
+      sequence: sequenceOf(response),
+      links: Schema.decodeUnknownSync(LinkList)(await response.json()),
+    };
+  });
+
+export const saveLink = (accountId: string, url: string) =>
   Effect.tryPromise(async (signal) => {
     const response = await fetch(linksPath, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-effect-auth-csrf": "1",
+        [linksAccountHeader]: accountId,
       },
       body: JSON.stringify({ url }),
       signal,
     });
     if (response.status === 401) return null;
     if (!response.ok) throw new Error("Could not save link");
-    return Schema.decodeUnknownSync(Link)(await response.json());
+    return {
+      link: Schema.decodeUnknownSync(Link)(await response.json()),
+      sequence: sequenceOf(response),
+    };
   });
 
-export const deleteLink = (id: string) =>
+export const deleteLink = (accountId: string, id: string) =>
   Effect.tryPromise(async (signal) => {
     const response = await fetch(linkPath(id), {
       method: "DELETE",
-      headers: { "x-effect-auth-csrf": "1" },
+      headers: {
+        "x-effect-auth-csrf": "1",
+        [linksAccountHeader]: accountId,
+      },
       signal,
     });
-    if (response.status === 401) return false;
+    if (response.status === 401) return null;
     if (response.status !== 204 && response.status !== 404)
       throw new Error("Could not delete link");
-    return true;
+    return sequenceOf(response);
   });

@@ -1,0 +1,51 @@
+diff --git a/dist/AlchemyServices.mjs b/dist/AlchemyServices.mjs
+index d7ab63f2cd27cc834bba1bf109b0b6b5957f7987..5268e63358d00dc3691ea2c257b7bdd769832b52 100644
+--- a/dist/AlchemyServices.mjs
++++ b/dist/AlchemyServices.mjs
+@@ -5,16 +5,8 @@ import * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
+ import * as HttpServerRequest from "effect/http/HttpServerRequest";
+ import * as HttpServerResponse from "effect/http/HttpServerResponse";
+-import * as Layer from "effect/Layer";
+ import * as Scope from "effect/Scope";
+-// src/AlchemyServices.ts
+-/**
+-* Build in an object's runtime Effect, after Alchemy has supplied native storage.
+-*
+-* @category layers
+-* @since 0.1.0-beta.0
+-*/
+-const layer = (options = {}) => Layer.unwrap(Effect.map(DurableObjectState, (state) => Cloudflare.layer(state.raw.storage, options)));
++import { layer } from "./Storage.mjs";
+ /** Native responses, especially WebSocket upgrades, must pass through intact. */
+ const response = (value) => HttpServerResponse.raw(value, { status: value.status });
+ /**
+diff --git a/dist/Storage.d.mts b/dist/Storage.d.mts
+new file mode 100644
+index 0000000000000000000000000000000000000000..23faab7c4a2671d274ed7d1bf6b6a5a0d216bc8b
+--- /dev/null
++++ b/dist/Storage.d.mts
+@@ -0,0 +1 @@
++export { layer } from "./AlchemyServices.mjs";
+diff --git a/dist/Storage.mjs b/dist/Storage.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9fdd31964c59812779636b79c8ce8919bfe0778
+--- /dev/null
++++ b/dist/Storage.mjs
+@@ -0,0 +1,7 @@
++import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
++import { Cloudflare } from "@yielded/sync-platform-cloudflare";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++
++export const layer = (options = {}) =>
++  Layer.unwrap(Effect.map(DurableObjectState, (state) => Cloudflare.layer(state.raw.storage, options)));
+diff --git a/package.json b/package.json
+index a0927ba77c786dd48767e00aa86d228169e000a5..3fc775eace16183a13e144ce513c949801a0ce9b 100644
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-{"name":"@yielded/sync-platform-alchemy-cf","version":"0.1.0-beta.5","dependencies":{"@yielded/sync":"0.1.0-beta.5","@yielded/sync-platform-cloudflare":"0.1.0-beta.5"},"devDependencies":{"@alchemy.run/cloudflare":"2.0.0-beta.84","@cloudflare/workers-types":"5.20261027.1","alchemy":"2.0.0-beta.84","effect":"4.1.5","typescript":"7.0.2","vite":"npm:@voidzero-dev/vite-plus-core@1.4.0","vite-plus":"1.4.0"},"peerDependencies":{"@alchemy.run/cloudflare":"^2.0.0-beta.84","alchemy":"^2.0.0-beta.84","effect":"^4.1.0"},"exports":{".":{"types":"./dist/index.d.mts","import":"./dist/index.mjs"},"./AlchemyServices":{"types":"./dist/AlchemyServices.d.mts","import":"./dist/AlchemyServices.mjs"}},"description":"alchemy Cloudflare integration for Effect Sync.","license":"MIT","repository":{"type":"git","url":"git+https://github.com/yielded-dev/sync.git","directory":"packages/platform-alchemy-cf"},"files":["dist","LICENSE"],"type":"module","sideEffects":false,"main":"./dist/index.mjs","types":"./dist/index.d.mts","publishConfig":{"access":"public"},"scripts":{"build":"vp pack","typecheck":"effect-tsrs diagnostics --project tsconfig.json --type-check --strict"}}
+\ No newline at end of file
++{"name":"@yielded/sync-platform-alchemy-cf","version":"0.1.0-beta.5","dependencies":{"@yielded/sync":"0.1.0-beta.5","@yielded/sync-platform-cloudflare":"0.1.0-beta.5"},"devDependencies":{"@alchemy.run/cloudflare":"2.0.0-beta.84","@cloudflare/workers-types":"5.20261027.1","alchemy":"2.0.0-beta.84","effect":"4.1.5","typescript":"7.0.2","vite":"npm:@voidzero-dev/vite-plus-core@1.4.0","vite-plus":"1.4.0"},"peerDependencies":{"@alchemy.run/cloudflare":"^2.0.0-beta.84","alchemy":"^2.0.0-beta.84","effect":"^4.1.0"},"exports":{".":{"types":"./dist/index.d.mts","import":"./dist/index.mjs"},"./AlchemyServices":{"types":"./dist/AlchemyServices.d.mts","import":"./dist/AlchemyServices.mjs"},"./Storage":{"types":"./dist/Storage.d.mts","import":"./dist/Storage.mjs"}},"description":"alchemy Cloudflare integration for Effect Sync.","license":"MIT","repository":{"type":"git","url":"git+https://github.com/yielded-dev/sync.git","directory":"packages/platform-alchemy-cf"},"files":["dist","LICENSE"],"type":"module","sideEffects":false,"main":"./dist/index.mjs","types":"./dist/index.d.mts","publishConfig":{"access":"public"},"scripts":{"build":"vp pack","typecheck":"effect-tsrs diagnostics --project tsconfig.json --type-check --strict"}}
+\ No newline at end of file

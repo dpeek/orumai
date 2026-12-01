@@ -39,6 +39,7 @@ export {
   cliTokens,
   extensionTokens,
   links,
+  linkChanges,
   oauthAssertions,
   oauthGrants,
 } from "./database.ts";

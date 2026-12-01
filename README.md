@@ -42,6 +42,28 @@ export AGENT_BROWSER_NO_VERSION_CHECK=1
 
 Close the browser session with `"$ORUMAI_BROWSER" close` if you used it. Stop a foreground dev server with Ctrl+C. For automation, keep the supervisor that launched the dev server alive and have it send `SIGINT` to the dev process group even if the browser check fails. The sandbox can reject signals sent from a separate tool invocation. Wait for Alchemy to stop its children, then confirm `lsof -nP -iTCP:18373 -sTCP:LISTEN` reports no listener on the chosen port.
 
+## Saved Links Sync pilot
+
+D1 commits each link mutation and its change record in one batch. An account's
+SQLite Durable Object seeds from a consistent D1 snapshot and acknowledges the
+outbox after committing changes. The Worker retries unacknowledged changes on
+its minute schedule. Tabs use independent read-only Sync connections and share
+the last confirmed collection in IndexedDB. Browser saves and deletes still use
+the Links HTTP API, which also serves as a read fallback.
+
+The pilot pins Yielded Sync and its Cloudflare and Alchemy adapters to
+`0.1.0-beta.5`, verified with Effect `4.1.4` and Alchemy `2.0.0-beta.85`.
+The package patch exposes the Alchemy storage layer separately so the Worker
+can load it without pulling in deployment code.
+
+In local Chromium with 128 fixture links, the initial Sync snapshot and the
+fresh-session reconnect snapshot were about 16.1 KB each. A warm reload showed
+129 cached rows within 402 ms of navigation with the Sync socket and list GET
+blocked. Filtering those rows made zero requests. The live socket exchanged
+15-byte ping and pong payloads about every five seconds. The default Sync
+heartbeat sent a roughly 239-byte request and received a roughly 16.1 KB
+snapshot every 30 seconds. These numbers count application payload bytes.
+
 ## iPhone Home Screen icon
 
 Orumai supplies a single white spiral on a black tile for Safari's **Add to Home
