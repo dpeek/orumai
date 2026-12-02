@@ -475,6 +475,58 @@ orumai-vault-reader {
   overflow-anchor: none;
 }
 
+.search-header > [data-slot="toolbar"] {
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  gap: 0.5rem;
+}
+
+.search-header [data-slot="toolbar-start"] {
+  flex: 1;
+  gap: 0.75rem;
+}
+
+.search-header [data-slot="toolbar-start"] h1 {
+  flex: none;
+}
+
+.search-header [data-slot="toolbar-start"] > input[data-slot="input"] {
+  flex: 1;
+}
+
+.search-header [data-slot="toolbar-end"] {
+  display: none;
+}
+
+.search-tag-options {
+  inline-size: min(16rem, calc(100vw - 3rem));
+  display: grid;
+  gap: 0.5rem;
+}
+
+.search-tag-options > [data-slot="button"] {
+  justify-self: start;
+}
+
+.search-feedback {
+  box-sizing: border-box;
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  padding-inline: 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.search-feedback:has(> p, [data-slot="alert-title"]:not(:empty)) {
+  margin-block: 0.75rem;
+}
+
+.search-feedback p {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .home-source-feedback {
   display: grid;
   gap: 0.5rem;
@@ -1333,11 +1385,16 @@ orumai-vault-reader {
     padding-inline-start: 0;
   }
 
+  .search-header > [data-slot="toolbar"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .app-nav {
     inset: auto env(safe-area-inset-right, 0px) var(--mobile-nav-bottom)
       env(safe-area-inset-left, 0px);
     inline-size: min(
-      23rem,
+      25rem,
       calc(
         100% - 0.5rem - env(safe-area-inset-left, 0px) -
           env(safe-area-inset-right, 0px)
@@ -1382,7 +1439,19 @@ orumai-vault-reader {
 
   .app-nav-create {
     display: grid;
+    inline-size: 100%;
     place-items: center;
+  }
+
+  .app-nav-create > span {
+    justify-content: center;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .app-nav-create [data-slot="button"] {
+    inline-size: min(100%, var(--mobile-nav-control-size));
+    padding-inline: 0;
   }
 
   .app-nav-more > div {

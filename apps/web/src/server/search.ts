@@ -1,0 +1,132 @@
+import type { D1Database } from "@cloudflare/workers-types";
+import { Schema } from "effect";
+import {
+  SearchFilters,
+  searchLimit,
+  type SearchResponse,
+  type SearchResult,
+} from "../search-contract.ts";
+import { privateHeaders } from "./api-response.ts";
+import { ownerId } from "./auth.ts";
+import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
+import { mailDatabase, ownedMailboxIds } from "./mailbox.ts";
+
+const searchItems = async (
+  db: D1Database,
+  account: string,
+  kind: "file" | "task",
+  words: readonly string[],
+  tagIds: readonly string[],
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
+       FROM items i
+       WHERE i.account_id = ?1 AND i.kind = ?2
+         AND NOT EXISTS (
+           SELECT 1 FROM json_each(?3) word
+           WHERE instr(lower(i.title), lower(word.value)) = 0
+         )
+         ${
+           tagIds.length
+             ? `AND EXISTS (
+                  SELECT 1 FROM item_tags tag
+                  WHERE tag.account_id = i.account_id AND tag.item_id = i.id
+                    AND tag.tag_id IN (SELECT value FROM json_each(?5))
+                )`
+             : ""
+         }
+       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?4`,
+    )
+    .bind(
+      account,
+      kind,
+      JSON.stringify(words),
+      searchLimit,
+      ...(tagIds.length ? [JSON.stringify(tagIds)] : []),
+    )
+    .all<Extract<SearchResult, { kind: "file" | "task" }>>();
+  return results;
+};
+
+const searchMail = async (
+  db: D1Database,
+  account: string,
+  words: readonly string[],
+) => {
+  const ids = await ownedMailboxIds(db, account);
+  return Promise.all(
+    ids.map(async (mailboxId) => {
+      const mailbox = mailDatabase(db, mailboxId);
+      // Check coverage first so a concurrent backfill cannot overstate it.
+      const coverage = await mailIndexCoverage(mailbox);
+      const rows = await searchIndexedMailSubjects(mailbox, words, searchLimit);
+      return {
+        incomplete: coverage === "incomplete",
+        results: rows.map(({ subject, ...row }) => ({
+          ...row,
+          kind: "mail" as const,
+          title: subject,
+          mailboxId,
+        })),
+      };
+    }),
+  );
+};
+
+const search = async (
+  db: D1Database,
+  account: string,
+  { query, type, tagIds }: SearchFilters,
+): Promise<typeof SearchResponse.Type> => {
+  const words = query.trim().split(/\s+/u).filter(Boolean);
+  if (!words.length && !tagIds.length)
+    return { results: [], mailIncomplete: false };
+
+  const [files, tasks, mail] = await Promise.all([
+    type === "all" || type === "files"
+      ? searchItems(db, account, "file", words, tagIds)
+      : [],
+    type === "all" || type === "tasks"
+      ? searchItems(db, account, "task", words, tagIds)
+      : [],
+    account === ownerId &&
+    words.length &&
+    !tagIds.length &&
+    (type === "all" || type === "mail")
+      ? searchMail(db, account, words)
+      : [],
+  ]);
+  return {
+    results: [...files, ...tasks, ...mail.flatMap(({ results }) => results)]
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, searchLimit),
+    mailIncomplete: mail.some(({ incomplete }) => incomplete),
+  };
+};
+
+export const searchResponse = async (
+  db: D1Database,
+  params: URLSearchParams,
+  request: Request,
+  verifySession: () => Promise<{ subjectId: string } | null>,
+) => {
+  const reply = (body: unknown, status = 200) =>
+    Response.json(body, { status, headers: privateHeaders });
+  if (request.method !== "GET")
+    return reply({ error: "Method not allowed" }, 405);
+  try {
+    const session = await verifySession();
+    if (!session) return reply({ error: "Sign in required" }, 401);
+    const filters = {
+      query: params.get("q") ?? "",
+      type: params.get("type") ?? "all",
+      tagIds: params.getAll("tag"),
+    };
+    if (!Schema.is(SearchFilters)(filters))
+      return reply({ error: "Invalid search filters" }, 400);
+    return reply(await search(db, session.subjectId, filters));
+  } catch {
+    return reply({ error: "Search is unavailable. Try again." }, 503);
+  }
+};

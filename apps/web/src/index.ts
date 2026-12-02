@@ -72,6 +72,7 @@ import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
+import * as Search from "./search.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -139,6 +140,7 @@ const Model = Schema.Struct({
   vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
+  search: Search.Model,
   home: Home.Model,
   people: People.Model,
   calendar: Calendar.Model,
@@ -186,6 +188,7 @@ const Message = defineMessageUnion({
   SelectedVaultAutoLock: { value: Schema.String },
   GotInboxMessage: { message: Inbox.Message },
   GotHomeMessage: { message: Home.Message },
+  GotSearchMessage: { message: Search.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
   GotChatMessage: { message: Chat.Message },
@@ -512,6 +515,18 @@ const toLinksMessage = (message: Links.Message) =>
   Message.GotLinksMessage({ message });
 const toHomeMessage = (message: typeof Home.Message.Type) =>
   Message.GotHomeMessage({ message });
+const toSearchMessage = (message: typeof Search.Message.Type) =>
+  Message.GotSearchMessage({ message });
+const foldSearch = Update.foldChild({
+  update: Search.update,
+  read: (model: Model) =>
+    model.account && model.page === "search"
+      ? Option.some(model.search)
+      : Option.none(),
+  write: (model, search) => ({ ...model, search }),
+  toParentMessage: toSearchMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
 const foldHome = Update.foldChild({
   update: Home.update,
   read: (model: Model) =>
@@ -1155,6 +1170,8 @@ const loadPage = (
       (next) => (previousPage === "home" ? { model: next } : refreshHome(next)),
       loadHomeSelection,
     ]);
+  if (model.page === "search")
+    return foldSearch(model, Search.Message.Opened());
   if (model.page === "links")
     return foldLinks(model, Links.Message.Requested());
   if (model.chatRoute)
@@ -1282,6 +1299,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
+    search: Search.initial,
     home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
@@ -1345,6 +1363,10 @@ const update = (
         (next) =>
           next.page === "home" && route.page !== "home"
             ? foldHome(next, Home.Message.Left())
+            : { model: next },
+        (next) =>
+          next.page === "search" && route.page !== "search"
+            ? foldSearch(next, Search.Message.Left())
             : { model: next },
         (next) =>
           next.creationMenu ? closeCreationMenu(next) : { model: next },
@@ -1433,6 +1455,7 @@ const update = (
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(),
+        search: Search.initial,
         home: Home.initial,
         homeSelection: model.homeSelection,
         people: People.init(),
@@ -1788,6 +1811,11 @@ const update = (
             ? { model: current }
             : update(current, toFilesMessage(Files.Message.RefreshRequested())),
       ]),
+    GotSearchMessage: ({ message }) =>
+      message._tag === "SessionExpired" &&
+      Search.matchesRequest(model.search, message.request)
+        ? update(model, Message.LoadedAccount({ account: null }))
+        : foldSearch(model, message),
     GotHomeMessage: ({ message }) => {
       if (
         message._tag === "SessionExpired" &&
@@ -2398,6 +2426,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   }
   const error = h.p([h.Role("alert")], [model.error ?? ""]);
   const title = {
+    search: "Search",
     home: "Home",
     links: "Links",
     mail: "Mail",
@@ -2432,6 +2461,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           [h.Class("page"), h.AriaLabel(title)],
           [
             {
+              search: () =>
+                Search.view(model.search, isOwner(model), toSearchMessage, h),
               home: () =>
                 Home.view(
                   model.home,

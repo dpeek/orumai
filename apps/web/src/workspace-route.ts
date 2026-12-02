@@ -7,6 +7,7 @@ import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
 import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
+import { searchPath } from "./search-contract.ts";
 import {
   SettingsSection,
   settingsSectionFor,
@@ -16,6 +17,7 @@ import { TaskRoute, taskRouteFor } from "./tasks-contract.ts";
 import { TeamId } from "./teams-contract.ts";
 
 export const Page = Schema.Literals([
+  "search",
   "home",
   "links",
   "mail",
@@ -81,6 +83,7 @@ export const workspaceRouteFor = (
       settingsTeamId: settingsTeamFor(pathname),
     };
   const path = pathname.replace(/\/$/u, "");
+  if (path === searchPath) return { ...homeRoute, page: "search" };
   if (path === vaultPath) return { ...homeRoute, page: "vault" };
   if (path === linksPage) return { ...homeRoute, page: "links" };
   if (path === workspacePath)

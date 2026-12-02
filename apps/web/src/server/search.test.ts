@@ -1,0 +1,198 @@
+import { expect, it, vi } from "@effect/vitest";
+import { Database } from "bun:sqlite";
+import {
+  invitationsPath,
+  redeemInvitationPath,
+} from "../account-invitation-contract.ts";
+import { tagsApi } from "../items-contract.ts";
+import {
+  searchApi,
+  searchLimit,
+  type SearchResponse,
+} from "../search-contract.ts";
+import { tasksApi } from "../tasks-contract.ts";
+import { password, setupWorker } from "./worker-test-fixture.ts";
+
+it("searches scoped titles and the newest matching message per owned conversation", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, messages, signIn } = await setupWorker(sqlite);
+  const owner = cookies(await signIn(password));
+  expect(owner).toBeTruthy();
+  const pilotEmail = "search-pilot@example.net";
+  const pilotPassword = "search fixture private passphrase";
+  const invitation = await call(invitationsPath, { email: pilotEmail }, owner);
+  expect(invitation.status).toBe(201);
+  const { accountId } = (await invitation.json()) as { accountId: string };
+  const link = new URL(messages.at(-1)!.text.match(/https:\/\/\S+/u)![0]);
+  vi.stubGlobal("fetch", async () => new Response(""));
+  try {
+    const activation = await call(redeemInvitationPath, {
+      secret: link.hash.slice(1),
+      newPassword: pilotPassword,
+    });
+    expect(activation.status).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = cookies(await signIn(pilotPassword, pilotEmail));
+  expect(pilot).toBeTruthy();
+  const tag = async (name: string) => {
+    const response = await call(tagsApi, { name }, owner);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { id: string }).id;
+  };
+  const [red, blue] = [await tag("Red"), await tag("Blue")];
+  const task = async (
+    title: string,
+    status: "completed" | "canceled",
+    tagIds: string[],
+    cookie: string,
+  ) => {
+    const id = crypto.randomUUID();
+    const response = await call(
+      tasksApi,
+      { id, title, status, tagIds, description: "Body only" },
+      cookie,
+    );
+    expect(response.status).toBe(201);
+    return id;
+  };
+  const completed = await task(
+    "Project Atlas complete",
+    "completed",
+    [red],
+    owner,
+  );
+  const canceled = await task("Atlas Project canceled", "canceled", [], owner);
+  const pilotTask = await task("Pilot Atlas Project", "completed", [], pilot);
+  sqlite.query("UPDATE items SET updated_at = 70 WHERE id = ?").run(completed);
+  sqlite.query("UPDATE items SET updated_at = 10 WHERE id = ?").run(canceled);
+  const addFile =
+    sqlite.query(`INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
+    VALUES (?, ?, 'file', ?, ?, 1, ?)`);
+  const filename = crypto.randomUUID();
+  const doc = crypto.randomUUID();
+  const pilotFile = crypto.randomUUID();
+  addFile.run("owner", filename, "Atlas Project.pdf", crypto.randomUUID(), 50);
+  addFile.run("owner", doc, "Project notes", crypto.randomUUID(), 80);
+  addFile.run(
+    accountId,
+    pilotFile,
+    "Pilot Atlas Project.pdf",
+    crypto.randomUUID(),
+    40,
+  );
+  sqlite
+    .query(
+      "INSERT INTO item_tags (account_id, item_id, tag_id) VALUES ('owner', ?, ?), ('owner', ?, ?)",
+    )
+    .run(filename, blue, doc, blue);
+
+  sqlite
+    .query(
+      "INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('work', 'owner', 'Work'), ('private', ?, 'Private')",
+    )
+    .run(accountId);
+  sqlite.exec(`INSERT INTO mail_index_scans (mailbox_id, folder, scanned_at, ready)
+    VALUES ('personal', 'inbox:list-mail', 1, 1), ('personal', 'sent:people', 1, 1), ('work', 'sent:people', 1, 1)`);
+  const addMail = sqlite.query(`INSERT INTO mail_index_messages
+    (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp, deleted, archived)
+    VALUES (?, ?, 'thread', ?, '', '', ?, ?, ?, ?)`);
+  const messageId = (n: number) =>
+    `0-0000000000001-00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  addMail.run(
+    "personal",
+    messageId(1) + ".eml",
+    "inbox",
+    "Atlas Project",
+    20,
+    0,
+    1,
+  );
+  addMail.run("personal", messageId(2), "sent", "Re: Atlas Project", 60, 0, 0);
+  addMail.run("personal", messageId(3), "sent", "Unrelated subject", 80, 0, 0);
+  addMail.run(
+    "personal",
+    messageId(4),
+    "sent",
+    "Deleted Atlas Project",
+    100,
+    1,
+    0,
+  );
+  addMail.run("work", messageId(2), "sent", "Fwd: Atlas Project", 30, 0, 0);
+  addMail.run(
+    "private",
+    messageId(5),
+    "sent",
+    "Private Atlas Project",
+    90,
+    0,
+    0,
+  );
+
+  const search = async (parameters: string, cookie = owner) => {
+    const response = await call(
+      `${searchApi}?${parameters}`,
+      undefined,
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    return (await response.json()) as typeof SearchResponse.Type;
+  };
+  const ids = (response: typeof SearchResponse.Type) =>
+    response.results.map(({ id }) => id);
+  expect((await call(`${searchApi}?q=atlas`)).status).toBe(401);
+  expect(
+    (await call(`${searchApi}?tag=invalid`, undefined, owner)).status,
+  ).toBe(400);
+  const all = await search("q=atlas+PROJECT");
+  expect(ids(all)).toEqual([
+    completed,
+    messageId(2),
+    filename,
+    messageId(2),
+    canceled,
+  ]);
+  expect(all.results.filter(({ kind }) => kind === "mail")).toMatchObject([
+    { mailboxId: "personal", title: "Re: Atlas Project" },
+    { mailboxId: "work", title: "Fwd: Atlas Project" },
+  ]);
+  expect(all.mailIncomplete).toBe(true);
+  sqlite.exec(
+    "INSERT INTO mail_index_scans (mailbox_id, folder, scanned_at, ready) VALUES ('work', 'inbox:list-mail', 1, 1)",
+  );
+  expect((await search("q=atlas&type=mail")).mailIncomplete).toBe(false);
+  expect(await search(`tag=${red}&tag=${blue}`)).toMatchObject({
+    results: [{ id: doc }, { id: completed }, { id: filename }],
+    mailIncomplete: false,
+  });
+  expect(
+    ids(await search(`q=atlas&type=files&tag=${red}&tag=${blue}`)),
+  ).toEqual([filename]);
+  expect(ids(await search(`q=project&type=tasks&tag=${blue}`))).toEqual([]);
+  expect(ids(await search(`q=project&type=mail&tag=${red}`))).toEqual([]);
+  expect(ids(await search("q=body+only"))).toEqual([]);
+  expect(ids(await search("q=atlas&mailbox=private", pilot))).toEqual([
+    pilotTask,
+    pilotFile,
+  ]);
+  expect(ids(await search(`tag=${red}`, pilot))).toEqual([]);
+  expect(await search("q=atlas&type=mail", pilot)).toEqual({
+    results: [],
+    mailIncomplete: false,
+  });
+
+  for (let i = 0; i < searchLimit + 2; i++)
+    addFile.run(
+      "owner",
+      crypto.randomUUID(),
+      `Atlas extra ${i}`,
+      crypto.randomUUID(),
+      200 + i,
+    );
+  const bounded = await search("q=atlas");
+  expect(bounded.results).toHaveLength(searchLimit);
+  expect(bounded.results.at(-1)?.title).toBe("Atlas extra 2");
+});

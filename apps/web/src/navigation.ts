@@ -29,6 +29,7 @@ import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
 import { contactsPath } from "./people-contract.ts";
+import { searchPath } from "./search-contract.ts";
 import { settingsPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
 import { Page } from "./workspace-route.ts";
@@ -96,6 +97,13 @@ const linksDestination = {
   paths: linkIconPaths,
 } as const;
 
+const searchDestination = {
+  page: "search",
+  href: searchPath,
+  label: "Search",
+  paths: ["M21 21l-5-5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z"],
+} as const;
+
 const settingsDestination = {
   page: "settings",
   href: settingsPath,
@@ -107,12 +115,14 @@ const settingsDestination = {
 } as const;
 
 const desktopDestinations = [
+  searchDestination,
   ...mainDestinations,
   linksDestination,
   settingsDestination,
 ];
 const [homeDestination, ...otherMainDestinations] = mainDestinations;
 const mobileDestinations = [
+  searchDestination,
   homeDestination,
   linksDestination,
   ...otherMainDestinations,
@@ -120,6 +130,7 @@ const mobileDestinations = [
 ];
 
 const primaryPages = new Set<Page>([
+  "search",
   "home",
   "mail",
   "chat",
@@ -128,6 +139,7 @@ const primaryPages = new Set<Page>([
   "files",
 ]);
 export const pilotPages = new Set<Page>([
+  "search",
   "chat",
   "calendar",
   "links",
@@ -154,6 +166,7 @@ type Model = typeof Model.Type;
 export const init = (): Model => ({
   mobile: matchMedia(mobileNavMedia).matches,
   tooltips: {
+    search: Tooltip.init({ id: "nav-search" }),
     home: Tooltip.init({ id: "nav-home" }),
     links: Tooltip.init({ id: "nav-links" }),
     mail: Tooltip.init({ id: "nav-mail" }),
@@ -291,7 +304,9 @@ export const navigationView = <ParentMessage>(
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
-  const links = (model.mobile ? mobileDestinations : desktopDestinations)
+  const [search, ...links] = (
+    model.mobile ? mobileDestinations : desktopDestinations
+  )
     .filter(({ page }) => isOwner || pilotPages.has(page))
     .map((destination) => {
       const count = destination.page === "mail" ? unreadCount : 0;
@@ -393,6 +408,7 @@ export const navigationView = <ParentMessage>(
       h.OnMount(mapMessage(WatchNavigationLayout(), toParentMessage)),
     ],
     [
+      search ?? h.empty,
       ...(model.mobile ? [...links, createButton] : [createButton, ...links]),
       ...(isOwner ? [overflowNavigation(page, model, toParentMessage, h)] : []),
     ],

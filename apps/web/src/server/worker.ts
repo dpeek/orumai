@@ -45,6 +45,8 @@ import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
 import { homeApi, HomeSource } from "../home-contract.ts";
+import { searchApi } from "../search-contract.ts";
+import { searchResponse } from "./search.ts";
 import {
   inboxApiPath,
   MailMessageId,
@@ -649,6 +651,13 @@ export default {
         );
       }
     }
+    if (path === searchApi)
+      return searchResponse(
+        env.DB,
+        url.searchParams,
+        request,
+        verifyBrowserSession,
+      );
     if (path === homeApi && request.method === "GET") {
       const reply = (body: unknown, status = 200) =>
         Response.json(body, { status, headers: privateHeaders });

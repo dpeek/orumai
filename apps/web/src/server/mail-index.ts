@@ -472,6 +472,36 @@ export const mailIndexCoverage = async (db: MailDatabase) => {
   return row?.ready === 2 ? "complete" : "incomplete";
 };
 
+const matchesSubject = (alias: "m" | "newer") => `NOT EXISTS (
+  SELECT 1 FROM json_each(?1) word
+  WHERE instr(lower(${alias}.subject), lower(word.value)) = 0
+)`;
+
+// Read each mailbox in index order and stop once it supplies enough threads.
+export const searchIndexedMailSubjects = async (
+  db: MailDatabase,
+  words: readonly string[],
+  limit: number,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT m.id, m.subject, m.timestamp
+       FROM mail_index_messages m
+       WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
+         AND ${matchesSubject("m")}
+         AND NOT EXISTS (
+           SELECT 1 FROM mail_index_messages newer
+           WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id
+             AND newer.deleted = 0 AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
+             AND ${matchesSubject("newer")}
+         )
+       ORDER BY m.timestamp DESC, m.id DESC LIMIT ?2`,
+    )
+    .bind(JSON.stringify(words), limit)
+    .all<{ id: string; subject: string; timestamp: number }>();
+  return results;
+};
+
 export const searchIndexedMail = async (
   db: MailDatabase,
   query: MailSearch,
@@ -490,9 +520,7 @@ export const searchIndexedMail = async (
   const matchesMessage = (alias: "m" | "newer") => `
     (?3 IS NULL OR ${alias}.timestamp >= ?3)
     AND (?4 IS NULL OR ${alias}.timestamp < ?4)
-    AND NOT EXISTS (
-      SELECT 1 FROM json_each(?1) word WHERE instr(lower(${alias}.subject), lower(word.value)) = 0
-    )
+    AND ${matchesSubject(alias)}
     AND (?2 IS NULL OR lower(trim(${alias}.envelope_recipient)) = ?2 OR EXISTS (
       SELECT 1 FROM json_each(${alias}.people, '$.members') person
       WHERE lower(trim(json_extract(person.value, '$.address'))) = ?2
