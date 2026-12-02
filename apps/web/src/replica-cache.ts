@@ -1,0 +1,110 @@
+import { Option, Schema } from "effect";
+
+const collection = "collections";
+const decodeVersion = Schema.decodeUnknownOption(
+  Schema.Struct({ cacheVersion: Schema.optionalKey(Schema.Natural) }),
+);
+
+const requestResult = <A>(request: IDBRequest<A>) =>
+  new Promise<A>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+export const createReplicaCache = <A extends object>({
+  databaseName,
+  cacheVersion,
+  legacyCacheVersion,
+  schema,
+  versionOf,
+}: {
+  databaseName: string;
+  cacheVersion: number;
+  legacyCacheVersion?: number;
+  schema: Schema.Decoder<A>;
+  versionOf: (snapshot: A) => number;
+}) => {
+  const decodeSnapshot = Schema.decodeUnknownOption(schema);
+  const decodeCachedSnapshot = (value: unknown) => {
+    const decoded = decodeVersion(value);
+    const version =
+      decoded._tag === "Some"
+        ? (decoded.value.cacheVersion ?? legacyCacheVersion ?? null)
+        : null;
+    return {
+      newerVersion: version !== null && version > cacheVersion,
+      snapshot:
+        version === cacheVersion
+          ? Option.getOrNull(decodeSnapshot(value))
+          : null,
+    };
+  };
+
+  const open = () => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () =>
+      request.result.createObjectStore(collection);
+    return requestResult(request);
+  };
+
+  const withStore = async <A>(
+    mode: IDBTransactionMode,
+    use: (store: IDBObjectStore) => Promise<A>,
+  ) => {
+    const db = await open();
+    try {
+      const transaction = db.transaction(collection, mode);
+      const completed = new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+      });
+      const [result] = await Promise.all([
+        use(transaction.objectStore(collection)),
+        completed,
+      ]);
+      return result;
+    } finally {
+      db.close();
+    }
+  };
+
+  const read = (accountId: string) =>
+    withStore("readwrite", async (store) => {
+      const value: unknown = await requestResult(store.get(accountId));
+      const { snapshot, newerVersion } = decodeCachedSnapshot(value);
+      if (value !== undefined && snapshot === null && !newerVersion)
+        await requestResult(store.delete(accountId));
+      return snapshot;
+    });
+
+  const write = (accountId: string, snapshot: A, signal: AbortSignal) =>
+    withStore("readwrite", async (store) => {
+      const cached = decodeCachedSnapshot(
+        await requestResult(store.get(accountId)),
+      );
+      if (
+        signal.aborted ||
+        cached.newerVersion ||
+        (cached.snapshot !== null &&
+          versionOf(cached.snapshot) >= versionOf(snapshot))
+      )
+        return;
+      await requestResult(store.put({ ...snapshot, cacheVersion }, accountId));
+    });
+
+  const clear = (keep?: string) =>
+    withStore("readwrite", async (store) => {
+      if (keep === undefined) {
+        await requestResult(store.clear());
+        return;
+      }
+      const keys = await requestResult(store.getAllKeys());
+      await Promise.all(
+        keys
+          .filter((key) => key !== keep)
+          .map((key) => requestResult(store.delete(key))),
+      );
+    });
+
+  return { read, write, clear };
+};

@@ -1,19 +1,8 @@
-import {
-  DurableObjectState,
-  fromDurableObjectState,
-} from "@alchemy.run/cloudflare/Workers/DurableObjectState";
-import type {
-  D1Database,
-  Request as CloudflareRequest,
-  Response as CloudflareResponse,
-  WebSocket as CloudflareWebSocket,
-} from "@cloudflare/workers-types";
-import { layer as alchemyStorage } from "@yielded/sync-platform-alchemy-cf/Storage";
-import { Cloudflare } from "@yielded/sync-platform-cloudflare";
+import type { D1Database } from "@cloudflare/workers-types";
 import { ProtocolError } from "@yielded/sync";
+import { Cloudflare } from "@yielded/sync-platform-cloudflare";
 import { Server } from "@yielded/sync/server";
-import { DurableObject } from "cloudflare:workers";
-import { Effect, Layer, Schema, Scope } from "effect";
+import { Effect } from "effect";
 import {
   LinksSnapshot,
   SavedLinksSource,
@@ -24,55 +13,27 @@ import {
   readLinkChanges,
   readLinksSnapshot,
 } from "./links-outbox.ts";
-import { isActiveSocketSession } from "./workspace-events.ts";
-
-const Principal = Schema.TaggedUnion({
-  Browser: {
-    accountId: Schema.String,
-    sessionId: Schema.String,
-    securityRevision: Schema.String,
-  },
-  Projection: { accountId: Schema.String },
-});
+import {
+  AccountSyncObject,
+  AccountSyncPrincipal,
+  authorizeAccountSync,
+} from "./account-sync-object.ts";
 
 const unavailable = () =>
   ProtocolError.make({
     reason: "Unavailable",
     message: "Saved links unavailable",
   });
-const denied = () =>
-  ProtocolError.make({
-    reason: "Forbidden",
-    message: "Saved links access denied",
-  });
-
 const definition = (db: D1Database, accountId: string) =>
   Server.make(SavedLinksSource, {
-    principal: Principal,
+    principal: AccountSyncPrincipal,
     state: LinksSnapshot,
     initialize: Effect.tryPromise({
       try: () => readLinksSnapshot(db, accountId),
       catch: unavailable,
     }),
     snapshot: (state) => state,
-    authorize: ({ principal, address, operation }) =>
-      Effect.gen(function* () {
-        if (address.id !== accountId || principal.accountId !== accountId)
-          return yield* denied();
-        if (principal._tag === "Projection") {
-          if (operation._tag === "subscribe" || operation._tag === "message")
-            return yield* denied();
-          return;
-        }
-        if (operation._tag !== "snapshot" && operation._tag !== "subscribe")
-          return yield* denied();
-        const active = yield* Effect.tryPromise({
-          try: () =>
-            isActiveSocketSession(db, { ...principal, mailboxId: null }),
-          catch: unavailable,
-        });
-        if (!active) return yield* denied();
-      }),
+    authorize: authorizeAccountSync(db, accountId, "Saved links"),
     actions: {
       project: ({ state, payload }) => {
         const events = payload.filter(
@@ -86,67 +47,13 @@ const definition = (db: D1Database, accountId: string) =>
     },
   });
 
-export class SavedLinks extends DurableObject<{ DB: D1Database }> {
-  private readonly scope = Scope.makeUnsafe();
-  private readonly accountId = this.ctx.id.name;
-  private readonly source = this.ctx.blockConcurrencyWhile(() => {
-    if (!this.accountId)
-      throw new Error("Saved Links requires an account name");
-    const storage = alchemyStorage({
-      storage: { namespace: "saved-links-v1" },
-    }).pipe(
-      Layer.provide(
-        Layer.succeed(DurableObjectState, fromDurableObjectState(this.ctx)),
-      ),
-    );
-    return Effect.runPromise(
-      Cloudflare.make(definition(this.env.DB, this.accountId), this.ctx, {
-        storage,
-      }).pipe(Effect.provideService(Scope.Scope, this.scope)),
-    );
-  });
+export class SavedLinks extends AccountSyncObject {
+  protected readonly source = this.openSource("saved-links-v1", definition);
   private delivery: Promise<void> = Promise.resolve();
   private watermark?: {
     sequence: number;
     generation: string;
   };
-
-  async fetch(request: CloudflareRequest): Promise<CloudflareResponse> {
-    const source = await this.source;
-    return Effect.runPromise(
-      source
-        .fetch(request as unknown as Request)
-        .pipe(
-          Effect.catchTag("ProtocolError", (error) =>
-            Effect.succeed(Cloudflare.errorResponse(error)),
-          ),
-        ),
-    ) as unknown as Promise<CloudflareResponse>;
-  }
-
-  async webSocketMessage(
-    socket: CloudflareWebSocket,
-    message: string | ArrayBuffer,
-  ) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketMessage(socket as unknown as WebSocket, message),
-    );
-  }
-
-  async webSocketClose(socket: CloudflareWebSocket) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketClose(socket as unknown as WebSocket),
-    );
-  }
-
-  async webSocketError(socket: CloudflareWebSocket) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketError(socket as unknown as WebSocket),
-    );
-  }
 
   project() {
     // Keep D1 reads and acknowledgements ordered across overlapping Worker requests.
@@ -166,7 +73,9 @@ export class SavedLinks extends DurableObject<{ DB: D1Database }> {
               address: SavedLinksSource.address(accountId),
               identity: {
                 actorId: "links-projection",
-                principal: Principal.cases.Projection.make({ accountId }),
+                principal: AccountSyncPrincipal.cases.Projection.make({
+                  accountId,
+                }),
                 expiresAtMillis: Date.now() + 60_000,
               },
               fetch: source.fetch,

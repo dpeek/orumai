@@ -42,6 +42,7 @@ import {
   isListVisible,
   isSplitView,
   matchesFileFilter,
+  matchesFileSearch,
   Message,
   renameFileButtonId,
   selectedFile,
@@ -656,14 +657,16 @@ const fileDetail = (
   const draft = id ? model.documents[id] : undefined;
   const file = savedFile ?? (draft && changed(draft) ? draft.saved.file : null);
   const detail = () => {
-    if (!file)
-      return h.p(model.error || model.request ? [] : [h.Role("status")], [
-        model.request
+    if (!file) {
+      const loading = model.request || (!model.index && !model.error);
+      return h.p(model.error || loading ? [] : [h.Role("status")], [
+        loading
           ? "Loading file…"
           : model.index
             ? "File not found."
             : "File details are unavailable.",
       ]);
+    }
     return h.div(
       [h.Key(file.id), h.Class("file-detail-content")],
       [
@@ -883,16 +886,21 @@ const fileList = (
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
 ) => {
-  const files = (model.index?.files ?? []).filter((file) =>
-    matchesFileFilter(file, model.tagFilter),
+  const files = (model.index?.files ?? []).filter(
+    (file) =>
+      matchesFileFilter(file, model.tagFilter) &&
+      matchesFileSearch(file, model.search),
   );
   const tagMap = new Map(tags.map((tag) => [tag.id, tag.name]));
   const hasFiles = !!model.index?.files.length;
+  const searching = model.search.trim().length > 0;
   const emptyTitle =
     !model.index || files.length
       ? null
       : hasFiles
-        ? "No files match this tag"
+        ? searching
+          ? "No files match your search"
+          : "No files match this tag"
         : "No files yet";
   return h.section(
     [
@@ -928,8 +936,12 @@ const fileList = (
                           {
                             variant: "outline",
                             size: "sm",
-                            onClick: Message.ClearedTagFilter(),
-                            children: ["Clear filter"],
+                            onClick: searching
+                              ? Message.Filtered({ value: "" })
+                              : Message.ClearedTagFilter(),
+                            children: [
+                              searching ? "Clear search" : "Clear filter",
+                            ],
                           },
                           h,
                         )
@@ -938,7 +950,7 @@ const fileList = (
                   h,
                 ),
               ]
-            : !model.index && model.request?.operation._tag === "Load"
+            : !model.index && !model.error
               ? [filePlaceholders(h)]
               : [],
       ),
@@ -1038,7 +1050,9 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
       ? model.index
         ? "Refreshing files…"
         : "Loading files…"
-      : null;
+      : !model.index && !model.error
+        ? "Loading files…"
+        : null;
   const detailActions = fileDetailActions(model, h);
   return workspace(
     {
@@ -1056,7 +1070,21 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
                 ),
               ]
             : [],
-          controls: listVisible ? [fileFilters(model, tags, h)] : [],
+          controls: listVisible
+            ? [
+                input<Message>(
+                  [
+                    h.Type("search"),
+                    h.AriaLabel("Search filenames"),
+                    h.Placeholder("Search filenames"),
+                    h.Value(model.search),
+                    h.OnInput((value) => Message.Filtered({ value })),
+                  ],
+                  h,
+                ),
+                fileFilters(model, tags, h),
+              ]
+            : [],
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : detailActions),

@@ -76,6 +76,15 @@ Before the client patch, the default Sync heartbeat sent a roughly 239-byte
 request and received a roughly 16.1 KB snapshot every 30 seconds. These numbers
 count application payload bytes.
 
+## Files index replica
+
+The Files view restores the account's cached file index on entry and subscribes
+to updates while open. Filename search and tag filtering run on metadata in the
+browser. D1 tracks pending projection work with the file index version and the
+last projected version. The SQLite Durable Object publishes changes to files and
+shared tags, and the scheduled Worker retries pending projections. Document
+bodies, previews, and downloads load on demand through the existing endpoints.
+
 ## iPhone Home Screen icon
 
 Orumai supplies a single white spiral on a black tile for Safari's **Add to Home

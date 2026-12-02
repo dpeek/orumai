@@ -66,6 +66,7 @@ import * as Inbox from "./inbox.ts";
 import { folderPath, inboxChanged, mailMessagePage } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
 import { clearCachedLinks } from "./links-cache.ts";
+import { clearCachedFilesIndex, filesReplica } from "./files-replica.ts";
 import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
@@ -168,7 +169,7 @@ const Message = defineMessageUnion({
   SubmittedSignIn: {},
   ClickedSignOut: {},
   BrowserSessionChanged: {},
-  ClearedLinksCache: {},
+  ClearedReplicaCaches: {},
   LoadedAccount: { account: Schema.NullOr(Account) },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
@@ -822,14 +823,16 @@ const LoadAccount = Command.define("LoadAccount", {
     ),
 });
 
-const ClearLinksCache = Command.define("ClearSavedLinksCache", {
+const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
   args: { keep: Schema.NullOr(Schema.String) },
-  messages: [Message.ClearedLinksCache],
+  messages: [Message.ClearedReplicaCaches],
   execute: ({ keep }) =>
-    Effect.tryPromise(() => clearCachedLinks(keep ?? undefined)).pipe(
-      Effect.ignore,
-      Effect.as(Message.ClearedLinksCache()),
-    ),
+    Effect.promise(() =>
+      Promise.allSettled([
+        clearCachedLinks(keep ?? undefined),
+        clearCachedFilesIndex(keep ?? undefined),
+      ]),
+    ).pipe(Effect.as(Message.ClearedReplicaCaches())),
 });
 
 const SignIn = Command.define("SignIn", {
@@ -899,6 +902,31 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           Stream.filter((event) => event.key === sessionChangeKey),
           Stream.map(() => Message.BrowserSessionChanged()),
         ),
+    },
+  ),
+  filesIndex: entry(
+    { accountId: Schema.NullOr(Schema.String) },
+    {
+      modelToDependencies: (model) => ({
+        accountId: model.page === "files" ? (model.account?.id ?? null) : null,
+      }),
+      dependenciesToStream: ({ accountId }) =>
+        accountId
+          ? filesReplica(accountId).pipe(
+              Stream.map((change) =>
+                toFilesMessage(
+                  change.kind === "snapshot"
+                    ? Files.Message.ReplicaChanged({
+                        accountId,
+                        index: change.snapshot,
+                      })
+                    : change.kind === "denied"
+                      ? Files.Message.ReplicaDenied({ accountId })
+                      : Files.Message.ReplicaUnavailable({ accountId }),
+                ),
+              ),
+            )
+          : Stream.empty,
     },
   ),
   savedLinks: entry(
@@ -1383,7 +1411,7 @@ const update = (
         commands: [...(reset.commands ?? []), LoadAccount({})],
       };
     },
-    ClearedLinksCache: () => ({ model }),
+    ClearedReplicaCaches: () => ({ model }),
     LoadedAccount: ({ account }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const next: Model = {
@@ -1439,7 +1467,7 @@ const update = (
               ...loaded,
               commands: [
                 ...(loaded.commands ?? []),
-                ClearLinksCache({ keep: account?.id ?? null }),
+                ClearReplicaCaches({ keep: account?.id ?? null }),
               ],
             }
           : loaded;
@@ -1734,13 +1762,20 @@ const update = (
       !model.tasks.creation
         ? { model }
         : foldTasks(model, message),
-    GotFilesMessage: ({ message }) =>
-      message._tag === "RefreshRequested" &&
-      model.page !== "files" &&
-      !showsHomeSource(model, "documents") &&
-      !model.files.creation
-        ? { model }
-        : foldFiles(model, message),
+    GotFilesMessage: ({ message }) => {
+      if (
+        "accountId" in message &&
+        (message.accountId !== model.account?.id || model.page !== "files")
+      )
+        return { model };
+      if (
+        message._tag === "RefreshRequested" &&
+        (model.page === "files" ||
+          (!showsHomeSource(model, "documents") && !model.files.creation))
+      )
+        return { model };
+      return foldFiles(model, message);
+    },
     ItemViewsRefreshRequested: ({ source }) =>
       Update.combine(model, [
         refreshHome,

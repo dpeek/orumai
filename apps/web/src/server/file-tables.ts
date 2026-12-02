@@ -15,6 +15,7 @@ export const fileChanges = sqliteTable("file_changes", {
     .primaryKey()
     .references(() => accounts.id, { onDelete: "cascade" }),
   version: integer().notNull(),
+  projectedVersion: integer("projected_version").notNull().default(0),
 });
 
 export const files = sqliteTable(

@@ -19,6 +19,7 @@ import {
   filesChanged,
   fileUploadLimit,
 } from "../files-contract.ts";
+import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
   ImageMediaType,
   imageUploadLimit,
@@ -133,6 +134,10 @@ export const filesRoutes = (
   return Layer.mergeAll(
     route("GET", filesApi, (account) =>
       Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const expectedAccount = request.headers[filesAccountHeader];
+        if (expectedAccount !== undefined && expectedAccount !== account)
+          return yield* jsonError(403, "Files access denied");
         const { since } = yield* HttpServerRequest.ParsedSearchParams;
         if (typeof since === "string") {
           const version = yield* Effect.tryPromise(() =>

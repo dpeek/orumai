@@ -93,6 +93,9 @@ import { indexMail, isMailingList } from "./mail-index.ts";
 import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
 import { SavedLinksSource, linksSyncPath } from "../links-sync-contract.ts";
+import { FilesIndexSource, filesSyncPath } from "../files-sync-contract.ts";
+import { filesChanged } from "../files-contract.ts";
+import { tagsChanged } from "../items-contract.ts";
 import { notifySavedLinks } from "./links-outbox.ts";
 import { deliverSavedLinks, retrySavedLinks } from "./links-sync-delivery.ts";
 import { linksRoutes } from "./links.ts";
@@ -111,6 +114,7 @@ import {
 } from "./password-recovery.ts";
 import { collectFileObjects } from "./files-store.ts";
 import { filesRoutes } from "./files.ts";
+import { deliverFilesIndex, retryFilesIndexes } from "./files-sync-delivery.ts";
 import { readHome } from "./home.ts";
 import { tasksRoutes } from "./tasks.ts";
 import { collectTaskAttachments } from "./task-attachments-store.ts";
@@ -231,6 +235,9 @@ export default {
   async scheduled(event: { scheduledTime?: number }, env: WorkerEnv) {
     await Promise.all([
       deliverMailPush(env),
+      retryFilesIndexes(env).catch(() =>
+        console.warn("Could not retry Files index changes"),
+      ),
       retrySavedLinks(env).catch(() =>
         console.warn("Could not retry saved link changes"),
       ),
@@ -299,8 +306,11 @@ export default {
         console.warn("Could not publish workspace change");
       }
     };
-    const notifyItemChange: NotifyItemChange = (account, change) =>
+    const notifyItemChange: NotifyItemChange = (account, change) => {
       defer(publishChange(account, change));
+      if (change === filesChanged || change === tagsChanged)
+        defer(deliverFilesIndex(env, account));
+    };
     const notifyMemberships = (account: string) =>
       defer(publishChange(account, chatMembershipsChanged));
     const notifyConversation = (conversationId: string) => {
@@ -469,12 +479,22 @@ export default {
         ),
       );
     };
-    if (path.startsWith(`${linksSyncPath}/`)) {
+    const serveReplica = async <S extends Source.Spec>(
+      contract: Source.Definition<S>,
+      objectForAccount: (
+        id: string,
+      ) =>
+        | Pick<
+            ReturnType<WorkerEnv["SAVED_LINKS"]["getByName"]>,
+            "project" | "fetch"
+          >
+        | undefined,
+    ) => {
       const reject = (status: number) =>
         new Response(null, { status, headers: privateHeaders });
       try {
         const address = await Effect.runPromise(
-          Source.matchPath(SavedLinksSource, path).pipe(
+          Source.matchPath(contract, path).pipe(
             Effect.catchTag("ProtocolError", () =>
               Effect.succeed(Option.none()),
             ),
@@ -490,12 +510,11 @@ export default {
           return reject(403);
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
           return reject(426);
-        if (!env.SAVED_LINKS) return reject(503);
-
-        const object = env.SAVED_LINKS.getByName(session.subjectId);
+        const object = objectForAccount(session.subjectId);
+        if (!object) return reject(503);
         await object.project();
         const forwarded = await Effect.runPromise(
-          SyncCloudflare.prepareRequest(SavedLinksSource, {
+          SyncCloudflare.prepareRequest(contract, {
             request,
             address: address.value,
             identity: {
@@ -514,7 +533,16 @@ export default {
       } catch {
         return reject(503);
       }
-    }
+    };
+    if (path.startsWith(`${linksSyncPath}/`))
+      return serveReplica(SavedLinksSource, (id) =>
+        env.SAVED_LINKS?.getByName(id),
+      );
+    if (path.startsWith(`${filesSyncPath}/`))
+      return serveReplica(FilesIndexSource, (id) =>
+        env.FILES_INDEX?.getByName(id),
+      );
+
     const browserMailbox = async (id: string, accountId: string) => {
       if (!Schema.is(MailboxId)(id)) return null;
       const mailbox = await findMailbox(env.DB, id, accountId);

@@ -78,7 +78,10 @@ const Operation = Schema.Union([
     input: FileDocumentCreate,
   }),
   Schema.TaggedStruct("AddDraftTag", { id: ItemId, name: TagName }),
-  Schema.TaggedStruct("ReadDocument", { id: ItemId }),
+  Schema.TaggedStruct("ReadDocument", {
+    id: ItemId,
+    indexVersion: FileIndex.fields.version,
+  }),
   Schema.TaggedStruct("SaveDocument", {
     id: ItemId,
     input: FileDocumentUpdate,
@@ -99,6 +102,7 @@ export const Model = Schema.Struct({
   layout: WorkspaceLayout,
   selectedId: Schema.NullOr(ItemId),
   tagFilter: Schema.NullOr(ItemId),
+  search: Schema.String,
   actions: ItemActionMenu.Model,
   filterPopover: Popover.Model,
   tagOptionsOpen: Schema.Boolean,
@@ -137,6 +141,7 @@ export const initial: Model = {
   layout: { wide: false, split: false },
   selectedId: null,
   tagFilter: null,
+  search: "",
   actions: closedActions,
   ...closedFilterMenu,
   tagPicker: null,
@@ -169,6 +174,10 @@ export const Message = defineMessageUnion({
   ToggledSplitView: {},
   FinishedSavingSplitView: {},
   Retried: {},
+  Filtered: { value: Schema.String },
+  ReplicaChanged: { accountId: Schema.String, index: FileIndex },
+  ReplicaUnavailable: { accountId: Schema.String },
+  ReplicaDenied: { accountId: Schema.String },
   RefreshRequested: {},
   RefreshCompleted: {
     check: ItemId,
@@ -581,6 +590,9 @@ export const matchesFileFilter = (
   tagFilter: Model["tagFilter"],
 ) => tagFilter === null || file.tagIds.includes(tagFilter);
 
+export const matchesFileSearch = (file: StoredFile, search: string) =>
+  file.name.toLowerCase().includes(search.trim().toLowerCase());
+
 export const toActionMenuMessage = (message: ItemActionMenu.Message) =>
   Message.GotActionMenu({ message });
 
@@ -791,19 +803,22 @@ const withTag = (model: Model, tag: Tag | null): Model =>
     ? { ...model, index: { ...model.index, tags: [...model.index.tags, tag] } }
     : model;
 
-const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => ({
-  ...model,
-  index,
-  creation: model.creation && {
-    ...model.creation,
-    tagIds: model.creation.tagIds.filter((tagId) =>
-      index.tags.some(({ id }) => id === tagId),
-    ),
-  },
-  tagFilter: index.tags.some(({ id }) => id === model.tagFilter)
-    ? model.tagFilter
-    : null,
-});
+const applyIndex = (model: Model, index: typeof FileIndex.Type): Model =>
+  model.index && index.version < model.index.version
+    ? model
+    : {
+        ...model,
+        index,
+        creation: model.creation && {
+          ...model.creation,
+          tagIds: model.creation.tagIds.filter((tagId) =>
+            index.tags.some(({ id }) => id === tagId),
+          ),
+        },
+        tagFilter: index.tags.some(({ id }) => id === model.tagFilter)
+          ? model.tagFilter
+          : null,
+      };
 
 const withLayout = (model: Model, layout: Model["layout"]): Model => {
   const next = { ...model, layout };
@@ -860,7 +875,6 @@ const transition = (
                 editingRawMarkdown: false,
                 documentLoadFailed: null,
               };
-        if (refresh || !next.index) return start(next, { _tag: "Load" });
         return {
           model: next,
           ...(id === null && model.selectedId && !selectedFile(model)
@@ -876,6 +890,38 @@ const transition = (
           ? { ...result, commands: [FocusFileHeader(), ...result.commands] }
           : result;
       },
+      Filtered: ({ value }) => ({
+        model: { ...model, search: value, actions: closedActions },
+      }),
+      ReplicaChanged: ({ index }) => {
+        if (model.index && index.version <= model.index.version)
+          return { model };
+        const operation = model.request?.operation._tag;
+        // A write response updates the view immediately. Follow it with an
+        // authoritative version check if a snapshot arrived during the write.
+        if (
+          model.index &&
+          operation &&
+          operation !== "Load" &&
+          operation !== "ReadDocument"
+        )
+          return { model: { ...model, refreshPending: true } };
+        return {
+          model: applyIndex(
+            model.index ? model : { ...model, error: null },
+            index,
+          ),
+        };
+      },
+      ReplicaUnavailable: () => ({
+        model: model.index
+          ? model
+          : { ...model, error: "Could not load files. Try again." },
+      }),
+      ReplicaDenied: () => ({
+        model: initial,
+        outMessage: OutMessage.SessionExpired(),
+      }),
       RefreshRequested: () => ({
         model:
           model.index || model.request?.operation._tag === "Load"
@@ -1021,13 +1067,21 @@ const transition = (
       DocumentLoaded: ({ document }) => {
         const operation = model.request?.operation;
         const { file } = document;
+        const metadata =
+          operation?._tag === "ReadDocument" &&
+          model.index &&
+          model.index.version > operation.indexVersion
+            ? model.index.files.find(({ id }) => id === file.id)
+            : file;
+        if (!metadata || metadata.revision !== file.revision)
+          return { model: { ...model, request: null } };
         const draft = model.documents[file.id];
         const next = withDocument(
-          replaceFile({ ...model, request: null }, file),
+          replaceFile({ ...model, request: null }, metadata),
           file.id,
           draft && (Edits.changed(draft) || Edits.uploading(draft))
             ? draft
-            : Edits.init(document),
+            : Edits.init({ ...document, file: metadata }),
         );
         return operation?._tag === "CreateDocument"
           ? {
@@ -1237,15 +1291,14 @@ const transition = (
         const operation = model.request?.operation;
         if (operation?._tag !== "Upload") return { model };
         return {
-          model: {
-            ...model,
-            index: model.index && {
-              ...model.index,
-              files: [file, ...model.index.files],
+          model: replaceFile(
+            {
+              ...model,
+              request: null,
+              tagFilter: null,
             },
-            request: null,
-            tagFilter: null,
-          },
+            file,
+          ),
           outMessage: OutMessage.OpenFile({ id: file.id }),
         };
       },
@@ -1415,7 +1468,10 @@ export const update = (model: Model, message: Message) => {
   const result =
     key &&
     !index?.files.some(
-      (file) => file.id === key && matchesFileFilter(file, tagFilter),
+      (file) =>
+        file.id === key &&
+        matchesFileFilter(file, tagFilter) &&
+        matchesFileSearch(file, transitionResult.model.search),
     )
       ? {
           ...transitionResult,
@@ -1425,7 +1481,7 @@ export const update = (model: Model, message: Message) => {
   const next = result.model;
   if (!next.request && !next.deletion && !result.outMessage) {
     const file = selectedFile(next);
-    if (file?.authored && next.documentLoadFailed !== file.id) {
+    if (file?.authored && next.index && next.documentLoadFailed !== file.id) {
       const draft = next.documents[file.id];
       if (
         !draft ||
@@ -1436,7 +1492,11 @@ export const update = (model: Model, message: Message) => {
           !draft.timer &&
           draft.saved.file.revision !== file.revision)
       ) {
-        const read = start(next, { _tag: "ReadDocument", id: file.id });
+        const read = start(next, {
+          _tag: "ReadDocument",
+          id: file.id,
+          indexVersion: next.index.version,
+        });
         return {
           ...read,
           commands: [...(result.commands ?? []), ...(read.commands ?? [])],

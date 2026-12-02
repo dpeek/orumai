@@ -1,4 +1,5 @@
 export { SavedLinks } from "./links-sync-object.ts";
+export { FilesIndexReplica } from "./files-sync-object.ts";
 import type {
   D1Database,
   Request as CloudflareRequest,

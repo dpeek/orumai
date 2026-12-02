@@ -16,6 +16,7 @@ import {
   filesApi,
   StoredFile,
 } from "../files-contract.ts";
+import { filesAccountHeader, filesSyncPath } from "../files-sync-contract.ts";
 import { Tag, tagsApi } from "../items-contract.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
 
@@ -56,6 +57,16 @@ it("requires ownership for uploaded files and preserves their content when renam
   });
   expect(upload.status).toBe(201);
   const file = Schema.decodeUnknownSync(StoredFile)(await upload.json());
+  expect(
+    sqlite
+      .query(
+        "SELECT version, projected_version FROM file_changes WHERE account_id = 'owner'",
+      )
+      .get(),
+  ).toEqual({
+    version: 1,
+    projected_version: 0,
+  });
   expect(file).toMatchObject({
     name,
     size: bytes.length,
@@ -99,6 +110,32 @@ it("requires ownership for uploaded files and preserves their content when renam
   expect(Schema.decodeUnknownSync(FileIndex)(await index.json()).files).toEqual(
     [file],
   );
+  expect(
+    (
+      await request(filesApi, {
+        headers: { cookie, [filesAccountHeader]: "other" },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (await request(`${filesSyncPath}/owner`, { method: "HEAD" })).status,
+  ).toBe(401);
+  expect(
+    (
+      await request(`${filesSyncPath}/other`, {
+        method: "HEAD",
+        headers: { cookie },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await request(`${filesSyncPath}/owner`, {
+        method: "HEAD",
+        headers: { cookie },
+      })
+    ).status,
+  ).toBe(204);
   const preview = await request(fileContentApi(file.id, "preview"), {
     headers: { cookie },
   });
