@@ -1,4 +1,8 @@
-import { mailSettingsPath, type Mailbox } from "./mail-settings-contract.ts";
+import {
+  mailSettingsPath,
+  mailboxUrl,
+  type Mailbox,
+} from "./mail-settings-contract.ts";
 import {
   mailFetch,
   selectedMailbox,
@@ -179,6 +183,7 @@ const LiveChange = Schema.Struct({
 });
 
 export const Model = Schema.Struct({
+  readOnly: Schema.Boolean,
   folder: MailboxView,
   layout: WorkspaceLayout,
   filters: Filters.Model,
@@ -255,6 +260,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
+  readOnly: false,
   folder: "inbox",
   layout: { wide: false, split: false },
   filters: Filters.initial,
@@ -303,8 +309,9 @@ export const initial: Model = {
   quickReply: QuickReply.initial,
 };
 
-export const init = (): Model => ({
+export const init = (readOnly = false): Model => ({
   ...initial,
+  readOnly,
   layout: readWorkspaceLayout(splitViewKey),
 });
 
@@ -1786,6 +1793,7 @@ const transition = (model: Model, message: Message): Result =>
           ? model
           : {
               ...initial,
+              readOnly: model.readOnly,
               folder,
               layout: model.layout,
               filters: Filters.resetMenu(model.filters),
@@ -2686,7 +2694,9 @@ const messageItem = (
             person: leadProfile,
             name: leadProfile?.name || lead.name,
             appearance: lead.appearance,
-            editLabel: `Edit profile for ${lead.address}`,
+            editLabel: model.readOnly
+              ? undefined
+              : `Edit profile for ${lead.address}`,
             canLinkSender: model.folder === "noise",
           }),
         ],
@@ -2765,7 +2775,9 @@ const messageItem = (
                             name,
                             aliases,
                             appearance,
-                            editLabel: `Edit participant profile for ${address}`,
+                            editLabel: model.readOnly
+                              ? undefined
+                              : `Edit participant profile for ${address}`,
                           }),
                         }),
                       ),
@@ -3136,7 +3148,7 @@ const profileAvatar = (
     name: string;
     aliases?: readonly string[];
     appearance?: MailPerson["appearance"];
-    editLabel: string;
+    editLabel?: string;
     canLinkSender?: boolean;
   },
 ) => {
@@ -3147,7 +3159,7 @@ const profileAvatar = (
     { address, name, ...(appearance ? { appearance } : {}) },
     Message.AvatarMounted(),
   );
-  return isPersonEmail(address)
+  return editLabel && isPersonEmail(address)
     ? h.button(
         [
           h.Type("button"),
@@ -3284,6 +3296,7 @@ const rowActionItems = (
           readTargets.includes(id),
       ),
     });
+  if (model.readOnly) return items;
   if (row.latestIncomingId)
     items.push(archiveItem(row.archived, model.archiveRequest !== null));
   items.push(
@@ -3300,7 +3313,7 @@ const rowActionItems = (
 };
 
 const conversationActions = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.folder === "trash") return h.empty;
+  if (model.readOnly || model.folder === "trash") return h.empty;
   const canArchive =
     model.folder !== "sent" &&
     model.thread?.messages.some(({ folder }) => folder === "inbox");
@@ -3481,7 +3494,7 @@ const messageHeaderActions = (model: Model, h: HtmlBuilder<Message>) => {
             ),
           ]
         : []),
-      ...(inTrash
+      ...(inTrash || model.readOnly
         ? []
         : [
             button(
@@ -3582,7 +3595,9 @@ const entryView = (
                               name,
                               aliases,
                               appearance,
-                              editLabel: `Edit participant profile for ${address}`,
+                              editLabel: model.readOnly
+                                ? undefined
+                                : `Edit participant profile for ${address}`,
                               canLinkSender:
                                 normalizePersonEmail(address) === noiseSender,
                             }),
@@ -3623,7 +3638,9 @@ const entryView = (
                       person,
                       name,
                       appearance: sender?.appearance,
-                      editLabel: `Edit profile for ${address}`,
+                      editLabel: model.readOnly
+                        ? undefined
+                        : `Edit profile for ${address}`,
                       canLinkSender:
                         model.folder === "noise" && folder === "inbox",
                     }),
@@ -3742,15 +3759,28 @@ const folderNavigation = (
   h.div(
     [],
     [
-      ...(selectedMailbox() &&
-      mailboxes?.some(({ id }) => id === selectedMailbox())
+      ...(mailboxes?.length &&
+      (model.readOnly
+        ? mailboxes.length > 1 || selectedMailbox() !== null
+        : mailboxes.some(({ id }) => id === selectedMailbox()))
         ? [
             navigationLinks(
               {
                 label: "Mailboxes",
                 variant: "sidebar",
                 destinations: [
-                  { href: mailPath, label: "All mailboxes", current: false },
+                  {
+                    href: mailPath,
+                    label: "All mailboxes",
+                    current: selectedMailbox() === null,
+                  },
+                  ...(model.readOnly
+                    ? mailboxes.map(({ id, name }) => ({
+                        href: mailboxUrl(mailPath, id),
+                        label: name,
+                        current: selectedMailbox() === id,
+                      }))
+                    : []),
                 ],
               },
               h,
@@ -3762,17 +3792,17 @@ const folderNavigation = (
         {
           label: "Mailbox navigation",
           variant: "sidebar",
-          destinations: (
-            ["inbox", "sent", "all", "archive", "trash"] as const
-          ).map((folder) => ({
-            href: selectedMailboxUrl(folderPath(folder)),
-            label: mailboxLabels[folder],
-            icon: mailIcon(h, mailboxIcons[folder]),
-            current:
-              folder === model.folder ||
-              (folder === "inbox" && isInboxView(model.folder)),
-            unread: folder === "inbox" ? model.unreadCount : 0,
-          })),
+          destinations: (["inbox", "sent", "all", "archive", "trash"] as const)
+            .filter((folder) => !model.readOnly || folder !== "trash")
+            .map((folder) => ({
+              href: selectedMailboxUrl(folderPath(folder)),
+              label: mailboxLabels[folder],
+              icon: mailIcon(h, mailboxIcons[folder]),
+              current:
+                folder === model.folder ||
+                (folder === "inbox" && isInboxView(model.folder)),
+              unread: folder === "inbox" ? model.unreadCount : 0,
+            })),
         },
         h,
       ),
@@ -3814,7 +3844,8 @@ const inboxView = (
     selectedMailbox() !== null && mailboxes !== null && !mailbox;
   const split = isSplitView(model);
   const listVisible = isListVisible(model);
-  const showPrioritySwitch = listVisible && isInboxView(model.folder);
+  const showPrioritySwitch =
+    !model.readOnly && listVisible && isInboxView(model.folder);
   const listIndicator = listVisible
     ? [
         h.span(
@@ -3880,7 +3911,9 @@ const inboxView = (
             ),
           ],
           controls: [
-            ...(model.selected === null && model.folder === "trash"
+            ...(!model.readOnly &&
+            model.selected === null &&
+            model.folder === "trash"
               ? [
                   button(
                     {
@@ -3904,6 +3937,7 @@ const inboxView = (
                       slotId: "inbox-filters",
                       model: model.filters,
                       view: Filters.view,
+                      viewInputs: { readOnly: model.readOnly },
                       toParentMessage: toFiltersMessage,
                     }),
                   ]
@@ -3940,7 +3974,9 @@ const inboxView = (
               [h.Class("workspace-list inbox-status"), h.Role("status")],
               [
                 h.p([], [mailboxesError || "This mailbox is unavailable."]),
-                h.a([h.Href(mailSettingsPath)], ["Mail settings"]),
+                model.readOnly
+                  ? h.empty
+                  : h.a([h.Href(mailSettingsPath)], ["Mail settings"]),
               ],
             )
           : listView(model, h),

@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
   ComposeRecipient,
+  inboxChanged,
   splitRecipients,
   type InboxDraft,
   type ReplyCompletion,
@@ -11,7 +12,13 @@ import { mailDomains } from "../mail-settings-contract.ts";
 import { indexMail, setThreadArchived } from "./mail-index.ts";
 import { searchableMailText } from "./mail-body-index.ts";
 import { ownerId } from "./auth.ts";
-import { defaultMailboxId, findMailbox, type MailDatabase } from "./mailbox.ts";
+import {
+  defaultMailboxId,
+  findMailbox,
+  mailboxReaders,
+  type MailDatabase,
+} from "./mailbox.ts";
+import { workspaceSocketName } from "./workspace-events.ts";
 import { describeSent, saveSent, type SentReply } from "./sent-mail.ts";
 
 export type MailSenderBindings = {
@@ -41,13 +48,36 @@ export const notifyInbox = async ({
 }: Pick<WorkerEnv, "INBOX_UPDATES"> & { DB: MailDatabase }) => {
   if (!INBOX_UPDATES) return;
   try {
+    if (DB.readerAccount) {
+      const account = DB.readerAccount;
+      await Promise.all(
+        [workspaceSocketName(account), DB.mailboxId].map((name) =>
+          INBOX_UPDATES.getByName(name).publish(
+            inboxChanged,
+            account,
+            DB.mailboxId,
+          ),
+        ),
+      );
+      return;
+    }
     const ids = [DB.mailboxId];
     if (
       DB.mailboxId !== defaultMailboxId &&
       (await findMailbox(DB, DB.mailboxId, ownerId))
     )
       ids.push(defaultMailboxId);
-    await Promise.all(ids.map((id) => INBOX_UPDATES.getByName(id).publish()));
+    const readers = await mailboxReaders(DB);
+    await Promise.all([
+      ...ids.map((id) => INBOX_UPDATES.getByName(id).publish()),
+      ...readers.map((account) =>
+        INBOX_UPDATES.getByName(workspaceSocketName(account)).publish(
+          inboxChanged,
+          account,
+          DB.mailboxId,
+        ),
+      ),
+    ]);
   } catch {
     console.warn("Could not notify Inbox subscribers");
   }

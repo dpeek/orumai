@@ -77,6 +77,7 @@ import {
   inboxMessageUnread,
   conversationCursor,
   inboxUnread,
+  inboxVersionSql,
   listConversations,
   listIndexedFolder,
   readNoiseSenders,
@@ -392,7 +393,8 @@ const readMessage = async (
   if (!object) return null;
   const unread =
     (await inboxMessageUnread(env.DB, id)) ??
-    object.customMetadata?.initialUnread === "1";
+    (Boolean(env.DB.readerAccount) ||
+      object.customMetadata?.initialUnread === "1");
   const imported = object.customMetadata?.format === rawMailFormat;
   const to =
     object.customMetadata?.envelopeTo ??
@@ -931,6 +933,7 @@ export const inboxRoutes = (
       ).pipe(Effect.option);
       if (query._tag === "None")
         return yield* jsonError(400, "Invalid mailbox");
+      if (query.value.trash && env.DB.readerAccount) return yield* notFound();
       const available = yield* Effect.tryPromise(async () =>
         query.value.trash
           ? recoverableMail(env.DB, id)
@@ -1202,9 +1205,9 @@ export const inboxRoutes = (
       const cursor = conversationCursor(query.value.cursor, view);
       if (!cursor) return yield* jsonError(400, "Invalid page cursor");
       const { filters } = query.value;
-      const requirePeople = Boolean(
-        filters?.people.length || filters?.companies.length,
-      );
+      const requirePeople =
+        !env.DB.readerAccount &&
+        Boolean(filters?.people.length || filters?.companies.length);
       const indexing = yield* Effect.tryPromise(() => syncView(requirePeople));
       const page = yield* Effect.tryPromise(() =>
         conversationPage(
@@ -1271,7 +1274,7 @@ export const inboxRoutes = (
   });
 
   return Layer.mergeAll(
-    recoveryRoutes,
+    env.DB.readerAccount ? Layer.empty : recoveryRoutes,
     HttpRouter.add(
       "PATCH",
       senderAppearanceApiPath,
@@ -1295,7 +1298,7 @@ export const inboxRoutes = (
         const { since } = yield* HttpServerRequest.ParsedSearchParams;
         const row = yield* Effect.tryPromise(() =>
           env.DB.prepare(
-            `SELECT sum(version) AS version FROM mail_changes WHERE mailbox_id IN ${mailScopeSql(env.DB, ids)}`,
+            `SELECT ${inboxVersionSql(env.DB, mailScopeSql(env.DB, ids))} AS version`,
           ).first<{ version: number }>(),
         );
         const version = row?.version ?? 0;
@@ -1335,18 +1338,20 @@ export const inboxRoutes = (
     ),
     HttpRouter.add("GET", conversationsApiPath, listThreads("inbox")),
     HttpRouter.add("GET", noiseApiPath, listThreads("noise")),
-    HttpRouter.add(
-      "GET",
-      noiseSendersApiPath,
-      Effect.gen(function* () {
-        const senders = yield* Effect.tryPromise(() =>
-          readNoiseSenders(env.DB),
-        );
-        return yield* HttpServerResponse.schemaJson(NoiseSenders)(senders, {
-          headers: privateHeaders,
-        });
-      }).pipe(Effect.catchTags(inboxErrors)),
-    ),
+    env.DB.readerAccount
+      ? Layer.empty
+      : HttpRouter.add(
+          "GET",
+          noiseSendersApiPath,
+          Effect.gen(function* () {
+            const senders = yield* Effect.tryPromise(() =>
+              readNoiseSenders(env.DB),
+            );
+            return yield* HttpServerResponse.schemaJson(NoiseSenders)(senders, {
+              headers: privateHeaders,
+            });
+          }).pipe(Effect.catchTags(inboxErrors)),
+        ),
     HttpRouter.add("GET", archiveApiPath, listThreads("archive")),
     HttpRouter.add("GET", allMailApiPath, listThreads("all")),
     HttpRouter.add(

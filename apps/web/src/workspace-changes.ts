@@ -1,5 +1,9 @@
 import { selectedMailbox, selectedMailboxUrl } from "./mailbox-client.ts";
-import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
+import {
+  defaultMailboxId,
+  Mailboxes,
+  mailboxUrl,
+} from "./mail-settings-contract.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
 import {
   chatMembershipsChanged,
@@ -8,6 +12,7 @@ import {
 import { filesChanged } from "./files-contract.ts";
 import {
   inboxChanged,
+  readableMailboxesPath,
   InboxVersion,
   inboxVersionPath,
 } from "./inbox-contract.ts";
@@ -18,6 +23,7 @@ import {
 } from "./task-run-contract.ts";
 import { tasksChanged } from "./tasks-contract.ts";
 import {
+  mailboxAccessChanged,
   workspaceEventsPath,
   type WorkspaceChange,
 } from "./workspace-change-contract.ts";
@@ -50,7 +56,11 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 
 type InboxChange = { inboxVersion: number | null };
 type Update =
-  WorkspaceChange | TaskDeployment | InboxChange | "session-expired";
+  | WorkspaceChange
+  | TaskDeployment
+  | InboxChange
+  | typeof Mailboxes.Type
+  | "session-expired";
 
 export const changes = (isOwner: boolean) =>
   Stream.callback<Update>(
@@ -58,7 +68,9 @@ export const changes = (isOwner: boolean) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           let stopped = false;
+          const mailboxId = selectedMailbox();
           let mailVersion = -1;
+          let mailboxes: typeof Mailboxes.Type | undefined;
           let latestDeployment: TaskDeployment | null | undefined;
           const checks = new AbortController();
           const changed = (change: Update) => {
@@ -74,8 +86,36 @@ export const changes = (isOwner: boolean) =>
             if (result === "expired") changed({ inboxVersion: null });
             else if (result !== "unchanged") {
               mailVersion = result.version;
-              changed({ inboxVersion: mailVersion });
+              changed({ inboxVersion: isOwner ? mailVersion : null });
             }
+          });
+          const checkMailAccess = coalescedCheck(checks.signal, async () => {
+            const response = await fetch(readableMailboxesPath, {
+              cache: "no-store",
+              signal: checks.signal,
+            });
+            if (response.status === 401) {
+              changed("session-expired");
+              return;
+            }
+            if (!response.ok) return;
+            const next = Schema.decodeUnknownSync(Mailboxes)(
+              await response.json(),
+            );
+            if (
+              !mailboxes ||
+              !Schema.toEquivalence(Mailboxes)(mailboxes, next)
+            ) {
+              mailboxes = next;
+              mailVersion = -1;
+              changed(next);
+            }
+            if (
+              next.mailboxes.some(
+                ({ id }) => mailboxId === null || id === mailboxId,
+              )
+            )
+              checkMail();
           });
           const checkDeployment = coalescedCheck(checks.signal, async () => {
             const response = await fetch(latestTaskDeploymentPath, {
@@ -99,19 +139,12 @@ export const changes = (isOwner: boolean) =>
               changed(deployment);
             }
           });
-          const checkSession = coalescedCheck(checks.signal, async () => {
-            const response = await fetch("/api/me", {
-              signal: checks.signal,
-              cache: "no-store",
-            });
-            if (response.status === 401) changed("session-expired");
-          });
           const refresh = () => {
             if (isOwner) {
               checkMail();
               checkDeployment();
             } else {
-              checkSession();
+              checkMailAccess();
             }
             changed(tagsChanged);
             changed(chatMembershipsChanged);
@@ -136,14 +169,20 @@ export const changes = (isOwner: boolean) =>
                 if (watchMail) checkMail();
                 if (watchWorkspace) {
                   if (isOwner) checkDeployment();
+                  else checkMailAccess();
                   changed(tagsChanged);
                   changed(chatMembershipsChanged);
                 }
               };
               socket.onmessage = ({ data }) => {
-                if (data === inboxChanged) {
+                if (
+                  !isOwner &&
+                  (data === inboxChanged || data === mailboxAccessChanged)
+                )
+                  checkMailAccess();
+                else if (data === inboxChanged) {
                   if (watchMail) checkMail();
-                  else if (isOwner && watchWorkspace) changed(inboxChanged);
+                  else if (watchWorkspace) changed(inboxChanged);
                 }
                 if (!watchWorkspace) return;
                 if (isOwner && data === tasksChanged) checkDeployment();
@@ -178,21 +217,22 @@ export const changes = (isOwner: boolean) =>
           const poll = window.setInterval(() => {
             if (document.visibilityState === "visible") {
               if (isOwner) checkMail();
-              else checkSession();
+              else checkMailAccess();
               changed(chatMembershipsChanged);
             }
           }, 30_000);
           if (isOwner) {
             checkMail();
             checkDeployment();
+          } else {
+            checkMailAccess();
           }
-          const mailboxId = isOwner ? selectedMailbox() : null;
           const stopWorkspace = connect(
             isOwner ? defaultMailboxId : null,
             isOwner && (mailboxId === null || mailboxId === defaultMailboxId),
           );
           const stopMailbox =
-            mailboxId && mailboxId !== defaultMailboxId
+            isOwner && mailboxId && mailboxId !== defaultMailboxId
               ? connect(mailboxId, true)
               : undefined;
           return () => {

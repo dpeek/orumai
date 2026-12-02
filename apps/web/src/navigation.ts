@@ -299,6 +299,7 @@ export const navigationView = <ParentMessage>(
   page: Page,
   unreadCount: number,
   isOwner: boolean,
+  canReadMail: boolean,
   model: Model,
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
@@ -307,7 +308,10 @@ export const navigationView = <ParentMessage>(
   const [search, ...links] = (
     model.mobile ? mobileDestinations : desktopDestinations
   )
-    .filter(({ page }) => isOwner || pilotPages.has(page))
+    .filter(
+      ({ page }) =>
+        isOwner || pilotPages.has(page) || (page === "mail" && canReadMail),
+    )
     .map((destination) => {
       const count = destination.page === "mail" ? unreadCount : 0;
       const link = Tooltip.tooltip(

@@ -2,6 +2,7 @@ import { button, MultiCombobox, Popover } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
+import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { filterChoice, filterMenu } from "./filter-menu.ts";
 import {
@@ -223,12 +224,18 @@ const categories = [
 const statusLabels = { all: "All", read: "Read", unread: "Unread" };
 const names = new Intl.Collator(undefined, { sensitivity: "base" });
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
+type ViewInputs = { readOnly: boolean };
+
+const filtersView = (
+  model: Model,
+  { readOnly }: ViewInputs,
+  h: HtmlBuilder<Message>,
+) =>
   filterMenu(
     {
       popover: model.popover,
       category: model.category,
-      categories,
+      categories: readOnly ? categories.slice(0, 1) : categories,
       count: mailFilterCount(model.selection),
       optionsId,
       onOpen: (category, focusOptions) =>
@@ -306,5 +313,8 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
       },
     },
     h,
-  ),
+  );
+
+export const view = Submodel.defineView<Model, Message, ViewInputs>(
+  filtersView,
 );

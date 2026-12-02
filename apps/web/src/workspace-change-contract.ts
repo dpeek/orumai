@@ -7,6 +7,8 @@ import { tasksChanged } from "./tasks-contract.ts";
 export const workspaceEventsPath = "/api/workspace/events";
 export const taskRunnerEventsPath = `${workspaceEventsPath}/tasks`;
 
+export const mailboxAccessChanged = "mailbox-access-changed";
+
 export const isTaskQueueChange = (change: unknown) =>
   change === tasksChanged || change === tagsChanged;
 
@@ -15,6 +17,7 @@ export type ItemChange =
 export type WorkspaceChange =
   | ItemChange
   | typeof inboxChanged
+  | typeof mailboxAccessChanged
   | typeof chatMembershipsChanged
   | ReturnType<typeof chatChannelChanged>;
 export type NotifyItemChange = (account: string, change: ItemChange) => void;

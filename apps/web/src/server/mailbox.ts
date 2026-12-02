@@ -6,19 +6,28 @@ import { PersonEmail, normalizePersonEmail } from "../people-contract.ts";
 
 import {
   defaultMailboxId,
+  type Mailbox,
   retiredMailAddress,
 } from "../mail-settings-contract.ts";
 export { defaultMailboxId } from "../mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
 export { MailboxId } from "@orumai/core/mail-import";
-export type MailDatabase = D1Database & { readonly mailboxId: string };
+export type MailDatabase = D1Database & {
+  readonly mailboxId: string;
+  readonly readerAccount?: string;
+};
 
 // Scope is explicit at every mail query; this adapter does not rewrite SQL.
-export const mailDatabase = (db: D1Database, id: string): MailDatabase => {
+export const mailDatabase = (
+  db: D1Database,
+  id: string,
+  readerAccount?: string,
+): MailDatabase => {
   const mailboxId = Schema.decodeUnknownSync(MailboxId)(id);
   return new Proxy(db, {
     get(target, property) {
       if (property === "mailboxId") return mailboxId;
+      if (property === "readerAccount") return readerAccount;
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -54,6 +63,42 @@ export const ownedMailboxIds = async (db: D1Database, accountId: string) => {
     .bind(accountId)
     .all<{ id: string }>();
   return results.map(({ id }) => id);
+};
+
+// Personal contains migrated history and is private even if a grant exists.
+export const sharedMailboxGrant = (
+  mailbox: string,
+  account: string,
+) => `${mailbox} <> '${defaultMailboxId}' AND EXISTS (
+  SELECT 1 FROM mailbox_grants g
+  WHERE g.mailbox_id = ${mailbox} AND g.account_id = ${account} AND g.can_read = 1
+)`;
+
+export const readableMailboxes = async (db: D1Database, accountId: string) => {
+  const { results } = await db
+    .prepare(
+      `SELECT b.id, b.name, r.address FROM mailboxes b
+     LEFT JOIN mail_inbound_routes r ON r.mailbox_id = b.id
+     WHERE CASE WHEN ?1 = '${ownerId}' THEN b.owner_account_id = ?1
+                ELSE ${sharedMailboxGrant("b.id", "?1")} END
+     ORDER BY b.id = '${defaultMailboxId}' DESC, b.id`,
+    )
+    .bind(accountId)
+    .all<Mailbox>();
+  return results;
+};
+
+export const mailboxReaders = async (db: MailDatabase) => {
+  if (db.mailboxId === defaultMailboxId) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT g.account_id AS accountId FROM mailbox_grants g
+     JOIN accounts a ON a.id = g.account_id
+     WHERE g.mailbox_id = ${mailboxSql(db)} AND g.can_read = 1 AND a.active = 1
+       AND g.account_id <> '${ownerId}'`,
+    )
+    .all<{ accountId: string }>();
+  return results.map(({ accountId }) => accountId);
 };
 
 export const indexedMessageMailbox = (
@@ -219,9 +264,10 @@ export const scopeMailStore = <
 >(
   env: T,
   mailboxId: string,
+  readerAccount?: string,
 ) => ({
   ...env,
-  DB: mailDatabase(env.DB, mailboxId),
+  DB: mailDatabase(env.DB, mailboxId, readerAccount),
   INBOX_MESSAGES: mailboxBucket(env.INBOX_MESSAGES, mailboxId),
   SENT_MESSAGES: mailboxBucket(env.SENT_MESSAGES, mailboxId),
 });

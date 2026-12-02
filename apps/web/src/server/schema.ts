@@ -26,6 +26,7 @@ export {
   mailIndexKeys,
   mailIndexMessages,
   mailIndexScans,
+  mailReaderStatus,
   mailSenderRules,
   mailSenderAvatars,
   mailSendRequests,

@@ -17,7 +17,7 @@ import {
   mailboxIdentities,
   mailboxSendAddress,
   mailboxSetSql,
-  ownedMailboxIds,
+  readableMailboxes,
 } from "./mailbox.ts";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import type { ForwardableEmailMessage } from "@cloudflare/workers-types";
@@ -50,13 +50,18 @@ import { searchResponse } from "./search.ts";
 import {
   inboxApiPath,
   MailMessageId,
+  InboxMessageId,
+  noiseSendersApiPath,
+  readableMailboxesPath,
+  trashApiPath,
   SentMessageId,
   trashBatchApiPath,
   TrashBatchId,
 } from "../inbox-contract.ts";
-import { mailboxParameter } from "../mail-settings-contract.ts";
+import { Mailboxes, mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
 import {
+  mailboxAccessChanged,
   taskRunnerEventsPath,
   workspaceEventsPath,
   type NotifyItemChange,
@@ -144,7 +149,7 @@ const messageMailbox = async (
   for (const mailboxId of ids) {
     if (await mailboxBucket(bucket, mailboxId).head(id)) return mailboxId;
   }
-  return defaultMailboxId;
+  return null;
 };
 
 const batchMailbox = async (
@@ -158,7 +163,7 @@ const batchMailbox = async (
   )
     .bind(batchId)
     .first<{ mailboxId: string }>();
-  return indexed?.mailboxId ?? defaultMailboxId;
+  return indexed?.mailboxId ?? null;
 };
 
 const health = HttpRouter.add(
@@ -553,6 +558,11 @@ export default {
       await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
       return findMailbox(env.DB, id, accountId);
     };
+    const browserMailboxes = async (accountId: string) => {
+      if (accountId === ownerId)
+        await browserMailbox(defaultMailboxId, accountId);
+      return readableMailboxes(env.DB, accountId);
+    };
     if (path === workspaceEventsPath || path === taskRunnerEventsPath) {
       if (request.method !== "GET")
         return new Response(null, {
@@ -603,9 +613,10 @@ export default {
           url.searchParams.get(mailboxParameter) ??
           (session.subjectId === ownerId ? defaultMailboxId : null);
         if (
-          mailboxId &&
-          (session.subjectId !== ownerId ||
-            !(await browserMailbox(mailboxId, session.subjectId)))
+          mailboxId !== null &&
+          !(await browserMailboxes(session.subjectId)).some(
+            ({ id }) => id === mailboxId,
+          )
         )
           return new Response(null, { status: 403, headers: privateHeaders });
         // Return the native response so its WebSocket survives the upgrade.
@@ -693,28 +704,43 @@ export default {
             headers: privateHeaders,
           },
         );
+      const accountId = session.subjectId;
+      const isOwner = accountId === ownerId;
+      const mailError = (error: string, status: number) =>
+        Response.json({ error }, { status, headers: privateHeaders });
       const requested = url.searchParams.get(mailboxParameter);
-      if (
-        session.subjectId !== ownerId ||
-        !(await browserMailbox(
-          requested ?? defaultMailboxId,
-          session.subjectId,
-        ))
-      )
-        return Response.json(
-          { error: "Select a mailbox you own." },
-          { status: 403, headers: privateHeaders },
-        );
-      const ids =
-        requested === null
-          ? await ownedMailboxIds(env.DB, session.subjectId)
-          : [requested];
-      const primary = requested ?? defaultMailboxId;
+      if (!isOwner) {
+        const readId = path.slice(inboxApiPath.length + 1).split("/");
+        const updatesReadStatus =
+          request.method === "PATCH" &&
+          readId.length === 2 &&
+          readId[1] === "read" &&
+          Schema.is(InboxMessageId)(readId[0]);
+        if (
+          (!updatesReadStatus && request.method !== "GET") ||
+          path === noiseSendersApiPath ||
+          path === trashApiPath ||
+          path.startsWith(`${trashApiPath}/`)
+        )
+          return mailError("Request not allowed.", 403);
+      }
+      const mailboxes = await browserMailboxes(accountId);
+      if (path === readableMailboxesPath && request.method === "GET")
+        return Response.json(Schema.encodeSync(Mailboxes)({ mailboxes }), {
+          headers: privateHeaders,
+        });
+      const ids = mailboxes
+        .filter(({ id }) => requested === null || id === requested)
+        .map(({ id }) => id);
+      const primary = ids[0];
+      if (!primary) return mailError("Mailbox is unavailable.", 403);
       const identities = await mailboxIdentities(
         mailDatabase(env.DB, primary),
         ids,
       );
-      const sender = mailboxSendAddress(env.INBOX_EMAIL_FROM, identities);
+      const sender = isOwner
+        ? mailboxSendAddress(env.INBOX_EMAIL_FROM, identities)
+        : undefined;
       const mailboxAddresses = identities.map(({ address }) => address);
       const receivingAddress =
         identities.find(
@@ -722,24 +748,29 @@ export default {
         )?.address ??
         identities.find(({ canReceive }) => canReceive === 1)?.address;
       const storeFor = (id: string) => ({
-        ...scopeMailStore(env, id),
-        accountId: session.subjectId,
+        ...scopeMailStore(env, id, isOwner ? undefined : accountId),
+        accountId,
         INBOX_EMAIL_FROM: sender,
         receivingAddress,
         mailboxAddresses,
       });
       const replyStore = async (id: string) =>
-        storeFor(await messageMailbox(env, ids, id));
+        storeFor((await messageMailbox(env, ids, id)) ?? primary);
       let store = storeFor(primary);
       if (ids.length > 1) {
         const segments = path.slice(inboxApiPath.length + 1).split("/");
         const id = segments.find(Schema.is(MailMessageId));
-        if (id) store = await replyStore(id);
-        else if (
+        if (id) {
+          const found = await messageMailbox(env, ids, id);
+          if (!found && !isOwner) return mailError("Message not found", 404);
+          store = storeFor(found ?? primary);
+        } else if (
           path.startsWith(`${trashBatchApiPath}/`) &&
           Schema.is(TrashBatchId)(segments[2])
         )
-          store = storeFor(await batchMailbox(env, ids, segments[2]));
+          store = storeFor(
+            (await batchMailbox(env, ids, segments[2])) ?? primary,
+          );
       }
       mailRoutes = inboxRoutes(
         http,
@@ -772,7 +803,9 @@ export default {
           passwordRecoveryRoutes(http, emailTransport !== disabledEmail),
           linksRoutes(http, env.DB),
           mailRoutes,
-          mailSettingsRoutes(http, env),
+          mailSettingsRoutes(http, env, (accountId) =>
+            defer(publishChange(accountId, mailboxAccessChanged)),
+          ),
           mailImportRoutes(env, defer),
           peopleRoutes(http, env, defer),
           calendarRoutes(http, env),

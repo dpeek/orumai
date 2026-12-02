@@ -13,6 +13,7 @@ import {
 import { ownerId } from "./auth.ts";
 import { canReadConversation } from "./chat.ts";
 import { hasCliScope } from "./cli-tokens.ts";
+import { sharedMailboxGrant } from "./mailbox.ts";
 
 export const workspaceSocketName = (accountId: string) =>
   accountId === ownerId ? defaultMailboxId : `workspace:${accountId}`;
@@ -67,7 +68,10 @@ const activeBrowserSessions = async (
     WHERE a.active = 1 AND s.expires_at > ? AND s.absolute_expires_at > ?
       AND (json_extract(requested.value, '$.mailboxId') IS NULL OR EXISTS (
         SELECT 1 FROM mailboxes b
-        WHERE b.id = json_extract(requested.value, '$.mailboxId') AND b.owner_account_id = a.id
+        WHERE b.id = json_extract(requested.value, '$.mailboxId') AND (
+          CASE WHEN a.id = '${ownerId}' THEN b.owner_account_id = a.id
+               ELSE ${sharedMailboxGrant("b.id", "a.id")} END
+        )
       ))
   `,
     )
@@ -123,6 +127,7 @@ export const publishWorkspaceChange = async (
   sockets: WorkspaceSocket[],
   change: WorkspaceChange,
   accountId?: string,
+  sourceMailbox?: string,
 ) => {
   const browserSessions: BrowserSocketSession[] = [];
   const runnerIds = new Set<string>();
@@ -134,13 +139,21 @@ export const publishWorkspaceChange = async (
       if (accountId !== ownerId || !isTaskQueueChange(change)) return [];
       runnerIds.add(session.runnerTokenId);
     } else if (session?.accountId) {
-      if (
-        change === inboxChanged
-          ? !session.mailboxId
-          : session.accountId !== accountId
-      )
-        return [];
-      browserSessions.push(session);
+      if (change === inboxChanged) {
+        if (accountId && session.accountId !== accountId) return [];
+        if (
+          sourceMailbox &&
+          session.mailboxId &&
+          session.mailboxId !== sourceMailbox
+        )
+          return [];
+        const mailboxId = sourceMailbox ?? session.mailboxId;
+        if (!mailboxId) return [];
+        browserSessions.push({ ...session, mailboxId });
+      } else {
+        if (session.accountId !== accountId) return [];
+        browserSessions.push(session);
+      }
     }
     return [{ socket, session, index }];
   });
@@ -166,7 +179,13 @@ export const publishWorkspaceChange = async (
         : !!session.accountId && browser.has(index));
     try {
       if (active) socket.send(change);
-      else socket.close(1008, "Session ended");
+      else if (
+        !sourceMailbox ||
+        !session ||
+        "runnerTokenId" in session ||
+        session.mailboxId
+      )
+        socket.close(1008, "Session ended");
     } catch {
       // A peer can disconnect while the broadcast is in flight.
     }

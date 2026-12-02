@@ -4,6 +4,7 @@ import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { InvitationId } from "../account-invitation-contract.ts";
 import {
+  defaultMailboxId,
   exactInboundAddress,
   inboundRoutesApiPath,
   Mailbox,
@@ -40,7 +41,7 @@ const assignableMailboxes = `
     WHERE a.address = r.address AND a.can_send = 1 AND sender.owner_account_id = ?2
   ) AS sendAvailable
   FROM mail_inbound_routes r JOIN mailboxes b ON b.id = r.mailbox_id
-  WHERE b.owner_account_id = ?2
+  WHERE b.owner_account_id = ?2 AND b.id <> '${defaultMailboxId}'
 `;
 
 export const mailSettingsRoutes = (
@@ -49,6 +50,7 @@ export const mailSettingsRoutes = (
     WorkerEnv,
     "DB" | "INBOX_EMAIL_FROM" | "INBOX_SEND" | "INBOX_SEND_LIMIT"
   >,
+  notifyMailboxAccess: (accountId: string) => void,
 ) => {
   const db: D1Database = env.DB;
   const errors = {
@@ -201,6 +203,7 @@ export const mailSettingsRoutes = (
             .bind(accountId, body.value.mailboxId)
             .run(),
         );
+        notifyMailboxAccess(accountId);
         return HttpServerResponse.empty({
           status: 204,
           headers: privateHeaders,
@@ -236,6 +239,7 @@ export const mailSettingsRoutes = (
           )
           .first();
       });
+      if (saved) notifyMailboxAccess(accountId);
       return saved
         ? yield* HttpServerResponse.schemaJson(MailboxGrant)(body.value, {
             headers: privateHeaders,

@@ -7,6 +7,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { accounts } from "./database.ts";
 import { mailboxes } from "./mailbox-tables.ts";
 import { items } from "./item-tables.ts";
 import { sql } from "drizzle-orm";
@@ -105,6 +106,29 @@ export const mailIndexMessages = sqliteTable(
     index("mail_index_body_pending")
       .on(table.mailboxId, table.id)
       .where(sql`deleted = 0 AND body_indexed = 0`),
+  ],
+);
+
+export const mailReaderStatus = sqliteTable(
+  "mail_reader_status",
+  {
+    mailboxId: text("mailbox_id").notNull(),
+    messageId: text("message_id").notNull(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    unread: integer().notNull(),
+    revision: integer().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.mailboxId, table.messageId, table.accountId],
+    }),
+    index("mail_reader_status_account").on(table.accountId, table.mailboxId),
+    foreignKey({
+      columns: [table.mailboxId, table.messageId],
+      foreignColumns: [mailIndexMessages.mailboxId, mailIndexMessages.id],
+    }).onDelete("cascade"),
   ],
 );
 

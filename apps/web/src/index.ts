@@ -1,4 +1,5 @@
 import * as MailSettings from "./mail-settings.ts";
+import { Mailboxes } from "./mail-settings-contract.ts";
 import {
   mailboxFromSearch,
   selectedMailbox,
@@ -58,7 +59,12 @@ import * as ConnectedClients from "./connected-clients.ts";
 import * as Home from "./home.ts";
 import type { HomeSource } from "./home-contract.ts";
 import * as Inbox from "./inbox.ts";
-import { folderPath, inboxChanged, mailMessagePage } from "./inbox-contract.ts";
+import {
+  folderPath,
+  inboxChanged,
+  mailMessagePage,
+  mailPath,
+} from "./inbox-contract.ts";
 import * as Links from "./links.ts";
 import { clearCachedLinks } from "./links-cache.ts";
 import { clearCachedDocuments } from "./file-document-cache.ts";
@@ -135,6 +141,7 @@ const Model = Schema.Struct({
   teamSettings: TeamSettings.Model,
   pushSettings: PushSettings.Model,
   mailSettings: MailSettings.Model,
+  sharedMailboxes: Schema.NullOr(Mailboxes.fields.mailboxes),
   vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
@@ -181,6 +188,10 @@ const Message = defineMessageUnion({
   GotSettingsSheetMessage: { message: Sheet.Message },
   GotPushSettingsMessage: { message: PushSettings.Message },
   GotMailSettingsMessage: { message: MailSettings.Message },
+  LoadedSharedMailboxes: {
+    generation: Schema.Int,
+    ...Mailboxes.fields,
+  },
   CompletedAccountSettingsRequest: {
     request: Schema.String,
     message: AccountSettings.Message,
@@ -1027,6 +1038,11 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
               Stream.map((change) => {
                 if (change === "session-expired")
                   return Message.LoadedAccount({ account: null });
+                if (typeof change !== "string" && "mailboxes" in change)
+                  return Message.LoadedSharedMailboxes({
+                    generation,
+                    ...change,
+                  });
                 if (typeof change !== "string" && "inboxVersion" in change)
                   return toInboxMessage(
                     Inbox.Message.LiveChanged({
@@ -1118,6 +1134,9 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
 
 const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
 
+const canReadMail = (model: Model) =>
+  isOwner(model) || Boolean(model.sharedMailboxes?.length);
+
 const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
 
 const showsHomeSource = (model: Model, source: HomeSource) =>
@@ -1158,14 +1177,35 @@ const loadPage = (
 ): Update.Return<Model, Message> => {
   if (!model.account) return { model };
   if (!isOwner(model)) {
-    const path = !AppNavigation.pilotPages.has(model.page)
-      ? tasksPath
-      : model.settingsSection &&
-          !canAccessSettings(model.settingsSection, false)
-        ? settingsSectionPath("account")
-        : null;
-    if (path)
-      return { model, commands: [Navigate({ href: path, mode: "replace" })] };
+    let redirect: string | null = null;
+    const mailboxId = selectedMailbox();
+    if (model.page === "mail") {
+      if (model.sharedMailboxes === null) return { model };
+      if (!canReadMail(model)) redirect = tasksPath;
+      else if (
+        model.mailRoute?.folder === "trash" ||
+        (mailboxId !== null &&
+          !model.sharedMailboxes.some(({ id }) => id === mailboxId))
+      )
+        redirect = mailPath;
+    } else if (!AppNavigation.pilotPages.has(model.page)) {
+      redirect = tasksPath;
+    } else if (
+      model.settingsSection &&
+      !canAccessSettings(model.settingsSection, false)
+    ) {
+      redirect = settingsSectionPath("account");
+    }
+    if (redirect)
+      return {
+        model,
+        commands: [
+          Navigate({
+            href: redirect,
+            mode: mailboxId === null ? "replace" : "load",
+          }),
+        ],
+      };
   }
   if (model.page === "home")
     return Update.combine(model, [
@@ -1211,7 +1251,7 @@ const loadPage = (
   if (mail)
     return Update.combine(model, [
       (next) =>
-        previousPage === "mail"
+        previousPage === "mail" || !isOwner(next)
           ? { model: next }
           : foldMailSettings(next, MailSettings.Message.RequestedMailboxes()),
       (next) =>
@@ -1302,6 +1342,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     teamSettings: TeamSettings.initial,
     pushSettings: PushSettings.initial,
     mailSettings: MailSettings.initial,
+    sharedMailboxes: null,
     vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
@@ -1470,9 +1511,10 @@ const update = (
         teamSettings: TeamSettings.initial,
         pushSettings: PushSettings.initial,
         mailSettings: MailSettings.initial,
+        sharedMailboxes: null,
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
-        inbox: Inbox.init(),
+        inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
         search: Search.initial,
         home: Home.initial,
         homeSelection: model.homeSelection,
@@ -1581,6 +1623,41 @@ const update = (
     GotInvitationSettingsMessage: ({ message }) =>
       foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
+    LoadedSharedMailboxes: ({ generation, mailboxes }) => {
+      if (
+        !model.account ||
+        isOwner(model) ||
+        generation !== model.notifications.generation
+      )
+        return { model };
+      const next: Model = {
+        ...model,
+        sharedMailboxes: mailboxes,
+        inbox: Inbox.init(true),
+        search: {
+          ...model.search,
+          response: null,
+          request: null,
+          filters: {
+            ...model.search.filters,
+            type:
+              !mailboxes.length && model.search.filters.type === "mail"
+                ? "all"
+                : model.search.filters.type,
+          },
+        },
+      };
+      return Update.combine(next, [
+        (current) =>
+          current.page === "mail" || current.page === "search"
+            ? loadPage(current)
+            : { model: current },
+        (current) =>
+          canReadMail(current)
+            ? foldInbox(current, Inbox.Message.RefreshedUnread())
+            : { model: current },
+      ]);
+    },
     GotMailSettingsMessage: ({ message }) => foldMailSettings(model, message),
     GotAccountSettingsMessage: ({ message }) => {
       const account = model.account;
@@ -2008,20 +2085,22 @@ const update = (
     },
     GotInboxMessage: ({ message }) => {
       if (message._tag === "RequestedPerson")
-        return foldPeople(
-          model,
-          People.Message.Opened({
-            address: message.address,
-            suggestedName: message.name,
-            ...(message.canLinkSender ? { canLinkSender: true } : {}),
-            ...(message.suggestedCompany
-              ? { suggestedKind: "company" as const }
-              : {}),
-            ...(message.suggestedDomain
-              ? { suggestedDomain: message.suggestedDomain }
-              : {}),
-          }),
-        );
+        return isOwner(model)
+          ? foldPeople(
+              model,
+              People.Message.Opened({
+                address: message.address,
+                suggestedName: message.name,
+                ...(message.canLinkSender ? { canLinkSender: true } : {}),
+                ...(message.suggestedCompany
+                  ? { suggestedKind: "company" as const }
+                  : {}),
+                ...(message.suggestedDomain
+                  ? { suggestedDomain: message.suggestedDomain }
+                  : {}),
+              }),
+            )
+          : { model };
       if (message._tag === "LiveChanged" && model.page !== "mail")
         return Update.combine(model, [
           (next) =>
@@ -2504,6 +2583,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           model.page,
           Inbox.visibleUnreadCount(model.inbox),
           isOwner(model),
+          canReadMail(model),
           model.navigation,
           {
             dialogId: model.creationDialog.id,
@@ -2517,7 +2597,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           [
             {
               search: () =>
-                Search.view(model.search, isOwner(model), toSearchMessage, h),
+                Search.view(
+                  model.search,
+                  canReadMail(model),
+                  toSearchMessage,
+                  h,
+                ),
               home: () =>
                 Home.view(
                   model.home,
@@ -2542,9 +2627,11 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: Inbox.view,
                   model: model.inbox,
                   viewInputs: {
-                    mailboxes: model.mailSettings.mailboxes,
+                    mailboxes: isOwner(model)
+                      ? model.mailSettings.mailboxes
+                      : model.sharedMailboxes,
                     mailboxesError:
-                      model.mailSettings.mailboxes === null
+                      isOwner(model) && model.mailSettings.mailboxes === null
                         ? model.mailSettings.error
                         : "",
                   },

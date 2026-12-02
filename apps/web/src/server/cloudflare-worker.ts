@@ -53,12 +53,17 @@ export class InboxUpdates extends DurableObject<{ DB: D1Database }> {
     });
   }
 
-  async publish(change: WorkspaceChange = inboxChanged, accountId?: string) {
+  async publish(
+    change: WorkspaceChange = inboxChanged,
+    accountId?: string,
+    sourceMailbox?: string,
+  ) {
     await publishWorkspaceChange(
       this.env.DB,
       this.ctx.getWebSockets(),
       change,
       accountId,
+      sourceMailbox,
     );
   }
 

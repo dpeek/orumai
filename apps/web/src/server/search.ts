@@ -7,9 +7,8 @@ import {
   type SearchResult,
 } from "../search-contract.ts";
 import { privateHeaders } from "./api-response.ts";
-import { ownerId } from "./auth.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
-import { mailDatabase, ownedMailboxIds } from "./mailbox.ts";
+import { mailDatabase, readableMailboxes } from "./mailbox.ts";
 
 const searchItems = async (
   db: D1Database,
@@ -54,9 +53,9 @@ const searchMail = async (
   account: string,
   words: readonly string[],
 ) => {
-  const ids = await ownedMailboxIds(db, account);
+  const mailboxes = await readableMailboxes(db, account);
   return Promise.all(
-    ids.map(async (mailboxId) => {
+    mailboxes.map(async ({ id: mailboxId }) => {
       const mailbox = mailDatabase(db, mailboxId);
       // Check coverage first so a concurrent backfill cannot overstate it.
       const coverage = await mailIndexCoverage(mailbox);
@@ -90,10 +89,7 @@ const search = async (
     type === "all" || type === "tasks"
       ? searchItems(db, account, "task", words, tagIds)
       : [],
-    account === ownerId &&
-    words.length &&
-    !tagIds.length &&
-    (type === "all" || type === "mail")
+    words.length && !tagIds.length && (type === "all" || type === "mail")
       ? searchMail(db, account, words)
       : [],
   ]);

@@ -438,7 +438,7 @@ const searchResults = <ParentMessage>(
 
 export const view = <ParentMessage>(
   model: Model,
-  isOwner: boolean,
+  canReadMail: boolean,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) =>
@@ -458,7 +458,7 @@ export const view = <ParentMessage>(
                 h.Type("search"),
                 h.AriaLabel("Search workspace"),
                 h.Placeholder(
-                  isOwner
+                  canReadMail
                     ? "Search files, tasks, and mail"
                     : "Search files and tasks",
                 ),
@@ -477,7 +477,7 @@ export const view = <ParentMessage>(
                 label: "Type",
                 variant: "ghost",
                 showLabel: false,
-                options: isOwner
+                options: canReadMail
                   ? types
                   : types.filter(({ value }) => value !== "mail"),
                 value: model.filters.type,
