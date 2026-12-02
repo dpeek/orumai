@@ -62,6 +62,11 @@ connection uses WebSocket keepalives and a bodyless authorization check. A
 fresh browser session still loads a server snapshot while IndexedDB supplies
 the initial view.
 
+The browser cache has its own format version in `links-cache.ts`. Bump it for
+incompatible changes to the cached Links collection. The browser evicts the
+affected account's outdated or invalid entry and stores the next confirmed
+snapshot. Untagged snapshots from the original pilot count as version 1.
+
 In the original local Chromium pilot with 128 fixture links, the initial Sync
 snapshot and the fresh-session reconnect snapshot were about 16.1 KB each. A
 warm reload showed 129 cached rows within 402 ms of navigation with the Sync

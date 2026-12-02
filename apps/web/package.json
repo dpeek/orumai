@@ -15,6 +15,7 @@
     "@types/mdast": "4.0.4",
     "@types/sanitize-html": "^2.16.2",
     "@types/web-push": "^3.6.4",
+    "fake-indexeddb": "6.2.8",
     "vite": "8.3.5"
   },
   "dependencies": {

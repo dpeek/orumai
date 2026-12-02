@@ -1,9 +1,28 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { LinksSnapshot } from "./links-sync-contract.ts";
 
 const databaseName = "orumai-saved-links-v1";
 const collection = "collections";
+// Bump for incompatible cache changes, including ones that still decode.
+const cacheVersion = 1;
+const legacyCacheVersion = 1;
 const decodeSnapshot = Schema.decodeUnknownOption(LinksSnapshot);
+const decodeVersion = Schema.decodeUnknownOption(
+  Schema.Struct({ cacheVersion: Schema.optionalKey(Schema.Natural) }),
+);
+
+const decodeCachedLinks = (value: unknown) => {
+  const decoded = decodeVersion(value);
+  const version =
+    decoded._tag === "Some"
+      ? (decoded.value.cacheVersion ?? legacyCacheVersion)
+      : null;
+  return {
+    newerVersion: version !== null && version > cacheVersion,
+    snapshot:
+      version === cacheVersion ? Option.getOrNull(decodeSnapshot(value)) : null,
+  };
+};
 
 const requestResult = <A>(request: IDBRequest<A>) =>
   new Promise<A>((resolve, reject) => {
@@ -39,9 +58,12 @@ const withStore = async <A>(
 };
 
 export const readCachedLinks = (accountId: string) =>
-  withStore("readonly", async (store) => {
-    const snapshot = decodeSnapshot(await requestResult(store.get(accountId)));
-    return snapshot._tag === "Some" ? snapshot.value : null;
+  withStore("readwrite", async (store) => {
+    const value: unknown = await requestResult(store.get(accountId));
+    const { snapshot, newerVersion } = decodeCachedLinks(value);
+    if (value !== undefined && snapshot === null && !newerVersion)
+      await requestResult(store.delete(accountId));
+    return snapshot;
   });
 
 export const cacheConfirmedLinks = (
@@ -50,13 +72,15 @@ export const cacheConfirmedLinks = (
   signal: AbortSignal,
 ) =>
   withStore("readwrite", async (store) => {
-    const cached = decodeSnapshot(await requestResult(store.get(accountId)));
+    const cached = decodeCachedLinks(await requestResult(store.get(accountId)));
     if (
       signal.aborted ||
-      (cached._tag === "Some" && cached.value.sequence >= snapshot.sequence)
+      cached.newerVersion ||
+      (cached.snapshot !== null &&
+        cached.snapshot.sequence >= snapshot.sequence)
     )
       return;
-    await requestResult(store.put(snapshot, accountId));
+    await requestResult(store.put({ ...snapshot, cacheVersion }, accountId));
   });
 
 export const clearCachedLinks = (keep?: string) =>
