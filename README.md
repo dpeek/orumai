@@ -53,16 +53,23 @@ the Links HTTP API, which also serves as a read fallback.
 
 The pilot pins Yielded Sync and its Cloudflare and Alchemy adapters to
 `0.1.0-beta.5`, verified with Effect `4.1.4` and Alchemy `2.0.0-beta.85`.
-The package patch exposes the Alchemy storage layer separately so the Worker
+The Alchemy adapter patch exposes the storage layer separately so the Worker
 can load it without pulling in deployment code.
 
-In local Chromium with 128 fixture links, the initial Sync snapshot and the
-fresh-session reconnect snapshot were about 16.1 KB each. A warm reload showed
-129 cached rows within 402 ms of navigation with the Sync socket and list GET
-blocked. Filtering those rows made zero requests. The live socket exchanged
-15-byte ping and pong payloads about every five seconds. The default Sync
-heartbeat sent a roughly 239-byte request and received a roughly 16.1 KB
-snapshot every 30 seconds. These numbers count application payload bytes.
+The Sync client patch lets Links resume a dropped connection from its confirmed
+cursor and request a snapshot when the replay history has a gap. Its idle
+connection uses WebSocket keepalives and a bodyless authorization check. A
+fresh browser session still loads a server snapshot while IndexedDB supplies
+the initial view.
+
+In the original local Chromium pilot with 128 fixture links, the initial Sync
+snapshot and the fresh-session reconnect snapshot were about 16.1 KB each. A
+warm reload showed 129 cached rows within 402 ms of navigation with the Sync
+socket and list GET blocked. Filtering those rows made zero requests. The live
+socket exchanged 15-byte ping and pong payloads about every five seconds.
+Before the client patch, the default Sync heartbeat sent a roughly 239-byte
+request and received a roughly 16.1 KB snapshot every 30 seconds. These numbers
+count application payload bytes.
 
 ## iPhone Home Screen icon
 

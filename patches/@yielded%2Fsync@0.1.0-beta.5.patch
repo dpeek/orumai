@@ -1,0 +1,48 @@
+diff --git a/dist/Client-BMKw1NpK.mjs b/dist/Client-BMKw1NpK.mjs
+index 41e7b7775f6f4aba4e6629812ba1af798c6a4562..515a5de12912ea8e65fa67cfed0ce2ce9b38c25f 100644
+--- a/dist/Client-BMKw1NpK.mjs
++++ b/dist/Client-BMKw1NpK.mjs
+@@ -232,6 +232,7 @@ const make$1 = Effect.fn("Client.make")(function* (definition, options) {
+ 	]) if (!Number.isSafeInteger(bound) || bound <= 0) return yield* error("InvalidValue", "Client bounds must be positive safe integers");
+ 	const timeout = limits.operationTimeout ?? "10 seconds";
+ 	const heartbeat = limits.heartbeatInterval ?? "30 seconds";
++	const snapshotOnGap = options.snapshotRecovery === "on-gap";
+ 	const initialDelay = Duration.toMillis(Duration.fromInputUnsafe(retry.initialDelay));
+ 	const maxDelay = Duration.toMillis(Duration.fromInputUnsafe(retry.maxDelay));
+ 	if (![
+@@ -582,7 +583,9 @@ const make$1 = Effect.fn("Client.make")(function* (definition, options) {
+ 	});
+ 	const connection = Effect.fn("Client.connection")(function* (entry, sourceScope, recovered) {
+ 		const connectionScope = yield* Effect.scope;
+-		if (entry.state.connection === "recovering" || entry.state.connection === "parked") yield* hydrate(entry, sourceScope);
++		const recovering = entry.state.connection === "recovering" || entry.state.connection === "parked";
++		const needsSnapshot = !snapshotOnGap || entry.state.error?.reason === "Gap" || entry.recoveryGeneration !== void 0;
++		if (recovering && needsSnapshot) yield* hydrate(entry, sourceScope);
+ 		yield* commit(entry, sourceScope, (state) => ({
+ 			...state,
+ 			connection: state.authoritative === void 0 ? "connecting" : "recovering",
+@@ -605,7 +608,7 @@ const make$1 = Effect.fn("Client.make")(function* (definition, options) {
+ 				recovered();
+ 			}
+ 		})))));
+-		const heartbeatLoop = Effect.gen(function* () {
++		const heartbeatLoop = snapshotOnGap ? Effect.void : Effect.gen(function* () {
+ 			yield* Effect.sleep(heartbeat);
+ 			yield* hydrate(entry, sourceScope);
+ 		}).pipe(Effect.forever);
+diff --git a/dist/Client-C9o0Ac29.d.mts b/dist/Client-C9o0Ac29.d.mts
+index 3421e5d060d9133d5169cb1ea18b38bf6ad4e4ba..5689de7d10dd422d179e93bae034c091fab8392b 100644
+--- a/dist/Client-C9o0Ac29.d.mts
++++ b/dist/Client-C9o0Ac29.d.mts
+@@ -250,6 +250,11 @@ interface Options {
+   readonly persistence: {
+     readonly mode: "volatile" | "persistent";
+   };
++  /**
++   * With "on-gap", reconnect from the confirmed cursor and fetch a snapshot on a replay gap.
++   * Periodic snapshot checks are skipped in this mode. Defaults to "periodic".
++   */
++  readonly snapshotRecovery?: "periodic" | "on-gap";
+   readonly limits?: Limits;
+   readonly retry?: Retry;
+ }

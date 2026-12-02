@@ -14,6 +14,13 @@ const definition = Client.definition(SavedLinksSource, {
   applyEvent: (snapshot, event) => applyLinkChanges(snapshot, [event]),
 });
 
+// Each tab owns an independent read-only connection. IndexedDB shares
+// confirmed collections without an exclusive coordinator or journal.
+export const makeLinksReplicaClient = Client.make(definition, {
+  persistence: { mode: "volatile" },
+  snapshotRecovery: "on-gap",
+});
+
 type LinksReplicaUpdate =
   | { kind: "snapshot"; snapshot: LinksSnapshot }
   | { kind: "unavailable" | "denied" };
@@ -93,11 +100,7 @@ export const linksReplica = (accountId: string) =>
         }).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
         const sync = Effect.scoped(
           Effect.gen(function* () {
-            // Each tab owns an independent read-only connection. IndexedDB shares
-            // confirmed collections without an exclusive coordinator or journal.
-            const client = yield* Client.make(definition, {
-              persistence: { mode: "volatile" },
-            });
+            const client = yield* makeLinksReplicaClient;
             const lease = yield* client.open(
               SavedLinksSource.address(accountId),
             );
