@@ -23,6 +23,21 @@ export const settingsSectionPath = (section: SettingsSection) =>
 export const teamSettingsPath = (id: string) =>
   `${settingsSectionPath("teams")}/${id}`;
 
+export const userSettingsPath = (id: string) =>
+  `${settingsSectionPath("users")}/${encodeURIComponent(id)}`;
+
+export const settingsUserFor = (pathname: string) => {
+  const prefix = userSettingsPath("");
+  if (!pathname.startsWith(prefix)) return null;
+  const segment = pathname.slice(prefix.length).replace(/\/$/u, "");
+  if (!segment || segment.includes("/")) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+};
+
 export const settingsTeamFor = (pathname: string) => {
   const prefix = teamSettingsPath("");
   if (!pathname.startsWith(prefix)) return null;
@@ -32,7 +47,7 @@ export const settingsTeamFor = (pathname: string) => {
 
 export const settingsSectionFor = (pathname: string) => {
   if (settingsTeamFor(pathname)) return "teams";
-  if (isLegacyAdminPath(pathname)) return "users";
+  if (settingsUserFor(pathname) || isLegacyAdminPath(pathname)) return "users";
   const path = pathname.replace(/\/$/u, "");
   return (
     SettingsSection.literals.find(

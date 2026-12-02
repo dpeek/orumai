@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { mailMessageLink } from "./inbox-contract.ts";
+import { userSettingsPath } from "./settings-route.ts";
 import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
 
 const item = "522f353b-1de7-4595-8b40-11a8d7f66230";
@@ -57,6 +58,18 @@ it("parses canonical workspace direct links with feature selections", () => {
     page: "settings",
     settingsSection: "clients",
   });
+  expect(route("/app/settings/users/")).toMatchObject({
+    page: "settings",
+    settingsSection: "users",
+    settingsUserId: null,
+  });
+  for (const id of ["owner", item, "legacy+account"]) {
+    expect(route(userSettingsPath(id) + "/")).toMatchObject({
+      page: "settings",
+      settingsSection: "users",
+      settingsUserId: id,
+    });
+  }
 });
 
 it("scopes Home selections and message focus to their respective pages", () => {
@@ -109,6 +122,8 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
     ["/app/settings", "/app/settings/clients"],
     ["/app/settings/teams", `/app/settings/teams/${item}`],
     [`/app/settings/teams/${item}`, `/app/settings/teams/${otherItem}`],
+    ["/app/settings/users", userSettingsPath("owner")],
+    [userSettingsPath("owner"), userSettingsPath(item)],
   ] as const) {
     expect(sameWorkspaceRoute(route(from), route(to)), `${from} → ${to}`).toBe(
       false,
@@ -129,6 +144,8 @@ it("leaves recovery, connection, and retired root links outside workspace routin
     "/app/chat/invalid",
     "/app/settings/unknown",
     "/app/settings/teams/invalid",
+    "/app/settings/users/owner/extra",
+    "/app/settings/users/%",
   ]) {
     expect(routeFor(path)).toBeNull();
   }

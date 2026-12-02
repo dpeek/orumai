@@ -1249,11 +1249,12 @@ orumai-vault-reader {
   margin-inline: auto;
 }
 
-.people-list [data-slot="item-link"] {
+:is(.people-list, .settings-users-list) [data-slot="item-link"] {
   color: var(--text);
 }
 
-.people-list :is([data-slot="item-title"], [data-slot="item-description"]) {
+:is(.people-list, .settings-users-list)
+  :is([data-slot="item-title"], [data-slot="item-description"]) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2665,48 +2666,17 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   overflow-wrap: anywhere;
 }
 
-.settings-users {
-  display: grid;
-  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
-  align-items: start;
-  gap: 1rem;
-}
-
-.settings-user-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.settings-user-option {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  inline-size: 100%;
-  padding: 0.5rem;
-  border-radius: var(--radius);
-  color: inherit;
-  text-align: start;
-  overflow-wrap: anywhere;
-}
-
-.settings-user-option:is(:hover, [aria-pressed="true"]) {
+.settings-users-list [data-slot="item"]:has([aria-current="page"]) {
   background: var(--selected);
 }
 
-.settings-user-status {
-  display: block;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-}
-
 .settings-user-detail {
-  padding-inline-start: 1rem;
-  border-inline-start: 1px solid var(--border);
+  padding-inline: 0;
 }
 
 .settings-user-detail-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
@@ -2727,6 +2697,11 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   overflow-x: auto;
 }
 
+.settings-mail-table-wrapper:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .settings-mail-table {
   inline-size: 100%;
   border-collapse: collapse;
@@ -2737,11 +2712,16 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   text-align: start;
   vertical-align: middle;
   border-block-end: 1px solid var(--border);
+  overflow-wrap: normal;
 }
 
 .settings-mail-table th {
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.settings-mail-table th:first-child {
+  min-inline-size: 9rem;
   overflow-wrap: anywhere;
 }
 
@@ -2752,19 +2732,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@media (max-width: 48rem) {
-  .settings-users {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .settings-user-detail {
-    padding-inline-start: 0;
-    padding-block-start: 1rem;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--border);
-  }
 }
 
 @media (max-width: 36rem) {

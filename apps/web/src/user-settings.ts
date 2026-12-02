@@ -3,14 +3,17 @@ import {
   button,
   checkbox,
   Dialog,
+  item,
+  itemGroup,
   nativeSelect,
   spinner,
 } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Submodel, Update } from "foldkit";
+import { Effect, Option, Schema, Stream } from "effect";
+import { Command, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import * as Mount from "foldkit/mount";
 import {
   disablePilotPath,
   PlatformUsers,
@@ -24,12 +27,23 @@ import {
   MailboxGrant,
 } from "./mail-settings-contract.ts";
 import { profileAvatar } from "./people.ts";
+import { userSettingsPath } from "./settings-route.ts";
+import {
+  readWorkspaceLayout,
+  watchWorkspaceWidth,
+  WorkspaceLayout,
+} from "./workspace.ts";
+
+const splitViewKey = "orumai-users-split-view";
+const listId = "platform-users";
+const rowLinkId = (id: string) => `platform-user-${encodeURIComponent(id)}`;
 
 export const Model = Schema.Struct({
   users: Schema.NullOr(PlatformUsers),
   request: Schema.NullOr(Schema.String),
   disablingId: Schema.NullOr(Schema.String),
   selectedId: Schema.NullOr(Schema.String),
+  layout: WorkspaceLayout,
   assignments: Schema.NullOr(MailboxAssignments),
   assignmentRequest: Schema.NullOr(Schema.String),
   assignmentError: Schema.NullOr(Schema.String),
@@ -47,6 +61,7 @@ export const initial: Model = {
   request: null,
   disablingId: null,
   selectedId: null,
+  layout: { wide: false, split: false },
   assignments: null,
   assignmentRequest: null,
   assignmentError: null,
@@ -58,10 +73,25 @@ export const initial: Model = {
   dialog: Dialog.init({ id: "disable-platform-account" }),
 };
 
+export const init = (): Model => ({
+  ...initial,
+  layout: readWorkspaceLayout(splitViewKey),
+});
+
+export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
+export const isListVisible = (model: Model) =>
+  model.selectedId === null || isSplitView(model);
+export const selectedUser = (model: Model) =>
+  model.users?.find(({ id }) => id === model.selectedId);
+
 export const Message = defineMessageUnion({
+  Opened: { id: Schema.NullOr(Schema.String) },
   Requested: {},
   Left: {},
-  SelectedUser: { id: Schema.String },
+  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ToggledSplitView: {},
+  SavedSplitView: {},
+  RetriedAssignments: {},
   ChoseMailbox: { id: Schema.String },
   AddedMailbox: {},
   EditedGrant: { grant: MailboxGrant },
@@ -85,8 +115,12 @@ export const Message = defineMessageUnion({
     users: Schema.NullOr(PlatformUsers),
     error: Schema.NullOr(Schema.String),
   },
-  Finished: { request: Schema.String, error: Schema.NullOr(Schema.String) },
-  MountedAvatar: {},
+  Finished: {
+    request: Schema.String,
+    accountId: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  Mounted: {},
   Focused: {},
 });
 type Message = typeof Message.Type;
@@ -132,8 +166,8 @@ const disable = Command.define("DisablePilotAccount", {
       },
     ).pipe(
       Effect.match({
-        onSuccess: () => Message.Finished({ request, error: null }),
-        onFailure: (error) => Message.Finished({ request, error }),
+        onSuccess: () => Message.Finished({ request, accountId, error: null }),
+        onFailure: (error) => Message.Finished({ request, accountId, error }),
       }),
     ),
 });
@@ -192,7 +226,7 @@ const saveGrant = Command.define("SaveUserMailboxGrant", {
     ),
 });
 
-const selectUser = (
+const requestAssignments = (
   model: Model,
   accountId: string,
 ): Update.Return<Model, Message> => {
@@ -200,7 +234,6 @@ const selectUser = (
   return {
     model: {
       ...model,
-      selectedId: accountId,
       assignments: null,
       assignmentRequest,
       assignmentError: null,
@@ -230,9 +263,38 @@ const mutateGrant = (
   };
 };
 
-const focusUsers = Command.define("FocusPlatformUsers", {
+const SaveSplitView = Command.define("SaveUsersSplitView", {
+  args: { split: Schema.Boolean },
+  messages: [Message.SavedSplitView],
+  execute: ({ split }) =>
+    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
+      Effect.ignore,
+      Effect.as(Message.SavedSplitView()),
+    ),
+});
+
+const FocusList = Command.define("FocusPlatformUsersList", {
+  args: { id: Schema.String },
   messages: [Message.Focused],
-  execute: focus("#platform-users", { preventScroll: true }).pipe(
+  execute: ({ id }) =>
+    Render.afterCommit.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          const list = document.getElementById(listId);
+          if (list && !list.inert) {
+            (document.getElementById(rowLinkId(id)) ?? list).focus({
+              preventScroll: true,
+            });
+          }
+          return Message.Focused();
+        }),
+      ),
+    ),
+});
+
+const FocusDetail = Command.define("FocusPlatformUserDetail", {
+  messages: [Message.Focused],
+  execute: focus(".settings-user-detail", { preventScroll: true }).pipe(
     Effect.ignore,
     Effect.as(Message.Focused()),
   ),
@@ -258,15 +320,63 @@ export const update = (
   )
     return { model };
   return Message.match<Update.Return<Model, Message>>(message, {
+    Opened: ({ id }) =>
+      Update.combine<Model, Message>(model, [
+        (current) => {
+          if (id === current.selectedId) return { model: current };
+          const closed = foldDialog(current, Dialog.Message.Unmounted());
+          const next = {
+            ...closed.model,
+            selectedId: id,
+            disablingId: null,
+            assignments: null,
+            assignmentRequest: null,
+            assignmentError: null,
+            assignmentStatus: null,
+            mailboxToAdd: "",
+            error: null,
+            status: null,
+          };
+          return {
+            model: next,
+            commands: [
+              ...(closed.commands ?? []),
+              ...(id === null && current.selectedId
+                ? [FocusList({ id: current.selectedId })]
+                : []),
+            ],
+          };
+        },
+        (next) =>
+          id !== model.selectedId && id !== null && selectedUser(next)
+            ? requestAssignments(next, id)
+            : { model: next },
+        (next) =>
+          !next.users && !next.request ? reload(next) : { model: next },
+      ]),
     Requested: () => (model.request ? { model } : reload(model)),
     Left: () => ({
       ...foldDialog(model, Dialog.Message.Unmounted()),
-      model: initial,
+      model: { ...initial, layout: model.layout },
     }),
-    SelectedUser: ({ id }) =>
-      model.users?.some((user) => user.id === id) &&
-      (id !== model.selectedId || model.assignmentError)
-        ? selectUser(model, id)
+    ChangedLayoutWidth: ({ wide }) => ({
+      model:
+        wide === model.layout.wide
+          ? model
+          : { ...model, layout: { ...model.layout, wide } },
+    }),
+    ToggledSplitView: () => {
+      if (!model.layout.wide) return { model };
+      const split = !model.layout.split;
+      return {
+        model: { ...model, layout: { ...model.layout, split } },
+        commands: [SaveSplitView({ split })],
+      };
+    },
+    SavedSplitView: () => ({ model }),
+    RetriedAssignments: () =>
+      model.selectedId && model.assignmentError && !model.assignmentRequest
+        ? requestAssignments(model, model.selectedId)
         : { model },
     ChoseMailbox: ({ id }) => ({ model: { ...model, mailboxToAdd: id } }),
     AddedMailbox: () => {
@@ -321,6 +431,7 @@ export const update = (
     RequestedDisable: ({ id }) =>
       model.request ||
       model.disablingId ||
+      id !== model.selectedId ||
       !model.users?.some((user) => user.id === id && user.canDisable)
         ? { model }
         : foldDialog(
@@ -344,10 +455,11 @@ export const update = (
           return {
             model: { ...model, disablingId: null },
             ...(model.status || model.error
-              ? { commands: [focusUsers()] }
+              ? { commands: [FocusDetail()] }
               : {}),
           };
         case "Unmounted":
+          return foldDialog(model, message);
         case "FailedShowDialog":
         case "FailedAcquireResources":
           return foldDialog({ ...model, disablingId: null }, message);
@@ -357,21 +469,34 @@ export const update = (
     },
     Loaded: ({ users, error }) => {
       const next = { ...model, users, request: null, loadError: error };
-      if (!users?.length || users.some(({ id }) => id === model.selectedId))
-        return { model: next };
-      return selectUser(next, users[0]!.id);
+      const selected = selectedUser(next);
+      return selected &&
+        !model.assignments &&
+        !model.assignmentRequest &&
+        !model.assignmentError
+        ? requestAssignments(next, selected.id)
+        : { model: next };
     },
-    Finished: ({ error }) =>
-      Update.combine(
+    Finished: ({ accountId, error }) => {
+      const stillSelected = accountId === model.selectedId;
+      return Update.combine(
         {
           ...model,
           request: null,
-          error,
-          status: error ? null : "Account disabled.",
+          disablingId: model.dialog.isOpen ? model.disablingId : null,
+          error: stillSelected ? error : null,
+          status: stillSelected && !error ? "Account disabled." : null,
         },
-        [(next) => foldDialog(next, Dialog.Message.RequestedClose()), reload],
-      ),
-    MountedAvatar: () => ({ model }),
+        [
+          (next) =>
+            next.dialog.isOpen
+              ? foldDialog(next, Dialog.Message.RequestedClose())
+              : { model: next },
+          reload,
+        ],
+      );
+    },
+    Mounted: () => ({ model }),
     Focused: () => ({ model }),
   });
 };
@@ -428,7 +553,7 @@ const assignmentsView = (
           ? [
               button(
                 {
-                  onClick: Message.SelectedUser({ id: accountId }),
+                  onClick: Message.RetriedAssignments(),
                   children: ["Retry loading assignments"],
                 },
                 h,
@@ -442,7 +567,12 @@ const assignmentsView = (
             ...(rows.length
               ? [
                   h.div(
-                    [h.Class("settings-mail-table-wrapper")],
+                    [
+                      h.Class("settings-mail-table-wrapper"),
+                      h.Role("region"),
+                      h.AriaLabelledBy("assigned-mailboxes"),
+                      h.Tabindex(0),
+                    ],
                     [
                       h.table(
                         [
@@ -590,138 +720,191 @@ const userStatus = (user: (typeof PlatformUsers.Type)[number]) => {
   return user.id === instanceOwnerId ? `Owner · ${status}` : status;
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
-  const selected = model.users?.find(({ id }) => id === model.selectedId);
-  const disabling = model.users?.find(({ id }) => id === model.disablingId);
-  const busy = model.request !== null;
-  return h.section(
+const WatchLayout = Mount.defineStream("WatchUsersLayout", {
+  messages: [Message.ChangedLayoutWidth],
+  execute: () =>
+    watchWorkspaceWidth().pipe(
+      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
+    ),
+});
+
+const FocusOpenedDetail = Mount.define("FocusOpenedUserDetail", {
+  messages: [Message.Mounted],
+  execute: ({ element }) =>
+    Effect.sync(() => {
+      if (element instanceof HTMLElement)
+        element.focus({ preventScroll: true });
+      return Message.Mounted();
+    }),
+});
+
+const usersStatusView = (model: Model, h: HtmlBuilder<Message>) =>
+  model.loadError
+    ? h.div(
+        [h.Class("settings-section")],
+        [
+          alert(
+            {
+              message: model.loadError,
+              severity: "error",
+              announcement: "alert",
+            },
+            h,
+          ),
+          h.div(
+            [],
+            [
+              button(
+                {
+                  variant: "outline",
+                  onClick: Message.Requested(),
+                  children: ["Retry loading users"],
+                },
+                h,
+              ),
+            ],
+          ),
+        ],
+      )
+    : model.users
+      ? h.p([], ["No users yet."])
+      : h.div([h.Class("settings-loading")], [spinner("Loading users…", h)]);
+
+export const listView = Submodel.defineView<Model, Message>((model, h) =>
+  h.section(
     [
-      h.Id("platform-users"),
-      h.Class("settings-section"),
-      h.AriaLabel("Platform users"),
+      h.Id(listId),
+      h.Class("workspace-list settings-users-list"),
+      h.AriaLabel("Users"),
       h.Tabindex(-1),
+      h.Inert(!isListVisible(model)),
+      h.OnMount(WatchLayout()),
     ],
     [
-      alert(
-        { message: model.error, severity: "error", announcement: "alert" },
-        h,
-      ),
-      alert(
-        { message: model.status, severity: "success", announcement: "status" },
-        h,
-      ),
-      ...(model.loadError
-        ? [
-            alert(
-              {
-                message: model.loadError,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            h.div(
-              [],
-              [
-                button(
-                  {
-                    variant: "outline",
-                    onClick: Message.Requested(),
-                    children: ["Retry loading users"],
-                  },
+      h.div(
+        [h.Class("workspace-results")],
+        [
+          ...(model.users?.length
+            ? [
+                itemGroup(
+                  model.users.map((user) =>
+                    item(
+                      {
+                        key: user.id,
+                        href: userSettingsPath(user.id),
+                        title: user.email ?? "No sign-in email",
+                        description: h.span([], [userStatus(user)]),
+                        media: profileAvatar(
+                          h,
+                          user.profile,
+                          user.email ?? "",
+                          {
+                            imageMounted: Message.Mounted(),
+                          },
+                        ),
+                        linkAttributes: [
+                          h.Id(rowLinkId(user.id)),
+                          ...(user.id === model.selectedId
+                            ? [h.AriaCurrent("page")]
+                            : []),
+                        ],
+                      },
+                      h,
+                    ),
+                  ),
                   h,
                 ),
-              ],
-            ),
-          ]
-        : !model.users
-          ? [
-              h.div(
-                [h.Class("settings-loading")],
-                [spinner("Loading users…", h)],
-              ),
-            ]
-          : [
-              h.div(
-                [h.Class("settings-users")],
-                [
-                  h.ul(
-                    [h.Class("settings-user-list"), h.AriaLabel("Users")],
-                    model.users.map((user) => {
-                      const { id, email, profile } = user;
-                      return h.li(
-                        [h.Key(id)],
-                        [
-                          h.button(
-                            [
-                              h.Type("button"),
-                              h.Class("settings-user-option"),
-                              h.AriaPressed(String(id === model.selectedId)),
-                              h.OnClick(Message.SelectedUser({ id })),
-                            ],
-                            [
-                              profileAvatar(h, profile, email ?? "", {
-                                imageMounted: Message.MountedAvatar(),
-                              }),
-                              h.span(
-                                [],
-                                [
-                                  h.strong([], [email ?? "No sign-in email"]),
-                                  h.span(
-                                    [h.Class("settings-user-status")],
-                                    [userStatus(user)],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ],
-                      );
-                    }),
+              ]
+            : isListVisible(model)
+              ? [
+                  h.div(
+                    [h.Class("settings-content")],
+                    [usersStatusView(model, h)],
                   ),
-                  ...(selected
-                    ? [
-                        h.section(
-                          [
-                            h.Class("settings-section settings-user-detail"),
-                            h.AriaLabelledBy("selected-user"),
-                          ],
-                          [
-                            h.h2(
-                              [h.Id("selected-user")],
-                              [selected.email ?? "No sign-in email"],
+                ]
+              : []),
+        ],
+      ),
+    ],
+  ),
+);
+
+export const detailView = Submodel.defineView<Model, Message>((model, h) => {
+  const selected = selectedUser(model);
+  const disabling = model.users?.find(({ id }) => id === model.disablingId);
+  const busy = model.request !== null;
+  return h.article(
+    [
+      h.Key(model.selectedId ?? ""),
+      h.Class("workspace-detail settings-user-detail"),
+      h.AriaLabel("User details"),
+      h.Tabindex(-1),
+      h.OnMount(FocusOpenedDetail()),
+    ],
+    [
+      h.div(
+        [h.Class("settings-content")],
+        selected
+          ? [
+              h.section(
+                [
+                  h.Class("settings-section"),
+                  h.AriaLabelledBy("selected-user"),
+                ],
+                [
+                  h.h2(
+                    [h.Id("selected-user")],
+                    [selected.email ?? "No sign-in email"],
+                  ),
+                  h.div(
+                    [h.Class("settings-user-detail-header")],
+                    [
+                      h.p([], [userStatus(selected)]),
+                      ...(selected.canDisable
+                        ? [
+                            button(
+                              {
+                                size: "sm",
+                                variant: "outline",
+                                disabled: busy,
+                                ariaLabel: `Disable account for ${selected.email ?? "this user"}`,
+                                onClick: Message.RequestedDisable({
+                                  id: selected.id,
+                                }),
+                                children: ["Disable account"],
+                              },
+                              h,
                             ),
-                            h.div(
-                              [h.Class("settings-user-detail-header")],
-                              [
-                                h.p([], [userStatus(selected)]),
-                                ...(selected.canDisable
-                                  ? [
-                                      button(
-                                        {
-                                          size: "sm",
-                                          variant: "outline",
-                                          disabled: busy,
-                                          ariaLabel: `Disable account for ${selected.email ?? "this user"}`,
-                                          onClick: Message.RequestedDisable({
-                                            id: selected.id,
-                                          }),
-                                          children: ["Disable account"],
-                                        },
-                                        h,
-                                      ),
-                                    ]
-                                  : []),
-                              ],
-                            ),
-                            assignmentsView(model, selected.id, h),
-                          ],
-                        ),
-                      ]
-                    : []),
+                          ]
+                        : []),
+                    ],
+                  ),
+                  alert(
+                    {
+                      message: model.error,
+                      severity: "error",
+                      announcement: "alert",
+                    },
+                    h,
+                  ),
+                  alert(
+                    {
+                      message: model.status,
+                      severity: "success",
+                      announcement: "status",
+                    },
+                    h,
+                  ),
                 ],
               ),
-            ]),
+              assignmentsView(model, selected.id, h),
+            ]
+          : model.users
+            ? [h.p([], ["Account not found."])]
+            : isListVisible(model)
+              ? []
+              : [usersStatusView(model, h)],
+      ),
       Dialog.view(
         {
           model: model.dialog,

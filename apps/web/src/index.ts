@@ -109,8 +109,10 @@ import {
 import {
   creationDialogId,
   screenHeader,
+  screenHeaderBack,
   workspace,
   workspaceDrawerMedia,
+  workspaceLayoutButton,
 } from "./workspace.ts";
 import { changes as workspaceChanges } from "./workspace-changes.ts";
 import {
@@ -1274,7 +1276,11 @@ const loadPage = (
                 ],
               }
             : { model: next },
-        (next) => foldUserSettings(next, UserSettings.Message.Requested()),
+        (next) =>
+          foldUserSettings(
+            next,
+            UserSettings.Message.Opened({ id: next.settingsUserId }),
+          ),
       ]);
     case null:
       return { model };
@@ -1444,9 +1450,13 @@ const update = (
         sessionCheck: "resolved",
         accountSettings: AccountSettings.initial,
         invitationSettings: InvitationSettings.initial,
-        userSettings: UserSettings.initial,
+        userSettings:
+          account?.id === instanceOwnerId
+            ? UserSettings.init()
+            : UserSettings.initial,
         settingsSection: model.settingsSection,
         settingsTeamId: model.settingsTeamId,
+        settingsUserId: model.settingsUserId,
         settingsSheet: Sheet.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
         teamSettings: TeamSettings.initial,
@@ -2274,6 +2284,10 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
     ? requestedSection
     : "account";
   const navigation = settingsNavigation(section, owner, h);
+  const users = section === "users" ? model.userSettings : null;
+  const split = users !== null && UserSettings.isSplitView(users);
+  const usersListVisible = users === null || UserSettings.isListVisible(users);
+  const user = users === null ? undefined : UserSettings.selectedUser(users);
   const content = {
     account: () => accountSettingsView(model, h),
     notifications: () => [
@@ -2319,23 +2333,29 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         toParentMessage: toInvitationSettingsMessage,
       }),
     ],
-    users: () => [
-      h.submodel({
-        slotId: "user-settings",
-        view: UserSettings.view,
-        model: model.userSettings,
-        toParentMessage: toUserSettingsMessage,
-      }),
-    ],
+    users: () => [],
   }[section]();
 
   return workspace(
     {
-      className: "workspace-stacked settings-workspace",
+      className: "settings-workspace",
+      layout: split ? "split" : "stacked",
       header: screenHeader(
         {
-          title: settingsSectionLabel(section),
+          title:
+            (!usersListVisible && user?.email) || settingsSectionLabel(section),
           navigation: [
+            ...(!usersListVisible
+              ? [
+                  screenHeaderBack(
+                    {
+                      href: settingsSectionPath("users"),
+                      label: "Back to Users",
+                    },
+                    h,
+                  ),
+                ]
+              : []),
             h.div(
               [h.Class("workspace-drawer-trigger")],
               [
@@ -2355,20 +2375,47 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
               ],
             ),
           ],
+          endControls: users
+            ? [
+                workspaceLayoutButton(
+                  users.layout,
+                  toUserSettingsMessage(
+                    UserSettings.Message.ToggledSplitView(),
+                  ),
+                  h,
+                ),
+              ]
+            : [],
         },
         h,
       ),
+      detailHeader: split ? screenHeader({ pane: "detail" }, h) : h.empty,
       sidebar: { title: "Settings", content: navigation },
-      hasSelection: false,
-      list: h.div(
-        [h.Class("workspace-list")],
-        [
-          h.div(
-            [h.Key(section), h.Class("workspace-results")],
-            [h.div([h.Class("settings-content")], content)],
+      hasSelection: Boolean(users?.selectedId),
+      list: users
+        ? h.submodel({
+            slotId: "user-settings-list",
+            view: UserSettings.listView,
+            model: users,
+            toParentMessage: toUserSettingsMessage,
+          })
+        : h.div(
+            [h.Class("workspace-list")],
+            [
+              h.div(
+                [h.Key(section), h.Class("workspace-results")],
+                [h.div([h.Class("settings-content")], content)],
+              ),
+            ],
           ),
-        ],
-      ),
+      detail: users?.selectedId
+        ? h.submodel({
+            slotId: "user-settings-detail",
+            view: UserSettings.detailView,
+            model: users,
+            toParentMessage: toUserSettingsMessage,
+          })
+        : undefined,
       sheet: Sheet.sheet(
         {
           model: model.settingsSheet,

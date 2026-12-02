@@ -12,6 +12,7 @@ import {
   SettingsSection,
   settingsSectionFor,
   settingsTeamFor,
+  settingsUserFor,
 } from "./settings-route.ts";
 import { TaskRoute, taskRouteFor } from "./tasks-contract.ts";
 import { TeamId } from "./teams-contract.ts";
@@ -36,6 +37,7 @@ export const WorkspaceRoute = Schema.Struct({
   homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsTeamId: Schema.NullOr(TeamId),
+  settingsUserId: Schema.NullOr(Schema.String),
   mailRoute: Schema.NullOr(MailRoute),
   chatRoute: Schema.NullOr(Schema.Struct({ id: ChatSelection })),
   calendarRoute: Schema.NullOr(CalendarRoute),
@@ -50,6 +52,7 @@ export const homeRoute: WorkspaceRoute = {
   homeSelection: null,
   settingsSection: null,
   settingsTeamId: null,
+  settingsUserId: null,
   mailRoute: null,
   chatRoute: null,
   calendarRoute: null,
@@ -81,6 +84,7 @@ export const workspaceRouteFor = (
       page: "settings",
       settingsSection,
       settingsTeamId: settingsTeamFor(pathname),
+      settingsUserId: settingsUserFor(pathname),
     };
   const path = pathname.replace(/\/$/u, "");
   if (path === searchPath) return { ...homeRoute, page: "search" };
