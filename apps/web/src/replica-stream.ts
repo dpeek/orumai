@@ -27,7 +27,7 @@ export const replicaStream = <S extends Source.Spec>(
       accountId: string,
       snapshot: S["snapshot"]["Type"],
       signal: AbortSignal,
-    ) => Promise<void>;
+    ) => Promise<unknown>;
     readCurrent: (
       accountId: string,
     ) => Effect.Effect<S["snapshot"]["Type"] | null, unknown>;

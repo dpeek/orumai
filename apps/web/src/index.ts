@@ -43,13 +43,8 @@ import * as AccountSettings from "./account-settings.ts";
 import * as InvitationSettings from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
-import {
-  readAccount,
-  sessionChangeKey,
-  signIn,
-  signInView,
-  signOut,
-} from "./browser-session.ts";
+import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
+import { sessionChangeKey } from "./browser-session-change.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import { calendarListPath } from "./calendar-contract.ts";
@@ -66,6 +61,7 @@ import * as Inbox from "./inbox.ts";
 import { folderPath, inboxChanged, mailMessagePage } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
 import { clearCachedLinks } from "./links-cache.ts";
+import { clearCachedDocuments } from "./file-document-cache.ts";
 import { clearCachedFilesIndex, filesReplica } from "./files-replica.ts";
 import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
@@ -174,7 +170,10 @@ const Message = defineMessageUnion({
   ClickedSignOut: {},
   BrowserSessionChanged: {},
   ClearedReplicaCaches: {},
-  LoadedAccount: { account: Schema.NullOr(Account) },
+  LoadedAccount: {
+    account: Schema.NullOr(Account),
+    rechecking: Schema.optionalKey(Schema.Boolean),
+  },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
@@ -848,6 +847,7 @@ const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
       Promise.allSettled([
         clearCachedLinks(keep ?? undefined),
         clearCachedFilesIndex(keep ?? undefined),
+        clearCachedDocuments(keep ?? undefined),
       ]),
     ).pipe(Effect.as(Message.ClearedReplicaCaches())),
 });
@@ -1367,6 +1367,11 @@ const update = (
         closeNavigationOverflow,
         closeFolderSheet,
         (next) =>
+          (next.page === "files" || showsHomeSource(next, "documents")) &&
+          route.page !== "files"
+            ? foldFiles(next, Files.Message.Left())
+            : { model: next },
+        (next) =>
           next.page === "home" && route.page !== "home"
             ? foldHome(next, Home.Message.Left())
             : { model: next },
@@ -1433,14 +1438,17 @@ const update = (
             commands: [SignOut({})],
           },
     BrowserSessionChanged: () => {
-      const reset = update(model, Message.LoadedAccount({ account: null }));
+      const reset = update(
+        model,
+        Message.LoadedAccount({ account: null, rechecking: true }),
+      );
       return {
         model: { ...reset.model, sessionCheck: "checking" },
         commands: [...(reset.commands ?? []), LoadAccount({})],
       };
     },
     ClearedReplicaCaches: () => ({ model }),
-    LoadedAccount: ({ account }) => {
+    LoadedAccount: ({ account, rechecking }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const next: Model = {
         page: model.page,
@@ -1474,7 +1482,7 @@ const update = (
         chat: Chat.initial,
         chatRoute: model.chatRoute,
         tasks: Tasks.init(),
-        files: Files.init(),
+        files: Files.init(account?.id),
         fileRoute: model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
         creationMenu: null,
@@ -1495,7 +1503,7 @@ const update = (
       };
       const loaded = loadPage(next);
       const result =
-        !account || model.account?.id !== account.id
+        !rechecking && (!account || model.account?.id !== account.id)
           ? {
               ...loaded,
               commands: [

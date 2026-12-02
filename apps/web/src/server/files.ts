@@ -69,6 +69,10 @@ export const filesRoutes = (
     Effect.gen(function* () {
       const auth = yield* AppAuth;
       const { subjectId } = yield* auth.requireSession;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const expectedAccount = request.headers[filesAccountHeader];
+      if (expectedAccount !== undefined && expectedAccount !== subjectId)
+        return yield* jsonError(403, "Files access denied");
       return yield* handler(subjectId);
     });
 
@@ -134,10 +138,6 @@ export const filesRoutes = (
   return Layer.mergeAll(
     route("GET", filesApi, (account) =>
       Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const expectedAccount = request.headers[filesAccountHeader];
-        if (expectedAccount !== undefined && expectedAccount !== account)
-          return yield* jsonError(403, "Files access denied");
         const { since } = yield* HttpServerRequest.ParsedSearchParams;
         if (typeof since === "string") {
           const version = yield* Effect.tryPromise(() =>

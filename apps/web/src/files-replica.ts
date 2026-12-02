@@ -1,6 +1,8 @@
 import { Client } from "@yielded/sync/client";
 import { Effect, Schema } from "effect";
-import { FileIndex, filesApi } from "./files-contract.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import { removeCachedDocuments } from "./file-document-cache.ts";
+import { FileIndex, filesApi, removedAuthoredFiles } from "./files-contract.ts";
 import {
   FilesIndexSource,
   applyFileIndexChange,
@@ -39,12 +41,23 @@ const readFiles = (accountId: string) =>
     return decodeIndex(await response.json());
   });
 
-export const filesReplica = (accountId: string) =>
-  replicaStream(accountId, {
+export const filesReplica = (accountId: string) => {
+  const sessionChange = readSessionChange();
+  return replicaStream(accountId, {
     source: FilesIndexSource,
     client,
     readCached: cache.read,
-    cacheConfirmed: cache.write,
+    cacheConfirmed: async (accountId, index, signal) => {
+      const before = await cache.write(accountId, index, signal);
+      if (before)
+        await removeCachedDocuments(
+          accountId,
+          removedAuthoredFiles(before, index),
+          index.version,
+          () => !signal.aborted && readSessionChange() === sessionChange,
+        );
+    },
     readCurrent: readFiles,
     versionOf: (index) => index.version,
   });
+};

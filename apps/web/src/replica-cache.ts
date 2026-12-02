@@ -5,11 +5,43 @@ const decodeVersion = Schema.decodeUnknownOption(
   Schema.Struct({ cacheVersion: Schema.optionalKey(Schema.Natural) }),
 );
 
-const requestResult = <A>(request: IDBRequest<A>) =>
+export const requestResult = <A>(request: IDBRequest<A>) =>
   new Promise<A>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+
+export const browserCacheStore = (databaseName: string) => {
+  const open = () => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () =>
+      request.result.createObjectStore(collection);
+    return requestResult(request);
+  };
+
+  const withStore = async <A>(
+    mode: IDBTransactionMode,
+    use: (store: IDBObjectStore) => Promise<A>,
+  ) => {
+    const db = await open();
+    try {
+      const transaction = db.transaction(collection, mode);
+      const completed = new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+      });
+      const [result] = await Promise.all([
+        use(transaction.objectStore(collection)),
+        completed,
+      ]);
+      return result;
+    } finally {
+      db.close();
+    }
+  };
+
+  return withStore;
+};
 
 export const createReplicaCache = <A extends object>({
   databaseName,
@@ -40,33 +72,7 @@ export const createReplicaCache = <A extends object>({
     };
   };
 
-  const open = () => {
-    const request = indexedDB.open(databaseName, 1);
-    request.onupgradeneeded = () =>
-      request.result.createObjectStore(collection);
-    return requestResult(request);
-  };
-
-  const withStore = async <A>(
-    mode: IDBTransactionMode,
-    use: (store: IDBObjectStore) => Promise<A>,
-  ) => {
-    const db = await open();
-    try {
-      const transaction = db.transaction(collection, mode);
-      const completed = new Promise<void>((resolve, reject) => {
-        transaction.oncomplete = () => resolve();
-        transaction.onabort = () => reject(transaction.error);
-      });
-      const [result] = await Promise.all([
-        use(transaction.objectStore(collection)),
-        completed,
-      ]);
-      return result;
-    } finally {
-      db.close();
-    }
-  };
+  const withStore = browserCacheStore(databaseName);
 
   const read = (accountId: string) =>
     withStore("readwrite", async (store) => {
@@ -90,6 +96,7 @@ export const createReplicaCache = <A extends object>({
       )
         return;
       await requestResult(store.put({ ...snapshot, cacheVersion }, accountId));
+      return cached.snapshot;
     });
 
   const clear = (keep?: string) =>

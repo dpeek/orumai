@@ -35,6 +35,7 @@ import {
 } from "./files-contract.ts";
 import {
   creationTitleId,
+  documentLoadFailed,
   fileActionMenu,
   fileActionsId,
   fileDeleteDialogId,
@@ -346,7 +347,7 @@ const documentEditor = (
     return h.p(
       [h.Role("status")],
       [
-        model.documentLoadFailed === file.id
+        documentLoadFailed(model, file)
           ? "Document body is unavailable."
           : "Loading document…",
       ],

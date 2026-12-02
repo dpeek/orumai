@@ -3,11 +3,12 @@ import * as Client from "@yielded/auth/Client";
 import { Effect, Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
+import { sessionChangeKey } from "./browser-session-change.ts";
+import { clearCachedDocuments } from "./file-document-cache.ts";
 import { clearCachedLinks } from "./links-cache.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
 
-export const sessionChangeKey = "orumai-browser-session";
 const publishSessionChange = Effect.sync(() => {
   localStorage.setItem(sessionChangeKey, crypto.randomUUID());
 }).pipe(Effect.ignoreCause);
@@ -66,6 +67,7 @@ export const signOut = Effect.gen(function* () {
     [
       Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore),
       Effect.tryPromise(() => clearCachedLinks()).pipe(Effect.ignore),
+      Effect.tryPromise(() => clearCachedDocuments()).pipe(Effect.ignore),
     ],
     { concurrency: "unbounded" },
   );

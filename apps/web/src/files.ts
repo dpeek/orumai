@@ -22,6 +22,7 @@ import {
   fileNameHeader,
   filesApi,
   fileUploadLimit,
+  removedAuthoredFiles,
   StoredFile,
 } from "./files-contract.ts";
 import {
@@ -32,6 +33,13 @@ import {
   TagName,
   tagsApi,
 } from "./items-contract.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import {
+  cacheDocument,
+  readCachedDocument,
+  removeCachedDocuments,
+} from "./file-document-cache.ts";
+import { filesAccountHeader } from "./files-sync-contract.ts";
 import * as Edits from "./file-document-edits.ts";
 import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
@@ -80,7 +88,7 @@ const Operation = Schema.Union([
   Schema.TaggedStruct("AddDraftTag", { id: ItemId, name: TagName }),
   Schema.TaggedStruct("ReadDocument", {
     id: ItemId,
-    indexVersion: FileIndex.fields.version,
+    revision: ItemId,
   }),
   Schema.TaggedStruct("SaveDocument", {
     id: ItemId,
@@ -97,7 +105,28 @@ const Operation = Schema.Union([
   }),
 ]);
 type Operation = typeof Operation.Type;
+const Session = Schema.Struct({ accountId: Schema.String, id: ItemId });
+const DocumentRevision = Schema.Struct({ id: ItemId, revision: ItemId });
+
+// Commands can outlive the Files model. The storage marker also fences
+// commands in other tabs before the session change event reaches them.
+let activeSession: {
+  id: string;
+  version: string | null;
+  lifetime: AbortController;
+} | null = null;
+
+const sessionSignal = (session: typeof Session.Type) => {
+  if (
+    activeSession?.id !== session.id ||
+    activeSession.version !== readSessionChange()
+  )
+    return AbortSignal.abort();
+  return activeSession.lifetime.signal;
+};
+
 export const Model = Schema.Struct({
+  session: Schema.NullOr(Session),
   index: Schema.NullOr(FileIndex),
   layout: WorkspaceLayout,
   selectedId: Schema.NullOr(ItemId),
@@ -119,7 +148,7 @@ export const Model = Schema.Struct({
   previewFailed: Schema.Boolean,
   documents: Schema.Record(ItemId, Edits.Draft),
   editingRawMarkdown: Schema.Boolean,
-  documentLoadFailed: Schema.NullOr(ItemId),
+  documentLoadFailed: Schema.NullOr(DocumentRevision),
   deleteDialog: Dialog.Model,
   deletion: Schema.NullOr(
     Schema.Struct({
@@ -137,6 +166,7 @@ export const Model = Schema.Struct({
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {
+  session: null,
   index: null,
   layout: { wide: false, split: false },
   selectedId: null,
@@ -159,16 +189,24 @@ export const initial: Model = {
   error: null,
 };
 
-export const init = (): Model => ({
-  ...initial,
-  layout: readWorkspaceLayout(splitViewKey),
-});
+export const init = (accountId?: string): Model => {
+  activeSession?.lifetime.abort();
+  const session = accountId ? { id: crypto.randomUUID(), accountId } : null;
+  activeSession = session && {
+    id: session.id,
+    version: readSessionChange(),
+    lifetime: new AbortController(),
+  };
+  return { ...initial, session, layout: readWorkspaceLayout(splitViewKey) };
+};
 
 export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
 export const isListVisible = (model: Model) =>
   model.selectedId === null || isSplitView(model);
 
 export const Message = defineMessageUnion({
+  Left: {},
+  DocumentCacheUpdated: {},
   Opened: { id: Schema.NullOr(ItemId), refresh: Schema.Boolean },
   ChangedLayoutWidth: { wide: Schema.Boolean },
   ToggledSplitView: {},
@@ -206,6 +244,10 @@ export const Message = defineMessageUnion({
   EditedCreation: { field: Edits.Field, value: Schema.String },
   CreatedDocument: {},
   DraftTagAdded: { request: ItemId, tag: Tag },
+  LookedUpDocument: {
+    request: ItemId,
+    markdown: Schema.NullOr(DocumentMarkdown),
+  },
   DocumentLoaded: { request: ItemId, document: FileDocument },
   DocumentSaved: {
     request: ItemId,
@@ -220,6 +262,7 @@ export const Message = defineMessageUnion({
   DiscardedDocumentEdits: { id: ItemId },
   PickedDocumentImage: { documentId: ItemId, ...InlineImagePaste.fields },
   FinishedDocumentImage: {
+    sessionId: ItemId,
     documentId: ItemId,
     id: ItemId,
     outcome: Schema.Union([Schema.Literal(true), Schema.String]),
@@ -349,8 +392,34 @@ const failureMessages = {
   Delete: "Could not delete the file. Try again.",
 };
 
+const denied = (response: Response) =>
+  response.status === 401 || response.status === 403;
+
+const LookupDocument = Command.define("LookupFileDocument", {
+  args: { session: Session, request: ItemId, ...DocumentRevision.fields },
+  messages: [Message.LookedUpDocument],
+  execute: ({ session, request, id, revision }) =>
+    Effect.tryPromise(() =>
+      sessionSignal(session).aborted
+        ? Promise.resolve(null)
+        : readCachedDocument(session.accountId, id, revision),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: "1 second",
+        orElse: () => Effect.succeed(null),
+      }),
+      Effect.orElseSucceed(() => null),
+      Effect.map((markdown) =>
+        Message.LookedUpDocument({
+          request,
+          markdown: sessionSignal(session).aborted ? null : markdown,
+        }),
+      ),
+    ),
+});
+
 const Request = Command.define("RequestFiles", {
-  args: { request: ItemId, operation: Operation },
+  args: { session: Session, request: ItemId, operation: Operation },
   messages: [
     Message.Loaded,
     Message.DocumentLoaded,
@@ -364,16 +433,21 @@ const Request = Command.define("RequestFiles", {
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ request, operation }) =>
-    Effect.tryPromise(async (signal) => {
-      const send = (path: string, init?: RequestInit) =>
-        fetch(path, { ...init, signal, cache: "no-store" });
+  execute: ({ session, request, operation }) =>
+    Effect.tryPromise(async (commandSignal) => {
+      const signal = AbortSignal.any([sessionSignal(session), commandSignal]);
+      const send = (path: string, init?: RequestInit) => {
+        sessionSignal(session).throwIfAborted();
+        const headers = new Headers(init?.headers);
+        headers.set(filesAccountHeader, session.accountId);
+        return fetch(path, { ...init, headers, signal, cache: "no-store" });
+      };
       const expired = Message.SessionExpired({ request });
       const failed = (error: string) => Message.Failed({ request, error });
       switch (operation._tag) {
         case "Load": {
           const response = await send(filesApi);
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (!response.ok) return failed("Could not load files. Try again.");
           const index = Schema.decodeUnknownSync(FileIndex)(
             await response.json(),
@@ -386,7 +460,7 @@ const Request = Command.define("RequestFiles", {
             operation._tag === "CreateDocument"
               ? await send(fileDocumentsApi, writeJson("POST", operation.input))
               : await send(fileDocumentApi(operation.id));
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (!response.ok) return failed(failureMessages[operation._tag]);
           return Message.DocumentLoaded({
             request,
@@ -400,7 +474,7 @@ const Request = Command.define("RequestFiles", {
             tagsApi,
             writeJson("POST", { name: operation.name }),
           );
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (!response.ok) return failed(failureMessages.AddDraftTag);
           return Message.DraftTagAdded({
             request,
@@ -412,7 +486,7 @@ const Request = Command.define("RequestFiles", {
             fileDocumentApi(operation.id),
             writeJson("PUT", operation.input),
           );
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (response.status === 404)
             return failed(
               "This document is unavailable. Your edits are still here.",
@@ -437,7 +511,7 @@ const Request = Command.define("RequestFiles", {
             fileApi(operation.id),
             writeJson("DELETE", operation.input),
           );
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (response.status === 409)
             return Message.DeleteConflict({
               request,
@@ -466,7 +540,7 @@ const Request = Command.define("RequestFiles", {
             },
             body: file,
           });
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (!response.ok)
             return failed("Could not upload the file. Try again.");
           return Message.Uploaded({
@@ -479,7 +553,7 @@ const Request = Command.define("RequestFiles", {
             fileNameApi(operation.id),
             writeJson("PUT", operation.input),
           );
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           if (response.status === 404)
             return failed("This file is unavailable.");
           const conflict = response.status === 409;
@@ -497,7 +571,7 @@ const Request = Command.define("RequestFiles", {
               tagsApi,
               writeJson("POST", { name: operation.newTagName }),
             );
-            if (response.status === 401) return expired;
+            if (denied(response)) return expired;
             if (!response.ok)
               return failed("Could not create the tag. Try again.");
             tag = Schema.decodeUnknownSync(Tag)(await response.json());
@@ -512,7 +586,7 @@ const Request = Command.define("RequestFiles", {
               tagIds,
             }),
           );
-          if (response.status === 401) return expired;
+          if (denied(response)) return expired;
           const conflict = response.status === 409;
           if (!response.ok && !conflict)
             return failed("Could not save the file tags. Try again.");
@@ -544,11 +618,17 @@ const DebounceDocument = Command.define("DebounceFileDocument", {
 });
 
 const UploadDocumentImage = Command.define("UploadFileDocumentImage", {
-  args: { documentId: ItemId, ...InlineImagePaste.fields },
+  args: { session: Session, documentId: ItemId, ...InlineImagePaste.fields },
   messages: [Message.FinishedDocumentImage],
-  execute: ({ documentId, id, file }) => {
+  execute: ({ session, documentId, id, file }) => {
     const finish = (outcome: true | string, expired = false) =>
-      Message.FinishedDocumentImage({ documentId, id, outcome, expired });
+      Message.FinishedDocumentImage({
+        sessionId: session.id,
+        documentId,
+        id,
+        outcome,
+        expired,
+      });
     const failure = "Could not upload the image. Try inserting it again.";
     if (file.size === 0 || file.size > imageUploadLimit)
       return Effect.succeed(finish(invalidImage));
@@ -556,30 +636,75 @@ const UploadDocumentImage = Command.define("UploadFileDocumentImage", {
       const response = await fetch(fileImageApi(documentId, id), {
         method: "POST",
         cache: "no-store",
-        signal,
-        headers: { "x-effect-auth-csrf": "1" },
+        signal: AbortSignal.any([sessionSignal(session), signal]),
+        headers: {
+          "x-effect-auth-csrf": "1",
+          [filesAccountHeader]: session.accountId,
+        },
         body: file,
       });
       if (response.ok) return finish(true);
       if (response.status === 413 || response.status === 415)
         return finish(invalidImage);
-      return finish(failure, response.status === 401);
+      return finish(failure, denied(response));
     }).pipe(Effect.orElseSucceed(() => finish(failure)));
   },
 });
 
 const CheckVersion = Command.define("CheckFileVersion", {
-  args: { check: ItemId, version: FileIndex.fields.version },
+  args: { session: Session, check: ItemId, version: FileIndex.fields.version },
   messages: [Message.RefreshCompleted],
-  execute: ({ check, version }) =>
+  execute: ({ session, check, version }) =>
     Effect.tryPromise((signal) =>
-      checkIndex(filesApi, version, FileIndex, signal),
+      checkIndex(
+        filesApi,
+        version,
+        FileIndex,
+        AbortSignal.any([sessionSignal(session), signal]),
+        { [filesAccountHeader]: session.accountId },
+      ),
     ).pipe(
       Effect.map((result) => Message.RefreshCompleted({ check, result })),
       Effect.orElseSucceed(() =>
         Message.RefreshCompleted({ check, result: "unchanged" }),
       ),
     ),
+});
+
+const CacheDocument = Command.define("CacheFileDocument", {
+  args: {
+    session: Session,
+    document: FileDocument,
+    version: FileIndex.fields.version,
+  },
+  messages: [Message.DocumentCacheUpdated],
+  execute: ({ session, document, version }) =>
+    Effect.tryPromise(() =>
+      cacheDocument(
+        session.accountId,
+        document,
+        version,
+        () => !sessionSignal(session).aborted,
+      ),
+    ).pipe(Effect.ignore, Effect.as(Message.DocumentCacheUpdated())),
+});
+
+const RemoveCachedDocuments = Command.define("RemoveCachedFileDocuments", {
+  args: {
+    session: Session,
+    ids: Schema.Array(ItemId),
+    version: FileIndex.fields.version,
+  },
+  messages: [Message.DocumentCacheUpdated],
+  execute: ({ session, ids, version }) =>
+    Effect.tryPromise(() =>
+      removeCachedDocuments(
+        session.accountId,
+        ids,
+        version,
+        () => !sessionSignal(session).aborted,
+      ),
+    ).pipe(Effect.ignore, Effect.as(Message.DocumentCacheUpdated())),
 });
 
 export const selectedFile = (model: Model) =>
@@ -623,7 +748,7 @@ const foldActionMenu = Update.foldChild({
 });
 
 const start = (model: Model, operation: Operation) => {
-  if (model.request) return { model };
+  if (model.request || !model.session) return { model };
   const id = crypto.randomUUID();
   return {
     model: {
@@ -634,7 +759,16 @@ const start = (model: Model, operation: Operation) => {
       refreshPending: model.refreshPending || model.refreshRequest !== null,
       error: null,
     },
-    commands: [Request({ request: id, operation })],
+    commands: [
+      operation._tag === "ReadDocument"
+        ? LookupDocument({
+            session: model.session,
+            request: id,
+            id: operation.id,
+            revision: operation.revision,
+          })
+        : Request({ session: model.session, request: id, operation }),
+    ],
   };
 };
 
@@ -803,22 +937,67 @@ const withTag = (model: Model, tag: Tag | null): Model =>
     ? { ...model, index: { ...model.index, tags: [...model.index.tags, tag] } }
     : model;
 
-const applyIndex = (model: Model, index: typeof FileIndex.Type): Model =>
-  model.index && index.version < model.index.version
-    ? model
-    : {
-        ...model,
-        index,
-        creation: model.creation && {
-          ...model.creation,
-          tagIds: model.creation.tagIds.filter((tagId) =>
-            index.tags.some(({ id }) => id === tagId),
-          ),
-        },
-        tagFilter: index.tags.some(({ id }) => id === model.tagFilter)
-          ? model.tagFilter
-          : null,
-      };
+const retainsDraft = (draft: Edits.Draft) =>
+  Edits.changed(draft) ||
+  Edits.uploading(draft) ||
+  draft.error ||
+  draft.latest ||
+  draft.timer;
+
+const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
+  if (model.index && index.version < model.index.version) return model;
+  const files = new Map(index.files.map((file) => [file.id, file]));
+  const pending = model.request?.operation;
+  const failed = model.documentLoadFailed;
+  const revisionFailed =
+    failed && files.get(failed.id)?.revision === failed.revision;
+  const documents = Object.fromEntries(
+    Object.entries(model.documents).filter(
+      ([id, draft]) =>
+        retainsDraft(draft) ||
+        (pending?._tag === "SaveDocument" &&
+          pending.id === id &&
+          files.has(id)) ||
+        files.get(id)?.revision === draft.saved.file.revision,
+    ),
+  );
+  return {
+    ...model,
+    index,
+    documents,
+    documentLoadFailed: revisionFailed ? failed : null,
+    error: failed && !revisionFailed ? null : model.error,
+    creation: model.creation && {
+      ...model.creation,
+      tagIds: model.creation.tagIds.filter((tagId) =>
+        index.tags.some(({ id }) => id === tagId),
+      ),
+    },
+    tagFilter: index.tags.some(({ id }) => id === model.tagFilter)
+      ? model.tagFilter
+      : null,
+  };
+};
+
+const cacheConfirmedDocument = (model: Model, document: FileDocument) =>
+  model.session && model.index
+    ? [
+        CacheDocument({
+          session: model.session,
+          document,
+          version: model.index.version,
+        }),
+      ]
+    : [];
+
+const openDocument = (model: Model, document: FileDocument) => {
+  const draft = model.documents[document.file.id];
+  return withDocument(
+    { ...model, request: null },
+    document.file.id,
+    draft && retainsDraft(draft) ? draft : Edits.init(document),
+  );
+};
 
 const withLayout = (model: Model, layout: Model["layout"]): Model => {
   const next = { ...model, layout };
@@ -854,6 +1033,14 @@ const transition = (
         };
       },
       FinishedSavingSplitView: () => ({ model }),
+      DocumentCacheUpdated: () => ({ model }),
+      Left: () => ({
+        model: {
+          ...model,
+          selectedId: null,
+          documentLoadFailed: null,
+        },
+      }),
       Opened: ({ id, refresh }) => {
         const current =
           refresh || id !== model.selectedId
@@ -884,7 +1071,7 @@ const transition = (
       },
       Retried: () => {
         if (model.documentLoadFailed)
-          return { model: { ...model, documentLoadFailed: null } };
+          return { model: { ...model, documentLoadFailed: null, error: null } };
         const result = start(model, { _tag: "Load" });
         return result.commands
           ? { ...result, commands: [FocusFileHeader(), ...result.commands] }
@@ -903,7 +1090,8 @@ const transition = (
           model.index &&
           operation &&
           operation !== "Load" &&
-          operation !== "ReadDocument"
+          operation !== "ReadDocument" &&
+          operation !== "SaveDocument"
         )
           return { model: { ...model, refreshPending: true } };
         return {
@@ -1064,36 +1252,69 @@ const transition = (
           },
         };
       },
-      DocumentLoaded: ({ document }) => {
+      LookedUpDocument: ({ request, markdown }) => {
+        const operation = model.request?.operation;
+        const file = selectedFile(model);
+        if (!model.session || operation?._tag !== "ReadDocument" || !file)
+          return { model };
+        return markdown === null
+          ? {
+              model,
+              commands: [
+                Request({ session: model.session, request, operation }),
+              ],
+            }
+          : { model: openDocument(model, { file, markdown }) };
+      },
+      DocumentLoaded: ({ request, document }) => {
         const operation = model.request?.operation;
         const { file } = document;
-        const metadata =
-          operation?._tag === "ReadDocument" &&
-          model.index &&
-          model.index.version > operation.indexVersion
-            ? model.index.files.find(({ id }) => id === file.id)
-            : file;
-        if (!metadata || metadata.revision !== file.revision)
-          return { model: { ...model, request: null } };
-        const draft = model.documents[file.id];
-        const next = withDocument(
-          replaceFile({ ...model, request: null }, metadata),
-          file.id,
-          draft && (Edits.changed(draft) || Edits.uploading(draft))
-            ? draft
-            : Edits.init({ ...document, file: metadata }),
-        );
-        return operation?._tag === "CreateDocument"
-          ? {
-              model: {
-                ...next,
-                creation: null,
-                tagPicker: null,
-                tagFilter: null,
-              },
-              outMessage: OutMessage.OpenFile({ id: file.id }),
-            }
-          : { model: next };
+        if (operation?._tag === "ReadDocument") {
+          const metadata = selectedFile(model);
+          const failed = () =>
+            transition(
+              model,
+              Message.Failed({ request, error: failureMessages.ReadDocument }),
+            );
+          if (file.id !== operation.id || !file.authored || !metadata)
+            return failed();
+          const commands = cacheConfirmedDocument(model, document);
+          if (metadata.revision !== file.revision) {
+            const result = failed();
+            return {
+              ...result,
+              model: { ...result.model, refreshPending: true },
+              commands,
+            };
+          }
+          return {
+            model: openDocument(model, { ...document, file: metadata }),
+            commands,
+          };
+        }
+        if (
+          operation?._tag !== "CreateDocument" ||
+          operation.input.id !== file.id ||
+          !file.authored
+        )
+          return {
+            model: {
+              ...model,
+              request: null,
+              error: failureMessages.CreateDocument,
+            },
+          };
+        const next = openDocument(replaceFile(model, file), document);
+        return {
+          model: {
+            ...next,
+            creation: null,
+            tagPicker: null,
+            tagFilter: null,
+          },
+          commands: cacheConfirmedDocument(model, document),
+          outMessage: OutMessage.OpenFile({ id: file.id }),
+        };
       },
       ToggledRawMarkdown: ({ id }) => {
         const draft = model.documents[id];
@@ -1146,19 +1367,35 @@ const transition = (
           : { model };
       },
       DocumentSaved: ({ document, conflict }) => {
+        const operation = model.request?.operation;
         const { file } = document;
         const draft = model.documents[file.id];
-        const next = replaceFile({ ...model, request: null }, file);
+        const current = model.index?.files.find(({ id }) => id === file.id);
+        const next = { ...model, request: null };
+        if (
+          operation?._tag !== "SaveDocument" ||
+          operation.id !== file.id ||
+          !current
+        )
+          return { model: next };
+        const matchesIndex =
+          current.revision === operation.input.revision ||
+          current.revision === file.revision;
+        const confirmed = matchesIndex ? replaceFile(next, file) : next;
         return {
           model: !draft
-            ? next
+            ? confirmed
             : withDocument(
-                next,
+                confirmed,
                 file.id,
                 conflict
                   ? { ...draft, latest: document }
                   : Edits.acceptSave(draft, document),
               ),
+          commands:
+            !conflict && matchesIndex
+              ? cacheConfirmedDocument(model, document)
+              : [],
         };
       },
       RetriedDocument: ({ id }) => {
@@ -1175,16 +1412,30 @@ const transition = (
       },
       PickedDocumentImage: ({ documentId, id, file }) => {
         const draft = model.documents[documentId];
-        if (!draft) return { model };
+        if (!draft || !model.session) return { model };
         return {
           model: withDocument(model, documentId, {
             ...draft,
             uploads: { ...draft.uploads, [id]: file },
           }),
-          commands: [UploadDocumentImage({ documentId, id, file })],
+          commands: [
+            UploadDocumentImage({
+              session: model.session,
+              documentId,
+              id,
+              file,
+            }),
+          ],
         };
       },
-      FinishedDocumentImage: ({ documentId, id, outcome, expired }) => {
+      FinishedDocumentImage: ({
+        sessionId,
+        documentId,
+        id,
+        outcome,
+        expired,
+      }) => {
+        if (sessionId !== model.session?.id) return { model };
         const draft = model.documents[documentId];
         return {
           model:
@@ -1445,7 +1696,12 @@ const transition = (
             ...next,
             error,
             ...(operation?._tag === "ReadDocument"
-              ? { documentLoadFailed: operation.id }
+              ? {
+                  documentLoadFailed: {
+                    id: operation.id,
+                    revision: operation.revision,
+                  },
+                }
               : {}),
           },
           ...(operation?._tag === "Upload"
@@ -1461,11 +1717,22 @@ const transition = (
   );
 };
 
+export const documentLoadFailed = (model: Model, file: StoredFile) =>
+  model.documentLoadFailed?.id === file.id &&
+  model.documentLoadFailed.revision === file.revision;
+
 export const update = (model: Model, message: Message) => {
-  const transitionResult = transition(model, message);
+  const transitioned = transition(model, message);
+  const request = transitioned.model.request?.operation;
+  const selected = selectedFile(transitioned.model);
+  const transitionResult =
+    request?._tag === "ReadDocument" &&
+    (selected?.id !== request.id || selected.revision !== request.revision)
+      ? { ...transitioned, model: { ...transitioned.model, request: null } }
+      : transitioned;
   const { actions, index, tagFilter } = transitionResult.model;
   const key = actions.row?.key;
-  const result =
+  const withActions =
     key &&
     !index?.files.some(
       (file) =>
@@ -1478,24 +1745,37 @@ export const update = (model: Model, message: Message) => {
           model: { ...transitionResult.model, actions: closedActions },
         }
       : transitionResult;
-  const next = result.model;
+  const { model: next } = withActions;
+  const removed =
+    next.index && model.index && next.index !== model.index
+      ? removedAuthoredFiles(model.index, next.index)
+      : [];
+  const result =
+    next.session && next.index && removed.length > 0
+      ? {
+          ...withActions,
+          commands: [
+            ...(withActions.commands ?? []),
+            RemoveCachedDocuments({
+              session: next.session,
+              ids: removed,
+              version: next.index.version,
+            }),
+          ],
+        }
+      : withActions;
   if (!next.request && !next.deletion && !result.outMessage) {
     const file = selectedFile(next);
-    if (file?.authored && next.index && next.documentLoadFailed !== file.id) {
+    if (file?.authored && !documentLoadFailed(next, file)) {
       const draft = next.documents[file.id];
       if (
         !draft ||
-        (!Edits.changed(draft) &&
-          !Edits.uploading(draft) &&
-          !draft.error &&
-          !draft.latest &&
-          !draft.timer &&
-          draft.saved.file.revision !== file.revision)
+        (!retainsDraft(draft) && draft.saved.file.revision !== file.revision)
       ) {
         const read = start(next, {
           _tag: "ReadDocument",
           id: file.id,
-          indexVersion: next.index.version,
+          revision: file.revision,
         });
         return {
           ...read,
@@ -1505,6 +1785,7 @@ export const update = (model: Model, message: Message) => {
     }
     for (const [id, draft] of Object.entries(next.documents)) {
       if (
+        !next.index?.files.some((file) => file.id === id) ||
         !draft.queued ||
         draft.error ||
         draft.latest ||
@@ -1530,6 +1811,7 @@ export const update = (model: Model, message: Message) => {
     }
   }
   if (
+    !next.session ||
     !next.refreshPending ||
     !next.index ||
     next.request ||
@@ -1544,7 +1826,11 @@ export const update = (model: Model, message: Message) => {
     model: { ...next, refreshRequest: check, refreshPending: false },
     commands: [
       ...(result.commands ?? []),
-      CheckVersion({ check, version: next.index.version }),
+      CheckVersion({
+        session: next.session,
+        check,
+        version: next.index.version,
+      }),
     ],
   };
 };

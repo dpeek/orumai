@@ -268,6 +268,27 @@ it("keeps document Markdown and images private and retries file object cleanup",
       .status,
   ).toBe(404);
   expect((await request(documentUrl, {})).status).toBe(401);
+  const wrongAccount = { ...headers, [filesAccountHeader]: "other" };
+  expect((await request(documentUrl, { headers: wrongAccount })).status).toBe(
+    403,
+  );
+  for (const [path, method, body] of [
+    [fileDocumentsApi, "POST", { title: "Wrong account" }],
+    [tagsApi, "POST", { name: "Wrong account" }],
+    [documentUrl, "PUT", { revision, title: "Wrong account", markdown: "" }],
+    [fileApi(id), "DELETE", { revision }],
+  ] as const) {
+    expect(
+      (
+        await request(path, {
+          method,
+          headers: { ...wrongAccount, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      ).status,
+    ).toBe(403);
+  }
+  expect(await decodeDocument(await read(documentUrl))).toEqual(original);
   expect((await read(fileContentApi(id, "download"))).status).toBe(404);
 
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

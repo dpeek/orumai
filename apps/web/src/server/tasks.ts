@@ -10,6 +10,7 @@ import {
   tagsChanged,
 } from "../items-contract.ts";
 import { fileNameHeader } from "../files-contract.ts";
+import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
   TaskAttachmentMediaType,
   taskAttachmentApi,
@@ -387,6 +388,10 @@ export const tasksRoutes = (
         http.protect(
           authenticated((account) =>
             Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              const expectedAccount = request.headers[filesAccountHeader];
+              if (expectedAccount !== undefined && expectedAccount !== account)
+                return yield* jsonError(403, "Files access denied");
               const input = yield* readInput(TagCreate);
               if (input._tag === "None")
                 return yield* jsonError(400, "Enter a tag name.");

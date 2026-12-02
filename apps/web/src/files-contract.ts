@@ -59,6 +59,15 @@ export const FileIndex = Schema.Struct({
   tags: Schema.Array(Tag),
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
+export const removedAuthoredFiles = (
+  before: typeof FileIndex.Type,
+  after: typeof FileIndex.Type,
+) => {
+  const current = new Set(after.files.map(({ id }) => id));
+  return before.files
+    .filter(({ id, authored }) => authored && !current.has(id))
+    .map(({ id }) => id);
+};
 export const FileTagUpdate = Schema.Struct({
   revision: ItemId,
   tagIds: ItemTagIds,

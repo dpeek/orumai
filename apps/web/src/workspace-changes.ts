@@ -216,10 +216,12 @@ export const checkIndex = async <A>(
   version: number,
   schema: Schema.Decoder<A>,
   signal: AbortSignal,
+  headers?: HeadersInit,
 ) => {
   const separator = path.includes("?") ? "&" : "?";
   const response = await fetch(`${path}${separator}since=${version}`, {
     signal,
+    headers,
     cache: "no-store",
   });
   if (response.status === 401) return "expired";
