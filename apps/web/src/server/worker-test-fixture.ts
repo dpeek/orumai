@@ -29,6 +29,7 @@ export const setupWorker = async (
     >
   > & {
     INBOX_SEND?: SendEmail;
+    INBOX_SENDING_DOMAINS?: readonly string[];
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },

@@ -3,6 +3,7 @@ import * as dns from "@distilled.cloud/cloudflare/dns";
 import { taskRunnerMcpPath } from "./packages/core/src/cli-auth.ts";
 import { defaultServerUrl, workspacePath } from "./packages/core/src/index.ts";
 import * as Alchemy from "alchemy";
+import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import { Config, Effect, Layer, Option, Redacted, Stream } from "effect";
 import {
@@ -122,15 +123,35 @@ export const Web = Cloudflare.Worker(
             previewEnabled: false,
           })
         : undefined;
-    const inboxSending = production
-      ? yield* Cloudflare.Email.SendingSubdomain("InboxSendingDomain", {
-          zoneId: (yield* resolveSendingZone("ResolveInboxSendingZone", {
-            hostname: primaryMailDomain,
-          })).zoneId,
-          name: primaryMailDomain,
-          previewEnabled: false,
-        })
-      : undefined;
+    const inboxSending =
+      production && accountSending
+        ? yield* Effect.forEach(mailDomains, (domain) =>
+            Effect.gen(function* () {
+              if (domain === orumaiMailDomain) return accountSending;
+              const primary = domain === primaryMailDomain;
+              const { zoneId } = yield* resolveSendingZone(
+                primary
+                  ? "ResolveInboxSendingZone"
+                  : `ResolveInboxSendingZone-${domain}`,
+                { hostname: domain },
+              );
+              const sending = Cloudflare.Email.SendingSubdomain(
+                primary ? "InboxSendingDomain" : `InboxSendingDomain-${domain}`,
+                { zoneId, name: domain, previewEnabled: false },
+              );
+              return yield* primary ? sending : sending.pipe(adopt());
+            }),
+          )
+        : undefined;
+    const activeInboxDomains = inboxSending?.reduce<Output.Output<string[]>>(
+      (domains, { name, enabled }) =>
+        Output.all(domains, name, enabled).pipe(
+          Output.map(([activeDomains, domain, active]) =>
+            active ? [...activeDomains, domain] : activeDomains,
+          ),
+        ),
+      Output.literal<string[]>([]),
+    );
     const assetRouting = {
       notFoundHandling: "none" as const,
       runWorkerFirst: [
@@ -246,16 +267,15 @@ export const Web = Cloudflare.Worker(
               }),
             }
           : {}),
-        ...(inboxSending
+        ...(activeInboxDomains
           ? {
-              INBOX_EMAIL_FROM: inboxSending.enabled.pipe(
-                Output.map((enabled): string =>
-                  enabled ? inboxSenderAddress : "",
+              INBOX_SENDING_DOMAINS: activeInboxDomains,
+              INBOX_EMAIL_FROM: activeInboxDomains.pipe(
+                Output.map((domains): string =>
+                  domains.includes(primaryMailDomain) ? inboxSenderAddress : "",
                 ),
               ),
-              INBOX_SEND: Cloudflare.Email.SendEmail("InboxSend", {
-                allowedSenderAddresses: [inboxSenderAddress],
-              }),
+              INBOX_SEND: Cloudflare.Email.SendEmail("InboxSend"),
               INBOX_SEND_LIMIT: Cloudflare.RateLimit("InboxSendLimit", {
                 namespaceId: 1005,
                 simple: { limit: 10, period: 60 },

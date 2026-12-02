@@ -352,11 +352,11 @@ Alchemy onboards `orumai.app` for Cloudflare Email Sending and limits the produc
 
 The production stack configures an Email Routing catch-all for each of `dpeek.com`, `orumai.app`, and `winterpeek.com`. Each catch-all points to `orumai`. The stack removes the apex null MX for `winterpeek.com` before Cloudflare provisions the Email Routing MX records.
 
-The production Workers Builds token needs access to manage the Worker's Custom Domain and to manage Email Sending on `orumai.app` and `dpeek.com`. The Email Routing setup also uses **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across the production mail zones. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+The production Workers Builds token needs access to manage the Worker's Custom Domain and to manage Email Sending on `dpeek.com`, `orumai.app`, and `winterpeek.com`. The Email Routing setup also uses **Zone Read**, **Zone Settings Write**, **Email Routing Rules Write**, and **DNS Write** across the production mail zones. [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
 The Worker looks up the full SMTP envelope recipient in D1. In **Settings → Mail**, the instance owner can add an exact address on a configured domain and edit its address name, receiving domain, or destination mailbox inline. For example, add `support@orumai.app` and `orders@orumai.app` with different destination mailboxes. Renaming or deleting a rule stops delivery to the old address, and users can explicitly add it back. The migration preserves active rules and removes disabled rules so those recipients stay blocked. The instance owner can open their mailboxes from Mail or Mail settings.
 
-The outbound identity `mail@dpeek.com` belongs to Personal independently of inbound rules. Alchemy onboards it for Email Sending in the `dpeek.com` zone with a dedicated mailbox binding. Outbound mailbox mail becomes available once Cloudflare verifies the sending domain.
+Alchemy enables Email Sending for all three mail domains. The Mail transport accepts sender addresses on configured domains whose sending setup Cloudflare reports as active. Mailbox and caller permissions govern who can send. Personal sends from `mail@dpeek.com` by default.
 
 After the production build, sign in at `https://orumai.app/app` and check that the workspace loads. Use test recipients to verify that invitations and password resets arrive from `team@orumai.app` and that their links open on `orumai.app` and can be redeemed. Confirm the From address on verification codes and email change messages. Send a message from Personal to confirm delivery from `mail@dpeek.com`.
 

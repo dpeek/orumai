@@ -1,11 +1,13 @@
 import type { R2Bucket, RateLimit, SendEmail } from "@cloudflare/workers-types";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
+  ComposeRecipient,
   splitRecipients,
   type InboxDraft,
   type ReplyCompletion,
 } from "../inbox-contract.ts";
+import { mailDomains } from "../mail-settings-contract.ts";
 import { indexMail, setThreadArchived } from "./mail-index.ts";
 import { searchableMailText } from "./mail-body-index.ts";
 import { ownerId } from "./auth.ts";
@@ -14,14 +16,16 @@ import { describeSent, saveSent, type SentReply } from "./sent-mail.ts";
 
 export type MailSenderBindings = {
   INBOX_EMAIL_FROM?: string | undefined;
+  INBOX_SENDING_DOMAINS?: readonly string[];
   INBOX_SEND?: SendEmail;
   INBOX_SEND_LIMIT?: RateLimit;
 };
 
-type MailDeliveryStore = Pick<WorkerEnv, "INBOX_UPDATES"> & {
-  DB: MailDatabase;
-  SENT_MESSAGES: R2Bucket;
-};
+type MailDeliveryStore = Pick<WorkerEnv, "INBOX_UPDATES"> &
+  Pick<MailSenderBindings, "INBOX_SENDING_DOMAINS"> & {
+    DB: MailDatabase;
+    SENT_MESSAGES: R2Bucket;
+  };
 
 export const sendRateLimitMessage = "Sending limit reached. Try again later.";
 export const uncertainDelivery = { status: "uncertain" } as const;
@@ -66,6 +70,8 @@ export const inboxSender = (env: MailSenderBindings) => {
   return from && binding && limit ? { from, binding, limit } : null;
 };
 
+const isMailboxAddress = Schema.is(ComposeRecipient);
+
 export const sendDraft = Effect.fnUntraced(function* (
   binding: SendEmail,
   env: MailDeliveryStore,
@@ -75,10 +81,25 @@ export const sendDraft = Effect.fnUntraced(function* (
   completeThrough: string | undefined,
 ) {
   const { attachments, cc, ...body } = message;
+  const address = message.from.trim();
+  const at = address.lastIndexOf("@");
+  const domain = address.slice(at + 1).toLowerCase();
+  if (
+    !isMailboxAddress(address) ||
+    !mailDomains.some(
+      (configured) =>
+        domain === configured &&
+        env.INBOX_SENDING_DOMAINS?.includes(configured),
+    )
+  )
+    return rejectedDelivery(503, "Sending is unavailable for this address.");
+  const from = `${address.slice(0, at)}@${domain}`;
+
   const sent = yield* Effect.tryPromise({
     try: () =>
       binding.send({
         ...body,
+        from,
         to: message.to.includes(",") ? splitRecipients(message.to) : message.to,
         ...(cc ? { cc: splitRecipients(cc) } : {}),
         ...(attachments
@@ -102,6 +123,7 @@ export const sendDraft = Effect.fnUntraced(function* (
     const sentAt = Date.now();
     const record = {
       ...message,
+      from,
       id: newestFirstKey(sentAt),
       sentAt,
       providerMessageId: sent.success.messageId,

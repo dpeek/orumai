@@ -762,7 +762,7 @@ it("resolves mail profiles by exact address and the most specific assigned compa
 
 it("lets only the owner send plain-text mail from the configured Inbox address", async () => {
   using sqlite = new Database(":memory:");
-  const from = "mail@app.example.net";
+  const from = "mail@dpeek.com";
   const send = vi.fn(async (_message: EmailMessageBuilder) => ({
     messageId: "fixture-mail",
   }));
@@ -784,6 +784,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
   const { call, request, signIn, cookies } = await setup(sqlite, {
     receivingAddresses: [from],
     INBOX_EMAIL_FROM: from,
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: { send } as SendEmail,
     INBOX_SEND_LIMIT: { limit },
     INBOX_MESSAGES: {
@@ -832,7 +833,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
       })
     ).status,
   ).toBe(403);
-  expect((await approved({ ...draft, from: "other@example.net" })).status).toBe(
+  expect((await approved({ ...draft, from: "other@dpeek.com" })).status).toBe(
     400,
   );
   expect(
@@ -959,8 +960,9 @@ it("sanitizes formatted mail before delivery and preserves its Sent copy", async
   }));
   const copies = new Map<string, string>();
   const { call, signIn, cookies } = await setup(sqlite, {
-    receivingAddresses: ["mail@app.example.net"],
-    INBOX_EMAIL_FROM: "mail@app.example.net",
+    receivingAddresses: ["mail@dpeek.com"],
+    INBOX_EMAIL_FROM: "mail@dpeek.com",
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: { send } as SendEmail,
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     SENT_MESSAGES: {
@@ -1012,7 +1014,7 @@ it("sanitizes formatted mail before delivery and preserves its Sent copy", async
 
 it("threads replies from the stored message and archives the sent copy", async () => {
   using sqlite = new Database(":memory:");
-  const from = "mail@app.example.net";
+  const from = "mail@dpeek.com";
   const originalId = "0-8199999999990-00000000-0000-4000-8000-000000000000.eml";
   const legacyId = "0-8199999999991-00000000-0000-4000-8000-000000000000.eml";
   const messageId = "<parent@example.net>";
@@ -1076,6 +1078,7 @@ it("threads replies from the stored message and archives the sent copy", async (
   const { call, db, signIn, cookies } = await setup(sqlite, {
     receivingAddresses: [from],
     INBOX_EMAIL_FROM: from,
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: { send } as SendEmail,
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     INBOX_MESSAGES: { get } as unknown as WorkerEnv["INBOX_MESSAGES"],
@@ -5259,8 +5262,8 @@ it("applies scoped MCP mail triage and publishes only changed mailbox states", a
 
 it("sends and threads mail with a separate MCP grant and a durable request ID", async () => {
   using sqlite = new Database(":memory:");
-  const from = "mail@app.example.net";
-  const alias = "alias@app.example.net";
+  const from = "mail@dpeek.com";
+  const alias = "alias@winterpeek.com";
   const envelopeTo = "catchall@app.example.net";
   const source = "0-8199999999990-00000000-0000-4000-8000-000000000001.eml";
   const raw = [
@@ -5284,6 +5287,7 @@ it("sends and threads mail with a separate MCP grant and a durable request ID", 
     await setupMcp(sqlite, {
       receivingAddresses: [from, alias],
       INBOX_EMAIL_FROM: from,
+      INBOX_SENDING_DOMAINS: ["dpeek.com", "winterpeek.com"],
       INBOX_SEND: { send } as SendEmail,
       INBOX_SEND_LIMIT: { limit },
       INBOX_MESSAGES: {
@@ -6295,6 +6299,7 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
         getByName: inbox,
       } as unknown as WorkerEnv["INBOX_UPDATES"],
       INBOX_EMAIL_FROM: address,
+      INBOX_SENDING_DOMAINS: ["dpeek.com"],
       INBOX_SEND: { send } as SendEmail,
       INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
       SENT_MESSAGES: {
@@ -6555,7 +6560,7 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
 
 it("searches legacy imports, incoming MIME and sent replies by body with the mail read grant", async () => {
   using sqlite = new Database(":memory:");
-  const mailAddress = "mail@app.example.net";
+  const mailAddress = "mail@dpeek.com";
   const sender = "sender@example.net";
   const stored = new Map<
     string,
@@ -6612,6 +6617,7 @@ it("searches legacy imports, incoming MIME and sent replies by body with the mai
   const { connect, useTool, db, env, origin } = await setupMcp(sqlite, {
     receivingAddresses: [mailAddress],
     INBOX_EMAIL_FROM: mailAddress,
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: {
       send: async () => ({ messageId: "<reply@example.net>" }),
     } as SendEmail,
@@ -9621,8 +9627,9 @@ it("sends binary attachments to multiple recipients and retains downloadable Sen
   }));
   const copies = new Map<string, string>();
   const { call, request, signIn, cookies } = await setup(sqlite, {
-    receivingAddresses: ["mail@app.example.net"],
-    INBOX_EMAIL_FROM: "mail@app.example.net",
+    receivingAddresses: ["mail@dpeek.com"],
+    INBOX_EMAIL_FROM: "mail@dpeek.com",
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: { send } as SendEmail,
     INBOX_SEND_LIMIT: { limit: async () => ({ success: true }) },
     SENT_MESSAGES: {
