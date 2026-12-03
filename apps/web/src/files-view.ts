@@ -16,10 +16,17 @@ import {
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import { fileSize, renderPdf } from "./file-display.ts";
+import {
+  imagePreviewLimit,
+  matchesImagePreview,
+  readCachedImagePreview,
+} from "./file-image-preview-cache.ts";
+import { cacheConfirmedImagePreview } from "./files-replica.ts";
+import { filesAccountHeader } from "./files-sync-contract.ts";
 import { filterChoice, filterMenu } from "./filter-menu.ts";
 import {
   documentMarkdownLimit,
@@ -27,11 +34,14 @@ import {
   fileContentApi,
   fileImagesApi,
   fileNameLimit,
+  filePreviewRevisionHeader,
+  FileIndex,
+  ImagePreviewType,
   filePath,
   FileRename,
   filesPath,
   fileUploadLimit,
-  type StoredFile,
+  StoredFile,
 } from "./files-contract.ts";
 import {
   creationTitleId,
@@ -44,6 +54,8 @@ import {
   matchesFileFilter,
   matchesFileSearch,
   Message,
+  Session,
+  sessionSignal,
   renameFileButtonId,
   selectedFile,
   tagPickerId,
@@ -93,6 +105,97 @@ const RenderPdf = Mount.define("RenderFilePdf", {
         element.replaceChildren(canvas);
       return Message.PreviewReady({ id });
     }).pipe(Effect.catch(() => Effect.succeed(Message.PreviewFailed({ id })))),
+});
+
+const RenderImage = Mount.defineStream("RenderFileImage", {
+  args: {
+    session: Session,
+    id: ItemId,
+    revision: ItemId,
+    previewType: ImagePreviewType,
+    size: StoredFile.fields.size,
+    version: FileIndex.fields.version,
+  },
+  messages: [Message.ImagePreviewFailed, Message.ImagePreviewDenied],
+  execute: ({ element, session, version, ...file }) => {
+    if (!(element instanceof HTMLImageElement)) return Stream.empty;
+    const { id, revision } = file;
+    const target = { id, revision, sessionId: session.id };
+    return Stream.fromEffect(
+      Effect.gen(function* () {
+        let url: string | undefined;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (url) {
+              element.removeAttribute("src");
+              URL.revokeObjectURL(url);
+            }
+          }),
+        );
+        return yield* Effect.tryPromise(async (lifetime) => {
+          const signal = AbortSignal.any([lifetime, sessionSignal(session)]);
+          const isCurrent = () =>
+            !signal.aborted &&
+            !sessionSignal(session).aborted &&
+            element.isConnected;
+          if (!isCurrent()) return null;
+          const cached =
+            file.size <= imagePreviewLimit
+              ? await readCachedImagePreview(
+                  session.accountId,
+                  file,
+                  isCurrent,
+                ).catch(() => null)
+              : null;
+          if (!isCurrent()) return null;
+          let body = cached?.body;
+          if (!body) {
+            const response = await fetch(fileContentApi(id, "preview"), {
+              cache: "no-store",
+              headers: { [filesAccountHeader]: session.accountId },
+              signal,
+            });
+            if (response.status === 401 || response.status === 403)
+              return isCurrent() ? Message.ImagePreviewDenied(target) : null;
+            if (
+              !response.ok ||
+              response.headers.get(filePreviewRevisionHeader) !== revision ||
+              response.headers.get("content-type") !== file.previewType
+            )
+              throw new Error("Image preview metadata changed");
+            body = await response.blob();
+            if (!matchesImagePreview(body, file))
+              throw new Error("Image preview body changed");
+          }
+          if (!isCurrent()) return null;
+          url = URL.createObjectURL(body);
+          element.src = url;
+          await element.decode();
+          if (!cached?.body && cached && isCurrent()) {
+            void cacheConfirmedImagePreview(
+              session.accountId,
+              file,
+              body,
+              version,
+              cached.generation,
+              isCurrent,
+            ).catch(() => {});
+          }
+          return null;
+        }).pipe(
+          Effect.orElseSucceed(() =>
+            sessionSignal(session).aborted || !element.isConnected
+              ? null
+              : Message.ImagePreviewFailed(target),
+          ),
+        );
+      }),
+    ).pipe(
+      Stream.filter((message) => message !== null),
+      Stream.concat(Stream.never),
+      Stream.scoped,
+    );
+  },
 });
 
 const downloadIcon = (h: HtmlBuilder<Message>) =>
@@ -726,13 +829,26 @@ const fileDetail = (
                   [h.p([h.Role("status")], ["Loading PDF preview…"])],
                 ),
               ]
-            : file.previewType
+            : model.session &&
+                model.index &&
+                savedFile &&
+                !file.authored &&
+                Schema.is(ImagePreviewType)(file.previewType)
               ? [
                   h.img([
+                    h.Key(`${model.session.id}:${file.revision}`),
                     h.Class("file-preview-image"),
-                    h.Src(fileContentApi(file.id, "preview")),
                     h.Alt(file.name),
-                    h.OnError(Message.PreviewFailed({ id: file.id })),
+                    h.OnMount(
+                      RenderImage({
+                        session: model.session,
+                        id: file.id,
+                        revision: file.revision,
+                        previewType: file.previewType,
+                        size: file.size,
+                        version: model.index.version,
+                      }),
+                    ),
                   ]),
                 ]
               : []),

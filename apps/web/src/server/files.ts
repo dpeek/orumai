@@ -15,6 +15,7 @@ import {
   fileApi,
   fileNameApi,
   fileNameHeader,
+  filePreviewRevisionHeader,
   filesApi,
   filesChanged,
   fileUploadLimit,
@@ -121,6 +122,9 @@ export const filesRoutes = (
           new Response(object.body as unknown as ReadableStream<Uint8Array>, {
             headers: {
               ...privateHeaders,
+              ...(preview
+                ? { [filePreviewRevisionHeader]: file.revision }
+                : {}),
               "content-type": preview ?? "application/octet-stream",
               "content-disposition": preview?.startsWith("image/")
                 ? "inline"

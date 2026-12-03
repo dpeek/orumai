@@ -37,12 +37,16 @@ export const FileName = Schema.NonEmptyString.check(
   Schema.isMaxLength(fileNameLimit),
   Schema.isPattern(/^[^/\p{Cc}]+$/u),
 );
-export const FilePreviewType = Schema.Literals([
+export const filePreviewRevisionHeader = "x-orumai-file-revision";
+export const ImagePreviewType = Schema.Literals([
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
-  "application/pdf",
+]);
+export const FilePreviewType = Schema.Union([
+  ImagePreviewType,
+  Schema.Literal("application/pdf"),
 ]);
 export const StoredFile = Schema.Struct({
   ...FileMetadata.fields,

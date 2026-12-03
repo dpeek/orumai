@@ -44,7 +44,10 @@ import * as InvitationSettings from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
-import { sessionChangeKey } from "./browser-session-change.ts";
+import {
+  markBrowserSessionChanged,
+  sessionChangeKey,
+} from "./browser-session-change.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import { calendarListPath } from "./calendar-contract.ts";
@@ -68,6 +71,7 @@ import {
 import * as Links from "./links.ts";
 import { clearCachedLinks } from "./links-cache.ts";
 import { clearCachedDocuments } from "./file-document-cache.ts";
+import { clearCachedImagePreviews } from "./file-image-preview-cache.ts";
 import { clearCachedFilesIndex, filesReplica } from "./files-replica.ts";
 import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
@@ -784,6 +788,10 @@ const foldLinks = (model: Model, message: Links.Message) =>
 const toFilesMessage = (message: Files.Message) =>
   Message.GotFilesMessage({ message });
 const fileUploadNotificationKey = "files-upload";
+const expireFilesSession = (model: Model) => {
+  markBrowserSessionChanged();
+  return update(model, Message.LoadedAccount({ account: null }));
+};
 const foldFilesFeature = Update.foldChild({
   update: Files.update,
   read: (model: Model) =>
@@ -793,8 +801,7 @@ const foldFilesFeature = Update.foldChild({
   foldOutMessage:
     (out: Files.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (out._tag === "SessionExpired")
-        return update(model, Message.LoadedAccount({ account: null }));
+      if (out._tag === "SessionExpired") return expireFilesSession(model);
       if (out._tag === "UploadFailed")
         return model.page !== "files"
           ? applyNotification(model, {
@@ -931,6 +938,7 @@ const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
         clearCachedLinks(keep ?? undefined),
         clearCachedFilesIndex(keep ?? undefined),
         clearCachedDocuments(keep ?? undefined),
+        clearCachedImagePreviews(keep ?? undefined),
       ]),
     ).pipe(Effect.as(Message.ClearedReplicaCaches())),
 });
@@ -2020,8 +2028,7 @@ const update = (
         message.accountId !== model.account?.id
       )
         return { model };
-      if (message._tag === "ReplicaDenied")
-        return update(model, Message.LoadedAccount({ account: null }));
+      if (message._tag === "ReplicaDenied") return expireFilesSession(model);
       return Update.combine(model, [
         (next) => {
           if (message._tag !== "ReplicaChanged") return { model: next };

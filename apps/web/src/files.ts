@@ -19,6 +19,7 @@ import {
   FileIndex,
   FileName,
   FileRename,
+  ImagePreviewType,
   fileNameHeader,
   filesApi,
   fileUploadLimit,
@@ -39,6 +40,7 @@ import {
   readCachedDocument,
   removeCachedDocuments,
 } from "./file-document-cache.ts";
+import { removeCachedImagePreview } from "./file-image-preview-cache.ts";
 import { filesAccountHeader } from "./files-sync-contract.ts";
 import * as Edits from "./file-document-edits.ts";
 import { imageUploadLimit, invalidImage } from "./image-upload.ts";
@@ -111,7 +113,7 @@ const Operation = Schema.Union([
   }),
 ]);
 type Operation = typeof Operation.Type;
-const Session = Schema.Struct({ accountId: Schema.String, id: ItemId });
+export const Session = Schema.Struct({ accountId: Schema.String, id: ItemId });
 const DocumentRevision = Schema.Struct({ id: ItemId, revision: ItemId });
 
 // Commands can outlive the Files model. The storage marker also fences
@@ -122,7 +124,7 @@ let activeSession: {
   lifetime: AbortController;
 } | null = null;
 
-const sessionSignal = (session: typeof Session.Type) => {
+export const sessionSignal = (session: typeof Session.Type) => {
   if (
     activeSession?.id !== session.id ||
     activeSession.version !== readSessionChange()
@@ -242,6 +244,9 @@ export const Message = defineMessageUnion({
   GotTagSearchMessage: { id: ItemId, message: MultiCombobox.Message },
   PreviewReady: { id: ItemId },
   PreviewFailed: { id: ItemId },
+  ImagePreviewFailed: { ...DocumentRevision.fields, sessionId: ItemId },
+  ImagePreviewDenied: { ...DocumentRevision.fields, sessionId: ItemId },
+  ImagePreviewRemoved: {},
   OpenedCreate: {},
   ClosedCreate: {},
   DismissedCreate: {},
@@ -701,6 +706,19 @@ const RemoveCachedDocuments = Command.define("RemoveCachedFileDocuments", {
     ).pipe(Effect.ignore, Effect.as(Message.DocumentCacheUpdated())),
 });
 
+const RemoveCachedImagePreview = Command.define("RemoveCachedImagePreview", {
+  args: { session: Session, id: ItemId },
+  messages: [Message.ImagePreviewRemoved],
+  execute: ({ session, id }) =>
+    Effect.tryPromise(() =>
+      removeCachedImagePreview(
+        session.accountId,
+        id,
+        () => !sessionSignal(session).aborted,
+      ),
+    ).pipe(Effect.ignore, Effect.as(Message.ImagePreviewRemoved())),
+});
+
 export const selectedFile = (model: Model) =>
   model.index?.files.find(({ id }) => id === model.selectedId) ?? null;
 
@@ -973,6 +991,19 @@ const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
   };
 };
 
+const isCurrentImagePreview = (
+  model: Model,
+  {
+    id,
+    revision,
+    sessionId,
+  }: { id: string; revision: string; sessionId: string },
+) =>
+  model.session?.id === sessionId &&
+  !sessionSignal(model.session).aborted &&
+  model.selectedId === id &&
+  selectedFile(model)?.revision === revision;
+
 const cacheConfirmedDocument = (model: Model, document: FileDocument) =>
   model.session && model.index
     ? [
@@ -1163,6 +1194,16 @@ const transition = (
         model:
           id === model.selectedId ? { ...model, previewFailed: true } : model,
       }),
+      ImagePreviewFailed: (preview) => ({
+        model: isCurrentImagePreview(model, preview)
+          ? { ...model, previewFailed: true }
+          : model,
+      }),
+      ImagePreviewDenied: (preview) =>
+        isCurrentImagePreview(model, preview)
+          ? { model, outMessage: OutMessage.SessionExpired() }
+          : { model },
+      ImagePreviewRemoved: () => ({ model }),
       Loaded: ({ index }) => ({
         model: applyIndex({ ...model, request: null }, index),
       }),
@@ -1514,17 +1555,28 @@ const transition = (
           request: null,
           refreshPending: true,
         };
-        return model.deletion?.id === id && model.deleteDialog.isOpen
-          ? foldDeleteDialog(
-              { ...next, deletion: { ...model.deletion, completed: true } },
-              Dialog.Message.RequestedClose(),
-            )
-          : {
-              model: next,
-              ...(id === model.selectedId
-                ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
-                : {}),
-            };
+        const result: Update.ReturnWithOutMessage<Model, Message, OutMessage> =
+          model.deletion?.id === id && model.deleteDialog.isOpen
+            ? foldDeleteDialog(
+                { ...next, deletion: { ...model.deletion, completed: true } },
+                Dialog.Message.RequestedClose(),
+              )
+            : {
+                model: next,
+                ...(id === model.selectedId
+                  ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
+                  : {}),
+              };
+        const file = model.index?.files.find((file) => file.id === id);
+        return model.session && Schema.is(ImagePreviewType)(file?.previewType)
+          ? {
+              ...result,
+              commands: [
+                ...(result.commands ?? []),
+                RemoveCachedImagePreview({ session: model.session, id }),
+              ],
+            }
+          : result;
       },
       DeleteConflict: ({ file }) => ({
         model: replaceFile(
@@ -1716,7 +1768,16 @@ export const documentLoadFailed = (model: Model, file: StoredFile) =>
   model.documentLoadFailed.revision === file.revision;
 
 export const update = (model: Model, message: Message) => {
-  const transitioned = transition(model, message);
+  const step = transition(model, message);
+  const previous = selectedFile(model);
+  const current = selectedFile(step.model);
+  const transitioned =
+    step.model.previewFailed &&
+    current &&
+    Schema.is(ImagePreviewType)(current.previewType) &&
+    current.revision !== previous?.revision
+      ? { ...step, model: { ...step.model, previewFailed: false } }
+      : step;
   const request = transitioned.model.request?.operation;
   const selected = selectedFile(transitioned.model);
   const transitionResult =

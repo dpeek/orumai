@@ -13,6 +13,7 @@ import {
   FileIndex,
   fileNameApi,
   fileNameHeader,
+  filePreviewRevisionHeader,
   filesApi,
   StoredFile,
 } from "../files-contract.ts";
@@ -136,9 +137,18 @@ it("requires ownership for uploaded files and preserves their content when renam
       })
     ).status,
   ).toBe(204);
-  const preview = await request(fileContentApi(file.id, "preview"), {
-    headers: { cookie },
+  const previewPath = fileContentApi(file.id, "preview");
+  expect(
+    (
+      await request(previewPath, {
+        headers: { cookie, [filesAccountHeader]: "other" },
+      })
+    ).status,
+  ).toBe(403);
+  const preview = await request(previewPath, {
+    headers: { cookie, [filesAccountHeader]: "owner" },
   });
+  expect(preview.headers.get(filePreviewRevisionHeader)).toBe(file.revision);
   expect(preview.headers.get("content-type")).toBe("image/png");
   expect(preview.headers.get("cache-control")).toBe("no-store");
   expect(new Uint8Array(await preview.arrayBuffer())).toEqual(bytes);
@@ -183,6 +193,10 @@ it("requires ownership for uploaded files and preserves their content when renam
     updatedAt: expect.any(Number),
   });
   expect(renamed.revision).not.toBe(file.revision);
+  const renamedPreview = await request(previewPath, { headers: { cookie } });
+  expect(renamedPreview.headers.get(filePreviewRevisionHeader)).toBe(
+    renamed.revision,
+  );
   const stale = await rename(file.id, "stale.png", file.revision);
   expect(stale.status).toBe(409);
   expect(await stale.json()).toEqual(renamed);

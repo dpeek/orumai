@@ -3,15 +3,14 @@ import * as Client from "@yielded/auth/Client";
 import { Effect, Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
-import { sessionChangeKey } from "./browser-session-change.ts";
+import { markBrowserSessionChanged } from "./browser-session-change.ts";
 import { clearCachedDocuments } from "./file-document-cache.ts";
+import { clearCachedImagePreviews } from "./file-image-preview-cache.ts";
 import { clearCachedLinks } from "./links-cache.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
 
-const publishSessionChange = Effect.sync(() => {
-  localStorage.setItem(sessionChangeKey, crypto.randomUUID());
-}).pipe(Effect.ignoreCause);
+const publishSessionChange = Effect.sync(markBrowserSessionChanged);
 
 const AuthClient = Client.make(AuthApi, { baseUrl: window.location.origin });
 
@@ -68,6 +67,7 @@ export const signOut = Effect.gen(function* () {
       Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore),
       Effect.tryPromise(() => clearCachedLinks()).pipe(Effect.ignore),
       Effect.tryPromise(() => clearCachedDocuments()).pipe(Effect.ignore),
+      Effect.tryPromise(() => clearCachedImagePreviews()).pipe(Effect.ignore),
     ],
     { concurrency: "unbounded" },
   );

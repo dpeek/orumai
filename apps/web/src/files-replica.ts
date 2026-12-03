@@ -2,6 +2,11 @@ import { Client } from "@yielded/sync/client";
 import { Effect, Schema } from "effect";
 import { readSessionChange } from "./browser-session-change.ts";
 import { removeCachedDocuments } from "./file-document-cache.ts";
+import {
+  cacheImagePreview,
+  reconcileCachedImagePreviews,
+  type ImagePreview,
+} from "./file-image-preview-cache.ts";
 import { FileIndex, filesApi, removedAuthoredFiles } from "./files-contract.ts";
 import {
   FilesIndexSource,
@@ -19,6 +24,40 @@ const cache = createReplicaCache({
   versionOf: (index) => index.version,
 });
 export const clearCachedFilesIndex = cache.clear;
+
+export const cacheConfirmedImagePreview = async (
+  accountId: string,
+  file: ImagePreview,
+  body: Blob,
+  version: number,
+  generation: string,
+  isCurrent: () => boolean,
+) => {
+  // A local upload or rename can open the detail before its index event arrives.
+  const latest = await cache.read(accountId).catch(() => null);
+  if (latest && latest.version > version) {
+    if (
+      !latest.files.some(
+        (entry) =>
+          entry.id === file.id &&
+          entry.revision === file.revision &&
+          !entry.authored &&
+          entry.previewType === file.previewType &&
+          entry.size === file.size,
+      )
+    )
+      return;
+    version = latest.version;
+  }
+  await cacheImagePreview(
+    accountId,
+    file,
+    body,
+    version,
+    generation,
+    isCurrent,
+  );
+};
 
 const definition = Client.definition(FilesIndexSource, {
   applyEvent: applyFileIndexChange,
@@ -43,19 +82,38 @@ const readFiles = (accountId: string) =>
 
 export const filesReplica = (accountId: string) => {
   const sessionChange = readSessionChange();
+  const isSameSession = () => readSessionChange() === sessionChange;
   return replicaStream(accountId, {
     source: FilesIndexSource,
     client,
-    readCached: cache.read,
-    cacheConfirmed: async (accountId, index, signal) => {
-      const before = await cache.write(accountId, index, signal);
-      if (before)
-        await removeCachedDocuments(
+    readCached: async (accountId) => {
+      const index = await cache.read(accountId);
+      if (index)
+        void reconcileCachedImagePreviews(
           accountId,
-          removedAuthoredFiles(before, index),
-          index.version,
-          () => !signal.aborted && readSessionChange() === sessionChange,
-        );
+          index,
+          isSameSession,
+        ).catch(() => {});
+      return index;
+    },
+    cacheConfirmed: async (accountId, index, signal) => {
+      const before = await cache
+        .write(accountId, index, signal)
+        .catch(() => undefined);
+      const isCurrent = () => !signal.aborted && isSameSession();
+      await Promise.allSettled([
+        reconcileCachedImagePreviews(accountId, index, isCurrent),
+        ...(before
+          ? [
+              removeCachedDocuments(
+                accountId,
+                removedAuthoredFiles(before, index),
+                index.version,
+                isCurrent,
+              ),
+            ]
+          : []),
+      ]);
     },
     readCurrent: readFiles,
     versionOf: (index) => index.version,

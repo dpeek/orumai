@@ -7,3 +7,11 @@ export const readSessionChange = () => {
     return null;
   }
 };
+
+export const markBrowserSessionChanged = () => {
+  try {
+    localStorage.setItem(sessionChangeKey, crypto.randomUUID());
+  } catch {
+    // Storage can be unavailable in this browser.
+  }
+};
