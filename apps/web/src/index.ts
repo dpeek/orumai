@@ -570,7 +570,7 @@ const foldHome = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 const refreshHome = (model: Model) =>
-  model.page === "home" && isOwner(model)
+  model.page === "home" && model.account
     ? foldHome(model, Home.Message.RefreshRequested())
     : { model };
 const foldLinksFeature = Update.foldChild({
@@ -998,7 +998,11 @@ const searchesFiles = (model: Model) =>
     model.search.filters.type === "files");
 
 const filesReplicaConsumer = (model: Model) =>
-  model.page === "files" ? "files" : searchesFiles(model) ? "search" : null;
+  model.page === "files" || showsHomeSource(model, "documents")
+    ? "files"
+    : searchesFiles(model)
+      ? "search"
+      : null;
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   browserSession: entry(
@@ -1240,7 +1244,8 @@ const showsHomeSource = (model: Model, source: HomeSource) =>
 const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
   const selection = model.homeSelection;
   if (!selection) return { model };
-  if (!model.home.request && Home.selectionMissing(selection, model.home.feed))
+  const included = Home.selectionIncluded(selection, model.home.feed);
+  if (!model.home.request && included === false)
     return {
       model,
       commands: [Navigate({ href: workspacePath, mode: "replace" })],
@@ -1254,15 +1259,20 @@ const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
             next,
             Tasks.Message.Opened({ id, list: null, refresh: true }),
           ),
-        (next) => foldPeople(next, People.Message.RequestedSelf()),
+        (next) =>
+          isOwner(next)
+            ? foldPeople(next, People.Message.RequestedSelf())
+            : { model: next },
       ]);
     case "documents":
       return foldFiles(model, Files.Message.Opened({ id, refresh: true }));
     case "mail":
-      return foldInbox(
-        model,
-        Inbox.Message.Opened({ id, folder: "inbox", preview: true }),
-      );
+      return isOwner(model) || included
+        ? foldInbox(
+            model,
+            Inbox.Message.Opened({ id, folder: "inbox", preview: true }),
+          )
+        : { model };
   }
 };
 
@@ -1764,6 +1774,13 @@ const update = (
       return Update.combine(next, [
         (current) => foldInbox(current, refreshed),
         (current) =>
+          foldHome(
+            current,
+            Home.Message.MailAccessChanged({
+              refresh: current.page === "home",
+            }),
+          ),
+        (current) =>
           current.page === "mail" || current.page === "search"
             ? loadPage(current)
             : { model: current },
@@ -2022,7 +2039,7 @@ const update = (
           };
         },
         (next) =>
-          next.page === "files" ? foldFiles(next, message) : { model: next },
+          consumer === "files" ? foldFiles(next, message) : { model: next },
       ]);
     },
     GotFilesMessage: ({ message }) => {
@@ -2063,16 +2080,26 @@ const update = (
         message._tag === "Loaded" &&
         message.request === model.home.request &&
         model.page === "home" &&
-        model.homeSelection &&
-        Home.selectionMissing(model.homeSelection, message.feed)
-      )
-        return {
-          ...result,
-          commands: [
-            ...(result.commands ?? []),
-            Navigate({ href: workspacePath, mode: "replace" }),
-          ],
-        };
+        model.homeSelection
+      ) {
+        const selection = model.homeSelection;
+        const included = Home.selectionIncluded(selection, message.feed);
+        if (included === false)
+          return {
+            ...result,
+            commands: [
+              ...(result.commands ?? []),
+              Navigate({ href: workspacePath, mode: "replace" }),
+            ],
+          };
+        if (
+          included &&
+          selection.source === "mail" &&
+          !isOwner(model) &&
+          (!model.inbox.preview || model.inbox.selected !== selection.id)
+        )
+          return Update.combine(model, [() => result, loadHomeSelection]);
+      }
       return result;
     },
     OpenedCreationMenu: () =>
@@ -2942,7 +2969,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
 const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
   if (
     !model.homeSelection ||
-    Home.selectionMissing(model.homeSelection, model.home.feed)
+    Home.selectionIncluded(model.homeSelection, model.home.feed) === false
   )
     return h.empty;
   switch (model.homeSelection.source) {
@@ -2965,12 +2992,15 @@ const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
         toParentMessage: toFilesMessage,
       });
     case "mail":
-      return h.submodel({
-        slotId: "home-mail-detail",
-        view: Inbox.detailView,
-        model: model.inbox,
-        toParentMessage: toInboxMessage,
-      });
+      return model.inbox.preview &&
+        model.inbox.selected === model.homeSelection.id
+        ? h.submodel({
+            slotId: "home-mail-detail",
+            view: Inbox.detailView,
+            model: model.inbox,
+            toParentMessage: toInboxMessage,
+          })
+        : h.empty;
   }
 };
 

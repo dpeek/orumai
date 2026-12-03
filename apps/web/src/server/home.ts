@@ -4,9 +4,11 @@ import {
   type HomeFeed,
   type HomeSource,
 } from "../home-contract.ts";
+import type { Mailbox } from "../mail-settings-contract.ts";
+import { ownerId } from "./auth.ts";
 import { recentDocuments } from "./files-store.ts";
 import { unreadInboxConversations } from "./mail-index.ts";
-import { defaultMailboxId, mailDatabase, ownedMailboxIds } from "./mailbox.ts";
+import { mailDatabase } from "./mailbox.ts";
 import { listTasks } from "./tasks-store.ts";
 
 const documentWindowMs = 14 * 24 * 60 * 60 * 1000;
@@ -14,7 +16,7 @@ const documentWindowMs = 14 * 24 * 60 * 60 * 1000;
 export const readHome = async (
   db: D1Database,
   account: string,
-  hasDefaultMailbox: () => Promise<boolean>,
+  readMailboxes: () => Promise<readonly Mailbox[]>,
   source: HomeSource | null,
   now: number,
 ): Promise<HomeFeed> => {
@@ -46,11 +48,13 @@ export const readHome = async (
       recentDocuments(db, account, now - documentWindowMs, now, homeItemLimit),
     ),
     load("mail", async () => {
-      if (!(await hasDefaultMailbox())) return null;
+      const ids = (await readMailboxes()).map(({ id }) => id);
+      const primary = ids[0];
+      if (!primary) return [];
       return unreadInboxConversations(
-        mailDatabase(db, defaultMailboxId),
+        mailDatabase(db, primary, account === ownerId ? undefined : account),
         homeItemLimit,
-        await ownedMailboxIds(db, account),
+        ids,
       );
     }),
   ]);

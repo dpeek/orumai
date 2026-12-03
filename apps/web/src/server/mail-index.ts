@@ -798,12 +798,15 @@ export const unreadInboxConversations = async (
   limit: number,
   ids?: readonly string[],
 ) => {
+  const visible = db.readerAccount
+    ? sharedMailboxGrant("m.mailbox_id", readerSql(db.readerAccount))
+    : conversationPriority("'signal'");
   const { results } = await db
     .prepare(
       `SELECT m.id, m.subject, m.timestamp AS updatedAt
        FROM mail_index_messages m
        WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0
-         AND ${incomingConversation("0")} AND ${conversationPriority("'signal'")}
+         AND ${incomingConversation("0")} AND ${visible}
          AND ${latestConversationMessage(true)}
          AND EXISTS (SELECT 1 ${unreadConversationMembers(db)})
        ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`,

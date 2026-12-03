@@ -74,6 +74,7 @@ import {
   taskAttachmentsApi,
 } from "../task-attachment-contract.ts";
 import { latestTaskDeploymentPath } from "../task-run-contract.ts";
+import { mailboxAccessChanged } from "../workspace-change-contract.ts";
 import {
   Task,
   taskApi,
@@ -220,23 +221,102 @@ it("serves the workspace shell for direct visits under /app", async () => {
 
 it("loads bounded Home sources independently using account, Inbox and unread state", async () => {
   using sqlite = new Database(":memory:");
-  const { call, signIn, cookies, db } = await setup(sqlite);
-  const cookie = cookies(await signIn(password));
-  const feed = async (query = "") => {
+  const rawMail = new Map<string, string>();
+  const publish = vi.fn(async () => {});
+  const fixture = await setup(sqlite, {
+    INBOX_MESSAGES: {
+      list: async () => ({ objects: [], truncated: false }),
+      get: async (key: string) => {
+        const raw = rawMail.get(key);
+        return raw === undefined
+          ? null
+          : {
+              key,
+              size: raw.length,
+              uploaded: new Date(1),
+              body: new Response(raw).body,
+              arrayBuffer: () => new Response(raw).arrayBuffer(),
+            };
+      },
+    } as unknown as WorkerEnv["INBOX_MESSAGES"],
+    INBOX_UPDATES: {
+      getByName: () => ({ publish }),
+    } as unknown as WorkerEnv["INBOX_UPDATES"],
+    FILE_UPLOADS: {
+      get: async () => ({
+        arrayBuffer: () => new Response("Fixture document").arrayBuffer(),
+      }),
+    } as unknown as WorkerEnv["FILE_UPLOADS"],
+  });
+  const { call, signIn, cookies, db, request, origin } = fixture;
+  const owner = cookies(await signIn(password));
+  const reader = async (address: string) => {
+    const { accountId, secret } = await invitePilot(
+      { ...fixture, session: owner },
+      address,
+    );
+    screenPilotPasswords();
+    try {
+      expect(
+        (
+          await call(redeemInvitationPath, {
+            secret,
+            newPassword: pilotPassword,
+          })
+        ).status,
+      ).toBe(204);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    return { accountId, cookie: cookies(await signIn(pilotPassword, address)) };
+  };
+  const first = await reader("first-home@example.net");
+  const second = await reader("second-home@example.net");
+  const write = (cookie: string, path: string, method: string, body: object) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const feed = async (cookie: string, query = "") => {
     const response = await call(homeApi + query, undefined, cookie);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     return Schema.decodeUnknownSync(HomeFeed)(await response.json());
   };
   expect((await call(homeApi)).status).toBe(401);
-  expect(await feed()).toEqual({ tasks: [], documents: [], mail: [] });
+  expect(await feed(first.cookie)).toEqual({
+    tasks: [],
+    documents: [],
+    mail: [],
+  });
 
   const now = Date.now();
   const day = 86_400_000;
   sqlite.exec(`
-    INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, '1');
-    INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('work', 'owner', 'Work');
+    INSERT INTO mailboxes (id, owner_account_id, name)
+    VALUES ('work', 'owner', 'Work'), ('unassigned', 'owner', 'Unassigned');
+    INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES ('work@dpeek.com', 'work');
   `);
+  for (const { accountId } of [first, second])
+    expect(
+      (
+        await write(owner, mailboxAssignmentsApiPath(accountId), "POST", {
+          mailboxId: "work",
+          canRead: true,
+          canSendAs: false,
+          canManage: false,
+        })
+      ).status,
+    ).toBe(200);
+  sqlite
+    .query("INSERT INTO mailbox_grants VALUES (?, 'personal', 1, 0, 0)")
+    .run(first.accountId);
   const addItem = (
     account: string,
     kind: "task" | "file",
@@ -287,38 +367,78 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   task("owner", "Completed", now, "completed", "owner");
   task("owner", "Assigned to Oru", now, "in-progress", "oru");
   task("owner", "Unassigned", now, "in-progress", null);
-  task("other", "Another account", now, "in-progress", "owner");
-  const document = (title: string, updatedAt: number, authored = true) => {
-    const id = addItem("owner", "file", title, updatedAt);
+  const firstTasks = Array.from({ length: 6 }, (_, index) =>
+    task(
+      first.accountId,
+      `Reader task ${index}`,
+      now - 30 + index,
+      "in-progress",
+      "owner",
+    ),
+  );
+  task(first.accountId, "Reader completed", now, "completed", "owner");
+  task(first.accountId, "Reader unassigned", now, "in-progress", null);
+  const secondTask = task(
+    second.accountId,
+    "Another account",
+    now,
+    "in-progress",
+    "owner",
+  );
+  const document = (
+    account: string,
+    title: string,
+    updatedAt: number,
+    authored = true,
+  ) => {
+    const id = addItem(account, "file", title, updatedAt);
     sqlite
       .query(
         `
       INSERT INTO files (account_id, item_id, media_type, size, document_key)
-      VALUES ('owner', ?, 'text/markdown', 10, ?)
+      VALUES (?, ?, 'text/markdown', 10, ?)
     `,
       )
-      .run(id, authored ? `body/${id}` : null);
+      .run(account, id, authored ? `body/${id}` : null);
     return id;
   };
-  const changed = document("Recently edited", now - 13 * day);
-  document("Out of date", now - 15 * day);
-  document("Markdown upload", now, false);
+  const changed = document("owner", "Recently edited", now - 13 * day);
+  const firstDocuments = Array.from({ length: 6 }, (_, index) =>
+    document(
+      first.accountId,
+      `Reader document ${index}`,
+      now - 13 * day + index,
+    ),
+  );
+  document(first.accountId, "Out of date", now - 15 * day);
+  document(first.accountId, "Markdown upload", now, false);
+  const secondDocument = document(second.accountId, "Another document", now);
   const signal = "known@example.test";
   await setSenderRule(db, { address: signal, priority: "signal" });
+  await setSenderRule(mailDatabase(db, "unassigned"), {
+    address: signal,
+    priority: "signal",
+  });
   const message = (
     mailbox: string,
     thread: string,
     subject: string,
     timestamp: number,
-    { unread = true, archived = false, from = signal, folder = "inbox" } = {},
+    {
+      unread = true,
+      archived = false,
+      deleted = false,
+      from = signal,
+      folder = "inbox",
+    } = {},
   ) => {
     const id = `0-9999999999999-${crypto.randomUUID()}.eml`;
     sqlite
       .query(
         `
       INSERT INTO mail_index_messages
-        (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp, unread, archived)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp, unread, archived, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -332,7 +452,17 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
         timestamp,
         Number(unread),
         Number(archived),
+        Number(deleted),
       );
+    sqlite
+      .query(
+        "INSERT INTO mail_index_keys (mailbox_id, identity, thread_id) VALUES (?, ?, ?)",
+      )
+      .run(mailbox, `mail:${id}`, thread);
+    rawMail.set(
+      `${mailbox === "personal" ? "" : `mailboxes/${mailbox}/`}${id}`,
+      `From: ${from}\r\nTo: ${email}\r\nSubject: ${subject}\r\n\r\nFixture mail`,
+    );
     return id;
   };
   const older = message("personal", "thread", "Team mail", now - 90);
@@ -344,9 +474,30 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   message("personal", "archived", "Archived", now, { archived: true });
   message("personal", "noise", "Noise", now, { from: "unknown@example.test" });
   message("personal", "read", "Read", now, { unread: false });
-  message("work", "work", "Other mailbox", now);
+  const unassigned = message(
+    "unassigned",
+    "private",
+    "Unassigned mailbox",
+    now,
+  );
+  const shared = Array.from({ length: 6 }, (_, index) =>
+    message(
+      "work",
+      `shared-${index}`,
+      `Shared mail ${index}`,
+      now - 60 + index,
+      {
+        from: "unknown@example.test",
+        unread: false,
+      },
+    ),
+  );
+  const newestShared = shared.at(-1)!;
+  message("work", "sent", "Sent only", now, { folder: "sent" });
+  message("work", "archived", "Shared archived", now, { archived: true });
+  message("work", "deleted", "Shared deleted", now, { deleted: true });
 
-  const all = await feed("?mailbox=work");
+  const all = await feed(owner, "?mailbox=work");
   expect(all.tasks?.map(({ id }) => id)).toEqual(assigned.slice(1).reverse());
   expect(all.tasks?.[0]).toMatchObject({
     status: "in-review",
@@ -354,21 +505,108 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   });
   expect(all.documents?.map(({ id }) => id)).toEqual([changed]);
   expect(all.mail).toEqual([
+    { id: unassigned, title: "Unassigned mailbox", updatedAt: now },
     { id: newer, title: "Another thread", updatedAt: now - 70 },
     { id: latest, title: "Team mail", updatedAt: now - 80 },
   ]);
 
+  const firstHome = await feed(first.cookie);
+  const secondHome = await feed(second.cookie);
+  expect(firstHome.tasks?.map(({ id }) => id)).toEqual(
+    firstTasks.slice(1).reverse(),
+  );
+  expect(firstHome.documents?.map(({ id }) => id)).toEqual(
+    firstDocuments.slice(1).reverse(),
+  );
+  expect(secondHome.tasks?.map(({ id }) => id)).toEqual([secondTask]);
+  expect(secondHome.documents?.map(({ id }) => id)).toEqual([secondDocument]);
+  expect(firstHome.mail?.map(({ id }) => id)).toEqual(
+    shared.slice(1).reverse(),
+  );
+  expect(secondHome.mail).toEqual(firstHome.mail);
+
+  const taskDetail = firstTasks.at(-1)!;
+  const tasksFor = async (cookie: string) =>
+    Schema.decodeUnknownSync(TaskIndex)(
+      await (await call(tasksApi, undefined, cookie)).json(),
+    ).tasks.map(({ id }) => id);
+  expect(await tasksFor(first.cookie)).toContain(taskDetail);
+  expect(await tasksFor(second.cookie)).not.toContain(taskDetail);
+  const documentDetail = fileDocumentApi(firstDocuments.at(-1)!);
+  expect((await call(documentDetail, undefined, first.cookie)).status).toBe(
+    200,
+  );
+  expect((await call(documentDetail, undefined, second.cookie)).status).toBe(
+    404,
+  );
+  expect(
+    (await call(conversationApi(newestShared), undefined, first.cookie)).status,
+  ).toBe(200);
+  expect(
+    (await call(inboxMessageApi(newestShared), undefined, first.cookie)).status,
+  ).toBe(200);
+  for (const id of [unassigned, newer])
+    expect(
+      (await call(inboxMessageApi(id), undefined, first.cookie)).status,
+    ).toBe(404);
+  expect(
+    (
+      await write(first.cookie, inboxReadApi(newestShared), "PATCH", {
+        unread: false,
+      })
+    ).status,
+  ).toBe(200);
+  const firstUnread = await feed(first.cookie, "?source=mail");
+  expect(firstUnread.mail?.map(({ id }) => id)).toEqual(
+    shared.slice(0, -1).reverse(),
+  );
+  expect(await feed(second.cookie, "?source=mail")).toEqual({
+    mail: secondHome.mail,
+  });
+
+  await fixture.awaitDeliveries();
+  publish.mockClear();
+  expect(
+    (
+      await write(
+        owner,
+        mailboxAssignmentsApiPath(second.accountId),
+        "DELETE",
+        { mailboxId: "work" },
+      )
+    ).status,
+  ).toBe(204);
+  await fixture.awaitDeliveries();
+  expect(publish).toHaveBeenCalledWith(mailboxAccessChanged, second.accountId);
+  expect(await feed(second.cookie)).toEqual({ ...secondHome, mail: [] });
+  expect(
+    (await call(conversationApi(newestShared), undefined, second.cookie))
+      .status,
+  ).toBe(403);
+  expect(
+    (await call(inboxMessageApi(newestShared), undefined, second.cookie))
+      .status,
+  ).toBe(403);
+
   sqlite
     .query("UPDATE mail_index_messages SET unread = 0 WHERE id = ?")
     .run(older);
-  expect(await feed("?source=mail")).toEqual({ mail: [all.mail?.[0]] });
-  sqlite.exec("ALTER TABLE files RENAME TO files_unavailable");
-  expect(await feed()).toEqual({
-    tasks: all.tasks,
-    documents: null,
-    mail: [all.mail?.[0]],
+  expect(await feed(owner, "?source=mail")).toEqual({
+    mail: all.mail?.slice(0, 2),
   });
-  expect(await feed("?source=documents")).toEqual({ documents: null });
+  sqlite.exec("ALTER TABLE files RENAME TO files_unavailable");
+  expect(await feed(first.cookie)).toEqual({
+    tasks: firstHome.tasks,
+    documents: null,
+    mail: firstUnread.mail,
+  });
+  expect(await feed(first.cookie, "?source=documents")).toEqual({
+    documents: null,
+  });
+  sqlite.exec("ALTER TABLE files_unavailable RENAME TO files");
+  expect(await feed(first.cookie, "?source=documents")).toEqual({
+    documents: firstHome.documents,
+  });
 });
 
 it("renames shared tags and cascades deletion through tasks and files", async () => {

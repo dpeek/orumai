@@ -672,8 +672,6 @@ export default {
       try {
         const session = await verifyBrowserSession();
         if (!session) return reply({ error: "Sign in required" }, 401);
-        if (session.subjectId !== ownerId)
-          return reply({ error: "Request not allowed" }, 403);
         const source = url.searchParams.get("source");
         if (source !== null && !Schema.is(HomeSource)(source))
           return reply({ error: "Invalid Home source" }, 400);
@@ -681,7 +679,7 @@ export default {
         const feed = await readHome(
           env.DB,
           account,
-          async () => Boolean(await browserMailbox(defaultMailboxId, account)),
+          () => browserMailboxes(account),
           source,
           Date.now(),
         );

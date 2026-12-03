@@ -2,6 +2,7 @@ import { workspacePath } from "@orumai/core";
 import {
   alert,
   button,
+  empty,
   mailIconPaths,
   navigationLinks,
   outlineIcon,
@@ -39,8 +40,8 @@ const recordIconPaths = {
 const recordPath = ({ source, id }: HomeSelection) =>
   `${workspacePath}#${source}/${id}`;
 
-export const selectionMissing = (selection: HomeSelection, feed: HomeFeed) =>
-  feed[selection.source]?.some(({ id }) => id === selection.id) === false;
+export const selectionIncluded = (selection: HomeSelection, feed: HomeFeed) =>
+  feed[selection.source]?.some(({ id }) => id === selection.id);
 
 export const Model = Schema.Struct({
   feed: HomeFeed,
@@ -57,6 +58,7 @@ export const initial: Model = {
 
 export const Message = defineMessageUnion({
   RefreshRequested: {},
+  MailAccessChanged: { refresh: Schema.Boolean },
   Retried: { source: HomeSource },
   Loaded: { request: Schema.String, feed: HomeFeed },
   SessionExpired: { request: Schema.String },
@@ -127,6 +129,12 @@ export const update = (
       model.request
         ? { model: { ...model, refreshQueued: true } }
         : load(model, null),
+    MailAccessChanged: ({ refresh }) => {
+      const { mail: _, ...feed } = model.feed;
+      const next = { ...model, feed };
+      // A response already in flight may reflect grants that just changed.
+      return refresh ? load(next, null) : { model: next };
+    },
     Retried: ({ source }) => (model.request ? { model } : load(model, source)),
     Loaded: ({ request, feed }) => {
       if (model.request !== request) return { model };
@@ -207,7 +215,15 @@ const listView = Submodel.defineView<
                 },
                 h,
               )
-            : h.empty,
+            : !loading && feedback.length === 0
+              ? empty(
+                  {
+                    title: "No recent activity",
+                    icon: outlineIcon(h, homeIconPaths),
+                  },
+                  h,
+                )
+              : h.empty,
           h.div(
             [h.Class("home-source-feedback")],
             [...(loading ? [spinner("Loading Home…", h)] : []), ...feedback],
