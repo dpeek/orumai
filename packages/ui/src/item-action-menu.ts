@@ -132,6 +132,7 @@ export const create = <Action extends string>() => {
         label: string;
         items: readonly DropdownMenu.Item<Action>[];
         alwaysShowTrigger?: boolean;
+        disabled?: boolean;
         toParentMessage: (message: Message) => ParentMessage;
       },
       h: HtmlBuilder<ParentMessage>,
@@ -172,6 +173,7 @@ export const create = <Action extends string>() => {
                 ? undefined
                 : stylex.props(styles.trigger).className,
               placement: "bottom-end",
+              disabled: props.disabled,
               items,
               itemClassName: stylex.props(styles.item).className,
               separateDestructive: true,

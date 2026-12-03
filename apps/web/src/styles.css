@@ -2117,8 +2117,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   gap: 1.75rem;
 }
 
-.settings-tag-actions,
-.settings-invitation-actions {
+.settings-tag-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
