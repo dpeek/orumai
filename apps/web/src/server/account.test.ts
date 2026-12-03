@@ -18,7 +18,6 @@ import {
 } from "../mail-settings-contract.ts";
 import { mailDatabase, scopeMailStore } from "./mailbox.ts";
 import { expect, it, vi } from "@effect/vitest";
-import type { CallToolResult } from "@modelcontextprotocol/server";
 import {
   cliLinkScopes,
   cliLoginPath,
@@ -59,7 +58,6 @@ import {
   FileDocument,
   fileDocumentApi,
   fileDocumentsApi,
-  filePath,
   fileNameHeader,
   filesApi,
   filesChanged,
@@ -126,8 +124,6 @@ import {
   mailReadScope,
   mailSendScope,
   mailTriageScope,
-  McpGrantList,
-  mcpGrantsPath,
   tasksReadScope,
   tasksWriteScope,
 } from "../mcp-access-contract.ts";
@@ -169,6 +165,7 @@ import {
 import { deviceLifetimeMillis, randomSecret } from "./bitwarden/tokens.ts";
 import { digest } from "./digest.ts";
 import { mcpOAuth } from "./mcp-oauth.ts";
+import { defaultMcpScopes, mcpRequest, setupMcp } from "./mcp-test-fixture.ts";
 import { mailPeople } from "./mail-people.ts";
 import worker from "./worker.ts";
 import {
@@ -3306,48 +3303,6 @@ it("unifies extension access and replaces only the specified legacy grants", asy
   );
 });
 
-const defaultMcpScopes = [
-  linksReadScope,
-  linksWriteScope,
-  tasksReadScope,
-  tasksWriteScope,
-];
-
-const mcpRequest = async (
-  request: Awaited<ReturnType<typeof setup>>["request"],
-  path: string,
-  token: string,
-  method: string,
-  params = {},
-) => {
-  const response = await request(path, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-      "mcp-protocol-version": "2025-06-18",
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  const body = await response.text();
-  expect(response.status, body).toBe(200);
-  const data = response.headers
-    .get("content-type")
-    ?.startsWith("text/event-stream")
-    ? body.match(/^data: (.+)$/m)?.[1]
-    : body;
-  return JSON.parse(data ?? "") as {
-    error?: { message: string };
-    result?: {
-      tools?: { name: string; annotations?: Record<string, boolean> }[];
-      structuredContent?: unknown;
-      content?: CallToolResult["content"];
-      isError?: boolean;
-    };
-  };
-};
-
 it("lets a dedicated runner claim opted-in tasks and report only the latest run over MCP", async () => {
   using sqlite = new Database(":memory:");
   const published: string[] = [];
@@ -3856,111 +3811,6 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     (await request(taskRunnerMcpPath, { headers: runner.headers })).status,
   ).toBe(401);
 });
-
-const setupMcp = async (
-  sqlite: Database,
-  bindings?: Parameters<typeof setup>[1],
-) => {
-  const fixture = await setup(sqlite, bindings);
-  const { call, request, signIn, cookies, origin } = fixture;
-  const session = cookies(await signIn(password));
-  const resource = `${origin}/mcp`;
-  const redirectUri = "http://127.0.0.1:52127/callback";
-  const form = (
-    path: string,
-    fields: Record<string, string>,
-    cookie?: string,
-  ) =>
-    request(path, {
-      method: "POST",
-      headers: { origin, ...(cookie ? { cookie } : {}) },
-      body: new URLSearchParams(fields),
-    });
-
-  const connect = async (scopes?: string[], browserSession = session) => {
-    const verifier = Base64Url.encode(
-      crypto.getRandomValues(new Uint8Array(32)),
-    );
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(verifier),
-    );
-    const authorization = new URLSearchParams({
-      response_type: "code",
-      client_id: codexClientId,
-      redirect_uri: redirectUri,
-      resource,
-      code_challenge_method: "S256",
-      code_challenge: Base64Url.encode(new Uint8Array(digest)),
-      ...(scopes === undefined ? {} : { scope: scopes.join(" ") }),
-    });
-    const start = await request(
-      `${mcpOAuth.paths.authorize}?${authorization}`,
-      { headers: { cookie: browserSession } },
-    );
-    expect(start.status).toBe(303);
-    const consentCookie = [browserSession, cookies(start)].join("; ");
-    const consent = await request(mcpOAuth.paths.authorize, {
-      headers: { cookie: consentCookie },
-    });
-    expect(consent.status).toBe(200);
-    const csrf = (await consent.text()).match(
-      /name="csrf" value="([^"]+)"/,
-    )?.[1];
-    expect(csrf).toBeDefined();
-    const approved = await form(
-      mcpOAuth.paths.authorize,
-      { decision: "approve", csrf: csrf! },
-      consentCookie,
-    );
-    expect(approved.status, await approved.clone().text()).toBe(303);
-    const code = new URL(
-      approved.headers.get("location") ?? "",
-    ).searchParams.get("code");
-    expect(code).toBeTruthy();
-    const issued = await form(mcpOAuth.paths.token, {
-      grant_type: "authorization_code",
-      client_id: codexClientId,
-      redirect_uri: redirectUri,
-      resource,
-      code: code!,
-      code_verifier: verifier,
-    });
-    expect(issued.status, await issued.clone().text()).toBe(200);
-    const grant = (await issued.json()) as {
-      access_token: string;
-      refresh_token: string;
-      scope: string;
-    };
-    expect(grant.scope).toBe((scopes ?? defaultMcpScopes).join(" "));
-    return grant;
-  };
-
-  const mcp = (token: string, method: string, params = {}) =>
-    mcpRequest(request, "/mcp", token, method, params);
-  const names = async (token: string) =>
-    (await mcp(token, "tools/list")).result?.tools
-      ?.map(({ name }) => name)
-      .sort();
-  const useTool = (token: string, name: string, args = {}) =>
-    mcp(token, "tools/call", { name, arguments: args });
-  const listGrants = async () => {
-    const response = await call(mcpGrantsPath, undefined, session);
-    expect(response.status).toBe(200);
-    return Schema.decodeUnknownSync(McpGrantList)(await response.json());
-  };
-  return {
-    ...fixture,
-    session,
-    origin,
-    resource,
-    form,
-    connect,
-    names,
-    useTool,
-    listGrants,
-  };
-};
 
 it("redeems pilot invitations once", async () => {
   using sqlite = new Database(":memory:");
@@ -5713,222 +5563,6 @@ it("sends and threads mail with a separate MCP grant and a durable request ID", 
     (await sendMail({ ...draft, requestId: "revoked-sender" })).result?.isError,
   ).toBe(true);
   expect(send).toHaveBeenCalledTimes(6);
-});
-
-it("searches account files and reads bounded content with only the Files scope", async () => {
-  using sqlite = new Database(":memory:");
-  const objects = new Map<string, Uint8Array<ArrayBuffer>>();
-  const buffer = vi.fn((bytes: Uint8Array<ArrayBuffer>) => bytes);
-  const get = vi.fn(
-    async (
-      key: string,
-      options?: { range: { offset: number; length: number } },
-    ) => {
-      const bytes = objects.get(key);
-      if (!bytes) return null;
-      const range = options?.range;
-      return {
-        size: bytes.byteLength,
-        body: new ReadableStream(),
-        bytes: async () =>
-          buffer(
-            range
-              ? bytes.subarray(range.offset, range.offset + range.length)
-              : bytes,
-          ),
-      };
-    },
-  );
-  const { call, request, origin, session, connect, names, useTool } =
-    await setupMcp(sqlite, {
-      FILE_UPLOADS: {
-        put: async (key: string, bytes: ArrayBuffer) => {
-          objects.set(key, new Uint8Array(bytes));
-          return { size: bytes.byteLength };
-        },
-        get,
-      } as unknown as WorkerEnv["FILE_UPLOADS"],
-    });
-  const token = (await connect([filesReadScope])).access_token;
-  expect(await names(token)).toEqual(["get_file", "search_files"]);
-  const defaultToken = (await connect()).access_token;
-  for (const name of ["get_file", "search_files"]) {
-    expect(await names(defaultToken)).not.toContain(name);
-    expect((await useTool(defaultToken, name, {})).error).toBeDefined();
-  }
-  const invoke = async (name: string, args = {}) => {
-    const reply = await useTool(token, name, args);
-    expect(reply.error).toBeUndefined();
-    expect(reply.result?.isError).toBeUndefined();
-    return reply.result!;
-  };
-  const headers = { cookie: session, origin, "x-effect-auth-csrf": "1" };
-  const upload = async (name: string, mediaType: string, body: BodyInit) => {
-    const response = await request(filesApi, {
-      method: "POST",
-      headers: {
-        ...headers,
-        [fileNameHeader]: encodeURIComponent(name),
-        "content-type": mediaType,
-      },
-      body,
-    });
-    expect(response.status).toBe(201);
-    return Schema.decodeUnknownSync(StoredFile)(await response.json());
-  };
-  const png = Uint8Array.fromBase64(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=",
-  );
-  const prefix = "x".repeat(32 * 1024 - 1);
-  const image = await upload("Budget.png", "application/octet-stream", png);
-  const notes = await upload("Budget%_notes.txt", "text/plain", "Total €42");
-  const long = await upload("long.md", "text/markdown", `${prefix}€ continued`);
-  const largeText = await upload(
-    "large.txt",
-    "text/plain",
-    "x".repeat(1024 * 1024 + 1),
-  );
-  const largePng = new Uint8Array(1024 * 1024 + 1);
-  largePng.set(png);
-  const largeImage = await upload("large.png", "image/png", largePng);
-  const pdf = await upload("report.pdf", "application/pdf", "%PDF-1.7");
-  const tag = Schema.decodeUnknownSync(Tag)(
-    await (await call(tagsApi, { name: "Receipts" }, session)).json(),
-  );
-  for (const file of [image, notes]) {
-    expect(
-      (
-        await request(fileApi(file.id), {
-          method: "PUT",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ revision: file.revision, tagIds: [tag.id] }),
-        })
-      ).status,
-    ).toBe(200);
-  }
-
-  const foreign = crypto.randomUUID();
-  sqlite.run(
-    "INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, ?)",
-    [crypto.randomUUID()],
-  );
-  sqlite.run(
-    "INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at) VALUES ('other', ?, 'file', 'Budget.png', ?, 30, 30)",
-    [foreign, crypto.randomUUID()],
-  );
-  sqlite.run(
-    "INSERT INTO files (account_id, item_id, media_type, size, preview_type) VALUES ('other', ?, 'image/png', ?, 'image/png')",
-    [foreign, png.byteLength],
-  );
-  objects.set(`other/${foreign}`, png);
-
-  // Verify the secondary ID order with tied timestamps.
-  sqlite.run("UPDATE items SET created_at = 30 WHERE id IN (?, ?)", [
-    image.id,
-    notes.id,
-  ]);
-  const summary = (file: StoredFile, tags: Tag[] = []) => ({
-    id: file.id,
-    name: file.name,
-    size: file.size,
-    mediaType: file.mediaType,
-    createdAt: tags.length ? 30 : file.createdAt,
-    url: new URL(filePath(file.id), origin).href,
-    tags,
-  });
-  const [first, second] = [image, notes].sort((a, b) =>
-    b.id.localeCompare(a.id),
-  );
-  const search = async (args: object) =>
-    (await invoke("search_files", args)).structuredContent;
-  expect(await search({ query: "budget" })).toEqual({
-    files: [summary(first!, [tag]), summary(second!, [tag])],
-    nextOffset: null,
-  });
-  expect(await search({ query: "%_NOTES", tag: " ＲＥＣＥＩＰＴＳ " })).toEqual(
-    {
-      files: [summary(notes, [tag])],
-      nextOffset: null,
-    },
-  );
-  expect(await search({ tag: "receipts", limit: 1 })).toEqual({
-    files: [summary(first!, [tag])],
-    nextOffset: 1,
-  });
-  expect(await search({ tag: "receipts", limit: 1, offset: 1 })).toEqual({
-    files: [summary(second!, [tag])],
-    nextOffset: null,
-  });
-  expect(await search({ tag: "unknown" })).toEqual({
-    files: [],
-    nextOffset: null,
-  });
-
-  const read = (file: StoredFile) =>
-    invoke("get_file", { id: file.id, includeContent: true });
-  expect(
-    (await invoke("get_file", { id: notes.id })).structuredContent,
-  ).toEqual({
-    file: summary(notes, [tag]),
-    contentStatus: "not_requested",
-  });
-  const missing = await useTool(token, "get_file", {
-    id: foreign,
-    includeContent: true,
-  });
-  expect(missing.result).toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "File not found." }],
-  });
-  for (const [file, status] of [
-    [pdf, "unsupported"],
-    [largeImage, "too_large"],
-    [largeText, "too_large"],
-  ] as const) {
-    const fallback = await read(file);
-    expect(fallback.structuredContent).toEqual({
-      file: summary(file),
-      contentStatus: status,
-    });
-    expect(fallback.content).toHaveLength(1);
-  }
-  expect(get).not.toHaveBeenCalled();
-  expect(buffer).not.toHaveBeenCalled();
-
-  const imageResponse = await read(image);
-  expect(imageResponse.structuredContent).toEqual({
-    file: summary(image, [tag]),
-    contentStatus: "complete",
-  });
-  expect(imageResponse.content?.at(-1)).toEqual({
-    type: "image",
-    mimeType: "image/png",
-    data: png.toBase64(),
-  });
-  const textResponse = await read(notes);
-  expect(textResponse.structuredContent).toMatchObject({
-    contentStatus: "complete",
-  });
-  expect(textResponse.content?.at(-1)).toEqual({
-    type: "text",
-    text: "Total €42",
-  });
-  const truncated = await read(long);
-  expect(truncated.structuredContent).toMatchObject({
-    contentStatus: "truncated",
-  });
-  expect(truncated.content?.at(-1)).toEqual({ type: "text", text: prefix });
-  expect(get).toHaveBeenLastCalledWith(`owner/${long.id}`, {
-    range: { offset: 0, length: 32 * 1024 },
-  });
-  expect(buffer.mock.lastCall?.[0].byteLength).toBe(32 * 1024);
-
-  objects.set(`owner/${image.id}`, largePng);
-  buffer.mockClear();
-  expect((await read(image)).structuredContent).toMatchObject({
-    contentStatus: "too_large",
-  });
-  expect(buffer).not.toHaveBeenCalled();
 });
 
 it("searches live contacts and filters mail conversations only with both grants", async () => {
