@@ -130,8 +130,18 @@ export function createWorkflow(options: {
   let active: Promise<WorkflowResult> | undefined;
   let slot: ReturnType<PublishQueue["request"]> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  let deadlineAt = 0;
   let fetched = false;
   let mainAdvances = 0;
+
+  const startDeadline = (remaining: number) => {
+    deadlineAt = performance.now() + remaining;
+    deadline = setTimeout(() => {
+      stopped.abort(
+        new Error("The runner timed out holding the publish slot."),
+      );
+    }, remaining);
+  };
 
   const releaseSlot = () => {
     clearTimeout(deadline);
@@ -222,11 +232,7 @@ export function createWorkflow(options: {
       try {
         if (slot.waiting) await options.waiting();
         await slot.enter(signal);
-        deadline = setTimeout(() => {
-          stopped.abort(
-            new Error("The runner timed out holding the publish slot."),
-          );
-        }, options.slotTimeoutMs ?? publishTimeoutMs);
+        startDeadline(options.slotTimeoutMs ?? publishTimeoutMs);
         await options.publishing();
       } catch (error) {
         releaseSlot();
@@ -383,7 +389,16 @@ export function createWorkflow(options: {
       return failure(
         "HEAD matches main. Commit the task changes before publishing.",
       );
-    await options.waitForProduction(upstream, signal);
+    // Time spent waiting for a production release is outside the verification
+    // budget, including when the preceding release needs a repair.
+    const remaining = Math.max(0, deadlineAt - performance.now());
+    clearTimeout(deadline);
+    try {
+      await options.waitForProduction(upstream, signal);
+    } finally {
+      if (!signal.aborted) startDeadline(remaining);
+    }
+    queue.assertAvailable();
     if ((await cleanHead()) !== sha)
       return failure(
         "HEAD changed before publishing. Verify the current commit.",

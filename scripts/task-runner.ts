@@ -17,7 +17,12 @@ import { githubRepository } from "./task-runner/git.ts";
 import { productionDeployer } from "./task-runner/production.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { TaskQueue } from "./task-runner/queue.ts";
-import { gitOrigin, resolveBunCache, runNext } from "./task-runner/run.ts";
+import {
+  gitOrigin,
+  recoverDeployment,
+  resolveBunCache,
+  runNext,
+} from "./task-runner/run.ts";
 import { configureBrowser, resolveBrowser } from "./task-runner/settings.ts";
 import { watchTaskQueue } from "./task-runner/watch-queue.ts";
 
@@ -235,6 +240,17 @@ async function main() {
         };
       },
       release: production.observe,
+      recover: (deployment, run, failure, recoverySignal) =>
+        withQueue((queue) =>
+          recoverDeployment(queue, deployment, run, failure, {
+            source,
+            directory,
+            bunCache,
+            signal: recoverySignal,
+            publishQueue,
+            deployPrivatePaths: production.privatePaths,
+          }),
+        ),
       complete: (id, revision) =>
         withQueue((queue) => queue.complete(id, revision)),
       report: (id, runId, update) =>

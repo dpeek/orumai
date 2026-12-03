@@ -10,8 +10,12 @@ export class PublishQueue {
     this.failure = new Error(reason);
   }
 
-  request() {
+  assertAvailable() {
     if (this.failure) throw this.failure;
+  }
+
+  request() {
+    this.assertAvailable();
     const { promise, resolve } = Promise.withResolvers<void>();
     const waiting = this.turns.length > 0;
     this.turns.push(resolve);
@@ -26,7 +30,7 @@ export class PublishQueue {
           signal.throwIfAborted();
           await promise;
           signal.throwIfAborted();
-          if (this.failure) throw this.failure;
+          this.assertAvailable();
         } finally {
           signal.removeEventListener("abort", wake);
         }

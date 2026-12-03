@@ -357,6 +357,22 @@ const exerciseWorkflow = () =>
       expect(await secondReadyToPush.promise).toBe(tracked);
       expect(await git(remote, "rev-parse", "main")).toBe(tracked);
 
+      const repair = createWorkflow({
+        ...workflowOptions,
+        queue: new PublishQueue(),
+        checking: async () => {},
+        working: async () => {},
+        preparePush: async () => async () => {},
+        trackPush: async () => {},
+      });
+      await Bun.write(join(repo, "release.txt"), "repair\n");
+      const fixed = await commit(repo, "Repair production");
+      expect(await repair.dispatch("fetch")).toMatchObject({ exitCode: 0 });
+      expect(await repair.dispatch("verify")).toMatchObject({ exitCode: 0 });
+      expect(await repair.dispatch("publish")).toMatchObject({ exitCode: 0 });
+      await repair.close();
+      expect(await git(remote, "rev-parse", "main")).toBe(fixed);
+
       confirmed = true;
       await watchDeployments({
         ...watch,
@@ -370,8 +386,15 @@ const exerciseWorkflow = () =>
       expect(phases.at(-1)).toBe("finished");
       expect(await readdir(join(root, "deployments"))).toEqual([]);
       secondSafeToPush.resolve();
-      expect(await secondPush).toMatchObject({ exitCode: 0 });
-      expect(await git(remote, "rev-parse", "main")).toBe(secondRebased);
+      expect((await secondPush).message).toContain(
+        "Push rejected. Fetch, rebase",
+      );
+      expect(await second.dispatch("fetch")).toMatchObject({ exitCode: 0 });
+      await git(secondRepo, "fetch", "origin");
+      await git(secondRepo, "rebase", "origin/main");
+      expect(await second.dispatch("verify")).toMatchObject({ exitCode: 0 });
+      expect(await second.dispatch("publish")).toMatchObject({ exitCode: 0 });
+      expect(await git(remote, "rev-parse", "main^")).toBe(fixed);
 
       await Bun.write(join(repo, "message.txt"), "another candidate\n");
       await commit(repo, "Another candidate");

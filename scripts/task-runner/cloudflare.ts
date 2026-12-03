@@ -32,6 +32,9 @@ export type ProductionDeployment = {
   readonly buildUrl: string | null;
   readonly conclusion: string | null;
   readonly reason?: string;
+  readonly diagnostic?: string;
+  readonly retrySafe?: boolean;
+  readonly repairAllowed?: boolean;
   readonly versionId?: string;
 };
 

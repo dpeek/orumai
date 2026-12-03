@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   preparePendingPush,
   savePendingDeployment,
+  trackImplementation,
   waitForDirectDeployments,
   watchDeployments,
 } from "./deployments.ts";
@@ -83,6 +84,204 @@ it("can publish another run while a deployment check is in flight", async () => 
     shutdown.abort();
     release.resolve();
     if (watcher) await Promise.allSettled([watcher]);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(["success", "failure"])(
+  "resumes the original session once and keeps other pushes waiting when the repair ends in %s",
+  async (conclusion) => {
+    const directory = await mkdtemp(join(tmpdir(), "orumai-repair-"));
+    const shutdown = new AbortController();
+    const signal = AbortSignal.any([
+      shutdown.signal,
+      AbortSignal.timeout(6_000),
+    ]);
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    const sessionId = crypto.randomUUID();
+    const revision = crypto.randomUUID();
+    const sha = "6".repeat(40);
+    const fixed = "7".repeat(40);
+    const run = join(directory, taskId);
+    await mkdir(join(run, "repo"), { recursive: true });
+    const candidate = {
+      taskId,
+      runId,
+      revision,
+      origin,
+      repository,
+      direct: true,
+    } as const;
+    await savePendingDeployment(directory, run, {
+      ...candidate,
+      sha,
+      sessionId,
+    });
+    const observed = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    const finishRepair = Promise.withResolvers<void>();
+    const releasingRepair = Promise.withResolvers<void>();
+    const checkHealth = Promise.withResolvers<void>();
+    const reports: TaskRunUpdate[] = [];
+    const implementationDone = trackImplementation(run);
+    let resumedCount = 0;
+    let ordinaryCanPublish = false;
+    const watch = watchDeployments({
+      directory,
+      origin,
+      repository,
+      signal,
+      implementationFinished: AbortSignal.abort(),
+      checks: () => async () => {
+        throw new Error("Unexpected legacy check");
+      },
+      release: async (candidate, _run, isRepair) => {
+        if (!isRepair) {
+          expect(candidate).toBe(sha);
+          observed.resolve();
+          return {
+            sha,
+            buildUrl: null,
+            conclusion: "failure",
+            diagnostic: "Test diagnostic.",
+          };
+        }
+        expect(candidate).toBe(fixed);
+        releasingRepair.resolve();
+        await checkHealth.promise;
+        return { sha: fixed, buildUrl: null, conclusion };
+      },
+      recover: async (deployment, recoveryRun, production) => {
+        resumedCount++;
+        expect(deployment).toMatchObject({ runId, sessionId, revision, sha });
+        expect(production.diagnostic).toBe("Test diagnostic.");
+        expect(recoveryRun).toBe(run);
+        expect(await readdir(run)).toContain("repo");
+        // The repair may publish despite the ordinary publisher's wait.
+        await waitForDirectDeployments(
+          directory,
+          origin,
+          repository,
+          signal,
+          run,
+        );
+        expect(ordinaryCanPublish).toBe(false);
+        resumed.resolve();
+        await finishRepair.promise;
+        const push = await preparePendingPush(directory, run, {
+          ...candidate,
+          sha: fixed,
+          repair: true,
+        });
+        await push(true);
+        return "Repaired the release.";
+      },
+      complete: async () => {
+        throw new Error("Expected an active run.");
+      },
+      report: async (_id, _run, update) => {
+        reports.push(update);
+        return "updated";
+      },
+    });
+    const nextPublish = waitForDirectDeployments(
+      directory,
+      origin,
+      repository,
+      signal,
+    ).then(() => {
+      ordinaryCanPublish = true;
+    });
+    try {
+      await Promise.race([observed.promise, watch]);
+      expect(resumedCount).toBe(0);
+      implementationDone();
+      await Promise.race([resumed.promise, watch]);
+      expect(reports.some(({ phase }) => phase === "finished")).toBe(false);
+      expect(ordinaryCanPublish).toBe(false);
+      finishRepair.resolve();
+      await Promise.race([releasingRepair.promise, watch]);
+      expect(ordinaryCanPublish).toBe(false);
+      checkHealth.resolve();
+      if (conclusion === "success") await watch;
+      else
+        await expect(watch).rejects.toThrow("A production deployment failed.");
+      await nextPublish;
+      expect(resumedCount).toBe(1);
+      expect(
+        reports.findLast(({ phase }) => phase === "finished"),
+      ).toMatchObject({
+        outcome: conclusion === "success" ? "deployed" : "deployment-failed",
+      });
+      expect((await readdir(run)).includes("repo")).toBe(
+        conclusion === "failure",
+      );
+    } finally {
+      shutdown.abort();
+      implementationDone();
+      finishRepair.resolve();
+      checkHealth.resolve();
+      await Promise.allSettled([watch, nextPublish]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it("tracks a repair push journaled before a restart without resuming the agent again", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "orumai-repair-restart-"));
+  try {
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    const run = join(directory, taskId);
+    await mkdir(run);
+    const original = {
+      taskId,
+      runId,
+      revision: crypto.randomUUID(),
+      origin,
+      repository,
+      direct: true,
+    } as const;
+    await savePendingDeployment(directory, run, {
+      ...original,
+      sha: "8".repeat(40),
+      sessionId: crypto.randomUUID(),
+      recovery: { reason: "Original deploy failed.", buildUrl: null },
+    });
+    const fixed = "9".repeat(40);
+    await savePendingDeployment(directory, run, {
+      ...original,
+      sha: fixed,
+      repair: true,
+    });
+    const release: string[] = [];
+    const outcomes: string[] = [];
+    await watchDeployments({
+      directory,
+      origin,
+      repository,
+      signal: AbortSignal.timeout(3_000),
+      implementationFinished: AbortSignal.abort(),
+      checks: () => async () => undefined,
+      release: async (sha) => {
+        release.push(sha);
+        return { sha, buildUrl: null, conclusion: "success" };
+      },
+      recover: async () => {
+        throw new Error("Recovery already ran before the restart.");
+      },
+      report: async (_task, _run, update) => {
+        if (update.phase === "finished") outcomes.push(update.outcome);
+        return "updated";
+      },
+      complete: async () => {
+        throw new Error("Expected an active run.");
+      },
+    });
+    expect(release).toEqual([fixed]);
+    expect(outcomes).toEqual(["deployed"]);
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

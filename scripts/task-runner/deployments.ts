@@ -30,11 +30,21 @@ const Deployment = Schema.Struct({
   activate: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
   direct: Schema.optionalKey(Schema.Literal(true)),
+  sessionId: Schema.optionalKey(ItemId),
+  repair: Schema.optionalKey(Schema.Literal(true)),
+  recovery: Schema.optionalKey(
+    Schema.Struct({
+      reason: Schema.String,
+      buildUrl: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 type Deployment = typeof Deployment.Type;
+export type Recovery = Deployment & { runId: string; sessionId: string };
 const deploymentTimeout = 30 * 60_000;
 const pollInterval = 10_000;
 const pushesInFlight = new Set<string>();
+const implementationRuns = new Set<string>();
 let changed = new AbortController();
 
 export function notifyDeploymentChange() {
@@ -42,8 +52,20 @@ export function notifyDeploymentChange() {
   changed = new AbortController();
 }
 
-const deploymentFile = (directory: string, run: string) =>
-  join(directory, "deployments", `${basename(run)}.json`);
+export function trackImplementation(run: string) {
+  implementationRuns.add(run);
+  return () => {
+    implementationRuns.delete(run);
+    notifyDeploymentChange();
+  };
+}
+
+const deploymentFile = (directory: string, run: string, repair = false) =>
+  join(
+    directory,
+    "deployments",
+    `${basename(run)}${repair ? ".repair" : ".json"}`,
+  );
 
 const pendingDeployments = (directory: string) =>
   readdir(join(directory, "deployments")).catch(
@@ -69,11 +91,14 @@ export async function waitForDirectDeployments(
   origin: string,
   repository: string,
   signal: AbortSignal,
+  exceptRun?: string,
 ) {
   while (true) {
     signal.throwIfAborted();
-    const candidates = (await pendingDeployments(directory)).filter((name) =>
-      name.endsWith(".json"),
+    const candidates = (await pendingDeployments(directory)).filter(
+      (name) =>
+        name.endsWith(".json") &&
+        (!exceptRun || name !== `${basename(exceptRun)}.json`),
     );
     const releases = await Promise.all(
       candidates.map((name) =>
@@ -100,17 +125,19 @@ export async function savePendingDeployment(
 ) {
   const pending = join(directory, "deployments");
   await mkdir(pending, { recursive: true, mode: 0o700 });
-  const file = deploymentFile(directory, run);
+  await writeDeployment(deploymentFile(directory, run, deployment.repair), {
+    ...deployment,
+    createdAt: Date.now(),
+  });
+}
+
+async function writeDeployment(file: string, deployment: Deployment) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`;
   try {
-    await writeFile(
-      temporary,
-      JSON.stringify({ ...deployment, createdAt: Date.now() }) + "\n",
-      {
-        mode: 0o600,
-        flag: "wx",
-      },
-    );
+    await writeFile(temporary, JSON.stringify(deployment) + "\n", {
+      mode: 0o600,
+      flag: "wx",
+    });
     await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true });
@@ -124,7 +151,7 @@ export async function preparePendingPush(
 ) {
   // Persist before sending the push. A restart can reconcile this candidate
   // if the process exited before it learned whether the push was accepted.
-  const file = deploymentFile(directory, run);
+  const file = deploymentFile(directory, run, deployment.repair);
   pushesInFlight.add(file);
   try {
     await savePendingDeployment(directory, run, {
@@ -152,7 +179,14 @@ export async function watchDeployments(options: {
   release?: (
     sha: string,
     run: string,
+    repair?: boolean,
   ) => Promise<ProductionDeployment | undefined>;
+  recover?: (
+    deployment: Recovery,
+    run: string,
+    failure: ProductionDeployment,
+    signal: AbortSignal,
+  ) => Promise<string>;
   complete: (
     taskId: string,
     revision: string,
@@ -168,7 +202,25 @@ export async function watchDeployments(options: {
   const pending = join(directory, "deployments");
   const reported = new Map<string, string>();
   const activated = new Set<string>();
+  const stopRecoveries = new AbortController();
+  const recoverySignal = AbortSignal.any([signal, stopRecoveries.signal]);
+  const recoveries = new Map<
+    string,
+    {
+      done: Promise<void>;
+      reason?: string;
+    }
+  >();
   let failed = false;
+
+  await using recoveryLifetime = {
+    async [Symbol.asyncDispose]() {
+      stopRecoveries.abort();
+      await Promise.allSettled(
+        [...recoveries.values()].map(({ done }) => done),
+      );
+    },
+  };
 
   while (!signal.aborted) {
     // Read this before scanning. A finishing implementation can add a file
@@ -197,9 +249,40 @@ export async function watchDeployments(options: {
       let production: ProductionDeployment | undefined;
       let reason: string | undefined;
       try {
-        production = deployment.direct
-          ? await options.release?.(sha, run)
-          : await check(sha);
+        if (deployment.recovery && runId) {
+          const recovery = recoveries.get(name);
+          if (recovery && recovery.reason === undefined) {
+            await options.report(taskId, runId, {
+              phase: "heartbeat",
+              activePhase: "deployment",
+              ...(deployment.recovery.buildUrl
+                ? { deploymentUrl: deployment.recovery.buildUrl }
+                : {}),
+            });
+            waiting = true;
+            continue;
+          }
+          const repair = deploymentFile(directory, run, true);
+          if (await readDeployment(repair)) {
+            await rename(repair, file);
+            recoveries.delete(name);
+            activated.delete(name);
+            reported.delete(name);
+            notifyDeploymentChange();
+            waiting = true;
+            continue;
+          }
+          production = {
+            sha,
+            conclusion: "failure",
+            buildUrl: deployment.recovery.buildUrl,
+            reason: `${deployment.recovery.reason} ${recovery?.reason ?? "Agent recovery was interrupted. See the recovery log."}`,
+          };
+        } else {
+          production = deployment.direct
+            ? await options.release?.(sha, run, deployment.repair)
+            : await check(sha);
+        }
       } catch (error) {
         reason = error instanceof Error ? error.message : String(error);
       }
@@ -214,6 +297,16 @@ export async function watchDeployments(options: {
             ...(deployment.summary ? { summary: deployment.summary } : {}),
           });
           activated.add(name);
+        }
+        if (production?.conclusion && implementationRuns.has(run)) {
+          if (runId)
+            await options.report(taskId, runId, {
+              phase: "heartbeat",
+              activePhase: "deployment",
+              deploymentUrl,
+            });
+          waiting = true;
+          continue;
         }
         if (production?.conclusion === "success") {
           const status = runId
@@ -237,6 +330,13 @@ export async function watchDeployments(options: {
             },
           );
           await rm(file);
+          if (deployment.direct) {
+            await Promise.allSettled(
+              ["repo", "upstream.git"].map((path) =>
+                rm(join(run, path), { recursive: true, force: true }),
+              ),
+            );
+          }
           reported.delete(name);
           activated.delete(name);
           continue;
@@ -245,6 +345,56 @@ export async function watchDeployments(options: {
           reason =
             production.reason ??
             `Cloudflare reported ${production.conclusion}.`;
+        if (
+          production?.conclusion === "failure" &&
+          deployment.direct &&
+          !deployment.repair &&
+          !deployment.recovery &&
+          runId &&
+          deployment.sessionId &&
+          options.recover
+        ) {
+          const status = await options.report(taskId, runId, {
+            phase: "heartbeat",
+            activePhase: "deployment",
+            reason: "Deployment failed. The original agent is investigating.",
+            deploymentUrl,
+          });
+          if (status !== "stale") {
+            await record("deployment-recovery-started", { reason });
+            await writeDeployment(file, {
+              ...deployment,
+              recovery: {
+                reason: reason ?? "Deployment failed.",
+                buildUrl: production.buildUrl,
+              },
+            });
+            const recovery = {
+              done: Promise.resolve(),
+              reason: undefined as string | undefined,
+            };
+            recoveries.set(name, recovery);
+            recovery.done = options
+              .recover(
+                { ...deployment, runId, sessionId: deployment.sessionId },
+                run,
+                production,
+                recoverySignal,
+              )
+              .then(
+                (result) => {
+                  recovery.reason = result;
+                },
+                () => {
+                  recovery.reason =
+                    "The original agent could not be resumed. See the recovery log.";
+                },
+              )
+              .finally(notifyDeploymentChange);
+            waiting = true;
+            continue;
+          }
+        }
         if (timeout || (runId && production?.conclusion)) {
           const status = runId
             ? await options.report(taskId, runId, {
@@ -268,6 +418,7 @@ export async function watchDeployments(options: {
             failed = true;
           }
           await rm(file);
+          recoveries.delete(name);
           reported.delete(name);
           activated.delete(name);
           continue;

@@ -34,11 +34,28 @@ const Release = Schema.fromJsonString(
       status: Schema.Literal("success"),
       versionId: Schema.String,
     }),
-    Schema.Struct({ status: Schema.Literal("failure"), reason: Schema.String }),
+    Schema.Struct({
+      status: Schema.Literal("failure"),
+      reason: Schema.String,
+      diagnostic: Schema.optionalKey(Schema.String),
+      retrySafe: Schema.optionalKey(Schema.Boolean),
+      repairAllowed: Schema.optionalKey(Schema.Boolean),
+    }),
   ]),
 );
 type Release = typeof Release.Type;
 type ReleaseResult = Exclude<Release, { status: "applying" }>;
+
+class ReleaseError extends Error {
+  constructor(
+    message: string,
+    readonly diagnostic: string,
+    readonly retrySafe: boolean,
+    readonly repairAllowed: boolean,
+  ) {
+    super(message);
+  }
+}
 
 const readHealth = async (signal: AbortSignal) => {
   const response = await fetch(new URL("/api/health", defaultServerUrl), {
@@ -116,16 +133,19 @@ export async function productionDeployer(options: {
     ]);
     const checkout = await mkdtemp(join(pending, "checkout-"));
     const logPath = join(run, "deploy.log");
-    const log = await open(logPath, "a", 0o600).catch(
+    const log = await open(logPath, "a+", 0o600).catch(
       async (error: unknown) => {
         await rm(checkout, { recursive: true, force: true });
         throw error;
       },
     );
+    let applying = false;
+    let applied = false;
     try {
       const command = async (label: string, args: string[], env = bunEnv) => {
         attemptSignal.throwIfAborted();
         await log.write(`\n[${sha}] ${label}\n`);
+        const start = (await log.stat()).size;
         const child = Bun.spawn([process.execPath, ...args], {
           cwd: checkout,
           env,
@@ -136,7 +156,34 @@ export async function productionDeployer(options: {
         });
         const exit = await waitForProcessGroup(child, attemptSignal);
         attemptSignal.throwIfAborted();
-        if (exit !== 0) throw new Error(`${label} exited with code ${exit}.`);
+        if (exit !== 0) {
+          const end = (await log.stat()).size;
+          const output = Buffer.alloc(
+            Math.min(Math.max(0, end - start), 4_000),
+          );
+          await log.read(output, 0, output.length, end - output.length);
+          const plain = output
+            .toString()
+            .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+          const message = `${label} exited with code ${exit}.`;
+          // Privileged output can contain resource bindings and secrets. Pass
+          // fixed diagnostic categories instead of raw Alchemy output.
+          const category = /rate.limit|too many requests|\b429\b/i.test(plain)
+            ? "Cloudflare rate limiting was reported."
+            : /unauthori[sz]ed|forbidden|\b40[13]\b/i.test(plain)
+              ? "Cloudflare authentication or authorization failed."
+              : /migrat/i.test(plain)
+                ? "Alchemy output mentions a migration."
+                : /asset|bundle/i.test(plain)
+                  ? "Alchemy output mentions assets or bundling."
+                  : "Review the release configuration and code for this phase.";
+          throw new ReleaseError(
+            message,
+            applying ? `${message} ${category}` : `${message}\n${plain}`,
+            !applying,
+            true,
+          );
+        }
       };
       await git(
         checkout,
@@ -160,8 +207,10 @@ export async function productionDeployer(options: {
           ["rev-parse", "refs/remotes/origin/main"],
           attemptSignal,
         )) !== sha
-      )
-        throw new Error(`Origin/main is no longer at ${sha}.`);
+      ) {
+        const message = `Origin/main is no longer at ${sha}.`;
+        throw new ReleaseError(message, message, false, true);
+      }
       await git(
         checkout,
         ["checkout", "--quiet", "--detach", sha],
@@ -194,11 +243,12 @@ export async function productionDeployer(options: {
         ))
       )
         throw new Error(`Release preparation changed the checkout of ${sha}.`);
-      if ((await readMain(attemptSignal)) !== sha)
-        throw new Error(
-          `Origin/main advanced during release preparation for ${sha}.`,
-        );
+      if ((await readMain(attemptSignal)) !== sha) {
+        const message = `Origin/main advanced during release preparation for ${sha}.`;
+        throw new ReleaseError(message, message, false, true);
+      }
       await beforeApply();
+      applying = true;
       await command(
         "Deploy through Alchemy",
         [
@@ -216,11 +266,27 @@ export async function productionDeployer(options: {
           ORUMAI_RELEASE_SHA: sha,
         },
       );
+      applied = true;
       const versionId = await waitForHealth(sha, attemptSignal);
       await log.write(
         `\nProduction is serving ${sha} (Worker version ${versionId}).\n`,
       );
       return versionId;
+    } catch (error) {
+      if (error instanceof ReleaseError || signal.aborted) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      const health = applying
+        ? await readHealth(signal).catch(() => undefined)
+        : undefined;
+      const diagnostic = applying
+        ? `${applied ? "Alchemy finished but the health check did not confirm the release." : "Alchemy did not return a confirmed result."} ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`
+        : `Release preparation failed before Alchemy applied changes for ${sha}.`;
+      throw new ReleaseError(
+        message,
+        diagnostic,
+        !applying,
+        !applying || applied,
+      );
     } finally {
       await log.close();
       await rm(checkout, { recursive: true, force: true });
@@ -247,13 +313,20 @@ export async function productionDeployer(options: {
       result = {
         status: "failure",
         reason: `${error instanceof Error ? error.message : String(error)} See ${join(run, "deploy.log")}.`,
+        ...(error instanceof ReleaseError
+          ? {
+              diagnostic: error.diagnostic,
+              retrySafe: error.retrySafe,
+              repairAllowed: error.repairAllowed,
+            }
+          : {}),
       };
     }
     await save(result);
   }
 
   let active: Promise<void> | undefined;
-  let failedReceipt: { sha: string; reason: string } | undefined;
+  let failedReceipt: { file: string; reason: string } | undefined;
   return {
     privatePaths: [envFile, alchemyHome, pending],
     deployMain: async () => {
@@ -265,15 +338,19 @@ export async function productionDeployer(options: {
     async observe(
       sha: string,
       run: string,
+      repair?: boolean,
     ): Promise<ProductionDeployment | undefined> {
-      if (failedReceipt?.sha === sha)
+      const file = join(
+        pending,
+        `${basename(run)}${repair ? ".repair" : ""}.release`,
+      );
+      if (failedReceipt?.file === file)
         return {
           sha,
           buildUrl: deploymentsUrl,
           conclusion: "failure",
           reason: failedReceipt.reason,
         };
-      const file = join(pending, `${basename(run)}.release`);
       const json = await readFile(file, "utf8").catch(
         (error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
@@ -295,6 +372,9 @@ export async function productionDeployer(options: {
             conclusion: "failure",
             buildUrl: deploymentsUrl,
             reason: receipt.reason,
+            diagnostic: receipt.diagnostic,
+            retrySafe: receipt.retrySafe,
+            repairAllowed: receipt.repairAllowed,
           };
         if (active) return;
         const health = await readHealth(signal).catch(() => undefined);
@@ -303,13 +383,14 @@ export async function productionDeployer(options: {
           conclusion: "failure",
           buildUrl: deploymentsUrl,
           reason: `Alchemy was interrupted. ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."} See ${join(run, "deploy.log")} and use --deploy-main to reconcile the release.`,
+          diagnostic: `Alchemy was interrupted. ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`,
         };
       }
       if (!active) {
         active = release(sha, run, file)
           .catch(() => {
             failedReceipt = {
-              sha,
+              file,
               reason: `Could not save the production release receipt for ${sha}. See ${join(run, "deploy.log")}.`,
             };
           })
