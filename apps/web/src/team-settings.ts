@@ -21,6 +21,7 @@ import {
   TeamDetail,
   TeamId,
   teamInvitationsApi,
+  teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
   teamNameLimit,
@@ -45,6 +46,7 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(TeamId),
   value: Schema.String,
   error: Schema.NullOr(Schema.String),
+  inviteEmailError: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.String),
   removing: Schema.NullOr(Member),
   dialog: Dialog.Model,
@@ -57,6 +59,7 @@ export const initial: Model = {
   request: null,
   value: "",
   error: null,
+  inviteEmailError: null,
   status: null,
   removing: null,
   dialog: Dialog.init({ id: "remove-team-member" }),
@@ -74,6 +77,11 @@ export const Message = defineMessageUnion({
   Loaded: { request: TeamId, data: ViewData },
   Saved: { request: TeamId, action: Action },
   Failed: { request: TeamId, error: Schema.String, loading: Schema.Boolean },
+  InviteRecipientUnavailable: {
+    request: TeamId,
+    email: Schema.String,
+    error: Schema.String,
+  },
   Focused: {},
 });
 type Message = typeof Message.Type;
@@ -88,7 +96,10 @@ const foldDialog = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
-const responseError = Schema.Struct({ error: Schema.String });
+const responseError = Schema.Struct({
+  error: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+});
 const failed = "Could not connect to Teams. Try again.";
 const load = Command.define("LoadTeams", {
   args: { request: TeamId, teamId: Resource },
@@ -118,7 +129,7 @@ const load = Command.define("LoadTeams", {
 
 const save = Command.define("SaveTeamSettings", {
   args: { request: TeamId, action: Action },
-  messages: [Message.Saved, Message.Failed],
+  messages: [Message.Saved, Message.Failed, Message.InviteRecipientUnavailable],
   execute: ({ request, action }) =>
     Effect.tryPromise(async (signal) => {
       const [url, body] = Action.match<readonly [string, object?]>(action, {
@@ -137,12 +148,20 @@ const save = Command.define("SaveTeamSettings", {
         signal,
       });
       if (response.ok) return Message.Saved({ request, action });
-      return Message.Failed({
-        request,
-        loading: false,
-        error: Schema.decodeUnknownSync(responseError)(await response.json())
-          .error,
-      });
+      const { error, code } = Schema.decodeUnknownSync(responseError)(
+        await response.json(),
+      );
+      if (
+        action._tag === "Invite" &&
+        response.status === 404 &&
+        code === teamInviteRecipientUnavailable
+      )
+        return Message.InviteRecipientUnavailable({
+          request,
+          email: action.email,
+          error,
+        });
+      return Message.Failed({ request, loading: false, error });
     }).pipe(
       Effect.orElseSucceed(() =>
         Message.Failed({ request, error: failed, loading: false }),
@@ -175,7 +194,14 @@ const submit = (
 ): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
-    model: { ...model, request, error: null, status: null },
+    model: {
+      ...model,
+      request,
+      error: null,
+      inviteEmailError:
+        action._tag === "Invite" ? null : model.inviteEmailError,
+      status: null,
+    },
     commands: [save({ request, action })],
   };
 };
@@ -202,7 +228,13 @@ export const update = (
     Requested: ({ teamId }) =>
       model.request ? { model } : reload(model, teamId),
     Changed: ({ value }) => ({
-      model: { ...model, value, error: null, status: null },
+      model: {
+        ...model,
+        value,
+        error: null,
+        inviteEmailError: null,
+        status: null,
+      },
     }),
     Submitted: () => {
       if (model.request || !model.data || model.removing) return { model };
@@ -284,6 +316,13 @@ export const update = (
         request: null,
       },
     }),
+    InviteRecipientUnavailable: ({ email, error }) => ({
+      model: {
+        ...model,
+        inviteEmailError: model.value === email ? error : null,
+        request: null,
+      },
+    }),
     Saved: ({ action }) => {
       const next: Model = {
         ...model,
@@ -306,8 +345,15 @@ export const update = (
   });
 };
 
-const form = (model: Model, invite: boolean, h: HtmlBuilder<Message>) =>
-  h.form(
+const inviteEmailErrorId = "team-invite-email-error";
+
+const form = (
+  model: Model,
+  h: HtmlBuilder<Message>,
+  invite?: { canInviteAccounts: boolean },
+) => {
+  const error = invite ? model.inviteEmailError : null;
+  return h.form(
     [h.Class("settings-team-form"), h.OnSubmit(Message.Submitted())],
     [
       field(
@@ -322,6 +368,9 @@ const form = (model: Model, invite: boolean, h: HtmlBuilder<Message>) =>
             h.Readonly(model.request !== null),
             h.Value(model.value),
             h.OnInput((value) => Message.Changed({ value })),
+            ...(error
+              ? [h.AriaInvalid(true), h.AriaDescribedBy(inviteEmailErrorId)]
+              : []),
           ],
           h,
         ),
@@ -336,8 +385,29 @@ const form = (model: Model, invite: boolean, h: HtmlBuilder<Message>) =>
         },
         h,
       ),
+      invite
+        ? alert(
+            {
+              message:
+                error && !invite.canInviteAccounts
+                  ? `${error} Ask the instance owner to send an account invitation.`
+                  : error,
+              severity: "error",
+              announcement: "alert",
+              messageId: inviteEmailErrorId,
+              action: invite.canInviteAccounts
+                ? h.a(
+                    [h.Href(settingsSectionPath("invitations"))],
+                    ["Open Settings → Invitations"],
+                  )
+                : undefined,
+            },
+            h,
+          )
+        : h.empty,
     ],
   );
+};
 
 const teamListView = (
   data: typeof TeamList.Type,
@@ -368,7 +438,7 @@ const teamListView = (
             h,
           )
         : h.p([], ["You don’t belong to any teams yet."]),
-      form(model, false, h),
+      form(model, h),
     ],
   ),
   h.section(
@@ -457,6 +527,7 @@ const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
 const teamDetailView = (
   data: typeof TeamDetail.Type,
   model: Model,
+  canInviteAccounts: boolean,
   h: HtmlBuilder<Message>,
 ) => [
   h.section(
@@ -479,13 +550,7 @@ const teamDetailView = (
           [h.Class("settings-section")],
           [
             h.h2([], ["Invite a member"]),
-            form(model, true, h),
-            h.p(
-              [],
-              [
-                "Use an existing Orumai account’s sign-in email. For a new account, ask an Orumai admin to send an account invitation from Settings → Admin.",
-              ],
-            ),
+            form(model, h, { canInviteAccounts }),
           ],
         ),
         h.section(
@@ -552,7 +617,11 @@ const teamDetailView = (
     : []),
 ];
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
+export const view = Submodel.defineView<
+  Model,
+  Message,
+  { canInviteAccounts: boolean }
+>((model, { canInviteAccounts }, h) =>
   h.div(
     [h.Class("settings-teams")],
     [
@@ -589,7 +658,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
       ...(model.data
         ? "teams" in model.data
           ? teamListView(model.data, model, h)
-          : teamDetailView(model.data, model, h)
+          : teamDetailView(model.data, model, canInviteAccounts, h)
         : model.request
           ? [
               h.div(

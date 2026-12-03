@@ -9,6 +9,7 @@ import {
   TeamDetail,
   TeamId,
   teamInvitationsApi,
+  teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
   teamsApi,
@@ -201,9 +202,12 @@ export const teamRoutes = (
         .first<{ id: string }>(),
     );
     if (!recipient)
-      return yield* jsonError(
-        404,
-        "No active Orumai account uses that sign-in email.",
+      return yield* HttpServerResponse.json(
+        {
+          error: "No active Orumai account uses that sign-in email.",
+          code: teamInviteRecipientUnavailable,
+        },
+        { status: 404, headers: privateHeaders },
       );
     if (recipient.id === accountId)
       return yield* jsonError(409, "You already own this team.");

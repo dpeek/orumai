@@ -18,6 +18,8 @@ export const CreateTeam = Schema.Struct({
   ),
 });
 export const InviteTeamMember = InviteAccount;
+export const teamInviteRecipientUnavailable =
+  "team-invite-recipient-unavailable";
 
 const Team = Schema.Struct({
   id: TeamId,

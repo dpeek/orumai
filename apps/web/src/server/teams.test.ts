@@ -25,6 +25,7 @@ import {
   teamApi,
   TeamDetail,
   teamInvitationsApi,
+  teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
   teamsApi,
@@ -143,16 +144,37 @@ it("scopes invitations and team ownership to each account and preserves private 
 
   const invite = (id: string, email: string, cookie: string) =>
     call(teamInvitationsApi(id), { email }, cookie);
-  expect((await invite(first.id, "missing@example.net", owner)).status).toBe(
-    404,
-  );
-  expect((await invite(first.id, email, owner)).status).toBe(409);
-  expect((await invite(second.id, other.address, owner)).status).toBe(404);
+  const inactiveEmail = "inactive@example.net";
+  expect(
+    (await call(invitationsPath, { email: inactiveEmail }, owner)).status,
+  ).toBe(201);
+  for (const address of ["missing@example.net", inactiveEmail]) {
+    const response = await invite(first.id, address, owner);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: "No active Orumai account uses that sign-in email.",
+      code: teamInviteRecipientUnavailable,
+    });
+  }
+  const selfInvite = await invite(first.id, email, owner);
+  expect(selfInvite.status).toBe(409);
+  expect(await selfInvite.json()).toEqual({
+    error: "You already own this team.",
+  });
+  const missingTeam = await invite(second.id, other.address, owner);
+  expect(missingTeam.status).toBe(404);
+  expect(await missingTeam.json()).toEqual({ error: "Team not found." });
   const duplicates = await Promise.all([
     invite(first.id, pilot.address.toUpperCase(), owner),
     invite(first.id, pilot.address, owner),
   ]);
   expect(duplicates.map(({ status }) => status).sort()).toEqual([201, 409]);
+  expect(await duplicates.find(({ status }) => status === 409)!.json()).toEqual(
+    {
+      error:
+        "This account is already a member, has a pending invitation, or no longer uses that email.",
+    },
+  );
   expect(await detail(first.id, owner)).toMatchObject({
     members: [{ email, role: "owner" }],
     invitations: [{ email: pilot.address }],

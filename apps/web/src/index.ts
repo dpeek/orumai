@@ -2695,6 +2695,9 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         slotId: "team-settings",
         view: TeamSettings.view,
         model: model.teamSettings,
+        viewInputs: {
+          canInviteAccounts: canAccessSettings("invitations", owner),
+        },
         toParentMessage: toTeamSettingsMessage,
       }),
     ],

@@ -2141,6 +2141,10 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   gap: 0.5rem;
 }
 
+.settings-team-form > [data-slot="alert"] {
+  grid-column: 1 / -1;
+}
+
 .settings-invitation-sections {
   display: grid;
   gap: 1.75rem;
