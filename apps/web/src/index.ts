@@ -110,6 +110,7 @@ import {
 } from "./vault-session.ts";
 import {
   creationDialogId,
+  isWorkspaceSplit,
   screenHeader,
   screenHeaderBack,
   workspace,
@@ -2388,7 +2389,7 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
     : "account";
   const navigation = settingsNavigation(section, owner, h);
   const users = section === "users" ? model.userSettings : null;
-  const split = users !== null && UserSettings.isSplitView(users);
+  const split = users !== null && isWorkspaceSplit(users.layout);
   const usersListVisible = users === null || UserSettings.isListVisible(users);
   const user = users === null ? undefined : UserSettings.selectedUser(users);
   const content = {

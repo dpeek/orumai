@@ -47,9 +47,12 @@ import { contactImage } from "./contact-image.ts";
 import { Action, ContactUndo, Notification } from "./notifications.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
 import {
+  isWorkspaceSplit,
   readWorkspaceLayout,
+  SaveWorkspaceSplitView,
   workspaceDrawerMedia,
   WorkspaceLayout,
+  workspaceLayoutMessages,
 } from "./workspace.ts";
 
 export const dialogId = "person-profile-dialog";
@@ -175,9 +178,8 @@ export const Message = defineMessageUnion({
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
   VisitedDirectory: { id: ContactsRoute.fields.id, refresh: Schema.Boolean },
-  ChangedDirectoryLayoutWidth: { wide: Schema.Boolean },
+  ...workspaceLayoutMessages,
   ToggledDirectorySplitView: {},
-  FinishedSavingDirectorySplitView: {},
   RetriedDirectory: {},
   LoadedDirectory: { request: Schema.String, ...PeopleList.fields },
   DirectoryFailed: { request: Schema.String },
@@ -243,10 +245,8 @@ export const displayName = (person: Person) =>
   (person.self ? "Your profile" : primaryEmail(person) || "Unnamed contact");
 
 type Directory = Model["directory"];
-export const isDirectorySplitView = ({ layout }: Directory) =>
-  layout.wide && layout.split;
 export const isDirectoryListVisible = (directory: Directory) =>
-  directory.selected === null || isDirectorySplitView(directory);
+  directory.selected === null || isWorkspaceSplit(directory.layout);
 
 const names = new Intl.Collator(undefined, { sensitivity: "base" });
 const compareContacts = (first: Person, second: Person) =>
@@ -404,16 +404,6 @@ const MutateContact = Command.define("MutateContact", {
         return Message.ContactMutationFailed({ request, error, status: 0 });
       }
     }),
-});
-
-const SaveSplitView = Command.define("SaveContactsSplitView", {
-  args: { split: Schema.Boolean },
-  messages: [Message.FinishedSavingDirectorySplitView],
-  execute: ({ split }) =>
-    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
-      Effect.ignore,
-      Effect.as(Message.FinishedSavingDirectorySplitView()),
-    ),
 });
 
 const FocusDirectory = Command.define("FocusPeopleDirectory", {
@@ -991,7 +981,7 @@ export const update = (
         };
       },
       SessionExpired: () => ({ model }),
-      ChangedDirectoryLayoutWidth: ({ wide }) => ({
+      ChangedLayoutWidth: ({ wide }) => ({
         model:
           directory.layout.wide === wide
             ? model
@@ -1003,7 +993,7 @@ export const update = (
         const split = !directory.layout.split;
         return {
           model: withDirectoryLayout(model, { ...directory.layout, split }),
-          commands: [SaveSplitView({ split })],
+          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
           ...(!split && directory.selected
             ? {
                 outMessage: OutMessage.OpenDirectory({
@@ -1016,7 +1006,7 @@ export const update = (
             : {}),
         };
       },
-      FinishedSavingDirectorySplitView: () => ({ model }),
+      FinishedSavingSplitView: () => ({ model }),
       VisitedDirectory: ({ id, refresh }) => {
         const edit =
           !refresh && directory.edit?.id === id ? directory.edit : null;

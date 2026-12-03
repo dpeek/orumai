@@ -8,7 +8,7 @@ import {
   nativeSelect,
   spinner,
 } from "@orumai/ui";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
@@ -29,9 +29,12 @@ import {
 import { profileAvatar } from "./people.ts";
 import { userSettingsPath } from "./settings-route.ts";
 import {
+  isWorkspaceSplit,
   readWorkspaceLayout,
-  watchWorkspaceWidth,
+  SaveWorkspaceSplitView,
+  WatchWorkspaceWidth,
   WorkspaceLayout,
+  workspaceLayoutMessages,
 } from "./workspace.ts";
 
 const splitViewKey = "orumai-users-split-view";
@@ -78,9 +81,8 @@ export const init = (): Model => ({
   layout: readWorkspaceLayout(splitViewKey),
 });
 
-export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
 export const isListVisible = (model: Model) =>
-  model.selectedId === null || isSplitView(model);
+  model.selectedId === null || isWorkspaceSplit(model.layout);
 export const selectedUser = (model: Model) =>
   model.users?.find(({ id }) => id === model.selectedId);
 
@@ -88,9 +90,8 @@ export const Message = defineMessageUnion({
   Opened: { id: Schema.NullOr(Schema.String) },
   Requested: {},
   Left: {},
-  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  SavedSplitView: {},
   RetriedAssignments: {},
   ChoseMailbox: { id: Schema.String },
   AddedMailbox: {},
@@ -263,16 +264,6 @@ const mutateGrant = (
   };
 };
 
-const SaveSplitView = Command.define("SaveUsersSplitView", {
-  args: { split: Schema.Boolean },
-  messages: [Message.SavedSplitView],
-  execute: ({ split }) =>
-    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
-      Effect.ignore,
-      Effect.as(Message.SavedSplitView()),
-    ),
-});
-
 const FocusList = Command.define("FocusPlatformUsersList", {
   args: { id: Schema.String },
   messages: [Message.Focused],
@@ -370,10 +361,10 @@ export const update = (
       const split = !model.layout.split;
       return {
         model: { ...model, layout: { ...model.layout, split } },
-        commands: [SaveSplitView({ split })],
+        commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
       };
     },
-    SavedSplitView: () => ({ model }),
+    FinishedSavingSplitView: () => ({ model }),
     RetriedAssignments: () =>
       model.selectedId && model.assignmentError && !model.assignmentRequest
         ? requestAssignments(model, model.selectedId)
@@ -720,14 +711,6 @@ const userStatus = (user: (typeof PlatformUsers.Type)[number]) => {
   return user.id === instanceOwnerId ? `Owner · ${status}` : status;
 };
 
-const WatchLayout = Mount.defineStream("WatchUsersLayout", {
-  messages: [Message.ChangedLayoutWidth],
-  execute: () =>
-    watchWorkspaceWidth().pipe(
-      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
-    ),
-});
-
 const FocusOpenedDetail = Mount.define("FocusOpenedUserDetail", {
   messages: [Message.Mounted],
   execute: ({ element }) =>
@@ -778,7 +761,7 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
       h.AriaLabel("Users"),
       h.Tabindex(-1),
       h.Inert(!isListVisible(model)),
-      h.OnMount(WatchLayout()),
+      h.OnMount(WatchWorkspaceWidth()),
     ],
     [
       h.div(

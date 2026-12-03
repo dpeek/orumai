@@ -57,7 +57,13 @@ import {
   taskListFilters,
   toggleFilter,
 } from "./tasks-filters.ts";
-import { readWorkspaceLayout, WorkspaceLayout } from "./workspace.ts";
+import {
+  isWorkspaceSplit,
+  readWorkspaceLayout,
+  SaveWorkspaceSplitView,
+  WorkspaceLayout,
+  workspaceLayoutMessages,
+} from "./workspace.ts";
 
 const Draft = Schema.Struct({
   ...TaskFields.fields,
@@ -211,15 +217,13 @@ export const init = (): Model => ({
   layout: readWorkspaceLayout(splitViewKey),
 });
 
-export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
 export const isListVisible = (model: Model) =>
-  model.selectedId === null || isSplitView(model);
+  model.selectedId === null || isWorkspaceSplit(model.layout);
 
 export const Message = defineMessageUnion({
   Opened: { ...TaskRoute.fields, refresh: Schema.Boolean },
-  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  FinishedSavingSplitView: {},
   GotFolderSheetMessage: { message: Sheet.Message },
   GotAttachmentsMessage: { message: Attachments.Message },
   CompletedAssigneeAvatarImageMount: {},
@@ -417,16 +421,6 @@ const FocusFilterTrigger = Command.define("FocusTaskFilterTrigger", {
   execute: focus(`#${Popover.buttonId(filterPopover.id)}`, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
-});
-
-const SaveSplitView = Command.define("SaveTaskSplitView", {
-  args: { split: Schema.Boolean },
-  messages: [Message.FinishedSavingSplitView],
-  execute: ({ split }) =>
-    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
-      Effect.ignore,
-      Effect.as(Message.FinishedSavingSplitView()),
-    ),
 });
 
 const FocusList = Command.define("FocusTaskList", {
@@ -1142,7 +1136,7 @@ const transition = (
         const split = !model.layout.split;
         return {
           model: { ...model, layout: { ...model.layout, split } },
-          commands: [SaveSplitView({ split })],
+          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
           ...(!split && model.selectedId
             ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
             : {}),

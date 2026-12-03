@@ -10,7 +10,7 @@ import {
   spinner,
   trashIconPaths,
 } from "@orumai/ui";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import { Submodel } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
@@ -30,7 +30,6 @@ import {
   displayName,
   editForm,
   isDirectoryListVisible,
-  isDirectorySplitView,
   Message,
   type Model,
   primaryEmail,
@@ -41,7 +40,8 @@ import {
 import {
   screenHeader,
   screenHeaderBack,
-  watchWorkspaceWidth,
+  isWorkspaceSplit,
+  WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
 } from "./workspace.ts";
@@ -76,14 +76,6 @@ const FocusDetail = Mount.define("FocusPersonDetail", {
         element.focus({ preventScroll: true });
       return Message.Mounted();
     }),
-});
-
-const WatchLayout = Mount.defineStream("WatchContactsLayout", {
-  messages: [Message.ChangedDirectoryLayoutWidth],
-  execute: () =>
-    watchWorkspaceWidth().pipe(
-      Stream.map((wide) => Message.ChangedDirectoryLayoutWidth({ wide })),
-    ),
 });
 
 const loading = (label: string, h: HtmlBuilder<DirectoryMessage>) =>
@@ -303,7 +295,7 @@ const detailView = (
                 size: "lg",
                 imageMounted: Message.Mounted(),
               }),
-              isDirectorySplitView(directory)
+              isWorkspaceSplit(directory.layout)
                 ? h.empty
                 : h.div(
                     [h.Class("people-detail-actions")],
@@ -346,7 +338,7 @@ export const view = Submodel.defineView<
   { section: ContactKind }
 >((directory, { section }, h) => {
   const { selected, folderSheet, layout } = directory;
-  const split = isDirectorySplitView(directory);
+  const split = isWorkspaceSplit(directory.layout);
   const listVisible = isDirectoryListVisible(directory);
   const person = directory.records?.find(({ id }) => id === selected);
   const currentSection = person?.kind ?? section;
@@ -357,7 +349,7 @@ export const view = Submodel.defineView<
     {
       className: "people-workspace",
       layout: split ? "split" : "stacked",
-      attributes: [h.OnMount(WatchLayout())],
+      attributes: [h.Key("people-workspace"), h.OnMount(WatchWorkspaceWidth())],
       header: screenHeader(
         {
           title:

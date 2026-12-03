@@ -58,7 +58,10 @@ describe("desktop Mail layout", () => {
       ...selected,
       layout: { wide: true, split: true },
     });
-    expect(toggled.commands?.[0]?.args).toEqual({ split: true });
+    expect(toggled.commands?.[0]?.args).toEqual({
+      key: "orumai.mail.splitView",
+      split: true,
+    });
 
     const narrowed = Inbox.update(
       toggled.model,

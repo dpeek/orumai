@@ -6,7 +6,10 @@ import {
   toolbar,
 } from "@orumai/ui";
 import { Effect, Schema, Stream } from "effect";
+import * as Command from "foldkit/command";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
+import { defineMessageUnion } from "foldkit/message";
+import * as Mount from "foldkit/mount";
 
 export const creationDialogId = "workspace-create-dialog";
 
@@ -142,6 +145,17 @@ export const WorkspaceLayout = Schema.Struct({
   split: Schema.Boolean,
 });
 
+export const isWorkspaceSplit = ({
+  wide,
+  split,
+}: typeof WorkspaceLayout.Type) => wide && split;
+
+export const workspaceLayoutMessages = {
+  ChangedLayoutWidth: { wide: Schema.Boolean },
+  FinishedSavingSplitView: {},
+};
+const LayoutMessage = defineMessageUnion(workspaceLayoutMessages);
+
 export const readWorkspaceLayout = (
   key: string,
 ): typeof WorkspaceLayout.Type => ({
@@ -152,13 +166,30 @@ export const readWorkspaceLayout = (
   ),
 });
 
-export const watchWorkspaceWidth = () => {
+export const SaveWorkspaceSplitView = Command.define("SaveWorkspaceSplitView", {
+  args: { key: Schema.String, split: Schema.Boolean },
+  messages: [LayoutMessage.FinishedSavingSplitView],
+  execute: ({ key, split }) =>
+    Effect.try(() => localStorage.setItem(key, String(split))).pipe(
+      Effect.ignore,
+      Effect.as(LayoutMessage.FinishedSavingSplitView()),
+    ),
+});
+
+const watchWorkspaceWidth = () => {
   const media = matchMedia(workspaceSplitMedia);
   return Stream.fromEventListener<MediaQueryListEvent>(media, "change").pipe(
     Stream.map(({ matches }) => matches),
     Stream.prepend([media.matches]),
+    Stream.map((wide) => LayoutMessage.ChangedLayoutWidth({ wide })),
   );
 };
+
+// Key workspace roots that share a container so navigation remounts the watcher.
+export const WatchWorkspaceWidth = Mount.defineStream("WatchWorkspaceWidth", {
+  messages: [LayoutMessage.ChangedLayoutWidth],
+  execute: watchWorkspaceWidth,
+});
 
 export const workspaceLayoutButton = <Message>(
   layout: typeof WorkspaceLayout.Type,

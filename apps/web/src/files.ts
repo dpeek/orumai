@@ -45,7 +45,13 @@ import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { checkIndex } from "./workspace-changes.ts";
-import { readWorkspaceLayout, WorkspaceLayout } from "./workspace.ts";
+import {
+  isWorkspaceSplit,
+  readWorkspaceLayout,
+  SaveWorkspaceSplitView,
+  WorkspaceLayout,
+  workspaceLayoutMessages,
+} from "./workspace.ts";
 
 export const createUploadInputId = "create-file-upload";
 export const fileDeleteDialogId = "file-delete-dialog";
@@ -200,17 +206,15 @@ export const init = (accountId?: string): Model => {
   return { ...initial, session, layout: readWorkspaceLayout(splitViewKey) };
 };
 
-export const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
 export const isListVisible = (model: Model) =>
-  model.selectedId === null || isSplitView(model);
+  model.selectedId === null || isWorkspaceSplit(model.layout);
 
 export const Message = defineMessageUnion({
   Left: {},
   DocumentCacheUpdated: {},
   Opened: { id: Schema.NullOr(ItemId), refresh: Schema.Boolean },
-  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  FinishedSavingSplitView: {},
   Retried: {},
   Filtered: { value: Schema.String },
   ReplicaChanged: { accountId: Schema.String, index: FileIndex },
@@ -301,16 +305,6 @@ export const OutMessage = defineMessageUnion({
   SessionExpired: {},
 });
 export type OutMessage = typeof OutMessage.Type;
-
-const SaveSplitView = Command.define("SaveFileSplitView", {
-  args: { split: Schema.Boolean },
-  messages: [Message.FinishedSavingSplitView],
-  execute: ({ split }) =>
-    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
-      Effect.ignore,
-      Effect.as(Message.FinishedSavingSplitView()),
-    ),
-});
 
 const OpenFileRow = Command.define("OpenFileRow", {
   args: { id: ItemId },
@@ -1026,7 +1020,7 @@ const transition = (
         const split = !model.layout.split;
         return {
           model: withLayout(model, { ...model.layout, split }),
-          commands: [SaveSplitView({ split })],
+          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
           ...(!split && model.selectedId
             ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
             : {}),

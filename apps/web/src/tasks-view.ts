@@ -19,7 +19,7 @@ import {
   Tooltip,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import * as Attachments from "./task-attachments.ts";
@@ -49,7 +49,6 @@ import {
   filterOptionsId,
   editedTask,
   isListVisible,
-  isSplitView,
   Message,
   selectedTask,
   taskSortMenu,
@@ -68,7 +67,8 @@ import { filterChoice, filterMenu } from "./filter-menu.ts";
 import {
   screenHeader,
   screenHeaderBack,
-  watchWorkspaceWidth,
+  isWorkspaceSplit,
+  WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
 } from "./workspace.ts";
@@ -629,14 +629,6 @@ const FocusDetail = Mount.define("FocusTaskDetail", {
     }),
 });
 
-const WatchLayout = Mount.defineStream("WatchTaskLayout", {
-  messages: [Message.ChangedLayoutWidth],
-  execute: () =>
-    watchWorkspaceWidth().pipe(
-      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
-    ),
-});
-
 const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const { deletion, deleteDialog } = model;
   const pending = model.request?.operation._tag === "Delete";
@@ -1024,7 +1016,7 @@ export const view = Submodel.defineView(function tasksView(
 ) {
   const tags = sortedTags(model);
   const { selectedId, folderSheet, list } = model;
-  const split = isSplitView(model);
+  const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const label = taskListLabels[list];
   const loadStatus =
@@ -1041,7 +1033,7 @@ export const view = Submodel.defineView(function tasksView(
   return workspace(
     {
       className: "tasks-workspace",
-      attributes: [h.OnMount(WatchLayout())],
+      attributes: [h.Key("tasks-workspace"), h.OnMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {

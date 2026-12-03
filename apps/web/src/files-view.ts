@@ -16,7 +16,7 @@ import {
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import { fileSize, renderPdf } from "./file-display.ts";
@@ -41,7 +41,6 @@ import {
   fileDeleteDialogId,
   filterOptionsId,
   isListVisible,
-  isSplitView,
   matchesFileFilter,
   matchesFileSearch,
   Message,
@@ -61,20 +60,13 @@ import { tagProperty } from "./tag-picker-view.ts";
 import {
   screenHeader,
   screenHeaderBack,
-  watchWorkspaceWidth,
+  isWorkspaceSplit,
+  WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
 } from "./workspace.ts";
 
 const allFilesLabel = "All files";
-
-const WatchLayout = Mount.defineStream("WatchFileLayout", {
-  messages: [Message.ChangedLayoutWidth],
-  execute: () =>
-    watchWorkspaceWidth().pipe(
-      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
-    ),
-});
 
 const FocusDetail = Mount.define("FocusFileDetail", {
   messages: [Message.FocusUpdated],
@@ -1043,7 +1035,7 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) =>
 
 export const view = Submodel.defineView<Model, Message>((model, h) => {
   const tags = sortedTags(model);
-  const split = isSplitView(model);
+  const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const operation = model.request?.operation._tag;
   const loadStatus =
@@ -1058,7 +1050,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
   return workspace(
     {
       className: "tasks-workspace files-workspace",
-      attributes: [h.OnMount(WatchLayout())],
+      attributes: [h.Key("files-workspace"), h.OnMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {

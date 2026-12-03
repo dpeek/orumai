@@ -108,12 +108,15 @@ import {
 } from "./people-contract.ts";
 import { mailAvatar } from "./mail-avatar.ts";
 import {
+  isWorkspaceSplit,
   readWorkspaceLayout,
+  SaveWorkspaceSplitView,
   screenHeader,
-  watchWorkspaceWidth,
+  WatchWorkspaceWidth,
   workspace,
   workspaceDrawerMedia,
   WorkspaceLayout,
+  workspaceLayoutMessages,
   workspaceLayoutButton,
 } from "./workspace.ts";
 
@@ -318,9 +321,8 @@ export const init = (readOnly = false): Model => ({
   layout: readWorkspaceLayout(splitViewKey),
 });
 
-const isSplitView = ({ layout }: Model) => layout.wide && layout.split;
 const isListVisible = (model: Model) =>
-  model.selected === null || isSplitView(model);
+  model.selected === null || isWorkspaceSplit(model.layout);
 
 export const Message = defineMessageUnion({
   Opened: {
@@ -328,9 +330,8 @@ export const Message = defineMessageUnion({
     refresh: Schema.optionalKey(Schema.Boolean),
     preview: Schema.optionalKey(Schema.Boolean),
   },
-  ChangedLayoutWidth: { wide: Schema.Boolean },
+  ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  FinishedSavingSplitView: {},
   GotFolderSheetMessage: { message: Sheet.Message },
   GotFiltersMessage: { message: Filters.Message },
   RetriedList: {},
@@ -575,24 +576,6 @@ const FocusEntry = Mount.define("FocusInboxEntry", {
         element.focus({ preventScroll: true });
       return Message.FocusUpdated();
     }),
-});
-
-const WatchLayout = Mount.defineStream("WatchMailLayout", {
-  messages: [Message.ChangedLayoutWidth],
-  execute: () =>
-    watchWorkspaceWidth().pipe(
-      Stream.map((wide) => Message.ChangedLayoutWidth({ wide })),
-    ),
-});
-
-const SaveSplitView = Command.define("SaveMailSplitView", {
-  args: { split: Schema.Boolean },
-  messages: [Message.FinishedSavingSplitView],
-  execute: ({ split }) =>
-    Effect.try(() => localStorage.setItem(splitViewKey, String(split))).pipe(
-      Effect.ignore,
-      Effect.as(Message.FinishedSavingSplitView()),
-    ),
 });
 
 const FocusAttachmentButton = Command.define("FocusMailAttachments", {
@@ -1749,7 +1732,7 @@ const transition = (model: Model, message: Message): Result =>
       const split = !model.layout.split;
       return {
         model: withLayout(model, { ...model.layout, split }),
-        commands: [SaveSplitView({ split })],
+        commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
       };
     },
     FinishedSavingSplitView: () => ({ model }),
@@ -3629,7 +3612,7 @@ const entryView = (
                   [h.Class("inbox-conversation-title")],
                   [
                     h.h1([], [conversationSubject(messages)]),
-                    isSplitView(model) && !model.preview
+                    isWorkspaceSplit(model.layout) && !model.preview
                       ? h.empty
                       : conversationActions(model, h),
                   ],
@@ -3913,7 +3896,7 @@ const inboxView = (
   const mailbox = mailboxes?.find(({ id }) => id === selectedMailbox());
   const unavailable =
     selectedMailbox() !== null && mailboxes !== null && !mailbox;
-  const split = isSplitView(model);
+  const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const showPrioritySwitch =
     !model.readOnly && listVisible && isInboxView(model.folder);
@@ -3940,7 +3923,7 @@ const inboxView = (
   return workspace(
     {
       className: "inbox",
-      attributes: [h.OnMount(WatchLayout())],
+      attributes: [h.Key("mail-workspace"), h.OnMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
