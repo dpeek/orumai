@@ -166,12 +166,6 @@ const batchMailbox = async (
   return indexed?.mailboxId ?? null;
 };
 
-const health = HttpRouter.add(
-  "GET",
-  "/api/health",
-  HttpServerResponse.json({ ok: true }),
-);
-
 declare const FixedLengthStream: typeof import("@cloudflare/workers-types").FixedLengthStream;
 
 export default {
@@ -787,7 +781,18 @@ export default {
     }
     const app = HttpRouter.toWebHandler(
       Layer.mergeAll(
-        health,
+        HttpRouter.add(
+          "GET",
+          "/api/health",
+          HttpServerResponse.json(
+            {
+              ok: true,
+              sha: env.RELEASE_SHA || undefined,
+              versionId: env.VERSION_METADATA?.id,
+            },
+            { headers: privateHeaders },
+          ),
+        ),
         mcpOAuth.routes,
         mcpRoutes(env, notifyItemChange, defer, notifyLinks),
         Layer.mergeAll(

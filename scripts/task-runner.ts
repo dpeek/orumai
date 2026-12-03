@@ -9,8 +9,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cloudflareBuilds } from "./task-runner/cloudflare.ts";
-import { watchDeployments } from "./task-runner/deployments.ts";
+import {
+  waitForDirectDeployments,
+  watchDeployments,
+} from "./task-runner/deployments.ts";
 import { githubRepository } from "./task-runner/git.ts";
+import { productionDeployer } from "./task-runner/production.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { TaskQueue } from "./task-runner/queue.ts";
 import { gitOrigin, resolveBunCache, runNext } from "./task-runner/run.ts";
@@ -18,14 +22,27 @@ import { configureBrowser, resolveBrowser } from "./task-runner/settings.ts";
 import { watchTaskQueue } from "./task-runner/watch-queue.ts";
 
 const usage = `Usage: bun --no-env-file run tasks:runner [--server <origin>] [--once | --dry-run]
+       bun --no-env-file run tasks:runner --deploy-main
        bun --no-env-file run tasks:runner --login [--no-browser] [--server <origin>]
        bun --no-env-file run tasks:runner --configure-browser <executable>
 
 Runs up to two not-started tasks in parallel. Tasks tagged ready take priority,
 followed by tasks assigned to Oru. A successful run pushes to origin/main
-and tracks production deployment. --once attempts one task and follows
-pending deployments. --dry-run lists the next eligible task.`;
+and deploys the verified commit to production. --once attempts one task and
+follows pending deployments. --dry-run lists the next eligible task.
+--deploy-main verifies and deploys the current origin/main without claiming tasks.`;
 const credentialService = "orumai-task-runner";
+
+async function runnerToken(origin: string) {
+  const token =
+    process.env.ORUMAI_RUNNER_TOKEN ??
+    (await Bun.secrets.get({ service: credentialService, name: origin }));
+  if (!Schema.is(CliTokenSecret)(token))
+    throw new Error(
+      "No valid runner credential. Run tasks:runner --login first.",
+    );
+  return token;
+}
 
 async function main() {
   const { values } = parseArgs({
@@ -34,6 +51,7 @@ async function main() {
       login: { type: "boolean" },
       "no-browser": { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "deploy-main": { type: "boolean" },
       once: { type: "boolean" },
       "configure-browser": { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -43,6 +61,16 @@ async function main() {
     console.log(usage);
     return;
   }
+  if (
+    values["deploy-main"] &&
+    (values.login ||
+      values["no-browser"] ||
+      values.once ||
+      values["dry-run"] ||
+      values["configure-browser"] !== undefined ||
+      values.server !== defaultServerUrl)
+  )
+    throw new Error(usage);
   if (values["configure-browser"] !== undefined) {
     if (
       values.login ||
@@ -76,20 +104,12 @@ async function main() {
     return;
   }
   if (values["no-browser"]) throw new Error(usage);
-  const token =
-    process.env.ORUMAI_RUNNER_TOKEN ??
-    (await Bun.secrets.get({ service: credentialService, name: origin }));
-  if (!Schema.is(CliTokenSecret)(token))
-    throw new Error(
-      "No valid runner credential. Run tasks:runner --login first.",
-    );
-
   const shutdown = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => shutdown.abort());
   const { signal } = shutdown;
   if (values["dry-run"]) {
-    const queue = new TaskQueue(origin, token, signal);
+    const queue = new TaskQueue(origin, await runnerToken(origin), signal);
     try {
       await queue.connect();
       const next = await queue.next();
@@ -107,10 +127,6 @@ async function main() {
   const source = resolve(import.meta.dir, "..");
   const remote = await gitOrigin(source, signal);
   const repository = githubRepository(remote);
-  if (!Bun.which("codex"))
-    throw new Error("Install the Codex CLI on the runner.");
-  const browser = await resolveBrowser();
-  const bunCache = await resolveBunCache(source, signal);
   const directory = join(
     process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
     "orumai-task-runner",
@@ -127,7 +143,26 @@ async function main() {
   );
   try {
     await lock.writeFile(String(process.pid));
-    const cloudflare = await cloudflareBuilds(source, signal);
+    const production = await productionDeployer({
+      source,
+      directory,
+      remote,
+      signal,
+    });
+    if (values["deploy-main"]) {
+      const { sha, versionId } = await production.deployMain();
+      console.log(
+        `Production is serving ${sha} (Worker version ${versionId}).`,
+      );
+      return;
+    }
+
+    const token = await runnerToken(origin);
+    if (!Bun.which("codex"))
+      throw new Error("Install the Codex CLI on the runner.");
+    const browser = await resolveBrowser();
+    const bunCache = await resolveBunCache(source, signal);
+    let legacyBuilds: Awaited<ReturnType<typeof cloudflareBuilds>> | undefined;
     const implementationFinished = new AbortController();
     const publishQueue = new PublishQueue();
     const withQueue = async <A>(use: (queue: TaskQueue) => Promise<A>) => {
@@ -151,7 +186,9 @@ async function main() {
           browser,
           bunCache,
           publishQueue,
-          waitForProduction: cloudflare.waitForProduction,
+          deployPrivatePaths: production.privatePaths,
+          waitForProduction: (_sha, signal) =>
+            waitForDirectDeployments(directory, origin, repository, signal),
           claimed,
         }),
       );
@@ -187,7 +224,17 @@ async function main() {
       implementationFinished: values.once
         ? implementationFinished.signal
         : undefined,
-      checks: () => cloudflare.checks(signal).deployed,
+      checks: () => {
+        let check:
+          | ReturnType<Awaited<ReturnType<typeof cloudflareBuilds>>["checks"]>
+          | undefined;
+        return async (sha) => {
+          legacyBuilds ??= await cloudflareBuilds(source, signal);
+          check ??= legacyBuilds.checks(signal);
+          return check.deployed(sha);
+        };
+      },
+      release: production.observe,
       complete: (id, revision) =>
         withQueue((queue) => queue.complete(id, revision)),
       report: (id, runId, update) =>
@@ -198,6 +245,7 @@ async function main() {
     } finally {
       shutdown.abort();
       await Promise.allSettled([implementations, deployments]);
+      await production.close();
     }
   } finally {
     await lock.close();

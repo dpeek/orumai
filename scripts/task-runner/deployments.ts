@@ -29,14 +29,69 @@ const Deployment = Schema.Struct({
   createdAt: Schema.Int,
   activate: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
+  direct: Schema.optionalKey(Schema.Literal(true)),
 });
 type Deployment = typeof Deployment.Type;
 const deploymentTimeout = 30 * 60_000;
 const pollInterval = 10_000;
 const pushesInFlight = new Set<string>();
+let changed = new AbortController();
+
+export function notifyDeploymentChange() {
+  changed.abort();
+  changed = new AbortController();
+}
 
 const deploymentFile = (directory: string, run: string) =>
   join(directory, "deployments", `${basename(run)}.json`);
+
+const pendingDeployments = (directory: string) =>
+  readdir(join(directory, "deployments")).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+
+const readDeployment = async (file: string) => {
+  const json = await readFile(file, "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    },
+  );
+  if (json !== undefined)
+    return Schema.decodeUnknownSync(Deployment)(JSON.parse(json));
+};
+
+export async function waitForDirectDeployments(
+  directory: string,
+  origin: string,
+  repository: string,
+  signal: AbortSignal,
+) {
+  while (true) {
+    signal.throwIfAborted();
+    const candidates = (await pendingDeployments(directory)).filter((name) =>
+      name.endsWith(".json"),
+    );
+    const releases = await Promise.all(
+      candidates.map((name) =>
+        readDeployment(join(directory, "deployments", name)),
+      ),
+    );
+    if (
+      !releases.some(
+        (release) =>
+          release?.direct &&
+          release.origin === origin &&
+          release.repository === repository,
+      )
+    )
+      return;
+    await setTimeout(1_000, undefined, { signal });
+  }
+}
 
 export async function savePendingDeployment(
   directory: string,
@@ -83,6 +138,7 @@ export async function preparePendingPush(
   return async (track: boolean) => {
     if (!track) await rm(file, { force: true });
     pushesInFlight.delete(file);
+    if (track && deployment.direct) notifyDeploymentChange();
   };
 }
 
@@ -93,6 +149,10 @@ export async function watchDeployments(options: {
   signal: AbortSignal;
   implementationFinished?: AbortSignal;
   checks: () => (sha: string) => Promise<ProductionDeployment | undefined>;
+  release?: (
+    sha: string,
+    run: string,
+  ) => Promise<ProductionDeployment | undefined>;
   complete: (
     taskId: string,
     revision: string,
@@ -114,12 +174,8 @@ export async function watchDeployments(options: {
     // Read this before scanning. A finishing implementation can add a file
     // while we scan and must get a subsequent pass in --once mode.
     const implementationDone = implementationFinished?.aborted;
-    const names = await readdir(pending).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      },
-    );
+    const change = changed.signal;
+    const names = await pendingDeployments(directory);
     const check = options.checks();
     let waiting = false;
     for (const name of names) {
@@ -127,14 +183,12 @@ export async function watchDeployments(options: {
       if (!name.endsWith(".json")) continue;
       const file = join(pending, name);
       if (pushesInFlight.has(file)) continue;
-      const json = await readFile(file, "utf8").catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        },
-      );
-      if (json === undefined) continue;
-      const deployment = Schema.decodeUnknownSync(Deployment)(JSON.parse(json));
-      if (deployment.origin !== origin || deployment.repository !== repository)
+      const deployment = await readDeployment(file);
+      if (
+        !deployment ||
+        deployment.origin !== origin ||
+        deployment.repository !== repository
+      )
         continue;
       const { taskId, runId, revision, sha, createdAt } = deployment;
       const run = join(directory, name.slice(0, -5));
@@ -143,13 +197,16 @@ export async function watchDeployments(options: {
       let production: ProductionDeployment | undefined;
       let reason: string | undefined;
       try {
-        production = await check(sha);
+        production = deployment.direct
+          ? await options.release?.(sha, run)
+          : await check(sha);
       } catch (error) {
         reason = error instanceof Error ? error.message : String(error);
       }
       if (signal.aborted) return;
       const deploymentUrl = production?.buildUrl ?? undefined;
-      const timeout = Date.now() - createdAt >= deploymentTimeout;
+      const timeout =
+        !deployment.direct && Date.now() - createdAt >= deploymentTimeout;
       try {
         if (deployment.activate && runId && !activated.has(name)) {
           await options.report(taskId, runId, {
@@ -172,6 +229,7 @@ export async function watchDeployments(options: {
               : "completion-skipped",
             {
               deployedSha: production.sha,
+              versionId: production.versionId,
               buildUrl: production.buildUrl,
               ...(status !== "completed" && status !== "updated"
                 ? { reason: "The task changed after it was claimed." }
@@ -184,7 +242,9 @@ export async function watchDeployments(options: {
           continue;
         }
         if (production?.conclusion)
-          reason = `Cloudflare reported ${production.conclusion}.`;
+          reason =
+            production.reason ??
+            `Cloudflare reported ${production.conclusion}.`;
         if (timeout || (runId && production?.conclusion)) {
           const status = runId
             ? await options.report(taskId, runId, {
@@ -218,7 +278,8 @@ export async function watchDeployments(options: {
             phase: "heartbeat",
             activePhase: "deployment",
             deploymentUrl,
-          })) === "stale"
+          })) === "stale" &&
+          !deployment.direct
         ) {
           await record("deployment-tracking-skipped", {
             reason: "This run is no longer active.",
@@ -253,10 +314,13 @@ export async function watchDeployments(options: {
         );
       return;
     }
-    const wake =
-      implementationFinished && !implementationDone
-        ? AbortSignal.any([signal, implementationFinished])
-        : signal;
+    const wake = AbortSignal.any([
+      signal,
+      change,
+      ...(implementationFinished && !implementationDone
+        ? [implementationFinished]
+        : []),
+    ]);
     await setTimeout(pollInterval, undefined, { signal: wake }).catch(
       (error) => {
         if (!wake.aborted) throw error;

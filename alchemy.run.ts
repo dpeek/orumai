@@ -214,6 +214,10 @@ export const Web = Cloudflare.Worker(
       crons: snapshot ? [] : ["* * * * *"],
       env: {
         DB: Database,
+        RELEASE_SHA: Config.String("ORUMAI_RELEASE_SHA").pipe(
+          Config.withDefault(""),
+        ),
+        VERSION_METADATA: Cloudflare.Workers.VersionMetadata(),
         PUSH_PUBLIC_KEY: Config.String("PUSH_PUBLIC_KEY").pipe(
           Config.withDefault(""),
         ),

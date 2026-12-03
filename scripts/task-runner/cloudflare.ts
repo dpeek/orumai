@@ -1,6 +1,5 @@
 import { Schema } from "effect";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { GitSha } from "./git.ts";
 import { captureCommand, commandEnv, gitEnv } from "./workflow.ts";
 
@@ -32,6 +31,8 @@ export type ProductionDeployment = {
   readonly sha: string;
   readonly buildUrl: string | null;
   readonly conclusion: string | null;
+  readonly reason?: string;
+  readonly versionId?: string;
 };
 
 export function buildForCommit(
@@ -178,16 +179,5 @@ export async function cloudflareBuilds(source: string, signal: AbortSignal) {
     return { exact, deployed };
   }
 
-  return {
-    checks,
-    async waitForProduction(sha: string, signal: AbortSignal) {
-      // Production builds share Alchemy state. Let the exact parent build
-      // finish before triggering another, while allowing Verify to run ahead.
-      while (!signal.aborted) {
-        if ((await checks(signal).exact(sha))?.conclusion) return;
-        await setTimeout(10_000, undefined, { signal });
-      }
-      signal.throwIfAborted();
-    },
-  };
+  return { checks };
 }

@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 
 export async function cloudflareEnvironment() {
   const env = { ...process.env };
-  const stateDirectory = fileURLToPath(new URL("../.alchemy", import.meta.url));
-  env.ALCHEMY_HOME ??= stateDirectory;
+  const stateDirectory = (env.ALCHEMY_HOME ??= fileURLToPath(
+    new URL("../.alchemy", import.meta.url),
+  ));
   if (!env.CLOUDFLARE_ACCOUNT_ID) {
     throw new Error(
       "Set CLOUDFLARE_ACCOUNT_ID to the account Orumai should deploy to.",

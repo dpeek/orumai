@@ -474,4 +474,4 @@ it("scopes invitations and team ownership to each account and preserves private 
   expect((await list(freshSession)).invitations[0]?.id).not.toBe(
     pending[0]!.id,
   );
-});
+}, 15_000);

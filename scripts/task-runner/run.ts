@@ -30,13 +30,18 @@ const AgentResult = Schema.Struct({
 });
 
 const sandboxProfile = "orumai-runner";
-const sandboxArgsFor = (writable: string[], readOnly: string[]) =>
+const sandboxArgsFor = (
+  writable: string[],
+  readOnly: string[],
+  denied: string[],
+) =>
   [
     `default_permissions="${sandboxProfile}"`,
     `permissions.${sandboxProfile}.extends=":workspace"`,
     `permissions.${sandboxProfile}.filesystem={${[
       ...writable.map((path) => `${JSON.stringify(path)}="write"`),
       ...readOnly.map((path) => `${JSON.stringify(path)}="read"`),
+      ...denied.map((path) => `${JSON.stringify(path)}="none"`),
     ].join(",")}}`,
     `permissions.${sandboxProfile}.network.enabled=true`,
     `permissions.${sandboxProfile}.network.allow_local_binding=true`,
@@ -128,6 +133,7 @@ export async function runNext(
     browser: string;
     bunCache: string;
     publishQueue: PublishQueue;
+    deployPrivatePaths: string[];
     waitForProduction: (sha: string, signal: AbortSignal) => Promise<void>;
     claimed?: () => void;
   },
@@ -276,12 +282,12 @@ The runner has started a fresh local dev server at "$ORUMAI_DEV_URL" and an isol
 
 The runner stops its dev server and browser when this run ends. Track and stop any additional processes you start, even if verification fails. Leave pre-existing processes alone.
 
-Use these local commands from the task checkout. The harness owns remote credentials, Activity, and deployment tracking. Publish changes only through the local Publish command.
+Use these local commands from the task checkout. The harness owns remote credentials, Activity, and production deployments. Publish changes only through the local Publish command.
 
 1. Implement the task and run focused tests and local UI verification where relevant. Commit the changes locally and include an Orumai-Task: ${task.id} trailer. Keep the checkout clean.
 2. Once the candidate is committed, run bun --no-env-file "$ORUMAI_WORKFLOW" fetch to queue for the publish slot. Let the command finish while any earlier candidate publishes. Then run git fetch origin and git rebase origin/main. The checkout's origin is a local mirror refreshed by Fetch. Resolve conflicts and finish the rebase in this session. If main added schema changes, check that any unpublished migration follows all migrations on origin/main, including the latest deployed migration.
 3. Verify using bun --no-env-file "$ORUMAI_WORKFLOW" verify. It installs from the frozen lockfile and runs type checks, the full test suite, and builds for the clean commit. Use its failure output to fix issues, commit, and verify again. Use Verify for the full suite.
-4. Publish using bun --no-env-file "$ORUMAI_WORKFLOW" publish "Concise summary of what changed and what you verified". Publish may wait for the preceding production build to finish. If main advances, repeat Fetch, rebase, and Verify before retrying Publish. The slot allows up to two retries for branch advances and has a 15-minute time limit. If Publish says acceptance is uncertain, end the session. The runner is tracking deployment.
+4. Publish using bun --no-env-file "$ORUMAI_WORKFLOW" publish "Concise summary of what changed and what you verified". Publish may wait for a preceding release to finish. If main advances, repeat Fetch, rebase, and Verify before retrying Publish. The slot allows up to two retries for branch advances and has a 15-minute time limit. The runner deploys the verified commit once Git confirms it reached main. If Publish says acceptance is uncertain, end the session.
 
 Return outcome "implemented" if Publish accepted the commit. Return "blocked" with a specific reason if you cannot finish or the push is uncertain. Keep the checkout available for inspection when blocked.
 
@@ -292,8 +298,16 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
     await record("starting", { devLog });
     // The agent can fetch from the mirror. Only the harness can update it
     // or write deployment journals, even when the run directory is in tmp.
-    const protectedPaths = [mirror, join(directory, "deployments")];
-    const sandboxArgs = sandboxArgsFor([bunCache], protectedPaths);
+    const protectedPaths = [mirror];
+    const deployPrivatePaths = [
+      ...settings.deployPrivatePaths,
+      join(run, "deploy.log"),
+    ];
+    const sandboxArgs = sandboxArgsFor(
+      [bunCache],
+      protectedPaths,
+      deployPrivatePaths,
+    );
     const sandboxEnv = { ...bunEnv, CODEX_HOME: process.env.CODEX_HOME };
     const agentSignal = AbortSignal.any([
       signal,
@@ -351,6 +365,7 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
           sha,
           origin,
           repository,
+          direct: true,
           ...(summary ? { summary } : {}),
         });
         return async (track) => {
@@ -396,7 +411,11 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
       (dev) =>
         withBrowserSession(source, settings.browser, async (browser) => {
           const sandbox = [
-            ...sandboxArgsFor([bunCache, join(repo, ".git")], protectedPaths),
+            ...sandboxArgsFor(
+              [bunCache, join(repo, ".git")],
+              protectedPaths,
+              deployPrivatePaths,
+            ),
             "-c",
             browser.permission,
           ];
