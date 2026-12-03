@@ -19,6 +19,8 @@ import type { ProductionDeployment } from "./cloudflare.ts";
 import { recordRunEvent } from "./events.ts";
 import { GitSha } from "./git.ts";
 
+export const AgentSessionId = Schema.String.check(Schema.isUUID());
+
 const Deployment = Schema.Struct({
   taskId: ItemId,
   runId: Schema.optionalKey(ItemId),
@@ -30,7 +32,7 @@ const Deployment = Schema.Struct({
   activate: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
   direct: Schema.optionalKey(Schema.Literal(true)),
-  sessionId: Schema.optionalKey(ItemId),
+  sessionId: Schema.optionalKey(AgentSessionId),
   repair: Schema.optionalKey(Schema.Literal(true)),
   recovery: Schema.optionalKey(
     Schema.Struct({

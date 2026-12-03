@@ -89,7 +89,7 @@ it("can publish another run while a deployment check is in flight", async () => 
 });
 
 it.each(["success", "failure"])(
-  "resumes the original session once and keeps other pushes waiting when the repair ends in %s",
+  "resumes the original UUID v7 session once and keeps other pushes waiting when the repair ends in %s",
   async (conclusion) => {
     const directory = await mkdtemp(join(tmpdir(), "orumai-repair-"));
     const shutdown = new AbortController();
@@ -99,7 +99,7 @@ it.each(["success", "failure"])(
     ]);
     const taskId = crypto.randomUUID();
     const runId = crypto.randomUUID();
-    const sessionId = crypto.randomUUID();
+    const sessionId = "019b464e-7edf-7a6b-a108-248395d324af";
     const revision = crypto.randomUUID();
     const sha = "6".repeat(40);
     const fixed = "7".repeat(40);

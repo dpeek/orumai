@@ -13,6 +13,7 @@ import { taskPath } from "../../apps/web/src/tasks-contract.ts";
 import { withBrowserSession } from "./browser.ts";
 import type { ProductionDeployment } from "./cloudflare.ts";
 import {
+  AgentSessionId,
   preparePendingPush,
   savePendingDeployment,
   trackImplementation,
@@ -38,7 +39,7 @@ const AgentResult = Schema.Struct({
 
 const SessionStarted = Schema.Struct({
   type: Schema.Literal("thread.started"),
-  thread_id: Schema.String.check(Schema.isUUID()),
+  thread_id: AgentSessionId,
 });
 
 async function agentSessionId(logPath: string) {
