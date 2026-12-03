@@ -1,5 +1,10 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
+import type {
+  EmailMessageBuilder,
+  R2ObjectBody,
+  SendEmail,
+} from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
   invitationsPath,
@@ -15,14 +20,21 @@ import {
   inboxMessageApi,
   inboxOriginalApi,
   inboxReadApi,
+  inboxReplyApi,
   inboxSendPath,
+  inboxSendersPath,
   inboxUnreadPath,
   readableMailboxesPath,
+  sentApiPath,
+  sentMailboxHeader,
+  sentMessageHeader,
   trashApiPath,
 } from "../inbox-contract.ts";
 import {
   mailboxAssignmentsApiPath,
+  mailboxSendingApiPath,
   mailboxesApiPath,
+  mailSettingsApiPath,
   mailboxUrl,
 } from "../mail-settings-contract.ts";
 import { searchApi } from "../search-contract.ts";
@@ -40,6 +52,34 @@ import {
   workspaceSocketName,
 } from "./workspace-events.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
+
+const signInReader = async (
+  fixture: Awaited<ReturnType<typeof setupWorker>>,
+  owner: string,
+  email: string,
+) => {
+  const { call, signIn, cookies } = fixture;
+  const reply = await call(invitationsPath, { email }, owner);
+  expect(reply.status).toBe(201);
+  const { accountId, link } = await reply.json();
+  const newPassword = "shared mailbox local test passphrase";
+  vi.stubGlobal("fetch", async () => new Response(""));
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: new URL(link).hash.slice(1),
+          newPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const cookie = cookies(await signIn(newPassword, email));
+  expect(cookie).toBeTruthy();
+  return { accountId: String(accountId), cookie };
+};
 
 it("scopes shared mail, unread state, and existing connections to each reader's current grant", async () => {
   using sqlite = new Database(":memory:");
@@ -108,30 +148,8 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     fixture;
   const owner = cookies(await signIn(password));
   expect(owner).toBeTruthy();
-  const reader = async (email: string) => {
-    const reply = await call(invitationsPath, { email }, owner);
-    expect(reply.status).toBe(201);
-    const { accountId, link } = await reply.json();
-    const newPassword = "shared mailbox local test passphrase";
-    vi.stubGlobal("fetch", async () => new Response(""));
-    try {
-      expect(
-        (
-          await call(redeemInvitationPath, {
-            secret: new URL(link).hash.slice(1),
-            newPassword,
-          })
-        ).status,
-      ).toBe(204);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-    const cookie = cookies(await signIn(newPassword, email));
-    expect(cookie).toBeTruthy();
-    return { accountId: String(accountId), cookie };
-  };
-  const first = await reader("reader-one@example.test");
-  const second = await reader("reader-two@example.test");
+  const first = await signInReader(fixture, owner, "reader-one@example.test");
+  const second = await signInReader(fixture, owner, "reader-two@example.test");
   const api = (cookie: string, path: string, method = "GET", body?: object) =>
     request(path, {
       method,
@@ -240,6 +258,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
 
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
+    senders: [],
   });
   expect((await api(first.cookie, conversationsApiPath)).status).toBe(403);
   expect((await socketFor(first.cookie, shared)).status).toBe(403);
@@ -315,7 +334,6 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   ).toContain("Fixture attachment");
 
   for (const [method, path, body] of [
-    ["POST", inboxSendPath, {}],
     ["POST", `${inboxMessageApi(sharedId)}/reply`, {}],
     ["PATCH", conversationArchiveApi(sharedId), { archived: true }],
     ["DELETE", conversationApi(sharedId), undefined],
@@ -392,6 +410,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect((await changeGrant(first, extra, "DELETE")).status).toBe(204);
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
+    senders: [],
   });
   expect((await api(first.cookie, inboxApiPath)).status).toBe(403);
   expect(await subjects(owner, allMailApiPath)).toEqual([
@@ -414,5 +433,285 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(
     (await api(second.cookie, `${attachment(sharedId)}?trash=1`)).status,
   ).toBe(404);
+  await awaitDeliveries();
+}, 20_000);
+
+it("composes from current assigned senders and files copies for the selected mailbox's readers", async () => {
+  using sqlite = new Database(":memory:");
+  const main = "compose-main@dpeek.com";
+  const alias = "compose-alias@dpeek.com";
+  const inactive = "compose-inactive@orumai.app";
+  const personal = "compose-personal@dpeek.com";
+  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
+    messageId: crypto.randomUUID(),
+  }));
+  let duringLimit: (() => void) | undefined;
+  let withinLimit = true;
+  const limit = vi.fn(async (_options: { key: string }) => {
+    duringLimit?.();
+    return { success: withinLimit };
+  });
+  const copies = new Map<
+    string,
+    Pick<R2ObjectBody, "key" | "customMetadata" | "json">
+  >();
+  const fixture = await setupWorker(sqlite, {
+    APP_ORIGIN: "http://localhost:1337",
+    INBOX_EMAIL_FROM: main,
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
+    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND_LIMIT: { limit },
+    SENT_MESSAGES: {
+      put: async (
+        key: string,
+        value: string,
+        { customMetadata }: { customMetadata: Record<string, string> },
+      ) => {
+        const entry = {
+          key,
+          customMetadata,
+          json: async <T>() => JSON.parse(value) as T,
+        };
+        copies.set(key, entry);
+        return entry;
+      },
+      get: async (key: string) => copies.get(key) ?? null,
+      head: async (key: string) => copies.get(key) ?? null,
+      list: async () => ({ objects: [...copies.values()], truncated: false }),
+    } as unknown as WorkerEnv["SENT_MESSAGES"],
+  });
+  const { call, request, cookies, signIn, origin, awaitDeliveries } = fixture;
+  const owner = cookies(await signIn(password));
+  const first = await signInReader(fixture, owner, "compose-one@example.test");
+  const reader = await signInReader(fixture, owner, "compose-two@example.test");
+  const unrelated = await signInReader(
+    fixture,
+    owner,
+    "compose-three@example.test",
+  );
+  const api = (cookie: string, path: string, method: string, body?: object) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+  const read = async (cookie: string, path: string) => {
+    const response = await api(cookie, path, "GET");
+    expect(response.status, path).toBe(200);
+    return response.json();
+  };
+  const makeMailbox = async (address: string) => {
+    const [name, domain] = address.split("@");
+    const response = await call(mailboxesApiPath, { name, domain }, owner);
+    expect(response.status).toBe(201);
+    return String((await response.json()).id);
+  };
+  const mainBox = await makeMailbox(main);
+  const aliasBox = await makeMailbox(alias);
+  const inactiveBox = await makeMailbox(inactive);
+  sqlite
+    .query("INSERT INTO mail_inbound_routes VALUES (?, 'personal')")
+    .run(personal);
+  const toggle = (address: string, enabled: boolean) =>
+    api(owner, mailboxSendingApiPath, "PUT", { address, enabled });
+  expect((await toggle(alias, true)).status).toBe(200);
+  expect((await toggle(inactive, true)).status).toBe(200);
+  expect((await toggle(personal, true)).status).toBe(200);
+
+  const assignmentPath = mailboxAssignmentsApiPath(first.accountId);
+  const grant = (
+    mailboxId: string,
+    canRead: boolean,
+    canSendAs: boolean,
+    method = "POST",
+    target = first.accountId,
+  ) =>
+    api(owner, mailboxAssignmentsApiPath(target), method, {
+      mailboxId,
+      canRead,
+      canSendAs,
+      canManage: true,
+    });
+  expect((await read(owner, assignmentPath)).mailboxes).toEqual([
+    { id: aliasBox, address: alias, sendAvailable: true },
+    { id: inactiveBox, address: inactive, sendAvailable: false },
+    { id: mainBox, address: main, sendAvailable: true },
+  ]);
+  expect((await grant(inactiveBox, true, true)).status).toBe(409);
+  expect((await grant("personal", true, true)).status).toBe(409);
+  // Legacy or stray grants still need a current sending domain and a shared route.
+  for (const id of [inactiveBox, "personal"])
+    sqlite
+      .query("INSERT INTO mailbox_grants VALUES (?, ?, 1, 1, 1)")
+      .run(first.accountId, id);
+  expect((await grant(mainBox, false, true)).status).toBe(200);
+  expect((await grant(aliasBox, true, false)).status).toBe(200);
+  expect(
+    (await grant(aliasBox, true, false, "POST", reader.accountId)).status,
+  ).toBe(200);
+
+  const draft = {
+    to: "recipient@example.test",
+    subject: "Shared compose",
+    text: "Draft body",
+  };
+  const deliver = (
+    from: string | undefined,
+    cookie = first.cookie,
+    box = mainBox,
+  ) => api(cookie, mailboxUrl(inboxSendPath, box), "POST", { ...draft, from });
+  const options = (cookie: string, box = mainBox) =>
+    read(cookie, mailboxUrl(inboxSendersPath, box));
+  expect(await options(first.cookie)).toEqual({ senders: [] });
+  for (const from of [main, alias, inactive, personal])
+    expect((await deliver(from)).status).toBe(409);
+  expect(await options(unrelated.cookie)).toEqual({ senders: [] });
+  expect((await deliver(alias, unrelated.cookie)).status).toBe(409);
+  expect(send).not.toHaveBeenCalled();
+
+  expect((await grant(mainBox, true, true, "PUT")).status).toBe(200);
+  expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
+  expect(await options(first.cookie)).toEqual({ senders: [main, alias] });
+  expect(await read(first.cookie, readableMailboxesPath)).toMatchObject({
+    senders: [main, alias],
+  });
+  expect((await deliver(undefined)).status).toBe(409);
+  const original = `0-0000000000001-${crypto.randomUUID()}.eml`;
+  await indexMail(mailDatabase(fixture.env.DB, aliasBox), {
+    id: original,
+    folder: "inbox",
+    from: "sender@example.test",
+    to: alias,
+    subject: "New incoming email",
+    timestamp: 1,
+    messageIds: [],
+    unread: true,
+  });
+  expect(
+    (
+      await api(first.cookie, inboxSendPath, "POST", {
+        ...draft,
+        from: alias,
+        replyToId: original,
+      })
+    ).status,
+  ).toBe(403);
+  for (const [method, path] of [
+    ["POST", inboxReplyApi(original)],
+    ["PATCH", conversationArchiveApi(original)],
+    ["DELETE", inboxMessageApi(original)],
+    ["GET", assignmentPath],
+    ["PUT", mailboxSendingApiPath],
+    ["GET", mailSettingsApiPath],
+  ] as const)
+    expect((await api(first.cookie, path, method)).status, path).toBe(403);
+
+  const assertStale = async (expected: string[]) => {
+    const rejected = await deliver(alias);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ senders: expected });
+    expect(send).not.toHaveBeenCalled();
+    expect(copies.size).toBe(0);
+  };
+  expect((await grant(aliasBox, true, false, "PUT")).status).toBe(200);
+  await assertStale([main]);
+  expect((await grant(aliasBox, false, true, "PUT")).status).toBe(200);
+  await assertStale([main]);
+  expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
+  expect((await toggle(alias, false)).status).toBe(200);
+  expect((await read(owner, assignmentPath)).mailboxes).toContainEqual({
+    id: aliasBox,
+    address: alias,
+    sendAvailable: false,
+  });
+  await assertStale([main]);
+  expect((await toggle(alias, true)).status).toBe(200);
+  sqlite
+    .query("INSERT INTO mailboxes VALUES ('foreign', ?, 'Foreign')")
+    .run(unrelated.accountId);
+  const changeIdentity = sqlite.query(
+    "UPDATE mailbox_addresses SET mailbox_id = ? WHERE address = ?",
+  );
+  changeIdentity.run("foreign", alias);
+  expect((await read(owner, assignmentPath)).mailboxes).toContainEqual({
+    id: aliasBox,
+    address: alias,
+    sendAvailable: false,
+  });
+  await assertStale([main]);
+  changeIdentity.run(aliasBox, alias);
+  // Reject access changes that land during the await for the per-account limit.
+  duringLimit = () => {
+    sqlite
+      .query(
+        "UPDATE mailbox_grants SET can_read = 0 WHERE account_id = ? AND mailbox_id = ?",
+      )
+      .run(first.accountId, aliasBox);
+  };
+  await assertStale([main]);
+  duringLimit = () => {
+    sqlite
+      .query("UPDATE accounts SET active = 0 WHERE id = ?")
+      .run(first.accountId);
+  };
+  expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
+  await assertStale([]);
+  sqlite
+    .query("UPDATE accounts SET active = 1 WHERE id = ?")
+    .run(first.accountId);
+  duringLimit = undefined;
+  withinLimit = false;
+  expect((await deliver(alias)).status).toBe(429);
+  expect(send).not.toHaveBeenCalled();
+  withinLimit = true;
+
+  // The selected address determines storage even when Compose opened in another mailbox.
+  const response = await deliver(alias);
+  expect(response.status).toBe(204);
+  const sentId = response.headers.get(sentMessageHeader);
+  expect(sentId).toBeTruthy();
+  expect(response.headers.get(sentMailboxHeader)).toBe(aliasBox);
+  expect(send).toHaveBeenCalledExactlyOnceWith({ ...draft, from: alias });
+  expect(limit).toHaveBeenLastCalledWith({ key: first.accountId });
+  expect([...copies.keys()]).toEqual([`mailboxes/${aliasBox}/${sentId}`]);
+  expect(
+    (await read(first.cookie, mailboxUrl(sentApiPath, mainBox))).messages,
+  ).toEqual([]);
+  for (const cookie of [first.cookie, reader.cookie, owner]) {
+    expect(
+      (await read(cookie, mailboxUrl(sentApiPath, aliasBox))).messages,
+    ).toMatchObject([{ id: sentId, subject: draft.subject, from: alias }]);
+    expect(await read(cookie, conversationApi(sentId!))).toMatchObject({
+      messages: [{ id: sentId, unread: false }],
+    });
+  }
+  expect(
+    (await api(unrelated.cookie, conversationApi(sentId!), "GET")).status,
+  ).toBe(403);
+  expect(
+    (
+      await api(first.cookie, inboxReadApi(original), "PATCH", {
+        unread: false,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await read(first.cookie, conversationApi(original))).messages,
+  ).toMatchObject([{ unread: false }]);
+  expect(
+    (await read(reader.cookie, conversationApi(original))).messages,
+  ).toMatchObject([{ unread: true }]);
+  expect((await grant(aliasBox, false, true, "PUT")).status).toBe(200);
+  expect(
+    (await api(first.cookie, conversationApi(sentId!), "GET")).status,
+  ).toBe(404);
+  expect(
+    (await read(reader.cookie, mailboxUrl(sentApiPath, aliasBox))).messages,
+  ).toHaveLength(1);
   await awaitDeliveries();
 }, 20_000);

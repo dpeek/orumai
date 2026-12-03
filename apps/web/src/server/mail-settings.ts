@@ -4,7 +4,6 @@ import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { InvitationId } from "../account-invitation-contract.ts";
 import {
-  defaultMailboxId,
   exactInboundAddress,
   inboundRoutesApiPath,
   Mailbox,
@@ -22,8 +21,13 @@ import {
 } from "../mail-settings-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { ownerId, requireOwnerSession, type authHttp } from "./auth.ts";
-import { activeSendingDomains, inboxSender } from "./mail-delivery.ts";
-import { ensureDefaultMailbox } from "./mailbox.ts";
+import { activeSendingDomains } from "./mail-delivery.ts";
+import { activeWebSender, assignableMailboxesSql } from "./mail-web-senders.ts";
+import {
+  ensureDefaultMailbox,
+  mailDatabase,
+  mailboxReaders,
+} from "./mailbox.ts";
 
 const ownedMailboxes = (db: D1Database, accountId: string) =>
   db
@@ -39,17 +43,6 @@ const ownedMailboxes = (db: D1Database, accountId: string) =>
     )
     .bind(accountId)
     .all<Mailbox & { sendingEnabled: number }>();
-
-// The route makes the mailbox assignable. Send-as additionally requires an
-// authorized transport address owned by this instance.
-const assignableMailboxes = `
-  SELECT b.id, r.address, r.address = ?1 AND EXISTS (
-    SELECT 1 FROM mailbox_addresses a JOIN mailboxes sender ON sender.id = a.mailbox_id
-    WHERE a.address = r.address AND a.can_send = 1 AND sender.owner_account_id = ?2
-  ) AS sendAvailable
-  FROM mail_inbound_routes r JOIN mailboxes b ON b.id = r.mailbox_id
-  WHERE b.owner_account_id = ?2 AND b.id <> '${defaultMailboxId}'
-`;
 
 export const mailSettingsRoutes = (
   http: ReturnType<typeof authHttp>,
@@ -70,7 +63,6 @@ export const mailSettingsRoutes = (
     UnknownError: () => jsonError(503, "Mail settings are unavailable."),
   };
   const bootstrap = () => ensureDefaultMailbox(db, env.INBOX_EMAIL_FROM);
-  const sender = inboxSender(env)?.from ?? "";
 
   const settingsResponse = (
     rows: Awaited<ReturnType<typeof ownedMailboxes>>["results"],
@@ -118,7 +110,7 @@ export const mailSettingsRoutes = (
     const { address, enabled } = body.value;
     const changed = yield* Effect.tryPromise(async () => {
       await bootstrap();
-      return db
+      const sender = await db
         .prepare(
           `INSERT INTO mailbox_addresses (address, mailbox_id, can_send)
          SELECT r.address, r.mailbox_id, ?3
@@ -129,10 +121,16 @@ export const mailSettingsRoutes = (
            SELECT 1 FROM mailboxes identity
            WHERE identity.id = mailbox_addresses.mailbox_id AND identity.owner_account_id = ?2
          )
-         RETURNING address`,
+         RETURNING (SELECT mailbox_id FROM mail_inbound_routes WHERE address = ?1) AS mailboxId`,
         )
         .bind(address, subjectId, Number(enabled))
-        .first();
+        .first<{ mailboxId: string }>();
+      if (sender)
+        for (const accountId of await mailboxReaders(
+          mailDatabase(db, sender.mailboxId),
+        ))
+          notifyMailboxAccess(accountId);
+      return sender;
     });
     if (!changed)
       return yield* jsonError(404, "Mailbox address is unavailable.");
@@ -213,17 +211,16 @@ export const mailSettingsRoutes = (
       await bootstrap();
       return Promise.all([
         db
-          .prepare(`${assignableMailboxes} ORDER BY r.address`)
-          .bind(sender, ownerId)
-          .all<{ id: string; address: string; sendAvailable: number }>(),
+          .prepare(`${assignableMailboxesSql} ORDER BY r.address`)
+          .bind(ownerId)
+          .all<{ id: string; address: string; canSend: number }>(),
         db
           .prepare(
             `SELECT g.mailbox_id AS mailboxId, g.can_read AS canRead,
-             g.can_send_as AND m.sendAvailable AS canSendAs, g.can_manage AS canManage
-           FROM mailbox_grants g JOIN (${assignableMailboxes}) m ON m.id = g.mailbox_id
-           WHERE g.account_id = ?3`,
+             g.can_send_as AS canSendAs, g.can_manage AS canManage
+           FROM mailbox_grants g WHERE g.account_id = ?`,
           )
-          .bind(sender, ownerId, accountId)
+          .bind(accountId)
           .all<{
             mailboxId: string;
             canRead: number;
@@ -232,20 +229,25 @@ export const mailSettingsRoutes = (
           }>(),
       ]);
     });
+    const assignable = mailboxes.results.map(({ id, address, canSend }) => ({
+      id,
+      address,
+      sendAvailable: canSend === 1 && activeWebSender(address, env),
+    }));
+    const availability = new Map(
+      assignable.map(({ id, sendAvailable }) => [id, sendAvailable]),
+    );
     return yield* HttpServerResponse.schemaJson(MailboxAssignments)(
       {
-        mailboxes: mailboxes.results.map((mailbox) => ({
-          ...mailbox,
-          sendAvailable: mailbox.sendAvailable === 1,
-        })),
-        grants: grants.results.map(
-          ({ mailboxId, canRead, canSendAs, canManage }) => ({
+        mailboxes: assignable,
+        grants: grants.results
+          .filter(({ mailboxId }) => availability.has(mailboxId))
+          .map(({ mailboxId, canRead, canSendAs, canManage }) => ({
             mailboxId,
             canRead: canRead === 1,
-            canSendAs: canSendAs === 1,
+            canSendAs: canSendAs === 1 && availability.get(mailboxId) === true,
             canManage: canManage === 1,
-          }),
-        ),
+          })),
       },
       { headers: privateHeaders },
     );
@@ -286,8 +288,8 @@ export const mailSettingsRoutes = (
       if (body._tag === "None")
         return yield* jsonError(400, "Choose a mailbox and permissions.");
       const { mailboxId, canRead, canSendAs, canManage } = body.value;
-      const eligible = `SELECT id FROM (${assignableMailboxes})
-        WHERE id = ?4 AND (?6 = 0 OR sendAvailable = 1)`;
+      const eligible = `SELECT id FROM (${assignableMailboxesSql})
+        WHERE id = ?4 AND (?6 = 0 OR (canSend = 1 AND address = ?2))`;
       const sql =
         method === "POST"
           ? `INSERT INTO mailbox_grants (account_id, mailbox_id, can_read, can_send_as, can_manage)
@@ -297,11 +299,19 @@ export const mailSettingsRoutes = (
            WHERE account_id = ?3 AND mailbox_id IN (${eligible}) RETURNING mailbox_id`;
       const saved = yield* Effect.tryPromise(async () => {
         await bootstrap();
+        const route = canSendAs
+          ? await db
+              .prepare(
+                `SELECT address FROM (${assignableMailboxesSql}) WHERE id = ?2`,
+              )
+              .bind(ownerId, mailboxId)
+              .first<{ address: string }>()
+          : null;
         return db
           .prepare(sql)
           .bind(
-            sender,
             ownerId,
+            route && activeWebSender(route.address, env) ? route.address : null,
             accountId,
             mailboxId,
             Number(canRead),

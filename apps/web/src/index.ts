@@ -1,5 +1,4 @@
 import * as MailSettings from "./mail-settings.ts";
-import { Mailboxes } from "./mail-settings-contract.ts";
 import {
   mailboxFromSearch,
   selectedMailbox,
@@ -64,6 +63,7 @@ import {
   inboxChanged,
   mailMessagePage,
   mailPath,
+  ReadableMailboxes,
 } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
 import { clearCachedLinks } from "./links-cache.ts";
@@ -141,7 +141,7 @@ const Model = Schema.Struct({
   teamSettings: TeamSettings.Model,
   pushSettings: PushSettings.Model,
   mailSettings: MailSettings.Model,
-  sharedMailboxes: Schema.NullOr(Mailboxes.fields.mailboxes),
+  sharedMailboxes: Schema.NullOr(ReadableMailboxes.fields.mailboxes),
   vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
@@ -190,7 +190,7 @@ const Message = defineMessageUnion({
   GotMailSettingsMessage: { message: MailSettings.Message },
   LoadedSharedMailboxes: {
     generation: Schema.Int,
-    ...Mailboxes.fields,
+    ...ReadableMailboxes.fields,
   },
   CompletedAccountSettingsRequest: {
     request: Schema.String,
@@ -777,7 +777,7 @@ const creationItems = [
     iconPaths: ["M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"],
   },
   { value: "event", label: "Event", iconPaths: calendarIconPaths },
-  { value: "email", label: "Email", iconPaths: mailIconPaths },
+  { value: "email", label: "New email", iconPaths: mailIconPaths },
   { value: "link", label: "Link", iconPaths: linkIconPaths },
   {
     value: "contact",
@@ -806,10 +806,7 @@ const foldCreationMenu = Update.foldChild({
   foldOutMessage:
     (out): Update.Step<Model, Message> =>
     (model) => {
-      if (
-        out._tag !== "Selected" ||
-        (!isOwner(model) && !pilotCreation.has(out.value))
-      )
+      if (out._tag !== "Selected" || !canCreate(model, out.value))
         return { model };
       switch (out.value) {
         case "event":
@@ -824,9 +821,7 @@ const foldCreationMenu = Update.foldChild({
         case "document":
           return foldFiles(model, Files.Message.OpenedCreate());
         case "email":
-          return Inbox.composeSender(model.inbox)
-            ? closeCreationMenu({ ...model, pendingCreateAction: "email" })
-            : { model };
+          return closeCreationMenu({ ...model, pendingCreateAction: "email" });
         case "contact":
           return closeCreationMenu({
             ...model,
@@ -1137,7 +1132,13 @@ const isOwner = (model: Model) => model.account?.id === instanceOwnerId;
 const canReadMail = (model: Model) =>
   isOwner(model) || Boolean(model.sharedMailboxes?.length);
 
-const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
+const canCreate = (model: Model, action: string) =>
+  AppNavigation.canCreate(
+    action,
+    isOwner(model),
+    Boolean(Inbox.composeSender(model.inbox)),
+  );
+const sameMailboxes = Schema.toEquivalence(ReadableMailboxes.fields.mailboxes);
 
 const showsHomeSource = (model: Model, source: HomeSource) =>
   model.page === "home" && model.homeSelection?.source === source;
@@ -1202,7 +1203,7 @@ const loadPage = (
         commands: [
           Navigate({
             href: redirect,
-            mode: mailboxId === null ? "replace" : "load",
+            mode: "replace",
           }),
         ],
       };
@@ -1399,7 +1400,12 @@ const update = (
     ChangedUrl: ({ url }) => {
       const route = routeForUrl(url) ?? homeRoute;
       if (sameWorkspaceRoute(route, model))
-        return isLegacyAdminPath(url.pathname) ? loadPage(model) : { model };
+        return isLegacyAdminPath(url.pathname) ||
+          (model.page === "mail" &&
+            !model.inbox.list &&
+            !model.inbox.listRequest)
+          ? loadPage(model)
+          : { model };
       return Update.combine(model, [
         (next) =>
           next.page === "tasks" || showsHomeSource(next, "tasks")
@@ -1623,17 +1629,25 @@ const update = (
     GotInvitationSettingsMessage: ({ message }) =>
       foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
-    LoadedSharedMailboxes: ({ generation, mailboxes }) => {
+    LoadedSharedMailboxes: ({ generation, mailboxes, senders }) => {
       if (
         !model.account ||
         isOwner(model) ||
         generation !== model.notifications.generation
       )
         return { model };
+      const refreshed = Inbox.Message.RefreshedComposeSenders({
+        senders: senders ?? [],
+      });
+      if (
+        model.sharedMailboxes &&
+        sameMailboxes(model.sharedMailboxes, mailboxes)
+      )
+        return foldInbox(model, refreshed);
       const next: Model = {
         ...model,
         sharedMailboxes: mailboxes,
-        inbox: Inbox.init(true),
+        inbox: { ...Inbox.init(true), compose: model.inbox.compose },
         search: {
           ...model.search,
           response: null,
@@ -1648,6 +1662,7 @@ const update = (
         },
       };
       return Update.combine(next, [
+        (current) => foldInbox(current, refreshed),
         (current) =>
           current.page === "mail" || current.page === "search"
             ? loadPage(current)
@@ -2739,9 +2754,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     model: menu,
                     items: creationItems.filter(
                       ({ value }) =>
-                        (isOwner(model) || pilotCreation.has(value)) &&
-                        (value !== "email" ||
-                          Inbox.composeSender(model.inbox)) &&
+                        canCreate(model, value) &&
                         (value !== "upload" ||
                           (!model.pending && model.files.request === null)),
                     ),

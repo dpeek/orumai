@@ -148,7 +148,7 @@ type InboxBucket = InboxEnv["INBOX_MESSAGES"];
 type Sending = {
   senders: readonly { address: string; mailboxId: string }[];
   loadSenders: () => Promise<Sending["senders"]>;
-  storeFor: (id: string) => InboxEnv;
+  storeFor: (id: string) => Parameters<typeof sendDraft>[1];
   defaultFrom?: string | undefined;
 };
 type InboxView = {
@@ -627,6 +627,9 @@ const sendEmail = (
         "Enter valid recipients, a subject, and a message within the form limits.",
       );
     const { from, replyToId, ...message } = draft.value;
+    const isOwner = defaultEnv.accountId === ownerId;
+    if (!isOwner && replyToId)
+      return yield* jsonError(403, "Request not allowed.");
     const env =
       replyToId && replyStore
         ? yield* Effect.tryPromise(() => replyStore(replyToId))
@@ -655,7 +658,10 @@ const sendEmail = (
       env,
       defer,
       sending,
-      from ?? preferredReplySender(deliveryAddress, sending.defaultFrom),
+      from ??
+        (isOwner
+          ? preferredReplySender(deliveryAddress, sending.defaultFrom)
+          : undefined),
       message,
       reply,
       replyToId,
@@ -1384,14 +1390,10 @@ export const inboxRoutes = (
     HttpRouter.add(
       "GET",
       inboxSendersPath,
-      Effect.gen(function* () {
-        if (env.accountId !== ownerId)
-          return yield* jsonError(403, "Request not allowed.");
-        return yield* HttpServerResponse.schemaJson(InboxSenders)(
-          { senders: sending.senders.map(({ address }) => address) },
-          { headers: privateHeaders },
-        );
-      }),
+      HttpServerResponse.schemaJson(InboxSenders)(
+        { senders: sending.senders.map(({ address }) => address) },
+        { headers: privateHeaders },
+      ),
     ),
     env.DB.readerAccount ? Layer.empty : recoveryRoutes,
     HttpRouter.add(

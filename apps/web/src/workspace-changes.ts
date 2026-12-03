@@ -1,9 +1,5 @@
 import { selectedMailbox, selectedMailboxUrl } from "./mailbox-client.ts";
-import {
-  defaultMailboxId,
-  Mailboxes,
-  mailboxUrl,
-} from "./mail-settings-contract.ts";
+import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
 import {
   chatMembershipsChanged,
@@ -13,6 +9,7 @@ import { filesChanged } from "./files-contract.ts";
 import {
   inboxChanged,
   readableMailboxesPath,
+  ReadableMailboxes,
   InboxVersion,
   inboxVersionPath,
 } from "./inbox-contract.ts";
@@ -59,7 +56,7 @@ type Update =
   | WorkspaceChange
   | TaskDeployment
   | InboxChange
-  | typeof Mailboxes.Type
+  | typeof ReadableMailboxes.Type
   | "session-expired";
 
 export const changes = (isOwner: boolean) =>
@@ -70,7 +67,7 @@ export const changes = (isOwner: boolean) =>
           let stopped = false;
           const mailboxId = selectedMailbox();
           let mailVersion = -1;
-          let mailboxes: typeof Mailboxes.Type | undefined;
+          let mailboxes: typeof ReadableMailboxes.Type | undefined;
           let latestDeployment: TaskDeployment | null | undefined;
           const checks = new AbortController();
           const changed = (change: Update) => {
@@ -99,20 +96,21 @@ export const changes = (isOwner: boolean) =>
               return;
             }
             if (!response.ok) return;
-            const next = Schema.decodeUnknownSync(Mailboxes)(
+            const next = Schema.decodeUnknownSync(ReadableMailboxes)(
               await response.json(),
             );
             if (
               !mailboxes ||
-              !Schema.toEquivalence(Mailboxes)(mailboxes, next)
+              !Schema.toEquivalence(ReadableMailboxes)(mailboxes, next)
             ) {
               mailboxes = next;
               mailVersion = -1;
               changed(next);
             }
+            const selected = selectedMailbox();
             if (
               next.mailboxes.some(
-                ({ id }) => mailboxId === null || id === mailboxId,
+                ({ id }) => selected === null || id === selected,
               )
             )
               checkMail();

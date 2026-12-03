@@ -48,16 +48,19 @@ import { searchApi } from "../search-contract.ts";
 import { searchResponse } from "./search.ts";
 import {
   inboxApiPath,
+  inboxSendPath,
+  inboxSendersPath,
   MailMessageId,
   InboxMessageId,
   noiseSendersApiPath,
   readableMailboxesPath,
+  ReadableMailboxes,
   trashApiPath,
   SentMessageId,
   trashBatchApiPath,
   TrashBatchId,
 } from "../inbox-contract.ts";
-import { Mailboxes, mailboxParameter } from "../mail-settings-contract.ts";
+import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
 import { webMailSenders } from "./mail-web-senders.ts";
 import {
@@ -703,6 +706,8 @@ export default {
       const mailError = (error: string, status: number) =>
         Response.json({ error }, { status, headers: privateHeaders });
       const requested = url.searchParams.get(mailboxParameter);
+      const composePost = path === inboxSendPath && request.method === "POST";
+      const loadSenders = () => webMailSenders(env, accountId);
       if (!isOwner) {
         const readId = path.slice(inboxApiPath.length + 1).split("/");
         const updatesReadStatus =
@@ -711,7 +716,7 @@ export default {
           readId[1] === "read" &&
           Schema.is(InboxMessageId)(readId[0]);
         if (
-          (!updatesReadStatus && request.method !== "GET") ||
+          (!composePost && !updatesReadStatus && request.method !== "GET") ||
           path === noiseSendersApiPath ||
           path === trashApiPath ||
           path.startsWith(`${trashApiPath}/`)
@@ -719,22 +724,33 @@ export default {
           return mailError("Request not allowed.", 403);
       }
       const mailboxes = await browserMailboxes(accountId);
-      if (path === readableMailboxesPath && request.method === "GET")
-        return Response.json(Schema.encodeSync(Mailboxes)({ mailboxes }), {
-          headers: privateHeaders,
-        });
+      if (path === readableMailboxesPath && request.method === "GET") {
+        const senders = isOwner ? [] : await loadSenders();
+        return Response.json(
+          Schema.encodeSync(ReadableMailboxes)({
+            mailboxes,
+            ...(isOwner
+              ? {}
+              : { senders: senders.map(({ address }) => address) }),
+          }),
+          { headers: privateHeaders },
+        );
+      }
       const ids = mailboxes
         .filter(({ id }) => requested === null || id === requested)
         .map(({ id }) => id);
-      const primary = ids[0];
+      // Compose uses the account's From identities across all readable mailboxes.
+      // Keep these endpoints available to refresh a draft after its last grant is revoked.
+      const compose =
+        !isOwner &&
+        (composePost ||
+          (path === inboxSendersPath && request.method === "GET"));
+      const primary = compose ? defaultMailboxId : ids[0];
       if (!primary) return mailError("Mailbox is unavailable.", 403);
-      const identities = await mailboxIdentities(
-        mailDatabase(env.DB, primary),
-        ids,
-      );
-      const loadSenders = () =>
-        isOwner ? webMailSenders(env) : Promise.resolve([]);
-      const senders = await loadSenders();
+      const identities = compose
+        ? []
+        : await mailboxIdentities(mailDatabase(env.DB, primary), ids);
+      const senders = isOwner || compose ? await loadSenders() : [];
       const mailboxAddresses = identities.map(({ address }) => address);
       const receivingAddress =
         identities.find(
@@ -744,14 +760,14 @@ export default {
       const storeFor = (id: string) => ({
         ...scopeMailStore(env, id, isOwner ? undefined : accountId),
         accountId,
-        INBOX_EMAIL_FROM: senders[0]?.address,
+        INBOX_EMAIL_FROM: isOwner ? senders[0]?.address : undefined,
         receivingAddress,
         mailboxAddresses,
       });
       const replyStore = async (id: string) =>
         storeFor((await messageMailbox(env, ids, id)) ?? primary);
       let store = storeFor(primary);
-      if (ids.length > 1) {
+      if (!compose && ids.length > 1) {
         const segments = path.slice(inboxApiPath.length + 1).split("/");
         const id = segments.find(Schema.is(MailMessageId));
         if (id) {
@@ -773,7 +789,7 @@ export default {
         {
           senders,
           loadSenders,
-          storeFor,
+          storeFor: (id) => scopeMailStore(env, id),
           defaultFrom: env.INBOX_EMAIL_FROM,
         },
         ids.length > 1 ? { stores: ids.map(storeFor), replyStore } : undefined,

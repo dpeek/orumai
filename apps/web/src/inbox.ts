@@ -71,6 +71,7 @@ import {
   inboxOriginalApi,
   inboxReadApi,
   InboxReadStatus,
+  InboxSenders,
   InboxUnread,
   inboxUnreadPath,
   isInboxView,
@@ -334,6 +335,7 @@ export const Message = defineMessageUnion({
   GotFiltersMessage: { message: Filters.Message },
   RetriedList: {},
   RefreshedUnread: {},
+  RefreshedComposeSenders: InboxSenders.fields,
   GotRecoveryMessage: { message: Recovery.Message },
   OpenedCompose: {},
   GotComposeMessage: { message: Compose.Message },
@@ -529,7 +531,9 @@ const foldCompose = Update.foldChild({
 });
 
 export const composeSender = (model: Model) =>
-  model.sender ?? model.list?.sender;
+  model.readOnly ? model.senders[0] : (model.sender ?? model.list?.sender);
+
+const replySender = (model: Model) => !model.readOnly && composeSender(model);
 
 export const composeView = Submodel.defineView<Model, Message>((model, h) =>
   h.submodel({
@@ -1379,8 +1383,12 @@ const finishUnread = (
     ...model,
     ...(status && {
       unreadCount: status.unreadCount,
-      sender: status.sender ?? null,
-      senders: status.senders ?? [],
+      ...(model.readOnly
+        ? {}
+        : {
+            sender: status.sender ?? null,
+            senders: status.senders ?? [],
+          }),
     }),
     unreadRequest: null,
   };
@@ -1908,6 +1916,12 @@ const transition = (model: Model, message: Message): Result =>
         : result;
     },
     RefreshedUnread: () => refreshUnread(model),
+    RefreshedComposeSenders: ({ senders }) => {
+      const next = { ...model, senders };
+      return model.compose.dialog.isOpen
+        ? foldCompose(next, Compose.Message.RequestedSenders())
+        : { model: next };
+    },
     GotRecoveryMessage: ({ message }) => {
       const result = foldRecovery(model, message);
       if (
@@ -1983,6 +1997,17 @@ const transition = (model: Model, message: Message): Result =>
     GotComposeMessage: ({ message }) => {
       const result = foldCompose(model, message);
       if (
+        model.readOnly &&
+        ((message._tag === "LoadedSenders" &&
+          message.request === model.compose.loadingSenders) ||
+          (message._tag === "SenderUnavailable" &&
+            message.request === model.compose.request))
+      )
+        return {
+          ...result,
+          model: { ...result.model, senders: message.senders },
+        };
+      if (
         message._tag === "SendFailed" &&
         model.compose.request === message.request
       )
@@ -2006,6 +2031,7 @@ const transition = (model: Model, message: Message): Result =>
       );
     },
     GotQuickReplyMessage: ({ message }) => {
+      if (model.readOnly) return { model };
       if (
         message._tag === "Submitted" &&
         (!model.quickReply.from ||
@@ -2170,7 +2196,7 @@ const transition = (model: Model, message: Message): Result =>
     RequestedReply: () => {
       const entry = model.entry;
       if (
-        !composeSender(model) ||
+        !replySender(model) ||
         !entry ||
         !("receivedAt" in entry) ||
         !entry.reply
@@ -2193,7 +2219,7 @@ const transition = (model: Model, message: Message): Result =>
     RequestedReplyAll: () => {
       const entry = model.entry;
       if (
-        !composeSender(model) ||
+        !replySender(model) ||
         !entry ||
         !("receivedAt" in entry) ||
         !entry.reply
@@ -2217,7 +2243,7 @@ const transition = (model: Model, message: Message): Result =>
     },
     RequestedForward: () => {
       const entry = model.entry;
-      if (!composeSender(model) || !entry) return { model };
+      if (!replySender(model) || !entry) return { model };
       const subject = /^fwd?:/iu.test(entry.subject)
         ? entry.subject
         : `Fwd: ${entry.subject}`;
@@ -3481,8 +3507,7 @@ const messageHeaderActions = (model: Model, h: HtmlBuilder<Message>) => {
   const { active, entry } = model;
   if (!active) return h.empty;
   const inTrash = model.folder === "trash";
-  const canForward =
-    !inTrash && composeSender(model) && entry?.id === active.id;
+  const canForward = !inTrash && replySender(model) && entry?.id === active.id;
   const canReply = canForward && "receivedAt" in entry && entry.reply;
   const composeAction = (
     label: string,
@@ -3743,7 +3768,8 @@ const entryView = (
       ...(active && !messages.some(({ id }) => id === active.id)
         ? entryContent(model, h)
         : []),
-      ...(model.folder !== "trash" &&
+      ...(!model.readOnly &&
+      model.folder !== "trash" &&
       latest &&
       (model.senders.length ||
         (model.quickReply.anchor === selected && model.quickReply.target)) &&

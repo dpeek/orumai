@@ -119,6 +119,46 @@ it("requires an explicit replacement sender when a reply address is unavailable"
   ).toMatchObject({ from: fallback, reply: { originalId: id } });
 });
 
+it("keeps the From choice and draft fields across a sender refresh", () => {
+  const from = "shared@dpeek.com";
+  const alternative = "other@dpeek.com";
+  let model = Compose.update(Compose.initial, Compose.Message.Opened()).model;
+  model = Compose.update(
+    model,
+    Compose.Message.LoadedSenders({
+      request: model.loadingSenders!,
+      senders: [from, alternative],
+    }),
+  ).model;
+  const headers = {
+    to: "reader@example.test",
+    cc: "",
+    subject: "Keep the draft",
+  };
+  for (const field of ["to", "subject"] as const)
+    model = Compose.update(
+      model,
+      Compose.Message.EditedHeader({ field, value: headers[field] }),
+    ).model;
+  model = Compose.update(model, Compose.Message.EditedBody({ body })).model;
+
+  model = Compose.update(model, Compose.Message.RequestedSenders()).model;
+  expect(
+    Compose.update(model, Compose.Message.Submitted()).commands,
+  ).toBeUndefined();
+  model = Compose.update(
+    model,
+    Compose.Message.LoadedSenders({
+      request: model.loadingSenders!,
+      senders: [alternative],
+    }),
+  ).model;
+  expect(model).toMatchObject({ from, headers, body, senders: [alternative] });
+  expect(
+    Compose.update(model, Compose.Message.Submitted()).commands,
+  ).toBeUndefined();
+});
+
 it("retains quick-reply formatting and the original target as new mail arrives", () => {
   let model = Reply.update(
     Reply.initial,

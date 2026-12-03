@@ -368,7 +368,7 @@ export const update = (
     FailedSenders: ({ request }) => ({
       model:
         request === model.loadingSenders
-          ? { ...model, loadingSenders: null }
+          ? { ...model, senders: null, loadingSenders: null }
           : model,
     }),
     Closed: () => (model.request ? { model } : closeDraft(model)),
@@ -442,6 +442,7 @@ export const update = (
       if (
         !from ||
         !model.senders?.includes(from) ||
+        model.loadingSenders ||
         model.request ||
         model.loadingFiles
       )
@@ -474,7 +475,7 @@ export const update = (
     SenderUnavailable: ({ request, senders, error }) => ({
       model:
         model.request === request
-          ? { ...model, request: null, senders, error }
+          ? { ...model, request: null, loadingSenders: null, senders, error }
           : model,
     }),
     SessionExpired: () => ({ model }),
@@ -670,7 +671,8 @@ const composeForm = (
               button(
                 {
                   type: "submit",
-                  disabled: busy || !senderReady,
+                  disabled:
+                    busy || Boolean(model.loadingSenders) || !senderReady,
                   focusableWhenDisabled: true,
                   children: [pending ? "Sending…" : "Send"],
                 },

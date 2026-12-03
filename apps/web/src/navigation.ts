@@ -147,6 +147,12 @@ export const pilotPages = new Set<Page>([
   "files",
   "settings",
 ]);
+const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
+export const canCreate = (
+  action: string,
+  isOwner: boolean,
+  canCompose: boolean,
+) => (action === "email" ? canCompose : isOwner || pilotCreation.has(action));
 const overflowDestinations = mobileDestinations.filter(
   ({ page }) => !primaryPages.has(page),
 );

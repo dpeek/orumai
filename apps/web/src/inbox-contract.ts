@@ -2,6 +2,7 @@ import { workspacePath } from "@orumai/core";
 import { FileMetadata } from "@orumai/core/files";
 import { Schema as AuthSchema } from "@yielded/auth";
 import { Schema } from "effect";
+import { Mailboxes } from "./mail-settings-contract.ts";
 import { PersonEmail, PersonId, PersonMatch } from "./people-contract.ts";
 
 export const mailPath = `${workspacePath}/mail`;
@@ -132,6 +133,10 @@ export const InboxUnread = Schema.Struct({
 export const inboxSendersPath = `${inboxApiPath}/senders`;
 export const InboxSenders = Schema.Struct({
   senders: Schema.Array(Schema.String),
+});
+export const ReadableMailboxes = Schema.Struct({
+  ...Mailboxes.fields,
+  senders: Schema.optionalKey(InboxSenders.fields.senders),
 });
 export const SenderUnavailable = Schema.Struct({
   ...InboxSenders.fields,
