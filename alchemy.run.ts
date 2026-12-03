@@ -10,6 +10,7 @@ import {
   forgotPasswordPage,
   resetPasswordPage,
 } from "./apps/web/src/password-recovery-contract.ts";
+import type { TasksReplica } from "./apps/web/src/server/tasks-sync-object.ts";
 import type { SavedLinks } from "./apps/web/src/server/links-sync-object.ts";
 import type { FilesIndexReplica } from "./apps/web/src/server/files-sync-object.ts";
 import type { InboxUpdates } from "./apps/web/src/server/cloudflare-worker.ts";
@@ -241,6 +242,9 @@ export const Web = Cloudflare.Worker(
             storage: "sqlite",
           },
         ),
+        TASKS_REPLICA: Cloudflare.DurableObject<TasksReplica>("TasksReplica", {
+          storage: "sqlite",
+        }),
         INBOX_UPDATES: Cloudflare.DurableObject<InboxUpdates>("InboxUpdates"),
         APP_ORIGIN: Cloudflare.Worker.URL,
         BITWARDEN_ICON_LIMIT: Cloudflare.RateLimit("BitwardenIconLimit", {

@@ -78,7 +78,9 @@ import {
   taskApi,
   TaskIndex,
   tasksApi,
+  tasksAccountHeader,
   tasksChanged,
+  tasksVersionHeader,
   TaskSnapshot,
 } from "../tasks-contract.ts";
 import {
@@ -169,6 +171,9 @@ import { mcpOAuth } from "./mcp-oauth.ts";
 import { defaultMcpScopes, mcpRequest, setupMcp } from "./mcp-test-fixture.ts";
 import { mailPeople } from "./mail-people.ts";
 import worker from "./worker.ts";
+import { retryTasksReplicas } from "./tasks-sync-delivery.ts";
+import { taskIndex } from "./tasks-store.ts";
+import { testD1Database } from "./d1-test-adapter.ts";
 import {
   email,
   invitePilot,
@@ -3307,7 +3312,15 @@ it("unifies extension access and replaces only the specified legacy grants", asy
 it("lets a dedicated runner claim opted-in tasks and report only the latest run over MCP", async () => {
   using sqlite = new Database(":memory:");
   const published: string[] = [];
+  const projections: (typeof TaskSnapshot.Type)[] = [];
   const { call, request, signIn, cookies } = await setup(sqlite, {
+    TASKS_REPLICA: {
+      getByName: (accountId: string) => ({
+        project: async () => {
+          projections.push(await taskIndex(testD1Database(sqlite), accountId));
+        },
+      }),
+    } as unknown as WorkerEnv["TASKS_REPLICA"],
     INBOX_UPDATES: {
       getByName: () => ({
         publish: async (change: string) => {
@@ -3494,6 +3507,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       );
     const before = await read();
     published.length = 0;
+    projections.length = 0;
     expect(
       await queue.report(task.id, runId, { phase: "implementation" }),
     ).toBe("updated");
@@ -3512,6 +3526,11 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     const checked = await read();
     expect(checked.version).toBe(before.version + 2);
     expect(published).toEqual([tasksChanged, tasksChanged]);
+    expect(projections.map(({ version }) => version)).toEqual([
+      before.version + 1,
+      checked.version,
+    ]);
+    expect(projections.at(-1)).toEqual(checked);
     expect(checked.tasks.find(({ id }) => id === task.id)).toMatchObject({
       revision,
       latestRun: { id: runId, phase: "checks" },
@@ -7449,10 +7468,25 @@ it("stages and publishes inline screenshots through scoped task MCP calls", asyn
 it("publishes committed task changes and lets the browser recover a missed signal", async () => {
   using sqlite = new Database(":memory:");
   const published: Array<{ change: string; version: number }> = [];
+  const projected: number[] = [];
   let drop = false;
-  const { call, request, origin, session, connect, useTool } = await setupMcp(
-    sqlite,
-    {
+  const { call, env, request, origin, session, connect, useTool } =
+    await setupMcp(sqlite, {
+      TASKS_REPLICA: {
+        getByName: (accountId: string) => ({
+          project: async () => {
+            if (drop) return;
+            const row = sqlite
+              .query<{ version: number }, [string]>(
+                `UPDATE task_changes SET projected_version = version
+               WHERE account_id = ? AND projected_version < version
+               RETURNING version`,
+              )
+              .get(accountId);
+            if (row) projected.push(row.version);
+          },
+        }),
+      } as unknown as WorkerEnv["TASKS_REPLICA"],
       INBOX_UPDATES: {
         getByName: () => ({
           publish: async (change: string) => {
@@ -7465,8 +7499,7 @@ it("publishes committed task changes and lets the browser recover a missed signa
           },
         }),
       } as unknown as WorkerEnv["INBOX_UPDATES"],
-    },
-  );
+    });
   const read = (since?: number) =>
     call(
       since === undefined ? tasksApi : `${tasksApi}?since=${since}`,
@@ -7477,6 +7510,13 @@ it("publishes committed task changes and lets the browser recover a missed signa
     Schema.decodeUnknownSync(TaskSnapshot)(await response.json());
   expect((await snapshot(await read())).version).toBe(0);
   expect((await read(0)).status).toBe(204);
+  expect(
+    (
+      await request(tasksApi, {
+        headers: { cookie: session, [tasksAccountHeader]: "another-account" },
+      })
+    ).status,
+  ).toBe(403);
   const id = crypto.randomUUID();
   const token = (await connect([tasksWriteScope])).access_token;
   const input = { requestId: id, title: "Live task" };
@@ -7493,6 +7533,7 @@ it("publishes committed task changes and lets the browser recover a missed signa
   const updated = await useTool(token, "update_task", edit);
   expect(updated.result?.isError).toBeFalsy();
   expect(published).toHaveLength(1);
+  expect(projected).toEqual([1]);
   const recovered = await snapshot(await read(1));
   expect(recovered).toMatchObject({
     version: 2,
@@ -7502,6 +7543,9 @@ it("publishes committed task changes and lets the browser recover a missed signa
   expect((await call(`${tasksApi}?since=2`)).status).toBe(401);
 
   drop = false;
+  await retryTasksReplicas(env);
+  await retryTasksReplicas(env);
+  expect(projected).toEqual([1, 2]);
   await useTool(token, "create_task", input);
   const stale = await useTool(token, "update_task", edit);
   expect(stale.result?.isError).toBe(true);
@@ -7517,6 +7561,7 @@ it("publishes committed task changes and lets the browser recover a missed signa
     session,
   );
   expect(browserTask.status).toBe(201);
+  expect(browserTask.headers.get(tasksVersionHeader)).toBe("3");
   expect(published.at(-1)).toEqual({ change: tasksChanged, version: 3 });
   const browserSaved = Schema.decodeUnknownSync(Task)(await browserTask.json());
   expect(browserSaved).toMatchObject({ author: "owner", assignee: "owner" });
@@ -7534,7 +7579,9 @@ it("publishes committed task changes and lets the browser recover a missed signa
   expect((await browserDelete(false)).status).toBe(403);
   expect((await browserDelete(true, crypto.randomUUID())).status).toBe(409);
   expect((await read(3)).status).toBe(204);
-  expect((await browserDelete(true)).status).toBe(204);
+  const deleted = await browserDelete(true);
+  expect(deleted.status).toBe(204);
+  expect(deleted.headers.get(tasksVersionHeader)).toBe("4");
   expect((await browserDelete(true)).status).toBe(404);
   expect(published.at(-1)).toEqual({ change: tasksChanged, version: 4 });
   expect(await snapshot(await read(3))).toMatchObject({
@@ -7562,6 +7609,7 @@ it("publishes committed task changes and lets the browser recover a missed signa
     (await useTool(token, "delete_task", { id, revision })).result?.isError,
   ).toBe(true);
   expect(published.map((event) => event.version)).toEqual([1, 3, 4, 5]);
+  expect(projected).toEqual([1, 2, 3, 4, 5]);
   expect(await snapshot(await read(4))).toMatchObject({
     version: 5,
     tasks: [],

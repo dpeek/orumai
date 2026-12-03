@@ -144,9 +144,9 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
   await expect(
     createTaskAttachment(db, bucket, "owner", task, metadata, bytes, 3_600_006),
   ).rejects.toThrow("Lost upload response");
-  expect(await deleteTask(db, "owner", task, created.task!.revision)).toBe(
-    "deleted",
-  );
+  expect(
+    (await deleteTask(db, "owner", task, created.task!.revision)).status,
+  ).toBe("deleted");
   expect(
     await readTaskAttachment(db, bucket, "owner", task, ready!.id),
   ).toBeNull();
@@ -247,7 +247,7 @@ it("keeps screenshots private by task and retries cleanup after revoking access"
     },
     7_300_003,
   );
-  expect(conflict).toEqual({ status: "stale", task: current });
+  expect(conflict).toMatchObject({ status: "stale", task: current });
   expect(
     await updateTask(
       db,
@@ -327,6 +327,7 @@ it("rolls back draft screenshot publication and collects abandoned objects", asy
   expect(await createTask(db, owner, input, 2)).toEqual({
     task: null,
     changed: false,
+    version: 0,
   });
   const changed = bytes.slice();
   changed[changed.length - 1] = changed.at(-1)! ^ 1;
@@ -426,7 +427,7 @@ it("rolls back draft screenshot publication and collects abandoned objects", asy
       },
       3_600_010,
     ),
-  ).toEqual({ task: null, changed: false });
+  ).toEqual({ task: null, changed: false, version: 0 });
   expect(
     await createTask(
       db,
@@ -453,9 +454,9 @@ it("rolls back draft screenshot publication and collects abandoned objects", asy
   expect(sqlite.query("SELECT * FROM task_attachment_drafts").all()).toEqual(
     [],
   );
-  expect(await deleteTask(db, "owner", requestId, created.task!.revision)).toBe(
-    "deleted",
-  );
+  expect(
+    (await deleteTask(db, "owner", requestId, created.task!.revision)).status,
+  ).toBe("deleted");
   await collectTaskAttachments(db, bucket, 3_600_011);
   expect(objects.size).toBe(0);
 });

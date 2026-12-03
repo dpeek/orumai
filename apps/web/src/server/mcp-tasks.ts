@@ -499,7 +499,12 @@ export const registerTaskTools = (
       },
       ({ id, revision }) =>
         runTool("Could not delete the task.", async () => {
-          const deletion = await deleteTask(db, account, id, revision);
+          const { status: deletion } = await deleteTask(
+            db,
+            account,
+            id,
+            revision,
+          );
           if (deletion === "conflict") return stale();
           if (deletion === "missing") return toolFailure("Task not found.");
           notifyItemChange(account, tasksChanged);

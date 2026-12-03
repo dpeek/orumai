@@ -83,13 +83,19 @@ export const createReplicaCache = <A extends object>({
       return snapshot;
     });
 
-  const write = (accountId: string, snapshot: A, signal: AbortSignal) =>
+  const write = (
+    accountId: string,
+    snapshot: A,
+    signal: AbortSignal,
+    isCurrent = () => true,
+  ) =>
     withStore("readwrite", async (store) => {
       const cached = decodeCachedSnapshot(
         await requestResult(store.get(accountId)),
       );
       if (
         signal.aborted ||
+        !isCurrent() ||
         cached.newerVersion ||
         (cached.snapshot !== null &&
           versionOf(cached.snapshot) >= versionOf(snapshot))

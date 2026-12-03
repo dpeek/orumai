@@ -103,7 +103,7 @@ export const createTag = async (
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return null;
   const nameKey = tagNameKey(name);
-  const [inserted, , , tag] = await db.batch<Tag>([
+  const [inserted, , , result] = await db.batch<Tag & { version: number }>([
     db
       .prepare(
         `INSERT INTO tags (account_id, id, name, name_key) VALUES (?, ?, ?, ?)
@@ -113,11 +113,14 @@ export const createTag = async (
     ...recordTagChange(db, account),
     db
       .prepare(
-        "SELECT id, name FROM tags WHERE account_id = ? AND name_key = ?",
+        `SELECT id, name,
+          coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
+         FROM tags WHERE account_id = ?1 AND name_key = ?2`,
       )
       .bind(account, nameKey),
   ]);
-  return { tag: tag!.results[0]!, changed: inserted!.meta.changes > 0 };
+  const { version, ...tag } = result!.results[0]!;
+  return { tag, changed: inserted!.meta.changes > 0, version };
 };
 
 export const renameTag = async (

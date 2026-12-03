@@ -5,6 +5,8 @@ import { TaskRun } from "./task-run-contract.ts";
 
 export const tasksPath = `${workspacePath}/tasks`;
 export const tasksApi = "/api/tasks";
+export const tasksVersionHeader = "x-orumai-tasks-version";
+export const tasksAccountHeader = "x-orumai-tasks-account";
 export const tasksChanged = "tasks.changed";
 export const taskPath = (id: string) => `${tasksPath}/${id}`;
 export const taskApi = (id: string) => `${tasksApi}/${id}` as const;

@@ -50,6 +50,15 @@ const taskOrder = "ORDER BY i.updated_at DESC, i.id DESC";
 const taskStatement = (db: D1Database, account: string, id: string) =>
   db.prepare(`${taskProjection} AND i.id = ?2`).bind(account, id);
 
+const versionedTaskStatement = (db: D1Database, account: string, id: string) =>
+  db
+    .prepare(
+      `SELECT ${taskColumns}, t.description,
+    coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
+    ${taskSource} AND i.id = ?2`,
+    )
+    .bind(account, id);
+
 const versionStatement = (db: D1Database, account: string) =>
   itemVersionStatement(db, "task", account);
 
@@ -180,7 +189,7 @@ export const createTask = async (
   const revision = crypto.randomUUID();
   const ids = JSON.stringify([...new Set(tagIds)]);
   const images = [...taskImageIds(description, id)];
-  const writes = await db.batch<TaskRow>([
+  const writes = await db.batch<TaskRow & { version: number }>([
     db
       .prepare(
         `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
@@ -217,19 +226,22 @@ export const createTask = async (
     insertTags(db, account, id, revision, ids),
     ...commitDraftImages(db, account, id, revision, images),
     recordTaskChange(db, account, id, revision),
-    taskStatement(db, account, id),
+    versionedTaskStatement(db, account, id),
   ]);
   const row = writes.at(-1)!.results[0];
+  if (!row) return { changed: false, task: null, version: 0 };
+  const { version, ...task } = row;
   return {
-    changed: row?.revision === revision,
-    task: row ? decodeTask(row) : null,
+    changed: task.revision === revision,
+    task: decodeTask(task),
+    version,
   };
 };
 
 type TaskUpdateResult =
-  | { status: "updated"; task: Task }
+  | { status: "updated"; task: Task; version: number }
   | { status: "missing" }
-  | { status: "stale"; task: Task }
+  | { status: "stale"; task: Task; version: number }
   | { status: "unavailable" };
 
 export const updateTask = async (
@@ -256,7 +268,7 @@ export const updateTask = async (
     : new Set<string>();
   const added = [...linked].filter((image) => !previousImages.has(image));
   const unlinked = [...previousImages].filter((image) => !linked.has(image));
-  const [item, ...writes] = await db.batch<TaskRow>([
+  const [item, ...writes] = await db.batch<TaskRow & { version: number }>([
     db
       .prepare(
         `UPDATE items SET title = ?4, revision = ?5, updated_at = ?6
@@ -311,14 +323,15 @@ export const updateTask = async (
     insertTags(db, account, id, revision, tagIds),
     ...reconcileTaskImages(db, account, id, revision, added, unlinked, now),
     recordTaskChange(db, account, id, revision),
-    taskStatement(db, account, id),
+    versionedTaskStatement(db, account, id),
   ]);
   const row = writes.at(-1)!.results[0];
   if (!row) return { status: "missing" };
+  const { version, ...task } = row;
   if (item!.meta.changes > 0)
-    return { status: "updated", task: decodeTask(row) };
-  if (row.revision !== input.revision)
-    return { status: "stale", task: decodeTask(row) };
+    return { status: "updated", task: decodeTask(task), version };
+  if (task.revision !== input.revision)
+    return { status: "stale", task: decodeTask(task), version };
   return { status: "unavailable" };
 };
 
@@ -328,7 +341,10 @@ export const deleteTask = async (
   id: string,
   revision: string,
 ) => {
-  const [deleted, , remaining] = await db.batch<{ id: string }>([
+  const [deleted, , remaining, versions] = await db.batch<{
+    id: string;
+    version: number;
+  }>([
     db
       .prepare(
         `DELETE FROM items
@@ -339,10 +355,12 @@ export const deleteTask = async (
       .bind(account, id, revision),
     incrementTaskVersion(db, "changes() = 1").bind(account),
     db.prepare(`SELECT i.id ${taskSource} AND i.id = ?2`).bind(account, id),
+    versionStatement(db, account),
   ]);
-  return deleted!.results.length
+  const status = deleted!.results.length
     ? "deleted"
     : remaining!.results.length
       ? "conflict"
       : "missing";
+  return { status, version: versions!.results[0]?.version ?? 0 };
 };

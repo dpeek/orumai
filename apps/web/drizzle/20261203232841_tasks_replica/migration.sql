@@ -1,0 +1,1 @@
+ALTER TABLE `task_changes` ADD `projected_version` integer DEFAULT 0 NOT NULL;

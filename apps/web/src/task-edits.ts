@@ -99,14 +99,25 @@ export const commitText = (
   return stage(task, { ...draft, text }, { [field]: value });
 };
 
+export const rejected = (
+  draft: Draft,
+  error: NonNullable<Draft["error"]>,
+): Draft => ({
+  ...draft,
+  flight: null,
+  error,
+  pending: { ...draft.flight?.patch, ...draft.pending },
+});
+
 export const settled = (
   task: Task,
   draft: Draft,
   error: Draft["error"],
-): Draft => {
-  const sent = draft.flight?.patch;
-  const next = { ...draft, flight: null, error };
-  return error
-    ? { ...next, pending: { ...sent, ...draft.pending } }
-    : stage(task, { ...next, revision: task.revision }, {});
-};
+): Draft =>
+  error
+    ? rejected(draft, error)
+    : stage(
+        task,
+        { ...draft, flight: null, error: null, revision: task.revision },
+        {},
+      );

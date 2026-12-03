@@ -27,6 +27,8 @@ import {
   TaskCreate,
   TaskDelete,
   tasksApi,
+  tasksAccountHeader,
+  tasksVersionHeader,
   tasksChanged,
   TaskUpdate,
 } from "../tasks-contract.ts";
@@ -54,8 +56,15 @@ import {
   removeTaskAttachment,
 } from "./task-attachments-store.ts";
 
-const json = (value: unknown, status = 200) =>
-  HttpServerResponse.json(value, { status, headers: privateHeaders });
+const versionHeaders = (version: number) => ({
+  ...privateHeaders,
+  [tasksVersionHeader]: String(version),
+});
+const json = (value: unknown, status = 200, version?: number) =>
+  HttpServerResponse.json(value, {
+    status,
+    headers: version === undefined ? privateHeaders : versionHeaders(version),
+  });
 const readInput = <A>(schema: Schema.Decoder<A>) =>
   HttpServerRequest.schemaBodyJson(schema).pipe(
     Effect.provideService(
@@ -80,6 +89,10 @@ export const tasksRoutes = (
     Effect.gen(function* () {
       const auth = yield* AppAuth;
       const { subjectId } = yield* auth.requireSession;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const expectedAccount = request.headers[tasksAccountHeader];
+      if (expectedAccount !== undefined && expectedAccount !== subjectId)
+        return yield* jsonError(403, "Request not allowed");
       return yield* handler(subjectId);
     });
   const handle = <E, R>(
@@ -319,7 +332,7 @@ export const tasksRoutes = (
                   "Check the task title, due date and other fields.",
                 );
               const now = yield* Clock.currentTimeMillis;
-              const { task, changed } = yield* Effect.tryPromise(() =>
+              const { task, changed, version } = yield* Effect.tryPromise(() =>
                 createTask(
                   db,
                   { accountId: account, kind: "owner" },
@@ -329,7 +342,7 @@ export const tasksRoutes = (
               );
               if (changed) notifyItemChange(account, tasksChanged);
               return yield* task
-                ? json(task, 201)
+                ? json(task, 201, version)
                 : jsonError(409, "Could not create the task.");
             }),
           ),
@@ -359,11 +372,11 @@ export const tasksRoutes = (
               switch (result.status) {
                 case "updated":
                   notifyItemChange(account, tasksChanged);
-                  return yield* json(result.task);
+                  return yield* json(result.task, 200, result.version);
                 case "missing":
                   return yield* jsonError(404, "Task not found.");
                 case "stale":
-                  return yield* json(result.task, 409);
+                  return yield* json(result.task, 409, result.version);
                 case "unavailable":
                   return yield* jsonError(
                     400,
@@ -390,14 +403,17 @@ export const tasksRoutes = (
               const result = yield* Effect.tryPromise(() =>
                 deleteTask(db, account, id, input.value.revision),
               );
-              if (result === "missing")
-                return yield* jsonError(404, "Task not found.");
-              if (result === "conflict")
+              if (result.status === "conflict")
                 return yield* jsonError(409, "The task changed. Try again.");
+              if (result.status === "missing")
+                return HttpServerResponse.setHeaders(
+                  yield* jsonError(404, "Task not found."),
+                  versionHeaders(result.version),
+                );
               notifyItemChange(account, tasksChanged);
               return HttpServerResponse.empty({
                 status: 204,
-                headers: privateHeaders,
+                headers: versionHeaders(result.version),
               });
             }),
           ),
@@ -442,7 +458,7 @@ export const tasksRoutes = (
               );
               if (!created) return yield* jsonError(400, "Enter a tag name.");
               if (created.changed) notifyItemChange(account, tagsChanged);
-              return yield* json(created.tag);
+              return yield* json(created.tag, 200, created.version);
             }),
           ),
         ),

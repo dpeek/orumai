@@ -98,6 +98,7 @@ import {
   view as filesView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
+import { clearCachedTasks, tasksReplica } from "./tasks-replica.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment } from "./task-run-contract.ts";
 import {
@@ -105,6 +106,7 @@ import {
   taskViewPath,
   tasksChanged,
   tasksPath,
+  TaskSnapshot,
 } from "./tasks-contract.ts";
 import {
   createView as taskCreateView,
@@ -216,6 +218,18 @@ const Message = defineMessageUnion({
   GotCalendarMessage: { message: Calendar.Message },
   GotChatMessage: { message: Chat.Message },
   GotTasksMessage: { message: Tasks.Message },
+  GotTasksReplicaMessage: {
+    accountId: Schema.String,
+    generation: Schema.Int,
+    attempt: Schema.Int,
+    change: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("snapshot"),
+        snapshot: TaskSnapshot,
+      }),
+      Schema.Struct({ kind: Schema.Literals(["denied", "unavailable"]) }),
+    ]),
+  },
   GotFilesMessage: { message: Files.Message },
   GotFilesReplicaMessage: {
     generation: Schema.Int,
@@ -711,8 +725,7 @@ const foldTaskFeature = Update.foldChild({
   foldOutMessage:
     (out: Tasks.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (out._tag === "SessionExpired")
-        return update(model, Message.LoadedAccount({ account: null }));
+      if (out._tag === "SessionExpired") return expireReplicaSession(model);
       if (out._tag === "ViewOutcome")
         return foldTaskViewOutcome(model, out.outcome);
       return model.page === "tasks"
@@ -788,7 +801,7 @@ const foldLinks = (model: Model, message: Links.Message) =>
 const toFilesMessage = (message: Files.Message) =>
   Message.GotFilesMessage({ message });
 const fileUploadNotificationKey = "files-upload";
-const expireFilesSession = (model: Model) => {
+const expireReplicaSession = (model: Model) => {
   markBrowserSessionChanged();
   return update(model, Message.LoadedAccount({ account: null }));
 };
@@ -801,7 +814,7 @@ const foldFilesFeature = Update.foldChild({
   foldOutMessage:
     (out: Files.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (out._tag === "SessionExpired") return expireFilesSession(model);
+      if (out._tag === "SessionExpired") return expireReplicaSession(model);
       if (out._tag === "UploadFailed")
         return model.page !== "files"
           ? applyNotification(model, {
@@ -937,6 +950,7 @@ const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
       Promise.allSettled([
         clearCachedLinks(keep ?? undefined),
         clearCachedFilesIndex(keep ?? undefined),
+        clearCachedTasks(keep ?? undefined),
         clearCachedDocuments(keep ?? undefined),
         clearCachedImagePreviews(keep ?? undefined),
       ]),
@@ -1012,6 +1026,11 @@ const filesReplicaConsumer = (model: Model) =>
       ? "search"
       : null;
 
+const usesTasksReplica = (model: Model) =>
+  model.page === "tasks" ||
+  showsHomeSource(model, "tasks") ||
+  !!model.tasks.creation;
+
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   browserSession: entry(
     {},
@@ -1022,6 +1041,33 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           Stream.filter((event) => event.key === sessionChangeKey),
           Stream.map(() => Message.BrowserSessionChanged()),
         ),
+    },
+  ),
+  tasksIndex: entry(
+    {
+      accountId: Schema.NullOr(Schema.String),
+      generation: Schema.Int,
+      attempt: Schema.Int,
+    },
+    {
+      modelToDependencies: (model) => ({
+        accountId: usesTasksReplica(model) ? model.tasks.accountId : null,
+        generation: model.notifications.generation,
+        attempt: model.tasks.replicaAttempt,
+      }),
+      dependenciesToStream: ({ accountId, generation, attempt }) =>
+        accountId
+          ? tasksReplica(accountId).pipe(
+              Stream.map((change) =>
+                Message.GotTasksReplicaMessage({
+                  accountId,
+                  generation,
+                  attempt,
+                  change,
+                }),
+              ),
+            )
+          : Stream.empty,
     },
   ),
   filesIndex: entry(
@@ -1194,9 +1240,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         active:
           model.account !== null &&
           (model.page === "home" ||
-            model.page === "tasks" ||
             model.page === "files" ||
-            model.tasks.creation !== null),
+            model.files.creation !== null),
       }),
       dependenciesToStream: ({ active }) =>
         active
@@ -1641,7 +1686,7 @@ const update = (
         calendarRoute: model.calendarRoute,
         chat: Chat.initial,
         chatRoute: model.chatRoute,
-        tasks: Tasks.init(),
+        tasks: Tasks.init(account?.id),
         files: Files.init(account?.id),
         fileRoute: model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
@@ -2013,13 +2058,23 @@ const update = (
     },
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
     GotChatMessage: ({ message }) => foldChat(model, message),
-    GotTasksMessage: ({ message }) =>
-      message._tag === "RefreshRequested" &&
-      model.page !== "tasks" &&
-      !showsHomeSource(model, "tasks") &&
-      !model.tasks.creation
-        ? { model }
-        : foldTasks(model, message),
+    GotTasksMessage: ({ message }) => foldTasks(model, message),
+    GotTasksReplicaMessage: ({ accountId, generation, attempt, change }) => {
+      if (
+        accountId !== model.account?.id ||
+        generation !== model.notifications.generation ||
+        attempt !== model.tasks.replicaAttempt ||
+        !usesTasksReplica(model)
+      )
+        return { model };
+      if (change.kind === "denied") return expireReplicaSession(model);
+      return foldTasks(
+        model,
+        change.kind === "snapshot"
+          ? Tasks.Message.ReplicaChanged({ index: change.snapshot })
+          : Tasks.Message.ReplicaUnavailable(),
+      );
+    },
     GotFilesReplicaMessage: ({ generation, consumer, message }) => {
       if (
         generation !== model.notifications.generation ||
@@ -2028,7 +2083,7 @@ const update = (
         message.accountId !== model.account?.id
       )
         return { model };
-      if (message._tag === "ReplicaDenied") return expireFilesSession(model);
+      if (message._tag === "ReplicaDenied") return expireReplicaSession(model);
       return Update.combine(model, [
         (next) => {
           if (message._tag !== "ReplicaChanged") return { model: next };
@@ -2061,10 +2116,6 @@ const update = (
     ItemViewsRefreshRequested: ({ source }) =>
       Update.combine(model, [
         refreshHome,
-        (current) =>
-          source === "files"
-            ? { model: current }
-            : update(current, toTasksMessage(Tasks.Message.RefreshRequested())),
         (current) =>
           source === "tasks"
             ? { model: current }

@@ -14,7 +14,7 @@ import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
 import { ItemId, Tag, TagCreate, tagsApi } from "./items-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
-import { checkIndex } from "./workspace-changes.ts";
+import { mergeById } from "./replica-records.ts";
 import * as Edits from "./task-edits.ts";
 import * as Views from "./task-views.ts";
 import { defaultTaskSort, TaskSort } from "./task-views-contract.ts";
@@ -49,6 +49,8 @@ import {
   TaskStatus,
   TaskUpdate,
   tasksApi,
+  tasksAccountHeader,
+  tasksVersionHeader,
   taskDescriptionLimit,
   taskTagLimit,
   taskListPath,
@@ -88,7 +90,6 @@ const Creation = Schema.Struct({
 });
 type Creation = typeof Creation.Type;
 const Operation = Schema.Union([
-  Schema.TaggedStruct("Load", {}),
   Schema.TaggedStruct("Create", { input: TaskCreate }),
   Schema.TaggedStruct("Save", {
     id: ItemId,
@@ -126,7 +127,13 @@ const closedTaskMenus = {
 };
 export const taskSortMenu =
   DropdownMenu.SingleSelect.create<typeof TaskSort.Type>();
+const WriteVersions = Schema.Record(ItemId, TaskSnapshot.fields.version);
+const emptyWriteVersions = { tasks: {}, tags: {} };
+const loadError = "Could not load tasks. Try again.";
 export const Model = Schema.Struct({
+  accountId: Schema.NullOr(Schema.String),
+  replicaAttempt: Schema.Int,
+  writeVersions: Schema.Struct({ tasks: WriteVersions, tags: WriteVersions }),
   index: Schema.NullOr(TaskSnapshot),
   layout: WorkspaceLayout,
   folderSheet: Sheet.Model,
@@ -158,8 +165,6 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(
     Schema.Struct({ id: Schema.String, operation: Operation }),
   ),
-  refreshRequest: Schema.NullOr(Schema.String),
-  refreshPending: Schema.Boolean,
   runActivityTime: Schema.Number,
   activityTooltips: Schema.Record(ItemId, Tooltip.Model),
   error: Schema.NullOr(
@@ -198,6 +203,9 @@ export const hasUnsavedChanges = (model: Model) => {
   );
 };
 export const initial: Model = {
+  accountId: null,
+  replicaAttempt: 0,
+  writeVersions: emptyWriteVersions,
   index: null,
   layout: { wide: false, split: false },
   folderSheet: Sheet.init({ id: "task-views" }),
@@ -216,15 +224,14 @@ export const initial: Model = {
   filters: taskListFilters[defaultTaskList],
   sort: defaultTaskSort,
   request: null,
-  refreshRequest: null,
-  refreshPending: false,
   runActivityTime: 0,
   activityTooltips: {},
   error: null,
 };
 
-export const init = (): Model => ({
+export const init = (accountId?: string): Model => ({
   ...initial,
+  accountId: accountId ?? null,
   layout: readWorkspaceLayout(splitViewKey),
 });
 
@@ -240,17 +247,11 @@ export const Message = defineMessageUnion({
   CompletedAssigneeAvatarImageMount: {},
   FocusUpdated: {},
   Retried: {},
-  RefreshRequested: {},
+  ReplicaChanged: { index: TaskSnapshot },
+  ReplicaUnavailable: {},
   RunExpired: { at: Schema.Number },
   GotActivityTooltipMessage: { id: ItemId, message: Tooltip.Message },
   UnmountedActivityTooltip: { id: ItemId },
-  RefreshCompleted: {
-    check: Schema.String,
-    result: Schema.Union([
-      TaskSnapshot,
-      Schema.Literals(["unchanged", "expired"]),
-    ]),
-  },
   OpenedCreate: {},
   ClosedCreate: {},
   Created: {},
@@ -289,12 +290,28 @@ export const Message = defineMessageUnion({
   RequestedDelete: {},
   ConfirmedDelete: {},
   GotDeleteDialogMessage: { message: Dialog.Message },
-  Loaded: { request: Schema.String, index: TaskSnapshot },
-  TaskCreated: { request: Schema.String, task: Task },
-  TaskSaved: { request: Schema.String, task: Task, conflict: Schema.Boolean },
-  TaskDeleted: { request: Schema.String, id: ItemId },
+  TaskCreated: {
+    request: Schema.String,
+    task: Task,
+    version: Schema.NullOr(TaskSnapshot.fields.version),
+  },
+  TaskSaved: {
+    request: Schema.String,
+    task: Task,
+    conflict: Schema.Boolean,
+    version: Schema.NullOr(TaskSnapshot.fields.version),
+  },
+  TaskDeleted: {
+    request: Schema.String,
+    id: ItemId,
+    version: Schema.NullOr(TaskSnapshot.fields.version),
+  },
   DeleteConflict: { request: Schema.String },
-  TagCreated: { request: Schema.String, tag: Tag },
+  TagCreated: {
+    request: Schema.String,
+    tag: Tag,
+    version: Schema.NullOr(TaskSnapshot.fields.version),
+  },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
 });
@@ -565,37 +582,20 @@ const DebounceText = Command.define("DebounceTaskText", {
     Effect.sleep(500).pipe(Effect.as(Message.TextDebounced(args))),
 });
 
-const requestJson = async <A>(
-  signal: AbortSignal,
-  schema: Schema.Decoder<A>,
-  path: string,
-  write?: { method: "POST" | "PUT"; input: unknown },
-) => {
-  const response = await fetch(path, {
-    signal,
-    cache: "no-store",
-    ...(write
-      ? {
-          method: write.method,
-          headers: {
-            "content-type": "application/json",
-            "x-effect-auth-csrf": "1",
-          },
-          body: JSON.stringify(write.input),
-        }
-      : {}),
-  });
-  if (response.status === 401) return null;
-  const conflict = write?.method === "PUT" && response.status === 409;
-  if (!response.ok && !conflict) throw new Error("Task request failed.");
-  const value = Schema.decodeUnknownSync(schema)(await response.json());
-  return { value, conflict };
+const responseVersion = (response: Response) => {
+  const version = response.headers.get(tasksVersionHeader);
+  const decoded = version === null ? undefined : Number(version);
+  // Older Workers can still serve task writes during a rollout.
+  return Schema.is(TaskSnapshot.fields.version)(decoded) ? decoded : null;
 };
 
 const Request = Command.define("RequestTasks", {
-  args: { request: Schema.String, operation: Operation },
+  args: {
+    accountId: Schema.String,
+    request: Schema.String,
+    operation: Operation,
+  },
   messages: [
-    Message.Loaded,
     Message.TaskCreated,
     Message.TaskSaved,
     Message.TaskDeleted,
@@ -604,75 +604,58 @@ const Request = Command.define("RequestTasks", {
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ request, operation }) =>
+  execute: ({ accountId, request, operation }) =>
     Effect.tryPromise(async (signal) => {
-      switch (operation._tag) {
-        case "Load": {
-          const result = await requestJson(signal, TaskSnapshot, tasksApi);
-          if (result) return Message.Loaded({ request, index: result.value });
-          break;
-        }
-        case "Create": {
-          const result = await requestJson(signal, Task, tasksApi, {
-            method: "POST",
-            input: operation.input,
-          });
-          if (result)
-            return Message.TaskCreated({ request, task: result.value });
-          break;
-        }
-        case "Save": {
-          const result = await requestJson(
-            signal,
-            Task,
-            taskApi(operation.id),
-            {
-              method: "PUT",
-              input: operation.input,
-            },
-          );
-          if (result)
-            return Message.TaskSaved({
-              request,
-              task: result.value,
-              conflict: result.conflict,
-            });
-          break;
-        }
-        case "Delete": {
-          const response = await fetch(taskApi(operation.id), {
-            method: "DELETE",
-            signal,
-            headers: {
-              "content-type": "application/json",
-              "x-effect-auth-csrf": "1",
-            },
-            body: JSON.stringify(operation.input),
-          });
-          if (response.status === 401) break;
-          if (response.status === 409)
-            return Message.DeleteConflict({ request });
-          if (response.status === 204 || response.status === 404)
-            return Message.TaskDeleted({ request, id: operation.id });
-          throw new Error("Task deletion failed.");
-        }
-        case "AddTag": {
-          const result = await requestJson(signal, Tag, tagsApi, {
-            method: "POST",
-            input: operation.input,
-          });
-          if (result) return Message.TagCreated({ request, tag: result.value });
-          break;
-        }
+      const path =
+        operation._tag === "AddTag"
+          ? tagsApi
+          : operation._tag === "Create"
+            ? tasksApi
+            : taskApi(operation.id);
+      const method =
+        operation._tag === "Delete"
+          ? "DELETE"
+          : operation._tag === "Save"
+            ? "PUT"
+            : "POST";
+      const response = await fetch(path, {
+        method,
+        signal,
+        cache: "no-store",
+        headers: {
+          [tasksAccountHeader]: accountId,
+          "content-type": "application/json",
+          "x-effect-auth-csrf": "1",
+        },
+        body: JSON.stringify(operation.input),
+      });
+      if (response.status === 401 || response.status === 403)
+        return Message.SessionExpired({ request });
+      const version = responseVersion(response);
+      const conflict = response.status === 409;
+      if (operation._tag === "Delete") {
+        if (conflict) return Message.DeleteConflict({ request });
+        if (response.status === 204 || response.status === 404)
+          return Message.TaskDeleted({ request, id: operation.id, version });
       }
-      return Message.SessionExpired({ request });
+      if (!response.ok && !(operation._tag === "Save" && conflict))
+        throw new Error("Task request failed.");
+      if (operation._tag === "AddTag")
+        return Message.TagCreated({
+          request,
+          tag: Schema.decodeUnknownSync(Tag)(await response.json()),
+          version,
+        });
+      const task = Schema.decodeUnknownSync(Task)(await response.json());
+      return operation._tag === "Create"
+        ? Message.TaskCreated({ request, task, version })
+        : Message.TaskSaved({ request, task, conflict, version });
     }).pipe(
       Effect.catch(() =>
         Effect.succeed(
           Message.Failed({
             request,
             error: {
-              Load: "Could not load tasks. Try again.",
               Create: "Could not add the task. Try again.",
               Save: "Could not save the task. Try again.",
               Delete: "Could not delete the task. Try again.",
@@ -680,20 +663,6 @@ const Request = Command.define("RequestTasks", {
             }[operation._tag],
           }),
         ),
-      ),
-    ),
-});
-
-const CheckVersion = Command.define("CheckTaskVersion", {
-  args: { check: Schema.String, version: TaskSnapshot.fields.version },
-  messages: [Message.RefreshCompleted],
-  execute: ({ check, version }) =>
-    Effect.tryPromise((signal) =>
-      checkIndex(tasksApi, version, TaskSnapshot, signal),
-    ).pipe(
-      Effect.map((result) => Message.RefreshCompleted({ check, result })),
-      Effect.orElseSucceed(() =>
-        Message.RefreshCompleted({ check, result: "unchanged" }),
       ),
     ),
 });
@@ -706,18 +675,15 @@ const start = (
   model: Model,
   operation: Operation,
 ): Update.Return<Model, Message> => {
-  if (model.request) return { model };
+  if (model.request || !model.accountId) return { model };
   const id = crypto.randomUUID();
   return {
     model: {
       ...model,
       request: { id, operation },
-      // A read started before this operation may return after the write settles.
-      refreshRequest: null,
-      refreshPending: model.refreshPending || model.refreshRequest !== null,
       error: isCreationWrite(model, operation) ? model.error : null,
     },
-    commands: [Request({ request: id, operation })],
+    commands: [Request({ accountId: model.accountId, request: id, operation })],
   };
 };
 
@@ -999,16 +965,98 @@ const updateSearch = (
   };
 };
 
-const replaceTask = (model: Model, task: Task): Model => ({
-  ...model,
-  index: model.index && {
-    ...model.index,
-    tasks: [task, ...model.index.tasks.filter(({ id }) => id !== task.id)],
-  },
-});
+type Collection = "tasks" | "tags";
+type Snapshot = typeof TaskSnapshot.Type;
 
-const applyIndex = (model: Model, index: typeof TaskSnapshot.Type): Model => {
-  const next = { ...model, index, runActivityTime: Date.now() };
+// A write confirms one record at its D1 version. Keep it visible while the
+// complete replica catches up, without advancing the collection watermark.
+const applyWrite = <K extends Collection>(
+  model: Model,
+  key: K,
+  id: string,
+  record: Snapshot[K][number] | null,
+  version: number | null,
+): Model => {
+  const { index, writeVersions } = model;
+  if (!index) return model;
+  // A response without a version is superseded by the next confirmed snapshot.
+  const confirmedAt = version ?? index.version + 1;
+  if (
+    confirmedAt <= index.version ||
+    confirmedAt < (writeVersions[key][id] ?? 0)
+  )
+    return model;
+  return {
+    ...model,
+    replicaAttempt:
+      version === null ? model.replicaAttempt + 1 : model.replicaAttempt,
+    index: {
+      ...index,
+      [key]: mergeById<Snapshot[K][number]>(
+        index[key],
+        record ? [record] : [],
+        [id],
+      ),
+    },
+    writeVersions: {
+      ...writeVersions,
+      [key]: { ...writeVersions[key], [id]: confirmedAt },
+    },
+  };
+};
+
+const reconcileWrites = <A extends { readonly id: string }>(
+  incoming: readonly A[],
+  current: readonly A[],
+  versions: Readonly<Record<string, number>>,
+  version: number,
+) => {
+  const pending = Object.entries(versions).filter(([, at]) => at > version);
+  if (!pending.length) return { records: incoming, versions: {} };
+  const ids = new Set(pending.map(([id]) => id));
+  return {
+    records: mergeById(
+      incoming,
+      current.filter(({ id }) => ids.has(id)),
+      [...ids],
+    ),
+    versions: Object.fromEntries(pending),
+  };
+};
+
+const applyIndex = (model: Model, snapshot: Snapshot): Model => {
+  if (model.index && snapshot.version <= model.index.version) return model;
+  const tasks = reconcileWrites(
+    snapshot.tasks,
+    model.index?.tasks ?? [],
+    model.writeVersions.tasks,
+    snapshot.version,
+  );
+  const tags = reconcileWrites(
+    snapshot.tags,
+    model.index?.tags ?? [],
+    model.writeVersions.tags,
+    snapshot.version,
+  );
+  const index = {
+    version: snapshot.version,
+    tasks: tasks.records,
+    tags: tags.records,
+  };
+  const availableTasks = new Set(index.tasks.map(({ id }) => id));
+  const edits = { ...model.edits };
+  for (const [id, draft] of Object.entries(edits)) {
+    if (!draft.flight && !availableTasks.has(id))
+      edits[id] = Edits.rejected(draft, "conflict");
+  }
+  const next = {
+    ...model,
+    index,
+    edits,
+    writeVersions: { tasks: tasks.versions, tags: tags.versions },
+    runActivityTime: Date.now(),
+    error: model.error?.message === loadError ? null : model.error,
+  };
   const availableTags = new Set(index.tags.map(({ id }) => id));
   const availableTagIds = (ids: readonly string[]) =>
     ids.filter((id) => availableTags.has(id));
@@ -1225,13 +1273,13 @@ const transition = (
                 attachments: Attachments.initial,
                 creation: null,
                 deletion: null,
-                error: null,
+                error: model.index ? null : model.error,
               }
             : refresh || listChanged
               ? {
                   ...model,
                   ...closedTaskMenus,
-                  ...(model.creation ? { creation: null, error: null } : {}),
+                  ...(model.creation ? { creation: null } : {}),
                 }
               : model;
         if (listChanged) {
@@ -1256,10 +1304,6 @@ const transition = (
             id !== model.selectedId && next.deleteDialog.isOpen
               ? foldDeleteDialog(next, Dialog.Message.RequestedClose())
               : { model: next },
-          (next) =>
-            !next.index
-              ? start(next, { _tag: "Load" })
-              : { model: refresh ? { ...next, refreshPending: true } : next },
           (next) => ({
             model: next,
             commands:
@@ -1299,38 +1343,30 @@ const transition = (
         }
         return { model: { ...model, activityTooltips } };
       },
-      RefreshRequested: () => ({
-        model:
-          model.index || model.request?.operation._tag === "Load"
-            ? { ...model, refreshPending: true }
-            : model,
+      ReplicaChanged: ({ index }) => ({ model: applyIndex(model, index) }),
+      ReplicaUnavailable: () => ({
+        model: model.index
+          ? model
+          : {
+              ...model,
+              error: {
+                message: loadError,
+                announcedInCreation: model.creation !== null,
+              },
+            },
       }),
-      RefreshCompleted: ({ check, result }) => {
-        if (check !== model.refreshRequest) return { model };
-        const next = { ...model, refreshRequest: null };
-        if (result === "expired")
-          return { model: next, outMessage: OutMessage.SessionExpired() };
-        return {
-          model: result === "unchanged" ? next : applyIndex(next, result),
-        };
-      },
-      Retried: () => {
-        const result = start(model, { _tag: "Load" });
-        return result.commands
-          ? {
-              model: result.model,
-              commands: [
-                FocusRetryTarget({ inCreation: model.creation !== null }),
-                ...result.commands,
-              ],
-            }
-          : result;
-      },
+      Retried: () => ({
+        model: {
+          ...model,
+          error: null,
+          replicaAttempt: model.replicaAttempt + 1,
+        },
+        commands: [FocusRetryTarget({ inCreation: model.creation !== null })],
+      }),
       OpenedCreate: () => {
         if (model.creation || model.deletion) return { model };
         const next: Model = {
           ...model,
-          refreshPending: model.refreshPending || model.index !== null,
           picker: null,
           creation: {
             draft: {
@@ -1352,7 +1388,7 @@ const transition = (
             upload: null,
           },
         };
-        return model.index ? { model: next } : start(next, { _tag: "Load" });
+        return { model: next };
       },
       DismissedCreate: () =>
         model.picker?.surface === "creation" && model.picker.popover.isOpen
@@ -1685,15 +1721,16 @@ const transition = (
             : {}),
         };
       },
-      TaskDeleted: ({ id }) => {
+      TaskDeleted: ({ id, version }) => {
         const next = {
-          ...setDraft(model, id, undefined),
-          index: model.index && {
-            ...model.index,
-            tasks: model.index.tasks.filter((task) => task.id !== id),
-          },
+          ...applyWrite(
+            setDraft(model, id, undefined),
+            "tasks",
+            id,
+            null,
+            version,
+          ),
           request: null,
-          refreshPending: true,
         };
         return model.deletion?.id === id && model.deleteDialog.isOpen
           ? foldDeleteDialog(
@@ -1710,7 +1747,7 @@ const transition = (
         model: {
           ...model,
           request: null,
-          refreshPending: true,
+          replicaAttempt: model.replicaAttempt + 1,
           deletion: model.deletion && {
             ...model.deletion,
             revision: null,
@@ -1718,11 +1755,14 @@ const transition = (
           },
         },
       }),
-      Loaded: ({ index }) => ({
-        model: applyIndex({ ...model, request: null }, index),
-      }),
-      TaskCreated: ({ task }) => {
-        const next = replaceTask({ ...model, request: null }, task);
+      TaskCreated: ({ task, version }) => {
+        const next = applyWrite(
+          { ...model, request: null },
+          "tasks",
+          task.id,
+          task,
+          version,
+        );
         const creation = model.creation;
         if (creation?.draft.id !== task.id) return { model: next };
         const images = taskImageIds(creation.draft.description, task.id);
@@ -1735,10 +1775,10 @@ const transition = (
           screenshots,
         });
       },
-      TaskSaved: ({ task, conflict }) => {
+      TaskSaved: ({ task, conflict, version }) => {
         const draft = model.edits[task.id];
         if (!draft) return { model };
-        const next = replaceTask(model, task);
+        const next = applyWrite(model, "tasks", task.id, task, version);
         const deletion =
           model.deletion?.id === task.id &&
           model.deletion.revision === draft.revision &&
@@ -1753,18 +1793,20 @@ const transition = (
           ),
         };
       },
-      TagCreated: ({ tag }) => {
-        const tags = model.index?.tags;
-        const newTags = tags?.some(({ id }) => id === tag.id)
-          ? tags
-          : [...(tags ?? []), tag];
+      TagCreated: ({ tag, version }) => {
         const operation = model.request?.operation;
-        const next = {
-          ...model,
-          index: model.index && { ...model.index, tags: newTags },
-          request: null,
-        };
-        if (operation?._tag !== "AddTag" || operation.skipAttachment)
+        const next = applyWrite(
+          { ...model, request: null },
+          "tags",
+          tag.id,
+          tag,
+          version,
+        );
+        if (
+          operation?._tag !== "AddTag" ||
+          operation.skipAttachment ||
+          !next.index?.tags.some(({ id }) => id === tag.id)
+        )
           return { model: next };
         const creation = model.creation;
         if (creation?.draft.id === operation.id) {
@@ -1815,15 +1857,15 @@ const transition = (
         );
         if (edit) {
           const [id, draft] = edit;
-          const task = findTask(model, id);
           return {
-            model: task
-              ? setDraft(
-                  { ...model, refreshPending: true },
-                  id,
-                  Edits.settled(task, draft, "failed"),
-                )
-              : model,
+            model: setDraft(
+              { ...model, replicaAttempt: model.replicaAttempt + 1 },
+              id,
+              Edits.rejected(
+                draft,
+                findTask(model, id) ? "failed" : "conflict",
+              ),
+            ),
           };
         }
         const operation = model.request?.operation;
@@ -1842,10 +1884,7 @@ const transition = (
               ...next,
               error: {
                 message: error,
-                announcedInCreation:
-                  operation?._tag === "Load" &&
-                  !model.index &&
-                  model.creation !== null,
+                announcedInCreation: false,
               },
             },
           };
@@ -1867,8 +1906,8 @@ const transition = (
 const drainEdits = (model: Model): Update.Return<Model, Message> => {
   let next = model;
   const commands: Command.Command<Message>[] = [];
-  // A full load replaces the index. Let it settle before basing a write on it.
-  if (model.request?.operation._tag === "Load") return { model };
+  const { accountId } = model;
+  if (!accountId) return { model };
   for (const [id, draft] of Object.entries(model.edits)) {
     if (draft.flight || draft.error || !Edits.changed(draft.pending)) continue;
     const task = findTask(next, id);
@@ -1905,14 +1944,10 @@ const drainEdits = (model: Model): Update.Return<Model, Message> => {
       pending: {},
       flight: { request, patch: draft.pending },
     });
-    commands.push(Request({ request, operation: { _tag: "Save", id, input } }));
+    commands.push(
+      Request({ accountId, request, operation: { _tag: "Save", id, input } }),
+    );
   }
-  if (commands.length)
-    next = {
-      ...next,
-      refreshRequest: null,
-      refreshPending: next.refreshPending || next.refreshRequest !== null,
-    };
   return { model: next, commands };
 };
 
@@ -1958,22 +1993,5 @@ export const update = (model: Model, message: Message) => {
   const drained = drainEdits(result.model);
   const next = drained.model;
   const commands = [...(result.commands ?? []), ...(drained.commands ?? [])];
-  if (
-    !next.refreshPending ||
-    !next.index ||
-    next.request ||
-    next.refreshRequest ||
-    Object.values(next.edits).some((draft) => draft.flight)
-  )
-    return { ...result, model: next, commands };
-
-  const check = crypto.randomUUID();
-  return {
-    ...result,
-    model: { ...next, refreshRequest: check, refreshPending: false },
-    commands: [
-      ...commands,
-      CheckVersion({ check, version: next.index.version }),
-    ],
-  };
+  return { ...result, model: next, commands };
 };

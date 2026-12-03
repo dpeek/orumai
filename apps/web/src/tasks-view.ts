@@ -447,8 +447,7 @@ const taskList = (
   const tasks = waitingForView ? [] : visibleTasks(model);
   const label = view?.name ?? taskListLabels[model.list];
   const loading =
-    (model.savedViews.load && waitingForView) ||
-    (!model.index && model.request?.operation._tag === "Load");
+    (model.savedViews.load && waitingForView) || (!model.index && !model.error);
   const emptyTitle =
     waitingForView || !model.index || tasks.length
       ? null
@@ -909,7 +908,7 @@ const taskDetail = (
 ) => {
   const saved = selectedTask(model);
   const task = saved && editedTask(model, saved);
-  const busy = model.request?.operation._tag === "Load";
+  const busy = !model.index && !model.error;
   return h.section(
     [
       h.Key(id),
@@ -1077,11 +1076,7 @@ export const view = Submodel.defineView(function tasksView(
     selectedView(model)?.name ??
     (model.viewId ? "Saved view" : taskListLabels[list]);
   const loadStatus =
-    model.request?.operation._tag === "Load" && !model.creation
-      ? model.index
-        ? "Refreshing tasks…"
-        : "Loading tasks…"
-      : null;
+    !model.index && !model.error && !model.creation ? "Loading tasks…" : null;
   // The load error stays visible after Add task closes, without announcing again.
   const loadErrorInDialog =
     (!model.index && model.creation) || model.error?.announcedInCreation;

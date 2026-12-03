@@ -1,3 +1,4 @@
+export { TasksReplica } from "./tasks-sync-object.ts";
 export { SavedLinks } from "./links-sync-object.ts";
 export { FilesIndexReplica } from "./files-sync-object.ts";
 import type {

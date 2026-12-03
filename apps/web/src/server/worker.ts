@@ -104,6 +104,12 @@ import { indexMail, isMailingList } from "./mail-index.ts";
 import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
 import { SavedLinksSource, linksSyncPath } from "../links-sync-contract.ts";
+import { tasksChanged } from "../tasks-contract.ts";
+import { TaskSnapshotSource, tasksSyncPath } from "../tasks-sync-contract.ts";
+import {
+  deliverTasksReplica,
+  retryTasksReplicas,
+} from "./tasks-sync-delivery.ts";
 import { FilesIndexSource, filesSyncPath } from "../files-sync-contract.ts";
 import { filesChanged } from "../files-contract.ts";
 import { tagsChanged } from "../items-contract.ts";
@@ -243,6 +249,9 @@ export default {
       retryFilesIndexes(env).catch(() =>
         console.warn("Could not retry Files index changes"),
       ),
+      retryTasksReplicas(env).catch(() =>
+        console.warn("Could not retry Tasks replica changes"),
+      ),
       retrySavedLinks(env).catch(() =>
         console.warn("Could not retry saved link changes"),
       ),
@@ -315,6 +324,8 @@ export default {
       defer(publishChange(account, change));
       if (change === filesChanged || change === tagsChanged)
         defer(deliverFilesIndex(env, account));
+      if (change === tasksChanged || change === tagsChanged)
+        defer(deliverTasksReplica(env, account));
     };
     const notifyMemberships = (account: string) =>
       defer(publishChange(account, chatMembershipsChanged));
@@ -546,6 +557,11 @@ export default {
     if (path.startsWith(`${filesSyncPath}/`))
       return serveReplica(FilesIndexSource, (id) =>
         env.FILES_INDEX?.getByName(id),
+      );
+
+    if (path.startsWith(`${tasksSyncPath}/`))
+      return serveReplica(TaskSnapshotSource, (id) =>
+        env.TASKS_REPLICA?.getByName(id),
       );
 
     const browserMailbox = async (id: string, accountId: string) => {

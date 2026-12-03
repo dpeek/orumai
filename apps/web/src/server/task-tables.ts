@@ -24,6 +24,7 @@ export const taskChanges = sqliteTable("task_changes", {
     .primaryKey()
     .references(() => accounts.id, { onDelete: "cascade" }),
   version: integer().notNull(),
+  projectedVersion: integer("projected_version").notNull().default(0),
 });
 
 export const tasks = sqliteTable(
