@@ -9,9 +9,14 @@ import {
 } from "@orumai/core/extension-auth";
 import { Schema } from "effect";
 import { Base64Url } from "effect/encoding";
+import {
+  readVaultSession,
+  withExtensionLock,
+  withVaultSession,
+  writeVaultSession,
+} from "./vault-session.ts";
 
 const storageKey = "extensionConnection";
-const connectionLock = "orumai-extension-connection";
 const legacyStorageKeys = ["connection", "vaultConnection"];
 const Connection = Schema.Struct({
   id: ExtensionRequestId,
@@ -38,10 +43,33 @@ export const readLegacyConnectionIds = async () => {
   );
 };
 
-export const clearConnection = (id: string) =>
-  navigator.locks.request(connectionLock, async () => {
-    if ((await readConnection())?.id === id)
+const sameConnection = (a?: Connection, b?: Connection) =>
+  a?.id === b?.id && a?.secret === b?.secret;
+
+export const clearConnection = (connection: Connection) =>
+  withExtensionLock(async () => {
+    if (sameConnection(await readConnection(), connection)) {
+      await writeVaultSession(null);
       await chrome.storage.local.remove(storageKey);
+    }
+  });
+
+export const withVaultAccess = <T>(
+  sessionId: string | null,
+  connection: Connection,
+  work: () => Promise<T>,
+) =>
+  withVaultSession(sessionId, async () => {
+    if (sameConnection(await readConnection(), connection)) return work();
+  });
+
+export const clearVaultAccess = (connection?: Connection) =>
+  withExtensionLock(async () => {
+    if (
+      sameConnection(await readConnection(), connection) &&
+      (connection || (await readVaultSession()).unlock)
+    )
+      await writeVaultSession(null);
   });
 
 export const serverRequest = (
@@ -63,7 +91,7 @@ export const serverRequest = (
 };
 
 export const connect = () =>
-  navigator.locks.request(connectionLock, async () => {
+  withExtensionLock(async () => {
     if (await readConnection()) return;
     const tab = await chrome.tabs.create({ active: false, url: "about:blank" });
     if (tab.id === undefined) throw new Error("Could not open approval tab");
@@ -76,6 +104,7 @@ export const connect = () =>
     await chrome.storage.local.setAccessLevel({
       accessLevel: "TRUSTED_CONTEXTS",
     });
+    await writeVaultSession(null);
     await chrome.storage.local.set({ [storageKey]: connection });
     try {
       await chrome.tabs.update(tab.id, {
@@ -94,7 +123,10 @@ export async function connectionStatus(
   signal: AbortSignal,
 ): Promise<ConnectionStatus> {
   const connection = await readConnection();
-  if (!connection) return "disconnected";
+  if (!connection) {
+    await clearVaultAccess();
+    return "disconnected";
+  }
   const response = await serverRequest(
     currentExtensionPath,
     connection.secret,
@@ -105,9 +137,10 @@ export async function connectionStatus(
     const scope = response.headers.get(extensionScopeHeader);
     if (scope !== "links-and-vault" && scope !== "links")
       throw new Error("Unknown extension permissions");
+    if (scope === "links") await clearVaultAccess(connection);
     if (connection.pendingUntil !== 0) {
-      await navigator.locks.request(connectionLock, async () => {
-        if ((await readConnection())?.id !== connection.id) return;
+      await withExtensionLock(async () => {
+        if (!sameConnection(await readConnection(), connection)) return;
         await Promise.all(
           legacyStorageKeys.map((key) => chrome.storage.local.remove(key)),
         );
@@ -121,6 +154,6 @@ export async function connectionStatus(
   if (response.status !== 401)
     throw new Error("Could not check extension access");
   if (Date.now() < connection.pendingUntil) return "pending";
-  await clearConnection(connection.id);
+  await clearConnection(connection);
   return "disconnected";
 }

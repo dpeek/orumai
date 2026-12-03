@@ -6,6 +6,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const hmac = { name: "HMAC", hash: "SHA-256" };
 type Bytes = Uint8Array<ArrayBuffer>;
+type VaultKeyParameters = {
+  wrappedKey: string;
+  kdfSalt: string;
+  kdfIterations: number;
+};
 type Operation = "encrypt" | "decrypt";
 type VaultKeyUsage = Operation | "both";
 
@@ -212,23 +217,49 @@ export const unwrapVaultKey = async (
   }
 };
 
-export const unlockVault = async (
+const unwrapUserKey = async (
   password: string,
-  {
-    wrappedKey,
-    kdfSalt,
-    kdfIterations,
-  }: {
-    wrappedKey: string;
-    kdfSalt: string;
-    kdfIterations: number;
-  },
+  { wrappedKey, kdfSalt, kdfIterations }: VaultKeyParameters,
 ) =>
-  unwrapVaultKey(
+  unwrap(
     wrappedKey,
     await deriveMasterKey(password, kdfSalt, kdfIterations, "decrypt"),
-    "both",
   );
+
+export const unlockVault = async (
+  password: string,
+  params: VaultKeyParameters,
+) => {
+  const bytes = await unwrapUserKey(password, params);
+  try {
+    return await importVaultKey(bytes, "both");
+  } finally {
+    bytes.fill(0);
+  }
+};
+
+// For callers with trusted, memory-only session storage.
+export const encodeVaultSessionKey = async (
+  password: string,
+  params: VaultKeyParameters,
+) => {
+  const bytes = await unwrapUserKey(password, params);
+  try {
+    if (bytes.length !== 64) throw new Error("Invalid vault key length");
+    return Base64.encode(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+};
+
+export const decodeVaultSessionKey = async (encoded: string) => {
+  const bytes = decodeBase64(encoded);
+  try {
+    return await importVaultKey(bytes, "decrypt");
+  } finally {
+    bytes.fill(0);
+  }
+};
 
 export const decryptVaultText = async (value: string, key: VaultKey) => {
   const bytes = await unwrap(value, key);

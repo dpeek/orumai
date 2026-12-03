@@ -111,7 +111,7 @@ const Save = Command.define("SaveCurrentTab", {
         signal,
       );
       if (response.status === 401) {
-        await clearConnection(connection.id);
+        await clearConnection(connection);
         return Message.LostAccess();
       }
       if (response.status !== 201) throw new Error("Save failed");
@@ -140,7 +140,7 @@ const Disconnect = Command.define("DisconnectExtension", {
         );
         if (response.status !== 204 && response.status !== 401)
           throw new Error("Disconnect failed");
-        await clearConnection(connection.id);
+        await clearConnection(connection);
       }
       return Message.Disconnected();
     }).pipe(Effect.catch(failed("Could not disconnect. Try again."))),

@@ -1,11 +1,14 @@
 import { defaultServerUrl, vaultPath } from "@orumai/core";
+import { digestSecret } from "@orumai/core/extension-auth";
 import {
   extensionVaultPath,
   type ExtensionVaultLogin,
   ExtensionVaultSnapshot,
 } from "@orumai/core/vault";
 import {
+  decodeVaultSessionKey,
   decryptVaultText,
+  encodeVaultSessionKey,
   unlockVault,
   unwrapVaultKey,
   type VaultKey,
@@ -17,8 +20,20 @@ import {
   inputClassName,
 } from "@orumai/ui";
 import { Schema } from "effect";
-import { clearConnection, readConnection, serverRequest } from "./access.ts";
+import {
+  clearConnection,
+  clearVaultAccess,
+  readConnection,
+  serverRequest,
+  withVaultAccess,
+} from "./access.ts";
 import { httpsPage, matchesLoginUri } from "./vault-matching.ts";
+import {
+  readVaultSession,
+  requestVaultLock,
+  watchVaultSession,
+  writeVaultSession,
+} from "./vault-session.ts";
 
 const decodeSnapshot = Schema.decodeUnknownSync(ExtensionVaultSnapshot);
 
@@ -29,18 +44,11 @@ type Match = {
   username: string | null;
 };
 
-type Unlocked = {
-  connectionId: string;
-  keyId: string;
-  key: VaultKey;
-  matches: readonly Match[];
-};
-
 type State =
   | {
-      status: "locked" | "uninitialized";
+      status: "checking" | "locked" | "uninitialized";
     }
-  | { status: "unlocked"; vault: Unlocked };
+  | { status: "unlocked"; sessionId: string; matches: readonly Match[] };
 
 const element = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -65,8 +73,14 @@ const action = (label: string, click?: () => void, secondary = false) => {
 
 const currentPage = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return httpsPage(tab?.url);
+  const url = httpsPage(tab?.url);
+  return tab?.id !== undefined && url ? { id: tab.id, url } : null;
 };
+
+const samePage = (
+  a: Awaited<ReturnType<typeof currentPage>>,
+  b: Awaited<ReturnType<typeof currentPage>>,
+) => a?.id === b?.id && a?.url.href === b?.url.href;
 
 const matchingKey = async (
   item: ExtensionVaultLogin,
@@ -116,36 +130,63 @@ async function findMatches(
 export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
-  let state: State = { status: "locked" };
+  let state: State = { status: "checking" };
   let prompt: { id: string; field: Field } | undefined;
   let busy = false;
+  let lockedDuringWork = false;
   let notice = "";
   let error = "";
 
-  const lock = () => {
-    state = { status: "locked" };
+  const reset = (status: "locked" | "uninitialized" = "locked") => {
+    state = { status };
     prompt = undefined;
     notice = "";
     error = "";
-    render();
   };
+
+  const lock = () => {
+    lockedDuringWork = busy;
+    const locking = requestVaultLock();
+    reset();
+    render();
+    void locking.catch(() => {
+      if (signal.aborted) return;
+      error = "Could not lock the vault. Try again.";
+      render();
+    });
+  };
+
+  const stopWatching = watchVaultSession((id) => {
+    if (state.status === "unlocked" && state.sessionId === id) {
+      reset();
+      render();
+    }
+  });
 
   const unmount = () => {
     controller.abort();
-    state = { status: "locked" };
-    prompt = undefined;
+    stopWatching();
+    reset();
     root.replaceChildren();
   };
   window.addEventListener("pagehide", unmount, { once: true, signal });
 
+  const checkPopup = () => {
+    signal.throwIfAborted();
+    if (lockedDuringWork) throw new DOMException("Vault locked", "AbortError");
+  };
+
   const run = async (work: () => Promise<void>, failure: string) => {
     if (busy || signal.aborted) return;
     busy = true;
+    lockedDuringWork = false;
     error = "";
     notice = "";
-    root.querySelectorAll("button").forEach((button) => {
-      button.disabled = true;
-    });
+    root
+      .querySelectorAll<HTMLButtonElement>("button:not([data-lock-vault])")
+      .forEach((button) => {
+        button.disabled = true;
+      });
     root.querySelectorAll("input").forEach((input) => {
       input.readOnly = true;
     });
@@ -153,10 +194,11 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     try {
       await work();
     } catch {
-      error = failure;
+      if (!lockedDuringWork) error = failure;
     } finally {
       busy = false;
       if (!signal.aborted) {
+        if (state.status === "checking") state = { status: "locked" };
         render();
         if (prompt || (state.status === "locked" && error))
           root.querySelector("input")?.focus();
@@ -164,114 +206,199 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
     }
   };
 
-  const readSnapshot = async () => {
+  const readSnapshot = async (sessionId: string | null) => {
     const connection = await readConnection();
     const response =
       connection &&
       (await serverRequest(extensionVaultPath, connection.secret, {}, signal));
     signal.throwIfAborted();
     if (!connection || response?.status === 401) {
-      state = { status: "locked" };
-      prompt = undefined;
-      if (connection) await clearConnection(connection.id);
+      if (connection) await clearConnection(connection);
+      else await clearVaultAccess();
+      if (await readConnection()) return null;
       signal.throwIfAborted();
+      reset();
       onLostAccess();
       return null;
     }
     if (response?.status === 404) {
-      state = { status: "uninitialized" };
-      prompt = undefined;
+      await withVaultAccess(sessionId, connection, async () => {
+        await writeVaultSession(null);
+        checkPopup();
+        reset("uninitialized");
+      });
       return null;
     }
     if (!response?.ok) throw new Error("Could not read vault");
+    const snapshot = decodeSnapshot(await response.json());
+    const binding = await digestSecret(
+      JSON.stringify([
+        connection.id,
+        connection.secret,
+        snapshot.keyId,
+        snapshot.wrappedKey,
+        snapshot.kdfSalt,
+        snapshot.kdfIterations,
+      ]),
+    );
+    return { connection, binding, snapshot };
+  };
+
+  type Access = NonNullable<Awaited<ReturnType<typeof readSnapshot>>>;
+  const invalidate = (id: string | null, access: Access) =>
+    withVaultAccess(id, access.connection, async () => {
+      await writeVaultSession(null);
+      checkPopup();
+      reset();
+      error = "Your vault changed. Unlock it again.";
+    });
+
+  const tabMatches = async (access: Access, key: VaultKey) => {
+    const page = await currentPage();
     return {
-      connectionId: connection.id,
-      snapshot: decodeSnapshot(await response.json()),
+      page,
+      ...(page
+        ? await findMatches(access.snapshot, key, page.url)
+        : { matches: [], incomplete: false }),
     };
   };
 
+  const showMatches = async (
+    sessionId: string,
+    { page, matches, incomplete }: Awaited<ReturnType<typeof tabMatches>>,
+  ) => {
+    const current = await currentPage();
+    checkPopup();
+    state = {
+      status: "unlocked",
+      sessionId,
+      matches: samePage(page, current) ? matches : [],
+    };
+    if (incomplete) error = "Some vault logins could not be read.";
+  };
+
+  const restore = () =>
+    run(async () => {
+      const { id, unlock } = await readVaultSession();
+      if (id === null || !unlock) return;
+      const access = await readSnapshot(id);
+      if (!access) return;
+      if (unlock.binding !== access.binding) {
+        await invalidate(id, access);
+        return;
+      }
+      const results = await tabMatches(
+        access,
+        await decodeVaultSessionKey(unlock.key),
+      );
+      await withVaultAccess(id, access.connection, () =>
+        showMatches(id, results),
+      );
+    }, "Could not load your vault. Try again.");
+
   const unlock = (password: string) =>
     run(async () => {
-      const access = await readSnapshot();
+      const { id } = await readVaultSession();
+      const access = await readSnapshot(id);
       if (!access) return;
-      let key: VaultKey;
+      let key: string;
       try {
-        key = await unlockVault(password, access.snapshot);
+        key = await encodeVaultSessionKey(password, access.snapshot);
       } catch {
         error = "Check your vault master password and try again.";
         return;
       }
-      const page = await currentPage();
-      const { matches, incomplete } = page
-        ? await findMatches(access.snapshot, key, page)
-        : { matches: [], incomplete: false };
-      signal.throwIfAborted();
-      state = {
-        status: "unlocked",
-        vault: {
+      const latest = await readSnapshot(id);
+      if (!latest) return;
+      if (access.binding !== latest.binding) {
+        await invalidate(id, latest);
+        return;
+      }
+      const results = await tabMatches(
+        latest,
+        await decodeVaultSessionKey(key),
+      );
+      await withVaultAccess(id, latest.connection, async () => {
+        checkPopup();
+        const sessionId = await writeVaultSession({
+          binding: latest.binding,
           key,
-          connectionId: access.connectionId,
-          keyId: access.snapshot.keyId,
-          matches,
-        },
-      };
-      if (incomplete) error = "Some vault logins could not be read.";
+        });
+        await showMatches(sessionId, results);
+      });
     }, "Could not load your vault. Try again.");
 
   const copy = (id: string, field: Field, password?: string) =>
     run(async () => {
       if (state.status !== "unlocked") return;
-      const { vault } = state;
-      const access = await readSnapshot();
-      if (!access) return;
-      if (
-        vault.connectionId !== access.connectionId ||
-        vault.keyId !== access.snapshot.keyId
-      ) {
-        state = { status: "locked" };
-        prompt = undefined;
-        error = "Your vault changed. Unlock it again.";
-        return;
-      }
-      const listed = vault.matches.find(({ item }) => item.id === id)?.item;
-      const item = access.snapshot.logins.find((item) => item.id === id);
+      const { sessionId, matches } = state;
       const page = await currentPage();
-      const itemKey =
-        listed && item && item.revision === listed.revision && page
-          ? await matchingKey(item, vault.key, page)
-          : null;
-      if (!item || !itemKey || item[field] === null) {
-        state = { status: "locked" };
-        prompt = undefined;
-        error =
-          "This login changed or no longer matches this tab. Unlock the vault to refresh matches.";
+      const { id: storedId, unlock } = await readVaultSession();
+      if (storedId !== sessionId || !unlock) {
+        reset();
         return;
       }
-      if (item.requiresMasterPassword) {
-        if (password === undefined) {
-          prompt = { id, field };
-          return;
-        }
+      let access = await readSnapshot(sessionId);
+      if (!access) return;
+      if (unlock.binding !== access.binding) {
+        await invalidate(sessionId, access);
+        return;
+      }
+      if (password !== undefined) {
         try {
           await unlockVault(password, access.snapshot);
         } catch {
           error = "Check your vault master password and try again.";
           return;
         }
+        const latest = await readSnapshot(sessionId);
+        if (!latest) return;
+        if (unlock.binding !== latest.binding) {
+          await invalidate(sessionId, latest);
+          return;
+        }
+        access = latest;
       }
-      const value = await decryptVaultText(item[field], itemKey);
-      // A same-origin navigation can invalidate an exact or prefix match while unlocking.
-      const latestPage = await currentPage();
-      signal.throwIfAborted();
-      if (latestPage?.href !== page?.href) {
-        state = { status: "locked" };
-        prompt = undefined;
-        error = "The active tab changed. Unlock the vault to refresh matches.";
+      const connection = access.connection;
+      const key = await decodeVaultSessionKey(unlock.key);
+      const listed = matches.find(({ item }) => item.id === id)?.item;
+      const item = access.snapshot.logins.find((item) => item.id === id);
+      const itemKey =
+        listed && item && item.revision === listed.revision && page
+          ? await matchingKey(item, key, page.url)
+          : null;
+      if (!item || !itemKey || item[field] === null) {
+        const results = await tabMatches(access, key);
+        await withVaultAccess(sessionId, connection, async () => {
+          prompt = undefined;
+          await showMatches(sessionId, results);
+          error = "This login changed or no longer matches this tab.";
+        });
         return;
       }
-      await navigator.clipboard.writeText(value);
-      prompt = undefined;
-      notice = field === "username" ? "Username copied." : "Password copied.";
+      const needsPassword =
+        item.requiresMasterPassword && password === undefined;
+      const value = needsPassword
+        ? null
+        : await decryptVaultText(item[field], itemKey);
+      await withVaultAccess(sessionId, connection, async () => {
+        const latestPage = await currentPage();
+        checkPopup();
+        if (!samePage(page, latestPage)) {
+          state = { status: "unlocked", sessionId, matches: [] };
+          prompt = undefined;
+          error =
+            "The active tab changed. Reopen the popup to see its matches.";
+          return;
+        }
+        if (value === null) {
+          prompt = { id, field };
+          return;
+        }
+        await navigator.clipboard.writeText(value);
+        prompt = undefined;
+        notice = field === "username" ? "Username copied." : "Password copied.";
+      });
     }, `Could not copy the ${field}. Try again.`);
 
   const passwordForm = (label: string, submit: (password: string) => void) => {
@@ -344,7 +471,9 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
             "Check vault setup",
             () => {
               void run(async () => {
-                if (await readSnapshot()) state = { status: "locked" };
+                const { id } = await readVaultSession();
+                const access = await readSnapshot(id);
+                if (access) reset();
               }, "Could not check vault setup. Try again.");
             },
             true,
@@ -358,8 +487,14 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
           passwordForm("Unlock vault", unlock),
         );
         break;
+      case "checking": {
+        const loading = element("p", "Checking vault…");
+        loading.role = "status";
+        root.append(loading);
+        break;
+      }
       case "unlocked": {
-        const { matches } = state.vault;
+        const { matches } = state;
         const request = prompt;
         const match =
           request && matches.find(({ item }) => item.id === request.id);
@@ -395,7 +530,9 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
             ),
           );
         }
-        root.append(action("Lock vault", lock, true));
+        const lockButton = action("Lock vault", lock, true);
+        lockButton.dataset.lockVault = "";
+        root.append(lockButton);
         break;
       }
     }
@@ -418,5 +555,6 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
   }
 
   render();
+  void restore();
   return unmount;
 }
