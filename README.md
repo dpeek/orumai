@@ -342,7 +342,7 @@ bun --env-file=.env.production scripts/alchemy.ts plan --stage production
 bun --env-file=.env.production scripts/alchemy.ts logs --stage production --resource Web --since 1h
 ```
 
-For a new Cloudflare account, provision the remote store once with `bun --env-file=.env.production scripts/alchemy.ts state bootstrap` before CI deployment. CI needs access to the state-store Worker and Secrets Store in addition to the application resources; set `CI=true` so missing state infrastructure fails rather than being provisioned implicitly. [Alchemy’s state-store documentation](https://alchemy.run/state-store/) describes credentials and bootstrap behavior.
+For a new Cloudflare account, provision the remote store once with `bun --env-file=.env.production scripts/alchemy.ts state bootstrap` before an unattended deployment. The deploy credential needs access to the state-store Worker and Secrets Store in addition to the application resources; set `CI=true` so missing state infrastructure fails rather than being provisioned implicitly. [Alchemy’s state-store documentation](https://alchemy.run/state-store/) describes credentials and bootstrap behavior.
 
 Alchemy attaches `orumai.app` as the production Worker's Custom Domain, and Cloudflare manages DNS and TLS. For other stages, set `APP_DOMAIN` to attach a custom hostname or leave it unset to use the stage's `workers.dev` URL. [Cloudflare Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
@@ -487,7 +487,7 @@ bun --no-env-file run tasks:runner --dry-run
 bun --no-env-file run tasks:runner --once
 ```
 
-The runner deploys to Cloudflare using the private production environment file. It defaults to `.env.production` in the runner checkout. Set `ORUMAI_DEPLOY_ENV_FILE` to use another path. The runner keeps that file and Alchemy state out of task sandboxes. See [Cloudflare production](#cloudflare-production) for credential setup. Keep the Worker disconnected from Workers Builds so a push has a single deployer.
+The runner deploys to Cloudflare using the private production environment file. It defaults to `.env.production` in the runner checkout. Set `ORUMAI_DEPLOY_ENV_FILE` to use another path. The runner keeps that file and Alchemy state out of task sandboxes. See [Cloudflare production](#cloudflare-production) for credential setup. Keep automatic Workers Builds disabled for the production Worker so a push has a single deployer.
 
 Approve the runner in your browser. `--login --no-browser` prints the approval URL for a machine without a browser. The runner stores its task credential in the OS credential store, separately from `oru auth login`. A service can also supply an approved credential as `ORUMAI_RUNNER_TOKEN` through its secret store. Revoke the credential under **Settings → Clients**. Use `--server <origin>` on each command to work against a different Orumai server.
 
