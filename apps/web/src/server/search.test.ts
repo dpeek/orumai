@@ -7,7 +7,9 @@ import {
 import { filesAccountHeader } from "../files-sync-contract.ts";
 import { tagsApi } from "../items-contract.ts";
 import {
+  rankSearchResults,
   searchApi,
+  searchExcludeFilesParam,
   searchFileIndex,
   searchLimit,
   type SearchFilters,
@@ -165,12 +167,24 @@ it("searches scoped titles and the newest matching message per owned conversatio
     { mailboxId: "work", title: "Fwd: Atlas Project" },
   ]);
   expect(all.mailIncomplete).toBe(true);
+  const excludeFiles = `${searchExcludeFilesParam}=1`;
+  expect(await search(`q=atlas+PROJECT&${excludeFiles}`)).toEqual({
+    ...all,
+    results: all.results.filter(({ kind }) => kind !== "file"),
+  });
+  expect(ids(await search(`q=atlas&type=files&${excludeFiles}`))).toEqual([
+    filename,
+  ]);
   sqlite.exec(
     "INSERT INTO mail_index_scans (mailbox_id, folder, scanned_at, ready) VALUES ('work', 'inbox:list-mail', 1, 1)",
   );
   expect((await search("q=atlas&type=mail")).mailIncomplete).toBe(false);
   expect(await search(`tag=${red}&tag=${blue}`)).toMatchObject({
     results: [{ id: doc }, { id: completed }, { id: filename }],
+    mailIncomplete: false,
+  });
+  expect(await search(`tag=${red}&tag=${blue}&${excludeFiles}`)).toMatchObject({
+    results: [{ id: completed }],
     mailIncomplete: false,
   });
   expect(
@@ -189,7 +203,15 @@ it("searches scoped titles and the newest matching message per owned conversatio
     mailIncomplete: false,
   });
 
-  for (const path of [`${searchApi}?q=atlas&type=files`, tagsApi]) {
+  expect(ids(await search(`q=atlas&${excludeFiles}`, pilot))).toEqual([
+    pilotTask,
+  ]);
+
+  for (const path of [
+    `${searchApi}?q=atlas&${excludeFiles}`,
+    `${searchApi}?q=atlas&type=files`,
+    tagsApi,
+  ]) {
     const mismatched = await request(path, {
       headers: { cookie: pilot, [filesAccountHeader]: "owner" },
     });
@@ -259,4 +281,34 @@ it("searches scoped titles and the newest matching message per owned conversatio
       ),
     ),
   ).toEqual([pilotFile]);
+
+  sqlite.query("UPDATE items SET updated_at = 50 WHERE id = ?").run(completed);
+  sqlite.query("UPDATE items SET updated_at = 220 WHERE id = ?").run(canceled);
+  const mixedIndex = await fileIndex(env.DB, "owner");
+  for (const query of ["Atlas Project", "Atlas"]) {
+    const params = new URLSearchParams({ q: query });
+    const combined = await search(params.toString());
+    const nonFiles = await search(`${params}&${excludeFiles}`);
+    const local = searchFileIndex(mixedIndex, {
+      query,
+      type: "all",
+      tagIds: [],
+    });
+    expect(rankSearchResults([...local.results, ...nonFiles.results])).toEqual(
+      combined.results,
+    );
+    expect(nonFiles.mailIncomplete).toBe(combined.mailIncomplete);
+    if (query === "Atlas Project") {
+      expect(ids(combined)).toEqual([
+        canceled,
+        messageId(2),
+        ...[filename, tie].sort().reverse(),
+        completed,
+        messageId(2),
+      ]);
+    } else {
+      expect(combined.results).toHaveLength(searchLimit);
+      expect(ids(combined)).toContain(canceled);
+    }
+  }
 });

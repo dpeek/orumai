@@ -993,7 +993,9 @@ const isCreationShortcut = (event: KeyboardEvent) =>
   !isEditable(document.activeElement);
 
 const searchesFiles = (model: Model) =>
-  model.page === "search" && model.search.filters.type === "files";
+  model.page === "search" &&
+  (model.search.filters.type === "all" ||
+    model.search.filters.type === "files");
 
 const filesReplicaConsumer = (model: Model) =>
   model.page === "files" ? "files" : searchesFiles(model) ? "search" : null;
@@ -1748,7 +1750,7 @@ const update = (
         inbox: { ...Inbox.init(true), compose: model.inbox.compose },
         search: {
           ...model.search,
-          response: null,
+          serverResponse: null,
           request: null,
           filters: {
             ...model.search.filters,
@@ -2003,18 +2005,25 @@ const update = (
         return { model };
       if (message._tag === "ReplicaDenied")
         return update(model, Message.LoadedAccount({ account: null }));
-      const next =
-        message._tag === "ReplicaChanged"
-          ? {
-              ...model,
-              search: Search.receiveFileIndex(
-                model.search,
-                message.index,
-                searchesFiles(model),
-              ),
-            }
-          : model;
-      return next.page === "files" ? foldFiles(next, message) : { model: next };
+      return Update.combine(model, [
+        (next) => {
+          if (message._tag !== "ReplicaChanged") return { model: next };
+          const search = Search.receiveFileIndex(
+            next.search,
+            message.index,
+            searchesFiles(next),
+          );
+          return {
+            model: { ...next, search: search.model },
+            commands:
+              search.commands?.map((command) =>
+                Command.mapMessage(command, toSearchMessage),
+              ) ?? [],
+          };
+        },
+        (next) =>
+          next.page === "files" ? foldFiles(next, message) : { model: next },
+      ]);
     },
     GotFilesMessage: ({ message }) => {
       if (

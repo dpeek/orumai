@@ -7,6 +7,7 @@ import {
   fileIndexChange,
 } from "./files-sync-contract.ts";
 import * as Search from "./search.ts";
+import { searchLimit } from "./search-contract.ts";
 
 vi.mock("@orumai/ui", async () => {
   const { Combobox, Popover } = await import(
@@ -97,6 +98,7 @@ it("replaces cold Files search with the replica and ignores late work", () => {
   const unavailable = Search.Message.Loaded({
     request: cold.request!,
     response: null,
+    excludeFiles: false,
   });
   const failed = Search.update(cold, unavailable).model;
   expect(failed.failed).toBe(true);
@@ -106,8 +108,8 @@ it("replaces cold Files search with the replica and ignores late work", () => {
 
   const draft = file(crypto.randomUUID(), "Draft notes", 1);
   const index = { version: 4, files: [draft], tags: [] };
-  const warm = Search.receiveFileIndex(cold, index, true);
-  expect(warm.response?.results.map(({ id }) => id)).toEqual([draft.id]);
+  const { model: warm } = Search.receiveFileIndex(cold, index, true);
+  expect(Search.resultsFor(warm).map(({ id }) => id)).toEqual([draft.id]);
   expect(warm.request).toBeNull();
   expect(warm.tagsRequest).toBeNull();
   expect(Search.update(warm, unavailable).model).toBe(warm);
@@ -115,22 +117,160 @@ it("replaces cold Files search with the replica and ignores late work", () => {
     Search.update(warm, Search.Message.RequestedTags()).commands,
   ).toBeUndefined();
 
-  const deleted = Search.receiveFileIndex(
+  const { model: deleted } = Search.receiveFileIndex(
     warm,
     { ...index, files: [], version: 5 },
     true,
   );
-  expect(deleted.response?.results).toEqual([]);
-  expect(Search.receiveFileIndex(deleted, index, true)).toBe(deleted);
+  expect(Search.resultsFor(deleted)).toEqual([]);
+  expect(Search.receiveFileIndex(deleted, index, true).model).toBe(deleted);
   const tasks = Search.update(
     warm,
     Search.Message.SelectedType({ type: "tasks" }),
   ).model;
   expect(tasks.request).not.toBeNull();
   expect(
-    Search.receiveFileIndex(tasks, { ...index, version: 5 }, false).request,
+    Search.receiveFileIndex(tasks, { ...index, version: 5 }, false).model
+      .request,
   ).toBe(tasks.request);
   const switched = Search.init("another-account");
   expect(Search.update(switched, unavailable).model).toBe(switched);
   expect(switched.filesIndex).toBeNull();
+});
+
+it("retains local All matches through failure, retry, and replica changes", () => {
+  const draft = file(crypto.randomUUID(), "Draft notes", 2);
+  const task = {
+    kind: "task" as const,
+    id: crypto.randomUUID(),
+    timestamp: 2,
+    title: "Draft task",
+  };
+  const index = { version: 1, files: [draft], tags: [] };
+  const { model: cold } = Search.update(
+    Search.init("owner"),
+    Search.Message.Typed({ query: "draft" }),
+  );
+  const search = Search.update(
+    cold,
+    Search.Message.Debounced({ request: cold.request! }),
+  );
+  expect(search.commands?.[0]?.args).toMatchObject({ excludeFiles: false });
+
+  const warm = Search.receiveFileIndex(search.model, index, true);
+  expect(warm.commands).toBeUndefined();
+  expect(Search.resultsFor(warm.model).map(({ id }) => id)).toEqual([draft.id]);
+  expect(Search.matchesRequest(warm.model, cold.request!)).toBe(true);
+  const failed = Search.update(
+    warm.model,
+    Search.Message.Loaded({
+      request: cold.request!,
+      response: null,
+      excludeFiles: false,
+    }),
+  ).model;
+  expect(failed.failed).toBe(true);
+  expect(Search.resultsFor(failed).map(({ id }) => id)).toEqual([draft.id]);
+
+  const retried = Search.update(failed, Search.Message.RetriedSearch());
+  expect(retried.commands?.[0]?.args).toMatchObject({ excludeFiles: true });
+  const loaded = Search.Message.Loaded({
+    request: retried.model.request!,
+    response: { results: [task], mailIncomplete: true },
+    excludeFiles: true,
+  });
+  const complete = Search.update(retried.model, loaded).model;
+  expect(Search.resultsFor(complete).map(({ id }) => id)).toEqual([
+    draft.id,
+    task.id,
+  ]);
+  expect(complete.serverResponse?.mailIncomplete).toBe(true);
+
+  const renamed = Search.receiveFileIndex(
+    complete,
+    { ...index, version: 2, files: [{ ...draft, name: "Draft revised" }] },
+    true,
+  );
+  expect(renamed.commands).toBeUndefined();
+  expect(Search.resultsFor(renamed.model).map(({ title }) => title)).toEqual([
+    "Draft revised",
+    task.title,
+  ]);
+  const deleted = Search.receiveFileIndex(
+    renamed.model,
+    { ...index, version: 3, files: [] },
+    true,
+  );
+  expect(deleted.commands).toBeUndefined();
+  expect(Search.resultsFor(deleted.model)).toEqual([task]);
+
+  const typed = Search.update(
+    retried.model,
+    Search.Message.Typed({ query: "unrelated" }),
+  ).model;
+  const files = Search.update(
+    typed,
+    Search.Message.SelectedType({ type: "files" }),
+  ).model;
+  for (const model of [
+    typed,
+    files,
+    Search.init("another-account"),
+    Search.init(),
+  ]) {
+    expect(Search.update(model, loaded).model).toBe(model);
+    expect(Search.resultsFor(model)).toEqual([]);
+  }
+});
+
+it("fills out non-file results when a cold response was capped by files", () => {
+  const files = Array.from({ length: searchLimit }, (_, i) =>
+    file(crypto.randomUUID(), `Draft ${i}`, i),
+  );
+  const index = { version: 1, files, tags: [] };
+  const { model: cold } = Search.update(
+    Search.init("owner"),
+    Search.Message.Typed({ query: "draft" }),
+  );
+  const loaded = Search.Message.Loaded({
+    request: cold.request!,
+    response: {
+      results: files.map(({ id, name, updatedAt }) => ({
+        id,
+        kind: "file",
+        title: name,
+        timestamp: updatedAt,
+      })),
+      mailIncomplete: false,
+    },
+    excludeFiles: false,
+  });
+  const outcomes = [
+    Search.receiveFileIndex(Search.update(cold, loaded).model, index, true),
+    Search.update(Search.receiveFileIndex(cold, index, true).model, loaded),
+  ];
+  for (const outcome of outcomes) {
+    expect(outcome.commands?.[0]?.args).toMatchObject({ excludeFiles: true });
+    expect(Search.resultsFor(outcome.model)).toHaveLength(searchLimit);
+    const task = {
+      kind: "task" as const,
+      id: crypto.randomUUID(),
+      title: "Draft task",
+      timestamp: 40,
+    };
+    const complete = Search.update(
+      outcome.model,
+      Search.Message.Loaded({
+        request: outcome.model.request!,
+        response: { results: [task], mailIncomplete: false },
+        excludeFiles: true,
+      }),
+    ).model;
+    expect(Search.resultsFor(complete)).toHaveLength(searchLimit);
+    expect(
+      Search.resultsFor(complete)
+        .slice(8, 11)
+        .map(({ title }) => title),
+    ).toEqual(["Draft 41", "Draft 40", task.title]);
+  }
 });

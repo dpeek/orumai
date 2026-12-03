@@ -2,6 +2,8 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
+  rankSearchResults,
+  searchExcludeFilesParam,
   SearchFilters,
   searchLimit,
   searchWords,
@@ -79,13 +81,14 @@ const search = async (
   db: D1Database,
   account: string,
   { query, type, tagIds }: SearchFilters,
+  excludeFiles: boolean,
 ): Promise<typeof SearchResponse.Type> => {
   const words = searchWords(query);
   if (!words.length && !tagIds.length)
     return { results: [], mailIncomplete: false };
 
   const [files, tasks, mail] = await Promise.all([
-    type === "all" || type === "files"
+    (type === "all" && !excludeFiles) || type === "files"
       ? searchItems(db, account, "file", words, tagIds)
       : [],
     type === "all" || type === "tasks"
@@ -96,9 +99,11 @@ const search = async (
       : [],
   ]);
   return {
-    results: [...files, ...tasks, ...mail.flatMap(({ results }) => results)]
-      .sort((a, b) => b.timestamp - a.timestamp)
-      .slice(0, searchLimit),
+    results: rankSearchResults([
+      ...files,
+      ...tasks,
+      ...mail.flatMap(({ results }) => results),
+    ]),
     mailIncomplete: mail.some(({ incomplete }) => incomplete),
   };
 };
@@ -126,7 +131,14 @@ export const searchResponse = async (
     };
     if (!Schema.is(SearchFilters)(filters))
       return reply({ error: "Invalid search filters" }, 400);
-    return reply(await search(db, session.subjectId, filters));
+    return reply(
+      await search(
+        db,
+        session.subjectId,
+        filters,
+        params.get(searchExcludeFilesParam) === "1",
+      ),
+    );
   } catch {
     return reply({ error: "Search is unavailable. Try again." }, 503);
   }

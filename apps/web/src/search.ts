@@ -25,9 +25,12 @@ import { mailMessageLink } from "./inbox-contract.ts";
 import { Tag, tagNameKey, tagsApi } from "./items-contract.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import {
+  rankSearchResults,
   searchApi,
+  searchExcludeFilesParam,
   searchFileIndex,
   SearchFilters,
+  searchLimit,
   searchQueryLimit,
   SearchResponse,
   SearchType,
@@ -46,7 +49,7 @@ export const Model = Schema.Struct({
   accountId: Schema.String,
   filesIndex: Schema.NullOr(FileIndex),
   filters: SearchFilters,
-  response: Schema.NullOr(SearchResponse),
+  serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
   failed: Schema.Boolean,
   tags: Schema.NullOr(TagCatalog),
@@ -60,7 +63,7 @@ export const init = (accountId = ""): Model => ({
   accountId,
   filesIndex: null,
   filters: { query: "", type: "all", tagIds: [] },
-  response: null,
+  serverResponse: null,
   request: null,
   failed: false,
   tags: null,
@@ -79,7 +82,11 @@ export const Message = defineMessageUnion({
   RetriedSearch: {},
   RequestedTags: {},
   Debounced: { request: Schema.String },
-  Loaded: { request: Schema.String, response: Schema.NullOr(SearchResponse) },
+  Loaded: {
+    request: Schema.String,
+    response: Schema.NullOr(SearchResponse),
+    excludeFiles: Schema.Boolean,
+  },
   LoadedTags: { request: Schema.String, tags: Schema.NullOr(TagCatalog) },
   SessionExpired: { request: Schema.String },
   GotTagPopover: { message: Popover.Message },
@@ -111,14 +118,16 @@ const Load = Command.define("LoadSearchResults", {
     request: Schema.String,
     accountId: Schema.String,
     filters: SearchFilters,
+    excludeFiles: Schema.Boolean,
   },
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ request, accountId, filters }) =>
+  execute: ({ request, accountId, filters, excludeFiles }) =>
     Effect.tryPromise(async (signal) => {
       const params = new URLSearchParams({
         q: filters.query,
         type: filters.type,
       });
+      if (excludeFiles) params.set(searchExcludeFilesParam, "1");
       for (const id of filters.tagIds) params.append("tag", id);
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
@@ -130,12 +139,15 @@ const Load = Command.define("LoadSearchResults", {
       if (!response.ok) throw new Error("Search failed");
       return Message.Loaded({
         request,
+        excludeFiles,
         response: Schema.decodeUnknownSync(SearchResponse)(
           await response.json(),
         ),
       });
     }).pipe(
-      Effect.orElseSucceed(() => Message.Loaded({ request, response: null })),
+      Effect.orElseSucceed(() =>
+        Message.Loaded({ request, response: null, excludeFiles }),
+      ),
     ),
 });
 
@@ -165,7 +177,22 @@ const requested = ({ query, tagIds }: SearchFilters) =>
   Boolean(query.trim() || tagIds.length);
 
 const localFileIndex = (model: Model) =>
-  model.filters.type === "files" ? model.filesIndex : null;
+  model.filters.type === "all" || model.filters.type === "files"
+    ? model.filesIndex
+    : null;
+
+export const resultsFor = (model: Model) => {
+  const server = model.serverResponse?.results ?? [];
+  const index = localFileIndex(model);
+  if (!index) return server;
+  const { results } = searchFileIndex(index, model.filters);
+  return model.filters.type === "all"
+    ? rankSearchResults([
+        ...results,
+        ...server.filter(({ kind }) => kind !== "file"),
+      ])
+    : results;
+};
 
 const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
   const available = new Set(tags.map(({ id }) => id));
@@ -175,34 +202,43 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
     : { ...filters, tagIds };
 };
 
+const loadResults = (model: Model, request: string) =>
+  Load({
+    request,
+    filters: model.filters,
+    accountId: model.accountId,
+    excludeFiles: model.filters.type === "all" && model.filesIndex !== null,
+  });
+
+// A full combined response containing Files may have cut off Tasks or Mail.
+const needsNonFileSearch = (response: typeof SearchResponse.Type | null) =>
+  response?.results.length === searchLimit &&
+  response.results.some(({ kind }) => kind === "file");
+
 const runSearch = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
-  const { filters } = model;
   const index = localFileIndex(model);
-  if (index) {
-    const current = availableTags(filters, index.tags);
-    return {
-      model: {
-        ...model,
-        filters: current,
-        request: null,
-        tagsRequest: null,
-        failed: false,
-        response: requested(current) ? searchFileIndex(index, current) : null,
-      },
-    };
-  }
-  const request = requested(filters) ? crypto.randomUUID() : null;
+  const filters = index
+    ? availableTags(model.filters, index.tags)
+    : model.filters;
+  const request =
+    requested(filters) && !(index && filters.type === "files")
+      ? crypto.randomUUID()
+      : null;
+  const next = {
+    ...model,
+    filters,
+    request,
+    tagsRequest: index ? null : model.tagsRequest,
+    serverResponse: null,
+    failed: false,
+  };
   return {
-    model: { ...model, request, response: null, failed: false },
+    model: next,
     commands: request
-      ? [
-          debounce
-            ? Debounce({ request })
-            : Load({ request, filters, accountId: model.accountId }),
-        ]
+      ? [debounce ? Debounce({ request }) : loadResults(next, request)]
       : [],
   };
 };
@@ -220,11 +256,19 @@ export const receiveFileIndex = (
   model: Model,
   index: typeof FileIndex.Type,
   searchActive: boolean,
-): Model => {
+): Update.Return<Model, Message> => {
   if (model.filesIndex && model.filesIndex.version >= index.version)
-    return model;
+    return { model };
   const next = { ...model, filesIndex: index };
-  return searchActive ? runSearch(next).model : next;
+  if (!searchActive) return { model: next };
+
+  const filters = availableTags(model.filters, index.tags);
+  const warm = { ...next, filters, tagsRequest: null };
+  if (filters !== model.filters || filters.type === "files")
+    return runSearch(warm);
+  if (!model.filesIndex && needsNonFileSearch(model.serverResponse))
+    return runSearch(warm);
+  return { model: warm };
 };
 
 const foldPopover = Update.foldChild({
@@ -290,26 +334,26 @@ export const update = (
       request === model.request
         ? {
             model,
-            commands: [
-              Load({
-                request,
-                filters: model.filters,
-                accountId: model.accountId,
-              }),
-            ],
+            commands: [loadResults(model, request)],
           }
         : { model },
-    Loaded: ({ request, response }) =>
-      request === model.request
-        ? {
-            model: {
-              ...model,
-              request: null,
-              response,
-              failed: response === null,
-            },
-          }
-        : { model },
+    Loaded: ({ request, response, excludeFiles }) => {
+      if (request !== model.request) return { model };
+      if (
+        !excludeFiles &&
+        localFileIndex(model) &&
+        needsNonFileSearch(response)
+      )
+        return runSearch(model);
+      return {
+        model: {
+          ...model,
+          request: null,
+          serverResponse: response,
+          failed: response === null,
+        },
+      };
+    },
     LoadedTags: ({ request, tags }) => {
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
@@ -439,17 +483,20 @@ const tagsFilter = <ParentMessage>(
 
 const searchResults = <ParentMessage>(
   model: Model,
+  canReadMail: boolean,
   retry: ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
-  const results = model.response?.results ?? [];
+  const results = resultsFor(model);
+  const index = localFileIndex(model);
+  const partial = index !== null && model.filters.type === "all";
   const status = !requested(model.filters)
     ? "Enter a search term or select tags."
     : model.request
       ? "Searching…"
       : model.filters.type === "mail" && model.filters.tagIds.length
         ? "Clear the tag filter to search Mail."
-        : model.response && !results.length
+        : !results.length && (model.serverResponse || (index && !partial))
           ? "No results found."
           : null;
   return h.div(
@@ -458,7 +505,7 @@ const searchResults = <ParentMessage>(
       h.div(
         [h.Class("search-feedback")],
         [
-          model.response?.mailIncomplete
+          model.serverResponse?.mailIncomplete
             ? h.p(
                 [h.Role("status")],
                 [
@@ -474,7 +521,13 @@ const searchResults = <ParentMessage>(
             : h.empty,
           alert(
             {
-              message: model.failed ? "Search is unavailable." : null,
+              message: model.failed
+                ? partial
+                  ? !canReadMail || model.filters.tagIds.length
+                    ? "Task results are unavailable."
+                    : "Task and Mail results are unavailable."
+                  : "Search is unavailable."
+                : null,
               severity: "error",
               announcement: "alert",
               action: model.failed ? retryButton(retry, h) : undefined,
@@ -570,7 +623,14 @@ export const view = <ParentMessage>(
       ),
       list: h.div(
         [h.Class("workspace-list")],
-        [searchResults(model, toParent(Message.RetriedSearch()), h)],
+        [
+          searchResults(
+            model,
+            canReadMail,
+            toParent(Message.RetriedSearch()),
+            h,
+          ),
+        ],
       ),
     },
     h,
