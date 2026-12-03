@@ -1,7 +1,9 @@
 import type { RateLimit, SendEmail } from "@cloudflare/workers-types";
+import { expect, vi } from "@effect/vitest";
 import type { Database } from "bun:sqlite";
 import { ConfigProvider, Effect } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { invitationsPath } from "../account-invitation-contract.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import { ensureDefaultMailbox, mailDatabase } from "./mailbox.ts";
 import { ensureOwner } from "./provision-owner.ts";
@@ -193,4 +195,41 @@ export const setupWorker = async (
       emailAvailable = available;
     },
   };
+};
+
+export const pilotEmail = "pilot@example.net";
+export const pilotPassword = "example pilot private passphrase";
+
+export const invitePilot = async (
+  fixture: Awaited<ReturnType<typeof setupWorker>> & { session: string },
+  address = pilotEmail,
+) => {
+  const response = await fixture.call(
+    invitationsPath,
+    { email: address },
+    fixture.session,
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    accountId: string;
+    expiresAt: number;
+  };
+  expect(body).not.toHaveProperty("link");
+  const message = fixture.messages.at(-1);
+  expect(message).toMatchObject({ from: fixture.from, to: address });
+  const link = new URL(message!.text.match(/https:\/\/\S+/u)![0]);
+  expect(link.origin).toBe(fixture.origin);
+  expect(link.pathname).toBe("/accept-invitation");
+  expect((await fixture.request(link, {})).status).toBe(200);
+  return { ...body, secret: link.hash.slice(1) };
+};
+
+export const screenPilotPasswords = () => {
+  const screening = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.redirect !== "manual")
+      throw new TypeError("Unsupported redirect mode for the Worker");
+    return new Response("");
+  });
+  vi.stubGlobal("fetch", screening);
+  return screening;
 };
