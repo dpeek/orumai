@@ -15,11 +15,15 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { FileIndex } from "./files-contract.ts";
 import {
   homeApi,
   HomeFeed,
+  HomeRequestSource,
   HomeSelection,
   HomeSource,
+  homeRequestSources,
+  projectRecentDocuments,
 } from "./home-contract.ts";
 import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
 
@@ -45,6 +49,8 @@ export const selectionIncluded = (selection: HomeSelection, feed: HomeFeed) =>
 
 export const Model = Schema.Struct({
   feed: HomeFeed,
+  // Undefined while the cache is being checked, null after a cache miss.
+  filesIndex: Schema.UndefinedOr(Schema.NullOr(FileIndex)),
   request: Schema.NullOr(Schema.String),
   refreshQueued: Schema.Boolean,
 });
@@ -52,12 +58,15 @@ type Model = typeof Model.Type;
 
 export const initial: Model = {
   feed: {},
+  filesIndex: undefined,
   request: null,
   refreshQueued: false,
 };
 
 export const Message = defineMessageUnion({
   RefreshRequested: {},
+  FilesCacheMissed: {},
+  FilesIndexChanged: { index: FileIndex },
   MailAccessChanged: { refresh: Schema.Boolean },
   Retried: { source: HomeSource },
   Loaded: { request: Schema.String, feed: HomeFeed },
@@ -70,7 +79,7 @@ type Message = typeof Message.Type;
 
 const decodeFeed = Schema.decodeUnknownSync(HomeFeed);
 const Load = Command.define("LoadHome", {
-  args: { request: Schema.String, source: Schema.NullOr(HomeSource) },
+  args: { request: Schema.String, source: Schema.NullOr(HomeRequestSource) },
   messages: [Message.Loaded, Message.SessionExpired],
   execute: ({ request, source }) =>
     Effect.tryPromise(async (signal) => {
@@ -88,9 +97,9 @@ const Load = Command.define("LoadHome", {
       Effect.orElseSucceed(() =>
         Message.Loaded({
           request,
-          feed: source
-            ? { [source]: null }
-            : { tasks: null, documents: null, mail: null },
+          feed: Object.fromEntries(
+            homeRequestSources(source).map((key) => [key, null]),
+          ),
         }),
       ),
     ),
@@ -100,12 +109,29 @@ const load = (
   model: Model,
   source: HomeSource | null,
 ): Update.Return<Model, Message> => {
+  if (source === null && model.filesIndex === undefined) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, request, refreshQueued: false },
-    commands: [Load({ request, source })],
+    commands: [
+      Load({
+        request,
+        source: source === null && model.filesIndex ? "tasks-and-mail" : source,
+      }),
+    ],
   };
 };
+
+const withRecentDocuments = (model: Model): Model =>
+  model.filesIndex
+    ? {
+        ...model,
+        feed: {
+          ...model.feed,
+          documents: projectRecentDocuments(model.filesIndex.files, Date.now()),
+        },
+      }
+    : model;
 
 const FocusList = Command.define("FocusHomeList", {
   args: { selection: HomeSelection },
@@ -125,19 +151,36 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match(message, {
-    RefreshRequested: () =>
-      model.request
-        ? { model: { ...model, refreshQueued: true } }
-        : load(model, null),
+    RefreshRequested: () => {
+      const next = withRecentDocuments(model);
+      return next.request
+        ? { model: { ...next, refreshQueued: true } }
+        : load(next, null);
+    },
+    FilesCacheMissed: () => ({
+      model:
+        model.filesIndex === undefined ? { ...model, filesIndex: null } : model,
+    }),
+    FilesIndexChanged: ({ index }) => ({
+      model:
+        model.filesIndex && index.version <= model.filesIndex.version
+          ? model
+          : withRecentDocuments({ ...model, filesIndex: index }),
+    }),
     MailAccessChanged: ({ refresh }) => {
       const { mail: _, ...feed } = model.feed;
       const next = { ...model, feed };
       // A response already in flight may reflect grants that just changed.
       return refresh ? load(next, null) : { model: next };
     },
-    Retried: ({ source }) => (model.request ? { model } : load(model, source)),
-    Loaded: ({ request, feed }) => {
+    Retried: ({ source }) =>
+      model.request || (source === "documents" && model.filesIndex)
+        ? { model }
+        : load(model, source),
+    Loaded: ({ request, feed: response }) => {
       if (model.request !== request) return { model };
+      const { documents, ...otherSources } = response;
+      const feed = model.filesIndex ? otherSources : response;
       const next = {
         ...model,
         request: null,
@@ -146,7 +189,14 @@ export const update = (
       return model.refreshQueued ? load(next, null) : { model: next };
     },
     SessionExpired: () => ({ model }),
-    Left: () => ({ model: { ...model, request: null, refreshQueued: false } }),
+    Left: () => ({
+      model: {
+        ...model,
+        filesIndex: model.filesIndex ?? undefined,
+        request: null,
+        refreshQueued: false,
+      },
+    }),
     ReturnedToList: ({ selection }) => ({
       model,
       commands: [FocusList({ selection })],

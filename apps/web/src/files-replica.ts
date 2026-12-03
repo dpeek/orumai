@@ -88,6 +88,7 @@ export const filesReplica = (accountId: string) => {
     client,
     readCached: async (accountId) => {
       const index = await cache.read(accountId);
+      if (!isSameSession()) return null;
       if (index)
         void reconcileCachedImagePreviews(
           accountId,
@@ -98,7 +99,7 @@ export const filesReplica = (accountId: string) => {
     },
     cacheConfirmed: async (accountId, index, signal) => {
       const before = await cache
-        .write(accountId, index, signal)
+        .write(accountId, index, signal, isSameSession)
         .catch(() => undefined);
       const isCurrent = () => !signal.aborted && isSameSession();
       await Promise.allSettled([

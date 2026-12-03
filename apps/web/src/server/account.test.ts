@@ -598,6 +598,10 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
     mail: all.mail?.slice(0, 2),
   });
   sqlite.exec("ALTER TABLE files RENAME TO files_unavailable");
+  expect(await feed(first.cookie, "?source=tasks-and-mail")).toEqual({
+    tasks: firstHome.tasks,
+    mail: firstUnread.mail,
+  });
   expect(await feed(first.cookie)).toEqual({
     tasks: firstHome.tasks,
     documents: null,

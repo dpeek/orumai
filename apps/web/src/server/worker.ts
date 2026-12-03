@@ -43,7 +43,7 @@ import {
 import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
-import { homeApi, HomeSource } from "../home-contract.ts";
+import { homeApi, HomeRequestSource } from "../home-contract.ts";
 import { searchApi } from "../search-contract.ts";
 import { searchResponse } from "./search.ts";
 import {
@@ -690,7 +690,7 @@ export default {
         const session = await verifyBrowserSession();
         if (!session) return reply({ error: "Sign in required" }, 401);
         const source = url.searchParams.get("source");
-        if (source !== null && !Schema.is(HomeSource)(source))
+        if (source !== null && !Schema.is(HomeRequestSource)(source))
           return reply({ error: "Invalid Home source" }, 400);
         const account = session.subjectId;
         const feed = await readHome(

@@ -1,7 +1,10 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import {
+  homeDocumentWindowMs,
   homeItemLimit,
+  homeRequestSources,
   type HomeFeed,
+  type HomeRequestSource,
   type HomeSource,
 } from "../home-contract.ts";
 import type { Mailbox } from "../mail-settings-contract.ts";
@@ -11,17 +14,16 @@ import { unreadInboxConversations } from "./mail-index.ts";
 import { mailDatabase } from "./mailbox.ts";
 import { listTasks } from "./tasks-store.ts";
 
-const documentWindowMs = 14 * 24 * 60 * 60 * 1000;
-
 export const readHome = async (
   db: D1Database,
   account: string,
   readMailboxes: () => Promise<readonly Mailbox[]>,
-  source: HomeSource | null,
+  source: HomeRequestSource | null,
   now: number,
 ): Promise<HomeFeed> => {
+  const sources = homeRequestSources(source);
   const load = async <A>(key: HomeSource, read: () => Promise<A>) => {
-    if (source !== null && source !== key) return undefined;
+    if (!sources.includes(key)) return undefined;
     try {
       return await read();
     } catch {
@@ -45,7 +47,13 @@ export const readHome = async (
       }));
     }),
     load("documents", () =>
-      recentDocuments(db, account, now - documentWindowMs, now, homeItemLimit),
+      recentDocuments(
+        db,
+        account,
+        now - homeDocumentWindowMs,
+        now,
+        homeItemLimit,
+      ),
     ),
     load("mail", async () => {
       const ids = (await readMailboxes()).map(({ id }) => id);

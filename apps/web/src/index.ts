@@ -91,7 +91,12 @@ import { isLegacyAdminPath, settingsSectionPath } from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
 import * as TeamSettings from "./team-settings.ts";
 import * as Files from "./files.ts";
-import { filesChanged, filePath, filesPath } from "./files-contract.ts";
+import {
+  FileIndex,
+  filesChanged,
+  filePath,
+  filesPath,
+} from "./files-contract.ts";
 import {
   createView as documentCreateView,
   detailView as fileDetailView,
@@ -178,6 +183,8 @@ const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
+const FilesReplicaConsumer = Schema.Literals(["files", "home", "search"]);
+
 const Message = defineMessageUnion({
   RequestedUrl: { request: Navigation.UrlRequest },
   ChangedUrl: { url: Url.Url },
@@ -233,8 +240,14 @@ const Message = defineMessageUnion({
   GotFilesMessage: { message: Files.Message },
   GotFilesReplicaMessage: {
     generation: Schema.Int,
-    consumer: Schema.Literals(["files", "search"]),
-    message: Files.Message,
+    consumer: FilesReplicaConsumer,
+    accountId: Schema.String,
+    change: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("snapshot"), snapshot: FileIndex }),
+      Schema.Struct({
+        kind: Schema.Literals(["cache-miss", "denied", "unavailable"]),
+      }),
+    ]),
   },
   ItemViewsRefreshRequested: {
     source: Schema.optionalKey(Schema.Literals(["tasks", "files"])),
@@ -587,10 +600,15 @@ const foldHome = Update.foldChild({
   toParentMessage: toHomeMessage,
   foldOutMessage: () => (model) => ({ model }),
 });
-const refreshHome = (model: Model) =>
-  model.page === "home" && model.account
-    ? foldHome(model, Home.Message.RefreshRequested())
-    : { model };
+const refreshHome = (model: Model) => {
+  if (model.page !== "home" || !model.account) return { model };
+  const result = foldHome(model, Home.Message.RefreshRequested());
+  const selection = model.homeSelection;
+  return selection?.source === "documents" &&
+    Home.selectionIncluded(selection, model.home.feed)
+    ? reconcileHomeSelection(result, "documents")
+    : result;
+};
 const foldLinksFeature = Update.foldChild({
   update: Links.update,
   read: (model: Model) =>
@@ -1020,11 +1038,13 @@ const searchesFiles = (model: Model) =>
     model.search.filters.type === "files");
 
 const filesReplicaConsumer = (model: Model) =>
-  model.page === "files" || showsHomeSource(model, "documents")
+  model.page === "files"
     ? "files"
-    : searchesFiles(model)
-      ? "search"
-      : null;
+    : model.page === "home"
+      ? "home"
+      : searchesFiles(model)
+        ? "search"
+        : null;
 
 const usesTasksReplica = (model: Model) =>
   model.page === "tasks" ||
@@ -1058,6 +1078,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       dependenciesToStream: ({ accountId, generation, attempt }) =>
         accountId
           ? tasksReplica(accountId).pipe(
+              Stream.filter((change) => change.kind !== "cache-miss"),
               Stream.map((change) =>
                 Message.GotTasksReplicaMessage({
                   accountId,
@@ -1074,7 +1095,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     {
       accountId: Schema.NullOr(Schema.String),
       generation: Schema.Int,
-      consumer: Schema.NullOr(Schema.Literals(["files", "search"])),
+      consumer: Schema.NullOr(FilesReplicaConsumer),
     },
     {
       modelToDependencies: (model) => ({
@@ -1089,15 +1110,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                 Message.GotFilesReplicaMessage({
                   generation,
                   consumer,
-                  message:
-                    change.kind === "snapshot"
-                      ? Files.Message.ReplicaChanged({
-                          accountId,
-                          index: change.snapshot,
-                        })
-                      : change.kind === "denied"
-                        ? Files.Message.ReplicaDenied({ accountId })
-                        : Files.Message.ReplicaUnavailable({ accountId }),
+                  accountId,
+                  change,
                 }),
               ),
             )
@@ -1117,6 +1131,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       dependenciesToStream: ({ accountId, replica }) =>
         accountId && replica
           ? linksReplica(accountId).pipe(
+              Stream.filter((change) => change.kind !== "cache-miss"),
               Stream.map((change) =>
                 toLinksMessage(
                   change.kind === "snapshot"
@@ -1298,7 +1313,11 @@ const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
   const selection = model.homeSelection;
   if (!selection) return { model };
   const included = Home.selectionIncluded(selection, model.home.feed);
-  if (!model.home.request && included === false)
+  if (
+    included === false &&
+    (!model.home.request ||
+      (selection.source === "documents" && model.home.filesIndex))
+  )
     return {
       model,
       commands: [Navigate({ href: workspacePath, mode: "replace" })],
@@ -1327,6 +1346,32 @@ const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
           )
         : { model };
   }
+};
+
+const reconcileHomeSelection = (
+  result: Update.Return<Model, Message>,
+  source: HomeSource,
+): Update.Return<Model, Message> => {
+  const { model } = result;
+  const selection = model.homeSelection;
+  if (model.page !== "home" || selection?.source !== source) return result;
+  const included = Home.selectionIncluded(selection, model.home.feed);
+  if (included === false)
+    return {
+      ...result,
+      commands: [
+        ...(result.commands ?? []),
+        Navigate({ href: workspacePath, mode: "replace" }),
+      ],
+    };
+  if (
+    included &&
+    source === "mail" &&
+    !isOwner(model) &&
+    (!model.inbox.preview || model.inbox.selected !== selection.id)
+  )
+    return Update.combine(model, [() => result, loadHomeSelection]);
+  return result;
 };
 
 const loadPage = (
@@ -2075,21 +2120,32 @@ const update = (
           : Tasks.Message.ReplicaUnavailable(),
       );
     },
-    GotFilesReplicaMessage: ({ generation, consumer, message }) => {
+    GotFilesReplicaMessage: ({ generation, consumer, accountId, change }) => {
       if (
         generation !== model.notifications.generation ||
         consumer !== filesReplicaConsumer(model) ||
-        !("accountId" in message) ||
-        message.accountId !== model.account?.id
+        accountId !== model.account?.id
       )
         return { model };
-      if (message._tag === "ReplicaDenied") return expireReplicaSession(model);
-      return Update.combine(model, [
+      if (change.kind === "denied") return expireReplicaSession(model);
+      if (change.kind === "cache-miss")
+        return consumer === "home" && model.home.filesIndex === undefined
+          ? Update.combine(model, [
+              (next) => foldHome(next, Home.Message.FilesCacheMissed()),
+              refreshHome,
+            ])
+          : { model };
+      if (change.kind !== "snapshot")
+        return consumer === "files" || showsHomeSource(model, "documents")
+          ? foldFiles(model, Files.Message.ReplicaUnavailable({ accountId }))
+          : { model };
+      const index = change.snapshot;
+      const result = Update.combine(model, [
+        (next) => foldHome(next, Home.Message.FilesIndexChanged({ index })),
         (next) => {
-          if (message._tag !== "ReplicaChanged") return { model: next };
           const search = Search.receiveFileIndex(
             next.search,
-            message.index,
+            index,
             searchesFiles(next),
           );
           return {
@@ -2100,9 +2156,35 @@ const update = (
               ) ?? [],
           };
         },
+        (next) => {
+          if (consumer === "search") return { model: next };
+          const replica = next.home.filesIndex ?? index;
+          const selection = next.homeSelection;
+          const leftFeed =
+            consumer === "home" &&
+            selection?.source === "documents" &&
+            Home.selectionIncluded(selection, next.home.feed) === false;
+          return Update.combine(next, [
+            (current) =>
+              leftFeed && current.files.selectedId
+                ? foldFiles(current, Files.Message.Left())
+                : { model: current },
+            (current) =>
+              foldFiles(
+                current,
+                Files.Message.ReplicaChanged({ accountId, index: replica }),
+              ),
+          ]);
+        },
         (next) =>
-          consumer === "files" ? foldFiles(next, message) : { model: next },
+          consumer === "home" && model.home.filesIndex === undefined
+            ? refreshHome(next)
+            : { model: next },
       ]);
+      return consumer === "home" &&
+        result.model.home.filesIndex !== model.home.filesIndex
+        ? reconcileHomeSelection(result, "documents")
+        : result;
     },
     GotFilesMessage: ({ message }) => {
       if (
@@ -2115,7 +2197,8 @@ const update = (
     },
     ItemViewsRefreshRequested: ({ source }) =>
       Update.combine(model, [
-        refreshHome,
+        (current) =>
+          source === "files" ? { model: current } : refreshHome(current),
         (current) =>
           source === "tasks"
             ? { model: current }
@@ -2134,30 +2217,15 @@ const update = (
         return update(model, Message.LoadedAccount({ account: null }));
       if (message._tag === "RefreshRequested") return refreshHome(model);
       const result = foldHome(model, message);
+      const source = model.homeSelection?.source;
       if (
         message._tag === "Loaded" &&
         message.request === model.home.request &&
-        model.page === "home" &&
-        model.homeSelection
-      ) {
-        const selection = model.homeSelection;
-        const included = Home.selectionIncluded(selection, message.feed);
-        if (included === false)
-          return {
-            ...result,
-            commands: [
-              ...(result.commands ?? []),
-              Navigate({ href: workspacePath, mode: "replace" }),
-            ],
-          };
-        if (
-          included &&
-          selection.source === "mail" &&
-          !isOwner(model) &&
-          (!model.inbox.preview || model.inbox.selected !== selection.id)
-        )
-          return Update.combine(model, [() => result, loadHomeSelection]);
-      }
+        source &&
+        message.feed[source] !== undefined &&
+        !(source === "documents" && model.home.filesIndex)
+      )
+        return reconcileHomeSelection(result, source);
       return result;
     },
     OpenedCreationMenu: () =>

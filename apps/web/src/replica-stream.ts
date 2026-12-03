@@ -4,7 +4,9 @@ import { Effect, Layer, Queue, Stream, type Scope } from "effect";
 import { Socket } from "effect/socket";
 
 type ReplicaUpdate<A> =
-  { kind: "snapshot"; snapshot: A } | { kind: "unavailable" | "denied" };
+  | { kind: "snapshot"; snapshot: A }
+  | { kind: "unavailable" | "denied" }
+  | { kind: "cache-miss" };
 
 export const replicaStream = <S extends Source.Spec>(
   accountId: string,
@@ -45,6 +47,10 @@ export const replicaStream = <S extends Source.Spec>(
         const emit = (update: ReplicaUpdate<S["snapshot"]["Type"]>) => {
           if (!signal.aborted) Queue.offerUnsafe(queue, update);
         };
+        const deny = () => {
+          emit({ kind: "denied" });
+          lifetime.abort();
+        };
         const show = (snapshot: S["snapshot"]["Type"]) => {
           if (
             signal.aborted ||
@@ -81,15 +87,14 @@ export const replicaStream = <S extends Source.Spec>(
                   signal: requestSignal,
                 },
               );
-              if (response.status === 401 || response.status === 403)
-                emit({ kind: "denied" });
+              if (response.status === 401 || response.status === 403) deny();
               return;
             }
             const snapshot = await Effect.runPromise(readCurrent(accountId), {
               signal: requestSignal,
             });
             if (snapshot) confirm(snapshot);
-            else emit({ kind: "denied" });
+            else deny();
           } catch {
             if (sequence === undefined) emit({ kind: "unavailable" });
           } finally {
@@ -98,10 +103,11 @@ export const replicaStream = <S extends Source.Spec>(
         };
 
         void readCached(accountId)
+          .catch(() => null)
           .then((snapshot) => {
             if (snapshot) show(snapshot);
-          })
-          .catch(() => {});
+            else if (sequence === undefined) emit({ kind: "cache-miss" });
+          });
 
         const transport = Client.layerWebSocketTransport(source, {
           origin: location.origin,
@@ -127,9 +133,8 @@ export const replicaStream = <S extends Source.Spec>(
               Stream.runForEach((state) =>
                 Effect.sync(() => {
                   connection = state.connection;
-                  if (state.error?.reason === "Unauthorized")
-                    emit({ kind: "denied" });
-                  if (state.authoritative)
+                  if (state.error?.reason === "Unauthorized") deny();
+                  else if (state.authoritative)
                     confirm(state.authoritative.snapshot);
                 }),
               ),

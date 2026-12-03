@@ -1,12 +1,28 @@
 import { Schema } from "effect";
+import type { StoredFile } from "./files-contract.ts";
 import { InboxMessageId } from "./inbox-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { TaskDate, TaskStatus } from "./tasks-contract.ts";
 
 export const homeApi = "/api/home";
 export const homeItemLimit = 5;
+export const homeDocumentWindowMs = 14 * 24 * 60 * 60 * 1000;
 export const HomeSource = Schema.Literals(["tasks", "documents", "mail"]);
 export type HomeSource = typeof HomeSource.Type;
+export const HomeRequestSource = Schema.Union([
+  HomeSource,
+  Schema.Literal("tasks-and-mail"),
+]);
+export type HomeRequestSource = typeof HomeRequestSource.Type;
+
+export const homeRequestSources = (
+  source: HomeRequestSource | null,
+): readonly HomeSource[] =>
+  source === null
+    ? HomeSource.literals
+    : source === "tasks-and-mail"
+      ? ["tasks", "mail"]
+      : [source];
 
 export const HomeSelection = Schema.Struct({
   source: HomeSource,
@@ -32,6 +48,24 @@ const HomeTask = Schema.Struct({
 });
 const HomeDocument = Schema.Struct({ ...summary, id: ItemId });
 const HomeMail = Schema.Struct({ ...summary, id: InboxMessageId });
+
+export const projectRecentDocuments = (
+  files: readonly StoredFile[],
+  now: number,
+): readonly (typeof HomeDocument.Type)[] => {
+  const since = now - homeDocumentWindowMs;
+  return files
+    .filter(
+      ({ authored, updatedAt }) =>
+        authored && updatedAt >= since && updatedAt <= now,
+    )
+    .sort(
+      (a, b) =>
+        b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+    )
+    .slice(0, homeItemLimit)
+    .map(({ id, name, updatedAt }) => ({ id, title: name, updatedAt }));
+};
 
 // Missing keys were not requested. A null value marks an unavailable source.
 export const HomeFeed = Schema.Struct({
