@@ -19,9 +19,13 @@ const body = {
 };
 
 it("preserves a formatted compose draft on send failure and resets it after sending", () => {
-  let model = Compose.update(
-    Compose.initial,
-    Compose.Message.Opened({ from: "mail@example.net" }),
+  let model = Compose.update(Compose.initial, Compose.Message.Opened()).model;
+  model = Compose.update(
+    model,
+    Compose.Message.LoadedSenders({
+      request: model.loadingSenders!,
+      senders: ["mail@example.net"],
+    }),
   ).model;
   model = Compose.update(model, Compose.Message.EditedBody({ body })).model;
   const cc = "copy@example.net";
@@ -68,6 +72,53 @@ it("preserves a formatted compose draft on send failure and resets it after send
   expect(model.dialog.isOpen).toBe(false);
 });
 
+it("requires an explicit replacement sender when a reply address is unavailable", () => {
+  const from = "david@dpeek.com";
+  const fallback = "mail@dpeek.com";
+  let model = Compose.update(
+    Compose.initial,
+    Compose.Message.OpenedReply({
+      from,
+      reply: {
+        originalId: id,
+        to: "sender@example.net",
+        subject: "Re: Fixture",
+        text: body.text,
+        threaded: true,
+      },
+    }),
+  ).model;
+  model = Compose.update(
+    model,
+    Compose.Message.LoadedSenders({
+      request: model.loadingSenders!,
+      senders: [fallback, from],
+    }),
+  ).model;
+  expect(model.from).toBe(from);
+  model = Compose.update(model, Compose.Message.EditedBody({ body })).model;
+  model = Compose.update(model, Compose.Message.Submitted()).model;
+  model = Compose.update(
+    model,
+    Compose.Message.SenderUnavailable({
+      request: model.request!,
+      senders: [fallback],
+      error: "This sender is unavailable.",
+    }),
+  ).model;
+  expect(model).toMatchObject({ from, body, reply: { originalId: id } });
+  expect(
+    Compose.update(model, Compose.Message.Submitted()).commands,
+  ).toBeUndefined();
+  model = Compose.update(
+    model,
+    Compose.Message.ChangedSender({ from: fallback }),
+  ).model;
+  expect(
+    Compose.update(model, Compose.Message.Submitted()).commands?.[0]?.args,
+  ).toMatchObject({ from: fallback, reply: { originalId: id } });
+});
+
 it("retains quick-reply formatting and the original target as new mail arrives", () => {
   let model = Reply.update(
     Reply.initial,
@@ -75,6 +126,7 @@ it("retains quick-reply formatting and the original target as new mail arrives",
       anchor: id,
       latest: id,
       latestIncoming: id,
+      preferredSender: "mail@example.net",
       ...body,
     }),
   ).model;
@@ -84,6 +136,7 @@ it("retains quick-reply formatting and the original target as new mail arrives",
       anchor: id,
       latest: id.replace("9990", "9991"),
       latestIncoming: id,
+      preferredSender: "mail@example.net",
       ...body,
     }),
   ).model;
@@ -118,6 +171,13 @@ it("counts originals toward the attachment limit and preserves them after a fail
     },
   });
   let model = Compose.update(Compose.initial, forward).model;
+  model = Compose.update(
+    model,
+    Compose.Message.LoadedSenders({
+      request: model.loadingSenders!,
+      senders: ["me@example.net"],
+    }),
+  ).model;
   model = Compose.update(model, Compose.Message.PickedFiles()).model;
   model = Compose.update(
     model,

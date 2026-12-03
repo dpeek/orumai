@@ -26,7 +26,9 @@ import {
   InboxReadStatus,
   InboxReadUpdate,
   InboxSend,
+  InboxSenders,
   inboxSendPath,
+  inboxSendersPath,
   InboxUnread,
   inboxUnreadPath,
   InboxVersion,
@@ -47,7 +49,9 @@ import {
   senderAppearanceApiPath,
   SenderAppearanceUpdate,
   SenderRule,
+  SenderUnavailable,
   sentCopyHeader,
+  sentMailboxHeader,
   sentMessageHeader,
   supportsMailFilters,
 } from "../inbox-contract.ts";
@@ -78,6 +82,7 @@ import {
   conversationCursor,
   inboxUnread,
   inboxVersionSql,
+  linkedReplyThreads,
   listConversations,
   listIndexedFolder,
   readNoiseSenders,
@@ -140,6 +145,16 @@ type InboxEnv = Pick<
   accountId?: string;
 } & MailSenderBindings;
 type InboxBucket = InboxEnv["INBOX_MESSAGES"];
+type Sending = {
+  senders: readonly { address: string; mailboxId: string }[];
+  loadSenders: () => Promise<Sending["senders"]>;
+  storeFor: (id: string) => InboxEnv;
+  defaultFrom?: string | undefined;
+};
+type InboxView = {
+  stores: readonly InboxEnv[];
+  replyStore: (id: string) => Promise<InboxEnv>;
+};
 
 const isInboxMessageId = Schema.is(InboxMessageId);
 const isMailMessageId = Schema.is(MailMessageId);
@@ -351,6 +366,7 @@ const replyInfo = (
             ...(envelopeRecipient ? [envelopeRecipient] : []),
           ]),
           threaded: parentMessageId(email) !== undefined,
+          ...(envelopeRecipient ? { deliveryAddress: envelopeRecipient } : {}),
         },
       }
     : {};
@@ -514,22 +530,48 @@ const isJsonRequest = Effect.map(
 const deliverMail = Effect.fnUntraced(function* (
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
-  sender: NonNullable<ReturnType<typeof inboxSender>>,
+  sending: Sending,
+  from: string | undefined,
   message: typeof InboxDraft.Type,
   reply: SentReply | undefined,
   completeThrough?: string,
+  completionStore: InboxEnv & { anchorId?: string } = env,
 ) {
   const body = prepareMailBody(message);
   if (!body)
     return yield* jsonError(400, "Enter a message within the form limits.");
+  const resolve = (senders: Sending["senders"]) =>
+    senders.find(({ address }) => address === from);
+  const unavailable = (senders: Sending["senders"]) =>
+    HttpServerResponse.schemaJson(SenderUnavailable)(
+      {
+        error: "This sender is unavailable. Choose another From address.",
+        senders: senders.map(({ address }) => address),
+      },
+      { status: 409, headers: privateHeaders },
+    );
+  const eligible = resolve(sending.senders);
+  const sender =
+    eligible && inboxSender({ ...env, INBOX_EMAIL_FROM: eligible.address });
+  if (!sender) return yield* unavailable(sending.senders);
+  if (
+    !(yield* Effect.tryPromise(() =>
+      sender.limit.limit({ key: env.accountId ?? ownerId }),
+    )).success
+  )
+    return yield* sendRateLimit();
+  const current = yield* Effect.tryPromise(sending.loadSenders);
+  const selected = resolve(current);
+  if (!selected) return yield* unavailable(current);
   const work = Effect.runPromiseExit(
     sendDraft(
       sender.binding,
-      env,
+      sending.storeFor(selected.mailboxId),
       defer,
       { ...message, ...body, from: sender.from },
       reply,
       completeThrough,
+      completionStore,
     ),
   );
   // Keep the send and its archive write together if the client disconnects.
@@ -548,7 +590,10 @@ const deliverMail = Effect.fnUntraced(function* (
     headers: {
       ...privateHeaders,
       ...(delivery.messageId
-        ? { [sentMessageHeader]: delivery.messageId }
+        ? {
+            [sentMessageHeader]: delivery.messageId,
+            [sentMailboxHeader]: selected.mailboxId,
+          }
         : { [sentCopyHeader]: "failed" }),
       ...(delivery.completion
         ? { [replyCompletionHeader]: delivery.completion }
@@ -560,12 +605,10 @@ const deliverMail = Effect.fnUntraced(function* (
 const sendEmail = (
   defaultEnv: InboxEnv,
   defer: (work: Promise<unknown>) => void,
+  sending: Sending,
   replyStore?: (id: string) => Promise<InboxEnv>,
 ) =>
   Effect.gen(function* () {
-    const sender = inboxSender(defaultEnv);
-    if (!sender)
-      return yield* jsonError(503, "Sending is unavailable for this mailbox.");
     if (!(yield* isJsonRequest))
       return yield* jsonError(415, "Expected a JSON request");
 
@@ -583,24 +626,18 @@ const sendEmail = (
         400,
         "Enter valid recipients, a subject, and a message within the form limits.",
       );
-    const { replyToId, ...message } = draft.value;
+    const { from, replyToId, ...message } = draft.value;
     const env =
       replyToId && replyStore
         ? yield* Effect.tryPromise(() => replyStore(replyToId))
         : defaultEnv;
-    if (
-      !(yield* Effect.tryPromise(() =>
-        sender.limit.limit({ key: env.accountId ?? ownerId }),
-      )).success
-    )
-      return yield* sendRateLimit();
-
     if (
       replyToId &&
       (yield* Effect.tryPromise(() => hiddenMail(env.DB, replyToId)))
     )
       return yield* notFound();
     let reply: SentReply | undefined;
+    let deliveryAddress: string | undefined;
     if (replyToId) {
       const original = yield* Effect.tryPromise(() =>
         readHeaders(env.INBOX_MESSAGES, replyToId, mimeOptions.maxHeadersSize),
@@ -612,18 +649,29 @@ const sendEmail = (
         );
       const headers = original.email ? replyHeaders(original.email) : undefined;
       reply = { originalId: replyToId, ...(headers ? { headers } : {}) };
+      deliveryAddress = original.metadata?.envelopeTo;
     }
-    return yield* deliverMail(env, defer, sender, message, reply, replyToId);
+    return yield* deliverMail(
+      env,
+      defer,
+      sending,
+      from ?? preferredReplySender(deliveryAddress, sending.defaultFrom),
+      message,
+      reply,
+      replyToId,
+    );
   });
+
+const preferredReplySender = (deliveryAddress?: string, fallback?: string) =>
+  normalizePersonEmail(deliveryAddress ?? "") || fallback;
 
 const sendInlineReply = (
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
+  sending: Sending,
+  view?: InboxView,
 ) =>
   Effect.gen(function* () {
-    const sender = inboxSender(env);
-    if (!sender)
-      return yield* jsonError(503, "Sending is unavailable for this mailbox.");
     const { id } = yield* HttpRouter.params;
     if (!isMailMessageId(id)) return yield* notFound();
     if (!(yield* isJsonRequest))
@@ -639,13 +687,6 @@ const sendInlineReply = (
     );
     if (body._tag === "None")
       return yield* jsonError(400, "Enter a reply within the form limits.");
-    if (
-      !(yield* Effect.tryPromise(() =>
-        sender.limit.limit({ key: env.accountId ?? ownerId }),
-      )).success
-    )
-      return yield* sendRateLimit();
-
     if (yield* Effect.tryPromise(() => hiddenMail(env.DB, id)))
       return yield* notFound();
     const target = yield* Effect.tryPromise(() => readReplyTarget(env, id));
@@ -658,16 +699,47 @@ const sendInlineReply = (
     });
     if (draft._tag === "None")
       return yield* jsonError(422, "This email has no usable reply address.");
+    const completeThrough = isInboxMessageId(id)
+      ? id
+      : body.value.completeThrough;
+    let completionStore: InboxEnv & { anchorId?: string } = env;
+    if (completeThrough && isSentMessageId(id) && view) {
+      const original = yield* Effect.tryPromise(() =>
+        view.replyStore(completeThrough),
+      );
+      if (original.DB.mailboxId !== env.DB.mailboxId) {
+        const linked = yield* Effect.tryPromise(async () => {
+          const [related, thread] = await Promise.all([
+            linkedReplyThreads(
+              env.DB,
+              id,
+              view.stores.map(({ DB }) => DB.mailboxId),
+            ),
+            readThread(original.DB, completeThrough),
+          ]);
+          return related.some(
+            ({ mailboxId, id }) =>
+              mailboxId === original.DB.mailboxId &&
+              thread.messages.some((message) => message.id === id),
+          );
+        });
+        if (linked)
+          completionStore = { ...original, anchorId: completeThrough };
+      }
+    }
     return yield* deliverMail(
       env,
       defer,
-      sender,
+      sending,
+      body.value.from ??
+        preferredReplySender(target.deliveryAddress, sending.defaultFrom),
       draft.value,
       {
         originalId: id,
         ...(target.headers ? { headers: target.headers } : {}),
       },
-      isInboxMessageId(id) ? id : body.value.completeThrough,
+      completeThrough,
+      completionStore,
     );
   });
 
@@ -675,10 +747,8 @@ export const inboxRoutes = (
   http: ReturnType<typeof authHttp>,
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
-  view?: {
-    stores: readonly InboxEnv[];
-    replyStore: (id: string) => Promise<InboxEnv>;
-  },
+  sending: Sending,
+  view?: InboxView,
 ) => {
   const stores = view?.stores ?? [env];
   const ids = view?.stores.map(({ DB }) => DB.mailboxId);
@@ -707,6 +777,43 @@ export const inboxRoutes = (
       stores.map(({ DB }, index) => [DB.mailboxId, previews[index]!]),
     );
     return messages.map((row) => byMailbox.get(row.mailboxId)?.get(row) ?? row);
+  };
+
+  const conversationThread = async (id: string) => {
+    const thread = await loadConversation(env, id);
+    const mailboxId = env.DB.mailboxId;
+    const related =
+      ids && env.accountId === ownerId && thread.messages.length
+        ? await linkedReplyThreads(env.DB, id, ids)
+        : [];
+    if (!related.length)
+      return {
+        ...thread,
+        messages: thread.messages.map((message) => ({ ...message, mailboxId })),
+      };
+    const groups = [
+      { mailboxId, thread },
+      ...(await Promise.all(
+        related.map(async ({ mailboxId, id }) => ({
+          mailboxId,
+          thread: await readThread(sending.storeFor(mailboxId).DB, id),
+        })),
+      )),
+    ];
+    const messages = groups
+      .flatMap(({ mailboxId, thread }) =>
+        thread.messages.map((message) => ({ ...message, mailboxId })),
+      )
+      .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id));
+    const incoming = messages.findLast(({ folder }) => folder === "inbox");
+    const senderRule = groups.find(
+      (group) => group.mailboxId === incoming?.mailboxId,
+    )?.thread.senderRule;
+    return {
+      messages,
+      archived: incoming?.archived ?? false,
+      ...(senderRule ? { senderRule } : {}),
+    };
   };
 
   const list = (folder: MailFolder) =>
@@ -1274,6 +1381,18 @@ export const inboxRoutes = (
   });
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      inboxSendersPath,
+      Effect.gen(function* () {
+        if (env.accountId !== ownerId)
+          return yield* jsonError(403, "Request not allowed.");
+        return yield* HttpServerResponse.schemaJson(InboxSenders)(
+          { senders: sending.senders.map(({ address }) => address) },
+          { headers: privateHeaders },
+        );
+      }),
+    ),
     env.DB.readerAccount ? Layer.empty : recoveryRoutes,
     HttpRouter.add(
       "PATCH",
@@ -1317,7 +1436,15 @@ export const inboxRoutes = (
         const unread = yield* Effect.tryPromise(() => inboxUnread(env.DB, ids));
         const sender = inboxSender(env);
         return yield* HttpServerResponse.schemaJson(InboxUnread)(
-          { ...unread, ...(sender ? { sender: sender.from } : {}) },
+          {
+            ...unread,
+            ...(sender
+              ? {
+                  sender: sender.from,
+                  senders: sending.senders.map(({ address }) => address),
+                }
+              : {}),
+          },
           { headers: privateHeaders },
         );
       }).pipe(Effect.catchTags(inboxErrors)),
@@ -1420,9 +1547,7 @@ export const inboxRoutes = (
         if (query._tag === "None")
           return yield* jsonError(400, "Invalid conversation parameters");
         const { view, filters } = query.value;
-        const thread = yield* Effect.tryPromise(() =>
-          loadConversation(env, id),
-        );
+        const thread = yield* Effect.tryPromise(() => conversationThread(id));
         if (!thread.messages.length) return yield* notFound();
         const addresses = thread.messages.flatMap(
           ({ people }) => people?.members.map(({ address }) => address) ?? [],
@@ -1430,7 +1555,7 @@ export const inboxRoutes = (
         const [profiles, messages, page] = yield* Effect.tryPromise(() =>
           Promise.all([
             profilesFor(env, addresses),
-            withBodyPreviews(env, thread.messages),
+            viewBodyPreviews(thread.messages),
             view && supportsMailFilters(view)
               ? conversationPage(
                   env.DB,
@@ -1461,7 +1586,10 @@ export const inboxRoutes = (
       `${inboxApiPath}/:id/attachments/:part/preview`,
       readAttachment(true),
     ),
-    send(inboxSendPath, sendEmail(env, defer, view?.replyStore)),
-    send(`${inboxApiPath}/:id/reply`, sendInlineReply(env, defer)),
+    send(inboxSendPath, sendEmail(env, defer, sending, view?.replyStore)),
+    send(
+      `${inboxApiPath}/:id/reply`,
+      sendInlineReply(env, defer, sending, view),
+    ),
   );
 };

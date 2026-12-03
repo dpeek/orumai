@@ -5,10 +5,12 @@ import { defineMessageUnion } from "foldkit/message";
 import { adminRequest } from "./admin-settings-client.ts";
 import {
   exactInboundAddress,
-  Mailbox,
   Mailboxes,
+  mailboxSendingApiPath,
+  MailboxSendingUpdate,
   mailboxesApiPath,
   MailSettings,
+  MailSettingsMailbox,
   mailSettingsApiPath,
   NewMailbox,
 } from "./mail-settings-contract.ts";
@@ -21,7 +23,12 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
-      operation: Schema.Literals(["mailboxes", "settings", "create"]),
+      operation: Schema.Literals([
+        "mailboxes",
+        "settings",
+        "create",
+        "sending",
+      ]),
     }),
   ),
   error: Schema.String,
@@ -45,9 +52,11 @@ export const Message = defineMessageUnion({
   ChangedName: { name: Schema.String },
   ChangedDomain: { domain: Schema.String },
   CreatedMailbox: {},
+  UpdatedSending: MailboxSendingUpdate.fields,
+  SavedSending: { request: Schema.String, data: MailSettings },
   Loaded: { request: Schema.String, data: MailSettings },
   LoadedMailboxes: { request: Schema.String, data: Mailboxes },
-  Saved: { request: Schema.String, mailbox: Mailbox },
+  Saved: { request: Schema.String, mailbox: MailSettingsMailbox },
   Failed: { request: Schema.String, error: Schema.String },
 });
 type Message = typeof Message.Type;
@@ -86,11 +95,29 @@ const create = Command.define("CreateMailbox", {
       mailboxesApiPath,
       "Could not create the mailbox. Try again.",
       async (response) =>
-        Schema.decodeUnknownSync(Mailbox)(await response.json()),
+        Schema.decodeUnknownSync(MailSettingsMailbox)(await response.json()),
       { method: "POST", body: { name, domain } },
     ).pipe(
       Effect.match({
         onSuccess: (mailbox) => Message.Saved({ request, mailbox }),
+        onFailure: (error) => Message.Failed({ request, error }),
+      }),
+    ),
+});
+
+const saveSending = Command.define("SaveMailboxSending", {
+  args: { request: Schema.String, ...MailboxSendingUpdate.fields },
+  messages: [Message.SavedSending, Message.Failed],
+  execute: ({ request, address, enabled }) =>
+    adminRequest(
+      mailboxSendingApiPath,
+      "Could not update sending. Try again.",
+      async (response) =>
+        Schema.decodeUnknownSync(MailSettings)(await response.json()),
+      { method: "PUT", body: { address, enabled } },
+    ).pipe(
+      Effect.match({
+        onSuccess: (data) => Message.SavedSending({ request, data }),
         onFailure: (error) => Message.Failed({ request, error }),
       }),
     ),
@@ -161,6 +188,28 @@ export const update = (
     LoadedMailboxes: ({ data }) => ({
       model: { ...model, mailboxes: data.mailboxes, request: null },
     }),
+    UpdatedSending: ({ address, enabled }) => {
+      if (model.request) return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: {
+          ...model,
+          request: { id: request, operation: "sending" },
+          error: "",
+          status: "",
+        },
+        commands: [saveSending({ request, address, enabled })],
+      };
+    },
+    SavedSending: ({ data }) => ({
+      model: {
+        ...model,
+        data,
+        mailboxes: data.mailboxes,
+        request: null,
+        status: "Sending setting saved.",
+      },
+    }),
     Saved: ({ mailbox }) => {
       if (!model.data) return { model };
       const mailboxes = [...model.data.mailboxes, mailbox].sort((a, b) =>
@@ -198,7 +247,9 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
       : spinner("Loading Mail settings…", h);
   const busy = model.request !== null;
   const address = exactInboundAddress(model.name, model.domain);
-  const active = data.mailboxes.filter((mailbox) => mailbox.address !== null);
+  const active = data.mailboxes.flatMap((mailbox) =>
+    mailbox.address ? [{ ...mailbox, address: mailbox.address }] : [],
+  );
   return h.div(
     [h.Class("settings-mail")],
     [
@@ -277,9 +328,48 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
           active.length
             ? h.ul(
                 [h.Class("settings-mail-addresses")],
-                active.map((mailbox) =>
-                  h.li([h.Key(mailbox.id)], [mailbox.address ?? ""]),
-                ),
+                active.map(({ id, address, sendingEnabled }) => {
+                  const domain = address.slice(address.lastIndexOf("@") + 1);
+                  const activeDomain = data.sendingDomains.some(
+                    (name) => name === domain,
+                  );
+                  const label = sendingEnabled
+                    ? "Disable sending"
+                    : "Enable sending";
+                  return h.li(
+                    [h.Key(id)],
+                    [
+                      h.div(
+                        [],
+                        [
+                          h.strong([], [address]),
+                          h.div(
+                            [h.Class("settings-mail-domain-status")],
+                            [
+                              activeDomain
+                                ? "Cloudflare Email Sending active"
+                                : "Cloudflare Email Sending inactive",
+                            ],
+                          ),
+                        ],
+                      ),
+                      button(
+                        {
+                          variant: "outline",
+                          size: "sm",
+                          disabled: busy,
+                          ariaLabel: `${label} for ${address}`,
+                          onClick: Message.UpdatedSending({
+                            address,
+                            enabled: !sendingEnabled,
+                          }),
+                          children: [label],
+                        },
+                        h,
+                      ),
+                    ],
+                  );
+                }),
               )
             : h.p([], ["No receiving mailboxes."]),
         ],

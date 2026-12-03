@@ -1722,6 +1722,10 @@ button {
   gap: 0.25rem;
 }
 
+.inbox-item-from {
+  overflow-wrap: anywhere;
+}
+
 .inbox-item-summary {
   display: flex;
   align-items: center;
@@ -1789,6 +1793,8 @@ button {
 }
 
 .inbox-inline-reply {
+  display: grid;
+  gap: 0.375rem;
   margin-block-start: 0.875rem;
 }
 
@@ -1985,13 +1991,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 
 .inbox-compose-content > p {
   margin: 0;
-}
-
-.inbox-compose-from {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  overflow-wrap: anywhere;
 }
 
 .inbox-compose-attachments {
@@ -2661,9 +2660,25 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 .settings-mail-addresses {
+  display: grid;
+  gap: 0.75rem;
   margin: 0;
-  padding-inline-start: 1.25rem;
+  padding: 0;
+  list-style: none;
   overflow-wrap: anywhere;
+}
+
+.settings-mail-addresses li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.settings-mail-domain-status {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
 }
 
 .settings-users-list [data-slot="item"]:has([aria-current="page"]) {

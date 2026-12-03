@@ -31,6 +31,7 @@ export const readReplyTarget = async (
   ];
   return {
     to: replyRecipient(email, envelopeFrom),
+    deliveryAddress: metadata?.envelopeTo,
     ...replyAllRecipients(email, envelopeFrom, own),
     subject: email?.subject ?? metadata?.subject ?? "",
     headers: email ? replyHeaders(email) : undefined,

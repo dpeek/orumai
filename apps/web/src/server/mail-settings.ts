@@ -11,27 +11,34 @@ import {
   MailboxAssignments,
   mailboxAssignmentsPath,
   MailboxGrant,
+  mailboxSendingApiPath,
+  MailboxSendingUpdate,
   mailboxesApiPath,
   mailDomains,
   MailSettings,
+  MailSettingsMailbox,
   mailSettingsApiPath,
   NewMailbox,
 } from "../mail-settings-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { ownerId, requireOwnerSession, type authHttp } from "./auth.ts";
-import { inboxSender } from "./mail-delivery.ts";
+import { activeSendingDomains, inboxSender } from "./mail-delivery.ts";
 import { ensureDefaultMailbox } from "./mailbox.ts";
 
 const ownedMailboxes = (db: D1Database, accountId: string) =>
   db
     .prepare(
-      `SELECT b.id, b.name, r.address FROM mailboxes b
+      `SELECT b.id, b.name, r.address, coalesce((
+         SELECT a.can_send FROM mailbox_addresses a
+         JOIN mailboxes identity ON identity.id = a.mailbox_id
+         WHERE a.address = r.address AND identity.owner_account_id = b.owner_account_id
+       ), 0) AS sendingEnabled FROM mailboxes b
        LEFT JOIN mail_inbound_routes r ON r.mailbox_id = b.id
        WHERE b.owner_account_id = ?
        ORDER BY r.address IS NULL, r.address, b.name COLLATE NOCASE, b.id`,
     )
     .bind(accountId)
-    .all<Mailbox>();
+    .all<Mailbox & { sendingEnabled: number }>();
 
 // The route makes the mailbox assignable. Send-as additionally requires an
 // authorized transport address owned by this instance.
@@ -48,7 +55,11 @@ export const mailSettingsRoutes = (
   http: ReturnType<typeof authHttp>,
   env: Pick<
     WorkerEnv,
-    "DB" | "INBOX_EMAIL_FROM" | "INBOX_SEND" | "INBOX_SEND_LIMIT"
+    | "DB"
+    | "INBOX_EMAIL_FROM"
+    | "INBOX_SEND"
+    | "INBOX_SEND_LIMIT"
+    | "INBOX_SENDING_DOMAINS"
   >,
   notifyMailboxAccess: (accountId: string) => void,
 ) => {
@@ -61,6 +72,21 @@ export const mailSettingsRoutes = (
   const bootstrap = () => ensureDefaultMailbox(db, env.INBOX_EMAIL_FROM);
   const sender = inboxSender(env)?.from ?? "";
 
+  const settingsResponse = (
+    rows: Awaited<ReturnType<typeof ownedMailboxes>>["results"],
+  ) =>
+    HttpServerResponse.schemaJson(MailSettings)(
+      {
+        domains: mailDomains,
+        sendingDomains: activeSendingDomains(env),
+        mailboxes: rows.map((mailbox) => ({
+          ...mailbox,
+          sendingEnabled: mailbox.sendingEnabled === 1,
+        })),
+      },
+      { headers: privateHeaders },
+    );
+
   const readMailboxes = (includeDomains: boolean) =>
     Effect.gen(function* () {
       const { subjectId } = yield* requireOwnerSession;
@@ -69,15 +95,52 @@ export const mailSettingsRoutes = (
         return ownedMailboxes(db, subjectId);
       });
       return includeDomains
-        ? yield* HttpServerResponse.schemaJson(MailSettings)(
-            { domains: mailDomains, mailboxes: results },
-            { headers: privateHeaders },
-          )
+        ? yield* settingsResponse(results)
         : yield* HttpServerResponse.json(
-            { mailboxes: results },
+            {
+              mailboxes: results.map(({ id, name, address }) => ({
+                id,
+                name,
+                address,
+              })),
+            },
             { headers: privateHeaders },
           );
     }).pipe(Effect.catchTags(errors));
+
+  const updateSending = Effect.gen(function* () {
+    const { subjectId } = yield* requireOwnerSession;
+    const body = yield* HttpServerRequest.schemaBodyJson(MailboxSendingUpdate, {
+      onExcessProperty: "error",
+    }).pipe(Effect.option);
+    if (body._tag === "None")
+      return yield* jsonError(400, "Choose a mailbox address.");
+    const { address, enabled } = body.value;
+    const changed = yield* Effect.tryPromise(async () => {
+      await bootstrap();
+      return db
+        .prepare(
+          `INSERT INTO mailbox_addresses (address, mailbox_id, can_send)
+         SELECT r.address, r.mailbox_id, ?3
+         FROM mail_inbound_routes r JOIN mailboxes b ON b.id = r.mailbox_id
+         WHERE r.address = ?1 AND b.owner_account_id = ?2
+         ON CONFLICT(address) DO UPDATE SET can_send = excluded.can_send
+         WHERE EXISTS (
+           SELECT 1 FROM mailboxes identity
+           WHERE identity.id = mailbox_addresses.mailbox_id AND identity.owner_account_id = ?2
+         )
+         RETURNING address`,
+        )
+        .bind(address, subjectId, Number(enabled))
+        .first();
+    });
+    if (!changed)
+      return yield* jsonError(404, "Mailbox address is unavailable.");
+    const { results } = yield* Effect.tryPromise(() =>
+      ownedMailboxes(db, subjectId),
+    );
+    return yield* settingsResponse(results);
+  });
 
   const create = Effect.gen(function* () {
     const { subjectId } = yield* requireOwnerSession;
@@ -94,8 +157,9 @@ export const mailSettingsRoutes = (
         "Enter a valid mailbox name and receiving domain.",
       );
     const mailbox = { id: crypto.randomUUID(), name: address, address };
-    const [created] = yield* Effect.tryPromise(() =>
-      db.batch([
+    const [created] = yield* Effect.tryPromise(async () => {
+      await bootstrap();
+      return db.batch([
         db
           .prepare(
             `INSERT INTO mailboxes (id, owner_account_id, name)
@@ -110,14 +174,21 @@ export const mailSettingsRoutes = (
              SELECT ?, id FROM mailboxes WHERE id = ?`,
           )
           .bind(address, mailbox.id),
-      ]),
-    );
+      ]);
+    });
     if (!created?.results.length)
       return yield* jsonError(409, "That address already has a mailbox.");
-    return yield* HttpServerResponse.schemaJson(Mailbox)(mailbox, {
-      status: 201,
-      headers: privateHeaders,
-    });
+    const { results } = yield* Effect.tryPromise(() =>
+      ownedMailboxes(db, subjectId),
+    );
+    return yield* HttpServerResponse.schemaJson(MailSettingsMailbox)(
+      {
+        ...mailbox,
+        sendingEnabled:
+          results.find(({ id }) => id === mailbox.id)?.sendingEnabled === 1,
+      },
+      { status: 201, headers: privateHeaders },
+    );
   });
 
   const assignmentsPath = `${mailboxAssignmentsPath}/:accountId` as const;
@@ -253,6 +324,11 @@ export const mailSettingsRoutes = (
   return Layer.mergeAll(
     HttpRouter.add("GET", mailSettingsApiPath, readMailboxes(true)),
     HttpRouter.add("GET", mailboxesApiPath, readMailboxes(false)),
+    HttpRouter.add(
+      "PUT",
+      mailboxSendingApiPath,
+      http.protect(updateSending).pipe(Effect.catchTags(errors)),
+    ),
     HttpRouter.add(
       "POST",
       mailboxesApiPath,

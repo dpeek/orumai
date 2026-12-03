@@ -102,6 +102,20 @@ export const inboxSender = (env: MailSenderBindings) => {
 
 const isMailboxAddress = Schema.is(ComposeRecipient);
 
+export const activeSendingDomains = (env: MailSenderBindings) =>
+  mailDomains.filter((domain) => env.INBOX_SENDING_DOMAINS?.includes(domain));
+
+export const activeSenderAddress = (
+  address: string,
+  env: MailSenderBindings,
+) => {
+  const domain = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
+  return (
+    isMailboxAddress(address) &&
+    activeSendingDomains(env).some((active) => active === domain)
+  );
+};
+
 export const sendDraft = Effect.fnUntraced(function* (
   binding: SendEmail,
   env: MailDeliveryStore,
@@ -109,19 +123,15 @@ export const sendDraft = Effect.fnUntraced(function* (
   message: typeof InboxDraft.Type & { from: string },
   reply: SentReply | undefined,
   completeThrough: string | undefined,
+  originalStore: Pick<MailDeliveryStore, "DB" | "INBOX_UPDATES"> & {
+    anchorId?: string;
+  } = env,
 ) {
   const { attachments, cc, ...body } = message;
   const address = message.from.trim();
   const at = address.lastIndexOf("@");
   const domain = address.slice(at + 1).toLowerCase();
-  if (
-    !isMailboxAddress(address) ||
-    !mailDomains.some(
-      (configured) =>
-        domain === configured &&
-        env.INBOX_SENDING_DOMAINS?.includes(configured),
-    )
-  )
+  if (!activeSenderAddress(address, env))
     return rejectedDelivery(503, "Sending is unavailable for this address.");
   const from = `${address.slice(0, at)}@${domain}`;
 
@@ -172,8 +182,8 @@ export const sendDraft = Effect.fnUntraced(function* (
     let completion: typeof ReplyCompletion.Type | null = null;
     if (reply && completeThrough) {
       const result = yield* Effect.promise(() =>
-        setThreadArchived(env.DB, completeThrough, true, {
-          anchorId: reply.originalId,
+        setThreadArchived(originalStore.DB, completeThrough, true, {
+          anchorId: originalStore.anchorId ?? reply.originalId,
         }).catch(() => {
           console.warn("Could not mark replied conversation done");
           return "missing" as const;
@@ -186,7 +196,12 @@ export const sendDraft = Effect.fnUntraced(function* (
             ? "failed"
             : "done";
     }
-    if (saved || completion === "done") defer(notifyInbox(env));
+    if (saved) defer(notifyInbox(env));
+    if (
+      completion === "done" &&
+      (!saved || env.DB.mailboxId !== originalStore.DB.mailboxId)
+    )
+      defer(notifyInbox(originalStore));
     return {
       status: "sent" as const,
       messageId: saved ? record.id : null,

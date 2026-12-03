@@ -15,7 +15,6 @@ import {
   mailboxBucket,
   scopeMailStore,
   mailboxIdentities,
-  mailboxSendAddress,
   mailboxSetSql,
   readableMailboxes,
 } from "./mailbox.ts";
@@ -60,6 +59,7 @@ import {
 } from "../inbox-contract.ts";
 import { Mailboxes, mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
+import { webMailSenders } from "./mail-web-senders.ts";
 import {
   mailboxAccessChanged,
   taskRunnerEventsPath,
@@ -738,9 +738,9 @@ export default {
         mailDatabase(env.DB, primary),
         ids,
       );
-      const sender = isOwner
-        ? mailboxSendAddress(env.INBOX_EMAIL_FROM, identities)
-        : undefined;
+      const loadSenders = () =>
+        isOwner ? webMailSenders(env) : Promise.resolve([]);
+      const senders = await loadSenders();
       const mailboxAddresses = identities.map(({ address }) => address);
       const receivingAddress =
         identities.find(
@@ -750,7 +750,7 @@ export default {
       const storeFor = (id: string) => ({
         ...scopeMailStore(env, id, isOwner ? undefined : accountId),
         accountId,
-        INBOX_EMAIL_FROM: sender,
+        INBOX_EMAIL_FROM: senders[0]?.address,
         receivingAddress,
         mailboxAddresses,
       });
@@ -776,6 +776,12 @@ export default {
         http,
         store,
         defer,
+        {
+          senders,
+          loadSenders,
+          storeFor,
+          defaultFrom: env.INBOX_EMAIL_FROM,
+        },
         ids.length > 1 ? { stores: ids.map(storeFor), replyStore } : undefined,
       );
     }

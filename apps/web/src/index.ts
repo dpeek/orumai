@@ -2143,6 +2143,7 @@ const update = (
             ({ request }) => request === message.request,
           ) ||
           message.request === model.inbox.compose.request ||
+          message.request === model.inbox.compose.loadingSenders ||
           message.request === model.inbox.quickReply.request ||
           message.request === model.inbox.senderRuleRequest?.request ||
           message.request === model.inbox.attachmentPreview.preview?.request ||

@@ -6,6 +6,7 @@ import { settingsSectionPath } from "./settings-route.ts";
 export const mailSettingsPath = settingsSectionPath("mail");
 export const mailSettingsApiPath = "/api/mail-settings";
 export const mailboxesApiPath = `${mailSettingsApiPath}/mailboxes`;
+export const mailboxSendingApiPath = `${mailSettingsApiPath}/sending`;
 export const inboundRoutesApiPath = `${mailSettingsApiPath}/routes`;
 export const mailboxAssignmentsPath =
   `${mailSettingsApiPath}/assignments` as const;
@@ -45,9 +46,20 @@ export const exactInboundAddress = (name: string, domain: string) => {
     : null;
 };
 
+export const MailSettingsMailbox = Schema.Struct({
+  ...Mailbox.fields,
+  sendingEnabled: Schema.Boolean,
+});
+
 export const MailSettings = Schema.Struct({
   domains: Schema.Array(ReceivingDomain),
-  ...Mailboxes.fields,
+  sendingDomains: Schema.Array(ReceivingDomain),
+  mailboxes: Schema.Array(MailSettingsMailbox),
+});
+
+export const MailboxSendingUpdate = Schema.Struct({
+  address: PersonEmail,
+  enabled: Schema.Boolean,
 });
 
 export const AssignableMailbox = Schema.Struct({

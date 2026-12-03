@@ -258,6 +258,7 @@ export const readSentReplyTarget = async (
     const mail = describeRawMail(object, email, "sent");
     return {
       to: mail.to,
+      deliveryAddress: email.from?.address,
       ...replyAllRecipients({ to: email.to, cc: email.cc }, "", ownAddresses),
       subject: mail.subject,
       headers: buildReplyHeaders(
@@ -270,6 +271,7 @@ export const readSentReplyTarget = async (
   const headers = sentThreadHeaders(record);
   return {
     to: record.to,
+    deliveryAddress: record.from,
     ...replyAllRecipients(
       {
         to: addressParser(record.to),

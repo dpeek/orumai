@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { nativeSelect } from "@orumai/ui";
 import { Command, Submodel, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { mailEditor } from "./mail-editor-contract.ts";
@@ -7,12 +8,18 @@ import {
   inboxReplyApi,
   InlineReply,
   MailMessageId,
+  SenderUnavailable,
 } from "./inbox-contract.ts";
-import { sendInboxRequest, SentConfirmation } from "./inbox-send.ts";
+import {
+  senderOptions,
+  sendInboxRequest,
+  SentConfirmation,
+} from "./inbox-send.ts";
 
 export const Model = Schema.Struct({
   anchor: Schema.NullOr(MailMessageId),
   target: Schema.NullOr(MailMessageId),
+  from: Schema.NullOr(Schema.String),
   completeThrough: Schema.NullOr(InboxMessageId),
   text: Schema.String,
   html: Schema.optional(Schema.String),
@@ -23,6 +30,7 @@ type Model = typeof Model.Type;
 export const initial: Model = {
   anchor: null,
   target: null,
+  from: null,
   completeThrough: null,
   text: "",
   request: null,
@@ -33,19 +41,27 @@ export const Message = defineMessageUnion({
     anchor: MailMessageId,
     latest: MailMessageId,
     latestIncoming: Schema.NullOr(InboxMessageId),
+    preferredSender: Schema.NullOr(Schema.String),
     text: Schema.String,
     html: Schema.optionalKey(Schema.String),
   },
   Submitted: { anchor: MailMessageId },
+  ChangedSender: { from: Schema.String },
   Sent: { request: Schema.String, ...SentConfirmation },
   Failed: { request: Schema.String, error: Schema.String },
+  SenderUnavailable: { request: Schema.String, ...SenderUnavailable.fields },
   SessionExpired: { request: Schema.String },
 });
 type Message = typeof Message.Type;
 
 const Send = Command.define("SendInlineReply", {
   args: { request: Schema.String, target: MailMessageId, reply: InlineReply },
-  messages: [Message.Sent, Message.Failed, Message.SessionExpired],
+  messages: [
+    Message.Sent,
+    Message.Failed,
+    Message.SenderUnavailable,
+    Message.SessionExpired,
+  ],
   execute: ({ request, target, reply }) =>
     Effect.promise(async (signal) => {
       const result = await sendInboxRequest(
@@ -61,10 +77,19 @@ const Send = Command.define("SendInlineReply", {
             request,
             saved: result.saved,
             sentId: result.sentId,
+            ...(result.sentMailboxId
+              ? { sentMailboxId: result.sentMailboxId }
+              : {}),
             completion: result.completion,
           });
         case "Failed":
           return Message.Failed({ request, error: result.error });
+        case "SenderUnavailable":
+          return Message.SenderUnavailable({
+            request,
+            senders: result.senders,
+            error: result.error,
+          });
       }
     }),
 });
@@ -74,7 +99,14 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
-    Edited: ({ anchor, latest, latestIncoming, text, html }) => {
+    Edited: ({
+      anchor,
+      latest,
+      latestIncoming,
+      preferredSender,
+      text,
+      html,
+    }) => {
       const draft = model.anchor === anchor ? model : initial;
       if (draft.request) return { model };
       const target = text.trim() ? (draft.target ?? latest) : null;
@@ -85,6 +117,7 @@ export const update = (
           text,
           html,
           target,
+          from: target ? (draft.target ? draft.from : preferredSender) : null,
           completeThrough: target
             ? draft.target
               ? draft.completeThrough
@@ -93,11 +126,15 @@ export const update = (
         },
       };
     },
+    ChangedSender: ({ from }) => ({
+      model: model.request ? model : { ...model, from: from || null },
+    }),
     Submitted: ({ anchor }) => {
       if (model.anchor !== anchor || model.request || !model.target)
         return { model };
       const reply = Schema.decodeUnknownOption(InlineReply)({
         text: model.text,
+        ...(model.from ? { from: model.from } : {}),
         ...(model.html !== undefined ? { html: model.html } : {}),
         ...(model.completeThrough
           ? { completeThrough: model.completeThrough }
@@ -116,6 +153,9 @@ export const update = (
     Failed: ({ request }) => ({
       model: model.request === request ? { ...model, request: null } : model,
     }),
+    SenderUnavailable: ({ request }) => ({
+      model: model.request === request ? { ...model, request: null } : model,
+    }),
     SessionExpired: () => ({ model }),
   });
 
@@ -125,11 +165,14 @@ export const view = Submodel.defineView<
     anchor: string;
     latest: string;
     latestIncoming: string | null;
+    preferredSender: string | null;
+    senders: readonly string[];
   },
   Message
->(({ state, anchor, latest, latestIncoming }, h) => {
+>(({ state, anchor, latest, latestIncoming, preferredSender, senders }, h) => {
   const draft = state.anchor === anchor ? state : initial;
   const sending = draft.request !== null;
+  const senderReady = draft.from !== null && senders.includes(draft.from);
   const editor = mailEditor.withMessage(h);
   return h.form(
     [
@@ -138,6 +181,32 @@ export const view = Submodel.defineView<
       h.OnSubmit(Message.Submitted({ anchor })),
     ],
     [
+      ...(draft.target
+        ? [
+            nativeSelect(
+              {
+                label: "From",
+                value: senderReady ? draft.from! : "",
+                options: senderOptions(senders, draft.from),
+                disabled: sending || senders.length === 0,
+                onChange: (from) => Message.ChangedSender({ from }),
+              },
+              h,
+            ),
+            ...(!senderReady
+              ? [
+                  h.p(
+                    [],
+                    [
+                      senders.length
+                        ? "Choose another From address."
+                        : "No From addresses are available.",
+                    ],
+                  ),
+                ]
+              : []),
+          ]
+        : []),
       h.div(
         [h.Class("inbox-inline-reply-row")],
         [
@@ -152,13 +221,19 @@ export const view = Submodel.defineView<
               ...(draft.html !== undefined ? { html: draft.html } : {}),
             }),
             editor.OnBodyEdited((body) =>
-              Message.Edited({ anchor, latest, latestIncoming, ...body }),
+              Message.Edited({
+                anchor,
+                latest,
+                latestIncoming,
+                preferredSender,
+                ...body,
+              }),
             ),
           ]),
           ...(draft.text.trim()
             ? [
                 h.button(
-                  [h.Type("submit"), h.Disabled(sending)],
+                  [h.Type("submit"), h.Disabled(sending || !senderReady)],
                   [sending ? "Sending…" : "Send"],
                 ),
               ]

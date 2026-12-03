@@ -1013,7 +1013,7 @@ export const readThread = async (db: MailDatabase, id: string) => {
   const { results } = await db
     .prepare(
       `
-    SELECT ${indexedMessageFields(db)}, archived,
+    SELECT ${indexedMessageFields(db)}, archived, m.envelope_recipient AS deliveryAddress,
            CASE WHEN m.folder = 'inbox' THEN ${indexedSender("m")} END AS senderAddress,
            ${db.readerAccount ? "NULL" : `CASE WHEN m.folder = 'inbox' THEN (${senderPriority("m")}) END`} AS senderPriority
     FROM mail_index_messages m
@@ -1026,6 +1026,7 @@ export const readThread = async (db: MailDatabase, id: string) => {
     .all<
       IndexedThreadMember & {
         archived: number;
+        deliveryAddress: string | null;
         senderAddress: string | null;
         senderPriority: "signal" | "noise" | null;
       }
@@ -1040,13 +1041,49 @@ export const readThread = async (db: MailDatabase, id: string) => {
       results.map(
         ({
           archived,
+          deliveryAddress,
           senderAddress: _senderAddress,
           senderPriority: _senderPriority,
           ...message
-        }) => ({ ...presentMessage(message), archived: archived === 1 }),
+        }) => ({
+          ...presentMessage(message),
+          archived: archived === 1,
+          ...(deliveryAddress ? { deliveryAddress } : {}),
+        }),
       ),
     ),
   };
+};
+
+// An authored reply carries the original's local ID as an index alias. In
+// unified Mail, follow those links across owned mailboxes without merging
+// their stored records or altering mailbox-scoped views.
+export const linkedReplyThreads = async (
+  db: MailDatabase,
+  id: string,
+  ids: readonly string[],
+) => {
+  const { results } = await db
+    .prepare(
+      `WITH RECURSIVE related(mailbox_id, thread_id) AS (
+       SELECT mailbox_id, thread_id FROM mail_index_messages
+       WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 0
+       UNION
+       SELECT linked.mailbox_id, linked.thread_id FROM related
+       JOIN mail_index_keys anchor USING (mailbox_id, thread_id)
+       JOIN mail_index_keys linked ON linked.identity = anchor.identity
+       WHERE anchor.identity GLOB 'mail:*'
+         AND linked.mailbox_id <> anchor.mailbox_id
+         AND linked.mailbox_id IN ${mailScopeSql(db, ids)}
+     )
+     SELECT m.mailbox_id AS mailboxId, min(m.id) AS id
+     FROM related JOIN mail_index_messages m USING (mailbox_id, thread_id)
+     WHERE m.deleted = 0 AND m.mailbox_id <> ${mailboxSql(db)}
+     GROUP BY m.mailbox_id, m.thread_id`,
+    )
+    .bind(id)
+    .all<{ mailboxId: string; id: string }>();
+  return results;
 };
 
 export const readNoiseSenders = async (db: MailDatabase) => {

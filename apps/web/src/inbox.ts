@@ -203,6 +203,7 @@ export const Model = Schema.Struct({
     }),
   ),
   sender: Schema.NullOr(Schema.String),
+  senders: Schema.Array(Schema.String),
   unreadCount: Schema.Number,
   unreadRequest: Schema.NullOr(Schema.String),
   unreadRefreshQueued: Schema.Boolean,
@@ -273,6 +274,7 @@ export const initial: Model = {
   listRefreshQueued: false,
   listError: null,
   sender: null,
+  senders: [],
   unreadCount: 0,
   unreadRequest: null,
   unreadRefreshQueued: false,
@@ -1195,8 +1197,11 @@ const afterSend = (
   showReply: boolean,
 ): Update.Return<Model, Message> => {
   if (!message.saved && !message.completion) return result;
+  const mailbox = selectedMailbox();
   const selected =
-    showReply && message.sentId
+    showReply &&
+    message.sentId &&
+    (!mailbox || !message.sentMailboxId || mailbox === message.sentMailboxId)
       ? selectMessage(result.model, { id: message.sentId, folder: "sent" })
       : result;
   const list = refreshList(selected.model);
@@ -1375,6 +1380,7 @@ const finishUnread = (
     ...(status && {
       unreadCount: status.unreadCount,
       sender: status.sender ?? null,
+      senders: status.senders ?? [],
     }),
     unreadRequest: null,
   };
@@ -1807,6 +1813,7 @@ const transition = (model: Model, message: Message): Result =>
               archiveRequest: model.archiveRequest,
               senderRuleRequest: model.senderRuleRequest,
               sender: model.sender,
+              senders: model.senders,
               unreadCount: model.unreadCount,
               unreadRequest: model.unreadRequest,
               unreadRefreshQueued: model.unreadRefreshQueued,
@@ -1969,9 +1976,8 @@ const transition = (model: Model, message: Message): Result =>
       );
     },
     OpenedCompose: () => {
-      const from = composeSender(model);
-      return from
-        ? foldCompose(model, Compose.Message.Opened({ from }))
+      return composeSender(model)
+        ? foldCompose(model, Compose.Message.Opened())
         : { model };
     },
     GotComposeMessage: ({ message }) => {
@@ -2000,16 +2006,34 @@ const transition = (model: Model, message: Message): Result =>
       );
     },
     GotQuickReplyMessage: ({ message }) => {
+      if (
+        message._tag === "Submitted" &&
+        (!model.quickReply.from ||
+          !model.senders.includes(model.quickReply.from))
+      )
+        return { model };
       const result = foldQuickReply(model, message);
       if (
-        message._tag === "Failed" &&
+        (message._tag === "Failed" || message._tag === "SenderUnavailable") &&
         model.quickReply.request === message.request
       )
-        return notify(result, {
-          key: "mail-reply",
-          variant: "Error",
-          title: message.error,
-        });
+        return notify(
+          message._tag === "SenderUnavailable"
+            ? {
+                ...result,
+                model: {
+                  ...result.model,
+                  senders: message.senders,
+                  sender: message.senders[0] ?? null,
+                },
+              }
+            : result,
+          {
+            key: "mail-reply",
+            variant: "Error",
+            title: message.error,
+          },
+        );
       return message._tag === "Sent" &&
         message.request === model.quickReply.request
         ? sent(
@@ -2144,14 +2168,18 @@ const transition = (model: Model, message: Message): Result =>
     RequestedBack: () => ({ model }),
     RequestedPerson: () => ({ model }),
     RequestedReply: () => {
-      const from = model.list?.sender;
       const entry = model.entry;
-      if (!from || !entry || !("receivedAt" in entry) || !entry.reply)
+      if (
+        !composeSender(model) ||
+        !entry ||
+        !("receivedAt" in entry) ||
+        !entry.reply
+      )
         return { model };
       return foldCompose(
         model,
         Compose.Message.OpenedReply({
-          from,
+          from: normalizePersonEmail(entry.reply.deliveryAddress ?? "") || null,
           reply: {
             to: entry.reply.to,
             threaded: entry.reply.threaded,
@@ -2163,14 +2191,18 @@ const transition = (model: Model, message: Message): Result =>
       );
     },
     RequestedReplyAll: () => {
-      const from = model.list?.sender;
       const entry = model.entry;
-      if (!from || !entry || !("receivedAt" in entry) || !entry.reply)
+      if (
+        !composeSender(model) ||
+        !entry ||
+        !("receivedAt" in entry) ||
+        !entry.reply
+      )
         return { model };
       return foldCompose(
         model,
         Compose.Message.OpenedReply({
-          from,
+          from: normalizePersonEmail(entry.reply.deliveryAddress ?? "") || null,
           reply: {
             originalId: entry.id,
             mode: "reply-all",
@@ -2184,16 +2216,15 @@ const transition = (model: Model, message: Message): Result =>
       );
     },
     RequestedForward: () => {
-      const from = model.list?.sender;
       const entry = model.entry;
-      if (!from || !entry) return { model };
+      if (!composeSender(model) || !entry) return { model };
       const subject = /^fwd?:/iu.test(entry.subject)
         ? entry.subject
         : `Fwd: ${entry.subject}`;
       return foldCompose(
         model,
         Compose.Message.OpenedReply({
-          from,
+          from: null,
           reply: {
             originalId: entry.id,
             mode: "forward",
@@ -2739,6 +2770,9 @@ const messageItem = (
       description: h.div(
         [h.Class("inbox-item-details")],
         [
+          ...(sent && message.from
+            ? [h.span([h.Class("inbox-item-from")], [`From ${message.from}`])]
+            : []),
           h.div(
             [h.Class("inbox-item-preview")],
             [
@@ -3447,7 +3481,8 @@ const messageHeaderActions = (model: Model, h: HtmlBuilder<Message>) => {
   const { active, entry } = model;
   if (!active) return h.empty;
   const inTrash = model.folder === "trash";
-  const canForward = !inTrash && model.list?.sender && entry?.id === active.id;
+  const canForward =
+    !inTrash && composeSender(model) && entry?.id === active.id;
   const canReply = canForward && "receivedAt" in entry && entry.reply;
   const composeAction = (
     label: string,
@@ -3710,8 +3745,9 @@ const entryView = (
         : []),
       ...(model.folder !== "trash" &&
       latest &&
-      model.list?.sender &&
-      !model.list.indexing
+      (model.senders.length ||
+        (model.quickReply.anchor === selected && model.quickReply.target)) &&
+      !model.list?.indexing
         ? [
             h.submodel({
               slotId: "inbox-inline-reply",
@@ -3720,6 +3756,15 @@ const entryView = (
                 state: model.quickReply,
                 anchor: selected,
                 latest: latest.id,
+                senders: model.senders,
+                preferredSender:
+                  normalizePersonEmail(
+                    (latest.folder === "sent"
+                      ? latest.people?.sender?.address
+                      : latest.deliveryAddress) ?? "",
+                  ) ||
+                  model.senders[0] ||
+                  null,
                 latestIncoming:
                   messages.findLast(({ folder }) => folder === "inbox")?.id ??
                   null,

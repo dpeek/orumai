@@ -11,6 +11,7 @@ import {
 import {
   inboundRoutesApiPath,
   mailboxAssignmentsApiPath,
+  mailboxSendingApiPath,
   mailboxesApiPath,
   mailboxUrl,
   mailSettingsApiPath,
@@ -100,6 +101,7 @@ import {
   inboxReadApi,
   inboxReplyApi,
   inboxSendPath,
+  inboxSendersPath,
   inboxUnreadPath,
   inboxVersionPath,
   mailMessageApi,
@@ -814,7 +816,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
   ).toMatchObject({ address: from, sender: from });
   expect(
     await (await call(inboxUnreadPath, undefined, session)).json(),
-  ).toEqual({ unreadCount: 0, sender: from });
+  ).toEqual({ unreadCount: 0, sender: from, senders: [from] });
   expect((await call(inboxSendPath, draft)).status).toBe(401);
   expect((await call(sentApiPath)).status).toBe(401);
   expect(
@@ -834,7 +836,7 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
     ).status,
   ).toBe(403);
   expect((await approved({ ...draft, from: "other@dpeek.com" })).status).toBe(
-    400,
+    409,
   );
   expect(
     (await approved({ ...draft, to: "bob@example.net,invalid" })).status,
@@ -951,6 +953,178 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
   expect((await remove(session)).status).toBe(403);
   expect((await remove(session, true)).status).toBe(204);
   expect((await call(detail, undefined, session)).status).toBe(404);
+});
+
+it("authorizes exact owner mailboxes and files each web send in the selected mailbox", async () => {
+  using sqlite = new Database(":memory:");
+  const main = "mail@dpeek.com";
+  const alias = "david@dpeek.com";
+  const inactive = "david@winterpeek.com";
+  const originalId = "0-8199999999990-00000000-0000-4000-8000-000000000000.eml";
+  const aliasMailbox = "test-receiving-1";
+  const raw = [
+    "From: sender@example.net",
+    `To: ${main}`,
+    "Subject: Delivered to the alias",
+    "Message-ID: <original@example.net>",
+    "",
+    "Sent with a different envelope recipient.",
+  ].join("\r\n");
+  const original = (key: string) => {
+    if (key !== `mailboxes/${aliasMailbox}/${originalId}`) return null;
+    const response = new Response(raw);
+    return {
+      key,
+      body: response.body,
+      text: () => response.text(),
+      arrayBuffer: () => response.arrayBuffer(),
+      size: raw.length,
+      uploaded: new Date(1800000000000),
+      customMetadata: { envelopeTo: alias, envelopeFrom: "sender@example.net" },
+    };
+  };
+  const stored = new Map<
+    string,
+    { key: string; value: string; customMetadata: Record<string, string> }
+  >();
+  const send = vi.fn(async (_message: EmailMessageBuilder) => ({
+    messageId: crypto.randomUUID(),
+  }));
+  const limit = vi.fn(async () => ({ success: true }));
+  const { call, request, cookies, signIn } = await setup(sqlite, {
+    receivingAddresses: [main, alias, inactive],
+    INBOX_EMAIL_FROM: main,
+    INBOX_SENDING_DOMAINS: ["dpeek.com"],
+    INBOX_SEND: { send } as SendEmail,
+    INBOX_SEND_LIMIT: { limit },
+    INBOX_MESSAGES: {
+      list: async () => ({ objects: [], truncated: false }),
+      get: async (key: string) => original(key),
+      head: async (key: string) => original(key),
+    } as unknown as WorkerEnv["INBOX_MESSAGES"],
+    SENT_MESSAGES: {
+      put: async (
+        key: string,
+        value: string,
+        { customMetadata }: { customMetadata: Record<string, string> },
+      ) => {
+        const object = { key, value, customMetadata };
+        stored.set(key, object);
+        return object;
+      },
+      get: async (key: string) => {
+        const object = stored.get(key);
+        return object
+          ? { ...object, json: async () => JSON.parse(object.value) }
+          : null;
+      },
+      head: async (key: string) => stored.get(key) ?? null,
+      list: async () => ({ objects: [...stored.values()], truncated: false }),
+    } as unknown as WorkerEnv["SENT_MESSAGES"],
+  });
+  const session = cookies(await signIn(password));
+  const get = (path: string) => call(path, undefined, session);
+  const toggle = (address: string, enabled: boolean, cookie = session) =>
+    request(mailboxSendingApiPath, {
+      method: "PUT",
+      headers: {
+        origin: "https://oneapp.example",
+        cookie,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ address, enabled }),
+    });
+  const draft = {
+    to: "sender@example.net",
+    subject: "Fixture send",
+    text: "Hello.",
+  };
+  const sendAs = (from?: string, replyToId?: string) =>
+    call(inboxSendPath, { ...draft, from, replyToId }, session);
+  expect((await toggle(alias, true, "")).status).toBe(401);
+  expect(await (await get(inboxSendersPath)).json()).toEqual({
+    senders: [main],
+  });
+  expect((await sendAs(alias)).status).toBe(409);
+  expect((await sendAs(undefined, originalId)).status).toBe(409);
+
+  expect((await toggle(alias, true)).status).toBe(200);
+  expect((await toggle(inactive, true)).status).toBe(200);
+  expect(await (await get(inboxSendersPath)).json()).toEqual({
+    senders: [main, alias],
+  });
+  expect(await (await get(inboxMessageApi(originalId))).json()).toMatchObject({
+    reply: { deliveryAddress: alias, threaded: true },
+  });
+  expect((await sendAs(inactive)).status).toBe(409);
+  expect((await sendAs("david+extra@dpeek.com")).status).toBe(409);
+
+  const foreign = "shared@dpeek.com";
+  sqlite.exec(`
+    INSERT INTO accounts (id, active, security_revision) VALUES ('foreign-owner', 1, '1');
+    INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('foreign', 'foreign-owner', 'Foreign');
+    INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES ('${foreign}', 'foreign');
+    INSERT INTO mailbox_addresses (address, mailbox_id, can_send) VALUES ('${foreign}', 'foreign', 1);
+  `);
+  expect((await toggle(foreign, true)).status).toBe(404);
+  expect((await sendAs(foreign)).status).toBe(409);
+  expect(send).not.toHaveBeenCalled();
+
+  expect((await get(conversationApi(originalId))).status).toBe(200);
+  const reply = await sendAs(undefined, originalId);
+  expect(reply.status).toBe(204);
+  const aliasCopy = reply.headers.get(sentMessageHeader);
+  expect(stored.has(`mailboxes/${aliasMailbox}/${aliasCopy}`)).toBe(true);
+  const headers = {
+    "In-Reply-To": "<original@example.net>",
+    References: "<original@example.net>",
+  };
+  expect(send).toHaveBeenLastCalledWith({ ...draft, from: alias, headers });
+  const primary = await sendAs();
+  expect(primary.status).toBe(204);
+  const primaryCopy = primary.headers.get(sentMessageHeader);
+  expect(stored.has(primaryCopy!)).toBe(true);
+  expect(send).toHaveBeenLastCalledWith({ ...draft, from: main });
+
+  limit.mockImplementationOnce(async () => {
+    expect((await toggle(alias, false)).status).toBe(200);
+    return { success: true };
+  });
+  const rejected = await sendAs(alias);
+  expect(rejected.status).toBe(409);
+  expect(await rejected.json()).toMatchObject({ senders: [main] });
+  expect((await sendAs(undefined, originalId)).status).toBe(409);
+  expect(send).toHaveBeenCalledTimes(2);
+
+  const fallback = await sendAs(main, originalId);
+  expect(fallback.status).toBe(204);
+  const fallbackCopy = fallback.headers.get(sentMessageHeader);
+  expect(send).toHaveBeenLastCalledWith({ ...draft, from: main, headers });
+  expect(
+    await (await get(conversationApi(fallbackCopy!))).json(),
+  ).toMatchObject({
+    archived: true,
+    messages: expect.arrayContaining([
+      expect.objectContaining({ id: originalId }),
+      expect.objectContaining({ id: aliasCopy }),
+      expect.objectContaining({ id: fallbackCopy }),
+    ]),
+  });
+  const unified = await (await get(sentApiPath)).json();
+  expect(unified.messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: aliasCopy, from: alias }),
+      expect.objectContaining({ id: primaryCopy, from: main }),
+      expect.objectContaining({ id: fallbackCopy, from: main }),
+    ]),
+  );
+  const scoped = await (
+    await get(mailboxUrl(sentApiPath, aliasMailbox))
+  ).json();
+  expect(scoped.messages).toEqual([
+    expect.objectContaining({ id: aliasCopy, from: alias }),
+  ]);
 });
 
 it("sanitizes formatted mail before delivery and preserves its Sent copy", async () => {
@@ -2388,6 +2562,7 @@ it("allows the owner to delete and recover stored mail before automatic expiry",
   });
   for (const path of [
     inboxApiPath,
+    inboxSendersPath,
     inboxMessageApi(legacy),
     inboxOriginalApi(legacy),
   ]) {
@@ -4425,6 +4600,14 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     latestTaskDeploymentPath,
   ])
     expect((await api(pilot, path)).status).toBe(403);
+  expect(
+    (
+      await api(pilot, mailboxSendingApiPath, "PUT", {
+        address: "mail@dpeek.com",
+        enabled: true,
+      })
+    ).status,
+  ).toBe(403);
   for (const method of ["POST", "PUT", "DELETE"])
     expect((await api(pilot, inboundRoutesApiPath, method, {})).status).toBe(
       403,
@@ -6330,11 +6513,22 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
   const configured = await (await get(mailSettingsApiPath)).json();
   expect(configured).toMatchObject({
     domains: ["dpeek.com", "orumai.app", "winterpeek.com"],
+    sendingDomains: ["dpeek.com"],
     mailboxes: expect.arrayContaining([
-      { id: "personal", name: "Personal", address: null },
-      { id: "solo", name: "Solo", address: "solo@orumai.app" },
-      expect.objectContaining({ address }),
-      expect.objectContaining({ address: second }),
+      {
+        id: "personal",
+        name: "Personal",
+        address: null,
+        sendingEnabled: false,
+      },
+      {
+        id: "solo",
+        name: "Solo",
+        address: "solo@orumai.app",
+        sendingEnabled: false,
+      },
+      expect.objectContaining({ address, sendingEnabled: true }),
+      expect.objectContaining({ address: second, sendingEnabled: false }),
     ]),
   });
   const byAddress = new Map<string, string>(

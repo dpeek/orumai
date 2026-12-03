@@ -44,6 +44,7 @@ export const inboxSendPath = `${inboxApiPath}/send`;
 export const inboxUnreadPath = `${inboxApiPath}/unread`;
 export const sentCopyHeader = "x-oneapp-sent-copy";
 export const sentMessageHeader = "x-oneapp-sent-message";
+export const sentMailboxHeader = "x-oneapp-sent-mailbox";
 export const replyCompletionHeader = "x-oneapp-reply-completion";
 export const ReplyCompletion = Schema.Literals(["done", "new-mail", "failed"]);
 export const sentPath = `${mailPath}/sent`;
@@ -126,6 +127,15 @@ export const inboxReplyApi = (id: string) => `${inboxMessageApi(id)}/reply`;
 export const InboxUnread = Schema.Struct({
   unreadCount: Schema.Number,
   sender: Schema.optionalKey(Schema.String),
+  senders: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export const inboxSendersPath = `${inboxApiPath}/senders`;
+export const InboxSenders = Schema.Struct({
+  senders: Schema.Array(Schema.String),
+});
+export const SenderUnavailable = Schema.Struct({
+  ...InboxSenders.fields,
+  error: Schema.String,
 });
 export const InboxReadUpdate = Schema.Struct({ unread: Schema.Boolean });
 export const ConversationArchiveUpdate = Schema.Struct({
@@ -361,10 +371,12 @@ export const InboxDraft = Schema.Struct({
 
 export const InboxSend = Schema.Struct({
   ...InboxDraft.fields,
+  from: Schema.optionalKey(ComposeRecipient),
   replyToId: Schema.optionalKey(InboxMessageId),
 });
 
 export const InlineReply = Schema.Struct({
+  from: InboxSend.fields.from,
   html: InboxDraft.fields.html,
   text: InboxDraft.fields.text,
   completeThrough: Schema.optionalKey(InboxMessageId),
@@ -423,6 +435,7 @@ export const InboxEntry = Schema.Struct({
       allTo: Schema.optionalKey(Schema.String),
       cc: Schema.optionalKey(Schema.String),
       threaded: Schema.Boolean,
+      deliveryAddress: Schema.optionalKey(Schema.String),
     }),
   ),
 });
@@ -441,6 +454,7 @@ export const ConversationMessage = Schema.Struct({
   id: MailMessageId,
   folder: MailFolder,
   to: Schema.String,
+  deliveryAddress: Schema.optionalKey(Schema.String),
   timestamp: Schema.Number,
   unread: Schema.optionalKey(Schema.Boolean),
   archived: Schema.optionalKey(Schema.Boolean),
