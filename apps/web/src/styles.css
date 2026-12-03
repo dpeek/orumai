@@ -2117,13 +2117,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   gap: 1.75rem;
 }
 
-.settings-tag-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.25rem;
-}
-
 .settings-client-icon {
   display: grid;
   place-items: center;
