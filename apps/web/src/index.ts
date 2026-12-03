@@ -1721,7 +1721,12 @@ const update = (
     GotInvitationSettingsMessage: ({ message }) =>
       foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
-    LoadedSharedMailboxes: ({ generation, mailboxes, senders }) => {
+    LoadedSharedMailboxes: ({
+      generation,
+      mailboxes,
+      senders,
+      senderIdentities,
+    }) => {
       if (
         !model.account ||
         isOwner(model) ||
@@ -1730,6 +1735,7 @@ const update = (
         return { model };
       const refreshed = Inbox.Message.RefreshedComposeSenders({
         senders: senders ?? [],
+        senderIdentities,
       });
       if (
         model.sharedMailboxes &&

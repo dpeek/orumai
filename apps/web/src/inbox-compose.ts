@@ -10,6 +10,7 @@ import {
   nativeSelect,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
+import { MailboxId } from "@orumai/core/mail-import";
 import { Command, Submodel, Update } from "foldkit";
 import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
@@ -42,6 +43,7 @@ const ReplyDraft = Schema.Struct({
   mode: Schema.optionalKey(Schema.Literals(["reply", "reply-all", "forward"])),
   forwarded: Schema.optionalKey(Schema.Array(InboxAttachment)),
   threaded: Schema.Boolean,
+  mailboxId: Schema.optionalKey(MailboxId),
 });
 
 export const dialogId = "inbox-compose";
@@ -87,6 +89,7 @@ export const Message = defineMessageUnion({
   OpenedReply: { from: Schema.NullOr(Schema.String), reply: ReplyDraft },
   ChangedSender: { from: Schema.String },
   RequestedSenders: {},
+  RefreshedSenders: InboxSenders.fields,
   LoadedSenders: { request: Schema.String, ...InboxSenders.fields },
   FailedSenders: { request: Schema.String },
   Closed: {},
@@ -149,6 +152,32 @@ const requestSenders = (model: Model): Update.Return<Model, Message> => {
   return {
     model: { ...model, loadingSenders: request },
     commands: [loadSenders({ request })],
+  };
+};
+
+export const replySenders = (
+  senderIdentities: typeof InboxSenders.Type.senderIdentities,
+  mailboxId: string,
+) =>
+  senderIdentities
+    ?.filter((sender) => sender.mailboxId === mailboxId)
+    .map(({ address }) => address) ?? [];
+
+const withSenders = (model: Model, capabilities: typeof InboxSenders.Type) => {
+  const mailboxId = model.reply?.mailboxId;
+  const senders = mailboxId
+    ? replySenders(capabilities.senderIdentities, mailboxId)
+    : capabilities.senders;
+  const from = model.from ?? (mailboxId ? null : (senders[0] ?? null));
+  return {
+    ...model,
+    from,
+    senders,
+    loadingSenders: null,
+    error:
+      from && senders.includes(from) && !model.senders?.includes(from)
+        ? null
+        : model.error,
   };
 };
 
@@ -354,15 +383,13 @@ export const update = (
           : model,
     }),
     RequestedSenders: () => requestSenders(model),
-    LoadedSenders: ({ request, senders }) => ({
+    RefreshedSenders: (capabilities) => ({
+      model: withSenders(model, capabilities),
+    }),
+    LoadedSenders: ({ request, ...capabilities }) => ({
       model:
         request === model.loadingSenders
-          ? {
-              ...model,
-              senders,
-              from: model.from ?? senders[0] ?? null,
-              loadingSenders: null,
-            }
+          ? withSenders(model, capabilities)
           : model,
     }),
     FailedSenders: ({ request }) => ({
@@ -472,10 +499,10 @@ export const update = (
           ? { ...model, request: null, error: null }
           : model,
     }),
-    SenderUnavailable: ({ request, senders, error }) => ({
+    SenderUnavailable: ({ request, error, ...capabilities }) => ({
       model:
         model.request === request
-          ? { ...model, request: null, loadingSenders: null, senders, error }
+          ? { ...withSenders(model, capabilities), request: null, error }
           : model,
     }),
     SessionExpired: () => ({ model }),
@@ -649,7 +676,9 @@ const composeForm = (
                 model.error ??
                 (model.senders && !senderReady
                   ? senders.length
-                    ? "Choose another From address."
+                    ? model.from
+                      ? "Choose another From address."
+                      : "Choose a From address."
                     : "No From addresses are available."
                   : null),
               severity: "error",

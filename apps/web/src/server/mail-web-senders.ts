@@ -1,4 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import type { InboxSenders } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import { ownerId } from "./auth.ts";
 import {
@@ -21,6 +22,16 @@ export const activeWebSender = (address: string, env: MailSenderBindings) =>
   Boolean(
     env.INBOX_SEND && env.INBOX_SEND_LIMIT && activeSenderAddress(address, env),
   );
+
+export type WebMailSender = { address: string; mailboxId: string };
+
+export const webSenderCapabilities = (
+  senders: readonly WebMailSender[],
+  shared: boolean,
+): typeof InboxSenders.Type => ({
+  senders: senders.map(({ address }) => address),
+  ...(shared ? { senderIdentities: senders } : {}),
+});
 
 // Legacy sending identities can still point at Personal after the receiving
 // routes were split. Use the exact route for new web Sent copies when it exists.
@@ -50,6 +61,6 @@ export const webMailSenders = async (
          AND g.can_send_as = 1 AND m.canSend = 1
        ORDER BY (m.address = ?3) DESC, m.address`,
         ).bind(ownerId, accountId, env.INBOX_EMAIL_FROM ?? "");
-  const { results } = await query.all<{ address: string; mailboxId: string }>();
+  const { results } = await query.all<WebMailSender>();
   return results.filter(({ address }) => activeWebSender(address, env));
 };

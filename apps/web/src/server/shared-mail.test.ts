@@ -25,6 +25,7 @@ import {
   inboxSendersPath,
   inboxUnreadPath,
   readableMailboxesPath,
+  replyCompletionHeader,
   sentApiPath,
   sentMailboxHeader,
   sentMessageHeader,
@@ -259,6 +260,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
     senders: [],
+    senderIdentities: [],
   });
   expect((await api(first.cookie, conversationsApiPath)).status).toBe(403);
   expect((await socketFor(first.cookie, shared)).status).toBe(403);
@@ -411,6 +413,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
     senders: [],
+    senderIdentities: [],
   });
   expect((await api(first.cookie, inboxApiPath)).status).toBe(403);
   expect(await subjects(owner, allMailApiPath)).toEqual([
@@ -451,6 +454,8 @@ it("composes from current assigned senders and files copies for the selected mai
     duringLimit?.();
     return { success: withinLimit };
   });
+  const originals = new Map<string, ReturnType<typeof rawOriginal>>();
+  const getOriginal = vi.fn(async (key: string) => originals.get(key) ?? null);
   const copies = new Map<
     string,
     Pick<R2ObjectBody, "key" | "customMetadata" | "json">
@@ -461,6 +466,11 @@ it("composes from current assigned senders and files copies for the selected mai
     INBOX_SENDING_DOMAINS: ["dpeek.com"],
     INBOX_SEND: { send } as SendEmail,
     INBOX_SEND_LIMIT: { limit },
+    INBOX_MESSAGES: {
+      list: async () => ({ objects: [], truncated: false }),
+      get: getOriginal,
+      head: async (key: string) => originals.get(key) ?? null,
+    } as unknown as WorkerEnv["INBOX_MESSAGES"],
     SENT_MESSAGES: {
       put: async (
         key: string,
@@ -567,40 +577,75 @@ it("composes from current assigned senders and files copies for the selected mai
   ) => api(cookie, mailboxUrl(inboxSendPath, box), "POST", { ...draft, from });
   const options = (cookie: string, box = mainBox) =>
     read(cookie, mailboxUrl(inboxSendersPath, box));
-  expect(await options(first.cookie)).toEqual({ senders: [] });
+  const noSenders = { senders: [], senderIdentities: [] };
+  expect(await options(first.cookie)).toEqual(noSenders);
   for (const from of [main, alias, inactive, personal])
     expect((await deliver(from)).status).toBe(409);
-  expect(await options(unrelated.cookie)).toEqual({ senders: [] });
+  expect(await options(unrelated.cookie)).toEqual(noSenders);
   expect((await deliver(alias, unrelated.cookie)).status).toBe(409);
   expect(send).not.toHaveBeenCalled();
 
   expect((await grant(mainBox, true, true, "PUT")).status).toBe(200);
   expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
-  expect(await options(first.cookie)).toEqual({ senders: [main, alias] });
-  expect(await read(first.cookie, readableMailboxesPath)).toMatchObject({
+  const capabilities = {
     senders: [main, alias],
-  });
+    senderIdentities: [
+      { address: main, mailboxId: mainBox },
+      { address: alias, mailboxId: aliasBox },
+    ],
+  };
+  expect(await options(first.cookie)).toEqual(capabilities);
+  expect(await read(first.cookie, readableMailboxesPath)).toMatchObject(
+    capabilities,
+  );
   expect((await deliver(undefined)).status).toBe(409);
-  const original = `0-0000000000001-${crypto.randomUUID()}.eml`;
-  await indexMail(mailDatabase(fixture.env.DB, aliasBox), {
-    id: original,
-    folder: "inbox",
-    from: "sender@example.test",
-    to: alias,
-    subject: "New incoming email",
-    timestamp: 1,
-    messageIds: [],
-    unread: true,
+  const seed = async (mailboxId: string, messageId?: string) => {
+    const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
+    const key = `mailboxes/${mailboxId}/${id}`;
+    originals.set(key, rawOriginal(key, alias, messageId));
+    await indexMail(mailDatabase(fixture.env.DB, mailboxId), {
+      id,
+      folder: "inbox",
+      from: "sender@example.test",
+      to: alias,
+      subject: "New incoming email",
+      timestamp: 1,
+      messageIds: messageId ? [messageId] : [],
+      unread: true,
+    });
+    return id;
+  };
+  const messageId = "<original@example.test>";
+  const original = await seed(aliasBox, messageId);
+  const noMessageId = await seed(aliasBox);
+  const hidden = await seed(aliasBox);
+  const unassigned = await seed(await makeMailbox("compose-private@dpeek.com"));
+  expect((await api(owner, inboxMessageApi(hidden), "DELETE")).status).toBe(
+    204,
+  );
+  const reply = (
+    replyToId: string,
+    from: string | null = alias,
+    cookie = first.cookie,
+  ) =>
+    api(cookie, mailboxUrl(inboxSendPath, mainBox), "POST", {
+      ...draft,
+      from: from ?? undefined,
+      replyToId,
+    });
+  getOriginal.mockClear();
+  expect((await reply(original, alias, reader.cookie)).status).toBe(409);
+  expect((await reply(original, null)).status).toBe(409);
+  expect((await reply(original, main)).status).toBe(409);
+  expect((await reply(noMessageId, main)).status).toBe(409);
+  expect((await reply(unassigned)).status).toBe(404);
+  expect((await reply(hidden)).status).toBe(404);
+  expect(getOriginal).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(await read(first.cookie, inboxMessageApi(original))).toMatchObject({
+    mailboxId: aliasBox,
+    reply: { threaded: true, deliveryAddress: alias },
   });
-  expect(
-    (
-      await api(first.cookie, inboxSendPath, "POST", {
-        ...draft,
-        from: alias,
-        replyToId: original,
-      })
-    ).status,
-  ).toBe(403);
   for (const [method, path] of [
     ["POST", inboxReplyApi(original)],
     ["PATCH", conversationArchiveApi(original)],
@@ -620,8 +665,14 @@ it("composes from current assigned senders and files copies for the selected mai
   };
   expect((await grant(aliasBox, true, false, "PUT")).status).toBe(200);
   await assertStale([main]);
+  const staleReply = await reply(original);
+  expect(staleReply.status).toBe(409);
+  expect(await staleReply.json()).toMatchObject({
+    senderIdentities: [{ address: main, mailboxId: mainBox }],
+  });
   expect((await grant(aliasBox, false, true, "PUT")).status).toBe(200);
   await assertStale([main]);
+  expect((await reply(noMessageId)).status).toBe(409);
   expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
   expect((await toggle(alias, false)).status).toBe(200);
   expect((await read(owner, assignmentPath)).mailboxes).toContainEqual({
@@ -667,6 +718,7 @@ it("composes from current assigned senders and files copies for the selected mai
   duringLimit = undefined;
   withinLimit = false;
   expect((await deliver(alias)).status).toBe(429);
+  expect((await reply(original)).status).toBe(429);
   expect(send).not.toHaveBeenCalled();
   withinLimit = true;
 
@@ -713,5 +765,110 @@ it("composes from current assigned senders and files copies for the selected mai
   expect(
     (await read(reader.cookie, mailboxUrl(sentApiPath, aliasBox))).messages,
   ).toHaveLength(1);
+
+  expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
+  const setDeleted = sqlite.query(
+    "UPDATE mail_index_messages SET deleted = ? WHERE mailbox_id = ? AND id = ?",
+  );
+  duringLimit = () => {
+    setDeleted.run(1, aliasBox, original);
+  };
+  expect((await reply(original)).status).toBe(404);
+  setDeleted.run(0, aliasBox, original);
+  const moveRoute = sqlite.query(
+    "UPDATE mail_inbound_routes SET mailbox_id = ? WHERE address = ?",
+  );
+  duringLimit = () => {
+    sqlite.query("DELETE FROM mail_inbound_routes WHERE address = ?").run(main);
+    moveRoute.run(mainBox, alias);
+  };
+  const moved = await reply(original);
+  expect(moved.status).toBe(409);
+  expect(await moved.json()).toMatchObject({
+    senderIdentities: [{ address: alias, mailboxId: mainBox }],
+  });
+  moveRoute.run(aliasBox, alias);
+  sqlite
+    .query("INSERT INTO mail_inbound_routes VALUES (?, ?)")
+    .run(main, mainBox);
+  duringLimit = () => {
+    sqlite
+      .query(
+        "UPDATE mailbox_grants SET can_send_as = 0 WHERE account_id = ? AND mailbox_id = ?",
+      )
+      .run(first.accountId, aliasBox);
+  };
+  expect((await reply(original)).status).toBe(409);
+  expect(send).toHaveBeenCalledTimes(1);
+  duringLimit = undefined;
+  expect((await grant(aliasBox, true, true, "PUT")).status).toBe(200);
+
+  for (const [id, headers] of [
+    [original, { "In-Reply-To": messageId, References: messageId }],
+    [noMessageId, undefined],
+  ] as const) {
+    const response = await reply(id);
+    expect(response.status).toBe(204);
+    const replyId = response.headers.get(sentMessageHeader);
+    expect(replyId).toBeTruthy();
+    expect(response.headers.get(sentMailboxHeader)).toBe(aliasBox);
+    expect(response.headers.get(replyCompletionHeader)).toBeNull();
+    expect(send).toHaveBeenLastCalledWith({
+      ...draft,
+      from: alias,
+      ...(headers ? { headers } : {}),
+    });
+    expect(limit).toHaveBeenLastCalledWith({ key: first.accountId });
+    expect(copies.has(`mailboxes/${aliasBox}/${replyId}`)).toBe(true);
+    for (const cookie of [first.cookie, reader.cookie, owner]) {
+      expect(await read(cookie, conversationApi(id))).toMatchObject({
+        archived: false,
+        messages: [
+          { id, unread: id === noMessageId || cookie !== first.cookie },
+          { id: replyId, unread: false, folder: "sent" },
+        ],
+      });
+      expect(
+        (await read(cookie, mailboxUrl(sentApiPath, aliasBox))).messages,
+      ).toContainEqual(expect.objectContaining({ id: replyId }));
+    }
+  }
+  const ownerReply = await api(owner, inboxSendPath, "POST", {
+    ...draft,
+    replyToId: original,
+  });
+  expect(ownerReply.status).toBe(204);
+  expect(ownerReply.headers.get(sentMailboxHeader)).toBe(aliasBox);
+  expect(ownerReply.headers.get(replyCompletionHeader)).toBe("done");
+  expect(send).toHaveBeenLastCalledWith({
+    ...draft,
+    from: alias,
+    headers: { "In-Reply-To": messageId, References: messageId },
+  });
   await awaitDeliveries();
 }, 20_000);
+
+const rawOriginal = (key: string, address: string, messageId?: string) => {
+  const raw = [
+    "From: Sender <sender@example.test>",
+    `To: ${address}`,
+    "Subject: New incoming email",
+    ...(messageId ? [`Message-ID: ${messageId}`] : []),
+    "",
+    "Shared fixture body",
+  ].join("\r\n");
+  return {
+    key,
+    size: raw.length,
+    uploaded: new Date(1),
+    customMetadata: {
+      envelopeFrom: "sender@example.test",
+      envelopeTo: address,
+    },
+    get body() {
+      return new Response(raw).body;
+    },
+    text: async () => raw,
+    arrayBuffer: () => new Response(raw).arrayBuffer(),
+  };
+};

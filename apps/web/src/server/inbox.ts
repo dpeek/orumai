@@ -106,6 +106,10 @@ import {
   type MailSenderBindings,
 } from "./mail-delivery.ts";
 import { readReplyTarget } from "./mail-reply-target.ts";
+import {
+  webSenderCapabilities,
+  type WebMailSender,
+} from "./mail-web-senders.ts";
 import { prepareMailBody } from "./mail-authoring.ts";
 import {
   conversationMessageIds,
@@ -146,10 +150,11 @@ type InboxEnv = Pick<
 } & MailSenderBindings;
 type InboxBucket = InboxEnv["INBOX_MESSAGES"];
 type Sending = {
-  senders: readonly { address: string; mailboxId: string }[];
+  senders: readonly WebMailSender[];
   loadSenders: () => Promise<Sending["senders"]>;
   storeFor: (id: string) => Parameters<typeof sendDraft>[1];
   defaultFrom?: string | undefined;
+  sharedReplyStore?: (id: string) => Promise<InboxEnv | null>;
 };
 type InboxView = {
   stores: readonly InboxEnv[];
@@ -527,6 +532,27 @@ const isJsonRequest = Effect.map(
     "application/json",
 );
 
+const senderUnavailable = (env: InboxEnv, senders: Sending["senders"]) =>
+  HttpServerResponse.schemaJson(SenderUnavailable)(
+    {
+      ...webSenderCapabilities(senders, Boolean(env.DB.readerAccount)),
+      error: "This sender is unavailable. Choose another From address.",
+    },
+    { status: 409, headers: privateHeaders },
+  );
+
+const visibleSharedOriginal = async (
+  store: NonNullable<Sending["sharedReplyStore"]>,
+  id: string,
+) => {
+  const original = await store(id);
+  return original &&
+    !(await hiddenMail(original.DB, id)) &&
+    (await original.INBOX_MESSAGES.head(id))
+    ? original
+    : null;
+};
+
 const deliverMail = Effect.fnUntraced(function* (
   env: InboxEnv,
   defer: (work: Promise<unknown>) => void,
@@ -542,27 +568,33 @@ const deliverMail = Effect.fnUntraced(function* (
     return yield* jsonError(400, "Enter a message within the form limits.");
   const resolve = (senders: Sending["senders"]) =>
     senders.find(({ address }) => address === from);
-  const unavailable = (senders: Sending["senders"]) =>
-    HttpServerResponse.schemaJson(SenderUnavailable)(
-      {
-        error: "This sender is unavailable. Choose another From address.",
-        senders: senders.map(({ address }) => address),
-      },
-      { status: 409, headers: privateHeaders },
-    );
   const eligible = resolve(sending.senders);
   const sender =
     eligible && inboxSender({ ...env, INBOX_EMAIL_FROM: eligible.address });
-  if (!sender) return yield* unavailable(sending.senders);
+  if (!sender) return yield* senderUnavailable(env, sending.senders);
   if (
     !(yield* Effect.tryPromise(() =>
       sender.limit.limit({ key: env.accountId ?? ownerId }),
     )).success
   )
     return yield* sendRateLimit();
+  const sharedReply = reply && sending.sharedReplyStore;
+  const original = sharedReply
+    ? yield* Effect.tryPromise(() =>
+        visibleSharedOriginal(sharedReply, reply.originalId),
+      )
+    : undefined;
   const current = yield* Effect.tryPromise(sending.loadSenders);
   const selected = resolve(current);
-  if (!selected) return yield* unavailable(current);
+  if (!selected) return yield* senderUnavailable(env, current);
+  if (sharedReply) {
+    if (!original) return yield* notFound();
+    if (
+      selected.mailboxId !== original.DB.mailboxId ||
+      selected.mailboxId !== env.DB.mailboxId
+    )
+      return yield* senderUnavailable(env, current);
+  }
   const work = Effect.runPromiseExit(
     sendDraft(
       sender.binding,
@@ -628,20 +660,31 @@ const sendEmail = (
       );
     const { from, replyToId, ...message } = draft.value;
     const isOwner = defaultEnv.accountId === ownerId;
-    if (!isOwner && replyToId)
-      return yield* jsonError(403, "Request not allowed.");
-    const env =
-      replyToId && replyStore
-        ? yield* Effect.tryPromise(() => replyStore(replyToId))
-        : defaultEnv;
-    if (
-      replyToId &&
-      (yield* Effect.tryPromise(() => hiddenMail(env.DB, replyToId)))
-    )
-      return yield* notFound();
+    let env = defaultEnv;
     let reply: SentReply | undefined;
     let deliveryAddress: string | undefined;
     if (replyToId) {
+      if (isOwner) {
+        if (replyStore)
+          env = yield* Effect.tryPromise(() => replyStore(replyToId));
+        if (yield* Effect.tryPromise(() => hiddenMail(env.DB, replyToId)))
+          return yield* notFound();
+      } else {
+        const store = sending.sharedReplyStore;
+        const selected = sending.senders.find(
+          ({ address }) => address === from,
+        );
+        if (!selected) return yield* senderUnavailable(env, sending.senders);
+        const original =
+          store &&
+          (yield* Effect.tryPromise(() =>
+            visibleSharedOriginal(store, replyToId),
+          ));
+        if (!original) return yield* notFound();
+        if (selected.mailboxId !== original.DB.mailboxId)
+          return yield* senderUnavailable(env, sending.senders);
+        env = original;
+      }
       const original = yield* Effect.tryPromise(() =>
         readHeaders(env.INBOX_MESSAGES, replyToId, mimeOptions.maxHeadersSize),
       );
@@ -664,7 +707,7 @@ const sendEmail = (
           : undefined),
       message,
       reply,
-      replyToId,
+      isOwner ? replyToId : undefined,
     );
   });
 
@@ -958,9 +1001,12 @@ export const inboxRoutes = (
       );
       return message
         ? yield* HttpServerResponse.schemaJson(InboxEntry)(
-            (yield* Effect.tryPromise(() =>
-              withSenderAppearances(env.DB, [message]),
-            ))[0]!,
+            {
+              ...(yield* Effect.tryPromise(() =>
+                withSenderAppearances(env.DB, [message]),
+              ))[0]!,
+              ...(env.DB.readerAccount ? { mailboxId: env.DB.mailboxId } : {}),
+            },
             {
               headers: privateHeaders,
             },
@@ -1391,7 +1437,7 @@ export const inboxRoutes = (
       "GET",
       inboxSendersPath,
       HttpServerResponse.schemaJson(InboxSenders)(
-        { senders: sending.senders.map(({ address }) => address) },
+        webSenderCapabilities(sending.senders, Boolean(env.DB.readerAccount)),
         { headers: privateHeaders },
       ),
     ),

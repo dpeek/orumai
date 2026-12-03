@@ -1,5 +1,6 @@
 import { workspacePath } from "@orumai/core";
 import { FileMetadata } from "@orumai/core/files";
+import { MailboxId } from "@orumai/core/mail-import";
 import { Schema as AuthSchema } from "@yielded/auth";
 import { Schema } from "effect";
 import { Mailboxes } from "./mail-settings-contract.ts";
@@ -133,10 +134,16 @@ export const InboxUnread = Schema.Struct({
 export const inboxSendersPath = `${inboxApiPath}/senders`;
 export const InboxSenders = Schema.Struct({
   senders: Schema.Array(Schema.String),
+  senderIdentities: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ address: Schema.String, mailboxId: MailboxId }),
+    ),
+  ),
 });
 export const ReadableMailboxes = Schema.Struct({
   ...Mailboxes.fields,
   senders: Schema.optionalKey(InboxSenders.fields.senders),
+  senderIdentities: InboxSenders.fields.senderIdentities,
 });
 export const SenderUnavailable = Schema.Struct({
   ...InboxSenders.fields,
@@ -431,6 +438,7 @@ export const InboxEntry = Schema.Struct({
   html: Schema.optionalKey(Schema.String),
   ...InboxSummary.fields,
   ...previewFields,
+  mailboxId: Schema.optionalKey(MailboxId),
   to: Schema.String,
   unread: Schema.optionalKey(Schema.Boolean),
   attachments: Schema.optionalKey(Schema.Array(InboxAttachment)),

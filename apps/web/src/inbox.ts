@@ -208,6 +208,7 @@ export const Model = Schema.Struct({
   ),
   sender: Schema.NullOr(Schema.String),
   senders: Schema.Array(Schema.String),
+  senderIdentities: InboxSenders.fields.senderIdentities,
   unreadCount: Schema.Number,
   unreadRequest: Schema.NullOr(Schema.String),
   unreadRefreshQueued: Schema.Boolean,
@@ -534,7 +535,36 @@ const foldCompose = Update.foldChild({
 export const composeSender = (model: Model) =>
   model.readOnly ? model.senders[0] : (model.sender ?? model.list?.sender);
 
-const replySender = (model: Model) => !model.readOnly && composeSender(model);
+const ownerComposeSender = (model: Model) =>
+  !model.readOnly && composeSender(model);
+
+const replyTarget = (model: Model) => {
+  const { active, entry } = model;
+  if (
+    model.folder === "trash" ||
+    !entry ||
+    entry.id !== active?.id ||
+    !("receivedAt" in entry) ||
+    !entry.reply
+  )
+    return null;
+  const delivery = normalizePersonEmail(entry.reply.deliveryAddress ?? "");
+  if (!model.readOnly)
+    return ownerComposeSender(model)
+      ? { entry, reply: entry.reply, from: delivery || null }
+      : null;
+  const mailboxId = entry.mailboxId;
+  if (!mailboxId) return null;
+  const senders = Compose.replySenders(model.senderIdentities, mailboxId);
+  return senders.length
+    ? {
+        entry,
+        reply: entry.reply,
+        from: senders.includes(delivery) ? delivery : null,
+        mailboxId,
+      }
+    : null;
+};
 
 export const composeView = Submodel.defineView<Model, Message>((model, h) =>
   h.submodel({
@@ -1524,6 +1554,32 @@ const quoteMessage = (entry: typeof MailEntry.Type) => {
   return `\n\n${from} wrote:\n${clipped}${truncated ? "\n> [Original message truncated]" : ""}`;
 };
 
+const openReply = (model: Model, all: boolean) => {
+  const target = replyTarget(model);
+  if (!target) return { model };
+  const { entry, reply, from, mailboxId } = target;
+  return foldCompose(
+    model,
+    Compose.Message.OpenedReply({
+      from,
+      reply: {
+        originalId: entry.id,
+        threaded: reply.threaded,
+        subject: replySubject(entry.subject),
+        text: quoteMessage(entry),
+        ...(mailboxId ? { mailboxId } : {}),
+        ...(all
+          ? {
+              mode: "reply-all",
+              to: reply.allTo || reply.cc || "",
+              cc: reply.allTo ? (reply.cc ?? "") : "",
+            }
+          : { to: reply.to }),
+      },
+    }),
+  );
+};
+
 const toConversationMenuMessage = (message: typeof DropdownMenu.Message.Type) =>
   Message.GotConversationMenuMessage({ message });
 
@@ -1805,6 +1861,7 @@ const transition = (model: Model, message: Message): Result =>
               senderRuleRequest: model.senderRuleRequest,
               sender: model.sender,
               senders: model.senders,
+              senderIdentities: model.senderIdentities,
               unreadCount: model.unreadCount,
               unreadRequest: model.unreadRequest,
               unreadRefreshQueued: model.unreadRefreshQueued,
@@ -1899,10 +1956,13 @@ const transition = (model: Model, message: Message): Result =>
         : result;
     },
     RefreshedUnread: () => refreshUnread(model),
-    RefreshedComposeSenders: ({ senders }) => {
-      const next = { ...model, senders };
+    RefreshedComposeSenders: ({ senders, senderIdentities }) => {
+      const next = { ...model, senders, senderIdentities };
       return model.compose.dialog.isOpen
-        ? foldCompose(next, Compose.Message.RequestedSenders())
+        ? foldCompose(
+            next,
+            Compose.Message.RefreshedSenders({ senders, senderIdentities }),
+          )
         : { model: next };
     },
     GotRecoveryMessage: ({ message }) => {
@@ -1988,7 +2048,11 @@ const transition = (model: Model, message: Message): Result =>
       )
         return {
           ...result,
-          model: { ...result.model, senders: message.senders },
+          model: {
+            ...result.model,
+            senders: message.senders,
+            senderIdentities: message.senderIdentities,
+          },
         };
       if (
         message._tag === "SendFailed" &&
@@ -2176,57 +2240,11 @@ const transition = (model: Model, message: Message): Result =>
     }),
     RequestedBack: () => ({ model }),
     RequestedPerson: () => ({ model }),
-    RequestedReply: () => {
-      const entry = model.entry;
-      if (
-        !replySender(model) ||
-        !entry ||
-        !("receivedAt" in entry) ||
-        !entry.reply
-      )
-        return { model };
-      return foldCompose(
-        model,
-        Compose.Message.OpenedReply({
-          from: normalizePersonEmail(entry.reply.deliveryAddress ?? "") || null,
-          reply: {
-            to: entry.reply.to,
-            threaded: entry.reply.threaded,
-            originalId: entry.id,
-            subject: replySubject(entry.subject),
-            text: quoteMessage(entry),
-          },
-        }),
-      );
-    },
-    RequestedReplyAll: () => {
-      const entry = model.entry;
-      if (
-        !replySender(model) ||
-        !entry ||
-        !("receivedAt" in entry) ||
-        !entry.reply
-      )
-        return { model };
-      return foldCompose(
-        model,
-        Compose.Message.OpenedReply({
-          from: normalizePersonEmail(entry.reply.deliveryAddress ?? "") || null,
-          reply: {
-            originalId: entry.id,
-            mode: "reply-all",
-            threaded: entry.reply.threaded,
-            to: entry.reply.allTo || entry.reply.cc || "",
-            cc: entry.reply.allTo ? (entry.reply.cc ?? "") : "",
-            subject: replySubject(entry.subject),
-            text: quoteMessage(entry),
-          },
-        }),
-      );
-    },
+    RequestedReply: () => openReply(model, false),
+    RequestedReplyAll: () => openReply(model, true),
     RequestedForward: () => {
       const entry = model.entry;
-      if (!replySender(model) || !entry) return { model };
+      if (!ownerComposeSender(model) || !entry) return { model };
       const subject = /^fwd?:/iu.test(entry.subject)
         ? entry.subject
         : `Fwd: ${entry.subject}`;
@@ -3490,8 +3508,9 @@ const messageHeaderActions = (model: Model, h: HtmlBuilder<Message>) => {
   const { active, entry } = model;
   if (!active) return h.empty;
   const inTrash = model.folder === "trash";
-  const canForward = !inTrash && replySender(model) && entry?.id === active.id;
-  const canReply = canForward && "receivedAt" in entry && entry.reply;
+  const canForward =
+    !inTrash && ownerComposeSender(model) && entry?.id === active.id;
+  const canReply = replyTarget(model) !== null;
   const composeAction = (
     label: string,
     paths: readonly string[],

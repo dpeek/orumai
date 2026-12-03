@@ -62,7 +62,7 @@ import {
 } from "../inbox-contract.ts";
 import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
-import { webMailSenders } from "./mail-web-senders.ts";
+import { webMailSenders, webSenderCapabilities } from "./mail-web-senders.ts";
 import {
   mailboxAccessChanged,
   taskRunnerEventsPath,
@@ -729,9 +729,7 @@ export default {
         return Response.json(
           Schema.encodeSync(ReadableMailboxes)({
             mailboxes,
-            ...(isOwner
-              ? {}
-              : { senders: senders.map(({ address }) => address) }),
+            ...(isOwner ? {} : webSenderCapabilities(senders, true)),
           }),
           { headers: privateHeaders },
         );
@@ -766,6 +764,15 @@ export default {
       });
       const replyStore = async (id: string) =>
         storeFor((await messageMailbox(env, ids, id)) ?? primary);
+      const sharedReplyStore = async (id: string) => {
+        const readable = await browserMailboxes(accountId);
+        const mailboxId = await messageMailbox(
+          env,
+          readable.map(({ id }) => id),
+          id,
+        );
+        return mailboxId ? storeFor(mailboxId) : null;
+      };
       let store = storeFor(primary);
       if (!compose && ids.length > 1) {
         const segments = path.slice(inboxApiPath.length + 1).split("/");
@@ -791,6 +798,7 @@ export default {
           loadSenders,
           storeFor: (id) => scopeMailStore(env, id),
           defaultFrom: env.INBOX_EMAIL_FROM,
+          ...(!isOwner && composePost ? { sharedReplyStore } : {}),
         },
         ids.length > 1 ? { stores: ids.map(storeFor), replyStore } : undefined,
       );
