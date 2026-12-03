@@ -84,6 +84,7 @@ export {
   sidebarItemClassName,
   unreadBadge,
 } from "./navigation.ts";
+export { orumaiLogo } from "./orumai-logo.ts";
 export * as Popover from "./popover.ts";
 export * as Sheet from "./sheet.ts";
 export { skeleton } from "./skeleton.ts";

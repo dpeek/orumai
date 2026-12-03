@@ -1,5 +1,9 @@
 import * as stylex from "@stylexjs/stylex";
 
+export const brand = stylex.defineVars({
+  mark: "var(--brand-mark)",
+});
+
 export const controls = stylex.defineVars({
   primary: "var(--primary)",
   primaryHover: "var(--primary-hover)",
