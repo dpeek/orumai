@@ -18,7 +18,11 @@ import {
   type TaskUpdate,
   type WorkspaceActor,
 } from "../tasks-contract.ts";
-import { reconcileTaskImages } from "./task-attachments-store.ts";
+import {
+  commitDraftImages,
+  draftImagesAvailable,
+  reconcileTaskImages,
+} from "./task-attachments-store.ts";
 
 type TaskSummary = Omit<Task, "description">;
 type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
@@ -175,14 +179,25 @@ export const createTask = async (
 ) => {
   const revision = crypto.randomUUID();
   const ids = JSON.stringify([...new Set(tagIds)]);
-  const [, , , , task] = await db.batch<TaskRow>([
+  const images = [...taskImageIds(description, id)];
+  const writes = await db.batch<TaskRow>([
     db
       .prepare(
         `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
          SELECT ?1, ?2, 'task', ?3, ?4, ?5, ?5 WHERE ${tagsAreAvailable("?6")}
+           AND ${draftImagesAvailable("?7", "?8", "?5")}
          ON CONFLICT DO NOTHING`,
       )
-      .bind(account, id, title, revision, now, ids),
+      .bind(
+        account,
+        id,
+        title,
+        revision,
+        now,
+        ids,
+        JSON.stringify(images),
+        author,
+      ),
     db
       .prepare(
         `INSERT INTO tasks (account_id, item_id, description, status, priority, due_on, author, assignee)
@@ -200,10 +215,11 @@ export const createTask = async (
         assignee,
       ),
     insertTags(db, account, id, revision, ids),
+    ...commitDraftImages(db, account, id, revision, images),
     recordTaskChange(db, account, id, revision),
     taskStatement(db, account, id),
   ]);
-  const row = task!.results[0];
+  const row = writes.at(-1)!.results[0];
   return {
     changed: row?.revision === revision,
     task: row ? decodeTask(row) : null,
@@ -253,6 +269,13 @@ export const updateTask = async (
              SELECT 1 FROM task_attachments
              WHERE account_id = ?1 AND task_id = ?2 AND id = requested.value
                AND state IN ('ready', 'staged')
+               AND (state = 'ready' OR object_id IS NULL OR (
+                 inline_delete_after > ?6 AND ?9 IN ('not-started', 'in-review')
+                 AND EXISTS (
+                   SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2
+                     AND status IN ('not-started', 'in-review')
+                 )
+               ))
            )
          )`,
       )
@@ -265,6 +288,7 @@ export const updateTask = async (
         now,
         tagIds,
         JSON.stringify(added),
+        input.status,
       ),
     db
       .prepare(
@@ -285,7 +309,7 @@ export const updateTask = async (
       ),
     deleteTags(db, account, id, revision),
     insertTags(db, account, id, revision, tagIds),
-    ...reconcileTaskImages(db, account, id, revision, linked, unlinked, now),
+    ...reconcileTaskImages(db, account, id, revision, added, unlinked, now),
     recordTaskChange(db, account, id, revision),
     taskStatement(db, account, id),
   ]);

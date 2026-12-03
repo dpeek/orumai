@@ -75,6 +75,7 @@ import { Tag, tagApi, tagsApi, tagsChanged } from "../items-contract.ts";
 import {
   TaskAttachment,
   taskAttachmentApi,
+  taskAttachmentLimit,
   taskAttachmentsApi,
 } from "../task-attachment-contract.ts";
 import { latestTaskDeploymentPath } from "../task-run-contract.ts";
@@ -6247,6 +6248,7 @@ it("finds older archived replies and cites scoped mail in a task without marking
     "get_mail_thread",
     "search_mail",
     "update_task",
+    "upload_task_screenshot",
   ]);
   expect(await listGrants()).toHaveLength(2);
   const tool = async (name: string, args: object) => {
@@ -7109,6 +7111,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     "list_tasks",
     "save_link",
     "update_task",
+    "upload_task_screenshot",
   ]);
   const read = (await connect([tasksReadScope])).access_token;
   const write = (await connect([tasksWriteScope])).access_token;
@@ -7123,6 +7126,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     "create_task",
     "delete_task",
     "update_task",
+    "upload_task_screenshot",
   ]);
   expect(
     (await useTool(read, "create_task", { title: "Restricted" })).error,
@@ -7378,6 +7382,317 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   });
   expect(unknownTag.result?.isError).toBe(true);
   expect(sqlite.query("SELECT id FROM items").all()).toHaveLength(2);
+});
+
+it("stages and publishes inline screenshots through scoped task MCP calls", async () => {
+  using sqlite = new Database(":memory:");
+  const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+  const fixture = await setupMcp(sqlite, {
+    ...productionBindings,
+    FILE_UPLOADS: {
+      put: async (key: string, bytes: Uint8Array<ArrayBuffer>) => {
+        if (objects.has(key)) return null;
+        objects.set(key, bytes);
+        return { size: bytes.byteLength };
+      },
+      get: async (key: string) => {
+        const bytes = objects.get(key);
+        return bytes ? { arrayBuffer: async () => bytes.buffer } : null;
+      },
+    } as unknown as WorkerEnv["FILE_UPLOADS"],
+  });
+  const { connect, useTool } = fixture;
+  const access = (await connect([tasksReadScope, tasksWriteScope]))
+    .access_token;
+  const read = (await connect([tasksReadScope])).access_token;
+  const tool = async <A>(name: string, args: object) => {
+    const { result, error } = await useTool(access, name, args);
+    expect(error).toBeUndefined();
+    expect(result?.isError, JSON.stringify(result?.content)).toBeFalsy();
+    return result!.structuredContent as A;
+  };
+  const fails = async (name: string, args: object, message: string) => {
+    expect((await useTool(access, name, args)).result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining(message) }],
+    });
+  };
+  const get = async (id: string) =>
+    (
+      await tool<{ task: Task & { attachments: TaskAttachment[] } }>(
+        "get_task",
+        { id },
+      )
+    ).task;
+  const save = (args: { revision: string } & Record<string, unknown>) =>
+    tool<Pick<Task, "id" | "revision">>("update_task", args);
+  const png = Uint8Array.fromBase64(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAwsAAAAASUVORK5CYII=",
+  );
+  const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+  const requestId = crypto.randomUUID();
+  const first = {
+    target: { mode: "new", requestId },
+    attachmentId: crypto.randomUUID(),
+    filename: "capture.png",
+    altText: "Panel [open] & settings",
+    base64: png.toBase64(),
+  };
+  const upload = (args: object) =>
+    tool<{ attachment: TaskAttachment; markdown: string; expiresAt: number }>(
+      "upload_task_screenshot",
+      args,
+    );
+  expect(
+    (await useTool(read, "upload_task_screenshot", first)).error,
+  ).toBeDefined();
+  const existingTarget = { mode: "existing", taskId: requestId };
+  await fails(
+    "upload_task_screenshot",
+    { ...first, target: existingTarget },
+    "Task not found",
+  );
+  expect(objects.size).toBe(0);
+  await fails(
+    "upload_task_screenshot",
+    { ...first, base64: "data:image/png;base64,AAAA" },
+    "padded standard base64",
+  );
+  await fails(
+    "upload_task_screenshot",
+    { ...first, base64: "AAAA" },
+    "PNG or JPEG",
+  );
+  const oversized = new Uint8Array(taskAttachmentLimit + 1);
+  oversized.set(png);
+  await fails(
+    "upload_task_screenshot",
+    { ...first, base64: oversized.toBase64() },
+    "5 MiB",
+  );
+  const tooLarge = await fixture.request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${access}`,
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2025-06-18",
+    },
+    body: " ".repeat(7 * 1024 * 1024),
+  });
+  expect(tooLarge.status).toBe(413);
+  expect(objects.size).toBe(0);
+
+  const one = await upload(first);
+  expect(one).toMatchObject({
+    attachment: {
+      id: first.attachmentId,
+      mediaType: "image/png",
+      size: png.byteLength,
+    },
+    expiresAt: one.attachment.createdAt + 3_600_000,
+  });
+  expect(await upload(first)).toEqual(one);
+  const changed = png.slice();
+  changed[changed.length - 1] = changed.at(-1)! ^ 1;
+  await fails(
+    "upload_task_screenshot",
+    { ...first, base64: changed.toBase64() },
+    "different bytes",
+  );
+  const two = await upload({
+    ...first,
+    attachmentId: crypto.randomUUID(),
+    filename: "result.jpg",
+    altText: "Checklist result",
+    base64: jpeg.toBase64(),
+  });
+  expect(objects.size).toBe(2);
+  await fails("get_task", { id: requestId }, "Task not found");
+  await fails(
+    "get_task_attachment",
+    { taskId: requestId, attachmentId: one.attachment.id },
+    "Screenshot not found",
+  );
+
+  const otherId = crypto.randomUUID();
+  const other = await tool<Pick<Task, "id" | "revision">>("create_task", {
+    requestId: otherId,
+    title: "Other",
+  });
+  await fails(
+    "update_task",
+    { id: otherId, revision: other.revision, description: one.markdown },
+    "staged for this task",
+  );
+  await fails(
+    "create_task",
+    { requestId: otherId, title: "Other", description: one.markdown },
+    "staged for this task",
+  );
+  expect(await get(otherId)).toMatchObject({
+    description: "",
+    revision: other.revision,
+    attachments: [],
+  });
+
+  const invitation = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await fixture.call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = fixture.cookies(
+    await fixture.signIn(pilotPassword, pilotEmail),
+  );
+  const foreign = (await connect([tasksReadScope, tasksWriteScope], pilot))
+    .access_token;
+  const foreignCall = (name: string, args: object) =>
+    useTool(foreign, name, args);
+  expect(
+    (
+      await foreignCall("create_task", {
+        requestId,
+        title: "Cannot claim foreign screenshots",
+        description: one.markdown,
+      })
+    ).result?.isError,
+  ).toBe(true);
+
+  const description = [
+    "Before",
+    one.markdown,
+    "After",
+    "- [x] Checked",
+    two.markdown,
+  ].join("\n\n");
+  const creation = {
+    title: "Inline screenshot proposal",
+    requestId,
+    description,
+    status: "in-review",
+  };
+  const receipt = await tool("create_task", creation);
+  expect(await tool("create_task", creation)).toEqual(receipt);
+  expect(await upload(first)).toEqual(one);
+  const original = await get(requestId);
+  expect(original).toMatchObject({
+    description,
+    status: "in-review",
+    assignee: "owner",
+  });
+  expect(original.attachments).toEqual(
+    expect.arrayContaining([one.attachment, two.attachment]),
+  );
+  expect(original.attachments).toHaveLength(2);
+  expect(
+    await tool("list_tasks", { query: creation.title, status: "not-started" }),
+  ).toMatchObject({ tasks: [] });
+  for (const [attachment, bytes] of [
+    [one.attachment, png],
+    [two.attachment, jpeg],
+  ] as const) {
+    const image = await useTool(access, "get_task_attachment", {
+      taskId: requestId,
+      attachmentId: attachment.id,
+    });
+    expect(image.result?.content).toEqual([
+      { type: "image", mimeType: attachment.mediaType, data: bytes.toBase64() },
+    ]);
+  }
+  expect(
+    (
+      await foreignCall("upload_task_screenshot", {
+        ...first,
+        target: existingTarget,
+        attachmentId: crypto.randomUUID(),
+      })
+    ).result?.isError,
+  ).toBe(true);
+  expect(
+    (
+      await foreignCall("update_task", {
+        id: requestId,
+        revision: original.revision,
+        description: "Foreign edit",
+      })
+    ).result?.isError,
+  ).toBe(true);
+  expect(await get(requestId)).toEqual(original);
+  expect(objects.size).toBe(2);
+
+  const existing = {
+    ...first,
+    target: existingTarget,
+    attachmentId: crypto.randomUUID(),
+  };
+  const three = await upload(existing);
+  expect((await get(requestId)).attachments).toEqual(original.attachments);
+  const review = await save({
+    id: requestId,
+    revision: original.revision,
+    description: description + "\n\nReviewer text",
+  });
+  const newDescription = description + "\n\n" + three.markdown;
+  await fails(
+    "update_task",
+    { id: requestId, revision: original.revision, description: newDescription },
+    "latest revision",
+  );
+  const latest = await get(requestId);
+  expect(latest.revision).toBe(review.revision);
+  await save({
+    id: requestId,
+    revision: latest.revision,
+    description: latest.description + "\n\n" + three.markdown,
+  });
+  expect(await upload(existing)).toEqual(three);
+  const merged = await get(requestId);
+  expect(merged).toMatchObject({
+    description: latest.description + "\n\n" + three.markdown,
+    assignee: original.assignee,
+    status: "in-review",
+    attachments: expect.arrayContaining([
+      one.attachment,
+      two.attachment,
+      three.attachment,
+    ]),
+  });
+
+  const four = await upload({ ...existing, attachmentId: crypto.randomUUID() });
+  const progress = await save({
+    id: requestId,
+    revision: merged.revision,
+    status: "in-progress",
+  });
+  await fails(
+    "update_task",
+    {
+      id: requestId,
+      revision: progress.revision,
+      description: merged.description + "\n\n" + four.markdown,
+    },
+    "Not started and In review",
+  );
+  await fails(
+    "upload_task_screenshot",
+    { ...existing, attachmentId: crypto.randomUUID() },
+    "unavailable for staging",
+  );
+  expect(await get(requestId)).toMatchObject({
+    ...merged,
+    revision: progress.revision,
+    status: "in-progress",
+    updatedAt: expect.any(Number),
+  });
 });
 
 it("publishes committed task changes and lets the browser recover a missed signal", async () => {

@@ -452,7 +452,45 @@ codex mcp login orumai --scopes links:read,tasks:read
 
 `tasks:read` exposes `list_tasks`, `get_task`, `get_task_attachment`, and `list_tags`. The task list defaults to active tasks and supports title, status, priority, tag ID, and due-date filters. `get_task` returns the Markdown description and screenshot metadata. Pass the task ID and attachment ID to `get_task_attachment` to view the screenshot as a native MCP image. Both list tools return `nextOffset` for paging.
 
-`tasks:write` exposes `create_task`, `update_task`, `delete_task`, and `create_tag`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Use `addTagIds` or `removeTagIds` to change its tags. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
+`tasks:write` exposes `create_task`, `update_task`, `delete_task`, `create_tag`, and `upload_task_screenshot`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Use `addTagIds` or `removeTagIds` to change its tags. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
+
+### Inline task screenshots
+
+`upload_task_screenshot` stages one PNG or JPEG of up to 5 MiB. Send the local bytes as standard padded base64 in `base64`, together with `attachmentId` (a UUID), `filename`, `altText`, and a `target` of either `{ mode: "new", requestId }` or `{ mode: "existing", taskId }`. The tool returns `attachment`, `expiresAt` in Unix milliseconds, and a ready-to-paste `markdown` image block. Staging expires after one hour. Retry an upload with the same target, attachment ID, filename, and bytes. If it has expired, stage it with a fresh attachment ID and use the new block.
+
+From Codex, capture the files with Agent Browser and run the local Bun helper from the repository root. Open the approval link it prints and connect with your Orumai account. Pass `--origin` for a local stack. The helper reads and encodes the files in memory, sends structured `tools/call` requests over Streamable HTTP, and prints one metadata receipt per file.
+
+```sh
+bun run agent-browser screenshot /tmp/overview.png
+# Navigate to the view that shows the checklist result.
+bun run agent-browser screenshot /tmp/checklist.png
+
+request_id=$(bun -p 'crypto.randomUUID()')
+overview_id=$(bun -p 'crypto.randomUUID()')
+checklist_id=$(bun -p 'crypto.randomUUID()')
+bun --no-env-file scripts/upload-task-screenshots.ts --request-id "$request_id" -- \
+  /tmp/overview.png "$overview_id" "Desktop overview" \
+  /tmp/checklist.png "$checklist_id" "Checklist result"
+```
+
+For a new proposal, pass the same `requestId`, the title, the finished description, and `status: "in-review"` to `create_task`. For example, use the two receipts to place the images on either side of the checklist.
+
+```js
+const description = [
+  "The overview shows the new layout.",
+  overview.markdown,
+  "Check the review controls at the bottom of the page.",
+  "- [x] Confirm the checklist is visible",
+  checklist.markdown,
+].join("\n\n");
+// create_task({ requestId, title: "Review the updated layout", status: "in-review", description })
+```
+
+The first image appears between the paragraphs and the second follows the checklist. If an upload fails, retry it or omit its block to submit the text. If the create response is lost, retry `create_task` with the same request ID.
+
+For an existing Not started or In review task, use `--task-id` in the helper or `target: { mode: "existing", taskId }` in the tool. Stage the screenshots first, then call `get_task` and insert the returned blocks into its latest description. Send `id`, `revision`, and the revised `description` in one `update_task`. Omit `status` and `assignee` to preserve them. On a revision conflict, reread `get_task`, merge your image blocks into the current text, and retry with its new revision. If the task moves to In progress, the staged screenshots cannot be added while it has that status.
+
+### Other MCP tools
 
 Files requires an explicit `files:read` grant. Request it with `codex mcp login orumai --scopes files:read`, approve access, and start a new Codex session. Include any other scopes you want to use on the same connection.
 

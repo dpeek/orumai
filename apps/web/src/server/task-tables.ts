@@ -89,6 +89,8 @@ export const taskAttachments = sqliteTable(
     createdAt: integer("created_at").notNull(),
     state: text({ enum: ["pending", "staged", "ready", "removed"] }).notNull(),
     inlineDeleteAfter: integer("inline_delete_after"),
+    objectId: text("object_id"),
+    sha256: text(),
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.taskId, table.id] }),
@@ -97,6 +99,29 @@ export const taskAttachments = sqliteTable(
       foreignColumns: [tasks.accountId, tasks.itemId],
     }).onDelete("cascade"),
     index("task_attachments_cleanup").on(table.state, table.createdAt),
+  ],
+);
+
+export const taskAttachmentDrafts = sqliteTable(
+  "task_attachment_drafts",
+  {
+    accountId: text("account_id").notNull(),
+    taskId: text("task_id").notNull(),
+    id: text().notNull(),
+    name: text().notNull(),
+    mediaType: text("media_type")
+      .$type<TaskAttachment["mediaType"]>()
+      .notNull(),
+    size: integer().notNull(),
+    createdAt: integer("created_at").notNull(),
+    state: text({ enum: ["pending", "staged", "removed"] }).notNull(),
+    objectId: text("object_id").notNull(),
+    sha256: text().notNull(),
+    author: text({ enum: workspaceActorKinds }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.taskId, table.id] }),
+    index("task_attachment_drafts_cleanup").on(table.createdAt),
   ],
 );
 

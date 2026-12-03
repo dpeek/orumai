@@ -1,16 +1,55 @@
-import { taskAttachmentsApi } from "./task-attachment-contract.ts";
+import { Schema } from "effect";
+import { ItemId } from "./items-contract.ts";
+import {
+  taskAttachmentApi,
+  taskAttachmentsApi,
+} from "./task-attachment-contract.ts";
 import {
   markdownImageBlock,
   markdownImageId,
   markdownImageIds,
+  markdownImageUrls,
   parseMarkdown,
+  serializeImageBlock,
 } from "./markdown-images.ts";
+import { tasksApi } from "./tasks-contract.ts";
 
 export const taskImageId = (taskId: string, url: string) =>
   markdownImageId(taskAttachmentsApi(taskId), url);
 
 export const taskImageIds = (markdown: string, taskId: string) =>
-  markdownImageIds(markdown, taskAttachmentsApi(taskId));
+  markdownImageIds(markdown, taskAttachmentsApi(taskId), true);
+
+export const taskScreenshotMarkdown = (
+  taskId: string,
+  id: string,
+  alt: string,
+) =>
+  serializeImageBlock({
+    type: "image",
+    url: taskAttachmentApi(taskId, id),
+    alt,
+  });
+
+export const hasNewForeignTaskImages = (
+  markdown: string,
+  taskId: string,
+  previous = "",
+) => {
+  const old = markdownImageUrls(previous);
+  for (const url of markdownImageUrls(markdown)) {
+    if (!url.startsWith(`${tasksApi}/`) || old.has(url)) continue;
+    const [other, , attachment] = url.slice(tasksApi.length + 1).split("/");
+    if (
+      other !== taskId &&
+      Schema.is(ItemId)(other) &&
+      Schema.is(ItemId)(attachment) &&
+      url === taskAttachmentApi(other, attachment)
+    )
+      return true;
+  }
+  return false;
+};
 
 export const omitTaskImageBlocks = (
   markdown: string,

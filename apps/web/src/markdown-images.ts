@@ -1,7 +1,8 @@
 import { Schema } from "effect";
-import type { RootContent } from "mdast";
+import type { Image, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
+import { toMarkdown } from "mdast-util-to-markdown";
 import { gfm } from "micromark-extension-gfm";
 import { ItemId } from "./items-contract.ts";
 
@@ -26,16 +27,49 @@ export const markdownImageBlock = (block: RootContent, collection: string) => {
   return id ? { id, image } : null;
 };
 
-export const markdownImageIds = (markdown: string, collection: string) => {
-  const ids = new Set<string>();
+export const serializeImageBlock = (image: Image) =>
+  toMarkdown({ type: "paragraph", children: [image] }).trimEnd();
+
+export const markdownImageUrls = (
+  markdown: string,
+  includeReferences = true,
+) => {
+  const urls = new Set<string>();
+  if (!markdown.includes("![")) return urls;
+  const references = new Set<string>();
+  const definitions = new Map<string, string>();
   const visit = (node: ReturnType<typeof parseMarkdown> | RootContent) => {
     if (node.type === "image") {
-      const id = markdownImageId(collection, node.url);
-      if (id) ids.add(id);
+      urls.add(node.url);
+    } else if (includeReferences && node.type === "imageReference") {
+      references.add(node.identifier);
+    } else if (
+      includeReferences &&
+      node.type === "definition" &&
+      !definitions.has(node.identifier)
+    ) {
+      definitions.set(node.identifier, node.url);
     } else if ("children" in node) {
       for (const child of node.children) visit(child);
     }
   };
-  if (markdown.includes("![")) visit(parseMarkdown(markdown));
+  visit(parseMarkdown(markdown));
+  for (const reference of references) {
+    const url = definitions.get(reference);
+    if (url !== undefined) urls.add(url);
+  }
+  return urls;
+};
+
+export const markdownImageIds = (
+  markdown: string,
+  collection: string,
+  includeReferences = false,
+) => {
+  const ids = new Set<string>();
+  for (const url of markdownImageUrls(markdown, includeReferences)) {
+    const id = markdownImageId(collection, url);
+    if (id) ids.add(id);
+  }
   return ids;
 };

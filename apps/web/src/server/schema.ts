@@ -77,6 +77,7 @@ export { items, itemTags, tags } from "./item-tables.ts";
 export {
   deletedTaskAttachments,
   tasks,
+  taskAttachmentDrafts,
   taskAttachments,
   taskChanges,
   taskRuns,

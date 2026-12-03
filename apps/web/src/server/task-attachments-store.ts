@@ -3,6 +3,7 @@ import {
   type TaskAttachment,
   taskAttachmentObjectKey,
 } from "../task-attachment-contract.ts";
+import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed } from "./items-store.ts";
 
 const columns =
@@ -35,12 +36,13 @@ const getAttachment = (
 ) =>
   db
     .prepare(
-      `SELECT ${columns} FROM task_attachments
+      `SELECT ${columns}, object_id AS objectId FROM task_attachments
        WHERE account_id = ? AND task_id = ? AND id = ?
-         AND (state = 'staged' OR (state = 'ready' AND inline_delete_after IS NULL))`,
+         AND ((state = 'staged' AND object_id IS NULL)
+           OR (state = 'ready' AND inline_delete_after IS NULL))`,
     )
     .bind(account, taskId, id)
-    .first<TaskAttachment>();
+    .first<TaskAttachment & { objectId: string | null }>();
 
 export const readTaskAttachment = async (
   db: D1Database,
@@ -49,9 +51,12 @@ export const readTaskAttachment = async (
   taskId: string,
   id: string,
 ) => {
-  const attachment = await getAttachment(db, account, taskId, id);
-  if (!attachment) return null;
-  const object = await bucket.get(taskAttachmentObjectKey(account, taskId, id));
+  const stored = await getAttachment(db, account, taskId, id);
+  if (!stored) return null;
+  const { objectId, ...attachment } = stored;
+  const object = await bucket.get(
+    taskAttachmentObjectKey(account, taskId, objectId ?? id),
+  );
   if (!object) return null;
   return { attachment, object };
 };
@@ -91,20 +96,21 @@ export const createTaskAttachment = async (
   if (!reserved) {
     const existing = await db
       .prepare(
-        `SELECT ${columns}, state FROM task_attachments
+        `SELECT ${columns}, state, object_id AS objectId FROM task_attachments
          WHERE account_id = ? AND task_id = ? AND id = ?`,
       )
       .bind(account, taskId, id)
-      .first<TaskAttachment & { state: string }>();
+      .first<TaskAttachment & { state: string; objectId: string | null }>();
     if (!existing || existing.state === "removed") return null;
     if (
+      existing.objectId !== null ||
       existing.name !== metadata.name ||
       existing.mediaType !== metadata.mediaType ||
       existing.size !== size
     )
       throw new Error("Screenshot ID already in use.");
     if (existing.state === "ready" || existing.state === "staged")
-      return getAttachment(db, account, taskId, id);
+      return readWebAttachmentMetadata(db, account, taskId, id);
   }
 
   const key = taskAttachmentObjectKey(account, taskId, id);
@@ -121,17 +127,210 @@ export const createTaskAttachment = async (
         `UPDATE task_attachments
          SET state = CASE WHEN inline_delete_after IS NULL THEN 'ready' ELSE 'staged' END
          WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'pending'
+           AND object_id IS NULL
          RETURNING ${columns}`,
       )
       .bind(account, taskId, id)
       .first<TaskAttachment>();
     if (saved) return saved;
   } catch (error) {
-    const saved = await getAttachment(db, account, taskId, id);
+    const saved = await readWebAttachmentMetadata(db, account, taskId, id);
     if (saved) return saved;
     throw error;
   }
-  return getAttachment(db, account, taskId, id);
+  return readWebAttachmentMetadata(db, account, taskId, id);
+};
+
+const readWebAttachmentMetadata = async (
+  db: D1Database,
+  account: string,
+  taskId: string,
+  id: string,
+) => {
+  const stored = await getAttachment(db, account, taskId, id);
+  if (!stored || stored.objectId !== null) return null;
+  const { objectId: _, ...attachment } = stored;
+  return attachment;
+};
+
+export type ScreenshotTarget =
+  { mode: "existing"; taskId: string } | { mode: "new"; requestId: string };
+
+type ScreenshotReservation = TaskAttachment & {
+  state: "pending" | "staged" | "ready" | "removed";
+  objectId: string | null;
+  sha256: string | null;
+};
+const screenshotColumns = `${columns}, state, object_id AS objectId, sha256`;
+
+export const stageTaskScreenshot = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  { accountId: account, kind: author }: WorkspaceActor,
+  target: ScreenshotTarget,
+  { id, name, mediaType }: Pick<TaskAttachment, "id" | "name" | "mediaType">,
+  bytes: Uint8Array<ArrayBuffer>,
+  now: number,
+) => {
+  const draft = target.mode === "new";
+  const table = draft ? "task_attachment_drafts" : "task_attachments";
+  const taskId = target.mode === "new" ? target.requestId : target.taskId;
+  const size = bytes.byteLength;
+  const sha256 = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes),
+  ).toHex();
+  const objectId = crypto.randomUUID();
+  const reserve = draft
+    ? `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10
+       WHERE NOT EXISTS (SELECT 1 FROM items WHERE account_id = ?1 AND id = ?2)`
+    : `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10
+       FROM tasks WHERE account_id = ?1 AND item_id = ?2
+         AND status IN ('not-started', 'in-review')`;
+  const readReservation = () =>
+    db
+      .prepare(
+        `SELECT ${screenshotColumns} FROM ${table}
+         WHERE account_id = ?1 AND task_id = ?2 AND id = ?3 ${draft ? "AND author = ?4" : ""}`,
+      )
+      .bind(...(draft ? [account, taskId, id, author] : [account, taskId, id]))
+      .first<ScreenshotReservation>();
+  const readCommittedDraft = () =>
+    db
+      .prepare(
+        `SELECT ${screenshotColumns} FROM task_attachments
+         WHERE account_id = ?1 AND task_id = ?2 AND id = ?3
+           AND state = 'ready' AND object_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2 AND author = ?4)`,
+      )
+      .bind(account, taskId, id, author)
+      .first<ScreenshotReservation>();
+  const reservation =
+    (await db
+      .prepare(
+        `INSERT INTO ${table}
+           (account_id, task_id, id, name, media_type, size, created_at, state,
+            object_id, sha256, ${draft ? "author" : "inline_delete_after"})
+         ${reserve}
+         ON CONFLICT DO NOTHING
+         RETURNING ${screenshotColumns}`,
+      )
+      .bind(
+        account,
+        taskId,
+        id,
+        name,
+        mediaType,
+        size,
+        now,
+        objectId,
+        sha256,
+        draft ? author : now + pendingLifetime,
+      )
+      .first<ScreenshotReservation>()) ??
+    (await readReservation()) ??
+    (draft ? await readCommittedDraft() : null);
+  if (!reservation) return { status: "unavailable" } as const;
+  const reservedObjectId = reservation.objectId;
+  if (
+    !reservedObjectId ||
+    reservation.sha256 !== sha256 ||
+    reservation.name !== name
+  )
+    return { status: "conflict" } as const;
+  const expiresAt = reservation.createdAt + pendingLifetime;
+  if (
+    reservation.state === "removed" ||
+    (reservation.state !== "ready" && expiresAt <= now)
+  )
+    return { status: "expired" } as const;
+
+  if (reservation.state === "pending") {
+    // A conditional put recovers a lost response without replacing the blob.
+    // A separate object ID keeps a delayed collector away from a new upload.
+    await bucket.put(
+      taskAttachmentObjectKey(account, taskId, reservedObjectId),
+      bytes,
+      {
+        onlyIf: { etagDoesNotMatch: "*" },
+        httpMetadata: { contentType: mediaType },
+        sha256,
+      },
+    );
+    const finalized = await db
+      .prepare(
+        `UPDATE ${table} SET state = CASE WHEN state = 'pending' THEN 'staged' ELSE state END
+         WHERE account_id = ? AND task_id = ? AND id = ? AND object_id = ?
+           AND state IN ('pending', 'staged', 'ready')
+         RETURNING id`,
+      )
+      .bind(account, taskId, id, reservedObjectId)
+      .first<{ id: string }>();
+    if (!finalized) {
+      if (
+        !draft ||
+        (await readCommittedDraft())?.objectId !== reservedObjectId
+      ) {
+        // A collector may have retired the reservation while the put was in
+        // flight. Queue the unique key again so a late object is collected.
+        await db
+          .prepare(
+            `INSERT INTO deleted_task_attachments (account_id, task_id, id, delete_after)
+           VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+          )
+          .bind(account, taskId, reservedObjectId, expiresAt)
+          .run();
+        return { status: "unavailable" } as const;
+      }
+    }
+  }
+  const attachment = {
+    id,
+    name,
+    mediaType,
+    size,
+    createdAt: reservation.createdAt,
+  };
+  return { status: "staged", attachment, expiresAt } as const;
+};
+
+export const draftImagesAvailable = (
+  ids: string,
+  author: string,
+  now: string,
+) =>
+  `NOT EXISTS (
+    SELECT 1 FROM json_each(${ids}) requested
+    WHERE NOT EXISTS (
+      SELECT 1 FROM task_attachment_drafts
+      WHERE account_id = ?1 AND task_id = ?2 AND id = requested.value
+        AND author = ${author} AND state = 'staged' AND created_at > ${now} - ${pendingLifetime}
+    )
+  )`;
+
+export const commitDraftImages = (
+  db: D1Database,
+  account: string,
+  taskId: string,
+  revision: string,
+  images: readonly string[],
+) => {
+  if (!images.length) return [];
+  const selected = `account_id = ?1 AND task_id = ?2 AND ${claimed}
+    AND id IN (SELECT value FROM json_each(?4))`;
+  const args = [account, taskId, revision, JSON.stringify(images)];
+  return [
+    db
+      .prepare(
+        `INSERT INTO task_attachments
+         (account_id, task_id, id, name, media_type, size, created_at, state, object_id, sha256)
+       SELECT account_id, task_id, id, name, media_type, size, created_at, 'ready', object_id, sha256
+       FROM task_attachment_drafts WHERE ${selected}`,
+      )
+      .bind(...args),
+    db
+      .prepare(`DELETE FROM task_attachment_drafts WHERE ${selected}`)
+      .bind(...args),
+  ];
 };
 
 // Claim these changes in the same batch as the description write. An unsaved
@@ -141,11 +340,11 @@ export const reconcileTaskImages = (
   account: string,
   taskId: string,
   revision: string,
-  linked: ReadonlySet<string>,
+  added: readonly string[],
   unlinked: readonly string[],
   now: number,
 ) => [
-  ...(linked.size
+  ...(added.length
     ? [
         db
           .prepare(
@@ -154,7 +353,7 @@ export const reconcileTaskImages = (
        AND state IN ('ready', 'staged') AND inline_delete_after IS NOT NULL
        AND id IN (SELECT value FROM json_each(?4))`,
           )
-          .bind(account, taskId, revision, JSON.stringify([...linked])),
+          .bind(account, taskId, revision, JSON.stringify(added)),
       ]
     : []),
   ...(unlinked.length
@@ -193,16 +392,19 @@ export const removeTaskAttachment = (
 
 const deleteRemoved = (
   db: D1Database,
+  table: "task_attachments" | "task_attachment_drafts",
   account: string,
   taskId: string,
   id: string,
+  objectId: string,
 ) =>
   db
     .prepare(
-      `DELETE FROM task_attachments
-       WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'removed'`,
+      `DELETE FROM ${table}
+       WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'removed'
+         AND COALESCE(object_id, id) = ?`,
     )
-    .bind(account, taskId, id);
+    .bind(account, taskId, id, objectId);
 
 export const purgeTaskAttachment = async (
   db: D1Database,
@@ -211,37 +413,61 @@ export const purgeTaskAttachment = async (
   taskId: string,
   id: string,
 ) => {
-  await bucket.delete(taskAttachmentObjectKey(account, taskId, id));
-  await deleteRemoved(db, account, taskId, id).run();
+  const row = await db
+    .prepare(
+      `SELECT COALESCE(object_id, id) AS objectId FROM task_attachments
+     WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'removed'`,
+    )
+    .bind(account, taskId, id)
+    .first<{ objectId: string }>();
+  if (!row) return;
+  await bucket.delete(taskAttachmentObjectKey(account, taskId, row.objectId));
+  await deleteRemoved(
+    db,
+    "task_attachments",
+    account,
+    taskId,
+    id,
+    row.objectId,
+  ).run();
 };
 
 const collectRemovedAttachments = async (
   db: D1Database,
   bucket: R2Bucket,
   now: number,
+  table: "task_attachments" | "task_attachment_drafts",
 ) => {
+  const due =
+    table === "task_attachment_drafts"
+      ? "created_at <= ?"
+      : `(state = 'pending' AND created_at <= ?)
+       OR (state IN ('ready', 'staged') AND inline_delete_after <= ?)`;
   const { results } = await db
     .prepare(
-      `UPDATE task_attachments SET state = 'removed'
+      `UPDATE ${table} SET state = 'removed'
        WHERE (account_id, task_id, id) IN (
-         SELECT account_id, task_id, id FROM task_attachments
-         WHERE state = 'removed' OR (state = 'pending' AND created_at <= ?)
-            OR (state IN ('ready', 'staged') AND inline_delete_after <= ?)
+         SELECT account_id, task_id, id FROM ${table}
+         WHERE state = 'removed' OR ${due}
          ORDER BY created_at, id LIMIT 100
        )
-       RETURNING account_id AS account, task_id AS taskId, id`,
+       RETURNING account_id AS account, task_id AS taskId, id, COALESCE(object_id, id) AS objectId`,
     )
-    .bind(now - pendingLifetime, now)
-    .all<{ account: string; taskId: string; id: string }>();
+    .bind(
+      ...(table === "task_attachment_drafts"
+        ? [now - pendingLifetime]
+        : [now - pendingLifetime, now]),
+    )
+    .all<{ account: string; taskId: string; id: string; objectId: string }>();
   if (!results.length) return;
   await bucket.delete(
-    results.map(({ account, taskId, id }) =>
-      taskAttachmentObjectKey(account, taskId, id),
+    results.map(({ account, taskId, objectId }) =>
+      taskAttachmentObjectKey(account, taskId, objectId),
     ),
   );
   await db.batch(
-    results.map(({ account, taskId, id }) =>
-      deleteRemoved(db, account, taskId, id),
+    results.map(({ account, taskId, id, objectId }) =>
+      deleteRemoved(db, table, account, taskId, id, objectId),
     ),
   );
 };
@@ -283,6 +509,7 @@ export const collectTaskAttachments = (
   now = Date.now(),
 ) =>
   Promise.all([
-    collectRemovedAttachments(db, bucket, now),
+    collectRemovedAttachments(db, bucket, now, "task_attachments"),
+    collectRemovedAttachments(db, bucket, now, "task_attachment_drafts"),
     collectDeletedTaskAttachments(db, bucket, now),
   ]);

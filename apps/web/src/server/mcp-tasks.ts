@@ -1,8 +1,19 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
+import { detectFilePreviewType } from "../file-preview-type.ts";
+import { FileName } from "../files-contract.ts";
 import { ItemId, Tag, TagCreate, tagsChanged } from "../items-contract.ts";
-import { TaskAttachment } from "../task-attachment-contract.ts";
+import {
+  TaskAttachment,
+  TaskAttachmentMediaType,
+  taskAttachmentLimit,
+  taskAttachmentLimitMiB,
+} from "../task-attachment-contract.ts";
+import {
+  hasNewForeignTaskImages,
+  taskScreenshotMarkdown,
+} from "../task-image-markdown.ts";
 import {
   TaskRunClaim,
   TaskRunClaimReceipt,
@@ -41,6 +52,7 @@ import {
 import {
   listTaskAttachments,
   readTaskAttachment,
+  stageTaskScreenshot,
 } from "./task-attachments-store.ts";
 import { claimTaskRun, updateTaskRun } from "./task-runs-store.ts";
 
@@ -77,6 +89,27 @@ const TaskPage = Schema.Struct({
 });
 const TaskId = Schema.Struct({ id: ItemId });
 const AttachmentInput = Schema.Struct({ taskId: ItemId, attachmentId: ItemId });
+const ScreenshotUpload = Schema.Struct({
+  target: Schema.Union([
+    Schema.Struct({ mode: Schema.Literal("existing"), taskId: ItemId }),
+    Schema.Struct({ mode: Schema.Literal("new"), requestId: ItemId }),
+  ]),
+  attachmentId: ItemId,
+  filename: FileName,
+  altText: Schema.NonEmptyString.check(
+    Schema.isMaxLength(500),
+    Schema.isPattern(/^[^\p{Cc}]+$/u),
+  ),
+  base64: Schema.String,
+});
+const ScreenshotReceipt = Schema.Struct({
+  attachment: TaskAttachment,
+  expiresAt: Schema.Number,
+  markdown: Schema.String,
+});
+const screenshotBase64Limit = Math.ceil(taskAttachmentLimit / 3) * 4;
+// Allow space for the JSON-RPC envelope, UUIDs, and escaped filename and alt.
+export const screenshotMcpBodyLimit = screenshotBase64Limit + 16 * 1024;
 const TaskResult = Schema.Struct({ task: TaskLink });
 const TaskReceipt = Schema.Struct({
   id: ItemId,
@@ -275,11 +308,92 @@ export const registerTaskTools = (
   }
   if (scopes.includes(WriteTasks)) {
     server.registerTool(
+      "upload_task_screenshot",
+      {
+        title: "Stage an inline task screenshot",
+        description: `Stage one PNG or JPEG of up to ${taskAttachmentLimitMiB} MiB. Read the screenshot file on the client and send its bytes as padded standard base64. Use target mode new with the UUID for create_task.requestId, or existing with the taskId of a Not started or In review task. Reuse attachmentId, filename and bytes for retries. Place each returned Markdown block between blank lines. For example, put the first screenshot between two paragraphs and a second one after a checklist. Save with create_task or update_task before expiresAt (Unix milliseconds).`,
+        inputSchema: standardSchema(ScreenshotUpload),
+        outputSchema: standardSchema(ScreenshotReceipt),
+        annotations: {
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      ({ target, attachmentId, filename, altText, base64 }) =>
+        runTool(
+          "Could not stage the screenshot. Retry with the same attachment ID.",
+          async () => {
+            const tooLarge = () =>
+              toolFailure(
+                `Choose an image up to ${taskAttachmentLimitMiB} MiB.`,
+              );
+            if (base64.length > screenshotBase64Limit) return tooLarge();
+            let bytes: Uint8Array<ArrayBuffer>;
+            try {
+              bytes = Uint8Array.fromBase64(base64, {
+                lastChunkHandling: "strict",
+              });
+            } catch {
+              return toolFailure(
+                "Send the image bytes as padded standard base64.",
+              );
+            }
+            if (bytes.byteLength > taskAttachmentLimit) return tooLarge();
+            const mediaType = detectFilePreviewType(bytes);
+            if (!Schema.is(TaskAttachmentMediaType)(mediaType))
+              return toolFailure("Choose a PNG or JPEG screenshot.");
+            const upload = await stageTaskScreenshot(
+              db,
+              bucket,
+              actor,
+              target,
+              {
+                id: attachmentId,
+                name: filename,
+                mediaType,
+              },
+              bytes,
+              Date.now(),
+            );
+            switch (upload.status) {
+              case "staged": {
+                const taskId =
+                  target.mode === "new" ? target.requestId : target.taskId;
+                return result({
+                  attachment: upload.attachment,
+                  expiresAt: upload.expiresAt,
+                  markdown: taskScreenshotMarkdown(
+                    taskId,
+                    attachmentId,
+                    altText,
+                  ),
+                });
+              }
+              case "conflict":
+                return toolFailure(
+                  "Screenshot ID already in use with different bytes or a different filename.",
+                );
+              case "expired":
+                return toolFailure(
+                  "Screenshot upload expired. Stage it again with a new attachment ID.",
+                );
+              case "unavailable":
+                return toolFailure(
+                  target.mode === "new"
+                    ? "Cannot stage for this request ID. Use an unused request ID for a new task."
+                    : "Task not found or unavailable for staging. Choose a Not started or In review task.",
+                );
+            }
+          },
+        ),
+    );
+    server.registerTool(
       "create_task",
       {
         title: "Create a task",
         description:
-          "Create a task with a title and optional Markdown description, status, priority, date-only dueOn (YYYY-MM-DD), and existing tag IDs. New tasks are assigned to their author and default to not-started. Reuse the same optional UUID requestId to retry this creation safely.",
+          "Create a task with a title and optional Markdown description, status, priority, date-only dueOn (YYYY-MM-DD), and existing tag IDs. New tasks are assigned to their author and default to not-started. For screenshots, stage them with upload_task_screenshot using the same requestId, then place the returned Markdown blocks where they belong and create once with the final status. Reuse the same UUID requestId to retry this creation safely.",
         inputSchema: standardSchema(CreateTask),
         outputSchema: standardSchema(TaskReceipt),
         annotations: {
@@ -290,17 +404,22 @@ export const registerTaskTools = (
       },
       ({ requestId, ...fields }) =>
         runTool("Could not create the task.", async () => {
+          const id = requestId ?? crypto.randomUUID();
+          if (hasNewForeignTaskImages(fields.description ?? "", id))
+            return toolFailure(
+              "Use screenshot blocks staged for this task's request ID.",
+            );
           const { task, changed } = await createTask(
             db,
             actor,
-            { ...fields, id: requestId ?? crypto.randomUUID() },
+            { ...fields, id },
             Date.now(),
           );
           if (changed) notifyItemChange(account, tasksChanged);
           return task
             ? receipt(task)
             : toolFailure(
-                "Could not create the task. Check the tag IDs and request ID.",
+                "Could not create the task. Check the tag IDs, request ID, and whether the screenshots are staged and unexpired.",
               );
         }),
     );
@@ -309,7 +428,7 @@ export const registerTaskTools = (
       {
         title: "Update a task",
         description:
-          "Edit only the supplied fields. Pass the current revision from list_tasks or get_task. Use owner or oru to assign the task, null to clear assignee, priority, or dueOn, and an empty string to clear the Markdown description. Set status to completed to complete a task or not-started to reopen it. Add or remove existing tag IDs without replacing other tags.",
+          "Edit only the supplied fields. For screenshots, stage them with upload_task_screenshot, then insert their Markdown into the description from get_task. Leave status and assignee out to preserve them. If the revision changed, read get_task again and merge your insertion into the latest description. Use owner or oru to assign, null to clear assignee, priority, or dueOn, and an empty string to clear the description. Set status to completed to complete a task or not-started to reopen it. Add or remove existing tag IDs without replacing other tags.",
         inputSchema: standardSchema(UpdateTask),
         outputSchema: standardSchema(TaskReceipt),
         annotations: {
@@ -323,6 +442,11 @@ export const registerTaskTools = (
           const task = await getTask(db, account, id);
           if (!task) return toolFailure("Task not found.");
           if (task.revision !== revision) return stale();
+          if (
+            fields.description !== undefined &&
+            hasNewForeignTaskImages(fields.description, id, task.description)
+          )
+            return toolFailure("Use screenshot blocks staged for this task.");
           if (
             !Object.keys(fields).length &&
             !addTagIds.length &&
@@ -351,7 +475,9 @@ export const registerTaskTools = (
             case "stale":
               return stale();
             case "unavailable":
-              return toolFailure("One or more tags or images are unavailable.");
+              return toolFailure(
+                "One or more tags or images are unavailable. Staged screenshots can be added before expiry to Not started and In review tasks.",
+              );
           }
         }),
     );

@@ -46,7 +46,11 @@ import {
   WriteTasks,
   mcpOAuth,
 } from "./mcp-oauth.ts";
-import { registerTaskRunnerTools, registerTaskTools } from "./mcp-tasks.ts";
+import {
+  registerTaskRunnerTools,
+  registerTaskTools,
+  screenshotMcpBodyLimit,
+} from "./mcp-tasks.ts";
 import { pageFields, result, standardSchema, toolFailure } from "./mcp-tool.ts";
 
 const ListOptions = Schema.Struct(pageFields);
@@ -278,12 +282,9 @@ export const mcpRoutes = (
             notifyLinks,
           ),
         {
-          maxRequestBodySize:
-            (access.scopes.includes(SendMail)
-              ? 256
-              : access.scopes.includes(WriteTasks)
-                ? 128
-                : 16) * 1024,
+          maxRequestBodySize: access.scopes.includes(WriteTasks)
+            ? screenshotMcpBodyLimit
+            : (access.scopes.includes(SendMail) ? 256 : 16) * 1024,
           maxSubscriptions: 0,
         },
       );
