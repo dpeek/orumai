@@ -12,9 +12,7 @@ const id = "00000000-0000-4000-8000-000000000000";
 it("routes named task lists and preserves task permalinks", () => {
   expect(tasksPath).toBe("/app/tasks");
   for (const [list, path] of [
-    ["active", "/app/tasks"],
-    ["in-review", "/app/tasks/in-review"],
-    ["complete", "/app/tasks/complete"],
+    ["mine", "/app/tasks"],
     ["all", "/app/tasks/all"],
   ] as const) {
     expect(taskListPath(list)).toBe(path);
@@ -30,6 +28,15 @@ it("routes named task lists and preserves task permalinks", () => {
   expect(taskRouteFor("/app/tasks-other")).toBeNull();
   expect(taskRouteFor("/tasks")).toBeNull();
   expect(taskRouteFor(`/tasks/${id}`)).toBeNull();
+});
+
+it("opens bookmarks for retired task lists in All tasks", () => {
+  for (const list of ["in-review", "complete"]) {
+    expect(taskRouteFor(`${tasksPath}/${list}`)).toEqual({
+      id: null,
+      list: "all",
+    });
+  }
 });
 
 it("routes saved views and task details within a saved view", () => {

@@ -59,23 +59,17 @@ it("matches any selected value within each task filter and requires every catego
   );
 });
 
-it("sets only the status criteria for each named task list", () => {
-  for (const [list, statuses] of [
-    ["active", ["not-started", "in-progress", "in-review"]],
-    ["in-review", ["in-review"]],
-    ["complete", ["completed"]],
-    ["all", taskStatuses],
-  ] as const) {
-    const filters = taskListFilters[list];
-    expect(
-      taskStatuses.filter((status) =>
-        matchesTaskFilters({ ...task, status }, filters),
-      ),
-    ).toEqual(statuses);
-    expect(filters.priorities).toEqual([]);
-    expect(filters.assignees).toEqual([]);
-    expect(filters.tagIds).toEqual([]);
-  }
+it("limits My tasks to active tasks assigned to the signed-in user", () => {
+  const filters = taskListFilters.mine;
+  expect(
+    taskStatuses.filter((status) =>
+      matchesTaskFilters({ ...task, status, assignee: "owner" }, filters),
+    ),
+  ).toEqual(["not-started", "in-progress", "in-review"]);
+  expect(matchesTaskFilters(task, filters)).toBe(false);
+  expect(matchesTaskFilters({ ...task, assignee: "oru" }, filters)).toBe(false);
+  expect(filters.priorities).toEqual([]);
+  expect(filters.tagIds).toEqual([]);
 });
 
 it("can add and remove an unassigned filter alongside a named assignee", () => {
@@ -106,8 +100,10 @@ it("toggles Not started without removing other selections", () => {
   expect(toggleFilter(selected, "not-started")).toEqual(["in-progress"]);
 });
 
-it("allows all tasks through when no values are selected", () => {
-  expect(taskFilterCount(emptyFilters)).toBe(0);
+it("starts All tasks with no filters", () => {
+  const filters = taskListFilters.all;
+  expect(filters).toEqual(emptyFilters);
+  expect(taskFilterCount(filters)).toBe(0);
   for (const status of taskStatuses)
-    expect(matchesTaskFilters({ ...task, status }, emptyFilters)).toBe(true);
+    expect(matchesTaskFilters({ ...task, status }, filters)).toBe(true);
 });

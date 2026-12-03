@@ -28,9 +28,9 @@ it("parses canonical workspace direct links with feature selections", () => {
     page: "calendar",
     calendarRoute: { id: "default" },
   });
-  expect(route("/app/tasks/complete")).toMatchObject({
+  expect(route("/app/tasks/all")).toMatchObject({
     page: "tasks",
-    taskRoute: { id: null, list: "complete" },
+    taskRoute: { id: null, list: "all" },
   });
   expect(route(`/app/tasks/${item}`).taskRoute).toEqual({
     id: item,
@@ -108,7 +108,7 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
     [`/app#mail/${received}`, "/app"],
     ["/app/chat", `/app/chat/${channel}`],
     ["/app/calendar", "/app/calendar/default"],
-    ["/app/tasks", "/app/tasks/complete"],
+    ["/app/tasks", "/app/tasks/all"],
     ["/app/tasks", `/app/tasks/${item}`],
     ["/app/files", `/app/files/${item}`],
     ["/app/contacts", "/app/contacts/companies"],

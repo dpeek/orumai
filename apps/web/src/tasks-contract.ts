@@ -9,14 +9,9 @@ export const tasksChanged = "tasks.changed";
 export const taskPath = (id: string) => `${tasksPath}/${id}`;
 export const taskApi = (id: string) => `${tasksApi}/${id}` as const;
 
-export const TaskList = Schema.Literals([
-  "active",
-  "in-review",
-  "complete",
-  "all",
-]);
+export const TaskList = Schema.Literals(["mine", "all"]);
 export type TaskList = typeof TaskList.Type;
-export const defaultTaskList = "active";
+export const defaultTaskList = "mine";
 export const taskListPath = (list: TaskList) =>
   list === defaultTaskList ? tasksPath : `${tasksPath}/${list}`;
 
@@ -36,6 +31,7 @@ export const taskRouteFor = (
   if (list) return { id: null, list };
   if (!path.startsWith(`${tasksPath}/`)) return null;
   const id = path.slice(tasksPath.length + 1);
+  if (id === "in-review" || id === "complete") return { id: null, list: "all" };
   const isId = Schema.is(ItemId);
   const [section, viewId, taskId, ...extra] = id.split("/");
   if (

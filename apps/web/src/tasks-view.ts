@@ -201,9 +201,7 @@ const filterLabels = {
   tags: "Tags",
 };
 const taskListLabels = {
-  active: "Active",
-  "in-review": "In review",
-  complete: "Complete",
+  mine: "My tasks",
   all: "All tasks",
 } satisfies Record<TaskList, string>;
 const rowPropertyFields = [
