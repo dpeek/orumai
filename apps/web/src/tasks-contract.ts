@@ -9,7 +9,12 @@ export const tasksChanged = "tasks.changed";
 export const taskPath = (id: string) => `${tasksPath}/${id}`;
 export const taskApi = (id: string) => `${tasksApi}/${id}` as const;
 
-export const TaskList = Schema.Literals(["active", "complete", "all"]);
+export const TaskList = Schema.Literals([
+  "active",
+  "in-review",
+  "complete",
+  "all",
+]);
 export type TaskList = typeof TaskList.Type;
 export const defaultTaskList = "active";
 export const taskListPath = (list: TaskList) =>

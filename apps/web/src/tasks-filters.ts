@@ -23,6 +23,7 @@ export const emptyFilters: typeof Filters.Type = {
 };
 export const taskListFilters: Record<TaskList, typeof Filters.Type> = {
   active: { ...emptyFilters, statuses: activeTaskStatuses },
+  "in-review": { ...emptyFilters, statuses: ["in-review"] },
   complete: { ...emptyFilters, statuses: ["completed"] },
   all: emptyFilters,
 };

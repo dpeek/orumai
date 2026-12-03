@@ -62,6 +62,7 @@ it("matches any selected value within each task filter and requires every catego
 it("sets only the status criteria for each named task list", () => {
   for (const [list, statuses] of [
     ["active", ["not-started", "in-progress", "in-review"]],
+    ["in-review", ["in-review"]],
     ["complete", ["completed"]],
     ["all", taskStatuses],
   ] as const) {

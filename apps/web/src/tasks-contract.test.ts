@@ -12,6 +12,7 @@ it("routes named task lists and preserves task permalinks", () => {
   expect(tasksPath).toBe("/app/tasks");
   for (const [list, path] of [
     ["active", "/app/tasks"],
+    ["in-review", "/app/tasks/in-review"],
     ["complete", "/app/tasks/complete"],
     ["all", "/app/tasks/all"],
   ] as const) {

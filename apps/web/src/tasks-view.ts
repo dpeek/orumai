@@ -193,6 +193,7 @@ const filterLabels = {
 };
 const taskListLabels = {
   active: "Active",
+  "in-review": "In review",
   complete: "Complete",
   all: "All tasks",
 } satisfies Record<TaskList, string>;
