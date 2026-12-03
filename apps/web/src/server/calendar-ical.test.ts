@@ -4,6 +4,7 @@ import {
   calendarOccurrences,
   calendarRange,
   combineCalendarEvents,
+  readCalendarInvitation,
   readCalendarImport,
   writeCalendarEvent,
 } from "./calendar-ical.ts";
@@ -37,6 +38,86 @@ const expand = (ics: string, week: string, zone = "Australia/Sydney") =>
     },
     calendarRange(week, zone),
   );
+
+it("reads a named-zone request as an editable local event and keeps the file import rule", () => {
+  const request = calendar(
+    "METHOD:REQUEST",
+    ...event(
+      "meeting",
+      "ORGANIZER;CN=Casey:mailto:CASEY@example.test",
+      "ATTENDEE:mailto:reader@example.test",
+      "DTSTART;TZID=Australia/Sydney:20261005T090000",
+      "DTEND;TZID=Australia/Sydney:20261005T100000",
+      "SUMMARY:Design review",
+      "BEGIN:VALARM",
+      "TRIGGER:-PT5M",
+      "ACTION:DISPLAY",
+      "DESCRIPTION:Reminder",
+      "END:VALARM",
+    ),
+  );
+  const parsed = readCalendarInvitation(request);
+  expect(parsed.identity).toEqual({
+    organizer: "mailto:casey@example.test",
+    uid: "meeting",
+  });
+  expect(parsed.details).toEqual({
+    title: "Design review",
+    organizerName: "Casey",
+    organizer: "casey@example.test",
+    start: "2026-10-05T09:00:00",
+    end: "2026-10-05T10:00:00",
+    allDay: false,
+    timeZone: "Australia/Sydney",
+  });
+  const copy = parsed.localCopy("local").ics;
+  expect(copy).not.toMatch(/METHOD|ORGANIZER|ATTENDEE|VALARM/u);
+  expect(expand(copy, "2026-10-05").events).toMatchObject([
+    {
+      start: "2026-10-04T22:00:00Z",
+      end: "2026-10-04T23:00:00Z",
+      draft: { timeZone: "Australia/Sydney", reminder: false },
+    },
+  ]);
+  expect(() => readCalendarImport(request)).toThrow("scheduling message");
+});
+
+it("supports all-day dates and rejects malformed, cancelled and recurring requests", () => {
+  const lines = [
+    "ORGANIZER:mailto:casey@example.test",
+    "DTSTART;VALUE=DATE:20261005",
+    "SUMMARY:Offsite",
+  ];
+  const make = (...properties: string[]) =>
+    calendar("METHOD:REQUEST", ...event("offsite", ...properties));
+  const { details } = readCalendarInvitation(make(...lines));
+  expect(details).toMatchObject({
+    start: "2026-10-05",
+    end: "2026-10-06",
+    allDay: true,
+    timeZone: null,
+  });
+  for (const invalid of [
+    make(...lines.slice(1)),
+    make(lines[0]!, "DTSTART;VALUE=DATE:20260230"),
+    make(lines[0]!, "DTSTART:20261005T090000+1100"),
+    make(...lines).replace("END:VEVENT", "END:VTODO"),
+    make(...lines, "DTEND:20261006T100000Z"),
+    make(...lines, "STATUS:CANCELLED"),
+    make(...lines, "RRULE:FREQ=DAILY"),
+    make(...lines, "RDATE;VALUE=DATE:20261006"),
+    make(...lines, "RECURRENCE-ID;VALUE=DATE:20261005"),
+    make(...lines).replace("METHOD:REQUEST", "METHOD:CANCEL"),
+    make(...lines).replace("UID:offsite", "UID:"),
+    calendar(
+      "METHOD:REQUEST",
+      ...event("one", ...lines),
+      ...event("two", ...lines),
+    ),
+  ]) {
+    expect(() => readCalendarInvitation(invalid)).toThrow();
+  }
+});
 
 it("keeps a Sydney series at the same local hour across daylight saving", () => {
   const { events, warnings } = readCalendarImport(

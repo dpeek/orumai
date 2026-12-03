@@ -21,8 +21,15 @@ export const CalendarId = Schema.String.check(
     /^(?:default|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/u,
   ),
 );
-export const CalendarRoute = Schema.Struct({ id: Schema.NullOr(CalendarId) });
+export const CalendarEventId = Schema.String.check(
+  Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u),
+);
+export const CalendarRoute = Schema.Struct({
+  id: Schema.NullOr(CalendarId),
+  eventId: Schema.optionalKey(CalendarEventId),
+});
 const isCalendarId = Schema.is(CalendarId);
+export const calendarEventPath = (id: string) => `${calendarPath}/event/${id}`;
 export const calendarListPath = (id: string | null) =>
   id === null ? calendarPath : `${calendarPath}/${id}`;
 
@@ -33,6 +40,9 @@ export const calendarRouteFor = (
   if (path === calendarPath) return { id: null };
   if (!path.startsWith(`${calendarPath}/`)) return null;
   const id = path.slice(calendarPath.length + 1);
+  const eventId = id.slice("event/".length);
+  if (id.startsWith("event/") && Schema.is(CalendarEventId)(eventId))
+    return { id: null, eventId };
   return isCalendarId(id) ? { id } : null;
 };
 
@@ -97,6 +107,7 @@ export const CalendarWeek = Schema.Struct({
   events: Schema.Array(CalendarOccurrence),
   incomplete: Schema.Boolean,
   remindersAvailable: Schema.Boolean,
+  focusedDate: Schema.optionalKey(Schema.String),
 });
 export const CalendarImportReport = Schema.Struct({
   total: Schema.Number,

@@ -16,6 +16,7 @@ import {
   conversationArchiveApi,
   conversationsApiPath,
   inboxApiPath,
+  inboxInvitationApi,
   inboxChanged,
   inboxMessageApi,
   inboxOriginalApi,
@@ -31,6 +32,7 @@ import {
   sentMessageHeader,
   trashApiPath,
 } from "../inbox-contract.ts";
+import { defaultCalendarId } from "../calendar-contract.ts";
 import {
   mailboxAssignmentsApiPath,
   mailboxSendingApiPath,
@@ -98,6 +100,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
         };
   };
   const get = vi.fn(async (key: string) => object(key));
+  const send = vi.fn();
   const makeSocket = (
     session: NonNullable<ReturnType<typeof socketSession>>,
   ) => ({
@@ -110,6 +113,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   const lastSocket = (name: string) => sockets.get(name)!.at(-1)!;
   const fixture = await setupWorker(sqlite, {
     APP_ORIGIN: "http://localhost:1337",
+    INBOX_SEND: { send } as unknown as SendEmail,
     INBOX_MESSAGES: {
       list: async () => ({ objects: [], truncated: false }),
       get,
@@ -183,6 +187,25 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   const shared = await makeMailbox("shared");
   const extra = await makeMailbox("extra");
   const unassigned = await makeMailbox("unassigned");
+  const meeting = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "UID:reader-meeting",
+    "ORGANIZER:mailto:sender@example.test",
+    "DTSTART;VALUE=DATE:20310110",
+    "SUMMARY:Team offsite",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ];
+  const icsPart = (name: string, lines: string[]) => [
+    "--test",
+    `Content-Type: application/octet-stream; name="${name}.ics"`,
+    `Content-Disposition: attachment; filename="${name}.ics"`,
+    "",
+    ...lines,
+  ];
   const seed = async (mailbox: string, subject: string, timestamp: number) => {
     const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
     const prefix = mailbox === "personal" ? "" : `mailboxes/${mailbox}/`;
@@ -204,6 +227,21 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
         'Content-Disposition: attachment; filename="fixture.txt"',
         "",
         "Fixture attachment",
+        ...(mailbox === shared
+          ? [
+              ...icsPart("invite", meeting),
+              ...icsPart(
+                "recurring",
+                meeting.map((line) =>
+                  line === "END:VEVENT"
+                    ? "RRULE:FREQ=WEEKLY\r\nEND:VEVENT"
+                    : line,
+                ),
+              ),
+              ...icsPart("bad", ["BEGIN:VCALENDAR", "METHOD:REQUEST"]),
+              ...icsPart("large", [...meeting, " ".repeat(65_536)]),
+            ]
+          : []),
         "--test--",
         "",
       ].join("\r\n"),
@@ -335,6 +373,70 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     await (await api(second.cookie, `${attachment(sharedId)}/preview`)).text(),
   ).toContain("Fixture attachment");
 
+  const invitePath = inboxInvitationApi(sharedId, 1);
+  const add = (
+    cookie: string,
+    path = invitePath,
+    calendarId = defaultCalendarId,
+  ) => api(cookie, mailboxUrl(path, shared), "POST", { calendarId });
+  for (const reader of [first, second]) {
+    expect(await read(reader.cookie, inboxMessageApi(sharedId))).toMatchObject({
+      invitations: [
+        { part: 1, title: "Team offsite", status: { state: "available" } },
+      ],
+      invitationCalendars: [{ id: defaultCalendarId, name: "Personal" }],
+    });
+  }
+  expect(sqlite.query("SELECT id FROM calendars").all()).toEqual([]);
+  expect(sqlite.query("SELECT id FROM calendar_events").all()).toEqual([]);
+  expect(
+    sqlite.query("SELECT event_id FROM calendar_invitations").all(),
+  ).toEqual([]);
+  for (const part of [0, 2, 3, 4]) {
+    expect(
+      (await add(first.cookie, inboxInvitationApi(sharedId, part))).status,
+    ).toBe(404);
+    expect(
+      (
+        await api(
+          first.cookie,
+          `${inboxMessageApi(sharedId)}/attachments/${part}`,
+        )
+      ).status,
+    ).toBe(200);
+  }
+  const ownerCalendar = crypto.randomUUID();
+  expect(
+    (
+      await call(
+        `/api/calendar/calendars/${ownerCalendar}`,
+        { name: "Owner only" },
+        owner,
+      )
+    ).status,
+  ).toBe(200);
+  expect((await add(first.cookie, invitePath, ownerCalendar)).status).toBe(404);
+  const saved = [];
+  for (const reader of [first, second]) {
+    const response = await add(reader.cookie);
+    expect(response.status).toBe(200);
+    const status = await response.json();
+    expect(status).toMatchObject({ state: "saved" });
+    expect(await read(reader.cookie, inboxMessageApi(sharedId))).toMatchObject({
+      invitations: [{ status }],
+    });
+    expect(
+      sqlite
+        .query(
+          "SELECT account_id, calendar_id FROM calendar_events WHERE id = ?",
+        )
+        .get(status.eventId),
+    ).toEqual({ account_id: reader.accountId, calendar_id: defaultCalendarId });
+    saved.push(status.eventId);
+  }
+  expect(new Set(saved).size).toBe(2);
+  expect(send).not.toHaveBeenCalled();
+
   for (const [method, path, body] of [
     ["POST", `${inboxMessageApi(sharedId)}/reply`, {}],
     ["PATCH", conversationArchiveApi(sharedId), { archived: true }],
@@ -375,6 +477,8 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await count(owner)).toBe(4);
 
   expect((await changeGrant(first, shared, "PUT", false)).status).toBe(200);
+  expect((await add(first.cookie)).status).toBe(403);
+  expect(sqlite.query("SELECT id FROM calendar_events").all()).toHaveLength(2);
   await awaitDeliveries();
   firstSocket.send.mockClear();
   secondSocket.send.mockClear();

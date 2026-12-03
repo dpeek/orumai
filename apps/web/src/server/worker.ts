@@ -48,6 +48,7 @@ import { searchApi } from "../search-contract.ts";
 import { searchResponse } from "./search.ts";
 import {
   inboxApiPath,
+  inboxInvitationRequest,
   inboxSendPath,
   inboxSendersPath,
   MailMessageId,
@@ -705,6 +706,8 @@ export default {
         Response.json({ error }, { status, headers: privateHeaders });
       const requested = url.searchParams.get(mailboxParameter);
       const composePost = path === inboxSendPath && request.method === "POST";
+      const invitationPost =
+        request.method === "POST" && inboxInvitationRequest(path);
       const loadSenders = () => webMailSenders(env, accountId);
       if (!isOwner) {
         const readId = path.slice(inboxApiPath.length + 1).split("/");
@@ -714,7 +717,10 @@ export default {
           readId[1] === "read" &&
           Schema.is(InboxMessageId)(readId[0]);
         if (
-          (!composePost && !updatesReadStatus && request.method !== "GET") ||
+          (!composePost &&
+            !invitationPost &&
+            !updatesReadStatus &&
+            request.method !== "GET") ||
           path === noiseSendersApiPath ||
           path === trashApiPath ||
           path.startsWith(`${trashApiPath}/`)

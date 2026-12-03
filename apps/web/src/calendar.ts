@@ -32,6 +32,7 @@ import {
   CalendarColor,
   defaultCalendarColor,
   CalendarId,
+  CalendarEventId,
   calendarListPath,
   calendarNameLimit,
   CalendarSummary,
@@ -210,7 +211,11 @@ export const initial = (): Model => {
 };
 
 export const Message = defineMessageUnion({
-  Opened: { id: Schema.NullOr(CalendarId), refresh: Schema.Boolean },
+  Opened: {
+    id: Schema.NullOr(CalendarId),
+    eventId: Schema.optionalKey(CalendarEventId),
+    refresh: Schema.Boolean,
+  },
   ShiftedPeriod: { direction: Schema.Literals([-1, 1]) },
   ChangedView: { view: ScheduleView },
   ChangedToolbarLayout: { stacked: Schema.Boolean },
@@ -256,7 +261,11 @@ export const Message = defineMessageUnion({
   ChangedImportFile: {},
   PreviewedFile: {},
   CommittedImport: {},
-  Loaded: { request: Schema.String, week: CalendarWeek },
+  Loaded: {
+    request: Schema.String,
+    week: CalendarWeek,
+    eventId: Schema.optionalKey(CalendarEventId),
+  },
   Previewed: { request: Schema.String, preview: ImportState },
   Imported: { request: Schema.String, report: CalendarImportReport },
   Changed: {
@@ -334,15 +343,22 @@ const run = <A extends Message>(
   );
 
 const LoadWeek = Command.define("LoadCalendarWeek", {
-  args: { id: Schema.String, start: Schema.String, zone: Schema.String },
+  args: {
+    id: Schema.String,
+    start: Schema.String,
+    zone: Schema.String,
+    eventId: Schema.optionalKey(CalendarEventId),
+  },
   messages: [Message.Loaded, Message.SessionExpired, Message.Failed],
-  execute: ({ id, start, zone }) =>
+  execute: ({ id, start, zone, eventId }) =>
     run(id, async (signal) => {
       const query = new URLSearchParams({ start, timeZone: zone });
+      if (eventId) query.set("eventId", eventId);
       const response = await request(signal, `${calendarApi}?${query}`);
       return Message.Loaded({
         request: id,
         week: Schema.decodeUnknownSync(CalendarWeek)(await response.json()),
+        ...(eventId ? { eventId } : {}),
       });
     }),
 });
@@ -641,29 +657,42 @@ const requestFormClose = toFormDialogMessage(Dialog.Message.RequestedClose());
 
 const load = (
   model: Model,
+  eventId?: string,
 ): Update.ReturnWithOutMessage<Model, Message, never> => {
   const id = crypto.randomUUID();
   return {
     model: { ...model, error: null, request: { id, kind: "load" } },
     commands: [
-      LoadWeek({ id, start: weekStart(model.date), zone: model.zone }),
+      LoadWeek({
+        id,
+        start: weekStart(model.date),
+        zone: model.zone,
+        ...(eventId ? { eventId } : {}),
+      }),
     ],
   };
 };
 
-const navigateDate = (model: Model, date: string) => {
+const focusDatePickers = (model: Model, date: string) => {
   const focus = (picker: typeof CalendarPicker.Model.Type) =>
     CalendarPicker.dropToDays(
       CalendarPicker.focusDate(picker, pickerDate(calendarDate(date))),
     );
+  return {
+    sidebar: focus(model.datePickers.sidebar),
+    sheet: focus(model.datePickers.sheet),
+  };
+};
+
+const eventAnchorId = (event: CalendarOccurrence, day: string) =>
+  `calendar-event-${day}-${event.id}-${event.occurrence}`;
+
+const navigateDate = (model: Model, date: string) => {
   const next = {
     ...model,
     ...closedPanel,
     date,
-    datePickers: {
-      sidebar: focus(model.datePickers.sidebar),
-      sheet: focus(model.datePickers.sheet),
-    },
+    datePickers: focusDatePickers(model, date),
     slotFocus: null,
     notice: null,
   };
@@ -951,15 +980,15 @@ export const update = (
   Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
-      Opened: ({ id, refresh }) => {
+      Opened: ({ id, eventId, refresh }) => {
         if (busy(model)) return { model: { ...model, visible: id } };
         const next: Model = { ...model, ...closedPanel, visible: id };
         return Update.combine(next, [
           hideFormDialog,
           (next) => foldDeleteDialog(next, Dialog.Message.RequestedClose()),
           (next) =>
-            refresh || (!next.week && !next.request)
-              ? load(next)
+            eventId || refresh || (!next.week && !next.request)
+              ? load(next, eventId)
               : { model: next },
         ]);
       },
@@ -1282,17 +1311,30 @@ export const update = (
         !model.preview || busy(model)
           ? { model }
           : beginImport(model, model.preview.ics),
-      Loaded: ({ request, week }) =>
-        request !== model.request?.id
-          ? { model }
-          : {
-              model: {
-                ...model,
-                week,
-                calendars: week.calendars,
-                request: null,
-              },
-            },
+      Loaded: ({ request, week, eventId }) => {
+        if (request !== model.request?.id) return { model };
+        const { focusedDate } = week;
+        const event = eventId && week.events.find(({ id }) => id === eventId);
+        return {
+          model: {
+            ...model,
+            week,
+            calendars: week.calendars,
+            request: null,
+            ...(event && focusedDate
+              ? {
+                  date: focusedDate,
+                  datePickers: focusDatePickers(model, focusedDate),
+                  slotFocus: null,
+                  selected: {
+                    anchorId: eventAnchorId(event, focusedDate),
+                    event,
+                  },
+                }
+              : {}),
+          },
+        };
+      },
       Previewed: ({ request, preview }) =>
         request !== model.request?.id
           ? { model }
@@ -2264,7 +2306,7 @@ const schedule = (
   ) => {
     const name = calendarName(model, event.calendarId);
     const label = [event.title, accessibleTime, name].join(", ");
-    const anchorId = `calendar-event-${day}-${event.id}-${event.occurrence}`;
+    const anchorId = eventAnchorId(event, day);
     const expanded = model.selected?.anchorId === anchorId;
     return h.button(
       [

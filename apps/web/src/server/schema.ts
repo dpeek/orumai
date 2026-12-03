@@ -70,6 +70,7 @@ export {
 export {
   calendars,
   calendarEvents,
+  calendarInvitations,
   calendarMovedUids,
   calendarPushOutbox,
 } from "./calendar-tables.ts";

@@ -62,6 +62,22 @@ export const calendarEvents = sqliteTable(
   ],
 );
 
+// Keep the receipt when the event is deleted, including by calendar removal.
+export const calendarInvitations = sqliteTable(
+  "calendar_invitations",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    organizer: text().notNull(),
+    uid: text().notNull(),
+    eventId: text("event_id").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.organizer, table.uid] }),
+  ],
+);
+
 // A replay into the former calendar must not recreate an event that moved.
 export const calendarMovedUids = sqliteTable(
   "calendar_moved_uids",

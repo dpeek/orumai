@@ -4,6 +4,12 @@ import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { decodeWords, type Email } from "postal-mime";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { CalendarId } from "../calendar-contract.ts";
+import { writableCalendars } from "./calendar.ts";
+import {
+  invitationStatuses,
+  saveCalendarInvitation,
+} from "./calendar-invitations.ts";
 import {
   allMailApiPath,
   trashApiPath,
@@ -22,6 +28,7 @@ import {
   DeletedMailCursor,
   InboxEntry,
   InboxMessageId,
+  inboxInvitationRoute,
   InboxPage,
   InboxReadStatus,
   InboxReadUpdate,
@@ -34,6 +41,7 @@ import {
   InboxVersion,
   inboxVersionPath,
   InlineReply,
+  InvitationStatus,
   MailFilters,
   type MailFolder,
   MailboxView,
@@ -94,6 +102,7 @@ import {
 } from "./mail-index.ts";
 import {
   attachmentResponse,
+  attachmentInvitation,
   describeAttachments,
   mailMimeOptions as mimeOptions,
 } from "./mail-attachments.ts";
@@ -408,6 +417,7 @@ const readMessage = async (
   env: InboxEnv,
   id: string,
   images: MailImageOptions,
+  includeInvitations: boolean,
 ): Promise<typeof InboxEntry.Type | null> => {
   const bucket = env.INBOX_MESSAGES;
   const object = await bucket.get(id);
@@ -457,6 +467,30 @@ const readMessage = async (
     const html = email.html ?? "";
     const from = email.from?.address;
     const attachments = describeAttachments(email.attachments);
+    const pending = includeInvitations
+      ? email.attachments.flatMap((attachment, part) => {
+          const invitation = attachmentInvitation(attachment, part);
+          return invitation ? [{ part, ...invitation }] : [];
+        })
+      : [];
+    const invitationFields =
+      pending.length && env.accountId
+        ? await Promise.all([
+            invitationStatuses(
+              env.DB,
+              env.accountId,
+              pending.map(({ identity }) => identity),
+            ),
+            writableCalendars(env.DB, env.accountId),
+          ]).then(([statuses, invitationCalendars]) => ({
+            invitations: pending.map(({ part, details }, index) => ({
+              part,
+              ...details,
+              status: statuses[index]!,
+            })),
+            invitationCalendars,
+          }))
+        : {};
     return {
       ...summary(object, email.subject?.trim().slice(0, 200) ?? ""),
       ...replyInfo(email, envelopeFrom, env, object.customMetadata?.envelopeTo),
@@ -469,6 +503,7 @@ const readMessage = async (
       to: imported ? describeRawMail(object, email, "inbox").to : to,
       unread,
       ...(attachments.length ? { attachments } : {}),
+      ...invitationFields,
       text: text.slice(0, textLimit),
       ...(html && html.length <= htmlLimit
         ? await mailHtmlPreview(html, email.attachments, images)
@@ -997,7 +1032,7 @@ export const inboxRoutes = (
         return file ?? (yield* notFound());
       }
       const message = yield* Effect.tryPromise(() =>
-        readMessage(env, id, images),
+        readMessage(env, id, images, folder !== "trash" && !query.value.images),
       );
       return message
         ? yield* HttpServerResponse.schemaJson(InboxEntry)(
@@ -1113,6 +1148,67 @@ export const inboxRoutes = (
         ? HttpServerResponse.fromWeb(response)
         : yield* notFound();
     }).pipe(Effect.catchTags(inboxErrors));
+
+  const addInvitation = http
+    .protect(
+      Effect.gen(function* () {
+        const { id, part } = yield* HttpRouter.params;
+        const account = env.accountId;
+        const position = Number(part);
+        if (
+          !isInboxMessageId(id) ||
+          !part ||
+          !/^(?:0|[1-9]\d{0,2})$/u.test(part) ||
+          position >= mimeOptions.maxPartCount ||
+          !account
+        )
+          return yield* notFound();
+        const body = yield* HttpServerRequest.schemaBodyJson(
+          Schema.Struct({ calendarId: CalendarId }),
+          { onExcessProperty: "error" },
+        ).pipe(
+          Effect.provideService(
+            HttpServerRequest.MaxBodySize,
+            ByteSize.kibibytes(1),
+          ),
+          Effect.option,
+        );
+        if (body._tag === "None")
+          return yield* jsonError(400, "Choose a calendar.");
+        const invitation = yield* Effect.tryPromise(async () => {
+          if (await hiddenMail(env.DB, id)) return null;
+          const object = await env.INBOX_MESSAGES.get(id);
+          if (!object) return null;
+          const mime = await readMailMime(object);
+          const attachment =
+            mime.status === "complete" && mime.email.attachments[position];
+          return attachment ? attachmentInvitation(attachment, position) : null;
+        });
+        if (!invitation) return yield* notFound();
+        const result = yield* Effect.tryPromise(() =>
+          saveCalendarInvitation(
+            env.DB,
+            account,
+            body.value.calendarId,
+            id,
+            invitation,
+          ),
+        );
+        return result
+          ? yield* HttpServerResponse.schemaJson(InvitationStatus)(result, {
+              headers: privateHeaders,
+            })
+          : yield* jsonError(404, "The message or calendar is unavailable.");
+      }),
+    )
+    .pipe(
+      Effect.catchTags({
+        ...inboxErrors,
+        HookDenied: () => jsonError(403, "Request not allowed"),
+        UnknownError: () =>
+          jsonError(503, "Could not add this invitation. Try again."),
+      }),
+    );
 
   const updateReadStatus = Effect.gen(function* () {
     const { id } = yield* HttpRouter.params;
@@ -1634,6 +1730,7 @@ export const inboxRoutes = (
       `${inboxApiPath}/:id/attachments/:part/preview`,
       readAttachment(true),
     ),
+    HttpRouter.add("POST", inboxInvitationRoute, addInvitation),
     send(inboxSendPath, sendEmail(env, defer, sending, view?.replyStore)),
     send(
       `${inboxApiPath}/:id/reply`,

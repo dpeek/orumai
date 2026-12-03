@@ -6,6 +6,7 @@ import {
   calendarExportName,
   calendarImportLimit,
   calendarImportLimitLabel,
+  CalendarEventId,
   CalendarId,
   CalendarColor,
   CalendarPreferencesWrite,
@@ -16,7 +17,12 @@ import {
   CalendarWrite,
   type CalendarOccurrence,
 } from "../calendar-contract.ts";
-import { calendarDays, calendarTimeZone } from "../calendar-time.ts";
+import {
+  calendarDate,
+  calendarDays,
+  calendarTimeZone,
+  calendarWeekStart,
+} from "../calendar-time.ts";
 import {
   attachmentDisposition,
   jsonError,
@@ -25,6 +31,7 @@ import {
 import { AppAuth, type authHttp } from "./auth.ts";
 import {
   calendarOccurrences,
+  calendarEventStartDay,
   calendarRange,
   canDeleteCalendarEvent,
   combineCalendarEvents,
@@ -36,7 +43,11 @@ import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 import { activePushSubscription } from "./push-store.ts";
 
 const query = HttpServerRequest.schemaSearchParams(
-  Schema.Struct({ start: Schema.String, timeZone: Schema.String }),
+  Schema.Struct({
+    start: Schema.String,
+    timeZone: Schema.String,
+    eventId: Schema.optionalKey(CalendarEventId),
+  }),
 ).pipe(Effect.option);
 const importBody = HttpServerRequest.schemaBodyJson(
   Schema.Struct({
@@ -105,13 +116,29 @@ const loadRows = (db: D1Database, account: string, calendarId: string) =>
     .bind(account, calendarId)
     .all<CalendarEventRow>();
 
+export const writableCalendars = async (db: D1Database, account: string) => {
+  const { results } = await db
+    .prepare(
+      "SELECT id, name, color FROM calendars WHERE account_id = ? ORDER BY id <> ?, name_key, id",
+    )
+    .bind(account, defaultCalendarId)
+    .all<CalendarSummary>();
+  if (!results.some(({ id }) => id === defaultCalendarId))
+    results.unshift({
+      id: defaultCalendarId,
+      name: defaultCalendarName,
+      color: defaultCalendarColor,
+    });
+  return results;
+};
+
 export const loadCalendarOccurrences = async (
   db: D1Database,
   account: string,
   range: ReturnType<typeof calendarRange>,
   calendarId: string | null = null,
 ) => {
-  const [rows, { results: calendars }] = await Promise.all([
+  const [rows, calendars] = await Promise.all([
     // Bounds are UTC dates (or calendar dates for floating and all-day
     // events). Allow an extra day for viewing from a different time zone.
     db
@@ -130,12 +157,7 @@ export const loadCalendarOccurrences = async (
         calendarDays(range.start, -1),
       )
       .all<CalendarEventRow>(),
-    db
-      .prepare(
-        "SELECT id, name, color FROM calendars WHERE account_id = ? ORDER BY id <> ?, name_key, id",
-      )
-      .bind(account, defaultCalendarId)
-      .all<CalendarSummary>(),
+    writableCalendars(db, account),
   ]);
   const events: CalendarOccurrence[] = [];
   let incomplete = false;
@@ -148,14 +170,6 @@ export const loadCalendarOccurrences = async (
       incomplete = true;
     }
   }
-  // The web view creates this calendar on first use. Reads can expose it
-  // before initialization without making any changes to the account.
-  if (!calendars.some(({ id }) => id === defaultCalendarId))
-    calendars.unshift({
-      id: defaultCalendarId,
-      name: defaultCalendarName,
-      color: defaultCalendarColor,
-    });
   return { calendars, events, incomplete };
 };
 
@@ -436,6 +450,30 @@ export const calendarRoutes = (
             );
           } catch {
             return yield* jsonError(400, "Choose a valid week and time zone.");
+          }
+          const { eventId } = input.value;
+          if (eventId) {
+            const focusedDate = yield* Effect.tryPromise(async () => {
+              const ics = await db
+                .prepare(
+                  "SELECT ics FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
+                )
+                .bind(account.subjectId, eventId)
+                .first<string>("ics");
+              return ics ? calendarEventStartDay(ics, range.timeZone) : null;
+            });
+            if (!focusedDate)
+              return yield* jsonError(404, "This event is unavailable.");
+            const focusedRange = calendarRange(
+              calendarWeekStart(calendarDate(focusedDate)).toString(),
+              range.timeZone,
+            );
+            const week = yield* Effect.tryPromise(() =>
+              listCalendarWeek(env, account.subjectId, focusedRange),
+            );
+            if (!week.events.some(({ id }) => id === eventId))
+              return yield* jsonError(404, "This event is unavailable.");
+            return yield* json({ ...week, focusedDate });
           }
           const week = yield* Effect.tryPromise(() =>
             listCalendarWeek(env, account.subjectId, range),

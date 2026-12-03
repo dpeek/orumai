@@ -1,4 +1,5 @@
 import { Temporal } from "@js-temporal/polyfill";
+import { Schema } from "effect";
 import ICAL from "ical.js";
 import {
   calendarImportLimit,
@@ -14,6 +15,7 @@ import {
   calendarTimeZone,
   calendarDraftTimes,
 } from "../calendar-time.ts";
+import { PersonEmail } from "../people-contract.ts";
 
 const calendarTimeZoneProperty = "x-oneapp-timezone";
 const calendarReminderProperty = "x-oneapp-reminder";
@@ -343,6 +345,158 @@ const eventFields = (event: ICAL.Event, master = event) => {
     location: field("location"),
     description: field("description"),
   };
+};
+
+export const calendarInvitationLimit = 64 * 1024;
+
+const validateInvitationSyntax = (ics: string) => {
+  const components: string[] = [];
+  for (const line of ics.replace(/\r?\n[ \t]/gu, "").split(/\r?\n/u)) {
+    const boundary = /^(BEGIN|END):([A-Z0-9-]+)$/iu.exec(line);
+    if (boundary) {
+      const name = boundary[2]!.toUpperCase();
+      if (boundary[1]!.toUpperCase() === "BEGIN") components.push(name);
+      else if (components.pop() !== name) throw new Error("Invalid component.");
+    }
+    // ICAL slices date strings at fixed positions, discarding malformed
+    // separators and trailing data before the decoded date can be checked.
+    if (
+      components.at(-1) === "VEVENT" &&
+      /^DT(?:START|END)[;:]/iu.test(line) &&
+      !/^DT(?:START|END)(?:;(?:[^":]|"[^"]*")*)?:\d{8}(?:T\d{6}Z?)?$/u.test(
+        line.toUpperCase(),
+      )
+    )
+      throw new Error("Invalid event date.");
+  }
+};
+
+export const readCalendarInvitation = (ics: string) => {
+  validateInvitationSyntax(ics);
+  const source = parseCalendar(ics);
+  if (
+    source.getAllProperties("method").length !== 1 ||
+    textProperty(source, "method").toUpperCase() !== "REQUEST" ||
+    source.getAllSubcomponents("vevent").length !== 1 ||
+    source
+      .getAllSubcomponents()
+      .some(({ name }) => name !== "vevent" && name !== "vtimezone")
+  )
+    throw new Error("Expected a one-time meeting request.");
+
+  const { master, recurring } = seriesFor(source);
+  if (recurring || master.hasProperty("exrule") || cancelled(master))
+    throw new Error("Expected a one-time meeting request.");
+  const uid = textProperty(master, "uid");
+  const organizerProperty = master.getFirstProperty("organizer");
+  const address = textProperty(master, "organizer");
+  if (
+    !uid.trim() ||
+    uid.length > 1000 ||
+    master.getAllProperties("uid").length !== 1 ||
+    !address ||
+    address.length > 1000 ||
+    /[\s\p{Cc}]/u.test(address) ||
+    master.getAllProperties("organizer").length !== 1
+  )
+    throw new Error("Invalid invitation identity.");
+  const uri = new URL(address);
+  const organizer =
+    uri.protocol === "mailto:"
+      ? `mailto:${decodeURIComponent(uri.pathname).toLowerCase()}`
+      : uri.href;
+  if (
+    uri.protocol === "mailto:" &&
+    (!Schema.is(PersonEmail)(organizer.slice(7)) || uri.search || uri.hash)
+  )
+    throw new Error("Invalid organizer.");
+  const name = organizerProperty?.getParameter("cn");
+
+  const calendar = withTimeZones(newCalendar());
+  const event = new ICAL.Component("vevent");
+  calendar.addSubcomponent(event);
+  // Copy event details and times. The saved copy is editable and carries
+  // neither scheduling properties nor alarms from the incoming message.
+  for (const key of [
+    "summary",
+    "location",
+    "description",
+    "dtstart",
+    "dtend",
+    "duration",
+  ]) {
+    const properties = master.getAllProperties(key);
+    if (properties.length > 1) throw new Error("Duplicate event property.");
+    const property = properties[0];
+    if (!property) continue;
+    if (key === "dtstart" || key === "dtend") {
+      const value: unknown = property.toJSON()[3];
+      if (typeof value !== "string") throw new Error("Invalid event date.");
+      if (property.type === "date") calendarDate(value);
+      else if (property.type === "date-time")
+        calendarInstant(value.replace(/Z$/u, ""), "UTC");
+      else throw new Error("Invalid event date.");
+    }
+    event.addProperty(new ICAL.Property(property.toJSON()));
+  }
+  if (event.hasProperty("duration") && event.hasProperty("dtend"))
+    throw new Error("Invalid event duration.");
+  const used = timeZonesUsed([event]);
+  for (const zone of source.getAllSubcomponents("vtimezone")) {
+    if (used.has(textProperty(zone, "tzid")))
+      calendar.addSubcomponent(new ICAL.Component(zone.toJSON()));
+  }
+  validateSeries(calendar);
+  const item = new ICAL.Event(event, { exceptions: [] });
+  const { title, location, description } = eventFields(item);
+  if (title.length > 250 || location.length > 500 || description.length > 8000)
+    throw new Error("Event details are too long.");
+  const { startDate, endDate } = item;
+  const allDay = startDate.isDate;
+  const timeZone =
+    allDay || startDate.zone === floating ? null : startDate.zone.tzid;
+  // Display both ends in the start zone, even when DTEND uses another one.
+  const end =
+    allDay || startDate.zone === endDate.zone
+      ? endDate
+      : endDate.convertToZone(startDate.zone);
+  const startValue = startDate.toString().replace(/Z$/u, "");
+  const endValue = end.toString().replace(/Z$/u, "");
+  if (allDay) {
+    calendarDate(startValue);
+    calendarDate(endValue);
+  } else {
+    calendarInstant(startValue, "UTC");
+    calendarInstant(endValue, "UTC");
+  }
+  return {
+    identity: { organizer, uid },
+    details: {
+      title,
+      organizer: uri.protocol === "mailto:" ? organizer.slice(7) : organizer,
+      organizerName: typeof name === "string" ? name.slice(0, 250) : "",
+      allDay,
+      start: startValue,
+      end: endValue,
+      timeZone,
+    },
+    localCopy: (id: string) => {
+      event.updatePropertyWithValue("uid", `${id}@oneapp`);
+      event.updatePropertyWithValue("dtstamp", utcTime(Temporal.Now.instant()));
+      return { ics: serialized(calendar), ...eventDays(item, false) };
+    },
+  };
+};
+
+export const calendarEventStartDay = (ics: string, timeZone: string) => {
+  const { master } = seriesFor(withTimeZones(parseCalendar(ics)));
+  const start = new ICAL.Event(master, { exceptions: [] }).startDate;
+  return start.isDate
+    ? start.toString()
+    : instantFor(start, timeZone)
+        .toZonedDateTimeISO(timeZone)
+        .toPlainDate()
+        .toString();
 };
 
 const repeatFor = (event: ICAL.Event): CalendarRepeat | null => {

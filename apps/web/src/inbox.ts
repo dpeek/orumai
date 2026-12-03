@@ -22,6 +22,7 @@ import {
   itemDisclosure,
   itemGroup,
   marker,
+  nativeSelect,
   navigationLinks,
   noiseIconPath,
   outlineIcon,
@@ -36,6 +37,12 @@ import { Command, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import {
+  calendarEventPath,
+  CalendarId,
+  defaultCalendarId,
+} from "./calendar-contract.ts";
+import { calendarDays } from "./calendar-time.ts";
 import * as Mount from "foldkit/mount";
 import * as Attachments from "./inbox-attachments.ts";
 import * as Filters from "./inbox-filters.ts";
@@ -65,6 +72,7 @@ import {
   conversationsApiPath,
   folderPath,
   inboxComposeLimits,
+  inboxInvitationApi,
   InboxEntry,
   MailRemoteImages,
   InboxMessageId,
@@ -75,8 +83,10 @@ import {
   InboxUnread,
   inboxUnreadPath,
   isInboxView,
+  InvitationStatus,
   mailFilterCount,
   MailEntry,
+  MailInvitation,
   MailFolder,
   MailFilters,
   MailboxView,
@@ -238,6 +248,14 @@ export const Model = Schema.Struct({
   threadRefreshQueued: Schema.Boolean,
   threadFailed: Schema.Boolean,
   entry: Schema.NullOr(MailEntry),
+  invitationControls: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      calendarId: CalendarId,
+      request: Schema.NullOr(Schema.String),
+      error: Schema.NullOr(Schema.String),
+    }),
+  ),
   entryRequest: Schema.NullOr(Schema.String),
   entryError: Schema.NullOr(Schema.String),
   imageRequest: Schema.NullOr(Schema.String),
@@ -298,6 +316,7 @@ export const initial: Model = {
   threadRefreshQueued: false,
   threadFailed: false,
   entry: null,
+  invitationControls: {},
   entryRequest: null,
   entryError: null,
   imageRequest: null,
@@ -400,6 +419,18 @@ export const Message = defineMessageUnion({
   LoadedThread: { request: Schema.String, thread: Conversation },
   ThreadFailed: { request: Schema.String },
   LoadedEntry: { request: Schema.String, entry: MailEntry },
+  ChoseInvitationCalendar: { part: Schema.Number, calendarId: CalendarId },
+  AddedInvitation: { part: Schema.Number },
+  InvitationSaved: {
+    part: Schema.Number,
+    request: Schema.String,
+    status: InvitationStatus,
+  },
+  InvitationFailed: {
+    part: Schema.Number,
+    request: Schema.String,
+    error: Schema.String,
+  },
   LoadedImages: {
     request: Schema.String,
     id: MailMessageId,
@@ -907,6 +938,56 @@ const LoadImages = Command.define("LoadMailImages", {
       return Message.LoadedImages({ request, id, ...preview });
     }).pipe(
       Effect.catch(() => Effect.succeed(Message.ImagesFailed({ request }))),
+    ),
+});
+
+const AddInvitation = Command.define("AddMailInvitation", {
+  args: {
+    id: InboxMessageId,
+    part: Schema.Number,
+    calendarId: CalendarId,
+    request: Schema.String,
+  },
+  messages: [
+    Message.InvitationSaved,
+    Message.InvitationFailed,
+    Message.SessionExpired,
+  ],
+  execute: ({ id, part, calendarId, request }) =>
+    Effect.tryPromise(async (signal) => {
+      const response = await mailFetch(inboxInvitationApi(id, part), {
+        method: "POST",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          "x-effect-auth-csrf": "1",
+        },
+        body: JSON.stringify({ calendarId }),
+      });
+      if (response.status === 401) return Message.SessionExpired({ request });
+      if (!response.ok)
+        return Message.InvitationFailed({
+          part,
+          request,
+          error:
+            response.status === 403 || response.status === 404
+              ? "The invitation or calendar is unavailable."
+              : "Could not add this invitation. Try again.",
+        });
+      const status = Schema.decodeUnknownSync(InvitationStatus)(
+        await response.json(),
+      );
+      return Message.InvitationSaved({ part, request, status });
+    }).pipe(
+      Effect.catch(() =>
+        Effect.succeed(
+          Message.InvitationFailed({
+            part,
+            request,
+            error: "Could not add this invitation. Try again.",
+          }),
+        ),
+      ),
     ),
 });
 
@@ -2578,6 +2659,8 @@ const transition = (model: Model, message: Message): Result =>
       const next = {
         ...model,
         entry,
+        invitationControls:
+          model.entry?.id === entry.id ? model.invitationControls : {},
         entryRequest: null,
         imageRequest: null,
         imageError: false,
@@ -2596,6 +2679,86 @@ const transition = (model: Model, message: Message): Result =>
         model: images.model,
         commands: [...(read.commands ?? []), ...(images.commands ?? [])],
       };
+    },
+    ChoseInvitationCalendar: ({ part, calendarId }) => {
+      const entry = model.entry;
+      if (
+        !entry ||
+        !("receivedAt" in entry) ||
+        !entry.invitationCalendars?.some(({ id }) => id === calendarId) ||
+        model.invitationControls[part]?.request
+      )
+        return { model };
+      return {
+        model: {
+          ...model,
+          invitationControls: {
+            ...model.invitationControls,
+            [part]: { calendarId, request: null, error: null },
+          },
+        },
+      };
+    },
+    AddedInvitation: ({ part }) => {
+      const entry = model.entry;
+      const control = model.invitationControls[part];
+      if (
+        !entry ||
+        !("receivedAt" in entry) ||
+        model.folder === "trash" ||
+        control?.request ||
+        !entry.invitations?.some(
+          (item) => item.part === part && item.status.state === "available",
+        )
+      )
+        return { model };
+      const request = crypto.randomUUID();
+      const calendarId = control?.calendarId ?? defaultCalendarId;
+      return {
+        model: {
+          ...model,
+          invitationControls: {
+            ...model.invitationControls,
+            [part]: { calendarId, request, error: null },
+          },
+        },
+        commands: [AddInvitation({ id: entry.id, part, calendarId, request })],
+      };
+    },
+    InvitationSaved: ({ part, request, status }) => {
+      const entry = model.entry;
+      const control = model.invitationControls[part];
+      if (control?.request !== request || !entry || !("receivedAt" in entry))
+        return { model };
+      return {
+        model: {
+          ...model,
+          entry: {
+            ...entry,
+            invitations: entry.invitations?.map((item) =>
+              item.part === part ? { ...item, status } : item,
+            ),
+          },
+          invitationControls: {
+            ...model.invitationControls,
+            [part]: { ...control, request: null },
+          },
+        },
+      };
+    },
+    InvitationFailed: ({ part, request, error }) => {
+      const control = model.invitationControls[part];
+      return control?.request !== request
+        ? { model }
+        : {
+            model: {
+              ...model,
+              invitationControls: {
+                ...model.invitationControls,
+                [part]: { ...control, request: null, error },
+              },
+            },
+          };
     },
     LoadedImages: ({ request, id, html, remoteImages }) =>
       request === model.imageRequest && model.entry?.id === id
@@ -3046,6 +3209,106 @@ const previewNotice = {
   unreadable: "This message could not be previewed.",
 };
 
+const invitationDateFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
+const invitationTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "UTC",
+});
+
+const invitationCard = (
+  invitation: typeof MailInvitation.Type,
+  calendars: NonNullable<typeof InboxEntry.Type.invitationCalendars>,
+  model: Model,
+  h: HtmlBuilder<Message>,
+) => {
+  const {
+    part,
+    title,
+    organizer,
+    organizerName,
+    allDay,
+    start,
+    end,
+    timeZone,
+    status,
+  } = invitation;
+  const format = (value: string) =>
+    allDay
+      ? invitationDateFormat.format(new Date(value))
+      : invitationTimeFormat.format(new Date(`${value}Z`));
+  const last = allDay ? calendarDays(end, -1) : end;
+  const when =
+    start === last ? format(start) : `${format(start)} – ${format(last)}`;
+  const control = model.invitationControls[part];
+  const saving = Boolean(control?.request);
+  return h.section(
+    [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
+    [
+      h.h2([], [title]),
+      h.p(
+        [],
+        [
+          `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
+        ],
+      ),
+      h.p([], [`${when} · ${allDay ? "All day" : (timeZone ?? "Local time")}`]),
+      ...(status.state === "saved"
+        ? [
+            h.a(
+              [h.Href(calendarEventPath(status.eventId))],
+              ["Open in Calendar"],
+            ),
+          ]
+        : status.state === "removed"
+          ? [
+              h.p(
+                [h.Role("status")],
+                ["This event was removed from your calendar."],
+              ),
+            ]
+          : [
+              h.div(
+                [h.Class("inbox-invitation-actions")],
+                [
+                  nativeSelect(
+                    {
+                      label: "Calendar",
+                      showLabel: false,
+                      value: control?.calendarId ?? defaultCalendarId,
+                      disabled: saving,
+                      options: calendars.map(({ id, name }) => ({
+                        value: id,
+                        label: name,
+                      })),
+                      onChange: (calendarId) =>
+                        Message.ChoseInvitationCalendar({ part, calendarId }),
+                    },
+                    h,
+                  ),
+                  button(
+                    {
+                      size: "sm",
+                      variant: "outline",
+                      disabled: saving,
+                      onClick: Message.AddedInvitation({ part }),
+                      children: [saving ? "Adding…" : "Add to Calendar"],
+                    },
+                    h,
+                  ),
+                ],
+              ),
+              ...(control?.error
+                ? [h.p([h.Role("alert")], [control.error])]
+                : []),
+            ]),
+    ],
+  );
+};
+
 const entryContent = (model: Model, h: HtmlBuilder<Message>) => {
   const { entry } = model;
   const html = !model.showPlainText ? entry?.html : undefined;
@@ -3160,6 +3423,16 @@ const entryContent = (model: Model, h: HtmlBuilder<Message>) => {
                   toParentMessage: toAttachmentMessage,
                 }),
               ]
+            : []),
+          ...("receivedAt" in entry && entry.invitationCalendars
+            ? (entry.invitations ?? []).map((invitation) =>
+                invitationCard(
+                  invitation,
+                  entry.invitationCalendars!,
+                  model,
+                  h,
+                ),
+              )
             : []),
         ]
       : []),

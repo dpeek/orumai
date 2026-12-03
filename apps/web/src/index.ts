@@ -1335,7 +1335,7 @@ const loadPage = (
     return foldCalendar(
       model,
       Calendar.Message.Opened({
-        id: model.calendarRoute.id,
+        ...model.calendarRoute,
         refresh: previousPage !== "calendar",
       }),
     );

@@ -3,6 +3,12 @@ import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import {
+  invitationStatuses,
+  saveCalendarInvitation,
+} from "./calendar-invitations.ts";
+import { readCalendarInvitation } from "./calendar-ical.ts";
+import { mailDatabase } from "./mailbox.ts";
+import {
   calendarApi,
   calendarImportLimit,
   CalendarWeek,
@@ -16,6 +22,132 @@ import {
   screenPilotPasswords,
   setupWorker,
 } from "./worker-test-fixture.ts";
+
+it("deduplicates invitation saves across calendars and follows edits, moves and deletions", async () => {
+  using sqlite = new Database(":memory:");
+  const { env, call, request, origin, signIn, cookies } =
+    await setupWorker(sqlite);
+  const session = cookies(await signIn(password));
+  const archived = crypto.randomUUID();
+  expect(
+    (
+      await call(
+        `${calendarApi}/calendars/${archived}`,
+        { name: "Travel" },
+        session,
+      )
+    ).status,
+  ).toBe(200);
+  const invite = (organizer: string) =>
+    [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "METHOD:REQUEST",
+      "BEGIN:VEVENT",
+      "UID:shared-uid",
+      `ORGANIZER:mailto:${organizer}`,
+      "DTSTART;VALUE=DATE:20300214",
+      "DTEND;VALUE=DATE:20300215",
+      "SUMMARY:Offsite",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+  const parsed = readCalendarInvitation(invite("casey@example.test"));
+  const other = readCalendarInvitation(invite("taylor@example.test"));
+  const ordinary = invite("casey@example.test").replace(
+    "METHOD:REQUEST",
+    "METHOD:PUBLISH",
+  );
+  expect(
+    (await call(`${calendarApi}/import`, { ics: ordinary }, session)).status,
+  ).toBe(200);
+
+  const db = mailDatabase(env.DB, "personal");
+  const save = (destination: string, invitation = parsed, message = "copy-a") =>
+    saveCalendarInvitation(db, "owner", destination, message, invitation);
+  expect(await invitationStatuses(db, "owner", [parsed.identity])).toEqual([
+    { state: "available" },
+  ]);
+  const [first, second] = await Promise.all([
+    save(defaultCalendarId),
+    save(archived, parsed, "copy-b"),
+  ]);
+  expect(first).toMatchObject({ state: "saved" });
+  expect(second).toEqual(first);
+  if (first?.state !== "saved") throw new Error("Missing saved event");
+  const distinct = await save(defaultCalendarId, other);
+  expect(distinct).toMatchObject({ state: "saved" });
+  expect(distinct).not.toEqual(first);
+  expect(
+    sqlite
+      .query("SELECT uid FROM calendar_events WHERE uid = 'shared-uid'")
+      .all(),
+  ).toEqual([{ uid: "shared-uid" }]);
+  expect(sqlite.query("SELECT id FROM calendar_events").all()).toHaveLength(3);
+
+  const eventId = first.eventId;
+  const linkedWeek = () =>
+    call(
+      `${calendarApi}?start=2026-11-30&timeZone=UTC&eventId=${eventId}`,
+      undefined,
+      session,
+    );
+  const focused = async () => {
+    const response = await linkedWeek();
+    expect(response.status).toBe(200);
+    const week = Schema.decodeUnknownSync(CalendarWeek)(await response.json());
+    return { week, event: week.events.find(({ id }) => id === eventId)! };
+  };
+  const { week, event } = await focused();
+  expect(week.focusedDate).toBe("2030-02-14");
+  const movedTo =
+    event.calendarId === defaultCalendarId ? archived : defaultCalendarId;
+  const write = (method: string, body?: object, revision?: string) =>
+    request(`${calendarApi}/events/${eventId}`, {
+      method,
+      headers: {
+        cookie: session,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        ...(revision ? { "if-match": revision } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  expect(
+    (
+      await write("PUT", {
+        calendarId: movedTo,
+        revision: event.revision,
+        draft: {
+          ...event.draft,
+          title: "Moved offsite",
+          start: "2030-04-16",
+          end: "2030-04-17",
+        },
+      })
+    ).status,
+  ).toBe(204);
+  const moved = await focused();
+  expect(moved.week.focusedDate).toBe("2030-04-16");
+  expect(moved.event).toMatchObject({
+    id: eventId,
+    calendarId: movedTo,
+    title: "Moved offsite",
+  });
+  expect(await save(movedTo)).toEqual(first);
+  expect((await write("DELETE", undefined, moved.event.revision)).status).toBe(
+    204,
+  );
+  expect((await linkedWeek()).status).toBe(404);
+  expect(await save(movedTo)).toEqual({ state: "removed" });
+  expect(await invitationStatuses(db, "owner", [parsed.identity])).toEqual([
+    { state: "removed" },
+  ]);
+  expect(
+    sqlite.query("SELECT id FROM calendar_events WHERE deleted = 0").all(),
+  ).toHaveLength(2);
+});
 
 it("imports a 2 MiB calendar with an older recurring event", async () => {
   using sqlite = new Database(":memory:");

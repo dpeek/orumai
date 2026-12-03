@@ -2013,6 +2013,35 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   color: var(--muted);
 }
 
+.inbox-invitation {
+  display: grid;
+  justify-items: start;
+  gap: 0.375rem;
+  margin-block: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.inbox-invitation h2,
+.inbox-invitation p {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.inbox-invitation p {
+  color: var(--muted);
+}
+
+.inbox-invitation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.25rem;
+}
+
 .inbox-html {
   display: block;
   inline-size: 100%;

@@ -8,6 +8,10 @@ import {
 } from "../inbox-contract.ts";
 import { attachmentDisposition, privateHeaders } from "./api-response.ts";
 import { detectFilePreviewType } from "../file-preview-type.ts";
+import {
+  calendarInvitationLimit,
+  readCalendarInvitation,
+} from "./calendar-ical.ts";
 
 export const receivedMessageLimit = 25 * 1024 * 1024;
 export const mailMimeOptions = {
@@ -80,6 +84,25 @@ export const describeAttachments = (attachments: readonly Attachment[]) =>
     const item = attachmentPart(attachment, part);
     return item ? [item.metadata] : [];
   });
+
+export const attachmentInvitation = (attachment: Attachment, part: number) => {
+  if (
+    attachment.mimeType !== "text/calendar" &&
+    attachment.mimeType !== "application/ics" &&
+    !attachment.filename?.toLowerCase().endsWith(".ics")
+  )
+    return null;
+  if (attachment.method && attachment.method !== "REQUEST") return null;
+  const item = attachmentPart(attachment, part);
+  if (!item || item.bytes.byteLength > calendarInvitationLimit) return null;
+  try {
+    return readCalendarInvitation(
+      new TextDecoder("utf-8", { fatal: true }).decode(item.bytes),
+    );
+  } catch {
+    return null;
+  }
+};
 
 export const attachmentResponse = async (
   bucket: R2Bucket,

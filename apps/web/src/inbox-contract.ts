@@ -3,6 +3,7 @@ import { FileMetadata } from "@orumai/core/files";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Schema as AuthSchema } from "@yielded/auth";
 import { Schema } from "effect";
+import { CalendarEventId, CalendarSummary } from "./calendar-contract.ts";
 import { Mailboxes } from "./mail-settings-contract.ts";
 import { PersonEmail, PersonId, PersonMatch } from "./people-contract.ts";
 
@@ -125,6 +126,22 @@ export const inboxAttachmentPreviewApi = (
   `${inboxMessageApi(id)}/attachments/${part}/preview${trash ? "?trash=1" : ""}`;
 export const inboxAttachmentTextPreviewLimit = 32 * 1024;
 export const inboxReadApi = (id: string) => `${inboxMessageApi(id)}/read`;
+export const inboxInvitationApi = (id: string, part: number) =>
+  `${inboxMessageApi(id)}/attachments/${part}/calendar`;
+export const inboxInvitationRoute = `${inboxApiPath}/:id/attachments/:part/calendar`;
+export const inboxInvitationRequest = (path: string) => {
+  const [id, attachments, part, action, extra] = path
+    .slice(inboxApiPath.length + 1)
+    .split("/");
+  return (
+    Schema.is(InboxMessageId)(id) &&
+    attachments === "attachments" &&
+    typeof part === "string" &&
+    /^(?:0|[1-9]\d{0,2})$/u.test(part) &&
+    action === "calendar" &&
+    extra === undefined
+  );
+};
 export const inboxReplyApi = (id: string) => `${inboxMessageApi(id)}/reply`;
 export const InboxUnread = Schema.Struct({
   unreadCount: Schema.Number,
@@ -420,6 +437,25 @@ export const InboxAttachment = Schema.Struct({
 });
 export type InboxAttachment = typeof InboxAttachment.Type;
 
+export const InvitationStatus = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("available") }),
+  Schema.Struct({ state: Schema.Literal("saved"), eventId: CalendarEventId }),
+  Schema.Struct({ state: Schema.Literal("removed") }),
+]);
+export type InvitationStatus = typeof InvitationStatus.Type;
+
+export const MailInvitation = Schema.Struct({
+  part: AttachmentPart,
+  title: Schema.String,
+  organizer: Schema.String,
+  organizerName: Schema.String,
+  start: Schema.String,
+  end: Schema.String,
+  allDay: Schema.Boolean,
+  timeZone: Schema.NullOr(Schema.String),
+  status: InvitationStatus,
+});
+
 export const MailRemoteImages = Schema.Struct({
   available: Schema.Number,
   blocked: Schema.Number,
@@ -442,6 +478,8 @@ export const InboxEntry = Schema.Struct({
   to: Schema.String,
   unread: Schema.optionalKey(Schema.Boolean),
   attachments: Schema.optionalKey(Schema.Array(InboxAttachment)),
+  invitations: Schema.optionalKey(Schema.Array(MailInvitation)),
+  invitationCalendars: Schema.optionalKey(Schema.Array(CalendarSummary)),
   reply: Schema.optionalKey(
     Schema.Struct({
       to: Schema.String,
