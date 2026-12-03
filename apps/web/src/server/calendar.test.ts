@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import {
+  applyCalendarInvitation,
   invitationStatuses,
   saveCalendarInvitation,
 } from "./calendar-invitations.ts";
@@ -11,6 +12,7 @@ import { mailDatabase } from "./mailbox.ts";
 import {
   calendarApi,
   calendarImportLimit,
+  calendarReminderMinutes,
   CalendarWeek,
   defaultCalendarId,
 } from "../calendar-contract.ts";
@@ -46,6 +48,8 @@ it("deduplicates invitation saves across calendars and follows edits, moves and 
       "BEGIN:VEVENT",
       "UID:shared-uid",
       `ORGANIZER:mailto:${organizer}`,
+      "SEQUENCE:0",
+      "DTSTAMP:20300101T120000Z",
       "DTSTART;VALUE=DATE:20300214",
       "DTEND;VALUE=DATE:20300215",
       "SUMMARY:Offsite",
@@ -65,7 +69,7 @@ it("deduplicates invitation saves across calendars and follows edits, moves and 
   const db = mailDatabase(env.DB, "personal");
   const save = (destination: string, invitation = parsed, message = "copy-a") =>
     saveCalendarInvitation(db, "owner", destination, message, invitation);
-  expect(await invitationStatuses(db, "owner", [parsed.identity])).toEqual([
+  expect(await invitationStatuses(db, "owner", [parsed])).toEqual([
     { state: "available" },
   ]);
   const [first, second] = await Promise.all([
@@ -122,8 +126,12 @@ it("deduplicates invitation saves across calendars and follows edits, moves and 
         draft: {
           ...event.draft,
           title: "Moved offsite",
-          start: "2030-04-16",
-          end: "2030-04-17",
+          allDay: false,
+          start: "2030-04-16T14:00",
+          end: "2030-04-16T14:30",
+          timeZone: "Australia/Sydney",
+          location: "Room A",
+          reminder: true,
         },
       })
     ).status,
@@ -136,12 +144,151 @@ it("deduplicates invitation saves across calendars and follows edits, moves and 
     title: "Moved offsite",
   });
   expect(await save(movedTo)).toEqual(first);
-  expect((await write("DELETE", undefined, moved.event.revision)).status).toBe(
-    204,
+
+  const rescheduled = (sequence: number, stamp: string, hour: string) =>
+    readCalendarInvitation(
+      invite("casey@example.test")
+        .replace("SEQUENCE:0", `SEQUENCE:${sequence}`)
+        .replace("20300101T120000Z", stamp)
+        .replace(
+          "DTSTART;VALUE=DATE:20300214",
+          `DTSTART;TZID=Australia/Sydney:20300416T${hour}0000`,
+        )
+        .replace(
+          "DTEND;VALUE=DATE:20300215",
+          `DTEND;TZID=Australia/Sydney:20300416T${hour}3000`,
+        )
+        .replace(
+          "SUMMARY:Offsite",
+          "SUMMARY:Studio review\r\nLOCATION:Room B\r\nDESCRIPTION:Bring the draft",
+        ),
+    );
+  const update = rescheduled(2, "20291231T120000Z", "16");
+  const state = async (invitation = update) =>
+    (await invitationStatuses(db, "owner", [invitation]))[0];
+  const apply = (revision: string, invitation = update, database = db) =>
+    applyCalendarInvitation(database, "owner", "copy-b", invitation, revision);
+  expect(await state()).toMatchObject({
+    state: "update",
+    revision: moved.event.revision,
+    orderingUnknown: false,
+    current: {
+      title: "Moved offsite",
+      start: "2030-04-16T14:00:00",
+      end: "2030-04-16T14:30:00",
+      location: "Room A",
+      timeZone: "Australia/Sydney",
+    },
+  });
+  expect((await focused()).event).toEqual(moved.event);
+  // Make a local edit after the apply request has read the reviewed revision.
+  const racingDb = new Proxy(db, {
+    get(target, key) {
+      if (key !== "batch") return Reflect.get(target, key);
+      return async (statements: Parameters<typeof db.batch>[0]) => {
+        expect(
+          (
+            await write("PUT", {
+              revision: moved.event.revision,
+              draft: { ...moved.event.draft, location: "Local room" },
+            })
+          ).status,
+        ).toBe(204);
+        return db.batch(statements);
+      };
+    },
+  });
+  const raced = await apply(moved.event.revision, update, racingDb);
+  expect(raced).toMatchObject({
+    applied: false,
+    status: { state: "update", current: { location: "Local room" } },
+  });
+  const reviewed = (await focused()).event;
+  const applied = await Promise.all([
+    apply(reviewed.revision),
+    apply(reviewed.revision),
+  ]);
+  expect(applied.filter((item) => item?.applied)).toHaveLength(1);
+  expect(applied.map((item) => item?.status)).toEqual([first, first]);
+  const updated = (await focused()).event;
+  expect(updated).toMatchObject({
+    id: eventId,
+    calendarId: movedTo,
+    start: "2030-04-16T06:00:00Z",
+    end: "2030-04-16T06:30:00Z",
+    title: "Studio review",
+    location: "Room B",
+    description: "Bring the draft",
+    draft: { reminder: true },
+  });
+  const start = Date.parse(updated.start);
+  expect(
+    sqlite
+      .query(
+        "SELECT remind_at, reminder_ends_at FROM calendar_events WHERE id = ?",
+      )
+      .get(eventId),
+  ).toEqual({
+    remind_at: start - calendarReminderMinutes * 60_000,
+    reminder_ends_at: start,
+  });
+  expect(await state(parsed)).toEqual(first);
+  for (const stale of [
+    rescheduled(1, "20300130T120000Z", "13"),
+    rescheduled(2, "20291231T110000Z", "13"),
+    rescheduled(2, "20291231T120000Z", "13"),
+  ]) {
+    expect(await state(stale)).toEqual(first);
+    expect(await apply(updated.revision, stale)).toEqual({
+      applied: false,
+      status: first,
+    });
+  }
+  const tied = rescheduled(2, "20291231T130000Z", "17");
+  expect(await state(tied)).toMatchObject({
+    state: "update",
+    orderingUnknown: false,
+  });
+  expect(await apply(updated.revision, tied)).toEqual({
+    applied: true,
+    status: first,
+  });
+  const later = (await focused()).event;
+  expect(later.start).toBe("2030-04-16T07:00:00Z");
+
+  sqlite
+    .query(
+      "UPDATE calendar_invitations SET sequence = NULL, dtstamp = NULL WHERE event_id = ?",
+    )
+    .run(eventId);
+  expect(await state(tied)).toMatchObject({
+    state: "update",
+    orderingUnknown: true,
+    current: { start: "2030-04-16T17:00:00" },
+  });
+  const unversioned = readCalendarInvitation(
+    invite("casey@example.test").replace("DTSTAMP:20300101T120000Z\r\n", ""),
   );
+  expect(await apply(later.revision, unversioned)).toEqual({
+    applied: false,
+    status: { ...first, orderingUnknown: true },
+  });
+  expect(await apply(later.revision, tied)).toEqual({
+    applied: true,
+    status: first,
+  });
+  const adopted = (await focused()).event;
+  expect(await state(update)).toEqual(first);
+  const newest = rescheduled(3, "20300102T120000Z", "18");
+  expect(await state(newest)).toMatchObject({ state: "update" });
+  expect((await write("DELETE", undefined, adopted.revision)).status).toBe(204);
+  expect(await apply(adopted.revision, newest)).toEqual({
+    applied: false,
+    status: { state: "removed" },
+  });
   expect((await linkedWeek()).status).toBe(404);
   expect(await save(movedTo)).toEqual({ state: "removed" });
-  expect(await invitationStatuses(db, "owner", [parsed.identity])).toEqual([
+  expect(await invitationStatuses(db, "owner", [parsed])).toEqual([
     { state: "removed" },
   ]);
   expect(

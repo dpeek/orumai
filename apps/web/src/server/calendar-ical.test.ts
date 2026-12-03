@@ -61,8 +61,14 @@ it("reads a named-zone request as an editable local event and keeps the file imp
     organizer: "mailto:casey@example.test",
     uid: "meeting",
   });
+  expect(parsed.version).toEqual({
+    sequence: 0,
+    dtstamp: "2026-01-01T00:00:00Z",
+  });
   expect(parsed.details).toEqual({
     title: "Design review",
+    location: "",
+    description: "",
     organizerName: "Casey",
     organizer: "casey@example.test",
     start: "2026-10-05T09:00:00",
@@ -71,7 +77,7 @@ it("reads a named-zone request as an editable local event and keeps the file imp
     timeZone: "Australia/Sydney",
   });
   const copy = parsed.localCopy("local").ics;
-  expect(copy).not.toMatch(/METHOD|ORGANIZER|ATTENDEE|VALARM/u);
+  expect(copy).not.toMatch(/METHOD|ORGANIZER|ATTENDEE|VALARM|SEQUENCE/u);
   expect(expand(copy, "2026-10-05").events).toMatchObject([
     {
       start: "2026-10-04T22:00:00Z",
@@ -80,6 +86,50 @@ it("reads a named-zone request as an editable local event and keeps the file imp
     },
   ]);
   expect(() => readCalendarImport(request)).toThrow("scheduling message");
+});
+
+it("uses only a valid organizer version and keeps its timestamp out of the local copy", () => {
+  const request = calendar(
+    "METHOD:REQUEST",
+    ...event(
+      "meeting",
+      "ORGANIZER:mailto:casey@example.test",
+      "SEQUENCE:7",
+      "DTSTART:20300101T090000Z",
+      "LOCATION:Room B",
+      "DESCRIPTION:Bring the draft",
+    ),
+  );
+  const invitation = readCalendarInvitation(request);
+  expect(invitation.version).toEqual({
+    sequence: 7,
+    dtstamp: "2026-01-01T00:00:00Z",
+  });
+  expect(invitation.details).toMatchObject({
+    location: "Room B",
+    description: "Bring the draft",
+  });
+  expect(invitation.localCopy("local").ics).not.toContain(
+    "DTSTAMP:20260101T000000Z",
+  );
+  expect(
+    readCalendarInvitation(request.replace("DTSTAMP:20260101T000000Z\r\n", ""))
+      .version,
+  ).toBeNull();
+  for (const invalid of [
+    request.replace("SEQUENCE:7", "SEQUENCE:7x"),
+    request.replace("SEQUENCE:7", "SEQUENCE:-1"),
+    request.replace("SEQUENCE:7", "SEQUENCE:2147483648"),
+    request.replace("SEQUENCE:7", "SEQUENCE:7\r\nSEQUENCE:8"),
+    request.replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260230T000000Z"),
+    request.replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260101T000000"),
+    request.replace(
+      "DTSTAMP:20260101T000000Z",
+      "DTSTAMP;TZID=UTC:20260101T000000Z",
+    ),
+    request.replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260101T000000ZZ"),
+  ])
+    expect(() => readCalendarInvitation(invalid)).toThrow();
 });
 
 it("supports all-day dates and rejects malformed, cancelled and recurring requests", () => {

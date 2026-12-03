@@ -3,7 +3,11 @@ import { FileMetadata } from "@orumai/core/files";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Schema as AuthSchema } from "@yielded/auth";
 import { Schema } from "effect";
-import { CalendarEventId, CalendarSummary } from "./calendar-contract.ts";
+import {
+  CalendarEventId,
+  CalendarId,
+  CalendarSummary,
+} from "./calendar-contract.ts";
 import { Mailboxes } from "./mail-settings-contract.ts";
 import { PersonEmail, PersonId, PersonMatch } from "./people-contract.ts";
 
@@ -437,24 +441,47 @@ export const InboxAttachment = Schema.Struct({
 });
 export type InboxAttachment = typeof InboxAttachment.Type;
 
+export const InvitationEventDetails = Schema.Struct({
+  title: Schema.String,
+  location: Schema.String,
+  description: Schema.String,
+  start: Schema.String,
+  end: Schema.String,
+  allDay: Schema.Boolean,
+  timeZone: Schema.NullOr(Schema.String),
+});
+export type InvitationEventDetails = typeof InvitationEventDetails.Type;
+
 export const InvitationStatus = Schema.Union([
   Schema.Struct({ state: Schema.Literal("available") }),
-  Schema.Struct({ state: Schema.Literal("saved"), eventId: CalendarEventId }),
+  Schema.Struct({
+    state: Schema.Literal("saved"),
+    eventId: CalendarEventId,
+    orderingUnknown: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    state: Schema.Literal("update"),
+    eventId: CalendarEventId,
+    revision: CalendarEventId,
+    orderingUnknown: Schema.Boolean,
+    current: InvitationEventDetails,
+  }),
   Schema.Struct({ state: Schema.Literal("removed") }),
 ]);
 export type InvitationStatus = typeof InvitationStatus.Type;
 
 export const MailInvitation = Schema.Struct({
   part: AttachmentPart,
-  title: Schema.String,
+  ...InvitationEventDetails.fields,
   organizer: Schema.String,
   organizerName: Schema.String,
-  start: Schema.String,
-  end: Schema.String,
-  allDay: Schema.Boolean,
-  timeZone: Schema.NullOr(Schema.String),
   status: InvitationStatus,
 });
+
+export const CalendarInvitationWrite = Schema.Union([
+  Schema.Struct({ calendarId: CalendarId }),
+  Schema.Struct({ revision: CalendarEventId }),
+]);
 
 export const MailRemoteImages = Schema.Struct({
   available: Schema.Number,

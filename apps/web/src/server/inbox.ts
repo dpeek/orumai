@@ -4,9 +4,9 @@ import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { decodeWords, type Email } from "postal-mime";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
-import { CalendarId } from "../calendar-contract.ts";
 import { writableCalendars } from "./calendar.ts";
 import {
+  applyCalendarInvitation,
   invitationStatuses,
   saveCalendarInvitation,
 } from "./calendar-invitations.ts";
@@ -18,6 +18,7 @@ import {
   TrashBatchMembers,
   TrashedConversation,
   archiveApiPath,
+  CalendarInvitationWrite,
   Conversation,
   ConversationArchiveUpdate,
   ConversationPage,
@@ -476,11 +477,7 @@ const readMessage = async (
     const invitationFields =
       pending.length && env.accountId
         ? await Promise.all([
-            invitationStatuses(
-              env.DB,
-              env.accountId,
-              pending.map(({ identity }) => identity),
-            ),
+            invitationStatuses(env.DB, env.accountId, pending),
             writableCalendars(env.DB, env.accountId),
           ]).then(([statuses, invitationCalendars]) => ({
             invitations: pending.map(({ part, details }, index) => ({
@@ -1149,7 +1146,7 @@ export const inboxRoutes = (
         : yield* notFound();
     }).pipe(Effect.catchTags(inboxErrors));
 
-  const addInvitation = http
+  const writeInvitation = http
     .protect(
       Effect.gen(function* () {
         const { id, part } = yield* HttpRouter.params;
@@ -1164,7 +1161,7 @@ export const inboxRoutes = (
         )
           return yield* notFound();
         const body = yield* HttpServerRequest.schemaBodyJson(
-          Schema.Struct({ calendarId: CalendarId }),
+          CalendarInvitationWrite,
           { onExcessProperty: "error" },
         ).pipe(
           Effect.provideService(
@@ -1174,7 +1171,10 @@ export const inboxRoutes = (
           Effect.option,
         );
         if (body._tag === "None")
-          return yield* jsonError(400, "Choose a calendar.");
+          return yield* jsonError(
+            400,
+            "Choose a calendar or review the update again.",
+          );
         const invitation = yield* Effect.tryPromise(async () => {
           if (await hiddenMail(env.DB, id)) return null;
           const object = await env.INBOX_MESSAGES.get(id);
@@ -1185,11 +1185,32 @@ export const inboxRoutes = (
           return attachment ? attachmentInvitation(attachment, position) : null;
         });
         if (!invitation) return yield* notFound();
+        const write = body.value;
+        if ("revision" in write) {
+          const result = yield* Effect.tryPromise(() =>
+            applyCalendarInvitation(
+              env.DB,
+              account,
+              id,
+              invitation,
+              write.revision,
+            ),
+          );
+          return result
+            ? yield* HttpServerResponse.schemaJson(InvitationStatus)(
+                result.status,
+                {
+                  status: result.applied ? 200 : 409,
+                  headers: privateHeaders,
+                },
+              )
+            : yield* notFound();
+        }
         const result = yield* Effect.tryPromise(() =>
           saveCalendarInvitation(
             env.DB,
             account,
-            body.value.calendarId,
+            write.calendarId,
             id,
             invitation,
           ),
@@ -1206,7 +1227,7 @@ export const inboxRoutes = (
         ...inboxErrors,
         HookDenied: () => jsonError(403, "Request not allowed"),
         UnknownError: () =>
-          jsonError(503, "Could not add this invitation. Try again."),
+          jsonError(503, "Could not save this invitation. Try again."),
       }),
     );
 
@@ -1730,7 +1751,7 @@ export const inboxRoutes = (
       `${inboxApiPath}/:id/attachments/:part/preview`,
       readAttachment(true),
     ),
-    HttpRouter.add("POST", inboxInvitationRoute, addInvitation),
+    HttpRouter.add("POST", inboxInvitationRoute, writeInvitation),
     send(inboxSendPath, sendEmail(env, defer, sending, view?.replyStore)),
     send(
       `${inboxApiPath}/:id/reply`,

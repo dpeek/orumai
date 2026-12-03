@@ -19,6 +19,7 @@ import { PersonEmail } from "../people-contract.ts";
 
 const calendarTimeZoneProperty = "x-oneapp-timezone";
 const calendarReminderProperty = "x-oneapp-reminder";
+const calendarReminderPausedProperty = "x-oneapp-reminder-paused";
 const recurringProperties = ["rrule", "rdate", "exdate"];
 const dateProperties = ["dtstart", "dtend", "recurrence-id", "rdate", "exdate"];
 const utc = ICAL.Timezone.utcTimezone;
@@ -349,6 +350,48 @@ const eventFields = (event: ICAL.Event, master = event) => {
 
 export const calendarInvitationLimit = 64 * 1024;
 
+const invitationEventDetails = (item: ICAL.Event) => {
+  const { startDate, endDate } = item;
+  const allDay = startDate.isDate;
+  const savedZone = textProperty(item.component, calendarTimeZoneProperty);
+  const timeZone = allDay
+    ? null
+    : savedZone || (startDate.zone === floating ? null : startDate.zone.tzid);
+  // Calendar edits store timed events in UTC with a separate display zone.
+  const display = (time: ICAL.Time) =>
+    savedZone && !allDay
+      ? instantFor(time, savedZone)
+          .toZonedDateTimeISO(savedZone)
+          .toPlainDateTime()
+          .toString({ smallestUnit: "second" })
+      : (allDay || time.zone === startDate.zone
+          ? time
+          : time.convertToZone(startDate.zone)
+        )
+          .toString()
+          .replace(/Z$/u, "");
+  return {
+    ...eventFields(item),
+    allDay,
+    start: display(startDate),
+    end: display(endDate),
+    timeZone,
+  };
+};
+
+export const savedInvitationEvent = (ics: string) => {
+  const { master, recurring } = seriesFor(withTimeZones(parseCalendar(ics)));
+  if (recurring || !editable(master)) return null;
+  return {
+    current: invitationEventDetails(new ICAL.Event(master, { exceptions: [] })),
+    reminder:
+      master.hasProperty(calendarReminderPausedProperty) ||
+      master
+        .getAllSubcomponents("valarm")
+        .some((alarm) => alarm.hasProperty(calendarReminderProperty)),
+  };
+};
+
 const validateInvitationSyntax = (ics: string) => {
   const components: string[] = [];
   for (const line of ics.replace(/\r?\n[ \t]/gu, "").split(/\r?\n/u)) {
@@ -368,6 +411,19 @@ const validateInvitationSyntax = (ics: string) => {
       )
     )
       throw new Error("Invalid event date.");
+    if (components.at(-1) !== "VEVENT") continue;
+    const version = /^(SEQUENCE|DTSTAMP)(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(
+      line,
+    );
+    if (/^(?:SEQUENCE|DTSTAMP)[;:]/iu.test(line) && !version)
+      throw new Error("Invalid invitation version.");
+    if (version) {
+      const valid =
+        version[1]!.toUpperCase() === "SEQUENCE"
+          ? /^\+?\d+$/u.test(version[2]!) && Number(version[2]) <= 2_147_483_647
+          : /^\d{8}T\d{6}Z$/u.test(version[2]!);
+      if (!valid) throw new Error("Invalid invitation version.");
+    }
   }
 };
 
@@ -411,6 +467,29 @@ export const readCalendarInvitation = (ics: string) => {
   )
     throw new Error("Invalid organizer.");
   const name = organizerProperty?.getParameter("cn");
+  const stamps = master.getAllProperties("dtstamp");
+  const sequences = master.getAllProperties("sequence");
+  const stamp = stamps[0];
+  const sequence = sequences[0]?.getFirstValue() ?? 0;
+  const rawStamp: unknown = stamp?.toJSON()[3];
+  if (
+    stamps.length > 1 ||
+    sequences.length > 1 ||
+    typeof sequence !== "number" ||
+    (stamp &&
+      (stamp.type !== "date-time" ||
+        stamp.getParameter("tzid") ||
+        typeof rawStamp !== "string" ||
+        !rawStamp.endsWith("Z")))
+  )
+    throw new Error("Invalid invitation version.");
+  const version =
+    typeof rawStamp === "string"
+      ? {
+          sequence,
+          dtstamp: calendarInstant(rawStamp.slice(0, -1), "UTC").toString(),
+        }
+      : null;
 
   const calendar = withTimeZones(newCalendar());
   const event = new ICAL.Component("vevent");
@@ -448,42 +527,41 @@ export const readCalendarInvitation = (ics: string) => {
   }
   validateSeries(calendar);
   const item = new ICAL.Event(event, { exceptions: [] });
-  const { title, location, description } = eventFields(item);
+  const details = invitationEventDetails(item);
+  const { title, location, description, allDay, start, end } = details;
   if (title.length > 250 || location.length > 500 || description.length > 8000)
     throw new Error("Event details are too long.");
-  const { startDate, endDate } = item;
-  const allDay = startDate.isDate;
-  const timeZone =
-    allDay || startDate.zone === floating ? null : startDate.zone.tzid;
-  // Display both ends in the start zone, even when DTEND uses another one.
-  const end =
-    allDay || startDate.zone === endDate.zone
-      ? endDate
-      : endDate.convertToZone(startDate.zone);
-  const startValue = startDate.toString().replace(/Z$/u, "");
-  const endValue = end.toString().replace(/Z$/u, "");
   if (allDay) {
-    calendarDate(startValue);
-    calendarDate(endValue);
+    calendarDate(start);
+    calendarDate(end);
   } else {
-    calendarInstant(startValue, "UTC");
-    calendarInstant(endValue, "UTC");
+    calendarInstant(start, "UTC");
+    calendarInstant(end, "UTC");
   }
   return {
     identity: { organizer, uid },
+    version,
     details: {
-      title,
+      ...details,
       organizer: uri.protocol === "mailto:" ? organizer.slice(7) : organizer,
       organizerName: typeof name === "string" ? name.slice(0, 250) : "",
-      allDay,
-      start: startValue,
-      end: endValue,
-      timeZone,
     },
-    localCopy: (id: string) => {
+    localCopy: (id: string, reminder = false, floatingZone = "UTC") => {
       event.updatePropertyWithValue("uid", `${id}@oneapp`);
       event.updatePropertyWithValue("dtstamp", utcTime(Temporal.Now.instant()));
-      return { ics: serialized(calendar), ...eventDays(item, false) };
+      const reminderEndsAt =
+        reminder && !allDay
+          ? instantFor(item.startDate, floatingZone).epochMilliseconds
+          : null;
+      const reminderTimes = setCalendarReminder(item, reminderEndsAt);
+      event.removeProperty(calendarReminderPausedProperty);
+      if (reminder && allDay)
+        event.addPropertyWithValue(calendarReminderPausedProperty, "TRUE");
+      return {
+        ics: serialized(calendar),
+        ...eventDays(item, false),
+        ...reminderTimes,
+      };
     },
   };
 };
@@ -687,6 +765,33 @@ const keepRecurrenceExceptions = (
 
 type RecurrenceWrite = { repeat?: CalendarRepeat | null; occurrence?: string };
 
+const setCalendarReminder = (
+  event: ICAL.Event,
+  reminderEndsAt: number | null,
+) => {
+  for (const alarm of event.component.getAllSubcomponents("valarm"))
+    if (alarm.hasProperty(calendarReminderProperty))
+      event.component.removeSubcomponent(alarm);
+  if (reminderEndsAt !== null) {
+    const alarm = new ICAL.Component("valarm");
+    alarm.addPropertyWithValue("action", "DISPLAY");
+    alarm.addPropertyWithValue("description", event.summary);
+    alarm.addPropertyWithValue(
+      "trigger",
+      ICAL.Duration.fromString(`-PT${calendarReminderMinutes}M`),
+    );
+    alarm.addPropertyWithValue(calendarReminderProperty, "TRUE");
+    event.component.addSubcomponent(alarm);
+  }
+  return {
+    remindAt:
+      reminderEndsAt === null
+        ? null
+        : reminderEndsAt - calendarReminderMinutes * 60_000,
+    reminderEndsAt,
+  };
+};
+
 export const writeCalendarEvent = (
   draft: CalendarDraft,
   uid: string,
@@ -773,9 +878,7 @@ export const writeCalendarEvent = (
     ICAL.Time.fromJSDate(new Date(), true),
   );
   event.component.removeProperty(calendarTimeZoneProperty);
-  for (const alarm of event.component.getAllSubcomponents("valarm"))
-    if (alarm.hasProperty(calendarReminderProperty))
-      event.component.removeSubcomponent(alarm);
+  if (times) event.component.removeProperty(calendarReminderPausedProperty);
 
   if (!times) {
     event.startDate = ICAL.Time.fromDateString(draft.start);
@@ -819,25 +922,11 @@ export const writeCalendarEvent = (
     times && draft.reminder && !recurring
       ? times.start.epochMilliseconds
       : null;
-  if (reminderEndsAt !== null) {
-    const alarm = new ICAL.Component("valarm");
-    alarm.addPropertyWithValue("action", "DISPLAY");
-    alarm.addPropertyWithValue("description", event.summary);
-    alarm.addPropertyWithValue(
-      "trigger",
-      ICAL.Duration.fromString(`-PT${calendarReminderMinutes}M`),
-    );
-    alarm.addPropertyWithValue(calendarReminderProperty, "TRUE");
-    event.component.addSubcomponent(alarm);
-  }
+  const reminderTimes = setCalendarReminder(event, reminderEndsAt);
   return {
     ics: serialized(calendar),
     ...eventDays(master, recurring),
-    remindAt:
-      reminderEndsAt === null
-        ? null
-        : reminderEndsAt - calendarReminderMinutes * 60_000,
-    reminderEndsAt,
+    ...reminderTimes,
   };
 };
 

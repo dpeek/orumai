@@ -72,6 +72,8 @@ export const calendarInvitations = sqliteTable(
     organizer: text().notNull(),
     uid: text().notNull(),
     eventId: text("event_id").notNull(),
+    sequence: integer(),
+    dtstamp: text(),
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.organizer, table.uid] }),

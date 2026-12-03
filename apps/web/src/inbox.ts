@@ -39,6 +39,7 @@ import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
   calendarEventPath,
+  CalendarEventId,
   CalendarId,
   defaultCalendarId,
 } from "./calendar-contract.ts";
@@ -63,6 +64,7 @@ import {
 import {
   allMailApiPath,
   archiveApiPath,
+  CalendarInvitationWrite,
   Conversation,
   type ConversationMessage,
   conversationApi,
@@ -83,6 +85,7 @@ import {
   InboxUnread,
   inboxUnreadPath,
   isInboxView,
+  type InvitationEventDetails,
   InvitationStatus,
   mailFilterCount,
   MailEntry,
@@ -254,6 +257,8 @@ export const Model = Schema.Struct({
       calendarId: CalendarId,
       request: Schema.NullOr(Schema.String),
       error: Schema.NullOr(Schema.String),
+      notice: Schema.optionalKey(Schema.String),
+      keptRevision: Schema.optionalKey(CalendarEventId),
     }),
   ),
   entryRequest: Schema.NullOr(Schema.String),
@@ -420,11 +425,13 @@ export const Message = defineMessageUnion({
   ThreadFailed: { request: Schema.String },
   LoadedEntry: { request: Schema.String, entry: MailEntry },
   ChoseInvitationCalendar: { part: Schema.Number, calendarId: CalendarId },
-  AddedInvitation: { part: Schema.Number },
+  SavedInvitation: { part: Schema.Number },
+  ToggledInvitationReview: { part: Schema.Number, revision: CalendarEventId },
   InvitationSaved: {
     part: Schema.Number,
     request: Schema.String,
     status: InvitationStatus,
+    notice: Schema.optionalKey(Schema.String),
   },
   InvitationFailed: {
     part: Schema.Number,
@@ -941,11 +948,11 @@ const LoadImages = Command.define("LoadMailImages", {
     ),
 });
 
-const AddInvitation = Command.define("AddMailInvitation", {
+const SaveInvitation = Command.define("SaveMailInvitation", {
   args: {
     id: InboxMessageId,
     part: Schema.Number,
-    calendarId: CalendarId,
+    write: CalendarInvitationWrite,
     request: Schema.String,
   },
   messages: [
@@ -953,7 +960,7 @@ const AddInvitation = Command.define("AddMailInvitation", {
     Message.InvitationFailed,
     Message.SessionExpired,
   ],
-  execute: ({ id, part, calendarId, request }) =>
+  execute: ({ id, part, write, request }) =>
     Effect.tryPromise(async (signal) => {
       const response = await mailFetch(inboxInvitationApi(id, part), {
         method: "POST",
@@ -962,29 +969,40 @@ const AddInvitation = Command.define("AddMailInvitation", {
           "content-type": "application/json",
           "x-effect-auth-csrf": "1",
         },
-        body: JSON.stringify({ calendarId }),
+        body: JSON.stringify(write),
       });
       if (response.status === 401) return Message.SessionExpired({ request });
-      if (!response.ok)
+      if (!response.ok && response.status !== 409)
         return Message.InvitationFailed({
           part,
           request,
           error:
             response.status === 403 || response.status === 404
               ? "The invitation or calendar is unavailable."
-              : "Could not add this invitation. Try again.",
+              : "Could not save this invitation. Try again.",
         });
       const status = Schema.decodeUnknownSync(InvitationStatus)(
         await response.json(),
       );
-      return Message.InvitationSaved({ part, request, status });
+      const notice =
+        response.status === 409 && status.state !== "removed"
+          ? "The saved event changed. Review its current details."
+          : response.ok && "revision" in write
+            ? "Calendar event updated."
+            : undefined;
+      return Message.InvitationSaved({
+        part,
+        request,
+        status,
+        ...(notice ? { notice } : {}),
+      });
     }).pipe(
       Effect.catch(() =>
         Effect.succeed(
           Message.InvitationFailed({
             part,
             request,
-            error: "Could not add this invitation. Try again.",
+            error: "Could not save this invitation. Try again.",
           }),
         ),
       ),
@@ -2699,21 +2717,52 @@ const transition = (model: Model, message: Message): Result =>
         },
       };
     },
-    AddedInvitation: ({ part }) => {
+    ToggledInvitationReview: ({ part, revision }) => {
+      const control = model.invitationControls[part];
+      if (control?.request) return { model };
+      return {
+        model: {
+          ...model,
+          invitationControls: {
+            ...model.invitationControls,
+            [part]: {
+              calendarId: defaultCalendarId,
+              request: null,
+              error: null,
+              ...(control?.keptRevision === revision
+                ? {}
+                : { keptRevision: revision }),
+            },
+          },
+        },
+      };
+    },
+    SavedInvitation: ({ part }) => {
       const entry = model.entry;
       const control = model.invitationControls[part];
       if (
         !entry ||
         !("receivedAt" in entry) ||
         model.folder === "trash" ||
-        control?.request ||
-        !entry.invitations?.some(
-          (item) => item.part === part && item.status.state === "available",
-        )
+        control?.request
       )
         return { model };
-      const request = crypto.randomUUID();
+      const status = entry.invitations?.find(
+        (item) => item.part === part,
+      )?.status;
+      if (status?.state !== "available" && status?.state !== "update")
+        return { model };
+      if (
+        status.state === "update" &&
+        control?.keptRevision === status.revision
+      )
+        return { model };
       const calendarId = control?.calendarId ?? defaultCalendarId;
+      const write =
+        status.state === "update"
+          ? { revision: status.revision }
+          : { calendarId };
+      const request = crypto.randomUUID();
       return {
         model: {
           ...model,
@@ -2722,10 +2771,10 @@ const transition = (model: Model, message: Message): Result =>
             [part]: { calendarId, request, error: null },
           },
         },
-        commands: [AddInvitation({ id: entry.id, part, calendarId, request })],
+        commands: [SaveInvitation({ id: entry.id, part, write, request })],
       };
     },
-    InvitationSaved: ({ part, request, status }) => {
+    InvitationSaved: ({ part, request, status, notice }) => {
       const entry = model.entry;
       const control = model.invitationControls[part];
       if (control?.request !== request || !entry || !("receivedAt" in entry))
@@ -2741,7 +2790,11 @@ const transition = (model: Model, message: Message): Result =>
           },
           invitationControls: {
             ...model.invitationControls,
-            [part]: { ...control, request: null },
+            [part]: {
+              ...control,
+              request: null,
+              ...(notice ? { notice } : {}),
+            },
           },
         },
       };
@@ -3218,6 +3271,81 @@ const invitationTimeFormat = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
   timeZone: "UTC",
 });
+const invitationSecondsFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+  timeZone: "UTC",
+});
+
+const invitationWhen = ({
+  allDay,
+  start,
+  end,
+  timeZone,
+}: InvitationEventDetails) => {
+  const format = (value: string) =>
+    allDay
+      ? invitationDateFormat.format(new Date(value))
+      : (value.endsWith(":00")
+          ? invitationTimeFormat
+          : invitationSecondsFormat
+        ).format(new Date(`${value}Z`));
+  const last = allDay ? calendarDays(end, -1) : end;
+  const when =
+    start === last ? format(start) : `${format(start)} – ${format(last)}`;
+  return `${when} · ${allDay ? "All day" : (timeZone ?? "Local time")}`;
+};
+
+const invitationChanges = (
+  current: InvitationEventDetails,
+  incoming: InvitationEventDetails,
+  h: HtmlBuilder<Message>,
+) => {
+  const differences = (
+    [
+      ["Title", current.title, incoming.title],
+      ["Date and time", invitationWhen(current), invitationWhen(incoming)],
+      ["Location", current.location, incoming.location],
+      ["Description", current.description, incoming.description],
+    ] as const
+  ).filter(([, before, after]) => before !== after);
+  return differences.length
+    ? h.table(
+        [
+          h.Class("inbox-invitation-comparison"),
+          h.AriaLabel("Invitation changes"),
+        ],
+        [
+          h.thead(
+            [],
+            [
+              h.tr(
+                [],
+                [
+                  h.th([h.Scope("col")], ["Field"]),
+                  h.th([h.Scope("col")], ["Saved event"]),
+                  h.th([h.Scope("col")], ["Invitation"]),
+                ],
+              ),
+            ],
+          ),
+          h.tbody(
+            [],
+            differences.map(([field, before, after]) =>
+              h.tr(
+                [h.Key(field)],
+                [
+                  h.th([h.Scope("row")], [field]),
+                  h.td([], [before || "None"]),
+                  h.td([], [after || "None"]),
+                ],
+              ),
+            ),
+          ),
+        ],
+      )
+    : h.p([], ["The invitation and your saved event have the same details."]);
+};
 
 const invitationCard = (
   invitation: typeof MailInvitation.Type,
@@ -3225,26 +3353,11 @@ const invitationCard = (
   model: Model,
   h: HtmlBuilder<Message>,
 ) => {
-  const {
-    part,
-    title,
-    organizer,
-    organizerName,
-    allDay,
-    start,
-    end,
-    timeZone,
-    status,
-  } = invitation;
-  const format = (value: string) =>
-    allDay
-      ? invitationDateFormat.format(new Date(value))
-      : invitationTimeFormat.format(new Date(`${value}Z`));
-  const last = allDay ? calendarDays(end, -1) : end;
-  const when =
-    start === last ? format(start) : `${format(start)} – ${format(last)}`;
+  const { part, title, organizer, organizerName, status } = invitation;
   const control = model.invitationControls[part];
   const saving = Boolean(control?.request);
+  const review =
+    status.state === "update" && control?.keptRevision !== status.revision;
   return h.section(
     [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
     [
@@ -3255,9 +3368,56 @@ const invitationCard = (
           `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
         ],
       ),
-      h.p([], [`${when} · ${allDay ? "All day" : (timeZone ?? "Local time")}`]),
-      ...(status.state === "saved"
+      h.p([], [invitationWhen(invitation)]),
+      ...(control?.notice ? [h.p([h.Role("status")], [control.notice])] : []),
+      ...(status.state === "saved" || status.state === "update"
         ? [
+            ...(status.orderingUnknown
+              ? [h.p([], ["Invitation order is unknown for this saved event."])]
+              : []),
+            ...(status.state === "update"
+              ? [
+                  ...(review
+                    ? [invitationChanges(status.current, invitation, h)]
+                    : []),
+                  h.div(
+                    [h.Class("inbox-invitation-actions")],
+                    [
+                      button(
+                        {
+                          size: "sm",
+                          variant: "outline",
+                          disabled: saving,
+                          onClick: Message.ToggledInvitationReview({
+                            part,
+                            revision: status.revision,
+                          }),
+                          children: [
+                            review ? "Keep current event" : "Review update",
+                          ],
+                        },
+                        h,
+                      ),
+                      ...(review
+                        ? [
+                            button(
+                              {
+                                size: "sm",
+                                disabled: saving,
+                                focusableWhenDisabled: true,
+                                onClick: Message.SavedInvitation({ part }),
+                                children: [
+                                  saving ? "Applying…" : "Apply update",
+                                ],
+                              },
+                              h,
+                            ),
+                          ]
+                        : []),
+                    ],
+                  ),
+                ]
+              : []),
             h.a(
               [h.Href(calendarEventPath(status.eventId))],
               ["Open in Calendar"],
@@ -3294,17 +3454,15 @@ const invitationCard = (
                       size: "sm",
                       variant: "outline",
                       disabled: saving,
-                      onClick: Message.AddedInvitation({ part }),
+                      onClick: Message.SavedInvitation({ part }),
                       children: [saving ? "Adding…" : "Add to Calendar"],
                     },
                     h,
                   ),
                 ],
               ),
-              ...(control?.error
-                ? [h.p([h.Role("alert")], [control.error])]
-                : []),
             ]),
+      ...(control?.error ? [h.p([h.Role("alert")], [control.error])] : []),
     ],
   );
 };

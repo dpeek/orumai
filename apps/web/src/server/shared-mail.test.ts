@@ -194,6 +194,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     "BEGIN:VEVENT",
     "UID:reader-meeting",
     "ORGANIZER:mailto:sender@example.test",
+    "DTSTAMP:20310101T000000Z",
     "DTSTART;VALUE=DATE:20310110",
     "SUMMARY:Team offsite",
     "END:VEVENT",
@@ -206,7 +207,12 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     "",
     ...lines,
   ];
-  const seed = async (mailbox: string, subject: string, timestamp: number) => {
+  const seed = async (
+    mailbox: string,
+    subject: string,
+    timestamp: number,
+    rescheduled = false,
+  ) => {
     const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
     const prefix = mailbox === "personal" ? "" : `mailboxes/${mailbox}/`;
     raw.set(
@@ -222,12 +228,25 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
         "Content-Type: text/plain",
         "",
         "Shared fixture body",
-        "--test",
-        'Content-Type: text/plain; name="fixture.txt"',
-        'Content-Disposition: attachment; filename="fixture.txt"',
-        "",
-        "Fixture attachment",
-        ...(mailbox === shared
+        ...(rescheduled
+          ? [
+              "--test",
+              "Content-Type: text/calendar; method=REQUEST",
+              "",
+              ...meeting.map((line) =>
+                line === "DTSTAMP:20310101T000000Z"
+                  ? "SEQUENCE:1\r\nDTSTAMP:20310102T000000Z"
+                  : line.replace("20310110", "20310111"),
+              ),
+            ]
+          : [
+              "--test",
+              'Content-Type: text/plain; name="fixture.txt"',
+              'Content-Disposition: attachment; filename="fixture.txt"',
+              "",
+              "Fixture attachment",
+            ]),
+        ...(mailbox === shared && !rescheduled
           ? [
               ...icsPart("invite", meeting),
               ...icsPart(
@@ -254,7 +273,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       subject,
       timestamp,
       messageIds: [],
-      unread: true,
+      unread: !rescheduled,
     });
     return id;
   };
@@ -476,8 +495,68 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await count(second.cookie)).toBe(1);
   expect(await count(owner)).toBe(4);
 
+  const updateId = await seed(shared, "Fixture Reschedule", 5, true);
+  const updateMessage = mailboxUrl(inboxMessageApi(updateId), shared);
+  const updatePath = mailboxUrl(inboxInvitationApi(updateId, 0), shared);
+  const compare = async (cookie: string) => {
+    const { invitations } = await read(cookie, updateMessage);
+    expect(invitations).toMatchObject([{ part: 0, start: "2031-01-11" }]);
+    return invitations[0].status;
+  };
+  const firstReview = await compare(first.cookie);
+  const secondReview = await compare(second.cookie);
+  for (const [review, eventId] of [
+    [firstReview, saved[0]],
+    [secondReview, saved[1]],
+  ])
+    expect(review).toMatchObject({
+      state: "update",
+      eventId,
+      orderingUnknown: false,
+      current: { start: "2031-01-10" },
+    });
+  expect(
+    sqlite.query("SELECT sequence FROM calendar_invitations").all(),
+  ).toEqual([{ sequence: 0 }, { sequence: 0 }]);
+  const apply = (cookie: string, revision: string) =>
+    api(cookie, updatePath, "POST", { revision });
+  const updated = await apply(second.cookie, secondReview.revision);
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toEqual({ state: "saved", eventId: saved[1] });
+  expect(await compare(first.cookie)).toEqual(firstReview);
+  expect(send).not.toHaveBeenCalled();
+
+  const batch = env.DB.batch.bind(env.DB);
+  const racedCommit = vi
+    .spyOn(env.DB, "batch")
+    .mockImplementationOnce(async (statements: Parameters<typeof batch>[0]) => {
+      sqlite
+        .query(
+          "UPDATE mailbox_grants SET can_read = 0 WHERE account_id = ? AND mailbox_id = ?",
+        )
+        .run(first.accountId, shared);
+      return batch(statements);
+    });
+  try {
+    expect((await apply(first.cookie, firstReview.revision)).status).toBe(404);
+    expect(racedCommit).toHaveBeenCalledOnce();
+  } finally {
+    racedCommit.mockRestore();
+    sqlite
+      .query(
+        "UPDATE mailbox_grants SET can_read = 1 WHERE account_id = ? AND mailbox_id = ?",
+      )
+      .run(first.accountId, shared);
+  }
   expect((await changeGrant(first, shared, "PUT", false)).status).toBe(200);
   expect((await add(first.cookie)).status).toBe(403);
+  expect((await apply(first.cookie, firstReview.revision)).status).toBe(403);
+  expect(
+    sqlite
+      .query("SELECT first_day FROM calendar_events WHERE id = ?")
+      .get(saved[0]),
+  ).toEqual({ first_day: "2031-01-10" });
+  expect((await api(owner, updateMessage, "DELETE")).status).toBe(204);
   expect(sqlite.query("SELECT id FROM calendar_events").all()).toHaveLength(2);
   await awaitDeliveries();
   firstSocket.send.mockClear();
