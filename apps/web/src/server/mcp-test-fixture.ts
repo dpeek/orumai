@@ -143,8 +143,8 @@ export const setupMcp = async (
       .sort();
   const useTool = (token: string, name: string, args = {}) =>
     mcp(token, "tools/call", { name, arguments: args });
-  const listGrants = async () => {
-    const response = await call(mcpGrantsPath, undefined, session);
+  const listGrants = async (browserSession = session) => {
+    const response = await call(mcpGrantsPath, undefined, browserSession);
     expect(response.status).toBe(200);
     return Schema.decodeUnknownSync(McpGrantList)(await response.json());
   };

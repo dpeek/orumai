@@ -124,6 +124,7 @@ import {
   mailReadScope,
   mailSendScope,
   mailTriageScope,
+  mcpGrantsPath,
   tasksReadScope,
   tasksWriteScope,
 } from "../mcp-access-contract.ts";
@@ -4923,10 +4924,19 @@ it("issues MCP link scopes and exposes only the tools a grant authorises", async
   expect(await listGrants()).toHaveLength(2);
 });
 
-it("lists only the owner's calendar occurrences with an explicit read grant", async () => {
+it("lists only the authorized account's calendar occurrences with an explicit read grant", async () => {
   using sqlite = new Database(":memory:");
-  const { call, request, session, origin, connect, names, useTool } =
-    await setupMcp(sqlite);
+  const fixture = await setupMcp(sqlite, productionBindings);
+  const {
+    call,
+    request,
+    session,
+    origin,
+    connect,
+    names,
+    useTool,
+    listGrants,
+  } = fixture;
   const tool = "list_calendar_events";
   const range = {
     start: "2026-09-28",
@@ -4934,9 +4944,33 @@ it("lists only the owner's calendar occurrences with an explicit read grant", as
     timeZone: "Australia/Sydney",
   };
 
-  const defaultGrant = (await connect()).access_token;
-  expect(await names(defaultGrant)).not.toContain(tool);
-  expect((await useTool(defaultGrant, tool, range)).error).toBeDefined();
+  const invitation = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = fixture.cookies(
+    await fixture.signIn(pilotPassword, pilotEmail),
+  );
+  expect(pilot).toBeTruthy();
+  for (const account of [session, pilot]) {
+    const defaultGrant = (await connect(undefined, account)).access_token;
+    expect(await names(defaultGrant)).not.toContain(tool);
+    expect((await useTool(defaultGrant, tool, range)).error).toBeDefined();
+  }
+  const defaultGrants = await listGrants(pilot);
+  expect(defaultGrants).toHaveLength(1);
+  const regularToken = (await connect([calendarReadScope], pilot)).access_token;
+  expect(await names(regularToken)).toEqual([tool]);
   const token = (await connect([calendarReadScope])).access_token;
   expect(await names(token)).toEqual([tool]);
   const list = (filters = {}) => useTool(token, tool, { ...range, ...filters });
@@ -4954,7 +4988,11 @@ it("lists only the owner's calendar occurrences with an explicit read grant", as
     session,
   );
   expect(created.status).toBe(200);
-  const importEvents = async (calendarId: string, entries: string[][]) => {
+  const importEvents = async (
+    calendarId: string,
+    entries: string[][],
+    account = session,
+  ) => {
     const ics = [
       "BEGIN:VCALENDAR",
       "VERSION:2.0",
@@ -4970,7 +5008,7 @@ it("lists only the owner's calendar occurrences with an explicit read grant", as
     const response = await call(
       `${calendarApi}/import`,
       { calendarId, ics },
-      session,
+      account,
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ warnings: [] });
@@ -5025,25 +5063,71 @@ it("lists only the owner's calendar occurrences with an explicit read grant", as
   ]);
 
   const privateCalendar = crypto.randomUUID();
-  sqlite.run(
-    "INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, 'other')",
+  expect(
+    (
+      await call(
+        `${calendarApi}/calendars/${privateCalendar}`,
+        { name: "Private" },
+        pilot,
+      )
+    ).status,
+  ).toBe(200);
+  await importEvents(
+    defaultCalendarId,
+    [["UID:holiday", "SUMMARY:Schedule review", "DTSTART;VALUE=DATE:20260929"]],
+    pilot,
   );
-  sqlite.run(
-    "INSERT INTO calendars (account_id, id, name, name_key) VALUES ('other', 'default', 'Private personal', 'private personal'), ('other', ?, 'Private', 'private')",
-    [privateCalendar],
+  await importEvents(
+    privateCalendar,
+    [
+      [
+        "UID:private",
+        "SUMMARY:Personal planning",
+        "DTSTART;VALUE=DATE:20260930",
+      ],
+    ],
+    pilot,
   );
-  sqlite.run(`
-    INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision, first_day, last_day)
-    SELECT 'other-event', 'other', calendar_id, uid, REPLACE(ics, 'Holiday', 'Other account holiday'), revision, first_day, last_day
-    FROM calendar_events WHERE account_id = 'owner' AND uid = 'holiday'
-  `);
   expect((await request(calendarApi, {})).status).toBe(401);
-  const missing = await list({ calendarId: privateCalendar });
-  expect(missing.result).toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "Calendar not found." }],
+  const listRegular = (filters = {}) =>
+    useTool(regularToken, tool, { ...range, ...filters });
+  for (const missing of [
+    await list({ calendarId: privateCalendar }),
+    await listRegular({ calendarId: team }),
+  ]) {
+    expect(missing.result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "Calendar not found." }],
+    });
+    expect(missing.result?.structuredContent).toBeUndefined();
+  }
+  const regularCalendars = [
+    { id: defaultCalendarId, name: "Personal" },
+    { id: privateCalendar, name: "Private" },
+  ];
+  const regularEvents = [
+    { calendarId: defaultCalendarId, title: "Schedule review" },
+    { calendarId: privateCalendar, title: "Personal planning" },
+  ];
+  expect((await listRegular()).result?.structuredContent).toMatchObject({
+    calendars: regularCalendars,
+    events: regularEvents,
+    url: `${origin}/app/calendar`,
+    nextOffset: null,
+    incomplete: false,
   });
-  expect(missing.result?.structuredContent).toBeUndefined();
+  for (const event of regularEvents) {
+    expect(
+      (await listRegular({ calendarId: event.calendarId })).result
+        ?.structuredContent,
+    ).toMatchObject({
+      calendars: regularCalendars,
+      events: [event],
+      url: `${origin}/app/calendar/${event.calendarId}`,
+      nextOffset: null,
+      incomplete: false,
+    });
+  }
 
   const { result: all } = await list();
   const events = [
@@ -5148,6 +5232,33 @@ it("lists only the owner's calendar occurrences with an explicit read grant", as
     events: [events[1], events[3]],
     incomplete: false,
   });
+  const existingGrants = await listGrants(pilot);
+  expect(existingGrants).toHaveLength(2);
+  const grant = existingGrants.find(({ id }) => id !== defaultGrants[0]!.id);
+  expect(grant).toBeDefined();
+  const revoke = await request(`${mcpGrantsPath}/${grant!.id}`, {
+    method: "DELETE",
+    headers: { cookie: pilot, origin, "x-effect-auth-csrf": "1" },
+  });
+  expect(revoke.status).toBe(204);
+  expect(await listGrants(pilot)).toEqual(defaultGrants);
+  for (const [method, params] of [
+    ["tools/list", {}],
+    ["tools/call", { name: tool, arguments: range }],
+  ] as const) {
+    const revoked = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${regularToken}`,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    expect(revoked.status).toBe(401);
+  }
+  expect(await names(token)).toEqual([tool]);
 });
 
 it("applies scoped MCP mail triage and publishes only changed mailbox states", async () => {

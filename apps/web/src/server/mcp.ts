@@ -183,13 +183,9 @@ const createServer = (
   );
   if (actor.kind === "owner" && scopes.includes(ReadFiles))
     registerFileTools(server, origin, ownerId, db, bucket);
+  if (actor.kind === "owner" && scopes.includes(ReadCalendar))
+    registerCalendarTools(server, origin, db, actor.accountId);
   if (canReadContacts) registerContactTools(server, origin, db);
-  if (
-    actor.kind === "owner" &&
-    ownerId === appOwnerId &&
-    scopes.includes(ReadCalendar)
-  )
-    registerCalendarTools(server, origin, db, ownerId);
   if (actor.kind === "owner" && ownerId === appOwnerId) {
     const mailboxIds = () => ownedMailboxIds(db, ownerId);
     const ownedMailStore = async (messageId?: string) => {
