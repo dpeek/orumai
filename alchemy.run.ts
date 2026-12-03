@@ -194,7 +194,7 @@ export const Web = Cloudflare.Worker(
         : { ...assetRouting, directory: "./apps/web/dist" },
       compatibility: {
         date: "2026-11-01",
-        flags: ["nodejs_compat", "global_fetch_strictly_public"],
+        flags: ["global_fetch_strictly_public"],
       },
       domain: hostname,
       workersDev: { enabled: hostname === undefined, previewsEnabled: false },
