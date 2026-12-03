@@ -4,6 +4,7 @@ import {
   taskPath,
   taskRouteFor,
   tasksPath,
+  taskViewPath,
 } from "./tasks-contract.ts";
 
 const id = "00000000-0000-4000-8000-000000000000";
@@ -29,4 +30,18 @@ it("routes named task lists and preserves task permalinks", () => {
   expect(taskRouteFor("/app/tasks-other")).toBeNull();
   expect(taskRouteFor("/tasks")).toBeNull();
   expect(taskRouteFor(`/tasks/${id}`)).toBeNull();
+});
+
+it("routes saved views and task details within a saved view", () => {
+  const viewId = "00000000-0000-4000-8000-000000000001";
+  const view = taskViewPath(viewId);
+  expect(view).toBe(`/app/tasks/views/${viewId}`);
+  expect(taskRouteFor(view)).toEqual({ id: null, list: null, viewId });
+  expect(taskRouteFor(taskViewPath(viewId, id))).toEqual({
+    id,
+    list: null,
+    viewId,
+  });
+  expect(taskRouteFor(`${view}/invalid`)).toBeNull();
+  expect(taskRouteFor(`${view}/${id}/extra`)).toBeNull();
 });

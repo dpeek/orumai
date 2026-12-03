@@ -20,9 +20,13 @@ export const defaultTaskList = "active";
 export const taskListPath = (list: TaskList) =>
   list === defaultTaskList ? tasksPath : `${tasksPath}/${list}`;
 
+export const taskViewPath = (viewId: string, taskId?: string) =>
+  `${tasksPath}/views/${viewId}${taskId ? `/${taskId}` : ""}`;
+
 export const TaskRoute = Schema.Struct({
   id: Schema.NullOr(ItemId),
   list: Schema.NullOr(TaskList),
+  viewId: Schema.optionalKey(ItemId),
 });
 export const taskRouteFor = (
   pathname: string,
@@ -32,7 +36,16 @@ export const taskRouteFor = (
   if (list) return { id: null, list };
   if (!path.startsWith(`${tasksPath}/`)) return null;
   const id = path.slice(tasksPath.length + 1);
-  return Schema.is(ItemId)(id) ? { id, list: null } : null;
+  const isId = Schema.is(ItemId);
+  const [section, viewId, taskId, ...extra] = id.split("/");
+  if (
+    section === "views" &&
+    isId(viewId) &&
+    (taskId === undefined || isId(taskId)) &&
+    extra.length === 0
+  )
+    return { id: taskId ?? null, list: null, viewId };
+  return isId(id) ? { id, list: null } : null;
 };
 
 export const defaultTaskStatus = "not-started";

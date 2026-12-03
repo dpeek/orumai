@@ -138,3 +138,17 @@ export const deletedTaskAttachments = sqliteTable(
     index("deleted_task_attachments_due").on(table.deleteAfter),
   ],
 );
+
+export const taskViews = sqliteTable(
+  "task_views",
+  {
+    accountId: text("account_id").notNull(),
+    id: text().notNull(),
+    name: text().notNull(),
+    createdAt: integer("created_at").notNull(),
+    filters: text().notNull(),
+    sort: text().notNull(),
+    deletedReceipt: text("deleted_receipt"),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.id] })],
+);

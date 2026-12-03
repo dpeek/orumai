@@ -30,6 +30,8 @@ import {
   tasksChanged,
   TaskUpdate,
 } from "../tasks-contract.ts";
+import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
+import { listTaskViews, writeTaskView } from "./task-views-store.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
@@ -126,6 +128,39 @@ export const tasksRoutes = (
   };
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      taskViewsApi,
+      handle(
+        authenticated((account) =>
+          Effect.tryPromise(() => listTaskViews(db, account)).pipe(
+            Effect.flatMap((views) => json(views)),
+          ),
+        ),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      taskViewsApi,
+      handle(
+        http.protect(
+          authenticated((account) =>
+            Effect.gen(function* () {
+              const input = yield* readInput(TaskViewWrite);
+              if (input._tag === "None")
+                return yield* jsonError(400, "Check the task view details.");
+              const now = yield* Clock.currentTimeMillis;
+              const view = yield* Effect.tryPromise(() =>
+                writeTaskView(db, account, input.value, now),
+              );
+              return yield* view
+                ? json(view)
+                : jsonError(404, "Task view not found.");
+            }),
+          ),
+        ),
+      ),
+    ),
     attachmentRoute("GET", attachmentsPath, (account, taskId) =>
       Effect.gen(function* () {
         const task = yield* Effect.tryPromise(() =>

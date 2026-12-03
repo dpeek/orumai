@@ -35,15 +35,23 @@ import {
   taskDescriptionLimit,
   taskListPath,
   taskPath,
+  taskViewPath,
   taskTitleLimit,
 } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
+import * as Views from "./task-views.ts";
+import {
+  createTaskViewButton,
+  renameTaskViewDialog,
+  savedTaskViewItems,
+} from "./task-views-view.ts";
 import {
   FilterCategory,
   activityTooltip,
   creationFieldsLocked,
   creationSubmitId,
   creationTitleId,
+  currentListPath,
   deleteConflictMessage,
   deleteDialogId,
   filterOptionsId,
@@ -51,6 +59,7 @@ import {
   isListVisible,
   Message,
   selectedTask,
+  selectedView,
   taskSortMenu,
   toFilterPopoverMessage,
   toFilterTagsMessage,
@@ -234,7 +243,11 @@ const taskRow = (
           h.a(
             [
               h.Class("task-row-link"),
-              h.Href(taskPath(task.id)),
+              h.Href(
+                model.viewId
+                  ? taskViewPath(model.viewId, task.id)
+                  : taskPath(task.id),
+              ),
               h.DataAttribute("task-id", task.id),
               ...(model.selectedId === task.id ? [h.AriaCurrent("page")] : []),
               h.Title(task.title),
@@ -431,11 +444,15 @@ const taskList = (
   h: HtmlBuilder<Message>,
 ) => {
   const allTasks = model.index?.tasks ?? [];
-  const tasks = visibleTasks(model);
-  const label = taskListLabels[model.list];
-  const loading = !model.index && model.request?.operation._tag === "Load";
+  const view = selectedView(model);
+  const waitingForView = model.viewId !== null && !view;
+  const tasks = waitingForView ? [] : visibleTasks(model);
+  const label = view?.name ?? taskListLabels[model.list];
+  const loading =
+    (model.savedViews.load && waitingForView) ||
+    (!model.index && model.request?.operation._tag === "Load");
   const emptyTitle =
-    !model.index || tasks.length
+    waitingForView || !model.index || tasks.length
       ? null
       : allTasks.length
         ? "No tasks match these filters"
@@ -995,7 +1012,11 @@ export const detailView = Submodel.defineView<Model, Message, ViewInputs>(
       : h.empty,
 );
 
-const taskNavigation = (current: TaskList, h: HtmlBuilder<Message>) =>
+const taskNavigation = (
+  model: Model,
+  surface: Views.Surface,
+  h: HtmlBuilder<Message>,
+) =>
   navigationLinks(
     {
       label: "Task navigation",
@@ -1003,11 +1024,47 @@ const taskNavigation = (current: TaskList, h: HtmlBuilder<Message>) =>
       destinations: TaskList.literals.map((list) => ({
         href: taskListPath(list),
         label: taskListLabels[list],
-        current: list === current,
+        current: model.viewId === null && list === model.list,
       })),
+      additionalContent: savedTaskViewItems(
+        model.savedViews,
+        model.viewId,
+        surface,
+        h,
+      ),
     },
     h,
   );
+
+const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
+  const view = selectedView(model);
+  if (!view || !Views.changed(view, model)) return [];
+  const write = model.savedViews.writes[view.id];
+  const pending = write !== undefined;
+  return [
+    button(
+      {
+        variant: "ghost",
+        size: "sm",
+        disabled: pending,
+        focusableWhenDisabled: true,
+        onClick: Message.SavedViewFilters(),
+        children: [write?.input._tag === "Save" ? "Saving…" : "Save"],
+      },
+      h,
+    ),
+    button(
+      {
+        variant: "ghost",
+        size: "sm",
+        disabled: pending,
+        onClick: Message.CanceledViewFilters(),
+        children: ["Cancel"],
+      },
+      h,
+    ),
+  ];
+};
 
 export const view = Submodel.defineView(function tasksView(
   model: Model,
@@ -1015,10 +1072,12 @@ export const view = Submodel.defineView(function tasksView(
   h: HtmlBuilder<Message>,
 ) {
   const tags = sortedTags(model);
-  const { selectedId, folderSheet, list } = model;
+  const { selectedId, folderSheet, list, savedViews } = model;
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
-  const label = taskListLabels[list];
+  const label =
+    selectedView(model)?.name ??
+    (model.viewId ? "Saved view" : taskListLabels[list]);
   const loadStatus =
     model.request?.operation._tag === "Load" && !model.creation
       ? model.index
@@ -1042,7 +1101,7 @@ export const view = Submodel.defineView(function tasksView(
             ...(!listVisible
               ? [
                   screenHeaderBack(
-                    { href: taskListPath(list), label: `Back to ${label}` },
+                    { href: currentListPath(model), label: `Back to ${label}` },
                     h,
                   ),
                 ]
@@ -1066,16 +1125,26 @@ export const view = Submodel.defineView(function tasksView(
               ],
             ),
           ],
-          controls: listVisible
-            ? [taskFilters(model, tags, h), taskSort(model, h)]
-            : [],
+          controls:
+            listVisible && (model.viewId === null || selectedView(model))
+              ? [
+                  taskFilters(model, tags, h),
+                  taskSort(model, h),
+                  ...taskViewSaveActions(model, h),
+                ]
+              : [],
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : [deleteAction]),
           ],
           feedback: [
             ...(split ? [] : editStatus),
-            visuallyHiddenStatus(loadStatus, h),
+            visuallyHiddenStatus(
+              model.viewId && savedViews.load
+                ? "Loading saved view…"
+                : loadStatus,
+              h,
+            ),
             alert(
               {
                 message: model.error?.message ?? null,
@@ -1100,7 +1169,11 @@ export const view = Submodel.defineView(function tasksView(
             h,
           )
         : h.empty,
-      sidebar: { title: "Tasks", content: taskNavigation(list, h) },
+      sidebar: {
+        title: "Tasks",
+        actions: [createTaskViewButton(savedViews, "sidebar", h)],
+        content: taskNavigation(model, "sidebar", h),
+      },
       list: taskList(model, tags, viewInputs, h),
       hasSelection: selectedId !== null,
       ...(selectedId
@@ -1110,11 +1183,13 @@ export const view = Submodel.defineView(function tasksView(
         {
           model: folderSheet,
           title: "Task navigation",
-          content: taskNavigation(list, h),
+          headerActions: [createTaskViewButton(savedViews, "sheet", h)],
+          content: taskNavigation(model, "sheet", h),
           toParentMessage: toFolderSheetMessage,
         },
         h,
       ),
+      dialog: renameTaskViewDialog(savedViews, h),
     },
     h,
   );

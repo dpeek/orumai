@@ -957,3 +957,43 @@
     min-block-size: 44px;
   }
 }
+
+.task-saved-views {
+  margin-block-start: 0.5rem;
+}
+
+.task-saved-view {
+  position: relative;
+}
+
+.task-saved-view > a {
+  padding-inline-end: 2.25rem;
+  min-block-size: 2rem;
+}
+
+.task-saved-view-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-saved-view-more {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 0;
+  translate: 0 -50%;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-saved-view:not(:hover, :focus-within):not(:has([aria-expanded="true"]))
+    .task-saved-view-more {
+    opacity: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .task-saved-view > a {
+    padding-inline-end: 3rem;
+    min-block-size: 2.75rem;
+  }
+}

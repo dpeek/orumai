@@ -93,9 +93,15 @@ import {
   detailView as fileDetailView,
   view as filesView,
 } from "./files-view.ts";
+import * as TaskViews from "./task-views.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment } from "./task-run-contract.ts";
-import { taskListPath, tasksChanged, tasksPath } from "./tasks-contract.ts";
+import {
+  taskListPath,
+  taskViewPath,
+  tasksChanged,
+  tasksPath,
+} from "./tasks-contract.ts";
 import {
   createView as taskCreateView,
   detailView as taskDetailView,
@@ -521,6 +527,16 @@ const foldNotifications = Update.foldChild({
             name: action.name,
           }),
         );
+      case "RestoreTaskView":
+        return foldTasks(
+          model,
+          Tasks.toViewMessage(
+            TaskViews.Message.Restore({
+              id: action.id,
+              receipt: action.receipt,
+            }),
+          ),
+        );
       case "RestoreMail":
         return foldInbox(
           model,
@@ -607,6 +623,56 @@ const foldCalendarFeature = Update.foldChild({
     },
 });
 
+const foldTaskViewOutcome = (
+  model: Model,
+  outcome: TaskViews.OutMessage,
+): Update.Return<Model, Message> => {
+  switch (outcome._tag) {
+    case "Created": {
+      const dismissed = applyNotification(model, {
+        _tag: "DismissNotification",
+        key: TaskViews.creationErrorKey,
+      });
+      return model.page === "tasks"
+        ? {
+            ...dismissed,
+            commands: [
+              ...(dismissed.commands ?? []),
+              Navigate({ href: taskViewPath(outcome.id), mode: "push" }),
+            ],
+          }
+        : dismissed;
+    }
+    case "Deleted": {
+      const { id, receipt } = outcome;
+      const notified = applyNotification(model, {
+        _tag: "Notify",
+        notification: {
+          key: TaskViews.notificationKey(id),
+          variant: "Success",
+          title: "View deleted",
+          durationMs: 8000,
+          action: Notifications.Action.RestoreTaskView({ id, receipt }),
+        },
+      });
+      return model.page === "tasks" && model.tasks.viewId === id
+        ? {
+            ...notified,
+            commands: [
+              ...(notified.commands ?? []),
+              Navigate({ href: taskListPath("all"), mode: "replace" }),
+            ],
+          }
+        : notified;
+    }
+    case "Notify":
+    case "DismissNotification":
+      return applyNotification(model, outcome);
+    case "SessionExpired":
+      return update(model, Message.LoadedAccount({ account: null }));
+  }
+};
+
 const toTasksMessage = (message: Tasks.Message) =>
   Message.GotTasksMessage({ message });
 const toCreationDialogMessage = (message: typeof Dialog.Message.Type) =>
@@ -643,13 +709,18 @@ const foldTaskFeature = Update.foldChild({
     (model) => {
       if (out._tag === "SessionExpired")
         return update(model, Message.LoadedAccount({ account: null }));
+      if (out._tag === "ViewOutcome")
+        return foldTaskViewOutcome(model, out.outcome);
       return model.page === "tasks"
         ? {
             model,
             commands: [
               Navigate({
-                href: taskListPath(model.tasks.list),
-                mode: out.mode,
+                href:
+                  out._tag === "MissingView"
+                    ? taskListPath("all")
+                    : Tasks.currentListPath(model.tasks),
+                mode: out._tag === "MissingView" ? "replace" : out.mode,
               }),
             ],
           }

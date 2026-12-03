@@ -16,6 +16,8 @@ import { ItemId, Tag, TagCreate, tagsApi } from "./items-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { checkIndex } from "./workspace-changes.ts";
 import * as Edits from "./task-edits.ts";
+import * as Views from "./task-views.ts";
+import { defaultTaskSort, TaskSort } from "./task-views-contract.ts";
 import {
   calendarChoice,
   clearChoice,
@@ -49,6 +51,8 @@ import {
   tasksApi,
   taskDescriptionLimit,
   taskTagLimit,
+  taskListPath,
+  taskViewPath,
 } from "./tasks-contract.ts";
 import {
   emptyFilters,
@@ -113,8 +117,6 @@ export const deleteConflictMessage =
 const filterPopover = Popover.init({ id: "task-filters" });
 const filterTags = MultiCombobox.init("task-filter-tags");
 const closedFilterOptions = { filterCategory: null, filterTags };
-const Sort = Schema.Literals(["updated", "priority", "due"]);
-const defaultSort = "updated";
 const splitViewKey = "orumai.tasks.splitView";
 const sortMenu = DropdownMenu.SingleSelect.init({ id: "task-sort" });
 const closedTaskMenus = {
@@ -123,12 +125,14 @@ const closedTaskMenus = {
   sortMenu,
 };
 export const taskSortMenu =
-  DropdownMenu.SingleSelect.create<typeof Sort.Type>();
+  DropdownMenu.SingleSelect.create<typeof TaskSort.Type>();
 export const Model = Schema.Struct({
   index: Schema.NullOr(TaskSnapshot),
   layout: WorkspaceLayout,
   folderSheet: Sheet.Model,
   list: TaskList,
+  viewId: Schema.NullOr(ItemId),
+  savedViews: Views.Model,
   selectedId: Schema.NullOr(ItemId),
   edits: Schema.Record(Schema.String, Edits.Draft),
   picker: Schema.NullOr(Picker),
@@ -149,7 +153,7 @@ export const Model = Schema.Struct({
   filterCategory: Schema.NullOr(FilterCategory),
   filterTags: MultiCombobox.Model,
   filters: Filters,
-  sort: Sort,
+  sort: TaskSort,
   sortMenu: DropdownMenu.SingleSelect.Model,
   request: Schema.NullOr(
     Schema.Struct({ id: Schema.String, operation: Operation }),
@@ -166,7 +170,10 @@ export const Model = Schema.Struct({
   ),
 });
 export type Model = typeof Model.Type;
-export const hasUnsavedChanges = ({ creation, edits, attachments }: Model) => {
+export const hasUnsavedChanges = (model: Model) => {
+  const { creation, edits, attachments, savedViews } = model;
+  const view = selectedView(model);
+  const rename = savedViews.rename;
   const draft = creation?.draft;
   return (
     (creation !== null &&
@@ -185,7 +192,9 @@ export const hasUnsavedChanges = ({ creation, edits, attachments }: Model) => {
         Edits.changed(edit.pending) ||
         Object.keys(edit.text).length > 0,
     ) ||
-    attachments.pending.length > 0
+    attachments.pending.length > 0 ||
+    (view !== undefined && Views.changed(view, model)) ||
+    (rename !== null && rename.name !== Views.find(savedViews, rename.id)?.name)
   );
 };
 export const initial: Model = {
@@ -193,6 +202,8 @@ export const initial: Model = {
   layout: { wide: false, split: false },
   folderSheet: Sheet.init({ id: "task-views" }),
   list: defaultTaskList,
+  viewId: null,
+  savedViews: Views.initial,
   selectedId: null,
   edits: {},
   picker: null,
@@ -203,7 +214,7 @@ export const initial: Model = {
   deletion: null,
   ...closedTaskMenus,
   filters: taskListFilters[defaultTaskList],
-  sort: defaultSort,
+  sort: defaultTaskSort,
   request: null,
   refreshRequest: null,
   refreshPending: false,
@@ -259,6 +270,9 @@ export const Message = defineMessageUnion({
   GotFilterTagsMessage: { message: MultiCombobox.Message },
   ClearedFilters: {},
   GotSortMenuMessage: { message: DropdownMenu.SingleSelect.Message },
+  GotViewMessage: { message: Views.Message },
+  SavedViewFilters: {},
+  CanceledViewFilters: {},
   EditedText: { id: ItemId, field: Edits.TextField, value: Schema.String },
   BlurredText: { id: ItemId, field: Edits.TextField },
   TextDebounced: { id: ItemId, field: Edits.TextField, timer: Schema.String },
@@ -287,9 +301,47 @@ export const Message = defineMessageUnion({
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   OpenList: { mode: Schema.Literals(["push", "replace"]) },
+  MissingView: {},
+  ViewOutcome: { outcome: Views.OutMessage },
   SessionExpired: {},
 });
 export type OutMessage = typeof OutMessage.Type;
+
+export const selectedView = (model: Model) =>
+  Views.find(model.savedViews, model.viewId);
+
+export const currentListPath = ({ list, viewId }: Model) =>
+  viewId ? taskViewPath(viewId) : taskListPath(list);
+
+export const toViewMessage = (message: Views.Message) =>
+  Message.GotViewMessage({ message });
+
+const foldSavedViews = Update.foldChild({
+  update: Views.update,
+  read: (model: Model) => Option.some(model.savedViews),
+  write: (model, savedViews) => {
+    const next = { ...model, savedViews };
+    if (model.savedViews.views !== null || savedViews.views === null)
+      return next;
+    const view = selectedView(next);
+    return view ? { ...next, filters: view.filters, sort: view.sort } : next;
+  },
+  toParentMessage: toViewMessage,
+  foldOutMessage:
+    (
+      outcome: Views.OutMessage,
+    ): Update.StepWithOutMessage<Model, Message, OutMessage> =>
+    (model) => {
+      if (outcome._tag === "SessionExpired")
+        return { model, outMessage: OutMessage.SessionExpired() };
+      const result =
+        (outcome._tag === "Created" || outcome._tag === "Deleted") &&
+        model.folderSheet.isOpen
+          ? foldFolderSheet(model, Sheet.Message.RequestedClose())
+          : { model };
+      return { ...result, outMessage: OutMessage.ViewOutcome({ outcome }) };
+    },
+});
 
 export const toAttachmentsMessage = (
   message: typeof Attachments.Message.Type,
@@ -355,7 +407,7 @@ const foldSortMenu = Update.foldChild({
   foldOutMessage:
     ({ value }) =>
     (model) => ({
-      model: Schema.is(Sort)(value) ? { ...model, sort: value } : model,
+      model: Schema.is(TaskSort)(value) ? { ...model, sort: value } : model,
     }),
 });
 
@@ -421,6 +473,19 @@ const FocusFilterTrigger = Command.define("FocusTaskFilterTrigger", {
   execute: focus(`#${Popover.buttonId(filterPopover.id)}`, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+});
+
+const RecoverViewFilterFocus = Command.define("RecoverTaskViewFilterFocus", {
+  messages: [Message.FocusUpdated],
+  execute: Render.afterCommit.pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        if (document.activeElement === document.body)
+          document.getElementById(Popover.buttonId(filterPopover.id))?.focus();
+        return Message.FocusUpdated();
+      }),
+    ),
+  ),
 });
 
 const FocusList = Command.define("FocusTaskList", {
@@ -1143,9 +1208,13 @@ const transition = (
         };
       },
       FinishedSavingSplitView: () => ({ model }),
-      Opened: ({ id, list, refresh }) => {
-        const nextList = list ?? (refresh ? defaultTaskList : model.list);
-        const listChanged = nextList !== model.list;
+      Opened: ({ id, list, viewId, refresh }) => {
+        const nextViewId = viewId ?? null;
+        const nextList = nextViewId
+          ? "all"
+          : (list ?? (refresh || model.viewId ? defaultTaskList : model.list));
+        const listChanged =
+          nextList !== model.list || nextViewId !== model.viewId;
         let next =
           id !== model.selectedId
             ? {
@@ -1165,14 +1234,24 @@ const transition = (
                   ...(model.creation ? { creation: null, error: null } : {}),
                 }
               : model;
-        if (listChanged)
+        if (listChanged) {
+          const saved = Views.find(next.savedViews, nextViewId);
           next = {
             ...next,
             list: nextList,
-            filters: taskListFilters[nextList],
-            sort: defaultSort,
+            viewId: nextViewId,
+            filters: saved?.filters ?? taskListFilters[nextList],
+            sort: saved?.sort ?? defaultTaskSort,
           };
+        }
         return Update.combine(next, [
+          (next) => {
+            const { model, commands } = foldSavedViews(
+              next,
+              Views.Message.Load(),
+            );
+            return { model, commands };
+          },
           (next) =>
             id !== model.selectedId && next.deleteDialog.isOpen
               ? foldDeleteDialog(next, Dialog.Message.RequestedClose())
@@ -1396,6 +1475,44 @@ const transition = (
           : { model: cleared, commands: [FocusFilterTrigger()] };
       },
       GotSortMenuMessage: ({ message }) => foldSortMenu(model, message),
+      GotViewMessage: ({ message }) => {
+        const result = foldSavedViews(model, message);
+        if (
+          message._tag !== "Wrote" ||
+          message.id !== model.viewId ||
+          model.savedViews.writes[message.id]?.input._tag !== "Save"
+        )
+          return result;
+        const view = selectedView(result.model);
+        return view && !Views.changed(view, result.model)
+          ? {
+              ...result,
+              commands: [...(result.commands ?? []), RecoverViewFilterFocus()],
+            }
+          : result;
+      },
+      SavedViewFilters: () => {
+        const view = selectedView(model);
+        return view && Views.changed(view, model)
+          ? foldSavedViews(
+              model,
+              Views.Message.Save({
+                id: view.id,
+                filters: model.filters,
+                sort: model.sort,
+              }),
+            )
+          : { model };
+      },
+      CanceledViewFilters: () => {
+        const view = selectedView(model);
+        return view
+          ? {
+              model: { ...model, filters: view.filters, sort: view.sort },
+              commands: [RecoverViewFilterFocus()],
+            }
+          : { model };
+      },
       EditedText: ({ id, field, value }) => {
         const creation = model.creation;
         if (creation?.draft.id === id)
@@ -1829,6 +1946,15 @@ export const update = (model: Model, message: Message) => {
     }
   }
   if (result.outMessage?._tag === "SessionExpired") return result;
+  if (
+    !result.outMessage &&
+    before.viewId &&
+    before.savedViews.views &&
+    (message._tag === "Opened" ||
+      (!model.savedViews.views && before.savedViews.views)) &&
+    !selectedView(before)
+  )
+    result = { ...result, outMessage: OutMessage.MissingView() };
   const drained = drainEdits(result.model);
   const next = drained.model;
   const commands = [...(result.commands ?? []), ...(drained.commands ?? [])];

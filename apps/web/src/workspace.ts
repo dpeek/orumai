@@ -89,10 +89,11 @@ export const screenHeaderBack = <Message>(
 export const workspaceSidebarHeader = <Message>(
   title: string,
   h: HtmlBuilder<Message>,
+  actions: readonly Html[] = [],
 ): Html =>
   h.div(
     [h.Class("workspace-sidebar-header")],
-    [h.span([h.Class("workspace-sidebar-title")], [title])],
+    [h.span([h.Class("workspace-sidebar-title")], [title]), ...actions],
   );
 
 export const workspace = <Message>(
@@ -102,11 +103,12 @@ export const workspace = <Message>(
     layout?: "stacked" | "split";
     header: Html;
     detailHeader?: Html;
-    sidebar?: { title: string; content: Html };
+    sidebar?: { title: string; content: Html; actions?: readonly Html[] };
     list: Html;
     detail?: Html;
     hasSelection: boolean;
     sheet?: Html;
+    dialog?: Html;
   },
   h: HtmlBuilder<Message>,
 ): Html =>
@@ -123,13 +125,18 @@ export const workspace = <Message>(
       props.detailHeader ?? h.empty,
       ...(props.sidebar
         ? [
-            workspaceSidebarHeader(props.sidebar.title, h),
+            workspaceSidebarHeader(
+              props.sidebar.title,
+              h,
+              props.sidebar.actions,
+            ),
             h.div([h.Class("workspace-sidebar")], [props.sidebar.content]),
           ]
         : []),
       props.list,
       ...(props.detail ? [props.detail] : []),
       ...(props.sheet ? [props.sheet] : []),
+      ...(props.dialog ? [props.dialog] : []),
     ],
   );
 

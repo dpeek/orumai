@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { Command, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { MailMessageId, TrashBatchId } from "./inbox-contract.ts";
+import { TaskViewUndo } from "./task-views-contract.ts";
 import { PersonId } from "./people-contract.ts";
 
 export const ContactUndo = Schema.Struct({
@@ -17,6 +18,7 @@ export const Action = defineMessageUnion({
     batchId: Schema.optionalKey(TrashBatchId),
   },
   RestoreContact: ContactUndo.fields,
+  RestoreTaskView: TaskViewUndo.fields,
   ReloadApp: {},
 });
 export type Action = typeof Action.Type;
@@ -24,6 +26,7 @@ export type Action = typeof Action.Type;
 const actionLabels: Record<Action["_tag"], string> = {
   RestoreMail: "Undo",
   RestoreContact: "Undo",
+  RestoreTaskView: "Undo",
   ReloadApp: "Reload app",
 };
 

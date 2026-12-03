@@ -141,6 +141,7 @@ export const navigationLinks = <Message>(
     destinations: ReadonlyArray<Destination>;
     variant: "sidebar" | "tabs" | "pills";
     truncateLabels?: boolean;
+    additionalContent?: Html;
   },
   h: HtmlBuilder<Message>,
 ): Html => {
@@ -210,6 +211,7 @@ export const navigationLinks = <Message>(
           ),
         ),
       ),
+      ...(props.additionalContent ? [props.additionalContent] : []),
     ],
   );
 };
