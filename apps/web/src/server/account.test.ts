@@ -3809,6 +3809,79 @@ it("redeems pilot invitations once", async () => {
   }
 });
 
+it("creates only when no invitation is pending and still replaces by default", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, session, messages } = await setupMcp(
+    sqlite,
+    productionBindings,
+  );
+  const email = "create-only@example.net";
+  const issue = (address: string, createOnly?: boolean) =>
+    call(invitationsPath, { email: address, createOnly }, session);
+  const list = async () =>
+    (await call(invitationsPath, undefined, session)).json();
+
+  const responses = await Promise.all([
+    issue(email, true),
+    issue("  Create-Only@Example.NET  ", true),
+  ]);
+  expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+  const conflict = responses.find(({ status }) => status === 409)!;
+  expect(await conflict.json()).toMatchObject({
+    code: "pending-invitation",
+    email,
+  });
+  const created = responses.find(({ status }) => status === 201)!;
+  const original = (await created.json()) as {
+    accountId: string;
+    expiresAt: number;
+  };
+  expect(await list()).toEqual([
+    { id: original.accountId, email, expiresAt: original.expiresAt },
+  ]);
+  expect(messages).toHaveLength(1);
+  const secret = new URL(
+    messages[0]!.text.match(/https:\/\/\S+/u)![0],
+  ).hash.slice(1);
+
+  const replaced = await issue("CREATE-ONLY@example.net");
+  expect(replaced.status).toBe(201);
+  const replacement = (await replaced.json()) as {
+    accountId: string;
+    expiresAt: number;
+  };
+  expect(replacement.accountId).not.toBe(original.accountId);
+  expect(await list()).toEqual([
+    { id: replacement.accountId, email, expiresAt: replacement.expiresAt },
+  ]);
+  expect(
+    (await call(redeemInvitationPath, { secret, newPassword: pilotPassword }))
+      .status,
+  ).toBe(410);
+
+  sqlite.run(
+    "UPDATE account_invitations SET expires_at = 0 WHERE account_id = ?",
+    [replacement.accountId],
+  );
+  expect((await issue(email, true)).status).toBe(201);
+  expect(messages).toHaveLength(3);
+
+  expect((await issue(email, true)).status).toBe(409);
+  const currentSecret = new URL(
+    messages.at(-1)!.text.match(/https:\/\/\S+/u)![0],
+  ).hash.slice(1);
+  screenPilotPasswords();
+  try {
+    const redeemed = await call(redeemInvitationPath, {
+      secret: currentSecret,
+      newPassword: pilotPassword,
+    });
+    expect(redeemed.status).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("lists pending invitations and replaces or withdraws only a current link", async () => {
   using sqlite = new Database(":memory:");
   const fixture = await setupMcp(sqlite, productionBindings);

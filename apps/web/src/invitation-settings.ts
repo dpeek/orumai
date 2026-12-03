@@ -19,6 +19,7 @@ import { defineMessageUnion } from "foldkit/message";
 import {
   InvitationId,
   invitationsPath,
+  PendingInvitationConflict,
   PendingInvitations,
   resendInvitationPath,
   withdrawInvitationPath,
@@ -27,13 +28,24 @@ import { adminRequest } from "./admin-settings-client.ts";
 
 const menuId = "pending-invitation-actions";
 const pendingHeadingId = "pending-invitations";
+const emailInputId = "invitation-email";
+const sendButtonId = "send-invitation";
 const menu = ItemActionMenu.create<"Resend" | "Withdraw">();
+const rowTriggerId = (id: typeof InvitationId.Type) =>
+  ItemActionMenu.triggerId(menuId, id);
+
+const Confirmation = Schema.Struct({
+  kind: Schema.Literals(["Resend", "Withdraw"]),
+  id: InvitationId,
+  email: Schema.String,
+  cancelFocusId: Schema.String,
+});
 
 export const Model = Schema.Struct({
   invitations: Schema.NullOr(PendingInvitations),
   menu: ItemActionMenu.Model,
   dialog: Dialog.Model,
-  withdrawingId: Schema.NullOr(InvitationId),
+  confirmation: Schema.NullOr(Confirmation),
   request: Schema.NullOr(Schema.String),
   email: Schema.String,
   error: Schema.NullOr(Schema.String),
@@ -45,8 +57,8 @@ type Model = typeof Model.Type;
 export const initial: Model = {
   invitations: null,
   menu: ItemActionMenu.init(menuId),
-  dialog: Dialog.init({ id: "withdraw-invitation" }),
-  withdrawingId: null,
+  dialog: Dialog.init({ id: "confirm-invitation" }),
+  confirmation: null,
   request: null,
   email: "",
   error: null,
@@ -61,33 +73,40 @@ const Action = defineMessageUnion({
 });
 type Action = typeof Action.Type;
 
+const ActionResult = Schema.Struct({
+  action: Action,
+  error: Schema.NullOr(Schema.String),
+  duplicate: Schema.NullOr(
+    Schema.Struct({ email: Schema.String, cancelFocusId: Schema.String }),
+  ),
+});
+
 export const Message = defineMessageUnion({
   Requested: {},
   ChangedEmail: { email: Schema.String },
   Submitted: {},
   GotMenu: { message: ItemActionMenu.Message },
   GotDialog: { message: Dialog.Message },
-  ConfirmedWithdrawal: {},
-  ClosedWithdrawal: { focusId: Schema.NullOr(InvitationId) },
+  Confirmed: {},
+  ClosedConfirmation: { focusId: Schema.String },
   Loaded: {
     request: Schema.String,
     invitations: Schema.NullOr(PendingInvitations),
     error: Schema.NullOr(Schema.String),
-    action: Schema.NullOr(Action),
+    result: Schema.NullOr(ActionResult),
   },
   Finished: {
     request: Schema.String,
-    action: Action,
-    error: Schema.NullOr(Schema.String),
+    result: ActionResult,
   },
   Focused: {},
 });
 type Message = typeof Message.Type;
 
 const load = Command.define("LoadAccountInvitations", {
-  args: { request: Schema.String, action: Schema.NullOr(Action) },
+  args: { request: Schema.String, result: Schema.NullOr(ActionResult) },
   messages: [Message.Loaded],
-  execute: ({ request, action }) =>
+  execute: ({ request, result }) =>
     adminRequest(
       invitationsPath,
       "Could not load invitations. Try again.",
@@ -96,9 +115,9 @@ const load = Command.define("LoadAccountInvitations", {
     ).pipe(
       Effect.match({
         onSuccess: (invitations) =>
-          Message.Loaded({ request, invitations, error: null, action }),
+          Message.Loaded({ request, invitations, error: null, result }),
         onFailure: (error) =>
-          Message.Loaded({ request, invitations: null, error, action }),
+          Message.Loaded({ request, invitations: null, error, result }),
       }),
     ),
 });
@@ -108,7 +127,7 @@ const mutationFor = Action.match<
 >({
   Send: ({ email }) => [
     invitationsPath,
-    { method: "POST", body: { email } },
+    { method: "POST", body: { email, createOnly: true } },
     "Could not send the invitation. Try again.",
   ],
   Resend: ({ id }) => [
@@ -128,17 +147,42 @@ const save = Command.define("ChangeAccountInvitation", {
   messages: [Message.Finished],
   execute: ({ request, action }) => {
     const [path, mutation, fallback] = mutationFor(action);
-    return adminRequest(path, fallback, async () => null, mutation).pipe(
+    const cancelFocusId =
+      document.activeElement?.id === emailInputId ? emailInputId : sendButtonId;
+    return adminRequest<typeof PendingInvitationConflict.Type | null>(
+      path,
+      fallback,
+      async () => null,
+      {
+        ...mutation,
+        recoverConflict: (body) =>
+          Schema.is(PendingInvitationConflict)(body) ? body : undefined,
+      },
+    ).pipe(
       Effect.match({
-        onSuccess: () => Message.Finished({ request, action, error: null }),
-        onFailure: (error) => Message.Finished({ request, action, error }),
+        onSuccess: (conflict) =>
+          Message.Finished({
+            request,
+            result: {
+              action,
+              error: null,
+              duplicate: conflict
+                ? { email: conflict.email, cancelFocusId }
+                : null,
+            },
+          }),
+        onFailure: (error) =>
+          Message.Finished({
+            request,
+            result: { action, error, duplicate: null },
+          }),
       }),
     );
   },
 });
 
 const focusInvitation = Command.define("FocusPendingInvitation", {
-  args: { id: Schema.NullOr(InvitationId), recover: Schema.Boolean },
+  args: { id: Schema.String, recover: Schema.Boolean },
   messages: [Message.Focused],
   execute: ({ id, recover }) =>
     Render.afterCommit.pipe(
@@ -146,10 +190,8 @@ const focusInvitation = Command.define("FocusPendingInvitation", {
         Effect.sync(() => {
           if (!recover || document.activeElement === document.body) {
             document
-              .getElementById(
-                id ? ItemActionMenu.triggerId(menuId, id) : pendingHeadingId,
-              )
-              ?.focus({ preventScroll: id === null });
+              .getElementById(id)
+              ?.focus({ preventScroll: id === pendingHeadingId });
           }
           return Message.Focused();
         }),
@@ -170,26 +212,35 @@ const foldDialog = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
-const closeWithdrawal = (
+const confirm = (model: Model, confirmation: typeof Confirmation.Type) =>
+  foldDialog(
+    { ...model, confirmation, error: null, status: null },
+    Dialog.Message.RequestedOpen(),
+  );
+
+const closeConfirmation = (
   model: Model,
-  focusId: typeof InvitationId.Type | null,
+  focusId: string,
 ): Update.Return<Model, Message> => {
   const result = Dialog.close(model.dialog);
   return {
-    model: { ...model, dialog: result.model, withdrawingId: null },
+    model: { ...model, dialog: result.model, confirmation: null },
     commands: Command.mapMessages(result.commands, (message) =>
       message._tag === "CompletedCloseDialog"
-        ? Message.ClosedWithdrawal({ focusId })
+        ? Message.ClosedConfirmation({ focusId })
         : toDialog(message),
     ),
   };
 };
 
-const reload = (model: Model, action: Action | null = null) => {
+const reload = (
+  model: Model,
+  result: typeof ActionResult.Type | null = null,
+) => {
   const request = crypto.randomUUID();
   return {
     model: { ...model, request, loadError: null },
-    commands: [load({ request, action })],
+    commands: [load({ request, result })],
   };
 };
 
@@ -245,13 +296,18 @@ export const update = (
         message.message._tag === "BlurredItems" &&
         model.menu.row?.menu.isOpen &&
         !result.model.row?.menu.isOpen;
-      return Update.combine({ ...model, menu: result.model }, [
+      return Update.combine<Model, Message>({ ...model, menu: result.model }, [
         (current) => ({
           model: current,
           commands: [
             ...Command.mapMessages(result.commands, toMenu),
             ...(lostFocus
-              ? [focusInvitation({ id: invitation.id, recover: true })]
+              ? [
+                  focusInvitation({
+                    id: rowTriggerId(invitation.id),
+                    recover: true,
+                  }),
+                ]
               : []),
           ],
         }),
@@ -264,39 +320,43 @@ export const update = (
             current.dialog.isOpen
           )
             return { model: current };
-          const { id } = invitation;
-          return selected.action === "Resend"
-            ? submit(current, Action.Resend({ id }))
-            : foldDialog(
-                { ...current, withdrawingId: id, error: null },
-                Dialog.Message.RequestedOpen(),
-              );
+          return confirm(current, {
+            kind: selected.action,
+            id: invitation.id,
+            email: invitation.email,
+            cancelFocusId: rowTriggerId(invitation.id),
+          });
         },
       ]);
     },
     GotDialog: ({ message }) => {
       switch (message._tag) {
         case "RequestedClose":
-          return model.request
+          return model.request || !model.confirmation
             ? { model }
-            : closeWithdrawal({ ...model, error: null }, model.withdrawingId);
+            : closeConfirmation(
+                { ...model, error: null },
+                model.confirmation.cancelFocusId,
+              );
         case "Unmounted":
         case "FailedShowDialog":
         case "FailedAcquireResources":
-          return foldDialog({ ...model, withdrawingId: null }, message);
+          return foldDialog({ ...model, confirmation: null }, message);
         default:
           return foldDialog(model, message);
       }
     },
-    ConfirmedWithdrawal: () =>
-      model.request || !model.dialog.isOpen || !model.withdrawingId
-        ? { model }
-        : submit(model, Action.Withdraw({ id: model.withdrawingId })),
-    ClosedWithdrawal: ({ focusId }) => ({
+    Confirmed: () => {
+      const confirmation = model.confirmation;
+      if (model.request || !model.dialog.isOpen || !confirmation)
+        return { model };
+      return submit(model, Action[confirmation.kind]({ id: confirmation.id }));
+    },
+    ClosedConfirmation: ({ focusId }) => ({
       model,
       commands: [focusInvitation({ id: focusId, recover: false })],
     }),
-    Loaded: ({ invitations, error, action }) => {
+    Loaded: ({ invitations, error, result }) => {
       const next: Model = {
         ...model,
         invitations,
@@ -306,19 +366,39 @@ export const update = (
           ? model.menu
           : ItemActionMenu.init(menuId),
       };
-      if (action?._tag === "Resend") {
-        // Resending replaces the invitation with a new ID for the same address.
-        const email = model.invitations?.find(
-          ({ id }) => id === action.id,
-        )?.email;
-        const replacement = invitations?.find((entry) => entry.email === email);
-        if (replacement && replacement.id !== action.id)
-          return {
-            model: next,
-            commands: [focusInvitation({ id: replacement.id, recover: true })],
-          };
+      if (result?.duplicate) {
+        const { email, cancelFocusId } = result.duplicate;
+        const invitation = invitations?.find((entry) => entry.email === email);
+        return invitation
+          ? confirm(next, {
+              kind: "Resend",
+              id: invitation.id,
+              email,
+              cancelFocusId,
+            })
+          : {
+              model: {
+                ...next,
+                error: error
+                  ? null
+                  : "The pending invitation changed. Review the refreshed list before sending again.",
+              },
+            };
       }
-      if (action?._tag === "Withdraw" && model.dialog.isOpen) {
+      const action = result?.action;
+      const confirmation = model.confirmation;
+      if (!confirmation || !model.dialog.isOpen) return { model: next };
+      if (action?._tag === "Resend") {
+        const current = invitations?.find(
+          (entry) => entry.email === confirmation.email,
+        );
+        if (model.error && current?.id === action.id) return { model: next };
+        return closeConfirmation(
+          next,
+          current ? rowTriggerId(current.id) : pendingHeadingId,
+        );
+      }
+      if (action?._tag === "Withdraw") {
         const previous = model.invitations ?? [];
         const index = previous.findIndex(({ id }) => id === action.id);
         const survives = (id: typeof InvitationId.Type) =>
@@ -328,23 +408,31 @@ export const update = (
           ...previous.slice(index + 1),
           ...previous.slice(0, index).reverse(),
         ].find(({ id }) => survives(id));
-        return closeWithdrawal(
+        const focus = neighbor ?? invitations?.[0];
+        return closeConfirmation(
           next,
-          neighbor?.id ?? invitations?.[0]?.id ?? null,
+          focus ? rowTriggerId(focus.id) : pendingHeadingId,
         );
       }
       return { model: next };
     },
-    Finished: ({ action, error }) =>
-      reload(
+    Finished: ({ result }) => {
+      const { action, error, duplicate } = result;
+      const cancelFocusId = model.confirmation?.cancelFocusId;
+      const submittedForm =
+        action._tag === "Send" ||
+        cancelFocusId === emailInputId ||
+        cancelFocusId === sendButtonId;
+      return reload(
         {
           ...model,
-          email: !error && action._tag === "Send" ? "" : model.email,
+          email: !error && !duplicate && submittedForm ? "" : model.email,
           error,
-          status: error ? null : statusFor[action._tag],
+          status: error || duplicate ? null : statusFor[action._tag],
         },
-        action,
-      ),
+        result,
+      );
+    },
     Focused: () => ({ model }),
   });
 };
@@ -401,16 +489,17 @@ const invitationRow = (
     h,
   );
 
-const withdrawalDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const invitation = model.invitations?.find(
-    ({ id }) => id === model.withdrawingId,
-  );
+const confirmationDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const resend = model.confirmation?.kind === "Resend";
+  const recipient = model.confirmation?.email ?? "this recipient";
   const pending = model.request !== null;
   return Dialog.view(
     {
       model: model.dialog,
-      title: "Withdraw invitation?",
-      alertDescription: `The invitation link for ${invitation?.email ?? "this recipient"} will become invalid.`,
+      title: resend ? "Resend invitation?" : "Withdraw invitation?",
+      alertDescription: resend
+        ? `The current invitation link for ${recipient} will become invalid.`
+        : `The invitation link for ${recipient} will become invalid.`,
       toParentMessage: toDialog,
       content: (initialFocus) =>
         h.div(
@@ -438,13 +527,19 @@ const withdrawalDialog = (model: Model, h: HtmlBuilder<Message>) => {
                 ),
                 button(
                   {
-                    variant: "destructive",
+                    variant: resend ? "primary" : "destructive",
                     disabled: pending,
                     focusableWhenDisabled: true,
                     attributes: [h.AriaBusy(pending)],
-                    onClick: Message.ConfirmedWithdrawal(),
+                    onClick: Message.Confirmed(),
                     children: [
-                      pending ? "Withdrawing…" : "Withdraw invitation",
+                      resend
+                        ? pending
+                          ? "Resending…"
+                          : "Resend invitation"
+                        : pending
+                          ? "Withdrawing…"
+                          : "Withdraw invitation",
                     ],
                   },
                   h,
@@ -467,12 +562,6 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
         [h.Class("settings-section"), h.AriaLabelledBy("invite-user")],
         [
           h.h2([h.Id("invite-user")], ["Invite a user"]),
-          h.p(
-            [],
-            [
-              "The recipient has 24 hours to verify their email and set a password. Sending another invitation replaces their previous unused link.",
-            ],
-          ),
           h.form(
             [
               h.Class("settings-invitation-form"),
@@ -483,7 +572,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
                 "Email address",
                 input(
                   [
-                    h.Id("invitation-email"),
+                    h.Id(emailInputId),
                     h.Name("email"),
                     h.Type("email"),
                     h.Autocomplete("off"),
@@ -502,6 +591,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
                   type: "submit",
                   disabled: model.request !== null,
                   focusableWhenDisabled: true,
+                  attributes: [h.Id(sendButtonId)],
                   children: ["Send invitation"],
                 },
                 h,
@@ -576,7 +666,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
                   ]),
         ],
       ),
-      withdrawalDialog(model, h),
+      confirmationDialog(model, h),
     ],
   ),
 );

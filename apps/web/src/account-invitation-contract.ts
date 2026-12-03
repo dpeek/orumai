@@ -31,7 +31,15 @@ export const PlatformUsers = Schema.Array(
   }),
 );
 
-export const InviteAccount = RequestPasswordReset;
+export const InviteAccount = Schema.Struct({
+  ...RequestPasswordReset.fields,
+  createOnly: Schema.optionalKey(Schema.Boolean),
+});
+export const PendingInvitationConflict = Schema.Struct({
+  code: Schema.Literal("pending-invitation"),
+  email: Schema.String,
+  error: Schema.NonEmptyString,
+});
 export const InvitationSecret = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u),
 );

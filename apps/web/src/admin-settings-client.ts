@@ -7,7 +7,11 @@ export const adminRequest = <A>(
   path: string,
   fallback: string,
   decode: (response: Response) => Promise<A>,
-  mutation?: { method: "POST" | "PUT" | "DELETE"; body?: object },
+  mutation?: {
+    method: "POST" | "PUT" | "DELETE";
+    body?: object;
+    recoverConflict?: (body: unknown) => A | undefined;
+  },
 ) =>
   Effect.tryPromise({
     try: async (signal) => {
@@ -27,8 +31,12 @@ export const adminRequest = <A>(
           : {}),
       });
       if (response.ok) return decode(response);
-      const body = Schema.decodeUnknownSync(ApiError)(await response.json());
-      throw new RequestRejected(body.error);
+      const body: unknown = await response.json();
+      if (response.status === 409) {
+        const recovered = mutation?.recoverConflict?.(body);
+        if (recovered !== undefined) return recovered;
+      }
+      throw new RequestRejected(Schema.decodeUnknownSync(ApiError)(body).error);
     },
     catch: (error) =>
       error instanceof RequestRejected ? error.message : fallback,

@@ -17,6 +17,7 @@ import {
   InviteAccount,
   InvitationId,
   invitationsPath,
+  PendingInvitationConflict,
   PendingInvitations,
   PlatformUsers,
   RedeemInvitation,
@@ -234,19 +235,24 @@ export const accountInvitationRoutes = (
     if (body._tag === "None")
       return yield* jsonError(400, "Enter a valid email address.");
     if (!local && !emailEnabled) return yield* emailUnavailable();
-    const { email } = body.value;
+    const { email, createOnly } = body.value;
     const invitation = yield* createInvitation();
     const { accountId, hash, expiresAt } = invitation;
-    const [, inserted] = yield* Effect.tryPromise(() =>
+    const [existing, inserted] = yield* Effect.tryPromise(() =>
       db.batch([
-        db
-          .prepare(
-            `
-        UPDATE account_invitations SET expires_at = 0
-        WHERE email = ? AND consumed_at IS NULL
-      `,
-          )
-          .bind(email),
+        createOnly
+          ? db
+              .prepare(
+                `SELECT account_id FROM account_invitations
+                 WHERE email = ? AND ${pending} LIMIT 1`,
+              )
+              .bind(email)
+          : db
+              .prepare(
+                `UPDATE account_invitations SET expires_at = 0
+                 WHERE email = ? AND consumed_at IS NULL`,
+              )
+              .bind(email),
         db
           .prepare(
             `
@@ -254,6 +260,8 @@ export const accountInvitationRoutes = (
         SELECT ?1, ?2, ?3, ?4
         WHERE NOT EXISTS (
           SELECT 1 FROM oneapp_auth_identifiers WHERE namespace = 'email' AND value = ?2
+        ) AND NOT EXISTS (
+          SELECT 1 FROM account_invitations WHERE email = ?2 AND ${pending}
         )
         RETURNING account_id
       `,
@@ -261,11 +269,21 @@ export const accountInvitationRoutes = (
           .bind(accountId, email, hash, expiresAt),
       ]),
     );
-    if (inserted?.results.length !== 1)
+    if (inserted?.results.length !== 1) {
+      if (createOnly && existing?.results.length)
+        return yield* HttpServerResponse.schemaJson(PendingInvitationConflict)(
+          {
+            error: "That email address already has a pending invitation.",
+            code: "pending-invitation",
+            email,
+          },
+          { status: 409, headers: privateHeaders },
+        );
       return yield* jsonError(
         409,
         "That email address already belongs to an account.",
       );
+    }
 
     return yield* deliver(email, invitation);
   });
