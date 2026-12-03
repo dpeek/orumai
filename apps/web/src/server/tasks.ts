@@ -374,9 +374,16 @@ export const tasksRoutes = (
       tagsApi,
       handle(
         authenticated((account) =>
-          Effect.tryPromise(() => tagCatalog(db, account).all<Tag>()).pipe(
-            Effect.flatMap(({ results }) => json(results)),
-          ),
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const expectedAccount = request.headers[filesAccountHeader];
+            if (expectedAccount !== undefined && expectedAccount !== account)
+              return yield* jsonError(403, "Request not allowed");
+            const { results } = yield* Effect.tryPromise(() =>
+              tagCatalog(db, account).all<Tag>(),
+            );
+            return yield* json(results);
+          }),
         ),
         tagsUnavailable,
       ),

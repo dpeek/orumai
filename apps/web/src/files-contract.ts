@@ -49,6 +49,7 @@ export const StoredFile = Schema.Struct({
   id: ItemId,
   revision: ItemId,
   createdAt: Schema.Number,
+  updatedAt: Schema.Number,
   tagIds: ItemTagIds,
   previewType: Schema.NullOr(FilePreviewType),
   authored: Schema.Boolean,

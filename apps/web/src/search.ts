@@ -19,12 +19,14 @@ import { Command, Mount, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
-import { filePath } from "./files-contract.ts";
+import { FileIndex, filePath } from "./files-contract.ts";
+import { filesAccountHeader } from "./files-sync-contract.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
 import { Tag, tagNameKey, tagsApi } from "./items-contract.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import {
   searchApi,
+  searchFileIndex,
   SearchFilters,
   searchQueryLimit,
   SearchResponse,
@@ -41,6 +43,8 @@ const TagCatalog = Schema.Array(Tag);
 const RequestId = Schema.NullOr(Schema.String);
 
 export const Model = Schema.Struct({
+  accountId: Schema.String,
+  filesIndex: Schema.NullOr(FileIndex),
   filters: SearchFilters,
   response: Schema.NullOr(SearchResponse),
   request: RequestId,
@@ -52,7 +56,9 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-export const initial: Model = {
+export const init = (accountId = ""): Model => ({
+  accountId,
+  filesIndex: null,
   filters: { query: "", type: "all", tagIds: [] },
   response: null,
   request: null,
@@ -61,7 +67,7 @@ export const initial: Model = {
   tagsRequest: null,
   tagPopover,
   tagPicker,
-};
+});
 
 export const Message = defineMessageUnion({
   Opened: {},
@@ -101,9 +107,13 @@ const Debounce = Command.define("DebounceSearch", {
 });
 
 const Load = Command.define("LoadSearchResults", {
-  args: { request: Schema.String, filters: SearchFilters },
+  args: {
+    request: Schema.String,
+    accountId: Schema.String,
+    filters: SearchFilters,
+  },
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ request, filters }) =>
+  execute: ({ request, accountId, filters }) =>
     Effect.tryPromise(async (signal) => {
       const params = new URLSearchParams({
         q: filters.query,
@@ -113,8 +123,10 @@ const Load = Command.define("LoadSearchResults", {
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
         cache: "no-store",
+        headers: { [filesAccountHeader]: accountId },
       });
-      if (response.status === 401) return Message.SessionExpired({ request });
+      if (response.status === 401 || response.status === 403)
+        return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Search failed");
       return Message.Loaded({
         request,
@@ -128,12 +140,17 @@ const Load = Command.define("LoadSearchResults", {
 });
 
 const LoadTags = Command.define("LoadSearchTags", {
-  args: { request: Schema.String },
+  args: { request: Schema.String, accountId: Schema.String },
   messages: [Message.LoadedTags, Message.SessionExpired],
-  execute: ({ request }) =>
+  execute: ({ request, accountId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(tagsApi, { signal, cache: "no-store" });
-      if (response.status === 401) return Message.SessionExpired({ request });
+      const response = await fetch(tagsApi, {
+        signal,
+        cache: "no-store",
+        headers: { [filesAccountHeader]: accountId },
+      });
+      if (response.status === 401 || response.status === 403)
+        return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Could not load tags");
       return Message.LoadedTags({
         request,
@@ -147,26 +164,67 @@ const LoadTags = Command.define("LoadSearchTags", {
 const requested = ({ query, tagIds }: SearchFilters) =>
   Boolean(query.trim() || tagIds.length);
 
+const localFileIndex = (model: Model) =>
+  model.filters.type === "files" ? model.filesIndex : null;
+
+const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
+  const available = new Set(tags.map(({ id }) => id));
+  const tagIds = filters.tagIds.filter((id) => available.has(id));
+  return tagIds.length === filters.tagIds.length
+    ? filters
+    : { ...filters, tagIds };
+};
+
 const runSearch = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
   const { filters } = model;
+  const index = localFileIndex(model);
+  if (index) {
+    const current = availableTags(filters, index.tags);
+    return {
+      model: {
+        ...model,
+        filters: current,
+        request: null,
+        tagsRequest: null,
+        failed: false,
+        response: requested(current) ? searchFileIndex(index, current) : null,
+      },
+    };
+  }
   const request = requested(filters) ? crypto.randomUUID() : null;
   return {
     model: { ...model, request, response: null, failed: false },
     commands: request
-      ? [debounce ? Debounce({ request }) : Load({ request, filters })]
+      ? [
+          debounce
+            ? Debounce({ request })
+            : Load({ request, filters, accountId: model.accountId }),
+        ]
       : [],
   };
 };
 
 const requestTags = (model: Model) => {
+  if (localFileIndex(model)) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, tagsRequest: request },
-    commands: [LoadTags({ request })],
+    commands: [LoadTags({ request, accountId: model.accountId })],
   };
+};
+
+export const receiveFileIndex = (
+  model: Model,
+  index: typeof FileIndex.Type,
+  searchActive: boolean,
+): Model => {
+  if (model.filesIndex && model.filesIndex.version >= index.version)
+    return model;
+  const next = { ...model, filesIndex: index };
+  return searchActive ? runSearch(next).model : next;
 };
 
 const foldPopover = Update.foldChild({
@@ -217,14 +275,29 @@ export const update = (
     Typed: ({ query }) =>
       runSearch({ ...model, filters: { ...model.filters, query } }, true),
     SelectedType: ({ type }) =>
-      runSearch({ ...model, filters: { ...model.filters, type } }),
+      Update.combine({ ...model, filters: { ...model.filters, type } }, [
+        (next) => runSearch(next, type === "files"),
+        (next) =>
+          next.tagsRequest || next.tags === null
+            ? requestTags(next)
+            : { model: next },
+      ]),
     ClearedTags: () =>
       runSearch({ ...model, filters: { ...model.filters, tagIds: [] } }),
     RetriedSearch: () => runSearch(model),
     RequestedTags: () => requestTags(model),
     Debounced: ({ request }) =>
       request === model.request
-        ? { model, commands: [Load({ request, filters: model.filters })] }
+        ? {
+            model,
+            commands: [
+              Load({
+                request,
+                filters: model.filters,
+                accountId: model.accountId,
+              }),
+            ],
+          }
         : { model },
     Loaded: ({ request, response }) =>
       request === model.request
@@ -241,11 +314,10 @@ export const update = (
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
       if (!tags || !model.filters.tagIds.length) return { model: next };
-      const available = new Set(tags.map(({ id }) => id));
-      const tagIds = model.filters.tagIds.filter((id) => available.has(id));
-      return tagIds.length === model.filters.tagIds.length
+      const filters = availableTags(model.filters, tags);
+      return filters === model.filters
         ? { model: next }
-        : runSearch({ ...next, filters: { ...model.filters, tagIds } });
+        : runSearch({ ...next, filters });
     },
     SessionExpired: () => ({ model }),
     GotTagPopover: ({ message }) => foldPopover(model, message),
@@ -294,9 +366,10 @@ const tagsFilter = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { tagIds } = model.filters;
+  const tags = localFileIndex(model)?.tags ?? model.tags;
   const tagQuery = tagNameKey(model.tagPicker.inputValue);
   const label = tagIds.length ? `Tags: ${tagIds.length} selected` : "Tags: Any";
-  const failed = model.tags === null && model.tagsRequest === null;
+  const failed = tags === null && model.tagsRequest === null;
   return Popover.view(
     {
       model: model.tagPopover,
@@ -316,7 +389,7 @@ const tagsFilter = <ParentMessage>(
                   label: "Search tags",
                   placeholder: "Search tags…",
                   emptyMessage:
-                    model.tags === null
+                    tags === null
                       ? model.tagsRequest
                         ? "Loading tags…"
                         : ""
@@ -324,7 +397,7 @@ const tagsFilter = <ParentMessage>(
                         ? "No matching tags."
                         : "No tags yet.",
                   selectedValues: tagIds,
-                  items: (model.tags ?? []).filter(({ name }) =>
+                  items: (tags ?? []).filter(({ name }) =>
                     tagNameKey(name).includes(tagQuery),
                   ),
                   toParentMessage: (message) =>

@@ -207,6 +207,11 @@ const Message = defineMessageUnion({
   GotChatMessage: { message: Chat.Message },
   GotTasksMessage: { message: Tasks.Message },
   GotFilesMessage: { message: Files.Message },
+  GotFilesReplicaMessage: {
+    generation: Schema.Int,
+    consumer: Schema.Literals(["files", "search"]),
+    message: Files.Message,
+  },
   ItemViewsRefreshRequested: {
     source: Schema.optionalKey(Schema.Literals(["tasks", "files"])),
   },
@@ -916,6 +921,12 @@ const isCreationShortcut = (event: KeyboardEvent) =>
   !isEditable(event.target) &&
   !isEditable(document.activeElement);
 
+const searchesFiles = (model: Model) =>
+  model.page === "search" && model.search.filters.type === "files";
+
+const filesReplicaConsumer = (model: Model) =>
+  model.page === "files" ? "files" : searchesFiles(model) ? "search" : null;
+
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
   browserSession: entry(
     {},
@@ -929,25 +940,34 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     },
   ),
   filesIndex: entry(
-    { accountId: Schema.NullOr(Schema.String) },
+    {
+      accountId: Schema.NullOr(Schema.String),
+      generation: Schema.Int,
+      consumer: Schema.NullOr(Schema.Literals(["files", "search"])),
+    },
     {
       modelToDependencies: (model) => ({
-        accountId: model.page === "files" ? (model.account?.id ?? null) : null,
+        accountId: model.account?.id ?? null,
+        generation: model.notifications.generation,
+        consumer: filesReplicaConsumer(model),
       }),
-      dependenciesToStream: ({ accountId }) =>
-        accountId
+      dependenciesToStream: ({ accountId, generation, consumer }) =>
+        accountId && consumer
           ? filesReplica(accountId).pipe(
               Stream.map((change) =>
-                toFilesMessage(
-                  change.kind === "snapshot"
-                    ? Files.Message.ReplicaChanged({
-                        accountId,
-                        index: change.snapshot,
-                      })
-                    : change.kind === "denied"
-                      ? Files.Message.ReplicaDenied({ accountId })
-                      : Files.Message.ReplicaUnavailable({ accountId }),
-                ),
+                Message.GotFilesReplicaMessage({
+                  generation,
+                  consumer,
+                  message:
+                    change.kind === "snapshot"
+                      ? Files.Message.ReplicaChanged({
+                          accountId,
+                          index: change.snapshot,
+                        })
+                      : change.kind === "denied"
+                        ? Files.Message.ReplicaDenied({ accountId })
+                        : Files.Message.ReplicaUnavailable({ accountId }),
+                }),
               ),
             )
           : Stream.empty,
@@ -1348,7 +1368,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
-    search: Search.initial,
+    search: Search.init(),
     home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
@@ -1522,7 +1542,7 @@ const update = (
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
-        search: Search.initial,
+        search: Search.init(account?.id),
         home: Home.initial,
         homeSelection: model.homeSelection,
         people: People.init(),
@@ -1896,12 +1916,30 @@ const update = (
       !model.tasks.creation
         ? { model }
         : foldTasks(model, message),
-    GotFilesMessage: ({ message }) => {
+    GotFilesReplicaMessage: ({ generation, consumer, message }) => {
       if (
-        "accountId" in message &&
-        (message.accountId !== model.account?.id || model.page !== "files")
+        generation !== model.notifications.generation ||
+        consumer !== filesReplicaConsumer(model) ||
+        !("accountId" in message) ||
+        message.accountId !== model.account?.id
       )
         return { model };
+      if (message._tag === "ReplicaDenied")
+        return update(model, Message.LoadedAccount({ account: null }));
+      const next =
+        message._tag === "ReplicaChanged"
+          ? {
+              ...model,
+              search: Search.receiveFileIndex(
+                model.search,
+                message.index,
+                searchesFiles(model),
+              ),
+            }
+          : model;
+      return next.page === "files" ? foldFiles(next, message) : { model: next };
+    },
+    GotFilesMessage: ({ message }) => {
       if (
         message._tag === "RefreshRequested" &&
         (model.page === "files" ||

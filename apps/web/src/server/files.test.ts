@@ -180,6 +180,7 @@ it("requires ownership for uploaded files and preserves their content when renam
     ...file,
     name: renamedName,
     revision: renamed.revision,
+    updatedAt: expect.any(Number),
   });
   expect(renamed.revision).not.toBe(file.revision);
   const stale = await rename(file.id, "stale.png", file.revision);

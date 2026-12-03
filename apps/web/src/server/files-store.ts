@@ -29,6 +29,7 @@ type FileRow = Omit<StoredFile, "tagIds" | "authored"> & {
 type FileWithTagsRow = Omit<FileRow, "tagIds"> & { tags: string };
 
 const fileColumns = `i.id, i.title AS name, i.revision, i.created_at AS createdAt,
+  i.updated_at AS updatedAt,
   f.media_type AS mediaType, f.size, f.preview_type AS previewType, f.document_key AS documentKey`;
 const fileSource = `
   FROM items i JOIN files f ON f.account_id = i.account_id AND f.item_id = i.id
@@ -197,6 +198,7 @@ export const createFile = async (
     revision,
     size,
     createdAt: now,
+    updatedAt: now,
     tagIds: [],
     authored: false,
   };

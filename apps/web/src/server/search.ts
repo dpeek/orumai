@@ -1,8 +1,10 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
+import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
   SearchFilters,
   searchLimit,
+  searchWords,
   type SearchResponse,
   type SearchResult,
 } from "../search-contract.ts";
@@ -78,7 +80,7 @@ const search = async (
   account: string,
   { query, type, tagIds }: SearchFilters,
 ): Promise<typeof SearchResponse.Type> => {
-  const words = query.trim().split(/\s+/u).filter(Boolean);
+  const words = searchWords(query);
   if (!words.length && !tagIds.length)
     return { results: [], mailIncomplete: false };
 
@@ -114,6 +116,9 @@ export const searchResponse = async (
   try {
     const session = await verifySession();
     if (!session) return reply({ error: "Sign in required" }, 401);
+    const expectedAccount = request.headers.get(filesAccountHeader);
+    if (expectedAccount !== null && expectedAccount !== session.subjectId)
+      return reply({ error: "Request not allowed" }, 403);
     const filters = {
       query: params.get("q") ?? "",
       type: params.get("type") ?? "all",

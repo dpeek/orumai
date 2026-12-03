@@ -4,18 +4,23 @@ import {
   invitationsPath,
   redeemInvitationPath,
 } from "../account-invitation-contract.ts";
+import { filesAccountHeader } from "../files-sync-contract.ts";
 import { tagsApi } from "../items-contract.ts";
 import {
   searchApi,
+  searchFileIndex,
   searchLimit,
+  type SearchFilters,
   type SearchResponse,
 } from "../search-contract.ts";
 import { tasksApi } from "../tasks-contract.ts";
+import { fileIndex } from "./files-store.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
 
 it("searches scoped titles and the newest matching message per owned conversation", async () => {
   using sqlite = new Database(":memory:");
-  const { call, cookies, messages, signIn } = await setupWorker(sqlite);
+  const { call, cookies, env, messages, request, signIn } =
+    await setupWorker(sqlite);
   const owner = cookies(await signIn(password));
   expect(owner).toBeTruthy();
   const pilotEmail = "search-pilot@example.net";
@@ -184,6 +189,13 @@ it("searches scoped titles and the newest matching message per owned conversatio
     mailIncomplete: false,
   });
 
+  for (const path of [`${searchApi}?q=atlas&type=files`, tagsApi]) {
+    const mismatched = await request(path, {
+      headers: { cookie: pilot, [filesAccountHeader]: "owner" },
+    });
+    expect(mismatched.status).toBe(403);
+  }
+
   for (let i = 0; i < searchLimit + 2; i++)
     addFile.run(
       "owner",
@@ -195,4 +207,56 @@ it("searches scoped titles and the newest matching message per owned conversatio
   const bounded = await search("q=atlas");
   expect(bounded.results).toHaveLength(searchLimit);
   expect(bounded.results.at(-1)?.title).toBe("Atlas extra 2");
+
+  // Give the fixture items file projections with a different creation order.
+  // Updated-time ties must use the same ID ordering in D1 and the replica.
+  const tie = crypto.randomUUID();
+  const unicode = crypto.randomUUID();
+  addFile.run("owner", tie, "ATLAS Project revised", crypto.randomUUID(), 50);
+  addFile.run("owner", unicode, "RÉSUMÉ %_ Atlas", crypto.randomUUID(), 12);
+  sqlite.exec(`
+    INSERT INTO files (account_id, item_id, media_type, size)
+    SELECT account_id, id, 'text/plain', 0 FROM items WHERE kind = 'file'
+  `);
+  sqlite.query("UPDATE items SET created_at = 9 WHERE id = ?").run(filename);
+  const ownerIndex = await fileIndex(env.DB, "owner");
+  expect(ownerIndex.files[0]).toMatchObject({ id: filename, updatedAt: 50 });
+  const compareFiles = async (
+    filters: Pick<SearchFilters, "query" | "tagIds">,
+    index = ownerIndex,
+    cookie = owner,
+  ) => {
+    const parameters = new URLSearchParams({ q: filters.query, type: "files" });
+    for (const tagId of filters.tagIds) parameters.append("tag", tagId);
+    const server = await search(parameters.toString(), cookie);
+    expect(searchFileIndex(index, { ...filters, type: "files" })).toEqual(
+      server,
+    );
+    return server;
+  };
+  expect(
+    ids(await compareFiles({ query: " pRoJeCt\tATLAS  ", tagIds: [] })),
+  ).toEqual([filename, tie].sort().reverse());
+  expect(ids(await compareFiles({ query: "", tagIds: [red, blue] }))).toEqual([
+    doc,
+    filename,
+  ]);
+  expect(ids(await compareFiles({ query: "rÉsumÉ %_", tagIds: [] }))).toEqual([
+    unicode,
+  ]);
+  expect(ids(await compareFiles({ query: "résumé %_", tagIds: [] }))).toEqual(
+    [],
+  );
+  expect(
+    (await compareFiles({ query: "Atlas", tagIds: [] })).results,
+  ).toHaveLength(searchLimit);
+  expect(
+    ids(
+      await compareFiles(
+        { query: "Atlas", tagIds: [] },
+        await fileIndex(env.DB, accountId),
+        pilot,
+      ),
+    ),
+  ).toEqual([pilotFile]);
 });

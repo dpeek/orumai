@@ -19,7 +19,7 @@ type FileIndexChange = typeof FileIndexChange.Type;
 export const FilesIndexSource = Source.make({
   kind: "files-index",
   path: filesSyncPath,
-  schemaVersion: 1,
+  schemaVersion: 2,
   snapshot: FileIndex,
   event: FileIndexChange,
   actions: [

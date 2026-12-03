@@ -47,7 +47,9 @@ const definition = (db: D1Database, accountId: string) => {
 };
 
 export class FilesIndexReplica extends AccountSyncObject {
-  protected readonly source = this.openSource("files-index-v1", definition);
+  // The version is a D1 watermark, so an existing snapshot at that same
+  // version cannot supply the new metadata. Initialize this format from D1.
+  protected readonly source = this.openSource("files-index-v2", definition);
   private delivery = Promise.resolve();
   private watermark?: { version: number; generation: string };
 

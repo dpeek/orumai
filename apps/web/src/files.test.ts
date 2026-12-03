@@ -29,6 +29,7 @@ const original: StoredFile = {
   size: 5,
   mediaType: "text/markdown",
   createdAt: 1,
+  updatedAt: 1,
   tagIds: [],
   previewType: null,
 };
