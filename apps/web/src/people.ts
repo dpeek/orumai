@@ -1720,6 +1720,7 @@ export const selfEditorView = <Parent>(
                     model: menu,
                     label: "Profile picture",
                     disabled: busy,
+                    triggerClassName: "account-picture-trigger",
                     trigger: h.span(
                       [h.Class("account-picture-chevron"), h.AriaHidden(true)],
                       [outlineIcon(h, ["m6 9 6 6 6-6"])],

@@ -2210,6 +2210,13 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   padding: 0;
 }
 
+@media (hover: hover) {
+  .account-picture-trigger:hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: transparent;
+    box-shadow: 0 0 0 1px var(--border);
+  }
+}
+
 .account-picture-avatar {
   position: absolute;
   inset: 0;
