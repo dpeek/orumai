@@ -427,22 +427,32 @@ const validateInvitationSyntax = (ics: string) => {
   }
 };
 
-export const readCalendarInvitation = (ics: string) => {
+export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
   validateInvitationSyntax(ics);
   const source = parseCalendar(ics);
+  const method = textProperty(source, "method").toUpperCase();
   if (
     source.getAllProperties("method").length !== 1 ||
-    textProperty(source, "method").toUpperCase() !== "REQUEST" ||
+    (method !== "REQUEST" && method !== "CANCEL") ||
+    (mimeMethod && mimeMethod.toUpperCase() !== method) ||
     source.getAllSubcomponents("vevent").length !== 1 ||
     source
       .getAllSubcomponents()
       .some(({ name }) => name !== "vevent" && name !== "vtimezone")
   )
-    throw new Error("Expected a one-time meeting request.");
+    throw new Error("Expected a one-time meeting scheduling message.");
 
   const { master, recurring } = seriesFor(source);
-  if (recurring || master.hasProperty("exrule") || cancelled(master))
-    throw new Error("Expected a one-time meeting request.");
+  if (
+    recurring ||
+    master.hasProperty("exrule") ||
+    (method === "CANCEL"
+      ? !cancelled(master) ||
+        master.getAllProperties("status").length !== 1 ||
+        master.getAllSubcomponents().length !== 0
+      : cancelled(master))
+  )
+    throw new Error("Expected a one-time meeting scheduling message.");
   const uid = textProperty(master, "uid");
   const organizerProperty = master.getFirstProperty("organizer");
   const address = textProperty(master, "organizer");
@@ -491,6 +501,12 @@ export const readCalendarInvitation = (ics: string) => {
         }
       : null;
 
+  const identity = { organizer, uid };
+  const organizerDetails = {
+    organizer: uri.protocol === "mailto:" ? organizer.slice(7) : organizer,
+    organizerName: typeof name === "string" ? name.slice(0, 250) : "",
+  };
+
   const calendar = withTimeZones(newCalendar());
   const event = new ICAL.Component("vevent");
   calendar.addSubcomponent(event);
@@ -525,6 +541,18 @@ export const readCalendarInvitation = (ics: string) => {
     if (used.has(textProperty(zone, "tzid")))
       calendar.addSubcomponent(new ICAL.Component(zone.toJSON()));
   }
+  if (method === "CANCEL") {
+    if (!version || sequences.length !== 1)
+      throw new Error("Missing cancellation version.");
+    if (event.hasProperty("dtstart")) validateSeries(calendar);
+    return {
+      method: "CANCEL" as const,
+      identity,
+      version,
+      details: organizerDetails,
+    };
+  }
+
   validateSeries(calendar);
   const item = new ICAL.Event(event, { exceptions: [] });
   const details = invitationEventDetails(item);
@@ -539,13 +567,10 @@ export const readCalendarInvitation = (ics: string) => {
     calendarInstant(end, "UTC");
   }
   return {
-    identity: { organizer, uid },
+    method: "REQUEST" as const,
+    identity,
     version,
-    details: {
-      ...details,
-      organizer: uri.protocol === "mailto:" ? organizer.slice(7) : organizer,
-      organizerName: typeof name === "string" ? name.slice(0, 250) : "",
-    },
+    details: { ...details, ...organizerDetails },
     localCopy: (id: string, reminder = false, floatingZone = "UTC") => {
       event.updatePropertyWithValue("uid", `${id}@oneapp`);
       event.updatePropertyWithValue("dtstamp", utcTime(Temporal.Now.instant()));
@@ -564,6 +589,13 @@ export const readCalendarInvitation = (ics: string) => {
       };
     },
   };
+};
+
+export const readCalendarInvitation = (ics: string) => {
+  const message = readCalendarMessage(ics, "REQUEST");
+  if (message.method !== "REQUEST")
+    throw new Error("Expected a one-time meeting request.");
+  return message;
 };
 
 export const calendarEventStartDay = (ics: string, timeZone: string) => {

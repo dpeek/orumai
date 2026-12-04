@@ -466,21 +466,37 @@ export const InvitationStatus = Schema.Union([
     orderingUnknown: Schema.Boolean,
     current: InvitationEventDetails,
   }),
+  Schema.Struct({
+    state: Schema.Literal("cancellation"),
+    eventId: CalendarEventId,
+    revision: CalendarEventId,
+    calendar: Schema.String,
+    current: InvitationEventDetails,
+    eligibility: Schema.Literals(["remove", "unknown", "stale"]),
+  }),
   Schema.Struct({ state: Schema.Literal("removed") }),
 ]);
 export type InvitationStatus = typeof InvitationStatus.Type;
 
-export const MailInvitation = Schema.Struct({
+const calendarMessageFields = {
   part: AttachmentPart,
-  ...InvitationEventDetails.fields,
   organizer: Schema.String,
   organizerName: Schema.String,
   status: InvitationStatus,
-});
+};
+
+export const MailInvitation = Schema.Union([
+  Schema.Struct({ ...calendarMessageFields, ...InvitationEventDetails.fields }),
+  Schema.Struct({
+    ...calendarMessageFields,
+    kind: Schema.Literal("cancellation"),
+  }),
+]);
 
 export const CalendarInvitationWrite = Schema.Union([
   Schema.Struct({ calendarId: CalendarId }),
   Schema.Struct({ revision: CalendarEventId }),
+  Schema.Struct({ removeRevision: CalendarEventId }),
 ]);
 
 export const MailRemoteImages = Schema.Struct({

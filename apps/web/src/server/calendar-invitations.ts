@@ -6,21 +6,24 @@ import type { InvitationStatus } from "../inbox-contract.ts";
 import { calendarTimeZone } from "../calendar-time.ts";
 import {
   savedInvitationEvent,
-  type readCalendarInvitation,
+  type readCalendarMessage,
 } from "./calendar-ical.ts";
 import { ownerId } from "./auth.ts";
+import { calendarEventDeletion } from "./calendar-tables.ts";
 import {
   mailboxSql,
   sharedMailboxGrant,
   type MailDatabase,
 } from "./mailbox.ts";
 
-type Invitation = ReturnType<typeof readCalendarInvitation>;
+type CalendarMessage = ReturnType<typeof readCalendarMessage>;
+type Invitation = Extract<CalendarMessage, { method: "REQUEST" }>;
 type Receipt = {
   receipt_id: string | null;
   event_id: string | null;
   revision: string | null;
   ics: string | null;
+  calendar_name: string | null;
   sequence: number | null;
   dtstamp: string | null;
 };
@@ -28,7 +31,7 @@ type Receipt = {
 const orderingUnknown = (row: Receipt) =>
   row.sequence === null || row.dtstamp === null;
 
-const review = (row: Receipt, invitation: Invitation) => {
+const reviewUpdate = (row: Receipt, invitation: Invitation) => {
   const { version } = invitation;
   if (!version || row.ics === null) return null;
   if (
@@ -43,12 +46,30 @@ const review = (row: Receipt, invitation: Invitation) => {
 
 const status = (
   row: Receipt | null,
-  invitation: Invitation,
+  invitation: CalendarMessage,
 ): InvitationStatus => {
   if (row === null || row.receipt_id === null) return { state: "available" };
   if (row.event_id === null || row.revision === null)
     return { state: "removed" };
-  const comparison = review(row, invitation);
+  if (invitation.method === "CANCEL") {
+    const saved = row.ics && savedInvitationEvent(row.ics);
+    if (saved && row.calendar_name !== null)
+      return {
+        state: "cancellation",
+        eventId: row.event_id,
+        revision: row.revision,
+        calendar: row.calendar_name,
+        current: saved.current,
+        eligibility:
+          row.sequence === null || row.dtstamp === null
+            ? "unknown"
+            : invitation.version.sequence > row.sequence
+              ? "remove"
+              : "stale",
+      };
+    return { state: "saved", eventId: row.event_id };
+  }
+  const comparison = reviewUpdate(row, invitation);
   if (comparison)
     return {
       state: "update",
@@ -65,9 +86,10 @@ const status = (
 };
 
 const receiptFields =
-  "i.event_id AS receipt_id, e.id AS event_id, e.revision, e.ics, i.sequence, i.dtstamp";
+  "i.event_id AS receipt_id, e.id AS event_id, e.revision, e.ics, i.sequence, i.dtstamp, c.name AS calendar_name";
 const receiptEvent = `LEFT JOIN calendar_events e
-    ON e.id = i.event_id AND e.account_id = i.account_id AND e.deleted = 0`;
+    ON e.id = i.event_id AND e.account_id = i.account_id AND e.deleted = 0
+    LEFT JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id`;
 
 const readableMessage = (db: MailDatabase) => {
   const mailbox = mailboxSql(db);
@@ -84,7 +106,7 @@ const readableMessage = (db: MailDatabase) => {
 export const invitationStatuses = async (
   db: MailDatabase,
   account: string,
-  invitations: readonly Invitation[],
+  invitations: readonly CalendarMessage[],
 ) => {
   const { results } = await db
     .prepare(
@@ -190,7 +212,7 @@ export const applyCalendarInvitation = async (
   db: MailDatabase,
   account: string,
   messageId: string,
-  invitation: Invitation,
+  invitation: CalendarMessage,
   revision: string,
 ) => {
   const {
@@ -211,50 +233,72 @@ export const applyCalendarInvitation = async (
   // The outer join distinguishes an absent receipt from lost mailbox access.
   const row = await receipt.first<Receipt>();
   if (!row) return null;
-  const comparison = row.revision === revision && review(row, invitation);
-  if (!comparison || !version || !row.event_id)
-    return { applied: false, status: status(row, invitation) };
+  const unchanged = () => ({ applied: false, status: status(row, invitation) });
+  if (row.revision !== revision || !version || !row.event_id)
+    return unchanged();
 
-  let floatingZone = "UTC";
-  if (comparison.current.timeZone) {
-    try {
-      floatingZone = calendarTimeZone(comparison.current.timeZone);
-    } catch {
-      // Embedded zone IDs may have no equivalent in the runtime's zone data.
-    }
-  }
-  const next = invitation.localCopy(
-    row.event_id,
-    comparison.reminder,
-    floatingZone,
-  );
   const nextRevision = crypto.randomUUID();
-  const [event, , refreshed] = await db.batch<Receipt>([
-    db
+  const guard = `WHERE account_id = ?1 AND id = ?5 AND revision = ?6 AND deleted = 0
+    AND ${readable}
+    AND EXISTS (
+      SELECT 1 FROM calendar_invitations i
+      WHERE i.account_id = ?1 AND i.organizer = ?3 AND i.uid = ?4
+        AND i.event_id = ?5 AND i.sequence IS ?7 AND i.dtstamp IS ?8
+    )`;
+  const args = [
+    ...keys,
+    row.event_id,
+    revision,
+    row.sequence,
+    row.dtstamp,
+    nextRevision,
+  ] as const;
+  let write;
+  if (invitation.method === "CANCEL") {
+    const currentStatus = status(row, invitation);
+    if (
+      currentStatus.state !== "cancellation" ||
+      currentStatus.eligibility !== "remove"
+    )
+      return { applied: false, status: currentStatus };
+    write = db
       .prepare(
-        `UPDATE calendar_events SET ics = ?5, revision = ?6, remind_at = ?7,
-        reminder_ends_at = ?8, first_day = ?9, last_day = ?10
-      WHERE account_id = ?1 AND id = ?11 AND revision = ?12 AND deleted = 0
-        AND ${readable}
-        AND EXISTS (
-          SELECT 1 FROM calendar_invitations i
-          WHERE i.account_id = ?1 AND i.organizer = ?3 AND i.uid = ?4
-            AND i.event_id = ?11 AND i.sequence IS ?13 AND i.dtstamp IS ?14
-        )`,
+        `UPDATE calendar_events SET ${calendarEventDeletion}, revision = ?9 ${guard}`,
+      )
+      .bind(...args);
+  } else {
+    const comparison = reviewUpdate(row, invitation);
+    if (!comparison) return unchanged();
+    let floatingZone = "UTC";
+    if (comparison.current.timeZone) {
+      try {
+        floatingZone = calendarTimeZone(comparison.current.timeZone);
+      } catch {
+        // Embedded zone IDs may have no equivalent in the runtime's zone data.
+      }
+    }
+    const next = invitation.localCopy(
+      row.event_id,
+      comparison.reminder,
+      floatingZone,
+    );
+    write = db
+      .prepare(
+        `UPDATE calendar_events SET revision = ?9, ics = ?10,
+         remind_at = ?11, reminder_ends_at = ?12, first_day = ?13, last_day = ?14
+         ${guard}`,
       )
       .bind(
-        ...keys,
+        ...args,
         next.ics,
-        nextRevision,
         next.remindAt,
         next.reminderEndsAt,
         next.firstDay,
         next.lastDay,
-        row.event_id,
-        revision,
-        row.sequence,
-        row.dtstamp,
-      ),
+      );
+  }
+  const [event, , refreshed] = await db.batch<Receipt>([
+    write,
     // Advance the organizer version only for the event write that won.
     db
       .prepare(

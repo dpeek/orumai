@@ -211,10 +211,17 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     mailbox: string,
     subject: string,
     timestamp: number,
-    rescheduled = false,
+    kind:
+      "request" | "update" | "inline-cancel" | "attached-cancel" = "request",
   ) => {
     const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
     const prefix = mailbox === "personal" ? "" : `mailboxes/${mailbox}/`;
+    const cancellation = meeting.flatMap((line) => {
+      if (/^(DTSTART|DTEND|SUMMARY)[;:]/u.test(line)) return [];
+      if (line === "END:VEVENT")
+        return ["SEQUENCE:2", "STATUS:CANCELLED", line];
+      return [line.replace("METHOD:REQUEST", "METHOD:CANCEL")];
+    });
     raw.set(
       prefix + id,
       [
@@ -228,7 +235,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
         "Content-Type: text/plain",
         "",
         "Shared fixture body",
-        ...(rescheduled
+        ...(kind === "update"
           ? [
               "--test",
               "Content-Type: text/calendar; method=REQUEST",
@@ -239,14 +246,23 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
                   : line.replace("20310110", "20310111"),
               ),
             ]
-          : [
-              "--test",
-              'Content-Type: text/plain; name="fixture.txt"',
-              'Content-Disposition: attachment; filename="fixture.txt"',
-              "",
-              "Fixture attachment",
-            ]),
-        ...(mailbox === shared && !rescheduled
+          : kind === "inline-cancel"
+            ? [
+                "--test",
+                "Content-Type: text/calendar; method=CANCEL",
+                "",
+                ...cancellation,
+              ]
+            : kind === "attached-cancel"
+              ? icsPart("cancellation", cancellation)
+              : [
+                  "--test",
+                  'Content-Type: text/plain; name="fixture.txt"',
+                  'Content-Disposition: attachment; filename="fixture.txt"',
+                  "",
+                  "Fixture attachment",
+                ]),
+        ...(mailbox === shared && kind === "request"
           ? [
               ...icsPart("invite", meeting),
               ...icsPart(
@@ -259,6 +275,14 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
               ),
               ...icsPart("bad", ["BEGIN:VCALENDAR", "METHOD:REQUEST"]),
               ...icsPart("large", [...meeting, " ".repeat(65_536)]),
+              ...icsPart(
+                "attendee-removal",
+                cancellation.map((line) =>
+                  line === "STATUS:CANCELLED"
+                    ? "ATTENDEE:mailto:reader-one@example.test"
+                    : line,
+                ),
+              ),
             ]
           : []),
         "--test--",
@@ -273,7 +297,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       subject,
       timestamp,
       messageIds: [],
-      unread: !rescheduled,
+      unread: kind === "request",
     });
     return id;
   };
@@ -411,7 +435,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(
     sqlite.query("SELECT event_id FROM calendar_invitations").all(),
   ).toEqual([]);
-  for (const part of [0, 2, 3, 4]) {
+  for (const part of [0, 2, 3, 4, 5]) {
     expect(
       (await add(first.cookie, inboxInvitationApi(sharedId, part))).status,
     ).toBe(404);
@@ -495,7 +519,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await count(second.cookie)).toBe(1);
   expect(await count(owner)).toBe(4);
 
-  const updateId = await seed(shared, "Fixture Reschedule", 5, true);
+  const updateId = await seed(shared, "Fixture Reschedule", 5, "update");
   const updateMessage = mailboxUrl(inboxMessageApi(updateId), shared);
   const updatePath = mailboxUrl(inboxInvitationApi(updateId, 0), shared);
   const compare = async (cookie: string) => {
@@ -526,6 +550,109 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await compare(first.cookie)).toEqual(firstReview);
   expect(send).not.toHaveBeenCalled();
 
+  const inlineCancelId = await seed(
+    shared,
+    "Inline cancellation",
+    6,
+    "inline-cancel",
+  );
+  const attachedCancelId = await seed(
+    shared,
+    "Attached cancellation",
+    7,
+    "attached-cancel",
+  );
+  const cancelMessage = (id: string) => mailboxUrl(inboxMessageApi(id), shared);
+  const cancelPost = (cookie: string, id: string, body: object) =>
+    api(cookie, mailboxUrl(inboxInvitationApi(id, 0), shared), "POST", body);
+  for (const id of [inlineCancelId, attachedCancelId]) {
+    expect(await read(owner, cancelMessage(id))).toMatchObject({
+      invitations: [
+        { part: 0, kind: "cancellation", status: { state: "available" } },
+      ],
+    });
+    for (const [reader, eventId, day] of [
+      [first, saved[0], "2031-01-10"],
+      [second, saved[1], "2031-01-11"],
+    ] as const) {
+      expect(await read(reader.cookie, cancelMessage(id))).toMatchObject({
+        invitations: [
+          {
+            part: 0,
+            kind: "cancellation",
+            status: {
+              state: "cancellation",
+              eventId,
+              calendar: "Personal",
+              current: { title: "Team offsite", start: day, allDay: true },
+              eligibility: "remove",
+            },
+          },
+        ],
+      });
+    }
+  }
+  const firstRemoval = { removeRevision: firstReview.revision };
+  const secondCancellation = (
+    await read(second.cookie, cancelMessage(attachedCancelId))
+  ).invitations[0].status;
+  const secondRemoval = { removeRevision: secondCancellation.revision };
+  expect(
+    (
+      await cancelPost(second.cookie, attachedCancelId, {
+        calendarId: defaultCalendarId,
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await cancelPost(second.cookie, attachedCancelId, {
+        revision: secondCancellation.revision,
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (await cancelPost(second.cookie, sharedId, secondRemoval)).status,
+  ).toBe(404);
+  expect(
+    sqlite.query("SELECT id FROM calendar_events WHERE deleted = 0").all(),
+  ).toHaveLength(2);
+  // A review does not authorize removal if the part read on submit differs.
+  const originalKey = `mailboxes/${shared}/${attachedCancelId}`;
+  const original = raw.get(originalKey)!;
+  raw.set(
+    originalKey,
+    original.replace("STATUS:CANCELLED", "STATUS:CONFIRMED"),
+  );
+  try {
+    expect(
+      (await cancelPost(second.cookie, attachedCancelId, secondRemoval)).status,
+    ).toBe(404);
+  } finally {
+    raw.set(originalKey, original);
+  }
+  const removed = await cancelPost(
+    second.cookie,
+    attachedCancelId,
+    secondRemoval,
+  );
+  expect(removed.status).toBe(200);
+  expect(await removed.json()).toEqual({ state: "removed" });
+  const duplicate = await cancelPost(
+    second.cookie,
+    inlineCancelId,
+    secondRemoval,
+  );
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toEqual({ state: "removed" });
+  expect(await (await add(second.cookie)).json()).toEqual({ state: "removed" });
+  expect(
+    await read(first.cookie, cancelMessage(attachedCancelId)),
+  ).toMatchObject({
+    invitations: [{ status: { state: "cancellation", eligibility: "remove" } }],
+  });
+  expect(send).not.toHaveBeenCalled();
+
   const batch = env.DB.batch.bind(env.DB);
   const racedCommit = vi
     .spyOn(env.DB, "batch")
@@ -538,7 +665,9 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       return batch(statements);
     });
   try {
-    expect((await apply(first.cookie, firstReview.revision)).status).toBe(404);
+    expect(
+      (await cancelPost(first.cookie, inlineCancelId, firstRemoval)).status,
+    ).toBe(404);
     expect(racedCommit).toHaveBeenCalledOnce();
   } finally {
     racedCommit.mockRestore();
@@ -552,11 +681,22 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect((await add(first.cookie)).status).toBe(403);
   expect((await apply(first.cookie, firstReview.revision)).status).toBe(403);
   expect(
+    (await cancelPost(first.cookie, inlineCancelId, firstRemoval)).status,
+  ).toBe(403);
+  expect((await api(first.cookie, cancelMessage(inlineCancelId))).status).toBe(
+    403,
+  );
+  expect(
     sqlite
       .query("SELECT first_day FROM calendar_events WHERE id = ?")
       .get(saved[0]),
   ).toEqual({ first_day: "2031-01-10" });
-  expect((await api(owner, updateMessage, "DELETE")).status).toBe(204);
+  for (const path of [
+    updateMessage,
+    cancelMessage(inlineCancelId),
+    cancelMessage(attachedCancelId),
+  ])
+    expect((await api(owner, path, "DELETE")).status).toBe(204);
   expect(sqlite.query("SELECT id FROM calendar_events").all()).toHaveLength(2);
   await awaitDeliveries();
   firstSocket.send.mockClear();

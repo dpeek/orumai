@@ -258,7 +258,7 @@ export const Model = Schema.Struct({
       request: Schema.NullOr(Schema.String),
       error: Schema.NullOr(Schema.String),
       notice: Schema.optionalKey(Schema.String),
-      keptRevision: Schema.optionalKey(CalendarEventId),
+      toggledReviewRevision: Schema.optionalKey(CalendarEventId),
     }),
   ),
   entryRequest: Schema.NullOr(Schema.String),
@@ -960,8 +960,12 @@ const SaveInvitation = Command.define("SaveMailInvitation", {
     Message.InvitationFailed,
     Message.SessionExpired,
   ],
-  execute: ({ id, part, write, request }) =>
-    Effect.tryPromise(async (signal) => {
+  execute: ({ id, part, write, request }) => {
+    const failure =
+      "removeRevision" in write
+        ? "Could not remove this event. Try again."
+        : "Could not save this invitation. Try again.";
+    return Effect.tryPromise(async (signal) => {
       const response = await mailFetch(inboxInvitationApi(id, part), {
         method: "POST",
         signal,
@@ -979,7 +983,7 @@ const SaveInvitation = Command.define("SaveMailInvitation", {
           error:
             response.status === 403 || response.status === 404
               ? "The invitation or calendar is unavailable."
-              : "Could not save this invitation. Try again.",
+              : failure,
         });
       const status = Schema.decodeUnknownSync(InvitationStatus)(
         await response.json(),
@@ -1002,11 +1006,12 @@ const SaveInvitation = Command.define("SaveMailInvitation", {
           Message.InvitationFailed({
             part,
             request,
-            error: "Could not save this invitation. Try again.",
+            error: failure,
           }),
         ),
       ),
-    ),
+    );
+  },
 });
 
 const DeleteEntry = Command.define("DeleteInboxEntry", {
@@ -2729,9 +2734,9 @@ const transition = (model: Model, message: Message): Result =>
               calendarId: defaultCalendarId,
               request: null,
               error: null,
-              ...(control?.keptRevision === revision
+              ...(control?.toggledReviewRevision === revision
                 ? {}
-                : { keptRevision: revision }),
+                : { toggledReviewRevision: revision }),
             },
           },
         },
@@ -2747,21 +2752,33 @@ const transition = (model: Model, message: Message): Result =>
         control?.request
       )
         return { model };
-      const status = entry.invitations?.find(
-        (item) => item.part === part,
-      )?.status;
-      if (status?.state !== "available" && status?.state !== "update")
+      const invitation = entry.invitations?.find((item) => item.part === part);
+      if (!invitation) return { model };
+      const { status } = invitation;
+      if (
+        ("kind" in invitation && status.state !== "cancellation") ||
+        status.state === "removed" ||
+        status.state === "saved"
+      )
+        return { model };
+      if (
+        status.state === "cancellation" &&
+        (status.eligibility !== "remove" ||
+          control?.toggledReviewRevision !== status.revision)
+      )
         return { model };
       if (
         status.state === "update" &&
-        control?.keptRevision === status.revision
+        control?.toggledReviewRevision === status.revision
       )
         return { model };
       const calendarId = control?.calendarId ?? defaultCalendarId;
       const write =
-        status.state === "update"
-          ? { revision: status.revision }
-          : { calendarId };
+        status.state === "cancellation"
+          ? { removeRevision: status.revision }
+          : status.state === "update"
+            ? { revision: status.revision }
+            : { calendarId };
       const request = crypto.randomUUID();
       return {
         model: {
@@ -3347,17 +3364,120 @@ const invitationChanges = (
     : h.p([], ["The invitation and your saved event have the same details."]);
 };
 
+const cancellationCard = (
+  cancellation: Extract<typeof MailInvitation.Type, { kind: "cancellation" }>,
+  model: Model,
+  h: HtmlBuilder<Message>,
+) => {
+  const { part, organizer, organizerName, status } = cancellation;
+  const control = model.invitationControls[part];
+  const busy = Boolean(control?.request);
+  const saved = status.state === "cancellation" ? status : undefined;
+  const review = saved && control?.toggledReviewRevision === saved.revision;
+  return h.section(
+    [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
+    [
+      h.h2([], [saved?.current.title ?? "Meeting cancelled"]),
+      ...(saved ? [h.p([], ["Meeting cancelled by the organizer."])] : []),
+      h.p(
+        [],
+        [
+          `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
+        ],
+      ),
+      ...(saved
+        ? [
+            h.p([], [invitationWhen(saved.current)]),
+            h.p([], [`Calendar · ${saved.calendar}`]),
+          ]
+        : []),
+      ...(control?.notice ? [h.p([h.Role("status")], [control.notice])] : []),
+      ...(saved?.eligibility === "unknown"
+        ? [h.p([], ["Invitation order is unknown for this saved event."])]
+        : saved?.eligibility === "stale"
+          ? [
+              h.p(
+                [],
+                [
+                  "Your saved event has the same or a newer organizer sequence.",
+                ],
+              ),
+            ]
+          : []),
+      ...(saved?.eligibility === "remove"
+        ? [
+            h.div(
+              [h.Class("inbox-invitation-actions")],
+              [
+                button(
+                  {
+                    size: "sm",
+                    variant: "outline",
+                    disabled: busy,
+                    onClick: Message.ToggledInvitationReview({
+                      part,
+                      revision: saved.revision,
+                    }),
+                    children: [
+                      review ? "Keep saved event" : "Review cancellation",
+                    ],
+                  },
+                  h,
+                ),
+                ...(review
+                  ? [
+                      button(
+                        {
+                          size: "sm",
+                          variant: "destructive",
+                          disabled: busy,
+                          focusableWhenDisabled: true,
+                          onClick: Message.SavedInvitation({ part }),
+                          children: [
+                            busy ? "Removing…" : "Remove from Calendar",
+                          ],
+                        },
+                        h,
+                      ),
+                    ]
+                  : []),
+              ],
+            ),
+          ]
+        : []),
+      ...(status.state === "cancellation" || status.state === "saved"
+        ? [
+            h.a(
+              [h.Href(calendarEventPath(status.eventId))],
+              ["Open in Calendar"],
+            ),
+          ]
+        : status.state === "removed"
+          ? [
+              h.p(
+                [h.Role("status")],
+                ["This event was removed from your calendar."],
+              ),
+            ]
+          : [h.p([], ["You don’t have a saved copy of this event."])]),
+      ...(control?.error ? [h.p([h.Role("alert")], [control.error])] : []),
+    ],
+  );
+};
+
 const invitationCard = (
   invitation: typeof MailInvitation.Type,
   calendars: NonNullable<typeof InboxEntry.Type.invitationCalendars>,
   model: Model,
   h: HtmlBuilder<Message>,
 ) => {
+  if ("kind" in invitation) return cancellationCard(invitation, model, h);
   const { part, title, organizer, organizerName, status } = invitation;
   const control = model.invitationControls[part];
   const saving = Boolean(control?.request);
   const review =
-    status.state === "update" && control?.keptRevision !== status.revision;
+    status.state === "update" &&
+    control?.toggledReviewRevision !== status.revision;
   return h.section(
     [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
     [

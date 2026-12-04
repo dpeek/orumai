@@ -97,6 +97,7 @@ it.each([
     command(["git", "init", "--quiet", "-b", "main"]);
     command(["git", "config", "user.name", "Fixture"]);
     command(["git", "config", "user.email", "fixture@example.test"]);
+    command(["git", "config", "commit.gpgsign", "false"]);
     command(["git", "add", "."]);
     command(["git", "commit", "--quiet", "-m", "Candidate"]);
     const sha = command(["git", "rev-parse", "HEAD"]);

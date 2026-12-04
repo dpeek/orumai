@@ -5,6 +5,7 @@ import {
   calendarRange,
   combineCalendarEvents,
   readCalendarInvitation,
+  readCalendarMessage,
   readCalendarImport,
   writeCalendarEvent,
 } from "./calendar-ical.ts";
@@ -167,6 +168,47 @@ it("supports all-day dates and rejects malformed, cancelled and recurring reques
   ]) {
     expect(() => readCalendarInvitation(invalid)).toThrow();
   }
+});
+
+it("recognizes only versioned whole-meeting cancellations", () => {
+  const lines = [
+    "ORGANIZER;CN=Casey:MAILTO:CASEY@example.test",
+    "SEQUENCE:2",
+    "STATUS:CANCELLED",
+    "ATTENDEE:mailto:reader@example.test",
+  ];
+  const cancel = (properties = lines) =>
+    calendar("METHOD:CANCEL", ...event("meeting", ...properties));
+  expect(readCalendarMessage(cancel(), "cancel")).toEqual({
+    method: "CANCEL",
+    identity: { uid: "meeting", organizer: "mailto:casey@example.test" },
+    version: { sequence: 2, dtstamp: "2026-01-01T00:00:00Z" },
+    details: { organizer: "casey@example.test", organizerName: "Casey" },
+  });
+  expect(() => readCalendarMessage(cancel(), "REQUEST")).toThrow();
+  expect(() => readCalendarImport(cancel())).toThrow("scheduling message");
+  for (const invalid of [
+    cancel(lines.filter((line) => !line.startsWith("STATUS"))),
+    cancel(lines.filter((line) => !line.startsWith("SEQUENCE"))),
+    cancel(lines.filter((line) => !line.startsWith("ORGANIZER"))),
+    cancel().replace("UID:meeting", "UID:"),
+    cancel().replace("DTSTAMP:20260101T000000Z\r\n", ""),
+    cancel().replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260101T000000"),
+    cancel().replace("DTSTAMP:20260101T000000Z", "DTSTAMP:20260230T000000Z"),
+    cancel([...lines, "STATUS:CONFIRMED"]),
+    cancel([...lines, "DTSTART;VALUE=DATE:20260230"]),
+    cancel([...lines, "RECURRENCE-ID:20260101T000000Z"]),
+    cancel([...lines, "RRULE:FREQ=WEEKLY"]),
+    cancel([...lines, "RDATE:20260101T000000Z"]),
+    cancel([...lines, "EXDATE:20260101T000000Z"]),
+    cancel([...lines, "EXRULE:FREQ=WEEKLY"]),
+    calendar(
+      "METHOD:CANCEL",
+      ...event("one", ...lines),
+      ...event("two", ...lines),
+    ),
+  ])
+    expect(() => readCalendarMessage(invalid)).toThrow();
 });
 
 it("keeps a Sydney series at the same local hour across daylight saving", () => {

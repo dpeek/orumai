@@ -62,6 +62,9 @@ export const calendarEvents = sqliteTable(
   ],
 );
 
+export const calendarEventDeletion =
+  "deleted = 1, ics = '', remind_at = NULL, reminder_ends_at = NULL, first_day = NULL, last_day = NULL";
+
 // Keep the receipt when the event is deleted, including by calendar removal.
 export const calendarInvitations = sqliteTable(
   "calendar_invitations",

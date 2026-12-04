@@ -10,7 +10,7 @@ import { attachmentDisposition, privateHeaders } from "./api-response.ts";
 import { detectFilePreviewType } from "../file-preview-type.ts";
 import {
   calendarInvitationLimit,
-  readCalendarInvitation,
+  readCalendarMessage,
 } from "./calendar-ical.ts";
 
 export const receivedMessageLimit = 25 * 1024 * 1024;
@@ -92,12 +92,12 @@ export const attachmentInvitation = (attachment: Attachment, part: number) => {
     !attachment.filename?.toLowerCase().endsWith(".ics")
   )
     return null;
-  if (attachment.method && attachment.method !== "REQUEST") return null;
   const item = attachmentPart(attachment, part);
   if (!item || item.bytes.byteLength > calendarInvitationLimit) return null;
   try {
-    return readCalendarInvitation(
+    return readCalendarMessage(
       new TextDecoder("utf-8", { fatal: true }).decode(item.bytes),
+      attachment.method,
     );
   } catch {
     return null;

@@ -39,6 +39,7 @@ import {
   writeCalendarEvent,
   type CalendarEventRow,
 } from "./calendar-ical.ts";
+import { calendarEventDeletion } from "./calendar-tables.ts";
 import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 import { activePushSubscription } from "./push-store.ts";
 
@@ -678,7 +679,7 @@ export const calendarRoutes = (
             const result = yield* Effect.tryPromise(() =>
               db
                 .prepare(
-                  `UPDATE calendar_events SET deleted = 1, ics = '', remind_at = NULL, reminder_ends_at = NULL, first_day = NULL, last_day = NULL
+                  `UPDATE calendar_events SET ${calendarEventDeletion}
          WHERE account_id = ? AND id = ? AND revision = ? AND deleted = 0`,
                 )
                 .bind(account.subjectId, id, revision)

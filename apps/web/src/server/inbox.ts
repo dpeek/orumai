@@ -480,9 +480,10 @@ const readMessage = async (
             invitationStatuses(env.DB, env.accountId, pending),
             writableCalendars(env.DB, env.accountId),
           ]).then(([statuses, invitationCalendars]) => ({
-            invitations: pending.map(({ part, details }, index) => ({
+            invitations: pending.map(({ part, details, method }, index) => ({
               part,
               ...details,
+              ...(method === "CANCEL" ? { kind: "cancellation" as const } : {}),
               status: statuses[index]!,
             })),
             invitationCalendars,
@@ -1186,14 +1187,17 @@ export const inboxRoutes = (
         });
         if (!invitation) return yield* notFound();
         const write = body.value;
-        if ("revision" in write) {
+        if ("revision" in write || "removeRevision" in write) {
+          const removing = "removeRevision" in write;
+          if (removing !== (invitation.method === "CANCEL"))
+            return yield* jsonError(400, "Review the calendar message again.");
           const result = yield* Effect.tryPromise(() =>
             applyCalendarInvitation(
               env.DB,
               account,
               id,
               invitation,
-              write.revision,
+              removing ? write.removeRevision : write.revision,
             ),
           );
           return result
@@ -1206,6 +1210,8 @@ export const inboxRoutes = (
               )
             : yield* notFound();
         }
+        if (invitation.method !== "REQUEST")
+          return yield* jsonError(400, "Review the calendar message again.");
         const result = yield* Effect.tryPromise(() =>
           saveCalendarInvitation(
             env.DB,
