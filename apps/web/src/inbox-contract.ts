@@ -368,9 +368,7 @@ export const OutgoingAttachment = Schema.Struct({
   ),
   content: Schema.String.check(
     Schema.isMaxLength(4 * Math.ceil(outgoingAttachmentLimit / 3)),
-    Schema.isPattern(
-      /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u,
-    ),
+    Schema.isBase64(),
   ),
 });
 export const attachmentBytes = (content: string) =>

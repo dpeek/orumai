@@ -1,13 +1,30 @@
 import { expect, it } from "@effect/vitest";
+import { Schema } from "effect";
 import {
+  InboxDraft,
+  InboxSend,
+  OutgoingAttachments,
   folderPath,
   mailMessageLink,
   mailMessagePage,
   mailRouteFor,
+  outgoingAttachmentLimit,
 } from "./inbox-contract.ts";
 
 const key = "0-8199999999990-00000000-0000-4000-8000-000000000000";
 const inboxId = `${key}.eml`;
+const draft = {
+  to: "a@example.net, b@example.net",
+  cc: "c@example.net",
+  subject: "Files",
+  text: "Attached",
+};
+const file = {
+  filename: "test.bin",
+  type: "application/octet-stream",
+  content: "AAECA/8=",
+};
+const isOutgoingAttachments = Schema.is(OutgoingAttachments);
 
 it("uses /app/mail for the inbox and its folders", () => {
   expect(folderPath("inbox")).toBe("/app/mail");
@@ -73,16 +90,7 @@ it("keeps message citations focused on the linked message in All Mail", () => {
   }
 });
 
-it("validates recipient lists and attachment limits before sending", async () => {
-  const { Schema } = await import("effect");
-  const { InboxDraft, OutgoingAttachments } =
-    await import("./inbox-contract.ts");
-  const draft = {
-    to: "a@example.net, b@example.net",
-    cc: "c@example.net",
-    subject: "Files",
-    text: "Attached",
-  };
+it("validates recipient lists before sending", () => {
   expect(Schema.is(InboxDraft)(draft)).toBe(true);
   for (const to of [
     "a@example.net,",
@@ -91,17 +99,42 @@ it("validates recipient lists and attachment limits before sending", async () =>
     Array(21).fill("a@example.net").join(","),
   ])
     expect(Schema.is(InboxDraft)({ ...draft, to })).toBe(false);
-  const file = {
-    filename: "test.bin",
-    type: "application/octet-stream",
-    content: "AAECA/8=",
+});
+
+it("accepts 20 attachments with valid filenames", () => {
+  expect(isOutgoingAttachments(Array(20).fill(file))).toBe(true);
+  expect(isOutgoingAttachments(Array(21).fill(file))).toBe(false);
+  expect(isOutgoingAttachments([{ ...file, filename: "../test" }])).toBe(false);
+});
+
+it("accepts a 7.2 MB attachment", () => {
+  const content = new Uint8Array(7_200_000).toBase64();
+  expect(isOutgoingAttachments([{ ...file, content }])).toBe(true);
+});
+
+it.each(["bad=AAAA", "A===", "AAAA=", "AAA", "AA-_", "AAA\n"])(
+  "rejects malformed Base64 %j",
+  (content) => {
+    expect(isOutgoingAttachments([{ ...file, content }])).toBe(false);
+  },
+);
+
+it("accepts the 10 MiB send boundary and rejects one more decoded byte", () => {
+  const bytes = new Uint8Array(outgoingAttachmentLimit + 1);
+  const atLimit = {
+    ...file,
+    content: bytes.subarray(0, outgoingAttachmentLimit).toBase64(),
   };
-  expect(Schema.is(OutgoingAttachments)([file])).toBe(true);
-  for (const files of [
-    [{ ...file, content: "bad=".repeat(4) }],
-    [{ ...file, filename: "../test" }],
-    Array(21).fill(file),
-    Array(2).fill({ ...file, content: "AAAA".repeat(2 * 1024 * 1024) }),
-  ])
-    expect(Schema.is(OutgoingAttachments)(files)).toBe(false);
+  const overLimit = { ...file, content: bytes.toBase64() };
+  expect(isOutgoingAttachments([atLimit])).toBe(true);
+  expect(isOutgoingAttachments([overLimit])).toBe(false);
+  expect(isOutgoingAttachments([atLimit, { ...file, content: "AA==" }])).toBe(
+    false,
+  );
+  expect(
+    Schema.decodeUnknownOption(InboxSend)({
+      ...draft,
+      attachments: [atLimit],
+    })._tag,
+  ).toBe("Some");
 });
