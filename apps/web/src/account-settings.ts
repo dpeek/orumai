@@ -4,9 +4,8 @@ import {
   Dialog,
   field,
   input,
-  item,
-  itemGroup,
   nativeSelect,
+  outlineIcon,
 } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command } from "foldkit";
@@ -348,6 +347,19 @@ const themeLabels = {
   dark: "Dark",
 } satisfies Record<ThemePreference, string>;
 
+export const row = <Parent>(
+  label: Html,
+  editor: Html[],
+  h: HtmlBuilder<Parent>,
+) =>
+  h.div(
+    [h.Class("account-row")],
+    [
+      h.div([h.Class("account-label")], [label]),
+      h.div([h.Class("account-editor")], editor),
+    ],
+  );
+
 export const appearanceView = <Parent>(
   saved: ThemePreference,
   appearance: Appearance,
@@ -356,13 +368,14 @@ export const appearanceView = <Parent>(
   emit: (message: AppearanceMessage) => Parent,
 ) => {
   const saving = appearance._tag === "Saving";
-  return h.section(
-    [h.Class("settings-section"), h.AriaLabelledBy("settings-appearance")],
+  return row(
+    h.label([h.For("account-theme")], ["Theme"]),
     [
-      h.h2([h.Id("settings-appearance")], ["Appearance"]),
       nativeSelect(
         {
           label: "Theme",
+          showLabel: false,
+          attributes: [h.Id("account-theme")],
           value: displayedTheme(saved, appearance),
           options: ThemePreference.literals.map((value) => ({
             value,
@@ -373,7 +386,7 @@ export const appearanceView = <Parent>(
         },
         h,
       ),
-      h.p([h.Role("status")], saving ? ["Saving theme…"] : []),
+      ...(saving ? [h.p([h.Role("status")], ["Saving theme…"])] : []),
       alert(
         {
           message:
@@ -399,6 +412,7 @@ export const appearanceView = <Parent>(
         h,
       ),
     ],
+    h,
   );
 };
 
@@ -408,16 +422,14 @@ export const view = <Parent>(
   busy: boolean,
   h: HtmlBuilder<Parent>,
   emit: (message: Message) => Parent,
-  signOut: Html,
 ) => {
   const disabled = busy || model.pending !== null;
-  const action = (label: string, message: Message, opensDialog = false) =>
+  const action = (label: string, message: Message) =>
     button(
       {
         variant: "outline",
         size: "sm",
         disabled,
-        ...(opensDialog ? { dialogId } : {}),
         onClick: emit(message),
         children: [label],
       },
@@ -434,8 +446,6 @@ export const view = <Parent>(
       },
       h,
     );
-  const actions = (...children: Html[]) =>
-    h.div([h.Class("account-actions")], children);
   const passwordField = (
     name: string,
     label: string,
@@ -612,98 +622,95 @@ export const view = <Parent>(
     );
 
   return [
-    itemGroup(
+    row(
+      h.span([], ["Email"]),
       [
-        item(
+        button(
           {
-            key: "settings-email",
-            title: account.email,
-            description: h.div(
-              [],
-              [
-                h.div(
-                  [h.Role("status")],
-                  [
-                    account.emailVerified
-                      ? "Email verified"
-                      : "Email unverified",
-                  ],
-                ),
-                ...(!account.emailDeliveryEnabled
-                  ? [
-                      h.div(
-                        [],
-                        ["Email sending is unavailable on this deployment."],
-                      ),
-                    ]
-                  : []),
-              ],
-            ),
-            action: account.emailDeliveryEnabled
-              ? actions(
-                  ...(canVerify
-                    ? [
-                        action(
-                          model.pending === "send"
-                            ? "Sending…"
-                            : model.verification
-                              ? "Send a new code"
-                              : "Send verification code",
-                          Message.SendCode(),
-                        ),
-                      ]
-                    : []),
-                  action(
-                    "Change email",
-                    Message.OpenDialog({ dialog: "email" }),
-                    true,
-                  ),
-                )
-              : undefined,
+            variant: "outline",
+            size: "sm",
+            disabled: disabled || !account.emailDeliveryEnabled,
+            ...(account.emailDeliveryEnabled ? { dialogId } : {}),
+            attributes: [
+              h.AriaDescription(
+                account.emailVerified ? "Email verified" : "Email unverified",
+              ),
+            ],
+            onClick: emit(Message.OpenDialog({ dialog: "email" })),
+            children: [
+              h.span([h.Class("account-email-address")], [account.email]),
+              ...(account.emailVerified
+                ? [outlineIcon(h, ["M4 4h16v16H4z", "m8 12 3 3 5-6"])]
+                : []),
+            ],
           },
           h,
         ),
-        item(
+        ...(!account.emailDeliveryEnabled
+          ? [
+              h.p(
+                [h.Class("account-hint")],
+                ["Email sending is unavailable on this deployment."],
+              ),
+            ]
+          : []),
+        ...(canVerify
+          ? [
+              action(
+                model.pending === "send"
+                  ? "Sending…"
+                  : model.verification
+                    ? "Send a new code"
+                    : "Send verification code",
+                Message.SendCode(),
+              ),
+            ]
+          : []),
+        ...(canVerify && model.verification
+          ? [
+              h.form(
+                [
+                  h.Class("account-form account-verification"),
+                  h.Id("verify-account-email"),
+                  h.Method("post"),
+                  h.OnSubmit(emit(Message.VerifyCode())),
+                ],
+                [
+                  h.p(
+                    [h.Class("account-hint")],
+                    ["Check your inbox for a code that expires in 5 minutes."],
+                  ),
+                  codeField("email-code"),
+                  submit(
+                    model.pending === "verify" ? "Verifying…" : "Verify email",
+                  ),
+                ],
+              ),
+            ]
+          : []),
+        ...(!model.modal.isOpen && model.error
+          ? [h.p([h.Role("alert")], [model.error])]
+          : []),
+      ],
+      h,
+    ),
+    row(
+      h.span([], ["Password"]),
+      [
+        button(
           {
-            key: "settings-password",
-            title: "Password",
-            action: action(
-              "Change password",
-              Message.OpenDialog({ dialog: "password" }),
-              true,
-            ),
+            variant: "outline",
+            size: "sm",
+            disabled,
+            dialogId,
+            onClick: emit(Message.OpenDialog({ dialog: "password" })),
+            children: ["Change password"],
           },
           h,
         ),
       ],
       h,
     ),
-    ...(canVerify && model.verification
-      ? [
-          h.form(
-            [
-              h.Class("account-form account-verification"),
-              h.Id("verify-account-email"),
-              h.Method("post"),
-              h.OnSubmit(emit(Message.VerifyCode())),
-            ],
-            [
-              h.p(
-                [h.Class("account-hint")],
-                ["Check your inbox for a code that expires in 5 minutes."],
-              ),
-              codeField("email-code"),
-              submit(
-                model.pending === "verify" ? "Verifying…" : "Verify email",
-              ),
-            ],
-          ),
-        ]
-      : []),
-    h.div([h.Class("settings-sign-out")], [signOut]),
-    ...(!model.modal.isOpen && model.error
-      ? [h.p([h.Role("alert")], [model.error])]
-      : []),
     Dialog.view(
       {
         model: model.modal,

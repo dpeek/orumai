@@ -14,8 +14,6 @@ import {
   calendarIconPaths,
   CommandMenu,
   Dialog,
-  item,
-  itemGroup,
   linkIconPaths,
   mailIconPaths,
   nativeSelect,
@@ -1623,6 +1621,11 @@ const update = (
         (next) =>
           next.creationMenu ? closeCreationMenu(next) : { model: next },
         (next) =>
+          next.settingsSection === "account" &&
+          route.settingsSection !== "account"
+            ? foldPeople(next, People.Message.LeftSelfEditor())
+            : { model: next },
+        (next) =>
           next.settingsSection === "teams"
             ? foldTeamSettings(next, TeamSettings.Message.Left())
             : { model: next },
@@ -2311,6 +2314,7 @@ const update = (
         message._tag === "SessionExpired" &&
         ([
           selfRequest,
+          model.people.selfEditor.saving?.request,
           loadRequest,
           saveRequest,
           directory.listRequest,
@@ -2341,7 +2345,8 @@ const update = (
       const saved =
         message._tag === "Saved" &&
         (message.request === saveRequest ||
-          message.request === directory.editRequest);
+          message.request === directory.editRequest ||
+          message.request === model.people.selfEditor.saving?.request);
       const restored =
         message._tag === "RestoredRecord" &&
         directory.restorations[message.request]?.id === message.person.id;
@@ -2521,122 +2526,76 @@ const update = (
     GotTeamSettingsMessage: ({ message }) => foldTeamSettings(model, message),
   });
 
-const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => [
-  ...(isOwner(model)
-    ? [
-        h.section(
-          [h.Class("settings-section"), h.AriaLabelledBy("settings-profile")],
-          [
-            h.h2([h.Id("settings-profile")], ["Profile"]),
-            itemGroup(
-              [
-                item(
-                  {
-                    key: "settings-profile",
-                    title: model.people.self?.name || "Your profile",
-                    media: People.profileAvatar(
-                      h,
-                      model.people.self,
-                      model.people.self?.managedAddresses[0] ??
-                        model.account?.email ??
-                        "",
-                      {
-                        imageMounted: toPeopleMessage(People.Message.Mounted()),
-                      },
-                    ),
-                    action: button(
-                      {
-                        size: "sm",
-                        variant: "outline",
-                        dialogId: People.dialogId,
-                        onClick: toPeopleMessage(
-                          People.Message.Opened({ address: null }),
-                        ),
-                        children: ["Edit profile"],
-                      },
-                      h,
-                    ),
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
-      ]
-    : []),
-  ...(model.account
-    ? [
+const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
+  const account = model.account;
+  if (!account) return [];
+  const profile = isOwner(model)
+    ? People.selfEditorView(model.people, account.email, h, toPeopleMessage)
+    : null;
+  return [
+    h.div(
+      [h.Class("account-rows")],
+      [
+        ...(profile
+          ? [
+              AccountSettings.row(
+                h.span([], ["Profile picture"]),
+                profile.picture,
+                h,
+              ),
+              AccountSettings.row(
+                h.label([h.For(People.displayNameInputId)], ["Display name"]),
+                profile.name,
+                h,
+              ),
+            ]
+          : []),
         AccountSettings.appearanceView(
-          model.account.theme,
+          account.theme,
           model.appearance,
           model.pending,
           h,
           toAppearanceMessage,
         ),
-        ...(isOwner(model)
+        ...(profile
           ? [
-              h.section(
+              AccountSettings.row(
+                h.label(
+                  [h.For("account-vault-auto-lock")],
+                  ["Vault auto-lock"],
+                ),
                 [
-                  h.Class("settings-section"),
-                  h.AriaLabelledBy("settings-vault"),
-                ],
-                [
-                  h.h2([h.Id("settings-vault")], ["Vault"]),
                   nativeSelect(
                     {
                       label: "Vault auto-lock",
+                      showLabel: false,
+                      attributes: [h.Id("account-vault-auto-lock")],
                       value: model.vaultAutoLock,
                       options: [
                         { value: "navigation", label: "Lock on navigation" },
                         { value: "sign-out", label: "Lock on sign out" },
                       ],
-                      attributes: [h.AriaDescribedBy("vault-auto-lock-help")],
                       onChange: (value) =>
                         Message.SelectedVaultAutoLock({ value }),
                     },
                     h,
                   ),
-                  h.p(
-                    [h.Id("vault-auto-lock-help")],
-                    [
-                      "This setting applies to this browser. Refreshing or closing the tab always locks the vault.",
-                    ],
-                  ),
                 ],
+                h,
               ),
             ]
           : []),
-        h.section(
-          [h.Class("settings-section"), h.AriaLabelledBy("settings-account")],
-          [
-            h.h2([h.Id("settings-account")], ["Sign-in and security"]),
-            ...AccountSettings.view(
-              model.account,
-              model.accountSettings,
-              model.pending,
-              h,
-              toAccountSettingsMessage,
-              button(
-                {
-                  size: "sm",
-                  variant: "ghost",
-                  disabled:
-                    model.pending ||
-                    model.accountSettings.pending !== null ||
-                    model.connectedClients.request !== null,
-                  onClick: Message.ClickedSignOut(),
-                  children: ["Sign out"],
-                },
-                h,
-              ),
-            ),
-          ],
+        ...AccountSettings.view(
+          account,
+          model.accountSettings,
+          model.pending,
+          h,
+          toAccountSettingsMessage,
         ),
-      ]
-    : []),
-];
+      ],
+    ),
+  ];
+};
 
 const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const owner = isOwner(model);
@@ -2749,7 +2708,30 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
                   h,
                 ),
               ]
-            : [],
+            : section === "account"
+              ? [
+                  button(
+                    {
+                      size: "sm",
+                      variant: "ghost",
+                      disabled:
+                        model.pending ||
+                        model.accountSettings.pending !== null ||
+                        model.people.selfEditor.saving !== null ||
+                        model.connectedClients.request !== null,
+                      onClick: Message.ClickedSignOut(),
+                      children: [
+                        outlineIcon(h, [
+                          "M9 4H4v16h5",
+                          "M9 12h12m-5-5 5 5-5 5",
+                        ]),
+                        "Sign out",
+                      ],
+                    },
+                    h,
+                  ),
+                ]
+              : [],
         },
         h,
       ),

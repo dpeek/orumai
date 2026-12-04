@@ -1028,8 +1028,7 @@ orumai-vault-reader {
 }
 
 .account-verification {
-  max-width: 26rem;
-  padding-inline: 0.75rem;
+  inline-size: min(100%, 26rem);
 }
 
 .account-verification > button {
@@ -1041,13 +1040,6 @@ orumai-vault-reader {
 .person-dialog-content {
   display: grid;
   gap: 0.875rem;
-}
-
-.account-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  justify-content: flex-end;
 }
 
 .account-form p,
@@ -2151,8 +2143,101 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   overflow-wrap: anywhere;
 }
 
-.settings-sign-out {
-  justify-self: start;
+.account-rows {
+  inline-size: min(100%, 44.5rem);
+  margin-inline: auto;
+}
+
+.account-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 37%) minmax(0, 1fr);
+  align-items: center;
+  padding-block: 0.875rem;
+}
+
+.account-row + .account-row {
+  border-block-start: 1px solid var(--layout-border);
+}
+
+.account-label {
+  padding-inline-end: 0.75rem;
+  font-weight: 600;
+}
+
+.account-editor {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+}
+
+.account-editor > p {
+  margin: 0;
+}
+
+.account-editor > button {
+  max-inline-size: 100%;
+}
+
+.account-picture {
+  position: relative;
+}
+
+.account-picture [data-slot="button"],
+.account-picture [data-slot="avatar"] {
+  inline-size: 3rem;
+  block-size: 3rem;
+}
+
+.account-picture [data-slot="button"] {
+  position: relative;
+  padding: 0;
+}
+
+.account-picture-avatar {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.account-picture-chevron {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  border-radius: 50%;
+  background: var(--selected);
+}
+
+.account-picture-chevron svg {
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+}
+
+.account-name-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  inline-size: min(100%, 24rem);
+}
+
+.account-name-form > input {
+  flex: 1 1 8rem;
+  max-inline-size: 19.375rem;
+  min-inline-size: 0;
+}
+
+.account-email-address {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: start;
+}
+
+.account-email-address + svg {
+  flex-shrink: 0;
 }
 
 .settings-tag-form,

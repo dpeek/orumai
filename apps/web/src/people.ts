@@ -3,11 +3,15 @@ import {
   button,
   buttonGroup,
   Dialog,
+  DropdownMenu,
   field,
   input,
   ItemActionMenu,
   nativeSelect,
+  outlineIcon,
   Sheet,
+  trashIconPaths,
+  uploadIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
@@ -64,10 +68,37 @@ export const contactActionMenu = ItemActionMenu.create<
 >();
 const closedActions = ItemActionMenu.init(contactActionsId);
 const splitViewKey = "orumai.contacts.splitView";
+const pictureMenuId = "account-picture";
+const pictureTriggerId = DropdownMenu.buttonId(pictureMenuId);
+const pictureInputId = "account-picture-file";
+export const displayNameInputId = "account-display-name";
+const pictureMenu = DropdownMenu.create<"upload" | "delete">();
+const ProfileChange = Schema.Union([
+  Schema.TaggedStruct("Name", { name: Schema.String }),
+  Schema.TaggedStruct("Upload", {}),
+  Schema.TaggedStruct("Delete", {}),
+]);
+const ProfileField = Schema.Literals(["name", "picture"]);
+const initialSelfEditor = {
+  draft: null,
+  menu: DropdownMenu.init({ id: pictureMenuId }),
+  saving: null,
+  error: null,
+};
 
 export const Model = Schema.Struct({
   self: Schema.NullOr(Person),
   selfRequest: Schema.NullOr(Schema.String),
+  selfEditor: Schema.Struct({
+    draft: Schema.NullOr(Schema.String),
+    menu: DropdownMenu.Model,
+    saving: Schema.NullOr(
+      Schema.Struct({ request: Schema.String, field: ProfileField }),
+    ),
+    error: Schema.NullOr(
+      Schema.Struct({ field: ProfileField, message: Schema.String }),
+    ),
+  }),
   dialog: Dialog.Model,
   editorKey: Schema.String,
   address: Schema.NullOr(Schema.String),
@@ -110,6 +141,7 @@ type Model = typeof Model.Type;
 export const initial: Model = {
   self: null,
   selfRequest: null,
+  selfEditor: initialSelfEditor,
   dialog: Dialog.init({ id: dialogId, focusSelector: profileNameSelector }),
   editorKey: "",
   address: null,
@@ -154,6 +186,13 @@ export const Message = defineMessageUnion({
   GotFolderSheetMessage: { message: Sheet.Message },
   GotDialogMessage: { message: Dialog.Message },
   RequestedSelf: {},
+  LeftSelfEditor: {},
+  EditedSelfName: { name: Schema.String },
+  DiscardedSelfName: {},
+  SubmittedSelfName: {},
+  RequestedSelfPicturePicker: {},
+  SelectedSelfPicture: {},
+  GotSelfPictureMenu: { message: DropdownMenu.Message },
   Opened: {
     address: Schema.NullOr(Schema.String),
     suggestedName: Schema.optionalKey(Schema.String),
@@ -481,6 +520,101 @@ const photoFor = async (file: File, preserveAspect: boolean) => {
   }
 };
 
+const saveDraft = async (
+  request: string,
+  person: Person | null,
+  draft: typeof PersonDraft.Type,
+  signal: AbortSignal,
+) => {
+  const response = await fetch(
+    person ? personApiPath(person.id) : peopleApiPath,
+    {
+      method: person ? "PUT" : "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify(draft),
+      signal,
+    },
+  );
+  if (response.status === 401) return Message.SessionExpired({ request });
+  if (response.ok)
+    return Message.Saved({
+      request,
+      person: Schema.decodeUnknownSync(Person)(await response.json()),
+    });
+  const problem = decodeError(await response.json());
+  return Message.Failed({
+    request,
+    error:
+      problem._tag === "Some"
+        ? problem.value.error
+        : "Could not save the profile. Try again.",
+  });
+};
+
+const openPicturePicker = Command.define("OpenAccountPicturePicker", {
+  args: {},
+  messages: [Message.Mounted],
+  execute: () =>
+    Effect.sync(() => document.getElementById(pictureInputId)?.click()).pipe(
+      Effect.as(Message.Mounted()),
+    ),
+});
+
+const restoreSelfEditorFocus = Command.define("RestoreAccountProfileFocus", {
+  args: { id: Schema.String },
+  messages: [Message.Mounted],
+  execute: ({ id }) =>
+    Render.afterCommit.pipe(
+      Effect.andThen(() =>
+        document.activeElement === document.body
+          ? focus(`#${id}`)
+          : Effect.void,
+      ),
+      Effect.ignore,
+      Effect.as(Message.Mounted()),
+    ),
+});
+
+const saveSelf = Command.define("SaveAccountProfile", {
+  args: { request: Schema.String, person: Person, change: ProfileChange },
+  messages: [Message.Saved, Message.Failed, Message.SessionExpired],
+  execute: ({ request, person, change }) =>
+    Effect.promise(async (signal) => {
+      const fail = (error: string) => Message.Failed({ request, error });
+      try {
+        let photo: string | null | undefined;
+        if (change._tag === "Delete") photo = null;
+        if (change._tag === "Upload") {
+          const picker = document.getElementById(pictureInputId);
+          if (!(picker instanceof HTMLInputElement) || !picker.files?.length)
+            return fail("Choose a picture to upload.");
+          const file = picker.files[0]!;
+          picker.value = "";
+          try {
+            photo = await photoFor(file, false);
+          } catch {
+            return fail(
+              "Choose a readable JPEG, PNG, or WebP photo up to 10 MB.",
+            );
+          }
+        }
+        const draft = Schema.decodeUnknownOption(PersonDraft)({
+          name: change._tag === "Name" ? change.name : person.name,
+          addresses: person.addresses,
+          revision: person.revision,
+          ...(photo === undefined ? {} : { photo }),
+        });
+        if (draft._tag === "None") return fail("Enter a valid display name.");
+        return await saveDraft(request, person, draft.value, signal);
+      } catch {
+        return fail("Could not save the profile. Try again.");
+      }
+    }),
+});
+
 const Save = Command.define("SavePersonProfile", {
   args: {
     request: Schema.String,
@@ -567,30 +701,7 @@ const Save = Command.define("SavePersonProfile", {
               ? "Enter a valid company name and website domains."
               : `Enter a valid name and up to ${personAddressLimit} email addresses.`,
           );
-        const response = await fetch(
-          person ? personApiPath(person.id) : peopleApiPath,
-          {
-            method: person ? "PUT" : "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-effect-auth-csrf": "1",
-            },
-            body: JSON.stringify(decoded.value),
-            signal,
-          },
-        );
-        if (response.status === 401) return Message.SessionExpired({ request });
-        if (response.ok)
-          return Message.Saved({
-            request,
-            person: Schema.decodeUnknownSync(Person)(await response.json()),
-          });
-        const problem = decodeError(await response.json());
-        return fail(
-          problem._tag === "Some"
-            ? problem.value.error
-            : "Could not save the profile. Try again.",
-        );
+        return await saveDraft(request, person, decoded.value, signal);
       } catch {
         return fail("Could not save the profile. Try again.");
       }
@@ -622,6 +733,7 @@ const resetEditor = (model: Model): Model => ({
   dialog: model.dialog,
   self: model.self,
   selfRequest: model.selfRequest,
+  selfEditor: model.selfEditor,
   directory: model.directory,
 });
 
@@ -741,6 +853,45 @@ const withDirectoryLayout = (
   };
 };
 
+const startSelfSave = (
+  model: Model,
+  change: typeof ProfileChange.Type,
+): Update.Return<Model, Message> => {
+  if (!model.self || model.selfEditor.saving) return { model };
+  const request = crypto.randomUUID();
+  const field = change._tag === "Name" ? "name" : "picture";
+  return {
+    model: {
+      ...model,
+      selfEditor: {
+        ...model.selfEditor,
+        saving: { request, field } as const,
+        error: null,
+      },
+    },
+    commands: [saveSelf({ request, person: model.self, change })],
+  };
+};
+
+const toSelfPictureMenu = (message: typeof DropdownMenu.Message.Type) =>
+  Message.GotSelfPictureMenu({ message });
+
+const foldPictureMenu = Update.foldChild({
+  update: pictureMenu.update,
+  read: (model: Model) => Option.some(model.selfEditor.menu),
+  write: (model, menu) => ({
+    ...model,
+    selfEditor: { ...model.selfEditor, menu },
+  }),
+  toParentMessage: toSelfPictureMenu,
+  foldOutMessage:
+    ({ value }: { value: "upload" | "delete" }): Update.Step<Model, Message> =>
+    (model) =>
+      value === "delete"
+        ? startSelfSave(model, { _tag: "Delete" })
+        : { model, commands: [openPicturePicker({})] },
+});
+
 export const update = (
   model: Model,
   message: Message,
@@ -756,13 +907,56 @@ export const update = (
           ? { model }
           : foldFolderSheet(model, message),
       RequestedSelf: () => {
-        if (model.selfRequest) return { model };
+        if (model.selfRequest || model.selfEditor.saving) return { model };
         const request = crypto.randomUUID();
         return {
           model: { ...model, selfRequest: request },
           commands: [Load({ request, address: null, linkSender: false })],
         };
       },
+      LeftSelfEditor: () => ({
+        model: {
+          ...model,
+          selfEditor: { ...initialSelfEditor, saving: model.selfEditor.saving },
+        },
+      }),
+      EditedSelfName: ({ name }) => ({
+        model: {
+          ...model,
+          selfEditor: {
+            ...model.selfEditor,
+            draft: name,
+            error:
+              model.selfEditor.error?.field === "name"
+                ? null
+                : model.selfEditor.error,
+          },
+        },
+      }),
+      DiscardedSelfName: () => ({
+        model: {
+          ...model,
+          selfEditor: {
+            ...model.selfEditor,
+            draft: null,
+            error:
+              model.selfEditor.error?.field === "name"
+                ? null
+                : model.selfEditor.error,
+          },
+        },
+      }),
+      SubmittedSelfName: () =>
+        model.selfEditor.draft !== null &&
+        model.selfEditor.draft !== model.self?.name
+          ? startSelfSave(model, { _tag: "Name", name: model.selfEditor.draft })
+          : { model },
+      RequestedSelfPicturePicker: () => ({
+        model,
+        commands: [openPicturePicker({})],
+      }),
+      SelectedSelfPicture: () => startSelfSave(model, { _tag: "Upload" }),
+      GotSelfPictureMenu: ({ message }) => foldPictureMenu(model, message),
       Created: ({ kind }) =>
         model.dialog.isOpen
           ? { model }
@@ -886,15 +1080,27 @@ export const update = (
       },
       Saved: ({ request, person }) => {
         const editing = request === directory.editRequest;
-        if (!editing && request !== model.saveRequest) return { model };
+        const selfField =
+          request === model.selfEditor.saving?.request
+            ? model.selfEditor.saving.field
+            : null;
+        if (!editing && !selfField && request !== model.saveRequest)
+          return { model };
         if (editing && directory.editTarget?.id !== person.id) return { model };
         const records = directory.records
           ? [...directory.records.filter(({ id }) => id !== person.id), person]
           : null;
         const next: Model = {
-          ...(editing ? model : resetEditor(model)),
+          ...(editing || selfField ? model : resetEditor(model)),
           self: person.self ? person : model.self,
           selfRequest: person.self ? null : model.selfRequest,
+          selfEditor: selfField
+            ? {
+                ...model.selfEditor,
+                saving: null,
+                draft: selfField === "name" ? null : model.selfEditor.draft,
+              }
+            : model.selfEditor,
           directory: {
             ...directory,
             records,
@@ -910,22 +1116,45 @@ export const update = (
           },
         };
         return {
-          ...(editing
+          ...(selfField
             ? {
                 model: next,
-                ...(directoryVisible &&
-                directory.selected === person.id &&
-                directory.edit?.id === person.id
-                  ? { commands: [FocusDirectoryEdit({ editing: false })] }
-                  : {}),
+                commands: [
+                  restoreSelfEditorFocus({
+                    id:
+                      selfField === "name"
+                        ? displayNameInputId
+                        : pictureTriggerId,
+                  }),
+                ],
               }
-            : foldDialog(next, Dialog.Message.RequestedClose())),
+            : editing
+              ? {
+                  model: next,
+                  ...(directoryVisible &&
+                  directory.selected === person.id &&
+                  directory.edit?.id === person.id
+                    ? { commands: [FocusDirectoryEdit({ editing: false })] }
+                    : {}),
+                }
+              : foldDialog(next, Dialog.Message.RequestedClose())),
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(person.id),
           }),
         };
       },
       Failed: ({ request, error }) => {
+        if (request === model.selfEditor.saving?.request)
+          return {
+            model: {
+              ...model,
+              selfEditor: {
+                ...model.selfEditor,
+                saving: null,
+                error: { field: model.selfEditor.saving.field, message: error },
+              },
+            },
+          };
         if (request === directory.editRequest) {
           const target = directory.editTarget;
           const visible =
@@ -1381,6 +1610,156 @@ export const profileAvatar = <Parent>(
     },
     h,
   );
+};
+
+export const selfEditorView = <Parent>(
+  model: Model,
+  address: string,
+  h: HtmlBuilder<Parent>,
+  emit: (message: Message) => Parent,
+) => {
+  const {
+    self,
+    selfEditor: { draft, menu, saving, error },
+  } = model;
+  const name = draft ?? self?.name ?? "";
+  const dirty = self !== null && name !== self.name;
+  const busy = saving !== null;
+  const avatar = profileAvatar(h, self, address, {
+    imageMounted: emit(Message.Mounted()),
+  });
+  const fieldError = (field: typeof ProfileField.Type) =>
+    error?.field === field
+      ? [h.p([h.Class("account-hint"), h.Role("alert")], [error.message])]
+      : [];
+  return {
+    picture: [
+      h.div(
+        [h.Class("account-picture")],
+        [
+          ...(self?.photo
+            ? [
+                h.span([h.Class("account-picture-avatar")], [avatar]),
+                pictureMenu.view(
+                  {
+                    model: menu,
+                    label: "Profile picture",
+                    disabled: busy,
+                    trigger: h.span(
+                      [h.Class("account-picture-chevron"), h.AriaHidden(true)],
+                      [outlineIcon(h, ["m6 9 6 6 6-6"])],
+                    ),
+                    items: [
+                      {
+                        action: "upload",
+                        label: "Upload new picture",
+                        icon: outlineIcon(h, uploadIconPaths),
+                      },
+                      {
+                        action: "delete",
+                        label: "Delete picture",
+                        icon: outlineIcon(h, trashIconPaths),
+                        destructive: true,
+                      },
+                    ],
+                    toParentMessage: (message) =>
+                      emit(toSelfPictureMenu(message)),
+                  },
+                  h,
+                ),
+              ]
+            : [
+                button(
+                  {
+                    variant: "ghost",
+                    size: "icon",
+                    ariaLabel: "Upload profile picture",
+                    attributes: [h.Id(pictureTriggerId)],
+                    disabled: !self || busy,
+                    focusableWhenDisabled: true,
+                    onClick: emit(Message.RequestedSelfPicturePicker()),
+                    children: [avatar],
+                  },
+                  h,
+                ),
+              ]),
+          h.input([
+            h.Id(pictureInputId),
+            h.Type("file"),
+            h.Accept(photoTypes.join(",")),
+            h.Hidden(true),
+            h.OnChange(() => emit(Message.SelectedSelfPicture())),
+          ]),
+        ],
+      ),
+      ...(saving?.field === "picture"
+        ? [
+            h.p(
+              [h.Class("account-hint"), h.Role("status")],
+              ["Saving picture…"],
+            ),
+          ]
+        : []),
+      ...fieldError("picture"),
+    ],
+    name: [
+      h.form(
+        [
+          h.Class("account-name-form"),
+          h.OnSubmit(emit(Message.SubmittedSelfName())),
+        ],
+        [
+          input(
+            [
+              h.Id(displayNameInputId),
+              h.Autocomplete("name"),
+              h.Value(name),
+              h.Maxlength(personNameLimit),
+              h.Disabled(!self),
+              h.Readonly(saving?.field === "name"),
+              h.OnInput((name) => emit(Message.EditedSelfName({ name }))),
+              h.OnKeyDownPreventDefault((key) =>
+                key === "Escape" &&
+                (dirty || error?.field === "name") &&
+                saving?.field !== "name"
+                  ? Option.some(emit(Message.DiscardedSelfName()))
+                  : Option.none(),
+              ),
+            ],
+            h,
+          ),
+          ...(dirty
+            ? [
+                button(
+                  {
+                    type: "submit",
+                    size: "sm",
+                    disabled: busy,
+                    focusableWhenDisabled: true,
+                    children: [saving?.field === "name" ? "Saving…" : "Save"],
+                  },
+                  h,
+                ),
+              ]
+            : []),
+        ],
+      ),
+      ...(!self && !model.selfRequest
+        ? [
+            button(
+              {
+                variant: "outline",
+                size: "sm",
+                onClick: emit(Message.RequestedSelf()),
+                children: ["Retry loading profile"],
+              },
+              h,
+            ),
+          ]
+        : []),
+      ...fieldError("name"),
+    ],
+  };
 };
 
 export const profileHeader = (
