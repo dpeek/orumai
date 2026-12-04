@@ -11,6 +11,8 @@ export const contactPath = (id: string) => `${contactsPath}/${id}`;
 export const contactsListPath = (kind: ContactKind) =>
   kind === "company" ? companiesPath : contactsPath;
 export const selfProfilePath = `${peopleApiPath}/me`;
+export const selfProfilePhotoPath = (key: string) =>
+  `${selfProfilePath}/photo/${key}` as const;
 export const personApiPath = (id: string) => `${peopleApiPath}/${id}`;
 export const restoreContactPath = (receipt: string) =>
   `${peopleApiPath}/deletions/${receipt}/restore` as const;
@@ -97,10 +99,33 @@ export const PersonMatch = Schema.Struct({
 });
 export type PersonMatch = typeof PersonMatch.Type;
 
+const ProfileName = Schema.Trim.check(Schema.isMaxLength(personNameLimit));
+const ProfilePhoto = Schema.optionalKey(
+  Schema.NullOr(
+    Schema.String.check(
+      Schema.isMaxLength(4 * Math.ceil(profilePhotoLimit / 3)),
+      Schema.isPattern(/^[A-Za-z\d+/]+={0,2}$/u),
+    ),
+  ),
+);
+
+export const SelfProfile = Schema.Struct({
+  id: PersonId,
+  name: Schema.String,
+  photo: Schema.NullOr(PersonId),
+  revision: PersonId,
+});
+export type SelfProfile = typeof SelfProfile.Type;
+export const SelfProfileDraft = Schema.Struct({
+  name: ProfileName,
+  photo: ProfilePhoto,
+  revision: PersonId,
+});
+
 export const PersonDraft = Schema.Struct({
   kind: Schema.optionalKey(ContactKind),
   domains: Schema.optionalKey(CompanyDomains),
-  name: Schema.Trim.check(Schema.isMaxLength(personNameLimit)),
+  name: ProfileName,
   addresses: Schema.optionalKey(
     Schema.Array(PersonEmail).check(Schema.isMaxLength(personAddressLimit)),
   ),
@@ -111,12 +136,5 @@ export const PersonDraft = Schema.Struct({
   ),
   revision: Schema.optionalKey(PersonId),
   avatarStyle: Schema.optionalKey(CompanyAvatarStyle),
-  photo: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.String.check(
-        Schema.isMaxLength(4 * Math.ceil(profilePhotoLimit / 3)),
-        Schema.isPattern(/^[A-Za-z\d+/]+={0,2}$/u),
-      ),
-    ),
-  ),
+  photo: ProfilePhoto,
 });

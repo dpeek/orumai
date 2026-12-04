@@ -20,8 +20,8 @@ import {
 import type { Html, HtmlBuilder } from "foldkit/html";
 import type { Tag } from "./items-contract.ts";
 import { tagProperty } from "./tag-picker-view.ts";
-import { profileAvatar } from "./people.ts";
-import type { PersonSummary } from "./people-contract.ts";
+import { selfProfileAvatar } from "./people.ts";
+import type { SelfProfile } from "./people-contract.ts";
 import {
   calendarChoice,
   calendarDate,
@@ -34,7 +34,7 @@ import {
 import { type Task, taskPriorities, taskStatuses } from "./tasks-contract.ts";
 import { creationFieldsLocked, Message, type Model } from "./tasks.ts";
 
-export type ViewInputs = { owner: PersonSummary | null; ownerEmail: string };
+export type ViewInputs = { owner: SelfProfile | null; ownerEmail: string };
 export type TaskRowValue = { label: string; icon: readonly string[] };
 
 const statusDisplay = {
@@ -88,7 +88,7 @@ const assigneeAvatar = (
 ) => {
   const imageMounted = Message.CompletedAssigneeAvatarImageMount();
   return assignee === "owner"
-    ? profileAvatar(h, owner, ownerEmail, { imageMounted, size: "sm" })
+    ? selfProfileAvatar(h, owner, ownerEmail, { imageMounted, size: "sm" })
     : avatar(
         {
           size: "sm",

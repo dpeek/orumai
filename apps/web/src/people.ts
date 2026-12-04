@@ -44,7 +44,10 @@ import {
   type PersonSummary,
   profilePhotoSize,
   restoreContactPath,
+  SelfProfile,
+  SelfProfileDraft,
   selfProfilePath,
+  selfProfilePhotoPath,
 } from "./people-contract.ts";
 
 import { contactImage } from "./contact-image.ts";
@@ -87,7 +90,7 @@ const initialSelfEditor = {
 };
 
 export const Model = Schema.Struct({
-  self: Schema.NullOr(Person),
+  self: Schema.NullOr(SelfProfile),
   selfRequest: Schema.NullOr(Schema.String),
   selfEditor: Schema.Struct({
     draft: Schema.NullOr(Schema.String),
@@ -193,6 +196,8 @@ export const Message = defineMessageUnion({
   RequestedSelfPicturePicker: {},
   SelectedSelfPicture: {},
   GotSelfPictureMenu: { message: DropdownMenu.Message },
+  LoadedSelf: { request: Schema.String, profile: SelfProfile },
+  SavedSelf: { request: Schema.String, profile: SelfProfile },
   Opened: {
     address: Schema.NullOr(Schema.String),
     suggestedName: Schema.optionalKey(Schema.String),
@@ -314,18 +319,14 @@ const decodeError = Schema.decodeUnknownOption(
 const Load = Command.define("LoadPersonProfile", {
   args: {
     request: Schema.String,
-    address: Schema.NullOr(Schema.String),
+    address: Schema.String,
     linkSender: Schema.Boolean,
   },
   messages: [Message.Loaded, Message.Failed, Message.SessionExpired],
   execute: ({ request, address, linkSender }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(
-        linkSender
-          ? `${peopleApiPath}?kind=person`
-          : address
-            ? personLookupPath(address)
-            : selfProfilePath,
+        linkSender ? `${peopleApiPath}?kind=person` : personLookupPath(address),
         { cache: "no-store", signal },
       );
       if (response.status === 401) return Message.SessionExpired({ request });
@@ -344,9 +345,7 @@ const Load = Command.define("LoadPersonProfile", {
               compareContacts,
             ),
         });
-      const person = address
-        ? Schema.decodeUnknownSync(PersonLookup)(value).person
-        : Schema.decodeUnknownSync(Person)(value);
+      const { person } = Schema.decodeUnknownSync(PersonLookup)(value);
       return Message.Loaded({ request, person });
     }).pipe(
       Effect.catch(() =>
@@ -358,6 +357,34 @@ const Load = Command.define("LoadPersonProfile", {
         ),
       ),
     ),
+});
+
+const LoadSelf = Command.define("LoadAccountProfile", {
+  args: { request: Schema.String },
+  messages: [Message.LoadedSelf, Message.Failed, Message.SessionExpired],
+  execute: ({ request }) =>
+    Effect.promise(async (signal) => {
+      try {
+        const response = await fetch(selfProfilePath, {
+          cache: "no-store",
+          signal,
+        });
+        if (response.status === 401) return Message.SessionExpired({ request });
+        if (response.ok)
+          return Message.LoadedSelf({
+            request,
+            profile: Schema.decodeUnknownSync(SelfProfile)(
+              await response.json(),
+            ),
+          });
+      } catch {
+        // Network and decoding failures both leave the editor available to retry.
+      }
+      return Message.Failed({
+        request,
+        error: "Could not load the profile. Try again.",
+      });
+    }),
 });
 
 const LoadDirectory = Command.define("LoadPeopleDirectory", {
@@ -579,9 +606,9 @@ const restoreSelfEditorFocus = Command.define("RestoreAccountProfileFocus", {
 });
 
 const saveSelf = Command.define("SaveAccountProfile", {
-  args: { request: Schema.String, person: Person, change: ProfileChange },
-  messages: [Message.Saved, Message.Failed, Message.SessionExpired],
-  execute: ({ request, person, change }) =>
+  args: { request: Schema.String, profile: SelfProfile, change: ProfileChange },
+  messages: [Message.SavedSelf, Message.Failed, Message.SessionExpired],
+  execute: ({ request, profile, change }) =>
     Effect.promise(async (signal) => {
       const fail = (error: string) => Message.Failed({ request, error });
       try {
@@ -601,17 +628,35 @@ const saveSelf = Command.define("SaveAccountProfile", {
             );
           }
         }
-        const draft = Schema.decodeUnknownOption(PersonDraft)({
-          name: change._tag === "Name" ? change.name : person.name,
-          addresses: person.addresses,
-          revision: person.revision,
+        const draft = Schema.decodeUnknownOption(SelfProfileDraft)({
+          name: change._tag === "Name" ? change.name : profile.name,
+          revision: profile.revision,
           ...(photo === undefined ? {} : { photo }),
         });
         if (draft._tag === "None") return fail("Enter a valid display name.");
-        return await saveDraft(request, person, draft.value, signal);
+        const response = await fetch(selfProfilePath, {
+          method: "PUT",
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify(draft.value),
+          signal,
+        });
+        if (response.status === 401) return Message.SessionExpired({ request });
+        if (response.ok)
+          return Message.SavedSelf({
+            request,
+            profile: Schema.decodeUnknownSync(SelfProfile)(
+              await response.json(),
+            ),
+          });
+        const problem = decodeError(await response.json());
+        if (problem._tag === "Some") return fail(problem.value.error);
       } catch {
-        return fail("Could not save the profile. Try again.");
+        // Use the same error for network failures and invalid responses.
       }
+      return fail("Could not save the profile. Try again.");
     }),
 });
 
@@ -709,6 +754,7 @@ const Save = Command.define("SavePersonProfile", {
 });
 
 const loadDialog = (model: Model): Update.Return<Model, Message> => {
+  if (model.address === null) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, loadRequest: request, error: null },
@@ -869,7 +915,7 @@ const startSelfSave = (
         error: null,
       },
     },
-    commands: [saveSelf({ request, person: model.self, change })],
+    commands: [saveSelf({ request, profile: model.self, change })],
   };
 };
 
@@ -911,7 +957,7 @@ export const update = (
         const request = crypto.randomUUID();
         return {
           model: { ...model, selfRequest: request },
-          commands: [Load({ request, address: null, linkSender: false })],
+          commands: [LoadSelf({ request })],
         };
       },
       LeftSelfEditor: () => ({
@@ -957,6 +1003,43 @@ export const update = (
       }),
       SelectedSelfPicture: () => startSelfSave(model, { _tag: "Upload" }),
       GotSelfPictureMenu: ({ message }) => foldPictureMenu(model, message),
+      LoadedSelf: ({ request, profile }) =>
+        request === model.selfRequest
+          ? { model: { ...model, selfRequest: null, self: profile } }
+          : { model },
+      SavedSelf: ({ request, profile }) => {
+        const { saving } = model.selfEditor;
+        if (request !== saving?.request) return { model };
+        return {
+          model: {
+            ...model,
+            self: profile,
+            selfRequest: null,
+            selfEditor: {
+              ...model.selfEditor,
+              saving: null,
+              draft: saving.field === "name" ? null : model.selfEditor.draft,
+            },
+            directory: {
+              ...directory,
+              records:
+                directory.records?.map((person) =>
+                  person.id === profile.id ? { ...person, ...profile } : person,
+                ) ?? null,
+              listRequest: directory.records ? null : directory.listRequest,
+            },
+          },
+          commands: [
+            restoreSelfEditorFocus({
+              id:
+                saving.field === "name" ? displayNameInputId : pictureTriggerId,
+            }),
+          ],
+          outMessage: OutMessage.DismissNotification({
+            key: notificationKey(profile.id),
+          }),
+        };
+      },
       Created: ({ kind }) =>
         model.dialog.isOpen
           ? { model }
@@ -1044,8 +1127,6 @@ export const update = (
           ? loadDialog(model)
           : { model },
       Loaded: ({ request, person, linkPeople = [] }) => {
-        if (request === model.selfRequest)
-          return { model: { ...model, selfRequest: null, self: person } };
         if (request !== model.loadRequest) return { model };
         return {
           model: {
@@ -1080,27 +1161,15 @@ export const update = (
       },
       Saved: ({ request, person }) => {
         const editing = request === directory.editRequest;
-        const selfField =
-          request === model.selfEditor.saving?.request
-            ? model.selfEditor.saving.field
-            : null;
-        if (!editing && !selfField && request !== model.saveRequest)
-          return { model };
+        if (!editing && request !== model.saveRequest) return { model };
         if (editing && directory.editTarget?.id !== person.id) return { model };
         const records = directory.records
           ? [...directory.records.filter(({ id }) => id !== person.id), person]
           : null;
         const next: Model = {
-          ...(editing || selfField ? model : resetEditor(model)),
+          ...(editing ? model : resetEditor(model)),
           self: person.self ? person : model.self,
           selfRequest: person.self ? null : model.selfRequest,
-          selfEditor: selfField
-            ? {
-                ...model.selfEditor,
-                saving: null,
-                draft: selfField === "name" ? null : model.selfEditor.draft,
-              }
-            : model.selfEditor,
           directory: {
             ...directory,
             records,
@@ -1116,28 +1185,16 @@ export const update = (
           },
         };
         return {
-          ...(selfField
+          ...(editing
             ? {
                 model: next,
-                commands: [
-                  restoreSelfEditorFocus({
-                    id:
-                      selfField === "name"
-                        ? displayNameInputId
-                        : pictureTriggerId,
-                  }),
-                ],
+                ...(directoryVisible &&
+                directory.selected === person.id &&
+                directory.edit?.id === person.id
+                  ? { commands: [FocusDirectoryEdit({ editing: false })] }
+                  : {}),
               }
-            : editing
-              ? {
-                  model: next,
-                  ...(directoryVisible &&
-                  directory.selected === person.id &&
-                  directory.edit?.id === person.id
-                    ? { commands: [FocusDirectoryEdit({ editing: false })] }
-                    : {}),
-                }
-              : foldDialog(next, Dialog.Message.RequestedClose())),
+            : foldDialog(next, Dialog.Message.RequestedClose())),
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(person.id),
           }),
@@ -1612,6 +1669,24 @@ export const profileAvatar = <Parent>(
   );
 };
 
+export const selfProfileAvatar = <Parent>(
+  h: HtmlBuilder<Parent>,
+  profile: SelfProfile | null,
+  address: string,
+  options: { imageMounted: Parent; size?: "sm" | "lg" },
+) =>
+  uiAvatar(
+    {
+      fallback: profileInitials(profile?.name ?? "", address),
+      src: profile?.photo ? selfProfilePhotoPath(profile.photo) : null,
+      variant: "round",
+      fit: "cover",
+      imageMounted: options.imageMounted,
+      size: options.size,
+    },
+    h,
+  );
+
 export const selfEditorView = <Parent>(
   model: Model,
   address: string,
@@ -1625,7 +1700,7 @@ export const selfEditorView = <Parent>(
   const name = draft ?? self?.name ?? "";
   const dirty = self !== null && name !== self.name;
   const busy = saving !== null;
-  const avatar = profileAvatar(h, self, address, {
+  const avatar = selfProfileAvatar(h, self, address, {
     imageMounted: emit(Message.Mounted()),
   });
   const fieldError = (field: typeof ProfileField.Type) =>

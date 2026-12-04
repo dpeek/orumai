@@ -8,6 +8,7 @@ import {
   type ContactKind,
   type Person,
   type PersonMatch,
+  type SelfProfile,
 } from "../people-contract.ts";
 import { ownerId } from "./auth.ts";
 import { retiredMailAddress } from "../mail-settings-contract.ts";
@@ -58,22 +59,22 @@ export const managedPersonAddresses = async (db: PeopleDb) => {
   ];
 };
 
-const findSelf = (db: PeopleDb) =>
+const findSelf = (db: PeopleDb, accountId: string) =>
   db
     .prepare(`SELECT ${fields} FROM people p WHERE p.account_id = ?`)
-    .bind(ownerId)
+    .bind(accountId)
     .first<PersonRow>();
 
-const ensureSelf = async (db: PeopleDb) => {
-  const existing = await findSelf(db);
+const ensureSelf = async (db: PeopleDb, accountId: string) => {
+  const existing = await findSelf(db, accountId);
   if (existing) return existing;
   await db
     .prepare(
       "INSERT INTO people (id, account_id, revision) VALUES (?, ?, ?) ON CONFLICT(account_id) DO NOTHING",
     )
-    .bind(crypto.randomUUID(), ownerId, crypto.randomUUID())
+    .bind(crypto.randomUUID(), accountId, crypto.randomUUID())
     .run();
-  const created = await findSelf(db);
+  const created = await findSelf(db, accountId);
   if (!created) throw new Error("Could not create account profile");
   return created;
 };
@@ -132,7 +133,7 @@ export const listPeople = async (
   managed: string[],
   ids?: readonly string[],
 ) => {
-  if (!ids) await ensureSelf(db);
+  if (!ids) await ensureSelf(db, ownerId);
   const { results } = await db
     .prepare(
       `SELECT ${fieldsWithAddresses} FROM people p
@@ -157,8 +158,35 @@ export const readProfile = async (
   return row ? describe(db, row, managed) : null;
 };
 
-export const readSelfProfile = async (db: PeopleDb, managed: string[]) =>
-  describe(db, await ensureSelf(db), managed);
+export const readSelfProfile = async (
+  db: PeopleDb,
+  accountId: string,
+): Promise<SelfProfile> => {
+  const { id, name, photo, revision } = await ensureSelf(db, accountId);
+  return { id, name, photo, revision };
+};
+
+export const writeSelfProfile = (
+  db: PeopleDb,
+  accountId: string,
+  currentRevision: string,
+  name: string,
+  photo: string | null,
+) =>
+  db
+    .prepare(
+      `UPDATE people SET name = ?, photo = ?, revision = ?
+       WHERE account_id = ? AND revision = ?
+       RETURNING id, name, photo, revision`,
+    )
+    .bind(name, photo, crypto.randomUUID(), accountId, currentRevision)
+    .first<SelfProfile>();
+
+export const readSelfPhotoKey = (db: PeopleDb, accountId: string) =>
+  db
+    .prepare("SELECT photo FROM people WHERE account_id = ?")
+    .bind(accountId)
+    .first<string>("photo");
 
 // Walk whole DNS labels from the most specific hostname to its parents.
 const domainCandidates = (hostname: string) => {
@@ -200,7 +228,9 @@ export const matchPeople = async (
   const matches = new Map(results.map((row) => [row.email, summary(row)]));
   const selfEmails = emails.filter((email) => managed.includes(email));
   if (selfEmails.length) {
-    const row = await (createSelf ? ensureSelf(db) : findSelf(db));
+    const row = await (createSelf
+      ? ensureSelf(db, ownerId)
+      : findSelf(db, ownerId));
     for (const email of selfEmails) {
       if (row) matches.set(email, summary(row));
       else matches.delete(email);

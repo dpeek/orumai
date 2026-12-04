@@ -1472,10 +1472,7 @@ const loadPage = (
             _tag: "DismissNotification",
             key: AccountSettings.notificationKey,
           }),
-        (next) =>
-          isOwner(next)
-            ? foldPeople(next, People.Message.RequestedSelf())
-            : { model: next },
+        (next) => foldPeople(next, People.Message.RequestedSelf()),
       ]);
     case "mail":
       return foldMailSettings(model, MailSettings.Message.Requested());
@@ -2343,9 +2340,10 @@ const update = (
           ],
         };
       const saved =
-        message._tag === "Saved" &&
-        (message.request === saveRequest ||
-          message.request === directory.editRequest ||
+        (message._tag === "Saved" &&
+          (message.request === saveRequest ||
+            message.request === directory.editRequest)) ||
+        (message._tag === "SavedSelf" &&
           message.request === model.people.selfEditor.saving?.request);
       const restored =
         message._tag === "RestoredRecord" &&
@@ -2529,27 +2527,26 @@ const update = (
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const account = model.account;
   if (!account) return [];
-  const profile = isOwner(model)
-    ? People.selfEditorView(model.people, account.email, h, toPeopleMessage)
-    : null;
+  const profile = People.selfEditorView(
+    model.people,
+    account.email,
+    h,
+    toPeopleMessage,
+  );
   return [
     h.div(
       [h.Class("account-rows")],
       [
-        ...(profile
-          ? [
-              AccountSettings.row(
-                h.span([], ["Profile picture"]),
-                profile.picture,
-                h,
-              ),
-              AccountSettings.row(
-                h.label([h.For(People.displayNameInputId)], ["Display name"]),
-                profile.name,
-                h,
-              ),
-            ]
-          : []),
+        AccountSettings.row(
+          h.span([], ["Profile picture"]),
+          profile.picture,
+          h,
+        ),
+        AccountSettings.row(
+          h.label([h.For(People.displayNameInputId)], ["Display name"]),
+          profile.name,
+          h,
+        ),
         AccountSettings.appearanceView(
           account.theme,
           model.appearance,
@@ -2557,7 +2554,7 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
           h,
           toAppearanceMessage,
         ),
-        ...(profile
+        ...(isOwner(model)
           ? [
               AccountSettings.row(
                 h.label(

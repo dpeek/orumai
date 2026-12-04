@@ -15,7 +15,10 @@ import {
   PersonLookup,
   profilePhotoLimit,
   restoreContactPath,
+  SelfProfile,
+  SelfProfileDraft,
   selfProfilePath,
+  selfProfilePhotoPath,
 } from "../people-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
@@ -26,8 +29,10 @@ import {
   matchPeople,
   readProfile,
   readSelfProfile,
+  readSelfPhotoKey,
   restoreContact,
   writeProfile,
+  writeSelfProfile,
 } from "./people-store.ts";
 
 import { normalizeCompanyDomain } from "../company-domains.ts";
@@ -59,6 +64,8 @@ const routeErrors = {
   UnknownError: () => jsonError(503, "Contacts are temporarily unavailable."),
 };
 const notFound = () => jsonError(404, "Contact not found");
+const staleProfile = () =>
+  jsonError(409, "This profile has changed. Reopen it and try again.");
 const writeErrors = {
   ...routeErrors,
   HookDenied: () => jsonError(403, "Request not allowed"),
@@ -100,6 +107,55 @@ const removePhotoIfUnused = async (env: PeopleEnv, id: string, key: string) => {
     console.warn("Could not clean up a profile photo");
   }
 };
+
+const saveWithPhoto = async <A>(
+  env: PeopleEnv,
+  id: string,
+  previous: string | null,
+  draft: string | null | undefined,
+  save: (photo: string | null) => Promise<A | null>,
+  defer: (work: Promise<unknown>) => void,
+) => {
+  const bytes = draft ? readPhotoBytes(draft) : null;
+  if (draft && !bytes) return { status: "photo" } as const;
+  const uploaded = bytes ? crypto.randomUUID() : null;
+  const photo = draft === undefined ? previous : uploaded;
+  try {
+    if (bytes && uploaded)
+      await env.PROFILE_PHOTOS.put(uploaded, bytes, {
+        httpMetadata: { contentType: "image/jpeg" },
+      });
+    const saved = await save(photo);
+    if (saved === null) {
+      if (uploaded) defer(removePhotoIfUnused(env, id, uploaded));
+      return { status: "stale" } as const;
+    }
+    if (previous && previous !== photo)
+      defer(removePhotoIfUnused(env, id, previous));
+    return { status: "ok", saved } as const;
+  } catch (error) {
+    if (uploaded) defer(removePhotoIfUnused(env, id, uploaded));
+    throw error;
+  }
+};
+
+const profileImage = (env: PeopleEnv, key: string, current: string | null) =>
+  Effect.gen(function* () {
+    if (key !== current) return yield* notFound();
+    const image = yield* Effect.tryPromise(
+      async () => await env.PROFILE_PHOTOS.get(key),
+    );
+    if (!image) return yield* notFound();
+    return HttpServerResponse.fromWeb(
+      new Response(image.body, {
+        headers: {
+          ...privateHeaders,
+          "content-type": "image/jpeg",
+          "x-content-type-options": "nosniff",
+        },
+      }),
+    );
+  });
 
 export const collectDeletedContacts = async (
   env: Pick<PeopleEnv, "DB" | "PROFILE_PHOTOS">,
@@ -183,49 +239,47 @@ const savePerson = async (
   if (mailbox) await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
 
   const owner = current?.id ?? crypto.randomUUID();
-  const bytes = input.photo ? readPhotoBytes(input.photo) : null;
-  if (input.photo && !bytes) return { status: "photo" } as const;
-  const uploaded = bytes ? crypto.randomUUID() : null;
-  const photo = input.photo === undefined ? (current?.photo ?? null) : uploaded;
-  const avatarStyle =
-    kind === "company" && photo
-      ? (input.avatarStyle ??
-        (input.photo === undefined ? current?.avatarStyle : undefined) ??
-        null)
-      : null;
   try {
-    if (bytes && uploaded)
-      await env.PROFILE_PHOTOS.put(uploaded, bytes, {
-        httpMetadata: { contentType: "image/jpeg" },
-      });
-    const revision = await writeProfile(
-      env.DB,
+    const result = await saveWithPhoto(
+      env,
       owner,
-      current?.revision,
-      input.name,
-      addresses,
-      photo,
-      kind,
-      domains,
-      mailbox
-        ? {
-            mailboxId: mailbox.mailboxId,
-            on: noiseChanges
-              .filter(({ noise }) => noise)
-              .map(({ address }) => address),
-            off: noiseChanges
-              .filter(({ noise }) => !noise)
-              .map(({ address }) => address),
-          }
-        : undefined,
-      avatarStyle,
+      current?.photo ?? null,
+      input.photo,
+      async (photo) => {
+        const avatarStyle =
+          kind === "company" && photo
+            ? (input.avatarStyle ??
+              (input.photo === undefined ? current?.avatarStyle : undefined) ??
+              null)
+            : null;
+        const revision = await writeProfile(
+          env.DB,
+          owner,
+          current?.revision,
+          input.name,
+          addresses,
+          photo,
+          kind,
+          domains,
+          mailbox
+            ? {
+                mailboxId: mailbox.mailboxId,
+                on: noiseChanges
+                  .filter(({ noise }) => noise)
+                  .map(({ address }) => address),
+                off: noiseChanges
+                  .filter(({ noise }) => !noise)
+                  .map(({ address }) => address),
+              }
+            : undefined,
+          avatarStyle,
+        );
+        return revision ? { revision, photo, avatarStyle } : null;
+      },
+      defer,
     );
-    if (!revision) {
-      if (uploaded) defer(removePhotoIfUnused(env, owner, uploaded));
-      return { status: "stale" } as const;
-    }
-    if (current?.photo && current.photo !== photo)
-      defer(removePhotoIfUnused(env, owner, current.photo));
+    if (result.status !== "ok") return result;
+    const { revision, photo, avatarStyle } = result.saved;
     const managedAddresses = current?.self ? managed : [];
     return {
       status: "ok",
@@ -250,7 +304,6 @@ const savePerson = async (
       },
     } as const;
   } catch (error) {
-    if (uploaded) defer(removePhotoIfUnused(env, owner, uploaded));
     if (isAssignmentConflict(error)) return { status: "conflict" } as const;
     throw error;
   }
@@ -299,10 +352,7 @@ export const peopleRoutes = (
             case "missing":
               return yield* notFound();
             case "stale":
-              return yield* jsonError(
-                409,
-                "This profile has changed. Reopen it and try again.",
-              );
+              return yield* staleProfile();
             case "conflict":
               return yield* jsonError(
                 409,
@@ -339,14 +389,88 @@ export const peopleRoutes = (
       "GET",
       selfProfilePath,
       Effect.gen(function* () {
-        if (!(yield* requireOwner))
-          return yield* jsonError(403, "Access denied");
-        const profile = yield* Effect.tryPromise(async () =>
-          readSelfProfile(env.DB, await managed()),
+        const auth = yield* AppAuth;
+        const { subjectId } = yield* auth.requireSession;
+        const profile = yield* Effect.tryPromise(() =>
+          readSelfProfile(env.DB, subjectId),
         );
-        return yield* HttpServerResponse.schemaJson(Person)(profile, {
+        return yield* HttpServerResponse.schemaJson(SelfProfile)(profile, {
           headers: privateHeaders,
         });
+      }).pipe(Effect.catchTags(routeErrors)),
+    ),
+    HttpRouter.add(
+      "PUT",
+      selfProfilePath,
+      Effect.gen(function* () {
+        const auth = yield* AppAuth;
+        const { subjectId } = yield* auth.requireSession;
+        return yield* http.protect(
+          Effect.gen(function* () {
+            const body = yield* HttpServerRequest.schemaBodyJson(
+              SelfProfileDraft,
+              {
+                onExcessProperty: "error",
+              },
+            ).pipe(
+              Effect.provideService(
+                HttpServerRequest.MaxBodySize,
+                ByteSize.kibibytes(512),
+              ),
+              Effect.option,
+            );
+            if (body._tag === "None")
+              return yield* jsonError(
+                400,
+                "Enter a valid display name and image.",
+              );
+            const input = body.value;
+            const result = yield* Effect.tryPromise(async () => {
+              const current = await readSelfProfile(env.DB, subjectId);
+              if (input.revision !== current.revision)
+                return { status: "stale" } as const;
+              return saveWithPhoto(
+                env,
+                current.id,
+                current.photo,
+                input.photo,
+                (photo) =>
+                  writeSelfProfile(
+                    env.DB,
+                    subjectId,
+                    input.revision,
+                    input.name,
+                    photo,
+                  ),
+                defer,
+              );
+            });
+            if (result.status === "stale") return yield* staleProfile();
+            if (result.status === "photo")
+              return yield* jsonError(400, "Choose a valid profile image.");
+            if (subjectId === ownerId) notifyContactChange();
+            return yield* HttpServerResponse.schemaJson(SelfProfile)(
+              result.saved,
+              {
+                headers: privateHeaders,
+              },
+            );
+          }),
+        );
+      }).pipe(Effect.catchTags(writeErrors)),
+    ),
+    HttpRouter.add(
+      "GET",
+      selfProfilePhotoPath(":key"),
+      Effect.gen(function* () {
+        const auth = yield* AppAuth;
+        const { subjectId } = yield* auth.requireSession;
+        const { key } = yield* HttpRouter.params;
+        if (!isId(key)) return yield* notFound();
+        const current = yield* Effect.tryPromise(() =>
+          readSelfPhotoKey(env.DB, subjectId),
+        );
+        return yield* profileImage(env, key, current);
       }).pipe(Effect.catchTags(routeErrors)),
     ),
     HttpRouter.add(
@@ -483,24 +607,12 @@ export const peopleRoutes = (
           return yield* jsonError(403, "Access denied");
         const { id, key } = yield* HttpRouter.params;
         if (!isId(id) || !isId(key)) return yield* notFound();
-        const image = yield* Effect.tryPromise(async () => {
-          const row = await env.DB.prepare(
-            "SELECT photo FROM people WHERE id = ?",
-          )
+        const row = yield* Effect.tryPromise(async () =>
+          env.DB.prepare("SELECT photo FROM people WHERE id = ?")
             .bind(id)
-            .first<{ photo: string | null }>();
-          return row?.photo === key ? env.PROFILE_PHOTOS.get(key) : null;
-        });
-        if (!image) return yield* notFound();
-        return HttpServerResponse.fromWeb(
-          new Response(image.body, {
-            headers: {
-              ...privateHeaders,
-              "content-type": "image/jpeg",
-              "x-content-type-options": "nosniff",
-            },
-          }),
+            .first<{ photo: string | null }>(),
         );
+        return yield* profileImage(env, key, row?.photo ?? null);
       }).pipe(Effect.catchTags(routeErrors)),
     ),
   );
