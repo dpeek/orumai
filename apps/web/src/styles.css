@@ -134,6 +134,10 @@ body:has(.app-shell, .session-check-loading) {
   height: 1.375rem;
 }
 
+.app-nav-search-icon {
+  color: light-dark(#be185d, #f472b6);
+}
+
 .app-nav-link [data-slot="navigation-badge"] {
   position: absolute;
   inset-block-start: 0;
