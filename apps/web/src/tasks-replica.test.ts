@@ -1,11 +1,18 @@
 import { afterEach, expect, it, vi } from "@effect/vitest";
+import { Database } from "bun:sqlite";
 import { IDBFactory } from "fake-indexeddb";
 import { tasksCache } from "./tasks-cache.ts";
-import type { Task } from "./tasks-contract.ts";
+import { createTag } from "./server/items-store.ts";
 import {
-  applyTaskSnapshotChange,
-  taskSnapshotChange,
-} from "./tasks-sync-contract.ts";
+  createTask,
+  deleteTask,
+  taskIndex,
+  updateTask,
+} from "./server/tasks-store.ts";
+import { password, setupWorker } from "./server/worker-test-fixture.ts";
+import { tasksAccountHeader, type Task } from "./tasks-contract.ts";
+import { readTaskSnapshot } from "./tasks-replica.ts";
+import { taskPageByteLimit, tasksPageApi } from "./tasks-sync-contract.ts";
 
 const makeTask = (fields: Partial<Task> = {}): Task => ({
   id: crypto.randomUUID(),
@@ -24,66 +31,117 @@ const makeTask = (fields: Partial<Task> = {}): Task => ({
   ...fields,
 });
 
-it("replays task and tag changes by ID and detects runner updates at the same edit revision", () => {
-  const tag = { id: crypto.randomUUID(), name: "Alpha" };
-  const obsoleteTag = { id: crypto.randomUUID(), name: "Beta" };
-  const removed = makeTask({ status: "canceled", updatedAt: 5 });
-  const complete = makeTask({
-    status: "completed",
-    updatedAt: 4,
-    assignee: null,
-  });
-  const running = makeTask({
-    status: "in-progress",
-    assignee: "oru",
-    tagIds: [tag.id],
-    latestRun: {
-      id: crypto.randomUUID(),
-      phase: "setup",
-      startedAt: 1,
-      updatedAt: 1,
-      expiresAt: 50,
-      finishedAt: null,
-      outcome: null,
-      summary: null,
-      reason: null,
-      deploymentUrl: null,
-    },
-  });
-  const advanced = {
-    ...running,
-    latestRun: {
-      ...running.latestRun!,
-      phase: "checks" as const,
-      updatedAt: 2,
-    },
+it("loads bounded pages and restarts across concurrent writes and interrupted loads", async () => {
+  using sqlite = new Database(":memory:");
+  const { env, request, signIn, cookies } = await setupWorker(sqlite);
+  const account = "owner";
+  const actor = { accountId: account, kind: "owner" } as const;
+  const tagIds = [];
+  for (let index = 0; index < 35; index++) {
+    const tag = await createTag(env.DB, account, `Tag ${index}`);
+    tagIds.push(tag!.tag.id);
+  }
+  const seeded: Task[] = [];
+  for (let index = 0; index < 191; index++) {
+    const { task } = await createTask(
+      env.DB,
+      actor,
+      {
+        id: crypto.randomUUID(),
+        title: `Task ${index}`,
+        description:
+          index === 190 ? "\u0001".repeat(20_000) : '漢🚀\n"'.repeat(650),
+        tagIds: [tagIds[index % tagIds.length]!],
+      },
+      Math.floor(index / 2),
+    );
+    seeded.push(task!);
+  }
+  const cached = await taskIndex(env.DB, account);
+  expect(JSON.stringify(cached).length).toBeGreaterThan(361_372);
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  await tasksCache.write(account, cached, new AbortController().signal);
+
+  const session = cookies(await signIn(password));
+  const page = (path: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("cookie", session);
+    return request(path, { ...init, headers });
   };
-  const review = makeTask({ status: "in-review", updatedAt: 8 });
-  const renamed = { ...tag, name: "Final" };
-  const before = {
-    version: 5,
-    tasks: [removed, complete, running],
-    tags: [tag, obsoleteTag],
-  };
-  const after = {
-    version: 11,
-    tasks: [review, complete, advanced],
-    tags: [renamed],
-  };
-  const change = taskSnapshotChange(before, after);
-  expect(change).toEqual({
-    version: 11,
-    tasks: [review, advanced],
-    removedTasks: [removed.id],
-    tags: [renamed],
-    removedTags: [obsoleteTag.id],
+  expect(
+    (
+      await page(tasksPageApi, {
+        headers: { [tasksAccountHeader]: "another-account" },
+      })
+    ).status,
+  ).toBe(403);
+  const initial = await page(tasksPageApi);
+  const first = await initial.json();
+  expect(first.tasks.length).toBeLessThan(32);
+  expect(first.tasks[0]).toEqual(seeded[190]);
+  expect(first.next._tag).toBe("Tasks");
+
+  const interrupted = new AbortController();
+  const read = (signal = new AbortController().signal) =>
+    readTaskSnapshot(account, signal);
+  let mutation = true;
+  let versionConflicts = 0;
+  const addedId = crypto.randomUUID();
+  const edited = seeded[0]!;
+  const removed = seeded[190]!;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    const response = await page(path, init);
+    if (response.ok)
+      expect(
+        (await response.clone().arrayBuffer()).byteLength,
+      ).toBeLessThanOrEqual(taskPageByteLimit);
+    if (response.status === 409) versionConflicts++;
+    if (path === tasksPageApi && mutation) {
+      mutation = false;
+      await createTask(env.DB, actor, { id: addedId, title: "Added" }, 1000);
+      await updateTask(
+        env.DB,
+        account,
+        edited.id,
+        {
+          ...edited,
+          title: "Moved to the first page",
+          description: "Full edited Markdown",
+        },
+        1001,
+      );
+      await deleteTask(env.DB, account, removed.id, removed.revision);
+    }
+    return response;
   });
-  const applied = applyTaskSnapshotChange(before, change);
-  expect(applied).toEqual(after);
-  expect(applyTaskSnapshotChange(applied, change)).toBe(applied);
-  expect(applyTaskSnapshotChange(applied, { ...change, version: 8 })).toBe(
-    applied,
-  );
+
+  const current = await read();
+  expect(versionConflicts).toBe(1);
+  expect(current).toEqual(await taskIndex(env.DB, account));
+  expect(current?.tasks.map((task) => task.id).slice(0, 2)).toEqual([
+    edited.id,
+    addedId,
+  ]);
+  expect(current?.tasks).toHaveLength(191);
+  expect(current?.tasks.some((task) => task.id === removed.id)).toBe(false);
+
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path !== tasksPageApi) {
+      interrupted.abort();
+      init.signal!.throwIfAborted();
+    }
+    return page(path, init);
+  });
+  await expect(read(interrupted.signal)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(await tasksCache.read(account)).toEqual(cached);
+  expect(await tasksCache.read("another-account")).toBeNull();
+  vi.stubGlobal("fetch", page);
+  expect(await read()).toEqual(current);
+  expect(
+    await readTaskSnapshot("another-account", new AbortController().signal),
+  ).toBeNull();
 });
 
 afterEach(() => vi.unstubAllGlobals());

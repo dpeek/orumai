@@ -1,66 +1,44 @@
 import { Action, Source } from "@yielded/sync";
 import { Schema } from "effect";
-import { Task, TaskSnapshot, tasksApi } from "./tasks-contract.ts";
-import { ItemId, Tag, tagNameKey } from "./items-contract.ts";
-import { compareBinary, diffById, mergeById } from "./replica-records.ts";
+import { ItemId } from "./items-contract.ts";
+import { TaskSnapshot, tasksApi } from "./tasks-contract.ts";
 
-export const tasksSyncPath = `${tasksApi}/sync`;
-type Snapshot = typeof TaskSnapshot.Type;
+export const tasksPageApi = `${tasksApi}/collection`;
+const version = TaskSnapshot.fields.version;
+export const TaskVersion = Schema.Struct({ version });
 
-const TaskSnapshotChange = Schema.Struct({
-  version: TaskSnapshot.fields.version,
-  tasks: Schema.Array(Task),
-  removedTasks: Schema.Array(ItemId),
-  tags: Schema.Array(Tag),
-  removedTags: Schema.Array(ItemId),
-});
-type TaskSnapshotChange = typeof TaskSnapshotChange.Type;
-
-export const TaskSnapshotSource = Source.make({
+export const TaskVersionSource = Source.make({
   kind: "tasks",
-  path: tasksSyncPath,
-  schemaVersion: 1,
-  snapshot: TaskSnapshot,
-  event: TaskSnapshotChange,
+  path: `${tasksApi}/sync`,
+  schemaVersion: 2,
+  snapshot: TaskVersion,
+  event: TaskVersion,
   actions: [
     Action.make("project", {
-      payload: TaskSnapshot.fields.version,
-      success: TaskSnapshot.fields.version,
+      payload: version,
+      success: version,
       error: Schema.Never,
     }),
   ],
 });
 
-const taskEquals = Schema.toEquivalence(Task);
-const tagEquals = Schema.toEquivalence(Tag);
+const TaskPageCursor = Schema.TaggedUnion({
+  Tasks: { updatedAt: Schema.Int, id: ItemId },
+  Tags: { nameKey: Schema.NullOr(Schema.String) },
+});
 
-export const taskSnapshotChange = (
-  before: Snapshot,
-  after: Snapshot,
-): TaskSnapshotChange => {
-  const tasks = diffById(before.tasks, after.tasks, taskEquals);
-  const tags = diffById(before.tags, after.tags, tagEquals);
-  return {
-    version: after.version,
-    tasks: tasks.changed,
-    removedTasks: tasks.removed,
-    tags: tags.changed,
-    removedTags: tags.removed,
-  };
-};
+export const TaskPageRequest = Schema.Struct({
+  version: Schema.NumberFromString.check(
+    Schema.isInt(),
+    Schema.isGreaterThanOrEqualTo(0),
+  ),
+  after: Schema.fromJsonString(TaskPageCursor),
+});
 
-export const applyTaskSnapshotChange = (
-  index: Snapshot,
-  change: TaskSnapshotChange,
-): Snapshot =>
-  change.version <= index.version
-    ? index
-    : {
-        version: change.version,
-        tasks: mergeById(index.tasks, change.tasks, change.removedTasks).sort(
-          (a, b) => b.updatedAt - a.updatedAt || compareBinary(b.id, a.id),
-        ),
-        tags: mergeById(index.tags, change.tags, change.removedTags).sort(
-          (a, b) => compareBinary(tagNameKey(a.name), tagNameKey(b.name)),
-        ),
-      };
+export const TaskPage = Schema.Struct({
+  ...TaskSnapshot.fields,
+  next: Schema.NullOr(TaskPageCursor),
+});
+export type TaskPage = typeof TaskPage.Type;
+
+export const taskPageByteLimit = 192 * 1024;

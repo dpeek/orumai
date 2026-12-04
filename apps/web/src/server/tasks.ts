@@ -1,5 +1,5 @@
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
-import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
+import { ByteSize, Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   ItemId,
@@ -33,6 +33,7 @@ import {
   TaskUpdate,
 } from "../tasks-contract.ts";
 import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
+import { TaskPageRequest, tasksPageApi } from "../tasks-sync-contract.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
@@ -44,6 +45,7 @@ import {
   deleteTask,
   getTask,
   taskIndex,
+  taskPage,
   taskVersion,
   updateTask,
 } from "./tasks-store.ts";
@@ -74,6 +76,7 @@ const readInput = <A>(schema: Schema.Decoder<A>) =>
     Effect.option,
   );
 const isId = Schema.is(ItemId);
+const decodeTaskPageRequest = Schema.decodeUnknownOption(TaskPageRequest);
 
 export const tasksRoutes = (
   http: ReturnType<typeof authHttp>,
@@ -141,6 +144,32 @@ export const tasksRoutes = (
   };
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      tasksPageApi,
+      handle(
+        authenticated((account) =>
+          Effect.gen(function* () {
+            const { version, after } =
+              yield* HttpServerRequest.ParsedSearchParams;
+            const continuation = Option.getOrUndefined(
+              decodeTaskPageRequest({ version, after }),
+            );
+            if ((version !== undefined || after !== undefined) && !continuation)
+              return yield* jsonError(400, "Invalid task page cursor.");
+            const page = yield* Effect.tryPromise(() =>
+              taskPage(db, account, continuation),
+            );
+            return page
+              ? yield* json(page)
+              : HttpServerResponse.empty({
+                  status: 409,
+                  headers: privateHeaders,
+                });
+          }),
+        ),
+      ),
+    ),
     HttpRouter.add(
       "GET",
       taskViewsApi,

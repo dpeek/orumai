@@ -107,7 +107,8 @@ export const filesReplica = (accountId: string) => {
           : []),
       ]);
     },
-    readCurrent: readFiles,
+    readCurrent: (id) => readFiles(id).pipe(Effect.timeout("5 seconds")),
+    authoritativeUpdate: (snapshot) => ({ kind: "snapshot", snapshot }),
     versionOf: (index) => index.version,
   });
 };

@@ -105,7 +105,7 @@ import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
 import { SavedLinksSource, linksSyncPath } from "../links-sync-contract.ts";
 import { tasksChanged } from "../tasks-contract.ts";
-import { TaskSnapshotSource, tasksSyncPath } from "../tasks-sync-contract.ts";
+import { TaskVersionSource } from "../tasks-sync-contract.ts";
 import {
   deliverTasksReplica,
   retryTasksReplicas,
@@ -559,8 +559,8 @@ export default {
         env.FILES_INDEX?.getByName(id),
       );
 
-    if (path.startsWith(`${tasksSyncPath}/`))
-      return serveReplica(TaskSnapshotSource, (id) =>
+    if (path.startsWith(`${TaskVersionSource.path}/`))
+      return serveReplica(TaskVersionSource, (id) =>
         env.TASKS_REPLICA?.getByName(id),
       );
 

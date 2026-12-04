@@ -3,17 +3,13 @@ import { ProtocolError } from "@yielded/sync";
 import { Cloudflare } from "@yielded/sync-platform-cloudflare";
 import { Server } from "@yielded/sync/server";
 import { Effect } from "effect";
-import { TaskSnapshot } from "../tasks-contract.ts";
-import {
-  TaskSnapshotSource,
-  taskSnapshotChange,
-} from "../tasks-sync-contract.ts";
+import { TaskVersion, TaskVersionSource } from "../tasks-sync-contract.ts";
 import {
   AccountSyncObject,
   AccountSyncPrincipal,
   authorizeAccountSync,
 } from "./account-sync-object.ts";
-import { taskIndex, taskVersion } from "./tasks-store.ts";
+import { taskVersion } from "./tasks-store.ts";
 
 const unavailable = () =>
   ProtocolError.make({
@@ -21,36 +17,33 @@ const unavailable = () =>
     message: "Tasks replica unavailable",
   });
 
-const definition = (db: D1Database, accountId: string) => {
-  const read = Effect.tryPromise({
-    try: () => taskIndex(db, accountId),
-    catch: unavailable,
-  });
-  return Server.make(TaskSnapshotSource, {
+const definition = (db: D1Database, accountId: string) =>
+  Server.make(TaskVersionSource, {
     principal: AccountSyncPrincipal,
-    state: TaskSnapshot,
-    initialize: read,
+    state: TaskVersion,
+    initialize: Effect.tryPromise({
+      try: async () => ({ version: await taskVersion(db, accountId) }),
+      catch: unavailable,
+    }),
     snapshot: (state) => state,
     authorize: authorizeAccountSync(db, accountId, "Tasks replica"),
     actions: {
-      project: ({ state, payload }) =>
-        Effect.gen(function* () {
-          if (payload <= state.version)
-            return Server.commit({ state, events: [], result: state.version });
-          const next = yield* read;
-          if (next.version < payload) return yield* unavailable();
-          return Server.commit({
+      project: ({ state, payload }) => {
+        const next = payload > state.version ? { version: payload } : state;
+        return Effect.succeed(
+          Server.commit({
             state: next,
-            events: [taskSnapshotChange(state, next)],
+            events: next === state ? [] : [next],
             result: next.version,
-          });
-        }),
+          }),
+        );
+      },
     },
   });
-};
 
 export class TasksReplica extends AccountSyncObject {
-  protected readonly source = this.openSource("tasks", definition);
+  // Start the version source without opening the old collection snapshot.
+  protected readonly source = this.openSource("tasks-version", definition);
   private delivery = Promise.resolve();
   private watermark?: { version: number; generation: string };
 
@@ -71,8 +64,8 @@ export class TasksReplica extends AccountSyncObject {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen({ self: this }, function* () {
-          const client = yield* Cloudflare.client(TaskSnapshotSource, {
-            address: TaskSnapshotSource.address(accountId),
+          const client = yield* Cloudflare.client(TaskVersionSource, {
+            address: TaskVersionSource.address(accountId),
             identity: {
               actorId: "tasks-projection",
               principal: AccountSyncPrincipal.cases.Projection.make({
@@ -92,7 +85,7 @@ export class TasksReplica extends AccountSyncObject {
           }
           if (watermark.version < version) {
             const outcome = yield* client.execute(
-              TaskSnapshotSource.actions.project,
+              TaskVersionSource.actions.project,
               {
                 commandId: `d1:${version}`,
                 admittedGeneration: watermark.generation,

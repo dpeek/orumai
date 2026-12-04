@@ -1,4 +1,5 @@
 import { Client } from "@yielded/sync/client";
+import { Effect } from "effect";
 import { cacheConfirmedLinks, readCachedLinks } from "./links-cache.ts";
 import { readLinks } from "./links-client.ts";
 import { SavedLinksSource, applyLinkChanges } from "./links-sync-contract.ts";
@@ -21,6 +22,7 @@ export const linksReplica = (accountId: string) =>
     client: makeLinksReplicaClient,
     readCached: readCachedLinks,
     cacheConfirmed: cacheConfirmedLinks,
-    readCurrent: readLinks,
+    readCurrent: (id) => readLinks(id).pipe(Effect.timeout("5 seconds")),
+    authoritativeUpdate: (snapshot) => ({ kind: "snapshot", snapshot }),
     versionOf: (snapshot) => snapshot.sequence,
   });

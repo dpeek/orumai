@@ -9,6 +9,7 @@ import {
   itemTagIdsColumn,
   itemVersionStatement,
   tagCatalog,
+  tagPageStatement,
   tagsAreAvailable,
 } from "./items-store.ts";
 import {
@@ -18,6 +19,11 @@ import {
   type TaskUpdate,
   type WorkspaceActor,
 } from "../tasks-contract.ts";
+import {
+  type TaskPage,
+  type TaskPageRequest,
+  taskPageByteLimit,
+} from "../tasks-sync-contract.ts";
 import {
   commitDraftImages,
   draftImagesAvailable,
@@ -113,6 +119,88 @@ export const taskIndex = async (
       (versionRows!.results[0] as { version: number } | undefined)?.version ??
       0,
   };
+};
+
+const taskPageRows = 32;
+const encoder = new TextEncoder();
+const bytes = (value: unknown) =>
+  encoder.encode(JSON.stringify(value)).byteLength;
+
+const fitPage = <Row, Value>(
+  page: TaskPage,
+  entries: Value[],
+  rows: readonly Row[],
+  decode: (row: Row) => Value,
+  cursor: (row: Row) => NonNullable<TaskPage["next"]>,
+): TaskPage => {
+  let entriesSize = 0;
+  let next = page.next;
+  for (const row of rows.slice(0, taskPageRows)) {
+    const entry = decode(row);
+    const size = entriesSize + bytes(entry) + (entries.length ? 1 : 0);
+    const after = entries.length + 1 < rows.length ? cursor(row) : page.next;
+    if (
+      bytes({ ...page, tasks: [], tags: [], next: after }) + size >
+      taskPageByteLimit
+    ) {
+      if (!entries.length)
+        throw new Error("Task collection record exceeds page size");
+      break;
+    }
+    entries.push(entry);
+    entriesSize = size;
+    next = after;
+  }
+  return { ...page, next };
+};
+
+// The version and rows come from the same D1 transaction. A cursor can only
+// continue at that version, including across the boundary from tasks to tags.
+export const taskPage = async (
+  db: D1Database,
+  account: string,
+  continuation?: typeof TaskPageRequest.Type,
+): Promise<TaskPage | null> => {
+  const after = continuation?.after;
+  const limit = taskPageRows + 1;
+  const statement =
+    after?._tag === "Tags"
+      ? tagPageStatement(db, account, after.nameKey, limit)
+      : db
+          .prepare(
+            `${taskProjection} ${after ? "AND (i.updated_at, i.id) < (?3, ?4)" : ""}
+           ${taskOrder} LIMIT ?2`,
+          )
+          .bind(
+            ...(after
+              ? [account, limit, after.updatedAt, after.id]
+              : [account, limit]),
+          );
+  type TagRow = Tag & { nameKey: string };
+  const [versions, rows] = await db.batch<
+    { version: number } | TaskRow | TagRow
+  >([versionStatement(db, account), statement]);
+  const version =
+    (versions!.results[0] as { version: number } | undefined)?.version ?? 0;
+  if (continuation && continuation.version !== version) return null;
+
+  const tasks: Task[] = [];
+  const tags: Tag[] = [];
+  if (after?._tag === "Tags")
+    return fitPage(
+      { version, tasks, tags, next: null },
+      tags,
+      rows!.results as TagRow[],
+      ({ id, name }) => ({ id, name }),
+      ({ nameKey }) => ({ _tag: "Tags", nameKey }),
+    );
+  return fitPage(
+    { version, tasks, tags, next: { _tag: "Tags", nameKey: null } },
+    tasks,
+    rows!.results as TaskRow[],
+    decodeTask,
+    ({ updatedAt, id }) => ({ _tag: "Tasks", updatedAt, id }),
+  );
 };
 
 type TaskFilters = {

@@ -8,7 +8,7 @@ type ReplicaUpdate<A> =
   | { kind: "unavailable" | "denied" }
   | { kind: "cache-miss" };
 
-export const replicaStream = <S extends Source.Spec>(
+export const replicaStream = <S extends Source.Spec, A>(
   accountId: string,
   {
     source,
@@ -16,6 +16,7 @@ export const replicaStream = <S extends Source.Spec>(
     readCached,
     cacheConfirmed,
     readCurrent,
+    authoritativeUpdate,
     versionOf,
   }: {
     source: Source.Definition<S>;
@@ -24,34 +25,40 @@ export const replicaStream = <S extends Source.Spec>(
       ClientError,
       Client.CurrentActor | Client.Transport | Scope.Scope
     >;
-    readCached: (accountId: string) => Promise<S["snapshot"]["Type"] | null>;
+    readCached: (accountId: string) => Promise<A | null>;
     cacheConfirmed: (
       accountId: string,
-      snapshot: S["snapshot"]["Type"],
+      snapshot: A,
       signal: AbortSignal,
     ) => Promise<unknown>;
-    readCurrent: (
-      accountId: string,
-    ) => Effect.Effect<S["snapshot"]["Type"] | null, unknown>;
-    versionOf: (snapshot: S["snapshot"]["Type"]) => number;
+    readCurrent: (accountId: string) => Effect.Effect<A | null, unknown>;
+    authoritativeUpdate: (
+      snapshot: S["snapshot"]["Type"],
+    ) =>
+      { kind: "snapshot"; snapshot: A } | { kind: "version"; version: number };
+    versionOf: (snapshot: A) => number;
   },
 ) =>
-  Stream.callback<ReplicaUpdate<S["snapshot"]["Type"]>>((queue) =>
+  Stream.callback<ReplicaUpdate<A>>((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
         const lifetime = new AbortController();
         const { signal } = lifetime;
         let sequence: number | undefined;
+        let announcedVersion: number | undefined;
         let connection: Client.Connection = "connecting";
         let checking = false;
-        const emit = (update: ReplicaUpdate<S["snapshot"]["Type"]>) => {
+        const needsSnapshot = () =>
+          announcedVersion !== undefined &&
+          (sequence === undefined || sequence < announcedVersion);
+        const emit = (update: ReplicaUpdate<A>) => {
           if (!signal.aborted) Queue.offerUnsafe(queue, update);
         };
         const deny = () => {
           emit({ kind: "denied" });
           lifetime.abort();
         };
-        const show = (snapshot: S["snapshot"]["Type"]) => {
+        const show = (snapshot: A) => {
           if (
             signal.aborted ||
             (sequence !== undefined && sequence >= versionOf(snapshot))
@@ -60,7 +67,7 @@ export const replicaStream = <S extends Source.Spec>(
           sequence = versionOf(snapshot);
           emit({ kind: "snapshot", snapshot });
         };
-        const confirm = (snapshot: S["snapshot"]["Type"]) => {
+        const confirm = (snapshot: A) => {
           if (
             signal.aborted ||
             (sequence !== undefined && sequence > versionOf(snapshot))
@@ -73,32 +80,35 @@ export const replicaStream = <S extends Source.Spec>(
         const check = async () => {
           if (checking || signal.aborted) return;
           checking = true;
+          const requestedVersion = announcedVersion;
           try {
-            const requestSignal = AbortSignal.any([
-              signal,
-              AbortSignal.timeout(5_000),
-            ]);
-            if (connection === "live") {
+            if (connection === "live" && !needsSnapshot()) {
               const response = await fetch(
                 `${source.path}/${encodeURIComponent(accountId)}`,
                 {
                   method: "HEAD",
                   cache: "no-store",
-                  signal: requestSignal,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
                 },
               );
               if (response.status === 401 || response.status === 403) deny();
               return;
             }
             const snapshot = await Effect.runPromise(readCurrent(accountId), {
-              signal: requestSignal,
+              signal,
             });
-            if (snapshot) confirm(snapshot);
-            else deny();
+            if (!snapshot) deny();
+            else if (
+              announcedVersion === undefined ||
+              versionOf(snapshot) >= announcedVersion
+            )
+              confirm(snapshot);
           } catch {
             if (sequence === undefined) emit({ kind: "unavailable" });
           } finally {
             checking = false;
+            if (requestedVersion !== announcedVersion && needsSnapshot())
+              void check();
           }
         };
 
@@ -134,8 +144,19 @@ export const replicaStream = <S extends Source.Spec>(
                 Effect.sync(() => {
                   connection = state.connection;
                   if (state.error?.reason === "Unauthorized") deny();
-                  else if (state.authoritative)
-                    confirm(state.authoritative.snapshot);
+                  else if (state.authoritative) {
+                    const update = authoritativeUpdate(
+                      state.authoritative.snapshot,
+                    );
+                    if (update.kind === "snapshot") confirm(update.snapshot);
+                    else {
+                      announcedVersion = Math.max(
+                        announcedVersion ?? 0,
+                        update.version,
+                      );
+                      if (needsSnapshot()) void check();
+                    }
+                  }
                 }),
               ),
             );

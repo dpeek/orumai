@@ -12,9 +12,24 @@ export const itemTagIdsColumn = `(
   FROM item_tags WHERE account_id = i.account_id AND item_id = i.id
 ) AS tagIds`;
 
-const tagProjection = "SELECT id, name FROM tags WHERE account_id = ?1";
+const tagSource = "FROM tags WHERE account_id = ?1";
+const tagProjection = `SELECT id, name ${tagSource}`;
 export const tagCatalog = (db: D1Database, account: string) =>
   db.prepare(`${tagProjection} ORDER BY name_key`).bind(account);
+
+export const tagPageStatement = (
+  db: D1Database,
+  account: string,
+  after: string | null,
+  limit: number,
+) =>
+  db
+    .prepare(
+      `SELECT id, name, name_key AS nameKey ${tagSource}
+       ${after === null ? "" : "AND name_key > ?3"}
+       ORDER BY name_key LIMIT ?2`,
+    )
+    .bind(...(after === null ? [account, limit] : [account, limit, after]));
 
 type ItemKind = "task" | "file";
 
