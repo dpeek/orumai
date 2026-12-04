@@ -14,7 +14,7 @@ import type { WorkspaceChange } from "../workspace-change-contract.ts";
 
 import { createCompanyAvatarRenderer } from "./bitwarden/company-avatar-image.ts";
 import { createSvgRasterizer } from "./bitwarden/website-icon-svg.ts";
-import worker from "./worker.ts";
+import type worker from "./worker.ts";
 import {
   isActiveSocketSession,
   publishWorkspaceChange,
@@ -23,18 +23,29 @@ import {
 
 const rasterizeSvg = createSvgRasterizer(resvgModule);
 const renderCompanyAvatar = createCompanyAvatarRenderer(photonModule);
+// Load the application when an event arrives, outside isolate startup.
+const loadWorker = () => import("./worker.ts");
 
 export default {
-  ...worker,
-  fetch: ((request, env, context) =>
-    worker.fetch(
+  async fetch(request, env, context) {
+    const { default: handler } = await loadWorker();
+    return handler.fetch(
       request,
       env,
       context,
       rasterizeSvg,
       renderCompanyAvatar,
-    )) satisfies typeof worker.fetch,
-};
+    );
+  },
+  async email(message, env, context) {
+    const { default: handler } = await loadWorker();
+    return handler.email(message, env, context);
+  },
+  async scheduled(event, env) {
+    const { default: handler } = await loadWorker();
+    return handler.scheduled(event, env);
+  },
+} satisfies typeof worker;
 
 declare const WebSocketPair: typeof import("@cloudflare/workers-types").WebSocketPair;
 declare const Response: typeof import("@cloudflare/workers-types").Response;

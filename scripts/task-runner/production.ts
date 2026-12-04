@@ -52,16 +52,78 @@ class ReleaseError extends Error {
     readonly diagnostic: string,
     readonly retrySafe: boolean,
     readonly repairAllowed: boolean,
+    readonly rejectedWorkerOnly = false,
   ) {
     super(message);
   }
 }
 
-const readHealth = async (signal: AbortSignal) => {
+const startupRejection =
+  /^ERROR: \[Web\] fail — ScriptStartupError: Error: Script startup exceeded CPU time limit\.(?: \([^()]*\))?$/m;
+const unchangedDurableObjects = Schema.fromJsonString(
+  Schema.Struct({
+    oldDoClassNameByLogicalId: Schema.Record(Schema.String, Schema.String),
+    currentDoClassNameByLogicalId: Schema.Record(Schema.String, Schema.String),
+    deletedClasses: Schema.Tuple([]),
+    renamedClasses: Schema.Tuple([]),
+    transferredClasses: Schema.Tuple([]),
+    newSqliteClasses: Schema.Tuple([]),
+  }),
+);
+
+// Match the pinned Alchemy CLI's complete plan and apply report. An unfamiliar
+// report stays on the ordinary failure path, including on a partial apply.
+export function rejectedWorkerUpload(output: string) {
+  const lines = output.split("\n");
+  const plans = lines.filter((line) => line.startsWith("INFO: Plan: "));
+  if (
+    plans.length !== 1 ||
+    plans[0] !== "INFO: Plan: 1 to update, 1 binding changes" ||
+    !lines.includes("INFO: [Database] noop") ||
+    !lines.includes("INFO: [Web] update") ||
+    !lines.includes("INFO: [Web/RELEASE_SHA] update")
+  )
+    return false;
+  for (const line of lines) {
+    const resource = /^INFO: \[([^\]]+)\] (.+)$/.exec(line);
+    if (
+      resource &&
+      resource[1] !== "Web" &&
+      resource[2] !== "noop" &&
+      resource[2] !== "skipped" &&
+      line !== "INFO: [Web/RELEASE_SHA] update"
+    )
+      return false;
+  }
+  const upload = lines.indexOf(
+    "INFO: [Web] Cloudflare Worker update: uploading script for orumai",
+  );
+  const reconcile =
+    "INFO: [Web] Cloudflare Worker put: durable object reconciliation ";
+  const migrations = lines.findIndex((line) => line.startsWith(reconcile));
+  const failures = lines.filter((line) => line.startsWith("ERROR: "));
+  const rejected = lines.findIndex((line) => startupRejection.test(line));
+  const summary = lines.findIndex((line) =>
+    /^INFO: Failed: 0 succeeded, 1 failed, \d+ skipped \([^()]*\)$/.test(line),
+  );
+  return (
+    upload >= 0 &&
+    migrations > upload &&
+    lines.findLastIndex((line) => line.startsWith(reconcile)) === migrations &&
+    rejected > migrations &&
+    failures.length === 1 &&
+    summary > rejected &&
+    Schema.decodeUnknownOption(unchangedDurableObjects, {
+      onExcessProperty: "error",
+    })(lines[migrations]!.slice(reconcile.length))._tag === "Some"
+  );
+}
+
+const readHealth = async (signal: AbortSignal, timeoutMs = 5_000) => {
   const response = await fetch(new URL("/api/health", defaultServerUrl), {
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
   });
   if (!response.ok)
     throw new Error(`Health check returned HTTP ${response.status}.`);
@@ -159,29 +221,41 @@ export async function productionDeployer(options: {
         if (exit !== 0) {
           const end = (await log.stat()).size;
           const output = Buffer.alloc(
-            Math.min(Math.max(0, end - start), 4_000),
+            Math.min(Math.max(0, end - start), applying ? 64 * 1024 : 4_000),
           );
-          await log.read(output, 0, output.length, end - output.length);
+          const { bytesRead } = await log.read(
+            output,
+            0,
+            output.length,
+            end - output.length,
+          );
           const plain = output
             .toString()
             .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
           const message = `${label} exited with code ${exit}.`;
           // Privileged output can contain resource bindings and secrets. Pass
           // fixed diagnostic categories instead of raw Alchemy output.
-          const category = /rate.limit|too many requests|\b429\b/i.test(plain)
-            ? "Cloudflare rate limiting was reported."
-            : /unauthori[sz]ed|forbidden|\b40[13]\b/i.test(plain)
-              ? "Cloudflare authentication or authorization failed."
-              : /migrat/i.test(plain)
-                ? "Alchemy output mentions a migration."
-                : /asset|bundle/i.test(plain)
-                  ? "Alchemy output mentions assets or bundling."
-                  : "Review the release configuration and code for this phase.";
+          const report = plain.replace(/^\[\d{2}:\d{2}:\d{2}\.\d{3}\] /gm, "");
+          const startup = applying && startupRejection.test(report);
+          const category = startup
+            ? "Cloudflare rejected the Worker script upload because startup exceeded its CPU time limit."
+            : /rate.limit|too many requests|\b429\b/i.test(plain)
+              ? "Cloudflare rate limiting was reported."
+              : /unauthori[sz]ed|forbidden|\b40[13]\b/i.test(plain)
+                ? "Cloudflare authentication or authorization failed."
+                : /migrat/i.test(plain)
+                  ? "Alchemy output mentions a migration."
+                  : /asset|bundle/i.test(plain)
+                    ? "Alchemy output mentions assets or bundling."
+                    : "Review the release configuration and code for this phase.";
           throw new ReleaseError(
             message,
             applying ? `${message} ${category}` : `${message}\n${plain}`,
             !applying,
             true,
+            startup &&
+              bytesRead === end - start &&
+              rejectedWorkerUpload(report),
           );
         }
       };
@@ -243,29 +317,59 @@ export async function productionDeployer(options: {
         ))
       )
         throw new Error(`Release preparation changed the checkout of ${sha}.`);
+      const baseline = await readHealth(attemptSignal, 2_000).catch(
+        () => undefined,
+      );
       if ((await readMain(attemptSignal)) !== sha) {
         const message = `Origin/main advanced during release preparation for ${sha}.`;
         throw new ReleaseError(message, message, false, true);
       }
       await beforeApply();
       applying = true;
-      await command(
-        "Deploy through Alchemy",
-        [
-          "--no-env-file",
-          `--env-file=${envFile}`,
-          "scripts/alchemy.ts",
-          "deploy",
-          "--stage",
-          "production",
-          "--yes",
-        ],
-        {
-          ...bunEnv,
-          ALCHEMY_HOME: alchemyHome,
-          ORUMAI_RELEASE_SHA: sha,
-        },
-      );
+      const apply = () =>
+        command(
+          "Deploy through Alchemy",
+          [
+            "--no-env-file",
+            `--env-file=${envFile}`,
+            "scripts/alchemy.ts",
+            "deploy",
+            "--stage",
+            "production",
+            "--yes",
+          ],
+          {
+            ...bunEnv,
+            ALCHEMY_HOME: alchemyHome,
+            ORUMAI_RELEASE_SHA: sha,
+          },
+        );
+      try {
+        await apply();
+      } catch (error) {
+        if (
+          !(error instanceof ReleaseError && error.rejectedWorkerOnly) ||
+          !baseline?.sha ||
+          !baseline.versionId ||
+          baseline.sha === sha
+        )
+          throw error;
+        const live = await readHealth(attemptSignal, 2_000).catch(
+          () => undefined,
+        );
+        if (
+          live?.sha !== baseline.sha ||
+          live.versionId !== baseline.versionId ||
+          (await readMain(attemptSignal).catch(() => undefined)) !== sha
+        )
+          throw error;
+        // The single runner still owns the release. Keep the original applying
+        // receipt across both attempts so a restart never replays an unknown apply.
+        await log.write(
+          "\nRetrying the rejected Worker upload once at the same SHA.\n",
+        );
+        await apply();
+      }
       applied = true;
       const versionId = await waitForHealth(sha, attemptSignal);
       await log.write(
