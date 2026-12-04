@@ -419,7 +419,7 @@ orumai-vault-reader {
 }
 
 .workspace-results > [data-slot="item-group"],
-.file-list-skeleton,
+.workspace-results > .workspace-list-skeleton,
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
@@ -434,12 +434,29 @@ orumai-vault-reader {
 }
 
 .workspace-results > [data-slot="item-group"],
-.file-list-skeleton,
+.workspace-results > .workspace-list-skeleton,
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
 .vault-items {
   margin-block: var(--workspace-list-inset);
+}
+
+.workspace-list-skeleton {
+  display: grid;
+  gap: var(--list-row-gap);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.workspace-list-skeleton li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: var(--list-row-padding-block) var(--list-row-padding-inline);
+  border-block-end: 1px solid var(--border);
 }
 
 .vault-workspace {

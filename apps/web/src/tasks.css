@@ -552,22 +552,6 @@
   color: var(--muted);
 }
 
-.file-list-skeleton {
-  display: grid;
-  gap: var(--list-row-gap);
-  list-style: none;
-  padding: 0;
-}
-
-.file-list-skeleton li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.75rem;
-  padding: var(--list-row-padding-block) var(--list-row-padding-inline);
-  border-block-end: 1px solid var(--border);
-}
-
 .file-detail-content {
   display: grid;
   gap: 1rem;

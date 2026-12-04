@@ -4,6 +4,7 @@ import {
   avatar,
   button,
   Dialog,
+  empty,
   field,
   input,
   item,
@@ -13,6 +14,7 @@ import {
   navigationLinks,
   outlineIcon,
   trashIconPaths,
+  visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Render, Submodel, Update } from "foldkit";
@@ -32,11 +34,12 @@ import {
 } from "./links-sync-contract.ts";
 import { Notification } from "./notifications.ts";
 import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
-import { screenHeader, workspace } from "./workspace.ts";
+import { screenHeader, workspace, workspaceListSkeleton } from "./workspace.ts";
 
 export const creationUrlId = "create-link-url";
 const creationErrorId = `${creationUrlId}-error`;
 const actionsId = "saved-link-actions";
+const filterId = "saved-links-filter";
 const allLinksLabel = "All links";
 const invalidUrl = "Enter a valid HTTP or HTTPS URL without credentials.";
 const actions = [
@@ -102,7 +105,10 @@ export const initial: Model = {
 export const Message = defineMessageUnion({
   Requested: {},
   Retried: {},
-  Filtered: { value: Schema.String },
+  Filtered: {
+    value: Schema.String,
+    restoreFocus: Schema.optional(Schema.Boolean),
+  },
   ReplicaChanged: { replica: Schema.String, snapshot: LinksSnapshot },
   ReplicaUnavailable: { replica: Schema.String },
   ReplicaDenied: { replica: Schema.String },
@@ -115,6 +121,7 @@ export const Message = defineMessageUnion({
   UnmountedLinks: {},
   OpenedSavedLink: {},
   CopiedUrl: { copied: Schema.Boolean },
+  FocusedFilter: {},
   RecoveredDeletedLinkFocus: {},
   Saved: { request: Schema.String, link: Link, sequence: Schema.Int },
   Deleted: { request: Schema.String, id: Schema.String, sequence: Schema.Int },
@@ -193,6 +200,13 @@ const CopyUrl = Command.define("CopySavedLinkUrl", {
         onFailure: () => Message.CopiedUrl({ copied: false }),
       }),
     ),
+});
+const FocusFilter = Command.define("FocusSavedLinksFilter", {
+  messages: [Message.FocusedFilter],
+  execute: Dom.focus(`#${filterId}`, { preventScroll: true }).pipe(
+    Effect.ignore,
+    Effect.as(Message.FocusedFilter()),
+  ),
 });
 const RecoverDeletedLinkFocus = Command.define("RecoverDeletedLinkFocus", {
   args: { neighborId: Schema.NullOr(Schema.String) },
@@ -344,8 +358,9 @@ export const update = (
         model: model.replica === null ? startReplica(model) : model,
       }),
       Retried: () => ({ model: model.request ? model : startReplica(model) }),
-      Filtered: ({ value }) => ({
+      Filtered: ({ value, restoreFocus }) => ({
         model: { ...model, filter: value, actions: initial.actions },
+        ...(restoreFocus ? { commands: [FocusFilter()] } : {}),
       }),
       ReplicaChanged: ({ snapshot }) => {
         if (model.sequence !== null && snapshot.sequence <= model.sequence)
@@ -416,6 +431,7 @@ export const update = (
               "Could not copy the URL. Try again.",
             ),
       }),
+      FocusedFilter: () => ({ model }),
       RecoveredDeletedLinkFocus: () => ({ model }),
       Saved: ({ link, sequence }) =>
         writingCreation(model)
@@ -640,6 +656,15 @@ const savedLinksList = (
   h: HtmlBuilder<Message>,
 ) => {
   const visible = visibleLinks(model);
+  const hasLinks = !!model.records?.length;
+  const loadError = model.records === null ? model.loadError : null;
+  const loading = model.records === null && loadError === null;
+  const emptyTitle =
+    model.records === null || visible.length
+      ? null
+      : hasLinks
+        ? "No links match your filter"
+        : "No saved links yet";
   return h.section(
     [h.Class("workspace-list"), h.AriaLabel("Saved links")],
     [
@@ -649,16 +674,34 @@ const savedLinksList = (
           h.div(
             [h.Class("links-list-content")],
             [
-              ...(model.loadError
-                ? [h.p([h.Role("alert")], [model.loadError])]
-                : []),
-              ...(model.records?.length
+              visuallyHiddenStatus(loading ? "Loading links…" : emptyTitle, h),
+              alert(
+                {
+                  message: loadError,
+                  severity: "error",
+                  announcement: "status",
+                  action: loadError
+                    ? button(
+                        {
+                          variant: "outline",
+                          size: "sm",
+                          onClick: Message.Retried(),
+                          children: ["Retry"],
+                        },
+                        h,
+                      )
+                    : undefined,
+                },
+                h,
+              ),
+              ...(hasLinks
                 ? [
                     h.div(
                       [h.Class("links-filter")],
                       [
                         input(
                           [
+                            h.Id(filterId),
                             h.Type("search"),
                             h.AriaLabel("Filter saved links"),
                             h.Placeholder("Filter saved links"),
@@ -671,28 +714,47 @@ const savedLinksList = (
                     ),
                   ]
                 : []),
-              model.records === null
-                ? model.loadError === null
-                  ? h.p([h.Role("status")], ["Loading links…"])
-                  : h.button(
-                      [h.Type("button"), h.OnClick(Message.Retried())],
-                      ["Retry"],
-                    )
-                : model.records.length === 0
-                  ? h.p([], ["No saved links yet."])
-                  : visible.length === 0
-                    ? h.p([h.Role("status")], ["No links match your filter."])
-                    : itemGroup(
-                        visible.map((link) =>
-                          savedLinkRow(
-                            link,
-                            model,
-                            disabled || model.request !== null,
-                            h,
-                          ),
-                        ),
+              visible.length
+                ? itemGroup(
+                    visible.map((link) =>
+                      savedLinkRow(
+                        link,
+                        model,
+                        disabled || model.request !== null,
                         h,
                       ),
+                    ),
+                    h,
+                  )
+                : emptyTitle
+                  ? empty(
+                      {
+                        title: emptyTitle,
+                        icon: outlineIcon(h, linkIconPaths),
+                        ...(hasLinks
+                          ? {
+                              action: button(
+                                {
+                                  variant: "outline",
+                                  size: "sm",
+                                  onClick: Message.Filtered({
+                                    value: "",
+                                    restoreFocus: true,
+                                  }),
+                                  children: ["Clear filter"],
+                                },
+                                h,
+                              ),
+                            }
+                          : {
+                              description: "Choose Link from the Create menu.",
+                            }),
+                      },
+                      h,
+                    )
+                  : loading
+                    ? workspaceListSkeleton(h)
+                    : h.empty,
             ],
           ),
         ],

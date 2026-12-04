@@ -3,6 +3,7 @@ import {
   button,
   buttonClassName,
   outlineIcon,
+  skeleton,
   toolbar,
 } from "@orumai/ui";
 import { Effect, Schema, Stream } from "effect";
@@ -12,6 +13,17 @@ import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
 
 export const creationDialogId = "workspace-create-dialog";
+
+export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
+  h.ul(
+    [h.Class("workspace-list-skeleton"), h.AriaHidden(true)],
+    Array.from({ length: 4 }, (_, index) =>
+      h.li(
+        [h.Key(String(index))],
+        [skeleton(index % 2 ? "md" : "lg", h), skeleton("sm", h)],
+      ),
+    ),
+  );
 
 export const screenHeader = <Message>(
   props: {

@@ -11,7 +11,6 @@ import {
   itemGroup,
   navigationLinks,
   outlineIcon,
-  skeleton,
   textarea,
   trashIconPaths,
   visuallyHiddenStatus,
@@ -76,6 +75,7 @@ import {
   WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
+  workspaceListSkeleton,
 } from "./workspace.ts";
 
 const allFilesLabel = "All files";
@@ -867,17 +867,6 @@ const fileDetail = (
   );
 };
 
-const filePlaceholders = (h: HtmlBuilder<Message>) =>
-  h.ul(
-    [h.Class("file-list-skeleton"), h.AriaHidden(true)],
-    Array.from({ length: 4 }, (_, index) =>
-      h.li(
-        [h.Key(String(index))],
-        [skeleton(index % 2 ? "md" : "lg", h), skeleton("sm", h)],
-      ),
-    ),
-  );
-
 const fileFilters = (
   model: Model,
   tags: readonly Tag[],
@@ -1060,7 +1049,7 @@ const fileList = (
                 ),
               ]
             : !model.index && !model.error
-              ? [filePlaceholders(h)]
+              ? [workspaceListSkeleton(h)]
               : [],
       ),
     ],
