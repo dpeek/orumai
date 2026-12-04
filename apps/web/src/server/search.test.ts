@@ -12,11 +12,14 @@ import {
   searchExcludeFilesParam,
   searchFileIndex,
   searchLimit,
+  searchTaskSnapshot,
   type SearchFilters,
   type SearchResponse,
 } from "../search-contract.ts";
-import { tasksApi } from "../tasks-contract.ts";
+import { tasksApi, taskStatuses } from "../tasks-contract.ts";
 import { fileIndex } from "./files-store.ts";
+import { createTag } from "./items-store.ts";
+import { createTask, taskIndex } from "./tasks-store.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
 
 it("searches scoped titles and the newest matching message per owned conversation", async () => {
@@ -197,6 +200,13 @@ it("searches scoped titles and the newest matching message per owned conversatio
     pilotTask,
     pilotFile,
   ]);
+  expect(
+    searchTaskSnapshot(await taskIndex(env.DB, accountId), {
+      query: "atlas",
+      type: "tasks",
+      tagIds: [],
+    }),
+  ).toEqual(await search("q=atlas&type=tasks", pilot));
   expect(ids(await search(`tag=${red}`, pilot))).toEqual([]);
   expect(await search("q=atlas&type=mail", pilot)).toEqual({
     results: [],
@@ -311,4 +321,71 @@ it("searches scoped titles and the newest matching message per owned conversatio
       expect(ids(combined)).toContain(canceled);
     }
   }
+});
+
+it("matches Tasks replica results against SQLite across statuses, tags and the result limit", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, env, signIn } = await setupWorker(sqlite);
+  const owner = cookies(await signIn(password));
+  const compare = async (
+    snapshot: Awaited<ReturnType<typeof taskIndex>>,
+    query: string,
+    tagIds: readonly string[] = [],
+  ) => {
+    const filters = { query, type: "tasks", tagIds } as const;
+    const params = new URLSearchParams({ q: query, type: filters.type });
+    for (const id of tagIds) params.append("tag", id);
+    const response = await call(`${searchApi}?${params}`, undefined, owner);
+    expect(response.status).toBe(200);
+    const local = searchTaskSnapshot(snapshot, filters);
+    expect(local).toEqual(await response.json());
+    return local.results.map(({ id }) => id);
+  };
+
+  expect(await compare(await taskIndex(env.DB, "owner"), "December")).toEqual(
+    [],
+  );
+  const addTag = async (name: string) =>
+    (await createTag(env.DB, "owner", name))!.tag.id;
+  const red = await addTag("Red");
+  const blue = await addTag("Blue");
+  const empty = await addTag("Unused");
+  const actor = { accountId: "owner", kind: "owner" } as const;
+  const ids = Array.from({ length: searchLimit + 5 }, () =>
+    crypto.randomUUID(),
+  );
+  for (const [i, id] of ids.entries()) {
+    await createTask(
+      env.DB,
+      actor,
+      {
+        id,
+        title: "December RÉSUMÉ %_ reading list",
+        description: "Description only",
+        status: taskStatuses[i % taskStatuses.length]!,
+        tagIds: i === 0 ? [red] : i === 1 ? [blue] : [],
+      },
+      i < 2 ? 1 : i === 2 ? 3 : 2,
+    );
+  }
+  const snapshot = await taskIndex(env.DB, "owner");
+  const tagged = ids.slice(0, 2).sort().reverse();
+  expect(await compare(snapshot, "  list\tDECEMBER ", [red, blue])).toEqual(
+    tagged,
+  );
+  expect(await compare(snapshot, "", [red, blue])).toEqual(tagged);
+  expect(await compare(snapshot, "", [empty])).toEqual([]);
+  expect(await compare(snapshot, "December", [crypto.randomUUID()])).toEqual(
+    [],
+  );
+  for (const query of [" ", "description only", "December wrong", "résumé %_"])
+    expect(await compare(snapshot, query)).toEqual([]);
+  expect(await compare(snapshot, "rÉsumÉ %_")).toEqual([
+    ids[2],
+    ...ids
+      .slice(3)
+      .sort()
+      .reverse()
+      .slice(0, searchLimit - 1),
+  ]);
 });

@@ -8,6 +8,7 @@ import {
 } from "./files-sync-contract.ts";
 import * as Search from "./search.ts";
 import { searchLimit } from "./search-contract.ts";
+import type { Task } from "./tasks-contract.ts";
 
 vi.mock("@orumai/ui", async () => {
   const { Combobox, Popover } = await import(
@@ -273,4 +274,107 @@ it("fills out non-file results when a cold response was capped by files", () => 
         .map(({ title }) => title),
     ).toEqual(["Draft 41", "Draft 40", task.title]);
   }
+});
+
+it("uses a complete Tasks snapshot for search and discards superseded HTTP replies", () => {
+  const task: Task = {
+    id: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+    title: "December reading list",
+    description: "",
+    status: "completed",
+    assignee: null,
+    author: "owner",
+    createdAt: 1,
+    updatedAt: 1,
+    priority: null,
+    dueOn: null,
+    tagIds: [],
+    latestRun: null,
+  };
+  const snapshot = { version: 1, tasks: [task], tags: [] };
+  const selectTasks = Search.Message.SelectedType({ type: "tasks" });
+  const query = Search.Message.Typed({ query: "December" });
+  const cold = Search.update(Search.init("owner"), selectTasks).model;
+  const pending = Search.update(cold, query).model;
+  const http = Search.update(
+    pending,
+    Search.Message.Debounced({ request: pending.request! }),
+  );
+  expect(http.commands?.[0]?.args).toMatchObject({
+    accountId: "owner",
+    filters: { query: "December", type: "tasks" },
+  });
+  const response = {
+    results: [
+      {
+        id: task.id,
+        kind: "task" as const,
+        title: task.title,
+        timestamp: task.updatedAt,
+      },
+    ],
+    mailIncomplete: false,
+  };
+  const loaded = Search.Message.Loaded({
+    request: pending.request!,
+    response,
+    excludeFiles: false,
+  });
+  expect(Search.resultsFor(Search.update(pending, loaded).model)).toEqual(
+    response.results,
+  );
+
+  const warm = Search.receiveTaskSnapshot(pending, snapshot, true);
+  expect(warm.commands).toEqual([]);
+  expect(Search.resultsFor(warm.model)).toEqual(response.results);
+  expect(warm.model.tagsRequest).toBeNull();
+  const loadedTags = Search.Message.LoadedTags({
+    request: pending.tagsRequest!,
+    tags: [],
+  });
+  for (const model of [
+    warm.model,
+    Search.update(pending, Search.Message.SelectedType({ type: "mail" })).model,
+    Search.update(pending, Search.Message.Left()).model,
+    Search.init(),
+    Search.init("pilot"),
+  ]) {
+    expect(Search.matchesRequest(model, pending.request!)).toBe(false);
+    expect(Search.matchesRequest(model, pending.tagsRequest!)).toBe(false);
+    expect(Search.update(model, loaded).model).toBe(model);
+    expect(Search.update(model, loadedTags).model).toBe(model);
+  }
+
+  const warmedInTasks = Search.receiveTaskSnapshot(
+    Search.init("owner"),
+    snapshot,
+    false,
+  ).model;
+  const selected = Search.update(warmedInTasks, selectTasks);
+  expect(selected.commands ?? []).toEqual([]);
+  const typed = Search.update(selected.model, query);
+  expect(typed.commands).toEqual([]);
+  expect(Search.resultsFor(typed.model)).toEqual(response.results);
+  const opened = Search.update(typed.model, Search.Message.Opened());
+  expect(opened.commands ?? []).toEqual([]);
+  expect(Search.resultsFor(opened.model)).toEqual(response.results);
+
+  const renamed = Search.receiveTaskSnapshot(
+    opened.model,
+    { ...snapshot, version: 2, tasks: [{ ...task, title: "December notes" }] },
+    true,
+  );
+  expect(Search.resultsFor(renamed.model)[0]?.title).toBe("December notes");
+  const deleted = Search.receiveTaskSnapshot(
+    renamed.model,
+    { ...snapshot, version: 3, tasks: [] },
+    true,
+  );
+  expect(deleted.commands).toEqual([]);
+  expect(deleted.model.request).toBeNull();
+  expect(Search.resultsFor(deleted.model)).toEqual([]);
+  expect(Search.receiveTaskSnapshot(deleted.model, snapshot, true).model).toBe(
+    deleted.model,
+  );
 });

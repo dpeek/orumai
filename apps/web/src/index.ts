@@ -1036,9 +1036,13 @@ const filesReplicaConsumer = (model: Model) =>
         ? "search"
         : null;
 
+const searchesTasks = (model: Model) =>
+  model.page === "search" && model.search.filters.type === "tasks";
+
 const usesTasksReplica = (model: Model) =>
   model.page === "tasks" ||
   showsHomeSource(model, "tasks") ||
+  searchesTasks(model) ||
   !!model.tasks.creation;
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
@@ -2093,12 +2097,27 @@ const update = (
       )
         return { model };
       if (change.kind === "denied") return expireReplicaSession(model);
-      return foldTasks(
-        model,
-        change.kind === "snapshot"
-          ? Tasks.Message.ReplicaChanged({ index: change.snapshot })
-          : Tasks.Message.ReplicaUnavailable(),
+      if (change.kind !== "snapshot")
+        return foldTasks(model, Tasks.Message.ReplicaUnavailable());
+      // Tasks may merge newer individual writes into its view of the replica.
+      const search = Search.receiveTaskSnapshot(
+        model.search,
+        change.snapshot,
+        searchesTasks(model),
       );
+      const tasks = foldTasks(
+        { ...model, search: search.model },
+        Tasks.Message.ReplicaChanged({ index: change.snapshot }),
+      );
+      return {
+        model: tasks.model,
+        commands: [
+          ...(search.commands ?? []).map((command) =>
+            Command.mapMessage(command, toSearchMessage),
+          ),
+          ...(tasks.commands ?? []),
+        ],
+      };
     },
     GotFilesReplicaMessage: ({ generation, consumer, accountId, change }) => {
       if (

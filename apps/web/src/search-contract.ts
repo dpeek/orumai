@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import type { FileIndex } from "./files-contract.ts";
 import { MailMessageId } from "./inbox-contract.ts";
 import { ItemId } from "./items-contract.ts";
+import type { Task, TaskSnapshot } from "./tasks-contract.ts";
 
 export const searchPath = `${workspacePath}/search`;
 export const searchApi = "/api/search";
@@ -50,19 +51,21 @@ export const searchWords = (query: string) =>
 const sqliteLower = (value: string) =>
   value.replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
 
-export const searchFileIndex = (
-  index: typeof FileIndex.Type,
+const searchTitles = <Entry extends Pick<Task, "id" | "tagIds" | "updatedAt">>(
+  entries: readonly Entry[],
   { query, tagIds }: SearchFilters,
+  kind: "file" | "task",
+  titleOf: (entry: Entry) => string,
 ): typeof SearchResponse.Type => {
   const words = searchWords(query).map(sqliteLower);
   const tags = new Set(tagIds);
   const matches =
     words.length || tags.size
-      ? index.files.filter((file) => {
-          if (tags.size && !file.tagIds.some((id) => tags.has(id)))
+      ? entries.filter((entry) => {
+          if (tags.size && !entry.tagIds.some((id) => tags.has(id)))
             return false;
-          const name = sqliteLower(file.name);
-          return words.every((word) => name.includes(word));
+          const title = sqliteLower(titleOf(entry));
+          return words.every((word) => title.includes(word));
         })
       : [];
   return {
@@ -72,12 +75,22 @@ export const searchFileIndex = (
           b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
       )
       .slice(0, searchLimit)
-      .map(({ id, name, updatedAt }) => ({
-        kind: "file",
-        id,
-        title: name,
-        timestamp: updatedAt,
+      .map((entry) => ({
+        kind,
+        id: entry.id,
+        title: titleOf(entry),
+        timestamp: entry.updatedAt,
       })),
     mailIncomplete: false,
   };
 };
+
+export const searchFileIndex = (
+  index: typeof FileIndex.Type,
+  filters: SearchFilters,
+) => searchTitles(index.files, filters, "file", ({ name }) => name);
+
+export const searchTaskSnapshot = (
+  snapshot: typeof TaskSnapshot.Type,
+  filters: SearchFilters,
+) => searchTitles(snapshot.tasks, filters, "task", ({ title }) => title);

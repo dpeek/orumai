@@ -33,10 +33,11 @@ import {
   searchLimit,
   searchQueryLimit,
   SearchResponse,
+  searchTaskSnapshot,
   SearchType,
   type SearchResult,
 } from "./search-contract.ts";
-import { taskPath } from "./tasks-contract.ts";
+import { taskPath, TaskSnapshot } from "./tasks-contract.ts";
 import { toggleFilter } from "./tasks-filters.ts";
 import { screenHeader, workspace } from "./workspace.ts";
 
@@ -48,6 +49,7 @@ const RequestId = Schema.NullOr(Schema.String);
 export const Model = Schema.Struct({
   accountId: Schema.String,
   filesIndex: Schema.NullOr(FileIndex),
+  taskSnapshot: Schema.NullOr(TaskSnapshot),
   filters: SearchFilters,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
@@ -62,6 +64,7 @@ type Model = typeof Model.Type;
 export const init = (accountId = ""): Model => ({
   accountId,
   filesIndex: null,
+  taskSnapshot: null,
   filters: { query: "", type: "all", tagIds: [] },
   serverResponse: null,
   request: null,
@@ -181,7 +184,15 @@ const localFileIndex = (model: Model) =>
     ? model.filesIndex
     : null;
 
+const localTaskSnapshot = (model: Model) =>
+  model.filters.type === "tasks" ? model.taskSnapshot : null;
+
+const localTags = (model: Model) =>
+  localTaskSnapshot(model)?.tags ?? localFileIndex(model)?.tags ?? null;
+
 export const resultsFor = (model: Model) => {
+  const snapshot = localTaskSnapshot(model);
+  if (snapshot) return searchTaskSnapshot(snapshot, model.filters).results;
   const server = model.serverResponse?.results ?? [];
   const index = localFileIndex(model);
   if (!index) return server;
@@ -219,19 +230,17 @@ const runSearch = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
-  const index = localFileIndex(model);
-  const filters = index
-    ? availableTags(model.filters, index.tags)
-    : model.filters;
+  const tags = localTags(model);
+  const filters = tags ? availableTags(model.filters, tags) : model.filters;
   const request =
-    requested(filters) && !(index && filters.type === "files")
+    requested(filters) && (tags === null || filters.type === "all")
       ? crypto.randomUUID()
       : null;
   const next = {
     ...model,
     filters,
     request,
-    tagsRequest: index ? null : model.tagsRequest,
+    tagsRequest: tags ? null : model.tagsRequest,
     serverResponse: null,
     failed: false,
   };
@@ -244,12 +253,23 @@ const runSearch = (
 };
 
 const requestTags = (model: Model) => {
-  if (localFileIndex(model)) return { model };
+  if (localTags(model)) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, tagsRequest: request },
     commands: [LoadTags({ request, accountId: model.accountId })],
   };
+};
+
+export const receiveTaskSnapshot = (
+  model: Model,
+  snapshot: typeof TaskSnapshot.Type,
+  searchActive: boolean,
+): Update.Return<Model, Message> => {
+  if (model.taskSnapshot && model.taskSnapshot.version >= snapshot.version)
+    return { model };
+  const next = { ...model, taskSnapshot: snapshot };
+  return searchActive ? runSearch(next) : { model: next };
 };
 
 export const receiveFileIndex = (
@@ -410,7 +430,7 @@ const tagsFilter = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { tagIds } = model.filters;
-  const tags = localFileIndex(model)?.tags ?? model.tags;
+  const tags = localTags(model) ?? model.tags;
   const tagQuery = tagNameKey(model.tagPicker.inputValue);
   const label = tagIds.length ? `Tags: ${tagIds.length} selected` : "Tags: Any";
   const failed = tags === null && model.tagsRequest === null;
@@ -488,15 +508,15 @@ const searchResults = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const results = resultsFor(model);
-  const index = localFileIndex(model);
-  const partial = index !== null && model.filters.type === "all";
+  const tags = localTags(model);
+  const partial = tags !== null && model.filters.type === "all";
   const status = !requested(model.filters)
     ? "Enter a search term or select tags."
     : model.request
       ? "Searching…"
       : model.filters.type === "mail" && model.filters.tagIds.length
         ? "Clear the tag filter to search Mail."
-        : !results.length && (model.serverResponse || (index && !partial))
+        : !results.length && (model.serverResponse || (tags && !partial))
           ? "No results found."
           : null;
   return h.div(
