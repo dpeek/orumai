@@ -1,8 +1,7 @@
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { IDBFactory } from "fake-indexeddb";
-import { createReplicaCache } from "./replica-cache.ts";
-import { TaskSnapshot, type Task } from "./tasks-contract.ts";
-import { clearCachedTasks } from "./tasks-replica.ts";
+import { tasksCache } from "./tasks-cache.ts";
+import type { Task } from "./tasks-contract.ts";
 import {
   applyTaskSnapshotChange,
   taskSnapshotChange,
@@ -91,12 +90,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("keeps a confirmed empty account and protects account cleanup from late snapshots", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
-  const cache = createReplicaCache({
-    databaseName: "orumai-tasks",
-    cacheVersion: 1,
-    schema: TaskSnapshot,
-    versionOf: (snapshot) => snapshot.version,
-  });
+  const cache = tasksCache;
   const signal = new AbortController();
   const owner = { version: 3, tasks: [makeTask()], tags: [] };
   const empty = { version: 0, tasks: [], tags: [] };
@@ -117,12 +111,12 @@ it("keeps a confirmed empty account and protects account cleanup from late snaps
     () => current,
   );
   current = false;
-  await clearCachedTasks("pilot");
+  await cache.clear("pilot");
   await late;
   expect(await cache.read("pilot")).toEqual(empty);
   expect(await cache.read("owner")).toBeNull();
 
-  await clearCachedTasks();
+  await cache.clear();
   await cache.write("owner", owner, signal.signal, () => current);
   expect(await cache.read("owner")).toBeNull();
   expect(await cache.read("pilot")).toBeNull();

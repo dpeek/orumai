@@ -43,7 +43,13 @@ import * as AccountSettings from "./account-settings.ts";
 import * as InvitationSettings from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
-import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
+import { clearReplicaCaches } from "./browser-replica-caches.ts";
+import {
+  checkBrowserSession,
+  signIn,
+  signInView,
+  signOut,
+} from "./browser-session.ts";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,
@@ -69,10 +75,7 @@ import {
   ReadableMailboxes,
 } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
-import { clearCachedLinks } from "./links-cache.ts";
-import { clearCachedDocuments } from "./file-document-cache.ts";
-import { clearCachedImagePreviews } from "./file-image-preview-cache.ts";
-import { clearCachedFilesIndex, filesReplica } from "./files-replica.ts";
+import { filesReplica } from "./files-replica.ts";
 import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
@@ -103,7 +106,7 @@ import {
   view as filesView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
-import { clearCachedTasks, tasksReplica } from "./tasks-replica.ts";
+import { tasksReplica } from "./tasks-replica.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment } from "./task-run-contract.ts";
 import {
@@ -196,11 +199,9 @@ const Message = defineMessageUnion({
   SubmittedSignIn: {},
   ClickedSignOut: {},
   BrowserSessionChanged: {},
+  SessionDenied: {},
   ClearedReplicaCaches: {},
-  LoadedAccount: {
-    account: Schema.NullOr(Account),
-    rechecking: Schema.optionalKey(Schema.Boolean),
-  },
+  LoadedAccount: { account: Schema.NullOr(Account) },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
@@ -452,7 +453,7 @@ const foldConnectedClients = (
       (out: ConnectedClients.OutMessage): Update.Step<Model, Message> =>
       (model) =>
         out._tag === "SessionExpired"
-          ? update(model, Message.LoadedAccount({ account: null }))
+          ? update(model, Message.SessionDenied())
           : applyNotification(model, out),
   })(parent, message);
 const toTagSettingsMessage = (message: typeof TagSettings.Message.Type) =>
@@ -470,8 +471,7 @@ const foldTagSettings = (
       model.account ? Option.some(model.tagSettings) : Option.none(),
     write: (model, tagSettings) => ({ ...model, tagSettings }),
     toParentMessage: toTagSettingsMessage,
-    foldOutMessage: () => (model) =>
-      update(model, Message.LoadedAccount({ account: null })),
+    foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
   })(parent, message);
 const applyNotification = (
   model: Model,
@@ -619,7 +619,7 @@ const foldLinksFeature = Update.foldChild({
     (out: Links.OutMessage): Update.Step<Model, Message> =>
     (model) => {
       if (out._tag === "SessionExpired")
-        return update(model, Message.LoadedAccount({ account: null }));
+        return update(model, Message.SessionDenied());
       if (out._tag === "Created")
         return model.page === "links" && model.links.records !== null
           ? { model }
@@ -647,7 +647,7 @@ const foldCalendarFeature = Update.foldChild({
     (out: Calendar.OutMessage): Update.Step<Model, Message> =>
     (model) => {
       if (out._tag === "SessionExpired")
-        return update(model, Message.LoadedAccount({ account: null }));
+        return update(model, Message.SessionDenied());
       return model.page === "calendar"
         ? {
             model,
@@ -705,7 +705,7 @@ const foldTaskViewOutcome = (
     case "DismissNotification":
       return applyNotification(model, outcome);
     case "SessionExpired":
-      return update(model, Message.LoadedAccount({ account: null }));
+      return update(model, Message.SessionDenied());
   }
 };
 
@@ -821,7 +821,7 @@ const toFilesMessage = (message: Files.Message) =>
 const fileUploadNotificationKey = "files-upload";
 const expireReplicaSession = (model: Model) => {
   markBrowserSessionChanged();
-  return update(model, Message.LoadedAccount({ account: null }));
+  return update(model, Message.SessionDenied());
 };
 const foldFilesFeature = Update.foldChild({
   update: Files.update,
@@ -954,25 +954,17 @@ const LoadAccount = Command.define("LoadAccount", {
   args: {},
   messages: [Message.LoadedAccount, Message.SessionCheckFailed],
   execute: () =>
-    readAccount.pipe(
+    checkBrowserSession.pipe(
       Effect.map((account) => Message.LoadedAccount({ account })),
       Effect.catch(() => Effect.succeed(Message.SessionCheckFailed())),
     ),
 });
 
 const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
-  args: { keep: Schema.NullOr(Schema.String) },
+  args: {},
   messages: [Message.ClearedReplicaCaches],
-  execute: ({ keep }) =>
-    Effect.promise(() =>
-      Promise.allSettled([
-        clearCachedLinks(keep ?? undefined),
-        clearCachedFilesIndex(keep ?? undefined),
-        clearCachedTasks(keep ?? undefined),
-        clearCachedDocuments(keep ?? undefined),
-        clearCachedImagePreviews(keep ?? undefined),
-      ]),
-    ).pipe(Effect.as(Message.ClearedReplicaCaches())),
+  execute: () =>
+    clearReplicaCaches().pipe(Effect.as(Message.ClearedReplicaCaches())),
 });
 
 const SignIn = Command.define("SignIn", {
@@ -1199,7 +1191,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           ? workspaceChanges(isOwner).pipe(
               Stream.map((change) => {
                 if (change === "session-expired")
-                  return Message.LoadedAccount({ account: null });
+                  return Message.SessionDenied();
                 if (typeof change !== "string" && "mailboxes" in change)
                   return Message.LoadedSharedMailboxes({
                     generation,
@@ -1687,17 +1679,18 @@ const update = (
             commands: [SignOut({})],
           },
     BrowserSessionChanged: () => {
-      const reset = update(
-        model,
-        Message.LoadedAccount({ account: null, rechecking: true }),
-      );
+      const reset = update(model, Message.LoadedAccount({ account: null }));
       return {
         model: { ...reset.model, sessionCheck: "checking" },
         commands: [...(reset.commands ?? []), LoadAccount({})],
       };
     },
+    SessionDenied: () => {
+      const reset = update(model, Message.LoadedAccount({ account: null }));
+      return { model: reset.model, commands: [ClearReplicaCaches({})] };
+    },
     ClearedReplicaCaches: () => ({ model }),
-    LoadedAccount: ({ account, rechecking }) => {
+    LoadedAccount: ({ account }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const next: Model = {
         page: model.page,
@@ -1751,17 +1744,7 @@ const update = (
         pending: false,
         error: null,
       };
-      const loaded = loadPage(next);
-      const result =
-        !rechecking && (!account || model.account?.id !== account.id)
-          ? {
-              ...loaded,
-              commands: [
-                ...(loaded.commands ?? []),
-                ClearReplicaCaches({ keep: account?.id ?? null }),
-              ],
-            }
-          : loaded;
+      const result = loadPage(next);
       if (!account || !isOwner(next)) return result;
       const unread = foldInbox(result.model, Inbox.Message.RefreshedUnread());
       return {
@@ -1806,7 +1789,7 @@ const update = (
           )
             return { model };
           if (message.outcome === "signed-out" && !model.pending)
-            return update(model, Message.LoadedAccount({ account: null }));
+            return update(model, Message.SessionDenied());
           return {
             model:
               message.outcome === "saved"
@@ -1933,10 +1916,7 @@ const update = (
           model,
           Dialog.Message.RequestedClose(),
         );
-        const result = update(
-          closing.model,
-          Message.LoadedAccount({ account: null }),
-        );
+        const result = update(closing.model, Message.SessionDenied());
         return {
           model: { ...result.model, signInNotice: notice },
           commands: [...(closing.commands ?? []), ...(result.commands ?? [])],
@@ -2207,14 +2187,14 @@ const update = (
     GotSearchMessage: ({ message }) =>
       message._tag === "SessionExpired" &&
       Search.matchesRequest(model.search, message.request)
-        ? update(model, Message.LoadedAccount({ account: null }))
+        ? update(model, Message.SessionDenied())
         : foldSearch(model, message),
     GotHomeMessage: ({ message }) => {
       if (
         message._tag === "SessionExpired" &&
         model.home.request === message.request
       )
-        return update(model, Message.LoadedAccount({ account: null }));
+        return update(model, Message.SessionDenied());
       if (message._tag === "RefreshRequested") return refreshHome(model);
       const result = foldHome(model, message);
       const source = model.homeSelection?.source;
@@ -2339,7 +2319,7 @@ const update = (
         ].includes(message.request) ||
           Object.hasOwn(directory.restorations, message.request))
       )
-        return update(model, Message.LoadedAccount({ account: null }));
+        return update(model, Message.SessionDenied());
       const result = foldPeople(model, message);
       const deleted =
         message._tag === "DeletedRecord" &&
@@ -2444,7 +2424,7 @@ const update = (
           message.request === deleting?.request ||
           message.request === moving?.request)
       ) {
-        return update(model, Message.LoadedAccount({ account: null }));
+        return update(model, Message.SessionDenied());
       }
       const result = foldInbox(model, message);
       if (
@@ -3241,7 +3221,7 @@ if (bitwardenAuthorization) {
   );
 } else if (initialUrl.pathname === "/") {
   void Effect.runPromise(
-    readAccount.pipe(Effect.orElseSucceed(() => null)),
+    checkBrowserSession.pipe(Effect.orElseSucceed(() => null)),
   ).then((account) => {
     if (account) window.location.replace(workspacePath);
     else showPageNotFound();

@@ -8,22 +8,13 @@ import {
   type ImagePreview,
 } from "./file-image-preview-cache.ts";
 import { FileIndex, filesApi, removedAuthoredFiles } from "./files-contract.ts";
+import { filesIndexCache } from "./files-index-cache.ts";
 import {
   FilesIndexSource,
   applyFileIndexChange,
   filesAccountHeader,
 } from "./files-sync-contract.ts";
-import { createReplicaCache } from "./replica-cache.ts";
 import { replicaStream } from "./replica-stream.ts";
-
-const cache = createReplicaCache({
-  databaseName: "orumai-files-index",
-  // Bump for incompatible changes to cached file metadata.
-  cacheVersion: 2,
-  schema: FileIndex,
-  versionOf: (index) => index.version,
-});
-export const clearCachedFilesIndex = cache.clear;
 
 export const cacheConfirmedImagePreview = async (
   accountId: string,
@@ -34,7 +25,7 @@ export const cacheConfirmedImagePreview = async (
   isCurrent: () => boolean,
 ) => {
   // A local upload or rename can open the detail before its index event arrives.
-  const latest = await cache.read(accountId).catch(() => null);
+  const latest = await filesIndexCache.read(accountId).catch(() => null);
   if (latest && latest.version > version) {
     if (
       !latest.files.some(
@@ -87,7 +78,7 @@ export const filesReplica = (accountId: string) => {
     source: FilesIndexSource,
     client,
     readCached: async (accountId) => {
-      const index = await cache.read(accountId);
+      const index = await filesIndexCache.read(accountId);
       if (!isSameSession()) return null;
       if (index)
         void reconcileCachedImagePreviews(
@@ -98,7 +89,7 @@ export const filesReplica = (accountId: string) => {
       return index;
     },
     cacheConfirmed: async (accountId, index, signal) => {
-      const before = await cache
+      const before = await filesIndexCache
         .write(accountId, index, signal, isSameSession)
         .catch(() => undefined);
       const isCurrent = () => !signal.aborted && isSameSession();

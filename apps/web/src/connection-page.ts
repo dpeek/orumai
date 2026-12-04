@@ -11,7 +11,12 @@ import {
   authorizationFromFragment,
   bitwardenSignInPath,
 } from "./bitwarden-connection.ts";
-import { readAccount, signIn, signInView, signOut } from "./browser-session.ts";
+import {
+  checkBrowserSession,
+  signIn,
+  signInView,
+  signOut,
+} from "./browser-session.ts";
 import * as CliLogin from "./cli-login.ts";
 import * as ExtensionAccess from "./extension-access.ts";
 import {
@@ -67,7 +72,7 @@ const LoadAccount = Command.define("LoadConnectionAccount", {
   args: {},
   messages: [Message.LoadedAccount, Message.SessionCheckFailed],
   execute: () =>
-    readAccount.pipe(
+    checkBrowserSession.pipe(
       Effect.map((account) => Message.LoadedAccount({ account })),
       Effect.catch(() => Effect.succeed(Message.SessionCheckFailed())),
     ),

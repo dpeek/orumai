@@ -1,8 +1,8 @@
 import { Client } from "@yielded/sync/client";
 import { Effect, Schema } from "effect";
 import { readSessionChange } from "./browser-session-change.ts";
-import { createReplicaCache } from "./replica-cache.ts";
 import { replicaStream } from "./replica-stream.ts";
+import { tasksCache } from "./tasks-cache.ts";
 import {
   TaskSnapshot,
   tasksAccountHeader,
@@ -12,14 +12,6 @@ import {
   TaskSnapshotSource,
   applyTaskSnapshotChange,
 } from "./tasks-sync-contract.ts";
-
-const cache = createReplicaCache({
-  databaseName: "orumai-tasks",
-  cacheVersion: 1,
-  schema: TaskSnapshot,
-  versionOf: (index) => index.version,
-});
-export const clearCachedTasks = cache.clear;
 
 const client = Client.make(
   Client.definition(TaskSnapshotSource, {
@@ -48,11 +40,11 @@ export const tasksReplica = (accountId: string) => {
     source: TaskSnapshotSource,
     client,
     readCached: async (id) => {
-      const snapshot = await cache.read(id);
+      const snapshot = await tasksCache.read(id);
       return isCurrent() ? snapshot : null;
     },
     cacheConfirmed: (id, snapshot, signal) =>
-      cache.write(id, snapshot, signal, isCurrent),
+      tasksCache.write(id, snapshot, signal, isCurrent),
     readCurrent,
     versionOf: (snapshot) => snapshot.version,
   });

@@ -3,10 +3,8 @@ import * as Client from "@yielded/auth/Client";
 import { Effect, Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
+import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { markBrowserSessionChanged } from "./browser-session-change.ts";
-import { clearCachedDocuments } from "./file-document-cache.ts";
-import { clearCachedImagePreviews } from "./file-image-preview-cache.ts";
-import { clearCachedLinks } from "./links-cache.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
 
@@ -14,12 +12,16 @@ const publishSessionChange = Effect.sync(markBrowserSessionChanged);
 
 const AuthClient = Client.make(AuthApi, { baseUrl: window.location.origin });
 
-export const readAccount = Effect.tryPromise(async () => {
+const fetchAccount = Effect.tryPromise(async () => {
   const response = await fetch("/api/me", { cache: "no-store" });
   if (response.status === 401) return null;
   if (!response.ok) throw new Error("Account request failed");
   return Schema.decodeUnknownSync(Account)(await response.json());
 });
+
+export const checkBrowserSession = fetchAccount.pipe(
+  Effect.tap((account) => clearReplicaCaches(account?.id)),
+);
 
 export const signIn = Effect.gen(function* () {
   const form = document.getElementById("sign-in");
@@ -44,12 +46,13 @@ export const signIn = Effect.gen(function* () {
           : "Could not sign in. Try again.",
       ),
     );
-  const account = yield* readAccount.pipe(
+  const account = yield* fetchAccount.pipe(
     Effect.mapError(() => "Could not sign in. Try again."),
   );
+  yield* publishSessionChange;
+  yield* clearReplicaCaches(account?.id);
   if (!account)
     return yield* Effect.fail("Could not start a session. Try again.");
-  yield* publishSessionChange;
   return account;
 }).pipe(
   Effect.provide(AuthClient.layerFetch),
@@ -65,9 +68,7 @@ export const signOut = Effect.gen(function* () {
   yield* Effect.all(
     [
       Effect.tryPromise(clearPushAfterSignOut).pipe(Effect.ignore),
-      Effect.tryPromise(() => clearCachedLinks()).pipe(Effect.ignore),
-      Effect.tryPromise(() => clearCachedDocuments()).pipe(Effect.ignore),
-      Effect.tryPromise(() => clearCachedImagePreviews()).pipe(Effect.ignore),
+      clearReplicaCaches(),
     ],
     { concurrency: "unbounded" },
   );
