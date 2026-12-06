@@ -355,9 +355,6 @@ export const navigationView = <ParentMessage>(
                     h.StrokeLinecap("round"),
                     h.StrokeLinejoin("round"),
                     h.AriaHidden(true),
-                    ...(destination.page === "search"
-                      ? [h.Class("app-nav-search-icon")]
-                      : []),
                   ],
                   destination.paths.map((path) => h.path([h.D(path)], [])),
                 ),
