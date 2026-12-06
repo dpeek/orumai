@@ -268,6 +268,12 @@ const unreadSql = (db: MailDatabase, alias: "m" | "member") =>
 const inboxUnreadMessages = (db: MailDatabase) =>
   `m.folder = 'inbox' AND m.deleted = 0 AND ${unreadSql(db, "m")} = 1 AND m.archived = 0`;
 
+const unreadConversationMembers = (
+  db: MailDatabase,
+) => `FROM mail_index_messages member
+  WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id
+    AND member.folder = 'inbox' AND member.deleted = 0 AND ${unreadSql(db, "member")} = 1`;
+
 export const inboxVersionSql = (db: MailDatabase, scope: string) =>
   `coalesce((SELECT sum(version) FROM mail_changes WHERE mailbox_id IN ${scope}), 0)` +
   (db.readerAccount
@@ -573,15 +579,14 @@ export const searchIndexedMail = async (
       (lower(trim(${alias}.sender)) = ?2 OR lower(trim(${alias}.recipient)) = ?2)
     ))
   `;
-  const unreadMembers = `FROM mail_index_messages member
-    WHERE ${inThread("member")} AND member.folder = 'inbox' AND member.unread = 1`;
+  const unreadMembers = unreadConversationMembers(db);
   const incomingPriority = classifiedPriority("incoming");
   const viewFilters = {
     all: "",
     sent: `AND EXISTS (SELECT 1 FROM mail_index_messages member
       WHERE ${inThread("member")} AND member.folder = 'sent')`,
     archive: "AND incoming.archived = 1",
-    inbox: `AND incoming.archived = 0 AND ${incomingPriority} = 'signal'`,
+    inbox: `AND incoming.archived = 0${db.readerAccount ? "" : ` AND ${incomingPriority} = 'signal'`}`,
     noise: `AND incoming.archived = 0 AND ${incomingPriority} = 'noise'`,
   };
   const statement = db.prepare(
@@ -781,12 +786,6 @@ const latestConversationMessage = (incomingOnly: boolean) => `NOT EXISTS (
     ${incomingOnly ? "AND newer.folder = 'inbox'" : ""}
     AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
 )`;
-
-const unreadConversationMembers = (
-  db: MailDatabase,
-) => `FROM mail_index_messages member
-  WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id
-    AND member.folder = 'inbox' AND member.deleted = 0 AND ${unreadSql(db, "member")} = 1`;
 
 const incomingConversation = (archived: string) =>
   `m.folder = 'inbox' AND m.archived = ${archived}`;

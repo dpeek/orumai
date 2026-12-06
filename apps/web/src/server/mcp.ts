@@ -186,6 +186,8 @@ const createServer = (
   if (actor.kind === "owner" && scopes.includes(ReadCalendar))
     registerCalendarTools(server, origin, db, actor.accountId);
   if (canReadContacts) registerContactTools(server, origin, db);
+  if (actor.kind !== "oru" && scopes.includes(ReadMail))
+    registerMailTools(server, env, ownerId, canReadContacts);
   if (actor.kind === "owner" && ownerId === appOwnerId) {
     const mailboxIds = () => ownedMailboxIds(db, ownerId);
     const ownedMailStore = async (messageId?: string) => {
@@ -195,14 +197,6 @@ const createServer = (
         (await indexedMessageMailbox(db, await mailboxIds(), messageId));
       return scopeMailStore(env, indexed ? indexed.mailboxId : id);
     };
-    if (scopes.includes(ReadMail))
-      registerMailTools(
-        server,
-        origin,
-        ownedMailStore,
-        mailboxIds,
-        canReadContacts,
-      );
     if (scopes.includes(SendMail))
       registerMailSendTools(
         server,

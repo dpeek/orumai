@@ -4569,15 +4569,25 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     filesReadScope,
     mailReadScope,
     mailSendScope,
+    mailTriageScope,
     contactsReadScope,
   ];
   const ownerMcp = await connect(scopes);
   const pilotMcp = await connect(scopes, pilot);
   const tools = await names(pilotMcp.access_token);
-  expect(tools).toEqual(expect.arrayContaining(["list_tasks", "get_file"]));
+  expect(tools).toEqual(
+    expect.arrayContaining([
+      "list_tasks",
+      "get_file",
+      "search_mail",
+      "get_mail_thread",
+      "get_mail_message",
+    ]),
+  );
   for (const name of [
-    "search_mail",
     "send_mail",
+    "set_mail_read",
+    "set_mail_archived",
     "search_contacts",
     "claim_task_run",
   ])

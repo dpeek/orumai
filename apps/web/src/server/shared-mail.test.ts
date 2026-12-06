@@ -25,6 +25,7 @@ import {
   inboxSendPath,
   inboxSendersPath,
   inboxUnreadPath,
+  mailMessageLink,
   readableMailboxesPath,
   replyCompletionHeader,
   sentApiPath,
@@ -40,6 +41,12 @@ import {
   mailSettingsApiPath,
   mailboxUrl,
 } from "../mail-settings-contract.ts";
+import {
+  contactsReadScope,
+  mailReadScope,
+  mailSendScope,
+  mailTriageScope,
+} from "../mcp-access-contract.ts";
 import { searchApi } from "../search-contract.ts";
 import {
   mailboxAccessChanged,
@@ -48,6 +55,7 @@ import {
 import { notifyInbox } from "./mail-delivery.ts";
 import { indexMail } from "./mail-index.ts";
 import { mailDatabase } from "./mailbox.ts";
+import { setupMcp } from "./mcp-test-fixture.ts";
 import {
   isActiveSocketSession,
   publishWorkspaceChange,
@@ -83,6 +91,296 @@ const signInReader = async (
   expect(cookie).toBeTruthy();
   return { accountId: String(accountId), cookie };
 };
+
+it("reads only currently assigned mail through MCP with each reader's Inbox and unread state", async () => {
+  using sqlite = new Database(":memory:");
+  const originals = new Map<string, string>();
+  const get = vi.fn(async (key: string) => {
+    const raw = originals.get(key);
+    return raw === undefined
+      ? null
+      : {
+          size: raw.length,
+          body: new Response(raw).body,
+          arrayBuffer: () => new Response(raw).arrayBuffer(),
+        };
+  });
+  const fixture = await setupMcp(sqlite, {
+    APP_ORIGIN: "http://localhost:1337",
+    INBOX_MESSAGES: { get } as unknown as WorkerEnv["INBOX_MESSAGES"],
+  });
+  const { call, connect, env, names, origin, request, session, useTool } =
+    fixture;
+  const first = await signInReader(fixture, session, "mcp-first@example.test");
+  const second = await signInReader(
+    fixture,
+    session,
+    "mcp-second@example.test",
+  );
+  const makeMailbox = async (name: string) => {
+    const response = await call(
+      mailboxesApiPath,
+      { name, domain: "dpeek.com" },
+      session,
+    );
+    expect(response.status).toBe(201);
+    return String((await response.json()).id);
+  };
+  const shared = await makeMailbox("mcp-shared");
+  const extra = await makeMailbox("mcp-extra");
+  const unassigned = await makeMailbox("mcp-unassigned");
+  const api = (cookie: string, path: string, method: string, body: object) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const changeGrant = async (
+    reader: typeof first,
+    mailboxId: string,
+    method = "POST",
+  ) => {
+    const response = await api(
+      session,
+      mailboxAssignmentsApiPath(reader.accountId),
+      method,
+      {
+        mailboxId,
+        ...(method === "POST"
+          ? { canRead: true, canManage: false, canSendAs: false }
+          : {}),
+      },
+    );
+    expect(response.status).toBe(method === "POST" ? 200 : 204);
+  };
+  const seed = async (
+    mailbox: string,
+    name: string,
+    timestamp: number,
+    messageIds: string[] = [],
+    folder: "inbox" | "sent" = "inbox",
+    initialArchived = false,
+  ) => {
+    const id = `0-0000000000001-${crypto.randomUUID()}${folder === "inbox" ? ".eml" : ""}`;
+    const subject = `MCP fixture ${name}`;
+    const bodyText = `The harbour proposal for ${name}.`;
+    const from = "sender@example.test";
+    const to = "inbox@example.test";
+    const prefix = mailbox === "personal" ? "" : `mailboxes/${mailbox}/`;
+    originals.set(
+      prefix + id,
+      `From: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\n\r\n${bodyText}`,
+    );
+    await indexMail(mailDatabase(env.DB, mailbox), {
+      id,
+      folder,
+      from,
+      to,
+      subject,
+      bodyText,
+      timestamp,
+      messageIds,
+      initialArchived,
+      unread: false,
+    });
+    return id;
+  };
+  const references = ["<shared-mcp-thread@example.test>"];
+  const incoming = await seed(shared, "shared", 10, references);
+  const reply = await seed(shared, "reply", 20, references, "sent");
+  const extraId = await seed(extra, "extra", 30);
+  const archived = await seed(extra, "archived", 40, [], "inbox", true);
+  const hidden = await seed(unassigned, "unassigned", 50, references);
+  const personal = await seed("personal", "personal", 60, references);
+  const missing = `0-0000000000001-${crypto.randomUUID()}.eml`;
+  sqlite
+    .query("INSERT INTO mailbox_grants VALUES (?, 'personal', 1, 0, 0)")
+    .run(first.accountId);
+  await changeGrant(second, shared);
+  const ownerToken = (await connect([mailReadScope])).access_token;
+  const secondToken = (await connect([mailReadScope], second.cookie))
+    .access_token;
+  const firstToken = (
+    await connect(
+      [mailReadScope, contactsReadScope, mailSendScope, mailTriageScope],
+      first.cookie,
+    )
+  ).access_token;
+  const withoutMail = (await connect(undefined, first.cookie)).access_token;
+  const mailTools = ["get_mail_message", "get_mail_thread", "search_mail"];
+  for (const token of [ownerToken, firstToken, secondToken])
+    expect(await names(token)).toEqual(mailTools);
+  for (const name of mailTools)
+    expect(await names(withoutMail)).not.toContain(name);
+  expect((await useTool(withoutMail, "search_mail")).error).toBeDefined();
+
+  const tool = async (token: string, name: string, args: object) => {
+    const { result, error } = await useTool(token, name, args);
+    expect(error).toBeUndefined();
+    expect(result?.isError, JSON.stringify(result?.content)).toBeFalsy();
+    return result?.structuredContent;
+  };
+  const search = (token: string, filters: object = {}) =>
+    tool(token, "search_mail", filters) as Promise<{
+      conversations: { matchingMessageId: string; unreadCount: number }[];
+      nextCursor: string | null;
+      indexCoverage: string;
+    }>;
+  const matches = async (token: string, filters?: object) =>
+    (await search(token, filters)).conversations.map(
+      ({ matchingMessageId }) => matchingMessageId,
+    );
+  const thread = (token: string, messageId: string, page: object = {}) =>
+    tool(token, "get_mail_thread", { messageId, ...page }) as Promise<{
+      messages: { id: string; unread: boolean }[];
+      nextCursor: string | null;
+    }>;
+  const failure = async (
+    name: string,
+    args: object,
+    message = "Mail message not found.",
+  ) => {
+    const { result, error } = await useTool(firstToken, name, args);
+    expect(error).toBeUndefined();
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: message }],
+    });
+  };
+  const emptySearch = {
+    conversations: [],
+    nextCursor: null,
+    indexCoverage: "complete",
+  };
+  expect(await search(firstToken)).toEqual(emptySearch);
+  for (const name of ["get_mail_message", "get_mail_thread"])
+    await failure(name, { messageId: incoming });
+
+  await changeGrant(first, shared);
+  await changeGrant(first, extra);
+  expect(await matches(firstToken, { subject: "extra MCP" })).toEqual([
+    extraId,
+  ]);
+  const filter = { subject: "fixture MCP", body: "HARBOUR proposal", limit: 1 };
+  const firstPage = await search(firstToken, filter);
+  expect(firstPage).toMatchObject({
+    conversations: [
+      {
+        matchingMessageId: archived,
+        excerpt: expect.stringContaining("harbour proposal"),
+      },
+    ],
+    nextCursor: expect.any(String),
+    indexCoverage: "incomplete",
+  });
+  const secondPage = await search(firstToken, {
+    ...filter,
+    cursor: firstPage.nextCursor,
+  });
+  expect(secondPage.conversations).toMatchObject([
+    { matchingMessageId: extraId },
+  ]);
+  expect(
+    await search(firstToken, { ...filter, cursor: secondPage.nextCursor }),
+  ).toMatchObject({
+    conversations: [{ matchingMessageId: reply, unreadCount: 1 }],
+    nextCursor: null,
+  });
+  expect(await matches(secondToken, filter)).toEqual([reply]);
+  expect(await matches(firstToken, { view: "inbox" })).toEqual([
+    extraId,
+    reply,
+  ]);
+  expect(await matches(firstToken, { view: "archive" })).toEqual([archived]);
+  expect(await matches(firstToken, { view: "sent" })).toEqual([reply]);
+  expect(await matches(ownerToken, { view: "inbox" })).toEqual([]);
+  expect(await matches(ownerToken, { view: "noise" })).toContain(hidden);
+  await failure(
+    "search_mail",
+    { view: "noise" },
+    "The Noise view is owner-only.",
+  );
+  for (const field of ["personIds", "companyIds"])
+    await failure(
+      "search_mail",
+      { [field]: [crypto.randomUUID()] },
+      "Filtering by contact ID is owner-only.",
+    );
+  for (const name of ["get_mail_message", "get_mail_thread"])
+    for (const messageId of [hidden, personal, missing])
+      await failure(name, { messageId });
+  expect(get).not.toHaveBeenCalled();
+  expect(
+    await tool(firstToken, "get_mail_message", { messageId: incoming }),
+  ).toMatchObject({
+    message: {
+      id: incoming,
+      unread: true,
+      text: "The harbour proposal for shared.\n",
+      url: new URL(mailMessageLink(incoming), origin).href,
+    },
+  });
+  const threadPage = await thread(firstToken, reply, { limit: 1 });
+  expect(threadPage).toMatchObject({
+    messages: [{ id: incoming, unread: true }],
+    latestIncomingId: incoming,
+    nextCursor: expect.any(String),
+  });
+  expect(
+    await thread(firstToken, reply, { cursor: threadPage.nextCursor }),
+  ).toMatchObject({
+    messages: [{ id: reply, unread: false }],
+    nextCursor: null,
+  });
+  expect(sqlite.query("SELECT * FROM mail_reader_status").all()).toEqual([]);
+  expect(
+    (
+      await api(first.cookie, inboxReadApi(incoming), "PATCH", {
+        unread: false,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    await search(firstToken, { view: "inbox", status: "read" }),
+  ).toMatchObject({
+    conversations: [{ matchingMessageId: reply, unreadCount: 0 }],
+  });
+  expect(
+    await matches(firstToken, { view: "inbox", status: "unread" }),
+  ).toEqual([extraId]);
+  expect(
+    await search(secondToken, { view: "inbox", status: "unread" }),
+  ).toMatchObject({
+    conversations: [{ matchingMessageId: reply, unreadCount: 1 }],
+  });
+  expect((await thread(firstToken, incoming)).messages[0]?.unread).toBe(false);
+  expect((await thread(secondToken, incoming)).messages[0]?.unread).toBe(true);
+  expect(
+    await tool(firstToken, "get_mail_message", { messageId: incoming }),
+  ).toMatchObject({
+    message: { unread: false },
+  });
+  expect(
+    await tool(ownerToken, "get_mail_message", { messageId: personal }),
+  ).toMatchObject({
+    message: { id: personal, unread: false },
+  });
+
+  get.mockClear();
+  await changeGrant(first, shared, "DELETE");
+  expect(await matches(firstToken)).toEqual([archived, extraId]);
+  expect(await matches(secondToken)).toEqual([reply]);
+  for (const name of ["get_mail_message", "get_mail_thread"])
+    await failure(name, { messageId: incoming });
+  expect(get).not.toHaveBeenCalled();
+  await changeGrant(first, extra, "DELETE");
+  expect(await search(firstToken)).toEqual(emptySearch);
+}, 20_000);
 
 it("scopes shared mail, unread state, and existing connections to each reader's current grant", async () => {
   using sqlite = new Database(":memory:");
