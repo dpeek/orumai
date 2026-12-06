@@ -42,6 +42,22 @@ const file = (id: string, name: string, createdAt: number): StoredFile => ({
   tagIds: [],
 });
 
+const taskFixture = (title: string, updatedAt = 1): Task => ({
+  id: crypto.randomUUID(),
+  revision: crypto.randomUUID(),
+  title,
+  description: "",
+  status: "completed",
+  assignee: null,
+  author: "owner",
+  createdAt: 1,
+  updatedAt,
+  priority: null,
+  dueOn: null,
+  tagIds: [],
+  latestRun: null,
+});
+
 it("replicates only changed metadata and applies tag removal alongside its file changes", () => {
   const tag = { id: crypto.randomUUID(), name: "Archive" };
   const removedTag = { id: crypto.randomUUID(), name: "Draft" };
@@ -99,7 +115,6 @@ it("replaces cold Files search with the replica and ignores late work", () => {
   const unavailable = Search.Message.Loaded({
     request: cold.request!,
     response: null,
-    excludeFiles: false,
   });
   const failed = Search.update(cold, unavailable).model;
   expect(failed.failed).toBe(true);
@@ -167,7 +182,6 @@ it("retains local All matches through failure, retry, and replica changes", () =
     Search.Message.Loaded({
       request: cold.request!,
       response: null,
-      excludeFiles: false,
     }),
   ).model;
   expect(failed.failed).toBe(true);
@@ -178,7 +192,6 @@ it("retains local All matches through failure, retry, and replica changes", () =
   const loaded = Search.Message.Loaded({
     request: retried.model.request!,
     response: { results: [task], mailIncomplete: true },
-    excludeFiles: true,
   });
   const complete = Search.update(retried.model, loaded).model;
   expect(Search.resultsFor(complete).map(({ id }) => id)).toEqual([
@@ -244,7 +257,6 @@ it("fills out non-file results when a cold response was capped by files", () => 
       })),
       mailIncomplete: false,
     },
-    excludeFiles: false,
   });
   const outcomes = [
     Search.receiveFileIndex(Search.update(cold, loaded).model, index, true),
@@ -264,7 +276,6 @@ it("fills out non-file results when a cold response was capped by files", () => 
       Search.Message.Loaded({
         request: outcome.model.request!,
         response: { results: [task], mailIncomplete: false },
-        excludeFiles: true,
       }),
     ).model;
     expect(Search.resultsFor(complete)).toHaveLength(searchLimit);
@@ -277,21 +288,7 @@ it("fills out non-file results when a cold response was capped by files", () => 
 });
 
 it("uses a complete Tasks snapshot for search and discards superseded HTTP replies", () => {
-  const task: Task = {
-    id: crypto.randomUUID(),
-    revision: crypto.randomUUID(),
-    title: "December reading list",
-    description: "",
-    status: "completed",
-    assignee: null,
-    author: "owner",
-    createdAt: 1,
-    updatedAt: 1,
-    priority: null,
-    dueOn: null,
-    tagIds: [],
-    latestRun: null,
-  };
+  const task = taskFixture("December reading list");
   const snapshot = { version: 1, tasks: [task], tags: [] };
   const selectTasks = Search.Message.SelectedType({ type: "tasks" });
   const query = Search.Message.Typed({ query: "December" });
@@ -319,7 +316,6 @@ it("uses a complete Tasks snapshot for search and discards superseded HTTP repli
   const loaded = Search.Message.Loaded({
     request: pending.request!,
     response,
-    excludeFiles: false,
   });
   expect(Search.resultsFor(Search.update(pending, loaded).model)).toEqual(
     response.results,
@@ -377,4 +373,236 @@ it("uses a complete Tasks snapshot for search and discards superseded HTTP repli
   expect(Search.receiveTaskSnapshot(deleted.model, snapshot, true).model).toBe(
     deleted.model,
   );
+});
+
+it("uses confirmed Tasks matches when All Search fails", () => {
+  const task = taskFixture("Backlog fixture reading list");
+  const warm = Search.receiveTaskSnapshot(
+    Search.init("owner"),
+    { version: 1, tasks: [task], tags: [] },
+    false,
+  ).model;
+  const pending = Search.update(
+    warm,
+    Search.Message.Typed({ query: "Backlog" }),
+  ).model;
+  const failed = Search.update(
+    pending,
+    Search.Message.Loaded({
+      request: pending.request!,
+      response: null,
+    }),
+  ).model;
+  expect(failed.failed).toBe(true);
+  expect(Search.resultsFor(failed).map(({ id }) => id)).toEqual([task.id]);
+});
+
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])("merges All with warmed Files %s and Tasks %s", (warmFiles, warmTasks) => {
+  const doc = file(crypto.randomUUID(), "Backlog notes", 1);
+  const task = taskFixture("Backlog reading list");
+  let model = Search.init("owner");
+  if (warmFiles)
+    model = Search.receiveFileIndex(
+      model,
+      { version: 1, files: [doc], tags: [] },
+      false,
+    ).model;
+  if (warmTasks)
+    model = Search.receiveTaskSnapshot(
+      model,
+      { version: 1, tasks: [task], tags: [] },
+      false,
+    ).model;
+  const pending = Search.update(
+    model,
+    Search.Message.Typed({ query: "Backlog" }),
+  ).model;
+  const request = pending.request!;
+  const http = Search.update(pending, Search.Message.Debounced({ request }));
+  expect(http.commands?.[0]?.args).toMatchObject({
+    excludeFiles: warmFiles,
+    excludeTasks: warmTasks,
+  });
+  const docResult = {
+    id: doc.id,
+    kind: "file",
+    title: doc.name,
+    timestamp: 1,
+  } as const;
+  const taskResult = {
+    id: task.id,
+    kind: "task",
+    title: task.title,
+    timestamp: 1,
+  } as const;
+  const mailResult = {
+    id: "0-0000000000001-00000000-0000-4000-8000-000000000001",
+    kind: "mail",
+    mailboxId: "personal",
+    title: "Backlog mail",
+    timestamp: 1,
+  } as const;
+  const loaded = Search.Message.Loaded({
+    request,
+    response: {
+      results: [
+        ...(warmFiles ? [] : [docResult]),
+        ...(warmTasks ? [] : [taskResult]),
+        mailResult,
+      ],
+      mailIncomplete: true,
+    },
+  });
+  const complete = Search.update(http.model, loaded).model;
+  expect(Search.resultsFor(complete)).toEqual([
+    docResult,
+    taskResult,
+    mailResult,
+  ]);
+  expect(complete.serverResponse?.mailIncomplete).toBe(true);
+  for (const switched of [Search.init(), Search.init("pilot")]) {
+    expect(Search.update(switched, loaded).model).toBe(switched);
+    expect(Search.resultsFor(switched)).toEqual([]);
+  }
+});
+
+it("repairs an All response capped by Tasks when a complete empty snapshot arrives", () => {
+  const doc = file(crypto.randomUUID(), "Backlog notes", 1);
+  const index = { version: 1, files: [doc], tags: [] };
+  const warm = Search.receiveFileIndex(
+    Search.init("owner"),
+    index,
+    false,
+  ).model;
+  const pending = Search.update(
+    warm,
+    Search.Message.Typed({ query: "Backlog" }),
+  ).model;
+  const loaded = Search.Message.Loaded({
+    request: pending.request!,
+    response: {
+      results: Array.from({ length: searchLimit }, () => ({
+        id: crypto.randomUUID(),
+        kind: "task",
+        title: "Backlog task",
+        timestamp: 2,
+      })),
+      mailIncomplete: true,
+    },
+  });
+  const empty = { version: 1, tasks: [], tags: [] };
+  const outcomes = [
+    Search.receiveTaskSnapshot(
+      Search.update(pending, loaded).model,
+      empty,
+      true,
+    ),
+    Search.update(
+      Search.receiveTaskSnapshot(pending, empty, true).model,
+      loaded,
+    ),
+  ];
+  for (const refill of outcomes) {
+    expect(refill.commands?.[0]?.args).toMatchObject({
+      excludeFiles: true,
+      excludeTasks: true,
+    });
+    expect(Search.resultsFor(refill.model).map(({ id }) => id)).toEqual([
+      doc.id,
+    ]);
+    const failed = Search.update(
+      refill.model,
+      Search.Message.Loaded({
+        request: refill.model.request!,
+        response: null,
+      }),
+    ).model;
+    expect(failed.failed).toBe(true);
+    expect(failed.serverResponse?.mailIncomplete).toBe(true);
+    const retried = Search.update(failed, Search.Message.RetriedSearch());
+    expect(retried.commands?.[0]?.args).toMatchObject({
+      excludeFiles: true,
+      excludeTasks: true,
+    });
+    const changed = Search.receiveTaskSnapshot(
+      retried.model,
+      {
+        ...empty,
+        version: 2,
+        tasks: [taskFixture("Backlog renamed", 3)],
+      },
+      true,
+    );
+    expect(changed.commands).toBeUndefined();
+    expect(changed.model.request).toBe(retried.model.request);
+    expect(Search.resultsFor(changed.model).map(({ title }) => title)).toEqual([
+      "Backlog renamed",
+      doc.name,
+    ]);
+  }
+});
+
+it("finishes a tagged All query locally when the final replica arrives", () => {
+  const tag = { id: crypto.randomUUID(), name: "Backlog" };
+  const doc = { ...file(crypto.randomUUID(), "Notes", 2), tagIds: [tag.id] };
+  const task = { ...taskFixture("Reading list"), tagIds: [tag.id] };
+  const warmTasks = Search.receiveTaskSnapshot(
+    Search.init("pilot"),
+    { version: 1, tasks: [task], tags: [tag] },
+    false,
+  ).model;
+  const pending = Search.update(
+    {
+      ...warmTasks,
+      filters: { ...warmTasks.filters, tagIds: [tag.id] },
+    },
+    Search.Message.Opened(),
+  );
+  expect(pending.commands?.[0]?.args).toMatchObject({
+    excludeFiles: false,
+    excludeTasks: true,
+    filters: { query: "", tagIds: [tag.id] },
+  });
+  const index = { version: 1, files: [doc], tags: [tag] };
+  const complete = Search.receiveFileIndex(pending.model, index, true);
+  expect(complete.commands).toEqual([]);
+  expect(Search.resultsFor(complete.model).map(({ id }) => id)).toEqual([
+    doc.id,
+    task.id,
+  ]);
+  expect(complete.model.request).toBeNull();
+  expect(complete.model.tagsRequest).toBeNull();
+  expect(
+    Search.update(
+      complete.model,
+      Search.Message.Loaded({
+        request: pending.model.request!,
+        response: null,
+      }),
+    ).model,
+  ).toBe(complete.model);
+
+  const noMail = Search.update(
+    {
+      ...complete.model,
+      mailAvailable: false,
+      filters: { ...complete.model.filters, tagIds: [] },
+    },
+    Search.Message.Typed({ query: "Reading" }),
+  );
+  expect(noMail.commands).toEqual([]);
+  const deleted = Search.receiveTaskSnapshot(
+    noMail.model,
+    { version: 2, tasks: [], tags: [tag] },
+    true,
+  );
+  expect(deleted.commands).toEqual([]);
+  expect(Search.resultsFor(deleted.model)).toEqual([]);
+  expect(deleted.model.request).toBeNull();
+  expect(deleted.model.failed).toBe(false);
 });

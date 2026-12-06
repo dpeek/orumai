@@ -4,6 +4,7 @@ import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
   rankSearchResults,
   searchExcludeFilesParam,
+  searchExcludeTasksParam,
   SearchFilters,
   searchLimit,
   searchWords,
@@ -81,7 +82,10 @@ const search = async (
   db: D1Database,
   account: string,
   { query, type, tagIds }: SearchFilters,
-  excludeFiles: boolean,
+  {
+    excludeFiles,
+    excludeTasks,
+  }: { excludeFiles: boolean; excludeTasks: boolean },
 ): Promise<typeof SearchResponse.Type> => {
   const words = searchWords(query);
   if (!words.length && !tagIds.length)
@@ -91,7 +95,7 @@ const search = async (
     (type === "all" && !excludeFiles) || type === "files"
       ? searchItems(db, account, "file", words, tagIds)
       : [],
-    type === "all" || type === "tasks"
+    (type === "all" && !excludeTasks) || type === "tasks"
       ? searchItems(db, account, "task", words, tagIds)
       : [],
     words.length && !tagIds.length && (type === "all" || type === "mail")
@@ -132,12 +136,10 @@ export const searchResponse = async (
     if (!Schema.is(SearchFilters)(filters))
       return reply({ error: "Invalid search filters" }, 400);
     return reply(
-      await search(
-        db,
-        session.subjectId,
-        filters,
-        params.get(searchExcludeFilesParam) === "1",
-      ),
+      await search(db, session.subjectId, filters, {
+        excludeFiles: params.get(searchExcludeFilesParam) === "1",
+        excludeTasks: params.get(searchExcludeTasksParam) === "1",
+      }),
     );
   } catch {
     return reply({ error: "Search is unavailable. Try again." }, 503);

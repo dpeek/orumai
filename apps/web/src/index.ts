@@ -1037,7 +1037,9 @@ const filesReplicaConsumer = (model: Model) =>
         : null;
 
 const searchesTasks = (model: Model) =>
-  model.page === "search" && model.search.filters.type === "tasks";
+  model.page === "search" &&
+  (model.search.filters.type === "all" ||
+    model.search.filters.type === "tasks");
 
 const usesTasksReplica = (model: Model) =>
   model.page === "tasks" ||
@@ -1845,6 +1847,7 @@ const update = (
         inbox: { ...Inbox.init(true), compose: model.inbox.compose },
         search: {
           ...model.search,
+          mailAvailable: mailboxes.length > 0,
           serverResponse: null,
           request: null,
           filters: {

@@ -28,6 +28,7 @@ import {
   rankSearchResults,
   searchApi,
   searchExcludeFilesParam,
+  searchExcludeTasksParam,
   searchFileIndex,
   SearchFilters,
   searchLimit,
@@ -48,6 +49,7 @@ const RequestId = Schema.NullOr(Schema.String);
 
 export const Model = Schema.Struct({
   accountId: Schema.String,
+  mailAvailable: Schema.Boolean,
   filesIndex: Schema.NullOr(FileIndex),
   taskSnapshot: Schema.NullOr(TaskSnapshot),
   filters: SearchFilters,
@@ -63,6 +65,8 @@ type Model = typeof Model.Type;
 
 export const init = (accountId = ""): Model => ({
   accountId,
+  // Until mailbox access is known, HTTP can check it for a cold search.
+  mailAvailable: true,
   filesIndex: null,
   taskSnapshot: null,
   filters: { query: "", type: "all", tagIds: [] },
@@ -88,7 +92,6 @@ export const Message = defineMessageUnion({
   Loaded: {
     request: Schema.String,
     response: Schema.NullOr(SearchResponse),
-    excludeFiles: Schema.Boolean,
   },
   LoadedTags: { request: Schema.String, tags: Schema.NullOr(TagCatalog) },
   SessionExpired: { request: Schema.String },
@@ -122,15 +125,17 @@ const Load = Command.define("LoadSearchResults", {
     accountId: Schema.String,
     filters: SearchFilters,
     excludeFiles: Schema.Boolean,
+    excludeTasks: Schema.Boolean,
   },
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ request, accountId, filters, excludeFiles }) =>
+  execute: ({ request, accountId, filters, excludeFiles, excludeTasks }) =>
     Effect.tryPromise(async (signal) => {
       const params = new URLSearchParams({
         q: filters.query,
         type: filters.type,
       });
       if (excludeFiles) params.set(searchExcludeFilesParam, "1");
+      if (excludeTasks) params.set(searchExcludeTasksParam, "1");
       for (const id of filters.tagIds) params.append("tag", id);
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
@@ -142,15 +147,12 @@ const Load = Command.define("LoadSearchResults", {
       if (!response.ok) throw new Error("Search failed");
       return Message.Loaded({
         request,
-        excludeFiles,
         response: Schema.decodeUnknownSync(SearchResponse)(
           await response.json(),
         ),
       });
     }).pipe(
-      Effect.orElseSucceed(() =>
-        Message.Loaded({ request, response: null, excludeFiles }),
-      ),
+      Effect.orElseSucceed(() => Message.Loaded({ request, response: null })),
     ),
 });
 
@@ -185,24 +187,45 @@ const localFileIndex = (model: Model) =>
     : null;
 
 const localTaskSnapshot = (model: Model) =>
-  model.filters.type === "tasks" ? model.taskSnapshot : null;
+  model.filters.type === "all" || model.filters.type === "tasks"
+    ? model.taskSnapshot
+    : null;
 
 const localTags = (model: Model) =>
-  localTaskSnapshot(model)?.tags ?? localFileIndex(model)?.tags ?? null;
+  localFileIndex(model)?.tags ?? localTaskSnapshot(model)?.tags ?? null;
+
+const remoteKinds = (model: Model): SearchResult["kind"][] => {
+  const { type, tagIds } = model.filters;
+  const kinds: SearchResult["kind"][] = [];
+  if ((type === "all" || type === "files") && !model.filesIndex)
+    kinds.push("file");
+  if ((type === "all" || type === "tasks") && !model.taskSnapshot)
+    kinds.push("task");
+  if (
+    (type === "all" || type === "mail") &&
+    model.mailAvailable &&
+    !tagIds.length
+  )
+    kinds.push("mail");
+  return kinds;
+};
 
 export const resultsFor = (model: Model) => {
-  const snapshot = localTaskSnapshot(model);
-  if (snapshot) return searchTaskSnapshot(snapshot, model.filters).results;
-  const server = model.serverResponse?.results ?? [];
+  const { filters } = model;
   const index = localFileIndex(model);
-  if (!index) return server;
-  const { results } = searchFileIndex(index, model.filters);
-  return model.filters.type === "all"
-    ? rankSearchResults([
-        ...results,
-        ...server.filter(({ kind }) => kind !== "file"),
-      ])
-    : results;
+  const snapshot = localTaskSnapshot(model);
+  const remote = model.serverResponse?.results ?? [];
+  const files = index
+    ? searchFileIndex(index, filters).results
+    : remote.filter(({ kind }) => kind === "file");
+  const tasks = snapshot
+    ? searchTaskSnapshot(snapshot, filters).results
+    : remote.filter(({ kind }) => kind === "task");
+  return rankSearchResults([
+    ...files,
+    ...tasks,
+    ...remote.filter(({ kind }) => kind === "mail"),
+  ]);
 };
 
 const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
@@ -219,37 +242,57 @@ const loadResults = (model: Model, request: string) =>
     filters: model.filters,
     accountId: model.accountId,
     excludeFiles: model.filters.type === "all" && model.filesIndex !== null,
+    excludeTasks: model.filters.type === "all" && model.taskSnapshot !== null,
   });
 
-// A full combined response containing Files may have cut off Tasks or Mail.
-const needsNonFileSearch = (response: typeof SearchResponse.Type | null) =>
-  response?.results.length === searchLimit &&
-  response.results.some(({ kind }) => kind === "file");
-
-const runSearch = (
+const requestResults = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
-  const tags = localTags(model);
-  const filters = tags ? availableTags(model.filters, tags) : model.filters;
   const request =
-    requested(filters) && (tags === null || filters.type === "all")
+    requested(model.filters) && remoteKinds(model).length
       ? crypto.randomUUID()
       : null;
-  const next = {
-    ...model,
-    filters,
-    request,
-    tagsRequest: tags ? null : model.tagsRequest,
-    serverResponse: null,
-    failed: false,
-  };
   return {
-    model: next,
+    model: { ...model, request, failed: false },
     commands: request
-      ? [debounce ? Debounce({ request }) : loadResults(next, request)]
+      ? [debounce ? Debounce({ request }) : loadResults(model, request)]
       : [],
   };
+};
+
+const runSearch = (model: Model, debounce = false) => {
+  const tags = localTags(model);
+  return requestResults(
+    {
+      ...model,
+      filters: tags ? availableTags(model.filters, tags) : model.filters,
+      tagsRequest: tags ? null : model.tagsRequest,
+      serverResponse: null,
+    },
+    debounce,
+  );
+};
+
+const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
+  const response = model.serverResponse;
+  if (response?.results.length !== searchLimit) return { model };
+  const kinds = remoteKinds(model);
+  // Replaced rows may have occupied slots needed by the remaining sources.
+  const results = response.results.filter(({ kind }) => kinds.includes(kind));
+  return results.length < searchLimit
+    ? requestResults({ ...model, serverResponse: { ...response, results } })
+    : { model };
+};
+
+const reconcileIndex = (model: Model): Update.Return<Model, Message> => {
+  const tags = localTags(model);
+  if (!tags) return { model };
+  const filters = availableTags(model.filters, tags);
+  const next = { ...model, filters, tagsRequest: null };
+  return filters !== model.filters || !remoteKinds(next).length
+    ? runSearch(next)
+    : refillRemoteResults(next);
 };
 
 const requestTags = (model: Model) => {
@@ -269,7 +312,7 @@ export const receiveTaskSnapshot = (
   if (model.taskSnapshot && model.taskSnapshot.version >= snapshot.version)
     return { model };
   const next = { ...model, taskSnapshot: snapshot };
-  return searchActive ? runSearch(next) : { model: next };
+  return searchActive ? reconcileIndex(next) : { model: next };
 };
 
 export const receiveFileIndex = (
@@ -280,15 +323,7 @@ export const receiveFileIndex = (
   if (model.filesIndex && model.filesIndex.version >= index.version)
     return { model };
   const next = { ...model, filesIndex: index };
-  if (!searchActive) return { model: next };
-
-  const filters = availableTags(model.filters, index.tags);
-  const warm = { ...next, filters, tagsRequest: null };
-  if (filters !== model.filters || filters.type === "files")
-    return runSearch(warm);
-  if (!model.filesIndex && needsNonFileSearch(model.serverResponse))
-    return runSearch(warm);
-  return { model: warm };
+  return searchActive ? reconcileIndex(next) : { model: next };
 };
 
 const foldPopover = Update.foldChild({
@@ -348,7 +383,7 @@ export const update = (
       ]),
     ClearedTags: () =>
       runSearch({ ...model, filters: { ...model.filters, tagIds: [] } }),
-    RetriedSearch: () => runSearch(model),
+    RetriedSearch: () => requestResults(model),
     RequestedTags: () => requestTags(model),
     Debounced: ({ request }) =>
       request === model.request
@@ -357,22 +392,15 @@ export const update = (
             commands: [loadResults(model, request)],
           }
         : { model },
-    Loaded: ({ request, response, excludeFiles }) => {
+    Loaded: ({ request, response }) => {
       if (request !== model.request) return { model };
-      if (
-        !excludeFiles &&
-        localFileIndex(model) &&
-        needsNonFileSearch(response)
-      )
-        return runSearch(model);
-      return {
-        model: {
-          ...model,
-          request: null,
-          serverResponse: response,
-          failed: response === null,
-        },
+      const next = {
+        ...model,
+        request: null,
+        serverResponse: response ?? model.serverResponse,
+        failed: response === null,
       };
+      return refillRemoteResults(next);
     },
     LoadedTags: ({ request, tags }) => {
       if (request !== model.tagsRequest) return { model };
@@ -401,6 +429,7 @@ const icons = {
   mail: mailIconPaths,
 };
 const labels = { file: "File", task: "Task", mail: "Mail" };
+const resultKinds = new Intl.ListFormat("en");
 const resultLink = (result: SearchResult) => {
   switch (result.kind) {
     case "file":
@@ -503,20 +532,23 @@ const tagsFilter = <ParentMessage>(
 
 const searchResults = <ParentMessage>(
   model: Model,
-  canReadMail: boolean,
   retry: ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const results = resultsFor(model);
-  const tags = localTags(model);
-  const partial = tags !== null && model.filters.type === "all";
+  const remaining = remoteKinds(model);
+  const failure = model.failed
+    ? `${resultKinds.format(remaining.map((kind) => labels[kind]))} results are unavailable.`
+    : null;
   const status = !requested(model.filters)
     ? "Enter a search term or select tags."
     : model.request
       ? "Searching…"
       : model.filters.type === "mail" && model.filters.tagIds.length
         ? "Clear the tag filter to search Mail."
-        : !results.length && (model.serverResponse || (tags && !partial))
+        : !results.length &&
+            !model.failed &&
+            (model.serverResponse || !remaining.length)
           ? "No results found."
           : null;
   return h.div(
@@ -541,16 +573,10 @@ const searchResults = <ParentMessage>(
             : h.empty,
           alert(
             {
-              message: model.failed
-                ? partial
-                  ? !canReadMail || model.filters.tagIds.length
-                    ? "Task results are unavailable."
-                    : "Task and Mail results are unavailable."
-                  : "Search is unavailable."
-                : null,
+              message: failure,
               severity: "error",
               announcement: "alert",
-              action: model.failed ? retryButton(retry, h) : undefined,
+              action: failure ? retryButton(retry, h) : undefined,
             },
             h,
           ),
@@ -643,14 +669,7 @@ export const view = <ParentMessage>(
       ),
       list: h.div(
         [h.Class("workspace-list")],
-        [
-          searchResults(
-            model,
-            canReadMail,
-            toParent(Message.RetriedSearch()),
-            h,
-          ),
-        ],
+        [searchResults(model, toParent(Message.RetriedSearch()), h)],
       ),
     },
     h,

@@ -10,6 +10,7 @@ import {
   rankSearchResults,
   searchApi,
   searchExcludeFilesParam,
+  searchExcludeTasksParam,
   searchFileIndex,
   searchLimit,
   searchTaskSnapshot,
@@ -178,6 +179,21 @@ it("searches scoped titles and the newest matching message per owned conversatio
   expect(ids(await search(`q=atlas&type=files&${excludeFiles}`))).toEqual([
     filename,
   ]);
+  const excludeTasks = `${searchExcludeTasksParam}=1`;
+  expect(await search(`q=atlas+PROJECT&${excludeTasks}`)).toEqual({
+    ...all,
+    results: all.results.filter(({ kind }) => kind !== "task"),
+  });
+  expect(
+    await search(`q=atlas+PROJECT&${excludeFiles}&${excludeTasks}`),
+  ).toEqual({
+    ...all,
+    results: all.results.filter(({ kind }) => kind === "mail"),
+  });
+  expect(ids(await search(`q=atlas&type=tasks&${excludeTasks}`))).toEqual([
+    completed,
+    canceled,
+  ]);
   sqlite.exec(
     "INSERT INTO mail_index_scans (mailbox_id, folder, scanned_at, ready) VALUES ('work', 'inbox:list-mail', 1, 1)",
   );
@@ -188,6 +204,10 @@ it("searches scoped titles and the newest matching message per owned conversatio
   });
   expect(await search(`tag=${red}&tag=${blue}&${excludeFiles}`)).toMatchObject({
     results: [{ id: completed }],
+    mailIncomplete: false,
+  });
+  expect(await search(`tag=${red}&tag=${blue}&${excludeTasks}`)).toMatchObject({
+    results: [{ id: doc }, { id: filename }],
     mailIncomplete: false,
   });
   expect(
@@ -216,9 +236,18 @@ it("searches scoped titles and the newest matching message per owned conversatio
   expect(ids(await search(`q=atlas&${excludeFiles}`, pilot))).toEqual([
     pilotTask,
   ]);
+  expect(ids(await search(`q=atlas&${excludeTasks}`, pilot))).toEqual([
+    pilotFile,
+  ]);
+  expect(
+    await search(`q=atlas&${excludeFiles}&${excludeTasks}`, pilot),
+  ).toEqual({
+    results: [],
+    mailIncomplete: false,
+  });
 
   for (const path of [
-    `${searchApi}?q=atlas&${excludeFiles}`,
+    `${searchApi}?q=atlas&${excludeFiles}&${excludeTasks}`,
     `${searchApi}?q=atlas&type=files`,
     tagsApi,
   ]) {
@@ -294,20 +323,40 @@ it("searches scoped titles and the newest matching message per owned conversatio
 
   sqlite.query("UPDATE items SET updated_at = 50 WHERE id = ?").run(completed);
   sqlite.query("UPDATE items SET updated_at = 220 WHERE id = ?").run(canceled);
+  sqlite
+    .query(
+      "UPDATE mail_index_messages SET timestamp = 50 WHERE mailbox_id = 'work'",
+    )
+    .run();
   const mixedIndex = await fileIndex(env.DB, "owner");
+  const mixedTasks = await taskIndex(env.DB, "owner");
   for (const query of ["Atlas Project", "Atlas"]) {
     const params = new URLSearchParams({ q: query });
     const combined = await search(params.toString());
-    const nonFiles = await search(`${params}&${excludeFiles}`);
-    const local = searchFileIndex(mixedIndex, {
-      query,
-      type: "all",
-      tagIds: [],
-    });
-    expect(rankSearchResults([...local.results, ...nonFiles.results])).toEqual(
-      combined.results,
-    );
-    expect(nonFiles.mailIncomplete).toBe(combined.mailIncomplete);
+    const filters = { query, type: "all", tagIds: [] } as const;
+    for (const [warmFiles, warmTasks] of [
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
+      const remote = await search(
+        `${params}${warmFiles ? "&" + excludeFiles : ""}${warmTasks ? "&" + excludeTasks : ""}`,
+      );
+      const files = warmFiles
+        ? searchFileIndex(mixedIndex, filters).results
+        : remote.results.filter(({ kind }) => kind === "file");
+      const tasks = warmTasks
+        ? searchTaskSnapshot(mixedTasks, filters).results
+        : remote.results.filter(({ kind }) => kind === "task");
+      expect(
+        rankSearchResults([
+          ...files,
+          ...tasks,
+          ...remote.results.filter(({ kind }) => kind === "mail"),
+        ]),
+      ).toEqual(combined.results);
+      expect(remote.mailIncomplete).toBe(combined.mailIncomplete);
+    }
     if (query === "Atlas Project") {
       expect(ids(combined)).toEqual([
         canceled,

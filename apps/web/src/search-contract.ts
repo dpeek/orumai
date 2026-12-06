@@ -9,6 +9,7 @@ import type { Task, TaskSnapshot } from "./tasks-contract.ts";
 export const searchPath = `${workspacePath}/search`;
 export const searchApi = "/api/search";
 export const searchExcludeFilesParam = "excludeFiles";
+export const searchExcludeTasksParam = "excludeTasks";
 export const searchLimit = 50;
 export const searchQueryLimit = 200;
 export const SearchType = Schema.Literals(["all", "files", "tasks", "mail"]);
