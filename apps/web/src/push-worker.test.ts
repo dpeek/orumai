@@ -1,5 +1,6 @@
 import { expect, it, vi } from "@effect/vitest";
 import { runInNewContext } from "node:vm";
+import { calendarEventPath, calendarPath } from "./calendar-contract.ts";
 import { mailMessagePage } from "./inbox-contract.ts";
 
 const source = await Bun.file(
@@ -8,6 +9,8 @@ const source = await Bun.file(
 const origin = "https://oneapp.example";
 const id = "0-0000000000001-00000000-0000-4000-8000-000000000001.eml";
 const href = new URL(mailMessagePage("all", id), origin).href;
+const eventPath = calendarEventPath("00000000-0000-4000-8000-000000000001");
+const eventHref = origin + eventPath;
 const setup = () => {
   const handlers = new Map<string, (event: any) => void>();
   const notifications = vi.fn(async () => {});
@@ -151,29 +154,89 @@ it("caches only the static offline page and leaves mail API requests alone", asy
   expect(worker.caches.match).toHaveBeenCalledWith("/offline.html");
 });
 
-it("opens the calendar from a private reminder using the same-origin calendar route", async () => {
+it("opens the event from a private Calendar reminder on a cold launch", async () => {
   const worker = setup();
   await worker.dispatch("push", {
     data: {
       json: () => ({
         type: "calendar",
         title: "Private event",
+        body: "Private location",
         tag: "calendar:event:time",
-        url: "https://example.com/app/calendar",
+        url: eventPath,
       }),
     },
   });
-  const url = `${origin}/app/calendar`;
+  const data = { type: "calendar", url: eventHref };
   expect(worker.notifications).toHaveBeenCalledWith(
     "Calendar reminder",
     expect.objectContaining({
       body: "Open Orumai to see your schedule.",
       tag: "calendar:event:time",
-      data: { url },
+      data,
     }),
   );
   await worker.dispatch("notificationclick", {
+    notification: { close() {}, data },
+  });
+  expect(worker.openWindow).toHaveBeenCalledWith(eventHref);
+});
+
+it("navigates and focuses an existing app window for a Calendar reminder", async () => {
+  const worker = setup();
+  const window = {
+    url: href,
+    focus: vi.fn(async () => {}),
+    navigate: vi.fn(async (_url: string) => window),
+  };
+  worker.windows.push(window);
+  await worker.dispatch("notificationclick", {
+    notification: {
+      close() {},
+      data: { type: "calendar", url: eventHref },
+    },
+  });
+  expect(window.navigate).toHaveBeenCalledExactlyOnceWith(eventHref);
+  expect(window.focus).toHaveBeenCalledTimes(1);
+  expect(worker.openWindow).not.toHaveBeenCalled();
+});
+
+it.each([
+  undefined,
+  calendarPath,
+  `${calendarPath}/event/not-an-id`,
+  `${eventPath}/`,
+  `${eventPath}?date=2030-01-01`,
+  `${eventPath}#details`,
+  `${eventPath}?`,
+  `${eventPath}#`,
+  `${calendarPath}/../${eventPath.slice("/app/".length)}`,
+  `https://example.com${eventPath}`,
+  href,
+])(
+  "falls back to Calendar for an older or invalid reminder destination: %s",
+  async (url) => {
+    const worker = setup();
+    const fallback = origin + calendarPath;
+    await worker.dispatch("push", {
+      data: { json: () => ({ type: "calendar", url }) },
+    });
+    expect(worker.notifications).toHaveBeenCalledWith(
+      "Calendar reminder",
+      expect.objectContaining({ data: { type: "calendar", url: fallback } }),
+    );
+    await worker.dispatch("notificationclick", {
+      notification: { close() {}, data: { type: "calendar", url } },
+    });
+    expect(worker.openWindow).toHaveBeenCalledWith(fallback);
+  },
+);
+
+it("opens Calendar from a displayed legacy reminder with only its generic URL", async () => {
+  const worker = setup();
+  const url = origin + calendarPath;
+  await worker.dispatch("notificationclick", {
     notification: { close() {}, data: { url } },
   });
-  expect(worker.openWindow).toHaveBeenCalledWith(url);
+  expect(worker.openWindow).toHaveBeenCalledExactlyOnceWith(url);
 });

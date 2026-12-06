@@ -165,21 +165,24 @@ export const view = <Parent>(
     unconfigured: "Notifications are not available on this deployment yet.",
     blocked:
       "Notifications are blocked. Allow them in your device or browser notification settings, then check again.",
-    on: "New mail alerts are enabled on this device. Message contents stay private. Signing out or an expired session stops alerts.",
-    off: "Get a notification when new mail arrives, even when Orumai is closed. Message contents stay private.",
+    on: "Alerts are enabled on this device. Mail and event details stay private. Signing out or an expired session stops alerts.",
+    off: "Get alerts even when Orumai is closed. Mail and event details stay private.",
   };
   return h.section(
-    [h.Class("settings-section"), h.AriaLabel("Mail notifications")],
+    [h.Class("settings-section"), h.AriaLabel("Device notifications")],
     [
       itemGroup(
         [
           item(
             {
-              key: "mail-push",
-              title: "New mail",
-              description: h.p(
-                [h.Role("status")],
-                [descriptions[model.status]],
+              key: "device-push",
+              title: "New mail and Calendar reminders",
+              description: h.div(
+                [],
+                [
+                  h.p([h.Role("status")], [descriptions[model.status]]),
+                  h.p([], ["Choose reminders on individual Calendar events."]),
+                ],
               ),
               action:
                 model.status === "off"

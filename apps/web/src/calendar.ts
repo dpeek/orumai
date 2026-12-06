@@ -140,6 +140,7 @@ export const Model = Schema.Struct({
   formReturnFocus: Schema.NullOr(Schema.String),
   deleteDialog: Dialog.Model,
   deleteError: Schema.NullOr(Schema.String),
+  eventUnavailable: Schema.Boolean,
   importing: Schema.NullOr(CalendarId),
   preview: Schema.NullOr(ImportState),
   error: Schema.NullOr(Schema.String),
@@ -203,6 +204,7 @@ export const initial = (): Model => {
     formReturnFocus: null,
     deleteDialog: Dialog.init({ id: deleteDialogId }),
     deleteError: null,
+    eventUnavailable: false,
     importing: null,
     preview: null,
     error: null,
@@ -354,7 +356,18 @@ const LoadWeek = Command.define("LoadCalendarWeek", {
     run(id, async (signal) => {
       const query = new URLSearchParams({ start, timeZone: zone });
       if (eventId) query.set("eventId", eventId);
-      const response = await request(signal, `${calendarApi}?${query}`);
+      const response = await request(signal, `${calendarApi}?${query}`).catch(
+        (error: unknown) => {
+          if (
+            !eventId ||
+            !(error instanceof CalendarRequestError) ||
+            error.status !== 404
+          )
+            throw error;
+          query.delete("eventId");
+          return request(signal, `${calendarApi}?${query}`);
+        },
+      );
       return Message.Loaded({
         request: id,
         week: Schema.decodeUnknownSync(CalendarWeek)(await response.json()),
@@ -640,6 +653,7 @@ const closedPanel = {
   ...closedForms,
   selected: null,
   deleteError: null,
+  eventUnavailable: false,
 } as const;
 
 const toFormDialogMessage = (message: typeof Dialog.Message.Type) =>
@@ -1315,12 +1329,15 @@ export const update = (
         if (request !== model.request?.id) return { model };
         const { focusedDate } = week;
         const event = eventId && week.events.find(({ id }) => id === eventId);
+        const eventUnavailable = Boolean(eventId && !(event && focusedDate));
         return {
           model: {
             ...model,
             week,
             calendars: week.calendars,
             request: null,
+            eventUnavailable,
+            ...(eventUnavailable ? { selected: null } : {}),
             ...(event && focusedDate
               ? {
                   date: focusedDate,
@@ -2625,6 +2642,14 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         : []),
       alert(
         { message: model.notice, severity: "success", announcement: "status" },
+        h,
+      ),
+      alert(
+        {
+          message: model.eventUnavailable ? "Event unavailable." : null,
+          severity: "info",
+          announcement: "status",
+        },
         h,
       ),
       ...(missing ? [h.p([h.Role("alert")], ["Calendar not found."])] : []),

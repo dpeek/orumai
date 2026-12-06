@@ -580,6 +580,15 @@ it("isolates Calendar reads and writes for the owner and an invited account", as
     const foreign = other.record;
     const revision = await checkWeek(cookie, record);
     const foreignRevision = await checkWeek(other.cookie, foreign);
+    const foreignLink = await call(
+      `${calendarApi}?start=2026-09-28&timeZone=UTC&eventId=${foreign.id}`,
+      undefined,
+      cookie,
+    );
+    expect(foreignLink.status).toBe(404);
+    expect(await foreignLink.json()).toEqual({
+      error: "This event is unavailable.",
+    });
     const exported = await call(
       exportPath(record.calendarId),
       undefined,

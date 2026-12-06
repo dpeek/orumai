@@ -36,19 +36,32 @@ self.addEventListener("fetch", (event) => {
     ),
   );
 });
-const destination = (value) => {
+const calendarPath = "/app/calendar";
+// Keep the event ID format in sync with CalendarEventId in calendar-contract.ts.
+const calendarEventPath =
+  /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+const destination = (value, calendar) => {
+  const origin = self.location.origin;
   try {
-    const url = new URL(value, self.location.origin);
-    if (
-      url.origin === self.location.origin &&
-      (url.pathname === "/app/calendar" ||
-        /^\/app\/mail\/all\/received\/[^/]+$/.test(url.pathname)) &&
-      !url.search &&
-      !url.hash
-    )
-      return url.href;
+    const url = new URL(value, origin);
+    if (url.origin === origin) {
+      if (calendar) {
+        const exact = origin + url.pathname;
+        if (
+          calendarEventPath.test(url.pathname) &&
+          (value === url.pathname || value === exact)
+        )
+          return exact;
+      } else if (
+        (url.pathname === calendarPath ||
+          /^\/app\/mail\/all\/received\/[^/]+$/.test(url.pathname)) &&
+        !url.search &&
+        !url.hash
+      )
+        return url.href;
+    }
   } catch {}
-  return new URL("/app/mail", self.location.origin).href;
+  return origin + (calendar ? calendarPath : "/app/mail");
 };
 self.addEventListener("push", (event) => {
   let payload = {};
@@ -70,14 +83,18 @@ self.addEventListener("push", (event) => {
             : calendar
               ? "oneapp-calendar"
               : "oneapp-new-mail",
-        data: { url: destination(calendar ? "/app/calendar" : payload?.url) },
+        data: {
+          url: destination(payload?.url, calendar),
+          ...(calendar ? { type: "calendar" } : {}),
+        },
       },
     ),
   );
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = destination(event.notification.data?.url);
+  const data = event.notification.data;
+  const url = destination(data?.url, data?.type === "calendar");
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({

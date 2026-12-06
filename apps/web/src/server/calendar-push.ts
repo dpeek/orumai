@@ -1,4 +1,7 @@
-import { calendarPath, calendarReminderMinutes } from "../calendar-contract.ts";
+import {
+  calendarEventPath,
+  calendarReminderMinutes,
+} from "../calendar-contract.ts";
 import {
   prepareWebPush,
   pushConfiguration,
@@ -92,7 +95,7 @@ export const deliverCalendarPush = async (
         {
           type: "calendar",
           tag: `calendar:${job.event_id}:${job.remind_at}`,
-          url: calendarPath,
+          url: calendarEventPath(job.event_id),
         },
         job.expires_at - now,
       );

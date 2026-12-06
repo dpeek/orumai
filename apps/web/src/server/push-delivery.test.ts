@@ -4,7 +4,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { generateVAPIDKeys } from "web-push";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
-import { defaultCalendarId } from "../calendar-contract.ts";
+import { calendarEventPath, defaultCalendarId } from "../calendar-contract.ts";
 import { mailMessagePage } from "../inbox-contract.ts";
 import { deliverCalendarPush } from "./calendar-push.ts";
 import { ensureDefaultCalendar, importCalendar } from "./calendar.ts";
@@ -431,36 +431,24 @@ it("replays an import without overwriting an edit or restoring a deleted event",
   ]);
 });
 
+const calendarEventId = "00000000-0000-4000-8000-000000000001";
 const scheduleCalendarEvent = (sqlite: Database, remindAt: number) =>
   sqlite
     .query(
       `INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision, remind_at, reminder_ends_at)
-     VALUES ('event', 'owner', ?, 'event@oneapp', 'Confidential event', 'rev', ?, ?)`,
+     VALUES (?, 'owner', ?, 'event@oneapp', 'Confidential event', 'rev', ?, ?)`,
     )
-    .run(defaultCalendarId, remindAt, remindAt + 10 * 60_000);
+    .run(calendarEventId, defaultCalendarId, remindAt, remindAt + 10 * 60_000);
 
 it("delivers private calendar reminders when due and once per device", async () => {
   using sqlite = new Database(":memory:");
   const store = await setup(sqlite);
   store.subscribe("second");
   scheduleCalendarEvent(sqlite, now + 60_000);
-  const send = vi.fn(async (_url: string, init: RequestInit) => {
-    const payload = JSON.parse(
-      ece
-        .decrypt(Buffer.from(init.body as Uint8Array), {
-          version: "aes128gcm",
-          privateKey: store.receiver,
-          authSecret: store.auth,
-        })
-        .toString(),
-    );
-    expect(payload).toEqual({
-      type: "calendar",
-      tag: `calendar:event:${now + 60_000}`,
-      url: "/app/calendar",
-    });
-    return new Response(null, { status: 201 });
-  });
+  const send = vi.fn(
+    async (_url: string, _init: RequestInit) =>
+      new Response(null, { status: 201 }),
+  );
   await deliverCalendarPush(store.env, send, now);
   expect(send).not.toHaveBeenCalled();
   await Promise.all([
@@ -469,6 +457,18 @@ it("delivers private calendar reminders when due and once per device", async () 
   ]);
   await deliverCalendarPush(store.env, send, now + 120_000);
   expect(send).toHaveBeenCalledTimes(2);
+  for (const [, init] of send.mock.calls) {
+    const payload = ece.decrypt(Buffer.from(init.body as Uint8Array), {
+      version: "aes128gcm",
+      privateKey: store.receiver,
+      authSecret: store.auth,
+    });
+    expect(JSON.parse(payload.toString())).toEqual({
+      type: "calendar",
+      tag: `calendar:${calendarEventId}:${now + 60_000}`,
+      url: calendarEventPath(calendarEventId),
+    });
+  }
 });
 
 it("retries a reminder and suppresses it after the event is rescheduled or the session is revoked", async () => {
@@ -487,9 +487,9 @@ it("retries a reminder and suppresses it after the event is rescheduled or the s
   expect(send).toHaveBeenCalledTimes(1);
   sqlite
     .query(
-      "UPDATE calendar_events SET remind_at = ?, reminder_ends_at = ? WHERE id = 'event'",
+      "UPDATE calendar_events SET remind_at = ?, reminder_ends_at = ? WHERE id = ?",
     )
-    .run(now + 180_000, now + 780_000);
+    .run(now + 180_000, now + 780_000, calendarEventId);
   await deliverCalendarPush(store.env, send, now + 120_000);
   expect(send).toHaveBeenCalledTimes(1);
   sqlite.exec(
