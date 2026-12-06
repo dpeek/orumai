@@ -17,10 +17,12 @@ import {
   Dialog,
   DropdownMenu,
   ellipsisIcon,
+  empty,
   item,
   ItemActionMenu,
   itemDisclosure,
   itemGroup,
+  mailIconPaths,
   marker,
   nativeSelect,
   navigationLinks,
@@ -31,6 +33,7 @@ import {
   spinner,
   timestamp,
   trashIconPaths,
+  visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
@@ -147,6 +150,14 @@ const mailboxLabels = {
   all: "All mail",
   archive: "Archive",
   trash: "Trash",
+} satisfies Record<MailboxView, string>;
+const emptyFolderTitles = {
+  inbox: "No inbox conversations",
+  noise: "No noise conversations",
+  sent: "No sent messages",
+  all: "No conversations yet",
+  archive: "No archived conversations",
+  trash: "Trash is empty",
 } satisfies Record<MailboxView, string>;
 const mailboxApiPaths = {
   inbox: conversationsApiPath,
@@ -3105,29 +3116,22 @@ const inboxPrioritySwitch = (selected: MailboxView, h: HtmlBuilder<Message>) =>
   );
 
 const listFailure = (message: string, h: HtmlBuilder<Message>) =>
-  h.div(
-    [h.Class("inbox-status")],
-    [
-      h.p([h.Role("alert")], [message]),
-      h.button([h.Type("button"), h.OnClick(Message.RetriedList())], ["Retry"]),
-    ],
-  );
-
-const filteredEmpty = (h: HtmlBuilder<Message>) =>
-  h.div(
-    [h.Class("inbox-status")],
-    [
-      h.p([h.Role("status")], ["No conversations match your filters."]),
-      button(
+  alert(
+    {
+      message,
+      severity: "error",
+      announcement: "alert",
+      action: button(
         {
           size: "sm",
           variant: "outline",
-          onClick: toFiltersMessage(Filters.Message.Cleared()),
-          children: ["Clear filters"],
+          onClick: Message.RetriedList(),
+          children: ["Retry"],
         },
         h,
       ),
-    ],
+    },
+    h,
   );
 
 const emptyTrashDialog = (model: Model, h: HtmlBuilder<Message>) => {
@@ -3190,6 +3194,19 @@ const listView = (model: Model, h: HtmlBuilder<Message>) => {
   const now = Date.now();
   const { list, listRequest, listError, folder, selected } = model;
   const visible = isListVisible(model);
+  const filtered =
+    supportsMailFilters(folder) && mailFilterCount(model.filters.selection) > 0;
+  const emptyTitle =
+    list &&
+    list.messages.length === 0 &&
+    list.cursor === null &&
+    !list.indexing &&
+    !listRequest &&
+    !listError
+      ? filtered
+        ? "No conversations match your filters"
+        : emptyFolderTitles[folder]
+      : null;
   return h.section(
     [
       h.Class("workspace-list inbox-list"),
@@ -3200,6 +3217,7 @@ const listView = (model: Model, h: HtmlBuilder<Message>) => {
       h.OnUnmount(Message.UnmountedList()),
     ],
     [
+      visuallyHiddenStatus(emptyTitle, h),
       h.div(
         [h.Key(folder), h.Class("workspace-results")],
         [
@@ -3217,24 +3235,27 @@ const listView = (model: Model, h: HtmlBuilder<Message>) => {
           ...(list === null
             ? []
             : [
-                list.messages.length === 0 &&
-                list.cursor === null &&
-                !list.indexing
-                  ? supportsMailFilters(folder) &&
-                    mailFilterCount(model.filters.selection)
-                    ? filteredEmpty(h)
-                    : h.p(
-                        [h.Class("inbox-status")],
-                        [
-                          folder === "trash"
-                            ? "Trash is empty."
-                            : folder === "archive"
-                              ? "No archived conversations."
-                              : isInboxView(folder)
-                                ? `No ${folder === "noise" ? "noise" : "signal"} conversations.`
-                                : "No messages yet.",
-                        ],
-                      )
+                emptyTitle
+                  ? empty(
+                      {
+                        title: emptyTitle,
+                        icon: outlineIcon(h, mailIconPaths),
+                        action: filtered
+                          ? button(
+                              {
+                                size: "sm",
+                                variant: "outline",
+                                onClick: toFiltersMessage(
+                                  Filters.Message.Cleared(),
+                                ),
+                                children: ["Clear filters"],
+                              },
+                              h,
+                            )
+                          : undefined,
+                      },
+                      h,
+                    )
                   : itemGroup(
                       list.messages.map((message) =>
                         messageItem(model, message, now, h),

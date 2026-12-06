@@ -420,6 +420,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .workspace-results > .workspace-list-skeleton,
+.inbox-list > .workspace-results > [data-slot="alert"],
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
@@ -435,6 +436,7 @@ orumai-vault-reader {
 
 .workspace-results > [data-slot="item-group"],
 .workspace-results > .workspace-list-skeleton,
+.inbox-list > .workspace-results > [data-slot="alert"],
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
@@ -1623,10 +1625,6 @@ button {
 .inbox-status {
   margin: 0;
   padding: var(--workspace-list-inset);
-}
-
-.inbox-status > [role="alert"] {
-  margin-block: 0 0.5rem;
 }
 
 .inbox-list {
