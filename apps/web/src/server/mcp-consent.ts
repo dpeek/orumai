@@ -13,6 +13,7 @@ import {
   tasksReadScope,
   tasksWriteScope,
 } from "../mcp-access-contract.ts";
+import { ownerId } from "./auth.ts";
 import {
   escapeHtml,
   readConnectionAccount,
@@ -47,7 +48,13 @@ export const renderMcpConsent = (
     ? ""
     : `<div><dt>Client</dt><dd>${escapeHtml(new URL(consent.clientId).hostname)}</dd></div>`;
   const permissions = consent.scopes
-    .map((scope) => `<li>${escapeHtml(scopeLabels.get(scope) ?? scope)}</li>`)
+    .map((scope) => {
+      const label =
+        scope === mailTriageScope && consent.subjectId !== ownerId
+          ? "Archive conversations or move them back to Inbox in shared mailboxes where you have Read and Manage shared mail access"
+          : (scopeLabels.get(scope) ?? scope);
+      return `<li>${escapeHtml(label)}</li>`;
+    })
     .join("");
 
   return renderConnectionPage({

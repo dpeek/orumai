@@ -385,7 +385,7 @@ it("reads only currently assigned mail through MCP with each reader's Inbox and 
   expect(await search(firstToken)).toEqual(emptySearch);
 }, 20_000);
 
-it("scopes shared mail, unread state, and existing connections to each reader's current grant", async () => {
+it("scopes shared mail, archive, unread state, and existing connections to each reader's current grant", async () => {
   using sqlite = new Database(":memory:");
   const raw = new Map<string, string>();
   const object = (key: string) => {
@@ -412,7 +412,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   });
   const sockets = new Map<string, ReturnType<typeof makeSocket>[]>();
   const lastSocket = (name: string) => sockets.get(name)!.at(-1)!;
-  const fixture = await setupWorker(sqlite, {
+  const fixture = await setupMcp(sqlite, {
     APP_ORIGIN: "http://localhost:1337",
     INBOX_SEND: { send } as unknown as SendEmail,
     INBOX_MESSAGES: {
@@ -450,9 +450,17 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       }),
     } as unknown as WorkerEnv["INBOX_UPDATES"],
   });
-  const { call, cookies, request, signIn, env, origin, awaitDeliveries } =
-    fixture;
-  const owner = cookies(await signIn(password));
+  const {
+    call,
+    connect,
+    request,
+    session: owner,
+    env,
+    origin,
+    awaitDeliveries,
+    names,
+    useTool,
+  } = fixture;
   expect(owner).toBeTruthy();
   const first = await signInReader(fixture, owner, "reader-one@example.test");
   const second = await signInReader(fixture, owner, "reader-two@example.test");
@@ -863,47 +871,145 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect((await archive(owner, personalId, false)).status).toBe(204);
   await awaitDeliveries();
 
+  const mailScopes = [mailReadScope, mailTriageScope];
+  const manager = (await connect([...mailScopes, mailSendScope], first.cookie))
+    .access_token;
+  const reader = (await connect(mailScopes, second.cookie)).access_token;
+  const readGrant = (await connect([mailReadScope], first.cookie)).access_token;
+  const ownerGrant = (await connect(mailScopes)).access_token;
+  const readTools = ["get_mail_message", "get_mail_thread", "search_mail"];
+  const archiveTool = "set_mail_archived";
+  expect(await names(manager)).toEqual([...readTools, archiveTool]);
+  expect(await names(reader)).toEqual(readTools);
+  expect(await names(readGrant)).toEqual(readTools);
+  expect(await names(ownerGrant)).toEqual([
+    ...readTools,
+    archiveTool,
+    "set_mail_read",
+  ]);
+  const mcpArchive = (
+    token: string,
+    latestIncomingId: string,
+    archived: boolean,
+  ) => useTool(token, archiveTool, { latestIncomingId, archived });
+  for (const token of [reader, readGrant])
+    expect((await mcpArchive(token, sharedId, true)).error).toBeDefined();
+  const archiveFailure = async (id: string, message: string) => {
+    const response = await mcpArchive(manager, id, true);
+    expect(response.error).toBeUndefined();
+    expect(response.result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: message }],
+    });
+  };
+  const forbidden = "Mail archive access is not allowed.";
+  const notFound = "Mail message not found.";
+  await archiveFailure(extraId, forbidden);
+  for (const id of [
+    unassignedId,
+    personalId,
+    `0-0000000000001-${crypto.randomUUID()}.eml`,
+  ])
+    await archiveFailure(id, notFound);
+
+  const sharedDb = mailDatabase(env.DB, shared);
+  const latest = (
+    await useTool(manager, "get_mail_thread", { messageId: sharedId })
+  ).result?.structuredContent as { latestIncomingId: string };
+  expect(latest.latestIncomingId).toBe(sharedId);
   const readers = [
     { cookie: first.cookie, socket: firstSocket, unread: false },
     { cookie: second.cookie, socket: secondSocket, unread: true },
     { cookie: owner, socket: ownerSocket, unread: true },
   ];
-  for (const archived of [true, false]) {
-    for (const { socket } of readers) socket.send.mockClear();
-    expect(
-      (
-        await archive(
-          first.cookie,
-          sharedId,
+  for (const setArchived of [
+    async (archived: boolean) => {
+      expect(
+        (
+          await archive(
+            first.cookie,
+            sharedId,
+            archived,
+            archived ? null : shared,
+          )
+        ).status,
+      ).toBe(204);
+      expect((await archive(first.cookie, sharedId, archived)).status).toBe(
+        204,
+      );
+    },
+    async (archived: boolean) => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await mcpArchive(
+          manager,
+          latest.latestIncomingId,
           archived,
-          archived ? null : shared,
-        )
-      ).status,
-    ).toBe(204);
-    expect((await archive(first.cookie, sharedId, archived)).status).toBe(204);
-    await awaitDeliveries();
-    for (const { cookie, socket, unread } of readers) {
-      expect(socket.send.mock.calls).toEqual([[inboxChanged]]);
-      expect(await read(cookie, conversationApi(sharedId))).toMatchObject({
-        archived,
-        messages: [{ id: sharedId, mailboxId: shared, unread }],
-      });
-      expect(
-        await subjects(cookie, mailboxUrl(archiveApiPath, shared)),
-      ).toEqual(archived ? ["Fixture Shared"] : []);
-      expect(
-        await subjects(
-          cookie,
-          mailboxUrl(
-            cookie === owner ? noiseApiPath : conversationsApiPath,
-            shared,
+        );
+        expect(response.error).toBeUndefined();
+        expect(response.result?.structuredContent).toEqual({
+          latestIncomingId: sharedId,
+          archived,
+          url: new URL(mailMessageLink(sharedId), origin).href,
+        });
+      }
+    },
+  ]) {
+    for (const archived of [true, false]) {
+      for (const { socket } of readers) socket.send.mockClear();
+      await setArchived(archived);
+      await awaitDeliveries();
+      for (const { cookie, socket, unread } of readers) {
+        expect(socket.send.mock.calls).toEqual([[inboxChanged]]);
+        expect(await read(cookie, conversationApi(sharedId))).toMatchObject({
+          archived,
+          messages: [{ id: sharedId, mailboxId: shared, unread }],
+        });
+        expect(
+          await subjects(cookie, mailboxUrl(archiveApiPath, shared)),
+        ).toEqual(archived ? ["Fixture Shared"] : []);
+        expect(
+          await subjects(
+            cookie,
+            mailboxUrl(
+              cookie === owner ? noiseApiPath : conversationsApiPath,
+              shared,
+            ),
           ),
-        ),
-      ).toEqual(archived ? [] : ["Fixture Shared"]);
+        ).toEqual(archived ? [] : ["Fixture Shared"]);
+      }
+      expect(
+        await subjects(first.cookie, mailboxUrl(conversationsApiPath, extra)),
+      ).toEqual(["Fixture Extra"]);
     }
+  }
+
+  for (const { socket } of readers) socket.send.mockClear();
+  await indexMail(mailDatabase(env.DB, extra), {
+    id: sharedId,
+    folder: "inbox",
+    from: "sender@example.test",
+    to: "inbox@example.test",
+    timestamp: 7,
+    subject: "Duplicate ID",
+    messageIds: [],
+  });
+  try {
+    await archiveFailure(
+      sharedId,
+      "Ambiguous mail message ID. It matches more than one readable mailbox.",
+    );
     expect(
-      await subjects(first.cookie, mailboxUrl(conversationsApiPath, extra)),
-    ).toEqual(["Fixture Extra"]);
+      (await read(owner, mailboxUrl(conversationApi(sharedId), shared)))
+        .archived,
+    ).toBe(false);
+    expect(
+      (await read(owner, mailboxUrl(conversationApi(sharedId), extra)))
+        .archived,
+    ).toBe(false);
+  } finally {
+    sqlite
+      .query("DELETE FROM mail_index_messages WHERE mailbox_id = ? AND id = ?")
+      .run(extra, sharedId);
   }
 
   const runBatch = env.DB.batch.bind(env.DB);
@@ -927,8 +1033,33 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     setManager.run(1, first.accountId, shared);
   }
 
+  for (const permission of ["can_read", "can_manage"]) {
+    const setPermission = sqlite.query(
+      `UPDATE mailbox_grants SET ${permission} = ? WHERE account_id = ? AND mailbox_id = ?`,
+    );
+    const revokeDuringMcpArchive = vi
+      .spyOn(env.DB, "batch")
+      .mockImplementationOnce(
+        async (statements: Parameters<typeof runBatch>[0]) => {
+          setPermission.run(0, first.accountId, shared);
+          return runBatch(statements);
+        },
+      );
+    try {
+      await archiveFailure(sharedId, forbidden);
+      expect(revokeDuringMcpArchive).toHaveBeenCalledOnce();
+      expect(await names(manager)).toEqual(readTools);
+      expect((await mcpArchive(manager, sharedId, true)).error).toBeDefined();
+      expect(await read(owner, conversationApi(sharedId))).toMatchObject({
+        archived: false,
+      });
+    } finally {
+      revokeDuringMcpArchive.mockRestore();
+      setPermission.run(1, first.accountId, shared);
+    }
+  }
+
   const replyId = `0-0000000000002-${crypto.randomUUID()}.eml`;
-  const sharedDb = mailDatabase(env.DB, shared);
   const replyDuringArchive = vi
     .spyOn(env.DB, "batch")
     .mockImplementationOnce(
@@ -955,6 +1086,13 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       archived: false,
       messages: [{ id: sharedId }, { id: replyId }],
     });
+    await archiveFailure(
+      sharedId,
+      "Mail triage conflict. Review the newest incoming message before retrying.",
+    );
+    await awaitDeliveries();
+    for (const { socket } of readers)
+      expect(socket.send).not.toHaveBeenCalled();
   } finally {
     replyDuringArchive.mockRestore();
     sqlite

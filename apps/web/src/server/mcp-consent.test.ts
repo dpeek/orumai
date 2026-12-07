@@ -14,7 +14,7 @@ import {
 import { renderMcpConsent } from "./mcp-consent.ts";
 
 it("escapes consent metadata and preserves the approval form", () => {
-  const html = renderMcpConsent({
+  const consent = {
     clientName: '<img src=x onerror="alert(1)">',
     clientId: "https://chatgpt.com/oauth/codex/client.json",
     registered: false,
@@ -37,7 +37,8 @@ it("escapes consent metadata and preserves the approval form", () => {
     action: "/oauth/mcp/authorize",
     loginPath: "/connect/mcp",
     csrf: 'token"&',
-  });
+  };
+  const html = renderMcpConsent(consent);
 
   expect(html).not.toContain("<img");
   expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
@@ -61,4 +62,14 @@ it("escapes consent metadata and preserves the approval form", () => {
   expect(html).toContain('name="decision" value="approve"');
   expect(html).toContain('name="decision" value="deny"');
   expect(html).toContain("127.0.0.1:55162");
+
+  const invited = renderMcpConsent({
+    ...consent,
+    subjectId: Schema.SubjectId.make("invited"),
+    scopes: [mailTriageScope],
+  });
+  expect(invited).toContain(
+    "Archive conversations or move them back to Inbox in shared mailboxes where you have Read and Manage shared mail access",
+  );
+  expect(invited).not.toContain("Mark mail read or unread");
 });

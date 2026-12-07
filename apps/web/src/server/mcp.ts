@@ -21,6 +21,7 @@ import {
   defaultMailboxId,
   indexedMessageMailbox,
   ownedMailboxIds,
+  readableMailboxes,
   requireMailbox,
   scopeMailStore,
 } from "./mailbox.ts";
@@ -29,7 +30,10 @@ import { registerContactTools } from "./mcp-contacts.ts";
 import { registerFileTools } from "./mcp-files.ts";
 import type { MailSenderBindings } from "./mail-delivery.ts";
 import { registerMailSendTools } from "./mcp-mail-send.ts";
-import { registerMailTriageTools } from "./mcp-mail-triage.ts";
+import {
+  registerMailArchiveTool,
+  registerMailReadStateTool,
+} from "./mcp-mail-triage.ts";
 import { registerMailTools } from "./mcp-mail.ts";
 import {
   defaultMcpScopes,
@@ -72,7 +76,7 @@ type McpEnv = Pick<
   | "INBOX_UPDATES"
 > &
   MailSenderBindings;
-const createServer = (
+const createServer = async (
   env: McpEnv,
   actor: WorkspaceActor,
   sql: SqlClient.SqlClient,
@@ -188,7 +192,8 @@ const createServer = (
   if (canReadContacts) registerContactTools(server, origin, db);
   if (actor.kind !== "oru" && scopes.includes(ReadMail))
     registerMailTools(server, env, ownerId, canReadContacts);
-  if (actor.kind === "owner" && ownerId === appOwnerId) {
+  const isOwner = actor.kind === "owner" && ownerId === appOwnerId;
+  if (isOwner) {
     const mailboxIds = () => ownedMailboxIds(db, ownerId);
     const ownedMailStore = async (messageId?: string) => {
       const { id } = await requireMailbox(db, defaultMailboxId, ownerId);
@@ -207,8 +212,15 @@ const createServer = (
         defer,
       );
     if (scopes.includes(TriageMail))
-      registerMailTriageTools(server, origin, ownedMailStore, defer);
+      registerMailReadStateTool(server, origin, ownedMailStore, defer);
   }
+  if (
+    actor.kind !== "oru" &&
+    scopes.includes(TriageMail) &&
+    (isOwner ||
+      (await readableMailboxes(db, ownerId)).some(({ canManage }) => canManage))
+  )
+    registerMailArchiveTool(server, env, ownerId, defer);
   if (actor.kind === "oru")
     registerTaskRunnerTools(server, actor, db, notifyItemChange);
   return server;

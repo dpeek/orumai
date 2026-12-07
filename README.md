@@ -501,7 +501,7 @@ Calendar requires an explicit `calendar:read` grant. Request it with `codex mcp 
 
 - `list_calendar_events` takes local `start` and `end` dates (YYYY-MM-DD, end exclusive, up to 31 days), an IANA `timeZone`, and an optional `calendarId`. It returns calendar IDs and names, overlapping event occurrences in chronological order, and a Calendar URL. All-day times are dates and timed values are UTC timestamps. Pass `nextOffset` as `offset` with the same filters to continue. `incomplete` indicates that some occurrences could not be expanded.
 
-Mail requires an explicit `mail:read` grant and uses the same personal mailbox as the web app. To search Mail and create or review tasks from the same connection, request these scopes and approve the new grant in your browser. Start a new Codex session after approval.
+Mail reads require an explicit `mail:read` grant and use the same mailbox access as the web app. Invited accounts can read their assigned shared mailboxes. To search Mail and create or review tasks from the same connection, request these scopes and approve the new grant in your browser. Start a new Codex session after approval.
 
 ```sh
 codex mcp login orumai --scopes mail:read,tasks:read,tasks:write
@@ -510,6 +510,10 @@ codex mcp login orumai --scopes mail:read,tasks:read,tasks:write
 - `search_mail` browses All Mail by default. Filter with `subject` words, an exact `participantEmail`, inclusive UTC dates in `onOrAfter` and `onOrBefore` (YYYY-MM-DD), a `view` (`all`, `inbox`, `archive`, `sent`, or `noise`), or conversation `status` (`all`, `read`, or `unread`). Each conversation is represented by its newest matching message, which may be an older reply. Search uses message metadata. An `incomplete` value in `indexCoverage` means results may omit mail still being indexed.
 - `get_mail_thread` takes a `messageId` and returns incoming and sent messages from oldest to newest. Both paged tools default to 10 results and allow up to 20. Pass `nextCursor` back as `cursor` with the same filters or message ID.
 - `get_mail_message` takes a `messageId` and returns plain text and attachment details. Check `textStatus` for `complete`, `truncated`, or `unavailable`. Mail reads preserve unread status. Add the message's `url` as a Markdown link in a task description to open that message in Orumai.
+
+Request `mail:triage` alongside `mail:read` to review and archive conversations. The owner can use `set_mail_archived` in their mailboxes and `set_mail_read` to change the read state of an incoming message. Invited accounts with **Read** and **Manage shared mail** on a shared mailbox can use `set_mail_archived` there. Personal remains private to the owner.
+
+- `set_mail_archived` takes the `latestIncomingId` from `search_mail` or `get_mail_thread` after you review the conversation. Set `archived` to `true` for **Mark done** or `false` for **Move to Inbox**. If a new incoming reply arrives, review the conversation again before retrying. If the ID matches more than one readable mailbox, the tool returns an ambiguity error. Archive changes preserve each reader’s unread state.
 
 Access tokens refresh automatically within the 30-day grant. Open **Settings → Clients** in the web app to revoke a grant.
 
