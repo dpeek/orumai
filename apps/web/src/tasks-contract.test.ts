@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   taskListPath,
   taskPath,
+  taskProjectPath,
   taskRouteFor,
   tasksPath,
   taskViewPath,
@@ -51,4 +52,22 @@ it("routes saved views and task details within a saved view", () => {
   });
   expect(taskRouteFor(`${view}/invalid`)).toBeNull();
   expect(taskRouteFor(`${view}/${id}/extra`)).toBeNull();
+});
+
+it("reopens a project or task detail using stable IDs", () => {
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const project = taskProjectPath(projectId);
+  expect(project).toBe(`/app/tasks/projects/${projectId}`);
+  expect(taskRouteFor(`${project}/`)).toEqual({
+    id: null,
+    list: null,
+    projectId,
+  });
+  expect(taskRouteFor(taskProjectPath(projectId, id))).toEqual({
+    id,
+    list: null,
+    projectId,
+  });
+  expect(taskRouteFor(`${project}/invalid`)).toBeNull();
+  expect(taskRouteFor(`${project}/${id}/extra`)).toBeNull();
 });

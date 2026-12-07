@@ -19,11 +19,14 @@ export const taskListPath = (list: TaskList) =>
 
 export const taskViewPath = (viewId: string, taskId?: string) =>
   `${tasksPath}/views/${viewId}${taskId ? `/${taskId}` : ""}`;
+export const taskProjectPath = (projectId: string, taskId?: string) =>
+  `${tasksPath}/projects/${projectId}${taskId ? `/${taskId}` : ""}`;
 
 export const TaskRoute = Schema.Struct({
   id: Schema.NullOr(ItemId),
   list: Schema.NullOr(TaskList),
   viewId: Schema.optionalKey(ItemId),
+  projectId: Schema.optionalKey(ItemId),
 });
 export const taskRouteFor = (
   pathname: string,
@@ -35,14 +38,20 @@ export const taskRouteFor = (
   const id = path.slice(tasksPath.length + 1);
   if (id === "in-review" || id === "complete") return { id: null, list: "all" };
   const isId = Schema.is(ItemId);
-  const [section, viewId, taskId, ...extra] = id.split("/");
+  const [section, collectionId, taskId, ...extra] = id.split("/");
   if (
-    section === "views" &&
-    isId(viewId) &&
+    (section === "views" || section === "projects") &&
+    isId(collectionId) &&
     (taskId === undefined || isId(taskId)) &&
     extra.length === 0
   )
-    return { id: taskId ?? null, list: null, viewId };
+    return {
+      id: taskId ?? null,
+      list: null,
+      ...(section === "views"
+        ? { viewId: collectionId }
+        : { projectId: collectionId }),
+    };
   return isId(id) ? { id, list: null } : null;
 };
 
@@ -63,6 +72,7 @@ export const TaskPriority = Schema.NullOr(Schema.Literals(taskPriorities));
 export const workspaceActorKinds = ["owner", "oru"] as const;
 const WorkspaceActorKind = Schema.Literals(workspaceActorKinds);
 export const TaskAssignee = Schema.NullOr(WorkspaceActorKind);
+export const TaskProjectId = Schema.NullOr(ItemId);
 
 // Actor kinds are identities within a workspace, keyed by the existing account ID.
 export type WorkspaceActor = {
@@ -105,11 +115,13 @@ export const TaskCreate = Schema.Struct({
   dueOn: Schema.optional(TaskFields.fields.dueOn),
   tagIds: Schema.optional(TaskFields.fields.tagIds),
   assignee: Schema.optionalKey(TaskAssignee),
+  projectId: Schema.optionalKey(TaskProjectId),
 });
 export const TaskUpdate = Schema.Struct({
   ...TaskFields.fields,
   revision: ItemId,
   assignee: Schema.optionalKey(TaskAssignee),
+  projectId: Schema.optionalKey(TaskProjectId),
 });
 export const TaskDelete = Schema.Struct({ revision: ItemId });
 export const Task = Schema.Struct({

@@ -932,7 +932,14 @@ const foldCreationMenu = Update.foldChild({
             }),
           );
         case "task":
-          return foldTasks(model, Tasks.Message.OpenedCreate());
+          return foldTasks(
+            model,
+            Tasks.Message.OpenedCreate(
+              model.page === "tasks" && model.tasks.projectId
+                ? { projectId: model.tasks.projectId }
+                : {},
+            ),
+          );
         case "document":
           return foldFiles(model, Files.Message.OpenedCreate());
         case "email":

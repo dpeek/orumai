@@ -83,6 +83,7 @@ export {
   taskChanges,
   taskRuns,
   taskViews,
+  taskProjects,
 } from "./task-tables.ts";
 export { fileChanges, fileObjects, files } from "./file-tables.ts";
 export { teams, teamMemberships } from "./team-tables.ts";

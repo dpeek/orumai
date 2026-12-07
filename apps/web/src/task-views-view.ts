@@ -2,6 +2,7 @@ import {
   alert,
   button,
   Dialog,
+  DropdownMenu,
   editIconPaths,
   field,
   input,
@@ -16,6 +17,66 @@ import type { HtmlBuilder } from "foldkit/html";
 import { taskTitleLimit, taskViewPath } from "./tasks-contract.ts";
 import * as Views from "./task-views.ts";
 import { type Message, toViewMessage } from "./tasks.ts";
+
+export const taskNavigationRow = <Action extends string>(
+  {
+    id,
+    name,
+    href,
+    current,
+    menu,
+    items,
+    actions,
+    toMenu,
+  }: {
+    id: string;
+    name: string;
+    href: string;
+    current: boolean;
+    menu: ItemActionMenu.Model;
+    items: readonly DropdownMenu.Item<Action>[];
+    actions: ReturnType<typeof ItemActionMenu.create<Action>>;
+    toMenu: (message: ItemActionMenu.Message) => Message;
+  },
+  h: HtmlBuilder<Message>,
+) =>
+  h.li(
+    [
+      h.Key(id),
+      h.Class("task-saved-view"),
+      ...ItemActionMenu.rowAttributes(id, toMenu, h),
+    ],
+    [
+      h.a(
+        [
+          ...ItemActionMenu.rowLinkAttributes(menu.id, id, items, toMenu, h),
+          h.Class(sidebarItemClassName(current)),
+          h.DataAttribute("slot", "navigation-link"),
+          h.Href(href),
+          h.Title(name),
+          ...(current ? [h.AriaCurrent("true")] : []),
+        ],
+        [h.span([h.Class("task-saved-view-name")], [name])],
+      ),
+      h.div(
+        [h.Class("task-saved-view-more")],
+        [
+          actions.view(
+            {
+              model: menu,
+              rowKey: id,
+              label: `More options for ${name}`,
+              items,
+              alwaysShowTrigger: true,
+              compactTrigger: true,
+              toParentMessage: toMenu,
+            },
+            h,
+          ),
+        ],
+      ),
+    ],
+  );
 
 export const createTaskViewButton = (
   model: Views.Model,
@@ -86,48 +147,18 @@ export const savedTaskViewItems = (
           destructive: true,
         },
       ] as const;
-      return h.li(
-        [
-          h.Key(id),
-          h.Class("task-saved-view"),
-          ...ItemActionMenu.rowAttributes(id, toMenu, h),
-        ],
-        [
-          h.a(
-            [
-              ...ItemActionMenu.rowLinkAttributes(
-                menu.id,
-                id,
-                items,
-                toMenu,
-                h,
-              ),
-              h.Class(sidebarItemClassName(current)),
-              h.DataAttribute("slot", "navigation-link"),
-              h.Href(taskViewPath(id)),
-              h.Title(name),
-              ...(current ? [h.AriaCurrent("true")] : []),
-            ],
-            [h.span([h.Class("task-saved-view-name")], [name])],
-          ),
-          h.div(
-            [h.Class("task-saved-view-more")],
-            [
-              Views.menu.view(
-                {
-                  model: menu,
-                  rowKey: id,
-                  label: `More options for ${name}`,
-                  items,
-                  alwaysShowTrigger: true,
-                  compactTrigger: true,
-                  toParentMessage: toMenu,
-                },
-                h,
-              ),
-            ],
-          ),
-        ],
+      return taskNavigationRow(
+        {
+          id,
+          name,
+          href: taskViewPath(id),
+          current,
+          menu,
+          items,
+          actions: Views.menu,
+          toMenu,
+        },
+        h,
       );
     }),
   );

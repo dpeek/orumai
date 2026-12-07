@@ -31,15 +31,18 @@ import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import {
   type Task,
   TaskList,
+  activeTaskStatuses,
   defaultTaskStatus,
   taskDescriptionLimit,
   taskListPath,
   taskPath,
+  taskProjectPath,
   taskViewPath,
   taskTitleLimit,
 } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
 import * as Views from "./task-views.ts";
+import { projectDialog, projectNavigation } from "./task-projects-view.ts";
 import {
   createTaskViewButton,
   renameTaskViewDialog,
@@ -59,6 +62,7 @@ import {
   isListVisible,
   Message,
   selectedTask,
+  selectedProject,
   selectedView,
   taskSortMenu,
   toFilterPopoverMessage,
@@ -242,9 +246,11 @@ const taskRow = (
             [
               h.Class("task-row-link"),
               h.Href(
-                model.viewId
-                  ? taskViewPath(model.viewId, task.id)
-                  : taskPath(task.id),
+                model.projectId
+                  ? taskProjectPath(model.projectId, task.id)
+                  : model.viewId
+                    ? taskViewPath(model.viewId, task.id)
+                    : taskPath(task.id),
               ),
               h.DataAttribute("task-id", task.id),
               ...(model.selectedId === task.id ? [h.AriaCurrent("page")] : []),
@@ -267,23 +273,28 @@ const taskRow = (
 
 const taskFilterOptions = (
   filterCategory: typeof FilterCategory.Type,
-  { filters, filterTags }: Model,
+  { filters, filterTags, projectId }: Model,
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
 ) => {
   const tagQuery = tagNameKey(filterTags.inputValue);
   const options = {
     status: () =>
-      statusOptions.map(({ value, label }) =>
-        filterChoice(
-          {
-            label,
-            checked: filters.statuses.includes(value),
-            message: Message.ToggledStatusFilter({ value }),
-          },
-          h,
+      statusOptions
+        .filter(
+          ({ value }) =>
+            !projectId || activeTaskStatuses.some((status) => status === value),
+        )
+        .map(({ value, label }) =>
+          filterChoice(
+            {
+              label,
+              checked: filters.statuses.includes(value),
+              message: Message.ToggledStatusFilter({ value }),
+            },
+            h,
+          ),
         ),
-      ),
     priority: () =>
       priorityOptions.map(({ value, label }) => {
         const priority = value || null;
@@ -443,17 +454,25 @@ const taskList = (
 ) => {
   const allTasks = model.index?.tasks ?? [];
   const view = selectedView(model);
-  const waitingForView = model.viewId !== null && !view;
+  const project = selectedProject(model);
+  const waitingForView =
+    (model.viewId !== null && !view) || (model.projectId !== null && !project);
   const tasks = waitingForView ? [] : visibleTasks(model);
-  const label = view?.name ?? taskListLabels[model.list];
+  const label = project?.name ?? view?.name ?? taskListLabels[model.list];
   const loading =
-    (model.savedViews.load && waitingForView) || (!model.index && !model.error);
+    (waitingForView && (model.savedViews.load || model.projects.load)) ||
+    (!model.index && !model.error);
+  const canClear = project
+    ? taskFilterCount(model.filters) > 0
+    : allTasks.length > 0;
   const emptyTitle =
     waitingForView || !model.index || tasks.length
       ? null
-      : allTasks.length
+      : canClear
         ? "No tasks match these filters"
-        : "No tasks yet";
+        : project
+          ? "No active tasks"
+          : "No tasks yet";
   let results: Html = h.empty;
   if (tasks.length) {
     const now = Date.now();
@@ -467,7 +486,7 @@ const taskList = (
     );
   } else if (loading) results = taskTable(taskPlaceholders(h), label, true, h);
   else if (emptyTitle) {
-    const action = allTasks.length
+    const action = canClear
       ? button(
           {
             variant: "outline",
@@ -808,17 +827,25 @@ const taskDocument = (
       taskDocumentTitle(model, task, h, creation),
       h.div(
         [h.Class("task-property-strip")],
-        (["tagIds", "status", "priority", "assignee", "dueOn"] as const).map(
-          (field) =>
-            taskProperty(
-              model,
-              task,
-              field,
-              creation ? "creation" : "detail",
-              tags,
-              viewInputs,
-              h,
-            ),
+        (
+          [
+            "tagIds",
+            "status",
+            "priority",
+            "assignee",
+            "projectId",
+            "dueOn",
+          ] as const
+        ).map((field) =>
+          taskProperty(
+            model,
+            task,
+            field,
+            creation ? "creation" : "detail",
+            tags,
+            viewInputs,
+            h,
+          ),
         ),
       ),
     ],
@@ -1033,13 +1060,17 @@ const taskNavigation = (
       destinations: TaskList.literals.map((list) => ({
         href: taskListPath(list),
         label: taskListLabels[list],
-        current: model.viewId === null && list === model.list,
+        current:
+          model.viewId === null &&
+          model.projectId === null &&
+          list === model.list,
       })),
-      additionalContent: savedTaskViewItems(
-        model.savedViews,
-        model.viewId,
-        surface,
-        h,
+      additionalContent: h.div(
+        [],
+        [
+          savedTaskViewItems(model.savedViews, model.viewId, surface, h),
+          projectNavigation(model.projects, model.projectId, surface, h),
+        ],
       ),
     },
     h,
@@ -1085,8 +1116,13 @@ export const view = Submodel.defineView(function tasksView(
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const label =
+    selectedProject(model)?.name ??
     selectedView(model)?.name ??
-    (model.viewId ? "Saved view" : taskListLabels[list]);
+    (model.projectId
+      ? "Project"
+      : model.viewId
+        ? "Saved view"
+        : taskListLabels[list]);
   const loadStatus =
     !model.index && !model.error && !model.creation ? "Loading tasks…" : null;
   // The load error stays visible after Add task closes, without announcing again.
@@ -1131,7 +1167,9 @@ export const view = Submodel.defineView(function tasksView(
             ),
           ],
           controls:
-            listVisible && (model.viewId === null || selectedView(model))
+            listVisible &&
+            (model.viewId === null || selectedView(model)) &&
+            (model.projectId === null || selectedProject(model))
               ? [
                   taskFilters(model, tags, h),
                   taskSort(model, h),
@@ -1145,9 +1183,11 @@ export const view = Submodel.defineView(function tasksView(
           feedback: [
             ...(split ? [] : editStatus),
             visuallyHiddenStatus(
-              model.viewId && savedViews.load
-                ? "Loading saved view…"
-                : loadStatus,
+              model.projectId && model.projects.load
+                ? "Loading project…"
+                : model.viewId && savedViews.load
+                  ? "Loading saved view…"
+                  : loadStatus,
               h,
             ),
             alert(
@@ -1194,7 +1234,10 @@ export const view = Submodel.defineView(function tasksView(
         },
         h,
       ),
-      dialog: renameTaskViewDialog(savedViews, h),
+      dialog: h.div(
+        [],
+        [renameTaskViewDialog(savedViews, h), projectDialog(model.projects, h)],
+      ),
     },
     h,
   );

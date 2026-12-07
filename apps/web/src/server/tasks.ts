@@ -33,8 +33,14 @@ import {
   TaskUpdate,
 } from "../tasks-contract.ts";
 import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
+import { Project, taskProjectsApi } from "../task-projects-contract.ts";
 import { TaskPageRequest, tasksPageApi } from "../tasks-sync-contract.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
+import {
+  createTaskProject,
+  listTaskProjects,
+  updateTaskProject,
+} from "./task-projects-store.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
@@ -143,7 +149,48 @@ export const tasksRoutes = (
     );
   };
 
+  const writeProject = (method: "POST" | "PUT") =>
+    HttpRouter.add(
+      method,
+      taskProjectsApi,
+      handle(
+        http.protect(
+          authenticated((account) =>
+            Effect.gen(function* () {
+              const input = yield* readInput(Project);
+              if (input._tag === "None")
+                return yield* jsonError(400, "Check the project details.");
+              const now = yield* Clock.currentTimeMillis;
+              const project = yield* Effect.tryPromise(() =>
+                method === "POST"
+                  ? createTaskProject(db, account, input.value, now)
+                  : updateTaskProject(db, account, input.value),
+              );
+              return yield* project
+                ? json(project, method === "POST" ? 201 : 200)
+                : jsonError(404, "Project not found.");
+            }),
+          ),
+        ),
+        "Projects are unavailable. Try again.",
+      ),
+    );
+
   return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      taskProjectsApi,
+      handle(
+        authenticated((account) =>
+          Effect.tryPromise(() => listTaskProjects(db, account)).pipe(
+            Effect.flatMap((projects) => json(projects)),
+          ),
+        ),
+        "Projects are unavailable. Try again.",
+      ),
+    ),
+    writeProject("POST"),
+    writeProject("PUT"),
     HttpRouter.add(
       "GET",
       tasksPageApi,
@@ -409,7 +456,7 @@ export const tasksRoutes = (
                 case "unavailable":
                   return yield* jsonError(
                     400,
-                    "One or more tags or images are unavailable.",
+                    "One or more tags, images, or the project are unavailable.",
                   );
               }
             }),

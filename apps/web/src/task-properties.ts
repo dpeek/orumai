@@ -9,6 +9,7 @@ export const Property = Schema.Literals([
   "status",
   "priority",
   "assignee",
+  "projectId",
   "dueOn",
 ]);
 export type Property = typeof Property.Type;
@@ -17,6 +18,7 @@ export const propertyLabels: Record<Property, string> = {
   status: "Status",
   priority: "Priority",
   assignee: "Assignee",
+  projectId: "Project",
   dueOn: "Due date",
 };
 

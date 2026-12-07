@@ -27,6 +27,27 @@ export const taskChanges = sqliteTable("task_changes", {
   projectedVersion: integer("projected_version").notNull().default(0),
 });
 
+export const taskProjects = sqliteTable(
+  "task_projects",
+  {
+    id: text().primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    repositoryUrl: text("repository_url").notNull(),
+    baseBranch: text("base_branch").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    index("task_projects_account").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
+  ],
+);
+
 export const tasks = sqliteTable(
   "tasks",
   {
@@ -38,6 +59,7 @@ export const tasks = sqliteTable(
     dueOn: text("due_on"),
     author: text({ enum: workspaceActorKinds }),
     assignee: text({ enum: workspaceActorKinds }),
+    projectId: text("project_id").references(() => taskProjects.id),
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.itemId] }),

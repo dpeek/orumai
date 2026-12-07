@@ -8,6 +8,7 @@ import {
   circleDotDashedIconPaths,
   circleXIconPaths,
   clockIconPaths,
+  filesIconPaths,
   flameIconPaths,
   MultiCombobox,
   outlineIcon,
@@ -192,6 +193,7 @@ export const taskProperty = (
     status: "Search statuses",
     priority: "Search priorities",
     assignee: "Search assignees",
+    projectId: "Search projects",
     dueOn: "",
   }[field];
   if (field === "dueOn") {
@@ -220,6 +222,26 @@ export const taskProperty = (
         { id: calendarChoice, name: "Pick from calendar…" },
       );
       if (task.dueOn) options.push({ id: clearChoice, name: "Clear date" });
+    }
+  } else if (field === "projectId") {
+    const value = task.projectId ?? "";
+    const projects = model.projects.projects ?? [];
+    displayed = projects.find(({ id }) => id === value)?.name ?? "No project";
+    trigger = valueContent(
+      field,
+      value,
+      outlineIcon(h, filesIconPaths),
+      displayed,
+      h,
+    );
+    selectedValues = [value];
+    if (picker && open) {
+      const query = picker.search.inputValue.trim().toLocaleLowerCase();
+      options.push(
+        ...[{ id: "", name: "No project" }, ...projects].filter(({ name }) =>
+          name.toLocaleLowerCase().includes(query),
+        ),
+      );
     }
   } else {
     const choices = propertyOptions[field];
@@ -290,7 +312,9 @@ export const taskProperty = (
       model: picker?.popover ?? Popover.init({ id }),
       label,
       triggerLabel: `${label}: ${displayed}`,
-      disabled: surface === "creation" && creationFieldsLocked(model),
+      disabled:
+        (surface === "creation" && creationFieldsLocked(model)) ||
+        (field === "projectId" && model.projects.projects === null),
       triggerButton: {
         variant: surface === "row" ? "quiet" : "ghost",
         size: "sm",

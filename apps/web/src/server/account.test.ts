@@ -70,6 +70,7 @@ import {
   taskAttachmentsApi,
 } from "../task-attachment-contract.ts";
 import { latestTaskDeploymentPath } from "../task-run-contract.ts";
+import { Project, taskProjectsApi } from "../task-projects-contract.ts";
 import { mailboxAccessChanged } from "../workspace-change-contract.ts";
 import {
   Task,
@@ -3471,15 +3472,56 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       expect(task).toMatchObject({ assignee: "oru", author: "oru" });
       return task;
     };
-    const assigned = await createAssigned();
-    const assignmentCandidate = { id: assigned.id, source: "assignment" };
-    expect(await queue.next()).toEqual(assignmentCandidate);
-
     const createTag = async (name: string) =>
       Schema.decodeUnknownSync(Tag)(
         await (await call(tagsApi, { name }, cookie)).json(),
       );
     const tag = await createTag("ready");
+    const project = Schema.decodeUnknownSync(Project)(
+      await (
+        await call(
+          taskProjectsApi,
+          {
+            id: crypto.randomUUID(),
+            name: "Other repository",
+            repositoryUrl: "https://example.net/workspace/other.git",
+            baseBranch: "main",
+          },
+          cookie,
+        )
+      ).json(),
+    );
+    for (const source of ["ready-tag", "assignment"] as const) {
+      const response = await call(
+        tasksApi,
+        {
+          id: crypto.randomUUID(),
+          title: `Project task via ${source}`,
+          projectId: project.id,
+          ...(source === "ready-tag"
+            ? { tagIds: [tag.id] }
+            : { assignee: "oru" }),
+        },
+        cookie,
+      );
+      expect(response.status).toBe(201);
+      const task = Schema.decodeUnknownSync(Task)(await response.json());
+      expect(task.projectId).toBe(project.id);
+      expect(
+        await queue.claim(task.id, task.revision, crypto.randomUUID(), source),
+      ).toBeUndefined();
+      expect(await queue.get(task.id)).toMatchObject({
+        status: "not-started",
+        latestRun: null,
+        revision: task.revision,
+      });
+    }
+    expect(await queue.next()).toBeUndefined();
+
+    const assigned = await createAssigned();
+    const assignmentCandidate = { id: assigned.id, source: "assignment" };
+    expect(await queue.next()).toEqual(assignmentCandidate);
+
     const otherTag = await createTag("not-ready");
     const readyId = crypto.randomUUID();
     expect(

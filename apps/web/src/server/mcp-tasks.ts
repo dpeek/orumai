@@ -157,7 +157,7 @@ export const registerTaskRunnerTools = (
     {
       title: "Claim a task for a runner attempt",
       description:
-        "Claim a not-started task at the supplied revision. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
+        "Claim a projectless, not-started task at the supplied revision. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
       inputSchema: standardSchema(TaskRunClaim),
       outputSchema: standardSchema(TaskRunClaimReceipt),
     },
@@ -227,6 +227,7 @@ export const registerTaskTools = (
         runTool("Could not list tasks.", async () => {
           const tasks = await listTasks(db, account, {
             ...filters,
+            projectless: actor.kind === "oru",
             query: query?.trim(),
             limit: limit + 1,
             offset,

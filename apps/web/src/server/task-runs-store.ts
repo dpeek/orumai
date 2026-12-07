@@ -40,6 +40,7 @@ export const claimTaskRun = async (
        WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
          AND EXISTS (SELECT 1 FROM tasks
            WHERE account_id = ?1 AND item_id = ?2 AND status = 'not-started'
+             AND project_id IS NULL
              AND (?7 IS NULL OR assignee = 'oru'))
          AND (?7 IS NOT NULL OR EXISTS (SELECT 1 FROM item_tags it JOIN tags tag
            ON tag.account_id = it.account_id AND tag.id = it.tag_id
@@ -90,7 +91,9 @@ export const claimTaskRun = async (
       .prepare(
         `SELECT r.claim_revision AS revision FROM task_runs r JOIN items i
          ON i.account_id = r.account_id AND i.id = r.task_id
+       JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
        WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3
+         AND t.project_id IS NULL
          AND i.revision = r.claim_revision AND r.phase = 'setup'
          AND r.assignment_request_revision IS ?4`,
       )

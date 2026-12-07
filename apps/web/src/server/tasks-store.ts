@@ -29,6 +29,7 @@ import {
   draftImagesAvailable,
   reconcileTaskImages,
 } from "./task-attachments-store.ts";
+import { projectIsAvailable } from "./task-projects-store.ts";
 
 type TaskSummary = Omit<Task, "description">;
 type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
@@ -38,7 +39,7 @@ type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
 const taskColumns = `
   i.id, i.title, i.revision, i.created_at AS createdAt,
     i.updated_at AS updatedAt, t.status, t.priority, t.due_on AS dueOn,
-    t.author, t.assignee,
+    t.author, t.assignee, t.project_id AS projectId,
     CASE WHEN r.id IS NOT NULL THEN json_object(
       'id', r.id, 'phase', r.phase, 'startedAt', r.started_at,
       'updatedAt', r.updated_at, 'expiresAt', r.expires_at,
@@ -208,6 +209,7 @@ type TaskFilters = {
   status?: "active" | "all" | Task["status"] | undefined;
   priority?: Task["priority"] | undefined;
   assignee?: Task["assignee"] | undefined;
+  projectless?: boolean;
   tagId?: string | undefined;
   dueOnOrAfter?: string | undefined;
   dueOnOrBefore?: string | undefined;
@@ -223,6 +225,7 @@ export const listTasks = async (
     status = "active",
     priority,
     assignee,
+    projectless,
     tagId,
     dueOnOrAfter,
     dueOnOrBefore,
@@ -242,6 +245,7 @@ export const listTasks = async (
   else if (status !== "all") filter("t.status = ?", status);
   if (priority !== undefined) filter("t.priority IS ?", priority);
   if (assignee !== undefined) filter("t.assignee IS ?", assignee);
+  if (projectless) filters.push("t.project_id IS NULL");
   if (tagId)
     filter(
       "EXISTS (SELECT 1 FROM item_tags WHERE account_id = i.account_id AND item_id = i.id AND tag_id = ?)",
@@ -271,6 +275,7 @@ export const createTask = async (
     dueOn = null,
     tagIds = [],
     assignee = author,
+    projectId = null,
   }: typeof TaskCreate.Type,
   now: number,
 ) => {
@@ -283,6 +288,7 @@ export const createTask = async (
         `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
          SELECT ?1, ?2, 'task', ?3, ?4, ?5, ?5 WHERE ${tagsAreAvailable("?6")}
            AND ${draftImagesAvailable("?7", "?8", "?5")}
+           AND ${projectIsAvailable("?9")}
          ON CONFLICT DO NOTHING`,
       )
       .bind(
@@ -294,11 +300,12 @@ export const createTask = async (
         ids,
         JSON.stringify(images),
         author,
+        projectId,
       ),
     db
       .prepare(
-        `INSERT INTO tasks (account_id, item_id, description, status, priority, due_on, author, assignee)
-         SELECT ?1, ?2, ?4, ?5, ?6, ?7, ?8, ?9 WHERE ${claimed}`,
+        `INSERT INTO tasks (account_id, item_id, description, status, priority, due_on, author, assignee, project_id)
+         SELECT ?1, ?2, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE ${claimed}`,
       )
       .bind(
         account,
@@ -310,6 +317,7 @@ export const createTask = async (
         dueOn,
         author,
         assignee,
+        projectId,
       ),
     insertTags(db, account, id, revision, ids),
     ...commitDraftImages(db, account, id, revision, images),
@@ -363,6 +371,7 @@ export const updateTask = async (
          WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
          AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2)
          AND ${tagsAreAvailable("?7")}
+         AND ${projectIsAvailable("?10")}
          AND NOT EXISTS (
            SELECT 1 FROM json_each(?8) requested
            WHERE NOT EXISTS (
@@ -389,11 +398,13 @@ export const updateTask = async (
         tagIds,
         JSON.stringify(added),
         input.status,
+        input.projectId ?? null,
       ),
     db
       .prepare(
         `UPDATE tasks SET description = ?4, status = ?5, priority = ?6, due_on = ?7,
-           assignee = CASE WHEN ?8 THEN ?9 ELSE assignee END
+           assignee = CASE WHEN ?8 THEN ?9 ELSE assignee END,
+           project_id = CASE WHEN ?10 THEN ?11 ELSE project_id END
          WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}`,
       )
       .bind(
@@ -406,6 +417,8 @@ export const updateTask = async (
         input.dueOn,
         input.assignee !== undefined ? 1 : 0,
         input.assignee ?? null,
+        input.projectId !== undefined ? 1 : 0,
+        input.projectId ?? null,
       ),
     deleteTags(db, account, id, revision),
     insertTags(db, account, id, revision, tagIds),

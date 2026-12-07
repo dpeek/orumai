@@ -16,6 +16,7 @@ export const Patch = Schema.Struct({
   priority: Schema.optionalKey(TaskFields.fields.priority),
   dueOn: Schema.optionalKey(TaskFields.fields.dueOn),
   assignee: TaskUpdate.fields.assignee,
+  projectId: TaskUpdate.fields.projectId,
   tagIds: Schema.optionalKey(TaskFields.fields.tagIds),
 });
 export type Patch = typeof Patch.Type;

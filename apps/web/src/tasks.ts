@@ -17,6 +17,7 @@ import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { mergeById } from "./replica-records.ts";
 import * as Edits from "./task-edits.ts";
 import * as Views from "./task-views.ts";
+import * as Projects from "./task-projects.ts";
 import { defaultTaskSort, TaskSort } from "./task-views-contract.ts";
 import {
   calendarChoice,
@@ -33,6 +34,7 @@ import { InlineImageUploads } from "./markdown-editor-contract.ts";
 
 import { omitTaskImageBlocks, taskImageIds } from "./task-image-markdown.ts";
 import {
+  activeTaskStatuses,
   defaultTaskList,
   defaultTaskStatus,
   Task,
@@ -44,6 +46,7 @@ import {
   TaskFields,
   TaskList,
   TaskPriority,
+  TaskProjectId,
   TaskRoute,
   TaskSnapshot,
   TaskStatus,
@@ -54,6 +57,7 @@ import {
   taskDescriptionLimit,
   taskTagLimit,
   taskListPath,
+  taskProjectPath,
   taskViewPath,
 } from "./tasks-contract.ts";
 import {
@@ -77,9 +81,11 @@ const Draft = Schema.Struct({
   title: Schema.String,
   description: Schema.String,
   assignee: TaskAssignee,
+  projectId: TaskProjectId,
 });
 const Creation = Schema.Struct({
   draft: Draft,
+  initialProjectId: TaskProjectId,
   titleEdited: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
   screenshots: Schema.Array(Attachments.StagedScreenshot),
@@ -140,6 +146,8 @@ export const Model = Schema.Struct({
   list: TaskList,
   viewId: Schema.NullOr(ItemId),
   savedViews: Views.Model,
+  projectId: Schema.NullOr(ItemId),
+  projects: Projects.Model,
   selectedId: Schema.NullOr(ItemId),
   edits: Schema.Record(Schema.String, Edits.Draft),
   picker: Schema.NullOr(Picker),
@@ -180,6 +188,8 @@ export const hasUnsavedChanges = (model: Model) => {
   const view = selectedView(model);
   const rename = savedViews.rename;
   const draft = creation?.draft;
+  const projectForm = model.projects.form;
+  const project = Projects.find(model.projects, projectForm?.id ?? null);
   return (
     (creation !== null &&
       draft !== undefined &&
@@ -189,6 +199,7 @@ export const hasUnsavedChanges = (model: Model) => {
         draft.priority !== null ||
         draft.dueOn !== null ||
         draft.assignee !== "owner" ||
+        draft.projectId !== creation.initialProjectId ||
         draft.tagIds.length > 0 ||
         creation.validatingScreenshots > 0)) ||
     Object.values(edits).some(
@@ -199,7 +210,12 @@ export const hasUnsavedChanges = (model: Model) => {
     ) ||
     attachments.pending.length > 0 ||
     (view !== undefined && Views.changed(view, model)) ||
-    (rename !== null && rename.name !== Views.find(savedViews, rename.id)?.name)
+    (rename !== null &&
+      rename.name !== Views.find(savedViews, rename.id)?.name) ||
+    (projectForm !== null &&
+      (projectForm.fields.name !== (project?.name ?? "") ||
+        projectForm.fields.repositoryUrl !== (project?.repositoryUrl ?? "") ||
+        projectForm.fields.baseBranch !== (project?.baseBranch ?? "main")))
   );
 };
 export const initial: Model = {
@@ -212,6 +228,8 @@ export const initial: Model = {
   list: defaultTaskList,
   viewId: null,
   savedViews: Views.initial,
+  projectId: null,
+  projects: Projects.initial,
   selectedId: null,
   edits: {},
   picker: null,
@@ -252,7 +270,7 @@ export const Message = defineMessageUnion({
   RunExpired: { at: Schema.Number },
   GotActivityTooltipMessage: { id: ItemId, message: Tooltip.Message },
   UnmountedActivityTooltip: { id: ItemId },
-  OpenedCreate: {},
+  OpenedCreate: { projectId: Schema.optionalKey(ItemId) },
   ClosedCreate: {},
   Created: {},
   DismissedCreate: {},
@@ -272,6 +290,7 @@ export const Message = defineMessageUnion({
   ClearedFilters: {},
   GotSortMenuMessage: { message: DropdownMenu.SingleSelect.Message },
   GotViewMessage: { message: Views.Message },
+  GotProjectMessage: { message: Projects.Message },
   SavedViewFilters: {},
   CanceledViewFilters: {},
   EditedText: { id: ItemId, field: Edits.TextField, value: Schema.String },
@@ -328,8 +347,28 @@ export type OutMessage = typeof OutMessage.Type;
 export const selectedView = (model: Model) =>
   Views.find(model.savedViews, model.viewId);
 
-export const currentListPath = ({ list, viewId }: Model) =>
-  viewId ? taskViewPath(viewId) : taskListPath(list);
+export const selectedProject = (model: Model) =>
+  Projects.find(model.projects, model.projectId);
+
+export const currentListPath = ({ list, viewId, projectId }: Model) =>
+  projectId
+    ? taskProjectPath(projectId)
+    : viewId
+      ? taskViewPath(viewId)
+      : taskListPath(list);
+
+export const toProjectMessage = (message: Projects.Message) =>
+  Message.GotProjectMessage({ message });
+
+const foldProjects = (model: Model, message: Projects.Message) => {
+  if (!model.accountId) return { model };
+  const result = Projects.update(model.projects, message, model.accountId);
+  return {
+    model: { ...model, projects: result.model },
+    commands: Command.mapMessages(result.commands ?? [], toProjectMessage),
+    ...(result.outMessage ? { outMessage: OutMessage.SessionExpired() } : {}),
+  };
+};
 
 export const toViewMessage = (message: Views.Message) =>
   Message.GotViewMessage({ message });
@@ -692,9 +731,15 @@ export const selectedTask = (model: Model) =>
   model.index?.tasks.find((task) => task.id === model.selectedId) ?? null;
 
 const priorityRank = { "": 0, low: 1, medium: 2, high: 3, urgent: 4 };
-export const visibleTasks = ({ index, filters, sort }: Model) =>
+export const visibleTasks = ({ index, filters, sort, projectId }: Model) =>
   (index?.tasks ?? [])
-    .filter((task) => matchesTaskFilters(task, filters))
+    .filter(
+      (task) =>
+        (!projectId ||
+          (task.projectId === projectId &&
+            activeTaskStatuses.some((status) => status === task.status))) &&
+        matchesTaskFilters(task, filters),
+    )
     .sort((left, right) => {
       if (sort === "priority") {
         const order =
@@ -928,6 +973,11 @@ const chooseProperty = (
     const priority = value || null;
     if (!Schema.is(TaskPriority)(priority)) return { model };
     patch = { priority };
+  } else if (field === "projectId") {
+    const projectId = value || null;
+    if (projectId && !Projects.find(model.projects, projectId))
+      return { model };
+    patch = { projectId };
   } else {
     const assignee = value || null;
     if (!Schema.is(TaskAssignee)(assignee)) return { model };
@@ -1257,13 +1307,20 @@ const transition = (
         };
       },
       FinishedSavingSplitView: () => ({ model }),
-      Opened: ({ id, list, viewId, refresh }) => {
+      Opened: ({ id, list, viewId, projectId, refresh }) => {
         const nextViewId = viewId ?? null;
-        const nextList = nextViewId
-          ? "all"
-          : (list ?? (refresh || model.viewId ? defaultTaskList : model.list));
+        const nextProjectId = projectId ?? null;
+        const nextList =
+          nextViewId || nextProjectId
+            ? "all"
+            : (list ??
+              (refresh || model.viewId || model.projectId
+                ? defaultTaskList
+                : model.list));
         const listChanged =
-          nextList !== model.list || nextViewId !== model.viewId;
+          nextList !== model.list ||
+          nextViewId !== model.viewId ||
+          nextProjectId !== model.projectId;
         let next =
           id !== model.selectedId
             ? {
@@ -1289,6 +1346,7 @@ const transition = (
             ...next,
             list: nextList,
             viewId: nextViewId,
+            projectId: nextProjectId,
             filters: saved?.filters ?? taskListFilters[nextList],
             sort: saved?.sort ?? defaultTaskSort,
           };
@@ -1301,6 +1359,7 @@ const transition = (
             );
             return { model, commands };
           },
+          (next) => foldProjects(next, Projects.Message.Load()),
           (next) =>
             id !== model.selectedId && next.deleteDialog.isOpen
               ? foldDeleteDialog(next, Dialog.Message.RequestedClose())
@@ -1364,7 +1423,7 @@ const transition = (
         },
         commands: [FocusRetryTarget({ inCreation: model.creation !== null })],
       }),
-      OpenedCreate: () => {
+      OpenedCreate: ({ projectId }) => {
         if (model.creation || model.deletion) return { model };
         const next: Model = {
           ...model,
@@ -1378,9 +1437,11 @@ const transition = (
               priority: null,
               dueOn: null,
               assignee: "owner",
+              projectId: projectId ?? null,
               tagIds: [],
             },
             titleEdited: false,
+            initialProjectId: projectId ?? null,
             error: null,
             screenshots: [],
             inlineImageUploads: {},
@@ -1389,7 +1450,7 @@ const transition = (
             upload: null,
           },
         };
-        return { model: next };
+        return foldProjects(next, Projects.Message.Load());
       },
       DismissedCreate: () =>
         model.picker?.surface === "creation" && model.picker.popover.isOpen
@@ -1512,6 +1573,7 @@ const transition = (
           : { model: cleared, commands: [FocusFilterTrigger()] };
       },
       GotSortMenuMessage: ({ message }) => foldSortMenu(model, message),
+      GotProjectMessage: ({ message }) => foldProjects(model, message),
       GotViewMessage: ({ message }) => {
         const result = foldSavedViews(model, message);
         if (
@@ -1928,6 +1990,7 @@ const drainEdits = (model: Model): Update.Return<Model, Message> => {
       priority,
       dueOn,
       assignee,
+      projectId,
       tagIds,
       revision,
     } = {
@@ -1941,6 +2004,7 @@ const drainEdits = (model: Model): Update.Return<Model, Message> => {
       priority,
       dueOn,
       assignee,
+      ...(projectId !== undefined ? { projectId } : {}),
       tagIds,
       revision,
     };
@@ -1993,6 +2057,14 @@ export const update = (model: Model, message: Message) => {
     (message._tag === "Opened" ||
       (!model.savedViews.views && before.savedViews.views)) &&
     !selectedView(before)
+  )
+    result = { ...result, outMessage: OutMessage.MissingView() };
+  if (
+    !result.outMessage &&
+    before.projectId &&
+    before.projects.projects &&
+    (message._tag === "Opened" || !model.projects.projects) &&
+    !selectedProject(before)
   )
     result = { ...result, outMessage: OutMessage.MissingView() };
   const drained = drainEdits(result.model);
