@@ -20,6 +20,24 @@ import { taskNavigationRow } from "./task-views-view.ts";
 import { taskProjectPath, taskTitleLimit } from "./tasks-contract.ts";
 import { type Message, toProjectMessage } from "./tasks.ts";
 
+export const createProjectButton = (
+  model: Projects.Model,
+  h: HtmlBuilder<Message>,
+) =>
+  button(
+    {
+      variant: "ghost",
+      size: "icon-sm",
+      ariaLabel: "Add project",
+      attributes: [h.Title("Add project")],
+      disabled: model.projects === null || model.loadError,
+      dialogId: model.dialog.id,
+      onClick: toProjectMessage(Projects.Message.OpenedCreate()),
+      children: [plusIcon(h, "16")],
+    },
+    h,
+  );
+
 export const projectNavigation = (
   model: Projects.Model,
   selectedId: string | null,
@@ -44,48 +62,29 @@ export const projectNavigation = (
       },
       h,
     );
-  if (!model.projects) return h.empty;
+  if (!model.projects?.length) return h.empty;
   const toMenu = (message: ItemActionMenu.Message) =>
     toProjectMessage(Projects.Message.GotMenu({ surface, message }));
   const items = [
     { action: "edit", label: "Edit", icon: outlineIcon(h, editIconPaths) },
   ] as const;
-  return h.div(
-    [],
-    [
-      ...(model.projects.length
-        ? [
-            h.ul(
-              [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],
-              model.projects.map(({ id, name }) =>
-                taskNavigationRow(
-                  {
-                    id,
-                    name,
-                    href: taskProjectPath(id),
-                    current: id === selectedId,
-                    menu: model.menus[surface],
-                    items,
-                    actions: Projects.menu,
-                    toMenu,
-                  },
-                  h,
-                ),
-              ),
-            ),
-          ]
-        : []),
-      button(
+  return h.ul(
+    [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],
+    model.projects.map(({ id, name }) =>
+      taskNavigationRow(
         {
-          variant: "ghost",
-          size: "sm",
-          dialogId: model.dialog.id,
-          onClick: toProjectMessage(Projects.Message.OpenedCreate()),
-          children: [plusIcon(h, "16"), "Add project"],
+          id,
+          name,
+          href: taskProjectPath(id),
+          current: id === selectedId,
+          menu: model.menus[surface],
+          items,
+          actions: Projects.menu,
+          toMenu,
         },
         h,
       ),
-    ],
+    ),
   );
 };
 

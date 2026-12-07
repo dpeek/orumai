@@ -87,11 +87,11 @@ export const createTaskViewButton = (
     {
       variant: "ghost",
       size: "icon-sm",
-      ariaLabel: "Create task view",
+      ariaLabel: "Add saved view",
       disabled: model.views === null || Views.isCreating(model),
       attributes: [
         h.Id(Views.createTaskViewId(surface)),
-        h.Title("Create task view"),
+        h.Title("Add saved view"),
       ],
       onClick: toViewMessage(Views.Message.Create()),
       children: [plusIcon(h, "16")],

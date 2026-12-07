@@ -42,7 +42,11 @@ import {
 } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
 import * as Views from "./task-views.ts";
-import { projectDialog, projectNavigation } from "./task-projects-view.ts";
+import {
+  createProjectButton,
+  projectDialog,
+  projectNavigation,
+} from "./task-projects-view.ts";
 import {
   createTaskViewButton,
   renameTaskViewDialog,
@@ -1048,6 +1052,16 @@ export const detailView = Submodel.defineView<Model, Message, ViewInputs>(
       : h.empty,
 );
 
+const taskNavigationHeading = (
+  title: string,
+  action: Html,
+  h: HtmlBuilder<Message>,
+) =>
+  h.div(
+    [h.Class("task-navigation-section-header")],
+    [h.h2([h.Class("task-navigation-heading")], [title]), action],
+  );
+
 const taskNavigation = (
   model: Model,
   surface: Views.Surface,
@@ -1068,9 +1082,17 @@ const taskNavigation = (
       additionalContent: h.div(
         [],
         [
-          h.h2([h.Class("task-navigation-heading")], ["Saved views"]),
+          taskNavigationHeading(
+            "Saved views",
+            createTaskViewButton(model.savedViews, surface, h),
+            h,
+          ),
           savedTaskViewItems(model.savedViews, model.viewId, surface, h),
-          h.h2([h.Class("task-navigation-heading")], ["Projects"]),
+          taskNavigationHeading(
+            "Projects",
+            createProjectButton(model.projects, h),
+            h,
+          ),
           projectNavigation(model.projects, model.projectId, surface, h),
         ],
       ),
@@ -1218,7 +1240,6 @@ export const view = Submodel.defineView(function tasksView(
         : h.empty,
       sidebar: {
         title: "Tasks",
-        actions: [createTaskViewButton(savedViews, "sidebar", h)],
         content: taskNavigation(model, "sidebar", h),
       },
       list: taskList(model, tags, viewInputs, h),
@@ -1230,7 +1251,6 @@ export const view = Submodel.defineView(function tasksView(
         {
           model: folderSheet,
           title: "Task navigation",
-          headerActions: [createTaskViewButton(savedViews, "sheet", h)],
           content: taskNavigation(model, "sheet", h),
           toParentMessage: toFolderSheetMessage,
         },
