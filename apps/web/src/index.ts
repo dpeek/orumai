@@ -233,7 +233,9 @@ const Message = defineMessageUnion({
         kind: Schema.Literal("snapshot"),
         snapshot: TaskSnapshot,
       }),
-      Schema.Struct({ kind: Schema.Literals(["denied", "unavailable"]) }),
+      Schema.Struct({
+        kind: Schema.Literals(["cache-miss", "denied", "unavailable"]),
+      }),
     ]),
   },
   GotFilesMessage: { message: Files.Message },
@@ -1043,7 +1045,7 @@ const searchesTasks = (model: Model) =>
 
 const usesTasksReplica = (model: Model) =>
   model.page === "tasks" ||
-  showsHomeSource(model, "tasks") ||
+  model.page === "home" ||
   searchesTasks(model) ||
   !!model.tasks.creation;
 
@@ -1074,7 +1076,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       dependenciesToStream: ({ accountId, generation, attempt }) =>
         accountId
           ? tasksReplica(accountId).pipe(
-              Stream.filter((change) => change.kind !== "cache-miss"),
               Stream.map((change) =>
                 Message.GotTasksReplicaMessage({
                   accountId,
@@ -1311,8 +1312,7 @@ const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
   const included = Home.selectionIncluded(selection, model.home.feed);
   if (
     included === false &&
-    (!model.home.request ||
-      (selection.source === "documents" && model.home.filesIndex))
+    (!model.home.request || Home.hasLocalSource(model.home, selection.source))
   )
     return {
       model,
@@ -2100,6 +2100,13 @@ const update = (
       )
         return { model };
       if (change.kind === "denied") return expireReplicaSession(model);
+      if (change.kind === "cache-miss")
+        return model.home.tasksVersion === undefined
+          ? Update.combine(model, [
+              (next) => foldHome(next, Home.Message.TasksCacheMissed()),
+              refreshHome,
+            ])
+          : { model };
       if (change.kind !== "snapshot")
         return foldTasks(model, Tasks.Message.ReplicaUnavailable());
       // Tasks may merge newer individual writes into its view of the replica.
@@ -2108,19 +2115,31 @@ const update = (
         change.snapshot,
         searchesTasks(model),
       );
-      const tasks = foldTasks(
-        { ...model, search: search.model },
-        Tasks.Message.ReplicaChanged({ index: change.snapshot }),
-      );
-      return {
-        model: tasks.model,
-        commands: [
-          ...(search.commands ?? []).map((command) =>
+      const result = Update.combine({ ...model, search: search.model }, [
+        (next) => ({
+          model: next,
+          commands: search.commands?.map((command) =>
             Command.mapMessage(command, toSearchMessage),
           ),
-          ...(tasks.commands ?? []),
-        ],
-      };
+        }),
+        (next) =>
+          foldTasks(
+            next,
+            Tasks.Message.ReplicaChanged({ index: change.snapshot }),
+          ),
+        (next) =>
+          foldHome(
+            next,
+            Home.Message.TasksSnapshotChanged({ snapshot: change.snapshot }),
+          ),
+        (next) =>
+          model.home.tasksVersion === undefined
+            ? refreshHome(next)
+            : { model: next },
+      ]);
+      return result.model.home.tasksVersion !== model.home.tasksVersion
+        ? reconcileHomeSelection(result, "tasks")
+        : result;
     },
     GotFilesReplicaMessage: ({ generation, consumer, accountId, change }) => {
       if (
@@ -2197,15 +2216,18 @@ const update = (
         return { model };
       return foldFiles(model, message);
     },
-    ItemViewsRefreshRequested: ({ source }) =>
-      Update.combine(model, [
+    ItemViewsRefreshRequested: ({ source }) => {
+      if (source === "tasks")
+        return model.page === "home"
+          ? foldHome(model, Home.Message.TasksRefreshRequested())
+          : { model };
+      return Update.combine(model, [
         (current) =>
           source === "files" ? { model: current } : refreshHome(current),
         (current) =>
-          source === "tasks"
-            ? { model: current }
-            : update(current, toFilesMessage(Files.Message.RefreshRequested())),
-      ]),
+          update(current, toFilesMessage(Files.Message.RefreshRequested())),
+      ]);
+    },
     GotSearchMessage: ({ message }) =>
       message._tag === "SessionExpired" &&
       Search.matchesRequest(model.search, message.request)
@@ -2216,7 +2238,7 @@ const update = (
         message._tag === "SessionExpired" &&
         model.home.request === message.request
       )
-        return update(model, Message.SessionDenied());
+        return expireReplicaSession(model);
       if (message._tag === "RefreshRequested") return refreshHome(model);
       const result = foldHome(model, message);
       const source = model.homeSelection?.source;
@@ -2225,7 +2247,7 @@ const update = (
         message.request === model.home.request &&
         source &&
         message.feed[source] !== undefined &&
-        !(source === "documents" && model.home.filesIndex)
+        !Home.hasLocalSource(model.home, source)
       )
         return reconcileHomeSelection(result, source);
       return result;

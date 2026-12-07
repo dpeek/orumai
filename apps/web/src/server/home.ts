@@ -3,6 +3,7 @@ import {
   homeDocumentWindowMs,
   homeItemLimit,
   homeRequestSources,
+  homeTaskSummary,
   type HomeFeed,
   type HomeRequestSource,
   type HomeSource,
@@ -38,13 +39,7 @@ export const readHome = async (
         limit: homeItemLimit,
         offset: 0,
       });
-      return tasks.map(({ id, title, updatedAt, status, dueOn }) => ({
-        id,
-        title,
-        updatedAt,
-        status,
-        dueOn,
-      }));
+      return tasks.map(homeTaskSummary);
     }),
     load("documents", () =>
       recentDocuments(

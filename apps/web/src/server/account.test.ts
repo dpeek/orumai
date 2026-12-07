@@ -62,7 +62,7 @@ import {
   filesChanged,
   StoredFile,
 } from "../files-contract.ts";
-import { homeApi, HomeFeed } from "../home-contract.ts";
+import { homeApi, HomeFeed, projectActiveTasks } from "../home-contract.ts";
 import { Tag, tagApi, tagsApi, tagsChanged } from "../items-contract.ts";
 import {
   TaskAttachment,
@@ -363,7 +363,13 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
     return id;
   };
   const assigned = Array.from({ length: 6 }, (_, index) =>
-    task("owner", `Assigned ${index}`, now - 30 + index, "in-review", "owner"),
+    task(
+      "owner",
+      `Assigned ${index}`,
+      now - 30 + Math.min(index, 4),
+      "in-review",
+      "owner",
+    ),
   );
   task("owner", "Canceled", now, "canceled", "owner");
   task("owner", "Completed", now, "completed", "owner");
@@ -500,7 +506,10 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   message("work", "deleted", "Shared deleted", now, { deleted: true });
 
   const all = await feed(owner, "?mailbox=work");
-  expect(all.tasks?.map(({ id }) => id)).toEqual(assigned.slice(1).reverse());
+  expect(all.tasks?.map(({ id }) => id)).toEqual([
+    ...assigned.slice(4).sort().reverse(),
+    ...assigned.slice(1, 4).reverse(),
+  ]);
   expect(all.tasks?.[0]).toMatchObject({
     status: "in-review",
     dueOn: "2027-01-10",
@@ -531,9 +540,14 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   const tasksFor = async (cookie: string) =>
     Schema.decodeUnknownSync(TaskIndex)(
       await (await call(tasksApi, undefined, cookie)).json(),
-    ).tasks.map(({ id }) => id);
-  expect(await tasksFor(first.cookie)).toContain(taskDetail);
-  expect(await tasksFor(second.cookie)).not.toContain(taskDetail);
+    ).tasks;
+  const firstReplicaTasks = await tasksFor(first.cookie);
+  const secondReplicaTasks = await tasksFor(second.cookie);
+  expect(firstReplicaTasks.map(({ id }) => id)).toContain(taskDetail);
+  expect(secondReplicaTasks.map(({ id }) => id)).not.toContain(taskDetail);
+  expect(projectActiveTasks(await tasksFor(owner))).toEqual(all.tasks);
+  expect(projectActiveTasks(firstReplicaTasks)).toEqual(firstHome.tasks);
+  expect(projectActiveTasks(secondReplicaTasks)).toEqual(secondHome.tasks);
   const documentDetail = fileDocumentApi(firstDocuments.at(-1)!);
   expect((await call(documentDetail, undefined, first.cookie)).status).toBe(
     200,
@@ -612,6 +626,19 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   sqlite.exec("ALTER TABLE files_unavailable RENAME TO files");
   expect(await feed(first.cookie, "?source=documents")).toEqual({
     documents: firstHome.documents,
+  });
+  expect(await feed(first.cookie, "?source=tasks")).toEqual({
+    tasks: firstHome.tasks,
+  });
+  sqlite.exec("ALTER TABLE tasks RENAME TO tasks_unavailable");
+  expect(await feed(first.cookie, "?source=documents-and-mail")).toEqual({
+    documents: firstHome.documents,
+    mail: firstUnread.mail,
+  });
+  expect(await feed(first.cookie)).toEqual({
+    tasks: null,
+    documents: firstHome.documents,
+    mail: firstUnread.mail,
   });
 });
 

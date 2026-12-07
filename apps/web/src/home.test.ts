@@ -3,9 +3,11 @@ import { vi } from "vitest";
 import type { StoredFile } from "./files-contract.ts";
 import {
   homeDocumentWindowMs,
+  projectActiveTasks,
   projectRecentDocuments,
 } from "./home-contract.ts";
 import { initial, Message, selectionIncluded, update } from "./home.ts";
+import type { Task } from "./tasks-contract.ts";
 
 vi.mock("@orumai/ui", () => ({
   mailIconPaths: [],
@@ -13,12 +15,14 @@ vi.mock("@orumai/ui", () => ({
 }));
 
 const now = Date.UTC(2026, 11, 4);
+const itemId = (number: number) =>
+  `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 const file = (
   number: number,
   updatedAt: number,
   name = `Document ${number}`,
 ): StoredFile => {
-  const id = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const id = itemId(number);
   return {
     id,
     revision: id,
@@ -32,6 +36,28 @@ const file = (
     previewType: null,
   };
 };
+
+const task = (number: number, fields: Partial<Task> = {}): Task => ({
+  id: itemId(number),
+  revision: itemId(number),
+  title: `Task ${number}`,
+  description: "",
+  status: "not-started",
+  priority: null,
+  dueOn: null,
+  tagIds: [],
+  author: "oru",
+  assignee: "owner",
+  createdAt: 0,
+  updatedAt: now,
+  latestRun: null,
+  ...fields,
+});
+
+const snapshot = (version: number, tasks: Task[]) =>
+  Message.TasksSnapshotChanged({ snapshot: { version, tasks, tags: [] } });
+const filesMiss = update(initial, Message.FilesCacheMissed()).model;
+const coldHome = update(filesMiss, Message.TasksCacheMissed()).model;
 
 it("projects only authored documents in the inclusive window, newest first with descending IDs for ties", () => {
   const since = now - homeDocumentWindowMs;
@@ -61,8 +87,7 @@ it("keeps newer local documents when a cold request completes and refreshes only
     Message.FilesIndexChanged({ index: { version, files, tags: [] } });
 
   expect(update(initial, Message.RefreshRequested()).commands).toBeUndefined();
-  const miss = update(initial, Message.FilesCacheMissed()).model;
-  const cold = update(miss, Message.RefreshRequested());
+  const cold = update(coldHome, Message.RefreshRequested());
   expect(cold.commands?.[0]?.args).toMatchObject({ source: null });
   const request = cold.model.request!;
   const cached = update(cold.model, index(1, [original, old]));
@@ -108,7 +133,7 @@ it("keeps newer local documents when a cold request completes and refreshes only
 
 it("ignores a pending response after mail access changes and keeps a confirmed empty index", () => {
   const empty = update(
-    initial,
+    update(initial, Message.TasksCacheMissed()).model,
     Message.FilesIndexChanged({ index: { version: 0, files: [], tags: [] } }),
   ).model;
   const pending = update(empty, Message.RefreshRequested());
@@ -137,4 +162,129 @@ it("ignores a pending response after mail access changes and keeps a confirmed e
       }),
     ).model.feed,
   ).toEqual({ tasks: null, documents: [], mail: [] });
+});
+
+it("projects up to five active Me tasks in descending update and ID order", () => {
+  const newest = task(1, {
+    updatedAt: now + 1,
+    status: "in-review",
+    dueOn: "2027-01-10",
+  });
+  const ties = [5, 2, 4, 7, 6, 3].map((number) => task(number));
+  const rows = projectActiveTasks([
+    ...ties,
+    task(8, { status: "completed" }),
+    task(9, { status: "canceled" }),
+    task(10, { assignee: "oru" }),
+    task(11, { assignee: null }),
+    newest,
+  ]);
+  expect(rows.map(({ id }) => id)).toEqual([1, 7, 6, 5, 4].map(itemId));
+  expect(rows[0]).toEqual({
+    id: newest.id,
+    title: newest.title,
+    status: newest.status,
+    dueOn: newest.dueOn,
+    updatedAt: newest.updatedAt,
+  });
+});
+
+it.each(["tasks", "documents"])(
+  "waits for both caches when %s arrives first and requests only mail",
+  (first) => {
+    const tasks = snapshot(0, []);
+    const files = Message.FilesIndexChanged({
+      index: { version: 0, files: [], tags: [] },
+    });
+    const [early, late] = first === "tasks" ? [tasks, files] : [files, tasks];
+    const waiting = update(initial, early).model;
+    expect(
+      update(waiting, Message.RefreshRequested()).commands,
+    ).toBeUndefined();
+    const warm = update(waiting, late).model;
+    expect(warm.feed).toEqual({ tasks: [], documents: [] });
+    const pending = update(warm, Message.RefreshRequested());
+    expect(pending.commands?.[0]?.args).toMatchObject({ source: "mail" });
+    const blocked = update(
+      pending.model,
+      Message.Loaded({ request: pending.model.request!, feed: { mail: null } }),
+    ).model;
+    expect(blocked.feed).toEqual({ tasks: [], documents: [], mail: null });
+    expect(
+      update(blocked, Message.Retried({ source: "mail" })).commands?.[0]?.args,
+    ).toMatchObject({ source: "mail" });
+  },
+);
+
+it.each(["before", "after"])(
+  "uses confirmed tasks when the fallback responds %s the snapshot",
+  (order) => {
+    const original = task(1);
+    const local = { ...original, title: "From Tasks" };
+    const pending = update(coldHome, Message.RefreshRequested());
+    const loaded = Message.Loaded({
+      request: pending.model.request!,
+      feed: { tasks: [original], documents: [], mail: null },
+    });
+    const received = snapshot(1, [local]);
+    const [first, last] =
+      order === "before" ? [loaded, received] : [received, loaded];
+    const warm = update(update(pending.model, first).model, last).model;
+    expect(warm.feed).toEqual({
+      tasks: projectActiveTasks([local]),
+      documents: [],
+      mail: null,
+    });
+    expect(
+      update(warm, Message.RefreshRequested()).commands?.[0]?.args,
+    ).toMatchObject({ source: "documents-and-mail" });
+  },
+);
+
+it("applies newer task snapshots through reconnect without refreshing the other sources", () => {
+  const original = task(1);
+  const selection = { source: "tasks", id: original.id } as const;
+  const warm = update(coldHome, snapshot(1, [original])).model;
+  expect(update(warm, Message.TasksCacheMissed()).model).toBe(warm);
+  expect(update(warm, Message.TasksRefreshRequested()).model).toBe(warm);
+  const created = task(2, { status: "in-progress" });
+  const renamed = { ...original, title: "Renamed" };
+  const changed = update(warm, snapshot(2, [renamed, created]));
+  expect(changed.commands).toBeUndefined();
+  expect(changed.model.feed.tasks?.map(({ title }) => title)).toEqual([
+    created.title,
+    renamed.title,
+  ]);
+  expect(selectionIncluded(selection, changed.model.feed)).toBe(true);
+  expect(update(changed.model, snapshot(1, [])).model).toBe(changed.model);
+
+  const completed = { ...renamed, status: "completed" } as const;
+  const finished = update(changed.model, snapshot(3, [completed, created]));
+  expect(finished.commands).toBeUndefined();
+  expect(selectionIncluded(selection, finished.model.feed)).toBe(false);
+  const reassigned = { ...created, assignee: "oru" } as const;
+  const moved = update(finished.model, snapshot(4, [completed, reassigned]));
+  expect(moved.model.feed.tasks).toEqual([]);
+  const restored = update(moved.model, snapshot(5, [created])).model;
+  const deleted = update(restored, snapshot(6, []));
+  expect(deleted.commands).toBeUndefined();
+  expect(deleted.model.feed.tasks).toEqual([]);
+  expect(
+    update(deleted.model, Message.Retried({ source: "tasks" })).commands,
+  ).toBeUndefined();
+});
+
+it("queues only a Tasks fallback when a cold task change arrives during a Home request", () => {
+  const cold = update(coldHome, Message.RefreshRequested()).model;
+  const queued = update(cold, Message.TasksRefreshRequested()).model;
+  const loaded = Message.Loaded({
+    request: cold.request!,
+    feed: { tasks: [] },
+  });
+  expect(update(queued, loaded).commands?.[0]?.args).toMatchObject({
+    source: "tasks",
+  });
+  expect(
+    update(update(queued, snapshot(0, [])).model, loaded).commands,
+  ).toBeUndefined();
 });

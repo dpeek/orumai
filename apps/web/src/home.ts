@@ -23,8 +23,10 @@ import {
   HomeSelection,
   HomeSource,
   homeRequestSources,
+  projectActiveTasks,
   projectRecentDocuments,
 } from "./home-contract.ts";
+import { TaskSnapshot } from "./tasks-contract.ts";
 import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
 
 export const homeIconPaths = [
@@ -49,22 +51,27 @@ export const selectionIncluded = (selection: HomeSelection, feed: HomeFeed) =>
 
 export const Model = Schema.Struct({
   feed: HomeFeed,
-  // Undefined while the cache is being checked, null after a cache miss.
+  // Undefined while a cache is being checked, null after a cache miss.
   filesIndex: Schema.UndefinedOr(Schema.NullOr(FileIndex)),
+  tasksVersion: Schema.UndefinedOr(Schema.NullOr(TaskSnapshot.fields.version)),
   request: Schema.NullOr(Schema.String),
-  refreshQueued: Schema.Boolean,
+  refreshQueued: Schema.NullOr(Schema.Literals(["all", "tasks"])),
 });
 type Model = typeof Model.Type;
 
 export const initial: Model = {
   feed: {},
   filesIndex: undefined,
+  tasksVersion: undefined,
   request: null,
-  refreshQueued: false,
+  refreshQueued: null,
 };
 
 export const Message = defineMessageUnion({
   RefreshRequested: {},
+  TasksRefreshRequested: {},
+  TasksCacheMissed: {},
+  TasksSnapshotChanged: { snapshot: TaskSnapshot },
   FilesCacheMissed: {},
   FilesIndexChanged: { index: FileIndex },
   MailAccessChanged: { refresh: Schema.Boolean },
@@ -105,20 +112,31 @@ const Load = Command.define("LoadHome", {
     ),
 });
 
+export const hasLocalSource = (model: Model, source: HomeSource) =>
+  (source === "tasks" && model.tasksVersion != null) ||
+  (source === "documents" && model.filesIndex != null);
+
+const uncoveredSources = (model: Model): HomeRequestSource | null => {
+  const tasks = hasLocalSource(model, "tasks");
+  const documents = hasLocalSource(model, "documents");
+  if (tasks && documents) return "mail";
+  if (tasks) return "documents-and-mail";
+  if (documents) return "tasks-and-mail";
+  return null;
+};
+
 const load = (
   model: Model,
   source: HomeSource | null,
 ): Update.Return<Model, Message> => {
-  if (source === null && model.filesIndex === undefined) return { model };
+  if (source === null) {
+    if (model.filesIndex === undefined || model.tasksVersion === undefined)
+      return { model };
+  } else if (hasLocalSource(model, source)) return { model };
   const request = crypto.randomUUID();
   return {
-    model: { ...model, request, refreshQueued: false },
-    commands: [
-      Load({
-        request,
-        source: source === null && model.filesIndex ? "tasks-and-mail" : source,
-      }),
-    ],
+    model: { ...model, request, refreshQueued: null },
+    commands: [Load({ request, source: source ?? uncoveredSources(model) })],
   };
 };
 
@@ -154,9 +172,32 @@ export const update = (
     RefreshRequested: () => {
       const next = withRecentDocuments(model);
       return next.request
-        ? { model: { ...next, refreshQueued: true } }
+        ? { model: { ...next, refreshQueued: "all" as const } }
         : load(next, null);
     },
+    TasksRefreshRequested: () => {
+      if (model.tasksVersion !== null || model.filesIndex === undefined)
+        return { model };
+      return model.request
+        ? { model: { ...model, refreshQueued: model.refreshQueued ?? "tasks" } }
+        : load(model, "tasks");
+    },
+    TasksCacheMissed: () => ({
+      model:
+        model.tasksVersion === undefined
+          ? { ...model, tasksVersion: null }
+          : model,
+    }),
+    TasksSnapshotChanged: ({ snapshot: { version, tasks } }) => ({
+      model:
+        model.tasksVersion != null && version <= model.tasksVersion
+          ? model
+          : {
+              ...model,
+              tasksVersion: version,
+              feed: { ...model.feed, tasks: projectActiveTasks(tasks) },
+            },
+    }),
     FilesCacheMissed: () => ({
       model:
         model.filesIndex === undefined ? { ...model, filesIndex: null } : model,
@@ -169,24 +210,32 @@ export const update = (
     }),
     MailAccessChanged: ({ refresh }) => {
       const { mail: _, ...feed } = model.feed;
-      const next = { ...model, feed };
       // A response already in flight may reflect grants that just changed.
+      const next = { ...model, feed, request: null, refreshQueued: null };
       return refresh ? load(next, null) : { model: next };
     },
-    Retried: ({ source }) =>
-      model.request || (source === "documents" && model.filesIndex)
-        ? { model }
-        : load(model, source),
+    Retried: ({ source }) => (model.request ? { model } : load(model, source)),
     Loaded: ({ request, feed: response }) => {
       if (model.request !== request) return { model };
-      const { documents, ...otherSources } = response;
-      const feed = model.filesIndex ? otherSources : response;
+      const { documents, tasks, ...feed } = response;
       const next = {
         ...model,
         request: null,
-        feed: { ...model.feed, ...feed },
+        refreshQueued: null,
+        feed: {
+          ...model.feed,
+          ...feed,
+          ...(documents !== undefined && !hasLocalSource(model, "documents")
+            ? { documents }
+            : {}),
+          ...(tasks !== undefined && !hasLocalSource(model, "tasks")
+            ? { tasks }
+            : {}),
+        },
       };
-      return model.refreshQueued ? load(next, null) : { model: next };
+      return model.refreshQueued
+        ? load(next, model.refreshQueued === "all" ? null : "tasks")
+        : { model: next };
     },
     SessionExpired: () => ({ model }),
     Left: () => ({
@@ -194,7 +243,7 @@ export const update = (
         ...model,
         filesIndex: model.filesIndex ?? undefined,
         request: null,
-        refreshQueued: false,
+        refreshQueued: null,
       },
     }),
     ReturnedToList: ({ selection }) => ({

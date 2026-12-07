@@ -2,7 +2,12 @@ import { Schema } from "effect";
 import type { StoredFile } from "./files-contract.ts";
 import { InboxMessageId } from "./inbox-contract.ts";
 import { ItemId } from "./items-contract.ts";
-import { TaskDate, TaskStatus } from "./tasks-contract.ts";
+import {
+  activeTaskStatuses,
+  type Task,
+  TaskDate,
+  TaskStatus,
+} from "./tasks-contract.ts";
 
 export const homeApi = "/api/home";
 export const homeItemLimit = 5;
@@ -11,18 +16,24 @@ export const HomeSource = Schema.Literals(["tasks", "documents", "mail"]);
 export type HomeSource = typeof HomeSource.Type;
 export const HomeRequestSource = Schema.Union([
   HomeSource,
-  Schema.Literal("tasks-and-mail"),
+  Schema.Literals(["tasks-and-mail", "documents-and-mail"]),
 ]);
 export type HomeRequestSource = typeof HomeRequestSource.Type;
 
 export const homeRequestSources = (
   source: HomeRequestSource | null,
-): readonly HomeSource[] =>
-  source === null
-    ? HomeSource.literals
-    : source === "tasks-and-mail"
-      ? ["tasks", "mail"]
-      : [source];
+): readonly HomeSource[] => {
+  switch (source) {
+    case null:
+      return HomeSource.literals;
+    case "tasks-and-mail":
+      return ["tasks", "mail"];
+    case "documents-and-mail":
+      return ["documents", "mail"];
+    default:
+      return [source];
+  }
+};
 
 export const HomeSelection = Schema.Struct({
   source: HomeSource,
@@ -48,6 +59,36 @@ const HomeTask = Schema.Struct({
 });
 const HomeDocument = Schema.Struct({ ...summary, id: ItemId });
 const HomeMail = Schema.Struct({ ...summary, id: InboxMessageId });
+
+export const homeTaskSummary = ({
+  id,
+  title,
+  updatedAt,
+  status,
+  dueOn,
+}: typeof HomeTask.Type): typeof HomeTask.Type => ({
+  id,
+  title,
+  updatedAt,
+  status,
+  dueOn,
+});
+
+export const projectActiveTasks = (
+  tasks: readonly Task[],
+): readonly (typeof HomeTask.Type)[] =>
+  tasks
+    .filter(
+      ({ assignee, status }) =>
+        assignee === "owner" &&
+        activeTaskStatuses.some((active) => active === status),
+    )
+    .sort(
+      (a, b) =>
+        b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+    )
+    .slice(0, homeItemLimit)
+    .map(homeTaskSummary);
 
 export const projectRecentDocuments = (
   files: readonly StoredFile[],
