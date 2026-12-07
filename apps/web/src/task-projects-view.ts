@@ -51,7 +51,7 @@ export const projectNavigation = (
     { action: "edit", label: "Edit", icon: outlineIcon(h, editIconPaths) },
   ] as const;
   return h.div(
-    [h.Class("task-project-navigation")],
+    [],
     [
       ...(model.projects.length
         ? [

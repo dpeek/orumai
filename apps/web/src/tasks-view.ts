@@ -1068,7 +1068,9 @@ const taskNavigation = (
       additionalContent: h.div(
         [],
         [
+          h.h2([h.Class("task-navigation-heading")], ["Saved views"]),
           savedTaskViewItems(model.savedViews, model.viewId, surface, h),
+          h.h2([h.Class("task-navigation-heading")], ["Projects"]),
           projectNavigation(model.projects, model.projectId, surface, h),
         ],
       ),

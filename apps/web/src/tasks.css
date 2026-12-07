@@ -942,9 +942,12 @@
   }
 }
 
-.task-saved-views,
-.task-project-navigation {
-  margin-block-start: 0.5rem;
+.task-navigation-heading {
+  margin: 0.75rem 0 0.25rem;
+  padding-inline: var(--list-row-padding-inline);
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .task-project-form {

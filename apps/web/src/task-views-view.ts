@@ -128,7 +128,7 @@ export const savedTaskViewItems = (
     );
   if (!model.views?.length) return h.empty;
   return h.ul(
-    [h.Class(`${sidebarClassNames.list} task-saved-views`)],
+    [h.Class(sidebarClassNames.list)],
     model.views.map(({ id, name }) => {
       const current = id === selectedId;
       const disabled = model.writes[id] !== undefined;
