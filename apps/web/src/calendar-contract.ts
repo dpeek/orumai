@@ -24,12 +24,21 @@ export const CalendarId = Schema.String.check(
 export const CalendarEventId = Schema.String.check(
   Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u),
 );
+export const CalendarOccurrenceKey = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z?)?$/u),
+);
+export const CalendarEventTarget = Schema.Struct({
+  eventId: CalendarEventId,
+  occurrence: Schema.optionalKey(CalendarOccurrenceKey),
+});
 export const CalendarRoute = Schema.Struct({
   id: Schema.NullOr(CalendarId),
   eventId: Schema.optionalKey(CalendarEventId),
+  occurrence: Schema.optionalKey(CalendarOccurrenceKey),
 });
 const isCalendarId = Schema.is(CalendarId);
-export const calendarEventPath = (id: string) => `${calendarPath}/event/${id}`;
+export const calendarEventPath = (id: string, occurrence?: string) =>
+  `${calendarPath}/event/${id}${occurrence ? `/${occurrence}` : ""}`;
 export const calendarListPath = (id: string | null) =>
   id === null ? calendarPath : `${calendarPath}/${id}`;
 
@@ -40,9 +49,17 @@ export const calendarRouteFor = (
   if (path === calendarPath) return { id: null };
   if (!path.startsWith(`${calendarPath}/`)) return null;
   const id = path.slice(calendarPath.length + 1);
-  const eventId = id.slice("event/".length);
-  if (id.startsWith("event/") && Schema.is(CalendarEventId)(eventId))
-    return { id: null, eventId };
+  if (id.startsWith("event/")) {
+    const [eventId, occurrence, ...rest] = id.slice("event/".length).split("/");
+    if (rest.length) return null;
+    const target = {
+      eventId,
+      ...(occurrence !== undefined ? { occurrence } : {}),
+    };
+    return Schema.is(CalendarEventTarget)(target)
+      ? { id: null, ...target }
+      : null;
+  }
   return isCalendarId(id) ? { id } : null;
 };
 
@@ -122,5 +139,5 @@ export const CalendarWrite = Schema.Struct({
   draft: CalendarDraft,
   revision: Schema.NullOr(Schema.String),
   repeat: Schema.optional(Schema.NullOr(CalendarRepeat)),
-  occurrence: Schema.optional(text(32)),
+  occurrence: Schema.optional(CalendarOccurrenceKey),
 });

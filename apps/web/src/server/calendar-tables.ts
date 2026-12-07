@@ -41,6 +41,8 @@ export const calendarEvents = sqliteTable(
     lastDay: text("last_day"),
     remindAt: integer("remind_at"),
     reminderEndsAt: integer("reminder_ends_at"),
+    seriesReminder: integer("series_reminder").notNull().default(0),
+    seriesRemindAt: integer("series_remind_at"),
     deleted: integer().notNull().default(0),
   },
   (table) => [
@@ -54,6 +56,7 @@ export const calendarEvents = sqliteTable(
       table.uid,
     ),
     index("calendar_event_reminder").on(table.remindAt),
+    index("calendar_series_reminder").on(table.seriesRemindAt),
     index("calendar_event_range").on(
       table.accountId,
       table.deleted,
@@ -63,7 +66,7 @@ export const calendarEvents = sqliteTable(
 );
 
 export const calendarEventDeletion =
-  "deleted = 1, ics = '', remind_at = NULL, reminder_ends_at = NULL, first_day = NULL, last_day = NULL";
+  "deleted = 1, ics = '', remind_at = NULL, reminder_ends_at = NULL, series_reminder = 0, series_remind_at = NULL, first_day = NULL, last_day = NULL";
 
 // Keep the receipt when the event is deleted, including by calendar removal.
 export const calendarInvitations = sqliteTable(
@@ -110,6 +113,7 @@ export const calendarPushOutbox = sqliteTable(
       .notNull()
       .references(() => pushSubscriptions.id, { onDelete: "cascade" }),
     remindAt: integer("remind_at").notNull(),
+    occurrence: text().notNull().default(""),
     expiresAt: integer("expires_at").notNull(),
     nextAttemptAt: integer("next_attempt_at").notNull(),
     attempts: integer().notNull().default(0),
@@ -118,7 +122,12 @@ export const calendarPushOutbox = sqliteTable(
   },
   (table) => [
     primaryKey({
-      columns: [table.eventId, table.subscriptionId, table.remindAt],
+      columns: [
+        table.eventId,
+        table.subscriptionId,
+        table.remindAt,
+        table.occurrence,
+      ],
     }),
     index("calendar_push_pending").on(table.completedAt, table.nextAttemptAt),
     index("calendar_push_expiry").on(table.expiresAt),

@@ -327,11 +327,6 @@ const editable = (component: ICAL.Component) =>
   !component.hasProperty("attendee") &&
   !cancelled(component);
 
-export const canDeleteCalendarEvent = (ics: string) => {
-  const { master, recurring } = seriesFor(parseCalendar(ics));
-  return !recurring && editable(master);
-};
-
 const eventFields = (event: ICAL.Event, master = event) => {
   const field = (key: string) =>
     textProperty(
@@ -598,9 +593,23 @@ export const readCalendarInvitation = (ics: string) => {
   return message;
 };
 
-export const calendarEventStartDay = (ics: string, timeZone: string) => {
-  const { master } = seriesFor(withTimeZones(parseCalendar(ics)));
-  const start = new ICAL.Event(master, { exceptions: [] }).startDate;
+export const calendarEventStartDay = (
+  ics: string,
+  timeZone: string,
+  occurrence?: string,
+) => {
+  const { master, exceptions, recurring } = seriesFor(
+    withTimeZones(parseCalendar(ics)),
+  );
+  if (cancelled(master)) return null;
+  const event = new ICAL.Event(master, { exceptions: [] });
+  const start =
+    occurrence === undefined
+      ? event.startDate
+      : recurring
+        ? occurrenceStart(event, exceptions, occurrence)
+        : null;
+  if (!start) return null;
   return start.isDate
     ? start.toString()
     : instantFor(start, timeZone)
@@ -702,11 +711,42 @@ const recurrenceRule = (
   });
 };
 
+// Simple timed rules can start iterating near the requested date. Keep the
+// original weekday or month day and let ical.js apply the rule and UNTIL.
+const recurrenceIterator = (event: ICAL.Event, after: number) => {
+  const start = event.startDate;
+  const repeat = !start.isDate && repeatFor(event);
+  if (!repeat || !Number.isFinite(after)) return event.iterator();
+  const first = calendarDate(start.toString().slice(0, 10));
+  const near = Temporal.Instant.fromEpochMilliseconds(after)
+    .toZonedDateTimeISO(start.zone.tzid)
+    .toPlainDate()
+    .subtract({ days: 1 });
+  if (Temporal.PlainDate.compare(first, near) >= 0) return event.iterator();
+
+  const days = first.until(near).days;
+  let anchor = near;
+  if (repeat.frequency === "weekly")
+    anchor = first.add({ days: days - (days % 7) });
+  if (repeat.frequency === "monthly") {
+    anchor = near.with({ day: 1 }).subtract({ months: 1 });
+    while (anchor.daysInMonth < first.day)
+      anchor = anchor.subtract({ months: 1 });
+    anchor = anchor.with({ day: first.day });
+    if (Temporal.PlainDate.compare(anchor, first) <= 0) return event.iterator();
+  }
+  const time = start.clone();
+  time.year = anchor.year;
+  time.month = anchor.month;
+  time.day = anchor.day;
+  return event.iterator(time);
+};
+
 const findOccurrence = (event: ICAL.Event, key: string) => {
   if (recurrenceExclusions(event).some((value) => occurrenceKey(value) === key))
     return null;
   if (occurrenceKey(event.startDate) === key) return event.startDate;
-  const iterator = event.iterator();
+  const iterator = recurrenceIterator(event, Date.parse(key));
   for (let count = 0; count < recurrenceExpansionLimit; count++) {
     const time = iterator.next();
     if (!time) break;
@@ -715,6 +755,74 @@ const findOccurrence = (event: ICAL.Event, key: string) => {
     if (candidate > key) break;
   }
   return null;
+};
+
+const recurrenceOverrides = (exceptions: readonly ICAL.Component[]) =>
+  new Map(
+    exceptions.map((component) => {
+      const item = new ICAL.Event(component, { exceptions: [] });
+      return [occurrenceKey(item.recurrenceId), item];
+    }),
+  );
+
+const occurrenceStart = (
+  event: ICAL.Event,
+  exceptions: readonly ICAL.Component[],
+  key: string,
+) => {
+  const item = recurrenceOverrides(exceptions).get(key);
+  return item
+    ? cancelled(item.component)
+      ? null
+      : item.startDate
+    : findOccurrence(event, key);
+};
+
+export const currentSeriesReminderStart = (ics: string, occurrence: string) => {
+  const { master, exceptions } = seriesFor(withTimeZones(parseCalendar(ics)));
+  const event = new ICAL.Event(master, { exceptions: [] });
+  if (cancelled(master) || event.startDate.isDate || !repeatFor(event))
+    return null;
+  const start = occurrenceStart(event, exceptions, occurrence);
+  return start && !start.isDate
+    ? instantFor(start, "UTC").epochMilliseconds
+    : null;
+};
+
+export const calendarSeriesReminderWindow = (
+  ics: string,
+  after: number,
+  through = after,
+) => {
+  const { master, exceptions } = seriesFor(withTimeZones(parseCalendar(ics)));
+  const event = new ICAL.Event(master, { exceptions: [] });
+  const due: { occurrence: string; start: number }[] = [];
+  let next: number | null = null;
+  if (cancelled(master) || event.startDate.isDate || !repeatFor(event))
+    return { due, next };
+  const track = (time: ICAL.Time, occurrence: string) => {
+    if (time.isDate) return false;
+    const start = instantFor(time, "UTC").epochMilliseconds;
+    if (start <= after) return false;
+    if (start <= through) {
+      due.push({ occurrence, start });
+      return false;
+    }
+    if (next === null || start < next) next = start;
+    return true;
+  };
+  const overrides = recurrenceOverrides(exceptions);
+  for (const [key, item] of overrides)
+    if (!cancelled(item.component)) track(item.startDate, key);
+  const excluded = new Set(recurrenceExclusions(event).map(occurrenceKey));
+  const iterator = recurrenceIterator(event, after);
+  for (let count = 0; count < recurrenceExpansionLimit; count++) {
+    const time = iterator.next();
+    if (!time) break;
+    const key = occurrenceKey(time);
+    if (!overrides.has(key) && !excluded.has(key) && track(time, key)) break;
+  }
+  return { due, next };
 };
 
 const recurrenceEnd = (event: ICAL.Event, timeZone: string) => {
@@ -795,7 +903,11 @@ const keepRecurrenceExceptions = (
   }
 };
 
-type RecurrenceWrite = { repeat?: CalendarRepeat | null; occurrence?: string };
+type RecurrenceWrite = {
+  repeat?: CalendarRepeat | null;
+  occurrence?: string;
+  seriesReminder?: boolean;
+};
 
 const setCalendarReminder = (
   event: ICAL.Event,
@@ -950,16 +1062,45 @@ export const writeCalendarEvent = (
     }
   }
   const recurring = Boolean(repeat || originalSlot);
+  const seriesReminder = originalSlot
+    ? options.seriesReminder === true
+    : Boolean(times && repeat && draft.reminder);
   const reminderEndsAt =
-    times && draft.reminder && !recurring
+    times && draft.reminder && event === master
       ? times.start.epochMilliseconds
       : null;
   const reminderTimes = setCalendarReminder(event, reminderEndsAt);
   return {
     ics: serialized(calendar),
     ...eventDays(master, recurring),
-    ...reminderTimes,
+    remindAt: recurring ? null : reminderTimes.remindAt,
+    reminderEndsAt: recurring ? null : reminderTimes.reminderEndsAt,
+    seriesReminder,
   };
+};
+
+export const deleteCalendarEvent = (ics: string, occurrence?: string) => {
+  const calendar = withTimeZones(parseCalendar(ics));
+  const { master, exceptions, recurring } = seriesFor(calendar);
+  const event = new ICAL.Event(master, { exceptions: [] });
+  if (!editable(master) || (recurring && !repeatFor(event))) return null;
+  if (occurrence === undefined) return { ics: null };
+  if (!recurring) return null;
+  const override = recurrenceOverrides(exceptions).get(occurrence);
+  if (override && !editable(override.component)) return null;
+  const slot = override?.recurrenceId ?? findOccurrence(event, occurrence);
+  if (!slot) return null;
+  if (override) calendar.removeSubcomponent(override.component);
+  if (
+    !recurrenceExclusions(event).some(
+      (time) => occurrenceKey(time) === occurrence,
+    )
+  ) {
+    const property = master.addPropertyWithValue("exdate", slot);
+    if (!slot.isDate && slot.zone !== utc && slot.zone !== floating)
+      property.setParameter("tzid", slot.zone.tzid);
+  }
+  return { ics: serialized(calendar) };
 };
 
 export type CalendarEventRow = {
@@ -968,6 +1109,7 @@ export type CalendarEventRow = {
   revision: string;
   ics: string;
   remind_at: number | null;
+  series_reminder?: number;
 };
 
 export const calendarRange = (
@@ -1052,7 +1194,7 @@ export const calendarOccurrences = (
         keyFor(event.startDate, timeZone),
         keyFor(event.endDate, timeZone),
         timeZone,
-        false,
+        !event.startDate.isDate && row.series_reminder === 1,
       )
     : null;
   const add = (
@@ -1081,7 +1223,10 @@ export const calendarOccurrences = (
               start,
               end,
               timeZone,
-              !recurring && row.remind_at !== null,
+              !allDay &&
+                (recurring
+                  ? row.series_reminder === 1
+                  : row.remind_at !== null),
             )
           : null,
       ...(repeat && seriesDraft && editable(item.component)
@@ -1102,18 +1247,18 @@ export const calendarOccurrences = (
     return { events, incomplete: false };
   }
 
-  const overrides = new Set<string>();
-  for (const component of exceptions) {
-    const item = new ICAL.Event(component);
-    const key = occurrenceKey(item.recurrenceId);
-    overrides.add(key);
-    if (!cancelled(component)) addItem(item, key);
-  }
+  const overrides = recurrenceOverrides(exceptions);
+  for (const [key, item] of overrides)
+    if (!cancelled(item.component)) addItem(item, key);
 
   const allDay = event.startDate.isDate;
   const endOf = recurrenceEnd(event, timeZone);
-  const iterator = event.iterator();
-  const seen = new Set(overrides);
+  const duration = allDay
+    ? 0
+    : Date.parse(endOf(event.startDate)) -
+      instantFor(event.startDate, timeZone).epochMilliseconds;
+  const iterator = recurrenceIterator(event, Date.parse(range.from) - duration);
+  const seen = new Set(overrides.keys());
   for (const date of recurrenceExclusions(event)) seen.add(occurrenceKey(date));
 
   // DTSTART belongs to the recurrence set even in a series built from RDATE.

@@ -8,6 +8,7 @@ import {
   readCalendarMessage,
   readCalendarImport,
   writeCalendarEvent,
+  calendarSeriesReminderWindow,
 } from "./calendar-ical.ts";
 
 const calendar = (...lines: string[]) =>
@@ -295,13 +296,17 @@ const timedDraft = {
 
 it("creates a weekly series with an inclusive cutoff and keeps its hour across daylight saving", () => {
   const repeat = { frequency: "weekly", until: "2026-10-12" } as const;
-  const { ics, remindAt } = writeCalendarEvent(
+  const { ics, remindAt, seriesReminder } = writeCalendarEvent(
     { ...timedDraft, reminder: true },
     "weekly",
     undefined,
     { repeat },
   )!;
   expect(remindAt).toBeNull();
+  expect(seriesReminder).toBe(true);
+  expect(
+    calendarSeriesReminderWindow(ics, Date.parse("2026-09-27T23:00:00Z")).next,
+  ).toBe(Date.parse("2026-10-04T22:00:00Z"));
   const occurs = (week: string) => expand(ics, week).events;
   expect(occurs("2026-09-28")).toMatchObject([
     { start: "2026-09-27T23:00:00Z", recurring: true },
@@ -322,6 +327,26 @@ it("creates a weekly series with an inclusive cutoff and keeps its hour across d
     }),
   ).toThrow("on or after the first day");
 });
+
+it.each([
+  ["daily", "2096-09-13T23:00:00Z"],
+  ["monthly", "2096-09-27T23:00:00Z"],
+] as const)(
+  "finds a future %s reminder in a long-running series",
+  (frequency, next) => {
+    const { ics } = writeCalendarEvent(
+      { ...timedDraft, reminder: true },
+      "long-running",
+      undefined,
+      { repeat: { frequency, until: null } },
+    )!;
+    const after = Date.parse("2096-09-13T12:00:00Z");
+    expect(calendarSeriesReminderWindow(ics, after)).toEqual({
+      due: [],
+      next: Date.parse(next),
+    });
+  },
+);
 
 it("repeats all-day events by day or month without shifting dates across zones", () => {
   const draft = {

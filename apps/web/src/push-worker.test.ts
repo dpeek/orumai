@@ -154,33 +154,37 @@ it("caches only the static offline page and leaves mail API requests alone", asy
   expect(worker.caches.match).toHaveBeenCalledWith("/offline.html");
 });
 
-it("opens the event from a private Calendar reminder on a cold launch", async () => {
-  const worker = setup();
-  await worker.dispatch("push", {
-    data: {
-      json: () => ({
-        type: "calendar",
-        title: "Private event",
-        body: "Private location",
+it.each([eventPath, `${eventPath}/2026-10-04T22:00:00Z`])(
+  "opens the intended event from a private Calendar reminder on a cold launch (%s)",
+  async (path) => {
+    const worker = setup();
+    await worker.dispatch("push", {
+      data: {
+        json: () => ({
+          type: "calendar",
+          title: "Private event",
+          body: "Private location",
+          tag: "calendar:event:time",
+          url: path,
+        }),
+      },
+    });
+    const url = origin + path;
+    const data = { type: "calendar", url };
+    expect(worker.notifications).toHaveBeenCalledWith(
+      "Calendar reminder",
+      expect.objectContaining({
+        body: "Open Orumai to see your schedule.",
         tag: "calendar:event:time",
-        url: eventPath,
+        data,
       }),
-    },
-  });
-  const data = { type: "calendar", url: eventHref };
-  expect(worker.notifications).toHaveBeenCalledWith(
-    "Calendar reminder",
-    expect.objectContaining({
-      body: "Open Orumai to see your schedule.",
-      tag: "calendar:event:time",
-      data,
-    }),
-  );
-  await worker.dispatch("notificationclick", {
-    notification: { close() {}, data },
-  });
-  expect(worker.openWindow).toHaveBeenCalledWith(eventHref);
-});
+    );
+    await worker.dispatch("notificationclick", {
+      notification: { close() {}, data },
+    });
+    expect(worker.openWindow).toHaveBeenCalledWith(url);
+  },
+);
 
 it("navigates and focuses an existing app window for a Calendar reminder", async () => {
   const worker = setup();
@@ -206,6 +210,7 @@ it.each([
   calendarPath,
   `${calendarPath}/event/not-an-id`,
   `${eventPath}/`,
+  `${eventPath}/2026-10-04T22:00:00Z/other`,
   `${eventPath}?date=2030-01-01`,
   `${eventPath}#details`,
   `${eventPath}?`,

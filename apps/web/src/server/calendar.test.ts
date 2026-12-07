@@ -14,6 +14,8 @@ import {
 import { mailDatabase } from "./mailbox.ts";
 import {
   calendarApi,
+  calendarEventPath,
+  calendarRouteFor,
   calendarImportLimit,
   calendarReminderMinutes,
   CalendarWeek,
@@ -27,6 +29,123 @@ import {
   screenPilotPasswords,
   setupWorker,
 } from "./worker-test-fixture.ts";
+
+it("keeps the series reminder across occurrence edits and resolves links to the current slot", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, request, origin, signIn, cookies } = await setupWorker(sqlite);
+  const session = cookies(await signIn(password));
+  const id = crypto.randomUUID();
+  const draft = {
+    title: "Daily check-in",
+    location: "",
+    description: "",
+    allDay: false,
+    start: "2030-07-22T09:00",
+    end: "2030-07-22T10:00",
+    timeZone: "UTC",
+    reminder: true,
+  };
+  const repeat = { frequency: "daily", until: "2030-07-24" };
+  const key = "2030-07-23T09:00:00Z";
+  expect(calendarRouteFor(calendarEventPath(id, key))).toEqual({
+    id: null,
+    eventId: id,
+    occurrence: key,
+  });
+  const path = `${calendarApi}/events/${id}`;
+  const headers = {
+    cookie: session,
+    origin,
+    "content-type": "application/json",
+    "x-effect-auth-csrf": "1",
+  };
+  const save = (body: object) =>
+    request(path, { method: "PUT", headers, body: JSON.stringify(body) });
+  const linked = () =>
+    call(
+      `${calendarApi}?${new URLSearchParams({
+        start: "2030-01-01",
+        timeZone: "UTC",
+        eventId: id,
+        occurrence: key,
+      })}`,
+      undefined,
+      session,
+    );
+  const read = async () => {
+    const response = await linked();
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(CalendarWeek)(await response.json());
+  };
+  expect((await save({ draft, repeat, revision: null })).status).toBe(204);
+  const before = (await read()).events.find(
+    (event) => event.occurrence === key,
+  )!;
+  expect(before).toMatchObject({
+    draft: { reminder: true },
+    series: { draft: { reminder: true } },
+  });
+  expect(
+    (
+      await save({
+        occurrence: key,
+        revision: before.revision,
+        draft: {
+          ...draft,
+          reminder: false,
+          title: "Moved check-in",
+          start: "2030-08-01T14:00",
+          end: "2030-08-01T15:00",
+        },
+      })
+    ).status,
+  ).toBe(204);
+  const moved = await read();
+  expect(moved.focusedDate).toBe("2030-08-01");
+  expect(moved.events).toMatchObject([
+    {
+      occurrence: key,
+      title: "Moved check-in",
+      start: "2030-08-01T14:00:00Z",
+      draft: { reminder: true },
+      series: { draft: { reminder: true } },
+    },
+  ]);
+  expect(
+    (
+      await request(`${path}?${new URLSearchParams({ occurrence: key })}`, {
+        method: "DELETE",
+        headers: { ...headers, "if-match": moved.events[0]!.revision },
+      })
+    ).status,
+  ).toBe(204);
+  expect((await linked()).status).toBe(404);
+  const weekResponse = await call(
+    `${calendarApi}?start=2030-07-22&timeZone=UTC`,
+    undefined,
+    session,
+  );
+  const week = Schema.decodeUnknownSync(CalendarWeek)(
+    await weekResponse.json(),
+  );
+  expect(week.events.filter((event) => event.id === id)).toHaveLength(2);
+  expect(
+    (
+      await save({
+        draft: { ...draft, reminder: false },
+        repeat,
+        revision: week.events[0]!.revision,
+      })
+    ).status,
+  ).toBe(204);
+  expect(
+    sqlite
+      .query(
+        "SELECT series_reminder, series_remind_at FROM calendar_events WHERE id = ?",
+      )
+      .get(id),
+  ).toEqual({ series_reminder: 0, series_remind_at: null });
+});
 
 it("deduplicates invitation saves across calendars and follows edits, moves and deletions", async () => {
   using sqlite = new Database(":memory:");

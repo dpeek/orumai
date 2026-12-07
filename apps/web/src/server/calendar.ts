@@ -6,7 +6,9 @@ import {
   calendarExportName,
   calendarImportLimit,
   calendarImportLimitLabel,
+  calendarReminderMinutes,
   CalendarEventId,
+  CalendarOccurrenceKey,
   CalendarId,
   CalendarColor,
   CalendarPreferencesWrite,
@@ -33,8 +35,9 @@ import {
   calendarOccurrences,
   calendarEventStartDay,
   calendarRange,
-  canDeleteCalendarEvent,
+  calendarSeriesReminderWindow,
   combineCalendarEvents,
+  deleteCalendarEvent,
   readCalendarImport,
   writeCalendarEvent,
   type CalendarEventRow,
@@ -48,7 +51,11 @@ const query = HttpServerRequest.schemaSearchParams(
     start: Schema.String,
     timeZone: Schema.String,
     eventId: Schema.optionalKey(CalendarEventId),
+    occurrence: Schema.optionalKey(CalendarOccurrenceKey),
   }),
+).pipe(Effect.option);
+const deleteQuery = HttpServerRequest.schemaSearchParams(
+  Schema.Struct({ occurrence: Schema.optionalKey(CalendarOccurrenceKey) }),
 ).pipe(Effect.option);
 const importBody = HttpServerRequest.schemaBodyJson(
   Schema.Struct({
@@ -79,6 +86,12 @@ const editBody = HttpServerRequest.schemaBodyJson(CalendarWrite).pipe(
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const errorText = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
+
+const nextSeriesRemindAt = (ics: string, enabled: boolean) => {
+  if (!enabled) return null;
+  const { next } = calendarSeriesReminderWindow(ics, Date.now());
+  return next === null ? null : next - calendarReminderMinutes * 60_000;
+};
 
 type CalendarSummary = typeof CalendarSummary.Type;
 const isCalendarId = Schema.is(CalendarId);
@@ -111,7 +124,7 @@ const getCalendar = async (db: D1Database, account: string, id: string) => {
 const loadRows = (db: D1Database, account: string, calendarId: string) =>
   db
     .prepare(
-      `SELECT id, calendar_id, revision, ics, remind_at FROM calendar_events
+      `SELECT id, calendar_id, revision, ics, remind_at, series_reminder FROM calendar_events
      WHERE account_id = ? AND calendar_id = ? AND deleted = 0`,
     )
     .bind(account, calendarId)
@@ -144,7 +157,7 @@ export const loadCalendarOccurrences = async (
     // events). Allow an extra day for viewing from a different time zone.
     db
       .prepare(
-        `SELECT id, calendar_id, revision, ics, remind_at FROM calendar_events
+        `SELECT id, calendar_id, revision, ics, remind_at, series_reminder FROM calendar_events
        WHERE account_id = ? AND deleted = 0
          AND (? IS NULL OR calendar_id = ?)
          AND (first_day IS NULL OR first_day <= ?)
@@ -452,7 +465,7 @@ export const calendarRoutes = (
           } catch {
             return yield* jsonError(400, "Choose a valid week and time zone.");
           }
-          const { eventId } = input.value;
+          const { eventId, occurrence } = input.value;
           if (eventId) {
             const focusedDate = yield* Effect.tryPromise(async () => {
               const ics = await db
@@ -461,7 +474,9 @@ export const calendarRoutes = (
                 )
                 .bind(account.subjectId, eventId)
                 .first<string>("ics");
-              return ics ? calendarEventStartDay(ics, range.timeZone) : null;
+              return ics
+                ? calendarEventStartDay(ics, range.timeZone, occurrence)
+                : null;
             });
             if (!focusedDate)
               return yield* jsonError(404, "This event is unavailable.");
@@ -472,7 +487,13 @@ export const calendarRoutes = (
             const week = yield* Effect.tryPromise(() =>
               listCalendarWeek(env, account.subjectId, focusedRange),
             );
-            if (!week.events.some(({ id }) => id === eventId))
+            if (
+              !week.events.some(
+                (event) =>
+                  event.id === eventId &&
+                  (occurrence === undefined || event.occurrence === occurrence),
+              )
+            )
               return yield* jsonError(404, "This event is unavailable.");
             return yield* json({ ...week, focusedDate });
           }
@@ -537,7 +558,7 @@ export const calendarRoutes = (
                 : yield* Effect.tryPromise(() =>
                     db
                       .prepare(
-                        "SELECT uid, ics, revision, calendar_id FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
+                        "SELECT uid, ics, revision, calendar_id, series_reminder FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
                       )
                       .bind(account.subjectId, id)
                       .first<{
@@ -545,6 +566,7 @@ export const calendarRoutes = (
                         ics: string;
                         revision: string;
                         calendar_id: string;
+                        series_reminder: number;
                       }>(),
                   );
             if (revision !== null && row?.revision !== revision)
@@ -569,6 +591,7 @@ export const calendarRoutes = (
               next = writeCalendarEvent(draft, uid, row?.ics, {
                 repeat,
                 occurrence,
+                seriesReminder: row?.series_reminder === 1,
               });
             } catch (error) {
               return yield* jsonError(
@@ -585,6 +608,8 @@ export const calendarRoutes = (
                 nextRevision,
                 next.remindAt,
                 next.reminderEndsAt,
+                Number(next.seriesReminder),
+                nextSeriesRemindAt(next.ics, next.seriesReminder),
                 next.firstDay,
                 next.lastDay,
                 calendarId,
@@ -594,8 +619,9 @@ export const calendarRoutes = (
               if (revision === null) {
                 const result = await db
                   .prepare(
-                    `INSERT INTO calendar_events (ics, revision, remind_at, reminder_ends_at, first_day, last_day, calendar_id, account_id, id, uid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+                    `INSERT INTO calendar_events (ics, revision, remind_at, reminder_ends_at,
+                      series_reminder, series_remind_at, first_day, last_day, calendar_id, account_id, id, uid)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
                   )
                   .bind(...values, uid)
                   .run();
@@ -604,7 +630,8 @@ export const calendarRoutes = (
               const write = db
                 .prepare(
                   `UPDATE OR IGNORE calendar_events SET ics = ?, revision = ?, remind_at = ?,
-                    reminder_ends_at = ?, first_day = ?, last_day = ?, calendar_id = ?
+                    reminder_ends_at = ?, series_reminder = ?, series_remind_at = ?,
+                    first_day = ?, last_day = ?, calendar_id = ?
                  WHERE account_id = ? AND id = ? AND revision = ? AND deleted = 0`,
                 )
                 .bind(...values, revision);
@@ -662,29 +689,55 @@ export const calendarRoutes = (
             const { id } = yield* HttpRouter.params;
             const request = yield* HttpServerRequest.HttpServerRequest;
             const revision = request.headers["if-match"];
-            if (!id || !uuid.test(id) || !revision || !uuid.test(revision))
+            const input = yield* deleteQuery;
+            if (
+              !id ||
+              !uuid.test(id) ||
+              !revision ||
+              !uuid.test(revision) ||
+              input._tag === "None"
+            )
               return yield* jsonError(400, "Invalid event.");
             const row = yield* Effect.tryPromise(() =>
               db
                 .prepare(
-                  "SELECT ics, revision FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
+                  "SELECT ics, revision, series_reminder FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
                 )
                 .bind(account.subjectId, id)
-                .first<{ ics: string; revision: string }>(),
+                .first<{
+                  ics: string;
+                  revision: string;
+                  series_reminder: number;
+                }>(),
             );
             if (!row) return noContent();
             if (row.revision !== revision) return yield* stale();
-            if (!canDeleteCalendarEvent(row.ics))
-              return yield* jsonError(409, "This event is read-only.");
-            const result = yield* Effect.tryPromise(() =>
-              db
-                .prepare(
-                  `UPDATE calendar_events SET ${calendarEventDeletion}
-         WHERE account_id = ? AND id = ? AND revision = ? AND deleted = 0`,
-                )
-                .bind(account.subjectId, id, revision)
-                .run(),
-            );
+            const next = deleteCalendarEvent(row.ics, input.value.occurrence);
+            if (!next) return yield* jsonError(409, "This event is read-only.");
+            const result = yield* Effect.tryPromise(() => {
+              const guard =
+                "WHERE account_id = ? AND id = ? AND revision = ? AND deleted = 0";
+              const write =
+                next.ics === null
+                  ? db
+                      .prepare(
+                        `UPDATE calendar_events SET ${calendarEventDeletion} ${guard}`,
+                      )
+                      .bind(account.subjectId, id, revision)
+                  : db
+                      .prepare(
+                        `UPDATE calendar_events SET ics = ?, revision = ?, series_remind_at = ? ${guard}`,
+                      )
+                      .bind(
+                        next.ics,
+                        crypto.randomUUID(),
+                        nextSeriesRemindAt(next.ics, row.series_reminder === 1),
+                        account.subjectId,
+                        id,
+                        revision,
+                      );
+              return write.run();
+            });
             return result.meta.changes ? noContent() : yield* stale();
           }),
         ),

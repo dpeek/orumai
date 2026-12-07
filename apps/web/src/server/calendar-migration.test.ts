@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { defaultCalendarColor } from "../calendar-contract.ts";
 
-it("preserves populated push outboxes when making the device mailbox optional", async () => {
+it("preserves populated events and push outboxes through Calendar reminder upgrades", async () => {
   using db = new Database(":memory:");
   const root = new URL("../../drizzle/", import.meta.url).pathname;
   const files = Array.from(
@@ -17,8 +17,8 @@ it("preserves populated push outboxes when making the device mailbox optional", 
     INSERT INTO accounts (id, active, security_revision) VALUES ('owner', 1, '1'), ('pilot', 1, '1');
     INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('mail', 'owner', 'Mail');
     INSERT INTO calendars (account_id, id, name, name_key) VALUES ('owner', 'default', 'Personal', 'personal');
-    INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision)
-      VALUES ('event', 'owner', 'default', 'uid', 'ics', 'revision');
+    INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision, remind_at, reminder_ends_at)
+      VALUES ('event', 'owner', 'default', 'uid', 'ics', 'revision', 100, 1000);
     INSERT INTO push_subscriptions
       VALUES ('device', 'owner', 'mail', 'session', '1', 'endpoint', 'key', 'auth', 100);
     INSERT INTO mail_push_outbox
@@ -43,6 +43,25 @@ it("preserves populated push outboxes when making the device mailbox optional", 
   db.transaction(() => db.exec(migration))();
 
   expect(contents()).toEqual(before);
+  expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  const seriesUpgrade = files.find((file) =>
+    file.includes("_calendar_series_reminders/"),
+  )!;
+  for (const file of files.filter(
+    (file) => file > upgrade && file < seriesUpgrade,
+  ))
+    db.exec(await Bun.file(root + file).text());
+  const beforeEvent = db.query("SELECT * FROM calendar_events").get() as object;
+  const seriesMigration = await Bun.file(root + seriesUpgrade).text();
+  db.transaction(() => db.exec(seriesMigration))();
+  expect(db.query("SELECT * FROM calendar_events").all()).toEqual([
+    { ...beforeEvent, series_reminder: 0, series_remind_at: null },
+  ]);
+  expect(contents()).toEqual([
+    before[0],
+    before[1],
+    [{ ...(before[2]![0] as object), occurrence: "" }],
+  ]);
   expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
   const subscribe = db.query(
     "INSERT INTO push_subscriptions VALUES (?, 'pilot', NULL, 'session', '1', ?, 'key', 'auth', 100)",

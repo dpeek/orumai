@@ -8,7 +8,11 @@ import { calendarEventPath, defaultCalendarId } from "../calendar-contract.ts";
 import { mailMessagePage } from "../inbox-contract.ts";
 import { deliverCalendarPush } from "./calendar-push.ts";
 import { ensureDefaultCalendar, importCalendar } from "./calendar.ts";
-import { readCalendarImport } from "./calendar-ical.ts";
+import {
+  deleteCalendarEvent,
+  readCalendarImport,
+  writeCalendarEvent,
+} from "./calendar-ical.ts";
 import { ensureDefaultMailbox, mailDatabase } from "./mailbox.ts";
 import { indexMail, type IndexedMail } from "./mail-index.ts";
 import { deliverMailPush, type PushEnv } from "./push-delivery.ts";
@@ -639,6 +643,170 @@ it("retries a reminder and suppresses it after the event is rescheduled or the s
   );
   await deliverCalendarPush(store.env, send, now + 180_000);
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+const seriesDraft = {
+  title: "Confidential planning",
+  location: "Private room",
+  description: "",
+  start: "2026-09-28T09:00",
+  end: "2026-09-28T10:00",
+  allDay: false,
+  reminder: true,
+  timeZone: "Australia/Sydney",
+};
+const seriesRepeat = { frequency: "weekly", until: "2026-10-12" } as const;
+const firstSlot = "2026-09-27T23:00:00Z";
+const secondSlot = "2026-10-04T22:00:00Z";
+const excludedSlot = "2026-10-11T22:00:00Z";
+const lead = 10 * 60_000;
+const seriesDue = Date.parse(firstSlot) - lead;
+const createSeries = (sqlite: Database, account = "owner") => {
+  const { ics } = writeCalendarEvent(seriesDraft, "series", undefined, {
+    repeat: seriesRepeat,
+  })!;
+  sqlite
+    .query(
+      `INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision, series_reminder, series_remind_at)
+     VALUES (?, ?, 'default', 'series', ?, 'rev', 1, ?)`,
+    )
+    .run(calendarEventId, account, ics, seriesDue);
+  return ics;
+};
+
+it("delivers consecutive series occurrences across DST with a moved slot, exclusion, retries and two invited-account devices", async () => {
+  using sqlite = new Database(":memory:");
+  const store = await setup(sqlite);
+  await addCalendarAccount(sqlite, store.db, "invited");
+  store.subscribe("invited-a", seriesDue - 1000, "invited", null, "invited");
+  store.subscribe("invited-b", seriesDue - 1000, "invited", null, "invited");
+  let ics = createSeries(sqlite, "invited");
+  ics = writeCalendarEvent(
+    {
+      ...seriesDraft,
+      start: "2026-10-06T09:30",
+      end: "2026-10-06T10:00",
+      reminder: false,
+    },
+    "series",
+    ics,
+    { occurrence: secondSlot, seriesReminder: true },
+  )!.ics;
+  ics = deleteCalendarEvent(ics, excludedSlot)!.ics!;
+  sqlite
+    .query("UPDATE calendar_events SET ics = ? WHERE id = ?")
+    .run(ics, calendarEventId);
+  const send = vi
+    .fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response(null, { status: 201 }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 429 }));
+  const tick = (time: number) => deliverCalendarPush(store.env, send, time);
+  const payload = (request: RequestInit) =>
+    JSON.parse(
+      ece
+        .decrypt(Buffer.from(request.body as Uint8Array), {
+          version: "aes128gcm",
+          privateKey: store.receiver,
+          authSecret: store.auth,
+        })
+        .toString(),
+    );
+  const expected = (key: string) => ({
+    type: "calendar",
+    tag: `calendar:${calendarEventId}:${key}`,
+    url: calendarEventPath(calendarEventId, key),
+  });
+  await tick(seriesDue - 1);
+  expect(send).not.toHaveBeenCalled();
+  await Promise.all([tick(seriesDue), tick(seriesDue)]);
+  expect(send).toHaveBeenCalledTimes(2);
+  await tick(seriesDue + 60_000);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls[2]![0]).toBe(send.mock.calls[0]![0]);
+  for (const [, request] of send.mock.calls)
+    expect(payload(request)).toEqual(expected(firstSlot));
+  expect(new Headers(send.mock.calls[2]![1].headers).get("ttl")).toBe("540");
+
+  await tick(Date.parse(secondSlot) - lead);
+  expect(send).toHaveBeenCalledTimes(3);
+  const movedStart = Date.parse("2026-10-05T22:30:00Z");
+  await tick(movedStart - lead);
+  expect(send).toHaveBeenCalledTimes(5);
+  expect(
+    send.mock.calls.slice(3).map(([, request]) => payload(request)),
+  ).toEqual([expected(secondSlot), expected(secondSlot)]);
+  await tick(Date.parse(excludedSlot) - lead);
+  expect(send).toHaveBeenCalledTimes(5);
+  expect(
+    sqlite.query("SELECT series_remind_at FROM calendar_events").get(),
+  ).toEqual({ series_remind_at: null });
+});
+
+it.each([
+  [
+    "paused series",
+    "UPDATE calendar_events SET series_reminder = 0, series_remind_at = NULL",
+  ],
+  [
+    "deleted series",
+    "UPDATE calendar_events SET deleted = 1, series_remind_at = NULL",
+  ],
+  ["expired session", "UPDATE oneapp_auth_sessions SET expires_at = 0"],
+  ["revoked session", "DELETE FROM oneapp_auth_sessions"],
+  ["moved occurrence", "moved"],
+  ["deleted occurrence", "excluded"],
+  ["occurrence start", ""],
+])("drops a queued series reminder after %s", async (_condition, update) => {
+  using sqlite = new Database(":memory:");
+  const store = await setup(sqlite);
+  const ics = createSeries(sqlite);
+  const send = vi.fn(async () => new Response(null, { status: 503 }));
+  await deliverCalendarPush(store.env, send, seriesDue);
+  expect(send).toHaveBeenCalledTimes(1);
+  if (update === "moved" || update === "excluded") {
+    const current =
+      update === "moved"
+        ? writeCalendarEvent(
+            {
+              ...seriesDraft,
+              start: "2026-09-28T10:00",
+              end: "2026-09-28T11:00",
+            },
+            "series",
+            ics,
+            { occurrence: firstSlot, seriesReminder: true },
+          )!.ics
+        : deleteCalendarEvent(ics, firstSlot)!.ics;
+    sqlite.query("UPDATE calendar_events SET ics = ?").run(current);
+  } else if (update) sqlite.exec(update);
+  await deliverCalendarPush(
+    store.env,
+    send,
+    seriesDue + (update ? 60_000 : lead),
+  );
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(sqlite.query("SELECT * FROM calendar_push_outbox").all()).toEqual([]);
+});
+
+it("keeps separate reminders when two occurrences start at the same instant", async () => {
+  using sqlite = new Database(":memory:");
+  const store = await setup(sqlite);
+  const ics = createSeries(sqlite);
+  const moved = writeCalendarEvent(seriesDraft, "series", ics, {
+    occurrence: secondSlot,
+    seriesReminder: true,
+  })!;
+  sqlite.query("UPDATE calendar_events SET ics = ?").run(moved.ics);
+  const send = vi.fn(async () => new Response(null, { status: 201 }));
+  await deliverCalendarPush(store.env, send, seriesDue);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(
+    sqlite
+      .query("SELECT occurrence FROM calendar_push_outbox ORDER BY occurrence")
+      .all(),
+  ).toEqual([{ occurrence: firstSlot }, { occurrence: secondSlot }]);
 });
 
 it("deduplicates imports within their destination and skips moved event identities", async () => {

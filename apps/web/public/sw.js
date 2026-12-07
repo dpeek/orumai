@@ -37,9 +37,9 @@ self.addEventListener("fetch", (event) => {
   );
 });
 const calendarPath = "/app/calendar";
-// Keep the event ID format in sync with CalendarEventId in calendar-contract.ts.
+// Keep the event and occurrence formats in sync with calendar-contract.ts.
 const calendarEventPath =
-  /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+  /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}(?:\/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z?)?)?$/u;
 const destination = (value, calendar) => {
   const origin = self.location.origin;
   try {

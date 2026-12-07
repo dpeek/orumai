@@ -33,6 +33,8 @@ import {
   defaultCalendarColor,
   CalendarId,
   CalendarEventId,
+  CalendarEventTarget,
+  CalendarOccurrenceKey,
   calendarListPath,
   calendarNameLimit,
   CalendarSummary,
@@ -140,6 +142,7 @@ export const Model = Schema.Struct({
   formReturnFocus: Schema.NullOr(Schema.String),
   deleteDialog: Dialog.Model,
   deleteError: Schema.NullOr(Schema.String),
+  deleteSeries: Schema.Boolean,
   eventUnavailable: Schema.Boolean,
   importing: Schema.NullOr(CalendarId),
   preview: Schema.NullOr(ImportState),
@@ -204,6 +207,7 @@ export const initial = (): Model => {
     formReturnFocus: null,
     deleteDialog: Dialog.init({ id: deleteDialogId }),
     deleteError: null,
+    deleteSeries: false,
     eventUnavailable: false,
     importing: null,
     preview: null,
@@ -216,6 +220,7 @@ export const Message = defineMessageUnion({
   Opened: {
     id: Schema.NullOr(CalendarId),
     eventId: Schema.optionalKey(CalendarEventId),
+    occurrence: Schema.optionalKey(CalendarOccurrenceKey),
     refresh: Schema.Boolean,
   },
   ShiftedPeriod: { direction: Schema.Literals([-1, 1]) },
@@ -257,7 +262,7 @@ export const Message = defineMessageUnion({
   SavedEvent: {},
   ClosedEventEditor: {},
   GotFormDialogMessage: { message: Dialog.Message },
-  RequestedDelete: {},
+  RequestedDelete: { series: Schema.Boolean },
   GotDeleteDialogMessage: { message: Dialog.Message },
   ConfirmedDelete: {},
   ChangedImportFile: {},
@@ -266,7 +271,7 @@ export const Message = defineMessageUnion({
   Loaded: {
     request: Schema.String,
     week: CalendarWeek,
-    eventId: Schema.optionalKey(CalendarEventId),
+    target: Schema.optionalKey(CalendarEventTarget),
   },
   Previewed: { request: Schema.String, preview: ImportState },
   Imported: { request: Schema.String, report: CalendarImportReport },
@@ -349,29 +354,31 @@ const LoadWeek = Command.define("LoadCalendarWeek", {
     id: Schema.String,
     start: Schema.String,
     zone: Schema.String,
-    eventId: Schema.optionalKey(CalendarEventId),
+    target: Schema.optionalKey(CalendarEventTarget),
   },
   messages: [Message.Loaded, Message.SessionExpired, Message.Failed],
-  execute: ({ id, start, zone, eventId }) =>
+  execute: ({ id, start, zone, target }) =>
     run(id, async (signal) => {
       const query = new URLSearchParams({ start, timeZone: zone });
-      if (eventId) query.set("eventId", eventId);
+      if (target) query.set("eventId", target.eventId);
+      if (target?.occurrence) query.set("occurrence", target.occurrence);
       const response = await request(signal, `${calendarApi}?${query}`).catch(
         (error: unknown) => {
           if (
-            !eventId ||
+            !target ||
             !(error instanceof CalendarRequestError) ||
             error.status !== 404
           )
             throw error;
           query.delete("eventId");
+          query.delete("occurrence");
           return request(signal, `${calendarApi}?${query}`);
         },
       );
       return Message.Loaded({
         request: id,
         week: Schema.decodeUnknownSync(CalendarWeek)(await response.json()),
-        ...(eventId ? { eventId } : {}),
+        ...(target ? { target } : {}),
       });
     }),
 });
@@ -388,7 +395,6 @@ const SaveEvent = Command.define("SaveCalendarEvent", {
           : editor.draft.end,
         reminder:
           !editor.draft.allDay &&
-          !editor.repeat &&
           editor.scope !== "occurrence" &&
           editor.draft.reminder,
       };
@@ -414,14 +420,23 @@ const SaveEvent = Command.define("SaveCalendarEvent", {
 });
 
 const DeleteEvent = Command.define("DeleteCalendarEvent", {
-  args: { id: Schema.String, eventId: Schema.String, revision: Schema.String },
+  args: {
+    id: Schema.String,
+    ...CalendarEventTarget.fields,
+    revision: Schema.String,
+  },
   messages: [Message.Deleted, Message.SessionExpired, Message.Failed],
-  execute: ({ id, eventId, revision }) =>
+  execute: ({ id, eventId, revision, occurrence }) =>
     run(id, async (signal) => {
-      await request(signal, `${calendarApi}/events/${eventId}`, {
-        method: "DELETE",
-        headers: { "if-match": revision, "x-effect-auth-csrf": "1" },
-      });
+      const path = `${calendarApi}/events/${eventId}`;
+      await request(
+        signal,
+        occurrence ? `${path}?${new URLSearchParams({ occurrence })}` : path,
+        {
+          method: "DELETE",
+          headers: { "if-match": revision, "x-effect-auth-csrf": "1" },
+        },
+      );
       return Message.Deleted({ request: id });
     }),
 });
@@ -671,7 +686,7 @@ const requestFormClose = toFormDialogMessage(Dialog.Message.RequestedClose());
 
 const load = (
   model: Model,
-  eventId?: string,
+  target?: typeof CalendarEventTarget.Type,
 ): Update.ReturnWithOutMessage<Model, Message, never> => {
   const id = crypto.randomUUID();
   return {
@@ -681,7 +696,7 @@ const load = (
         id,
         start: weekStart(model.date),
         zone: model.zone,
-        ...(eventId ? { eventId } : {}),
+        ...(target ? { target } : {}),
       }),
     ],
   };
@@ -805,7 +820,7 @@ const finishDelete = (model: Model) => {
 };
 
 const canDeleteEvent = (event: CalendarOccurrence) =>
-  event.draft !== null && !event.recurring;
+  event.recurring ? Boolean(event.series) : event.draft !== null;
 
 const toDeleteDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotDeleteDialogMessage({ message });
@@ -994,7 +1009,7 @@ export const update = (
   Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
-      Opened: ({ id, eventId, refresh }) => {
+      Opened: ({ id, eventId, occurrence, refresh }) => {
         if (busy(model)) return { model: { ...model, visible: id } };
         const next: Model = { ...model, ...closedPanel, visible: id };
         return Update.combine(next, [
@@ -1002,7 +1017,12 @@ export const update = (
           (next) => foldDeleteDialog(next, Dialog.Message.RequestedClose()),
           (next) =>
             eventId || refresh || (!next.week && !next.request)
-              ? load(next, eventId)
+              ? load(
+                  next,
+                  eventId
+                    ? { eventId, ...(occurrence ? { occurrence } : {}) }
+                    : undefined,
+                )
               : { model: next },
         ]);
       },
@@ -1264,7 +1284,7 @@ export const update = (
             ? { model: { ...model, editor: null, error: null } }
             : updateFormDialog(model, Dialog.Message.RequestedClose()),
       GotFormDialogMessage: ({ message }) => updateFormDialog(model, message),
-      RequestedDelete: () => {
+      RequestedDelete: ({ series }) => {
         const event = model.selected?.event;
         if (
           !event ||
@@ -1274,7 +1294,7 @@ export const update = (
         )
           return { model };
         return foldDeleteDialog(
-          { ...model, deleteError: null },
+          { ...model, deleteError: null, deleteSeries: series },
           Dialog.Message.RequestedOpen(),
         );
       },
@@ -1309,6 +1329,9 @@ export const update = (
               id,
               eventId: event.id,
               revision: event.revision,
+              ...(event.recurring && !model.deleteSeries
+                ? { occurrence: event.occurrence }
+                : {}),
             }),
           ],
         };
@@ -1325,11 +1348,17 @@ export const update = (
         !model.preview || busy(model)
           ? { model }
           : beginImport(model, model.preview.ics),
-      Loaded: ({ request, week, eventId }) => {
+      Loaded: ({ request, week, target }) => {
         if (request !== model.request?.id) return { model };
         const { focusedDate } = week;
-        const event = eventId && week.events.find(({ id }) => id === eventId);
-        const eventUnavailable = Boolean(eventId && !(event && focusedDate));
+        const event =
+          target &&
+          week.events.find(
+            (item) =>
+              item.id === target.eventId &&
+              (!target.occurrence || item.occurrence === target.occurrence),
+          );
+        const eventUnavailable = Boolean(target && !(event && focusedDate));
         return {
           model: {
             ...model,
@@ -1842,7 +1871,7 @@ const eventEditorContent = (
           ),
           h,
         ),
-        ...(draft.allDay || editor.repeat || editor.scope === "occurrence"
+        ...(draft.allDay || editor.scope === "occurrence"
           ? []
           : [
               checkbox(
@@ -1996,11 +2025,27 @@ const detailsView = (
                     variant: "ghost",
                     disabled,
                     dialogId: deleteDialogId,
-                    onClick: Message.RequestedDelete(),
-                    children: ["Delete"],
+                    onClick: Message.RequestedDelete({ series: false }),
+                    children: [
+                      event.recurring ? "Delete occurrence" : "Delete",
+                    ],
                   },
                   h,
                 ),
+                ...(event.series
+                  ? [
+                      button(
+                        {
+                          variant: "ghost",
+                          disabled,
+                          dialogId: deleteDialogId,
+                          onClick: Message.RequestedDelete({ series: true }),
+                          children: ["Delete series"],
+                        },
+                        h,
+                      ),
+                    ]
+                  : []),
               ]
             : []),
           ...(deleteError ? [refreshCalendarButton(h)] : []),
@@ -2021,10 +2066,15 @@ const detailsView = (
 
 const deleteDialogView = (model: Model, h: H) => {
   const pending = model.request?.kind === "delete";
+  const target = model.deleteSeries
+    ? "series"
+    : model.selected?.event.recurring
+      ? "occurrence"
+      : "event";
   return Dialog.view(
     {
       model: model.deleteDialog,
-      title: "Delete event?",
+      title: `Delete ${target}?`,
       alertDescription: `“${model.selected?.event.title ?? ""}” will be removed from your calendar. This action cannot be undone.`,
       toParentMessage: toDeleteDialogMessage,
       content: (initialFocus) =>
@@ -2060,7 +2110,7 @@ const deleteDialogView = (model: Model, h: H) => {
                     focusableWhenDisabled: true,
                     attributes: [h.AriaBusy(pending)],
                     onClick: Message.ConfirmedDelete(),
-                    children: [pending ? "Deleting…" : "Delete event"],
+                    children: [pending ? "Deleting…" : `Delete ${target}`],
                   },
                   h,
                 ),
