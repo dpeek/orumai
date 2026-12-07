@@ -18,6 +18,8 @@
     "deploy": "bun scripts/deploy.ts",
     "db:generate": "bun --bun drizzle-kit generate --config apps/web/drizzle.config.ts",
     "tasks:runner": "bun --no-env-file scripts/task-runner.ts",
+    "orumai:setup": "bun --no-env-file install --frozen-lockfile",
+    "orumai:verify": "bun --no-env-file check && bun --no-env-file run test && bun --no-env-file run build",
     "pilot:account": "bun --no-env-file scripts/pilot-account.ts",
     "push:keys": "bun apps/web/push-keys.ts",
     "mail:inventory": "bun scripts/mail-inventory.ts",
