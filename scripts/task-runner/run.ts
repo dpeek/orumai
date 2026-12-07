@@ -206,11 +206,16 @@ export async function runNext(
   const next = await queue.next();
   if (!next) return;
   const task = await queue.get(next.id);
-  const matchesClaimSource = ({ assignee, tagIds }: typeof task) =>
+  const matchesClaimSource = ({ assignee, tags }: typeof task) =>
     next.source === "assignment"
-      ? assignee === "oru"
-      : tagIds.includes(next.tagId);
-  if (task.status !== "not-started" || !matchesClaimSource(task)) return;
+      ? assignee?.kind === "oru"
+      : tags.some(({ id }) => id === next.tagId);
+  if (
+    task.project ||
+    task.status !== "not-started" ||
+    !matchesClaimSource(task)
+  )
+    return;
 
   const { origin, directory, source, remote, repository, signal, bunCache } =
     settings;

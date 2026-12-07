@@ -3,17 +3,38 @@ import type { Project } from "../task-projects-contract.ts";
 
 const projectColumns =
   "id, name, repository_url AS repositoryUrl, base_branch AS baseBranch";
+const projectProjection = `SELECT ${projectColumns} FROM task_projects WHERE account_id = ?`;
 
-export const listTaskProjects = async (db: D1Database, account: string) => {
+export const listTaskProjects = async (
+  db: D1Database,
+  account: string,
+  page?: { query: string; limit: number; offset: number },
+) => {
+  const query = page?.query.trim().toLowerCase();
   const { results } = await db
-    .prepare(
-      `SELECT ${projectColumns} FROM task_projects WHERE account_id = ?
-     ORDER BY created_at, id`,
+    .prepare(`${projectProjection} ORDER BY created_at, id LIMIT ? OFFSET ?`)
+    .bind(
+      account,
+      query ? -1 : (page?.limit ?? -1),
+      query ? 0 : (page?.offset ?? 0),
     )
-    .bind(account)
     .all<Project>();
-  return results;
+  // SQLite's lower() only folds ASCII. Project names can contain Unicode.
+  return query && page
+    ? results
+        .filter(({ name }) => name.toLowerCase().includes(query))
+        .slice(page.offset, page.offset + page.limit)
+    : results;
 };
+
+export const projectsByIdsStatement = (
+  db: D1Database,
+  account: string,
+  ids: readonly string[],
+) =>
+  db
+    .prepare(`${projectProjection} AND id IN (SELECT value FROM json_each(?))`)
+    .bind(account, JSON.stringify(ids));
 
 export const createTaskProject = async (
   db: D1Database,

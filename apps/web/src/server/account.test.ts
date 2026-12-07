@@ -3443,6 +3443,8 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
   );
   try {
     await queue.connect();
+    const oruActor = { kind: "oru", label: "Oru" };
+    const ownerActor = { kind: "owner", label: "Workspace owner" };
     const createAssigned = async (status = "not-started") => {
       const id = crypto.randomUUID();
       const reply = await mcpRequest(
@@ -3459,10 +3461,10 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       expect(reply.result?.isError).toBeFalsy();
       expect(reply.result?.structuredContent).toMatchObject({
         id,
-        assignee: "oru",
+        assignee: oruActor,
       });
       const task = await queue.get(id);
-      expect(task).toMatchObject({ assignee: "oru", author: "oru" });
+      expect(task).toMatchObject({ assignee: oruActor, author: oruActor });
       return task;
     };
     const createTag = async (name: string) =>
@@ -3504,6 +3506,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         await queue.claim(task.id, task.revision, crypto.randomUUID(), source),
       ).toBeUndefined();
       expect(await queue.get(task.id)).toMatchObject({
+        project,
         status: "not-started",
         latestRun: null,
         revision: task.revision,
@@ -3550,6 +3553,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       tagId: tag.id,
     });
     const task = await queue.get(readyId);
+    expect(task).toMatchObject({ project: null, tags: [tag] });
     expect(task.latestRun).toBeNull();
     const runId = crypto.randomUUID();
     const revision = await queue.claim(task.id, task.revision, runId);
@@ -3569,6 +3573,8 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       Schema.decodeUnknownSync(TaskSnapshot)(
         await (await call(tasksApi, undefined, cookie)).json(),
       );
+    const readWebTask = async (id: string) =>
+      (await read()).tasks.find((task) => task.id === id)!;
     const before = await read();
     published.length = 0;
     projections.length = 0;
@@ -3675,7 +3681,10 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         "content-type": "application/json",
         "x-effect-auth-csrf": "1",
       },
-      body: JSON.stringify({ ...failed, status: "not-started" }),
+      body: JSON.stringify({
+        ...(await readWebTask(task.id)),
+        status: "not-started",
+      }),
     });
     expect(reopened.status).toBe(200);
     const retry = crypto.randomUUID();
@@ -3728,7 +3737,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     expect(deployed.revision).not.toBe(retryRevision);
     expect(deployed).toMatchObject({
       status: "completed",
-      assignee: "owner",
+      assignee: ownerActor,
       latestRun: {
         id: retry,
         outcome: "deployed",
@@ -3769,7 +3778,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     expect(await claimAssigned(claimedTask, attempt)).toBeUndefined();
     expect(claimedTask).toMatchObject({
       status: "in-progress",
-      assignee: "oru",
+      assignee: oruActor,
     });
     const failure = { phase: "finished", outcome: "setup-failed" } as const;
     expect(await queue.report(assigned.id, crypto.randomUUID(), failure)).toBe(
@@ -3779,8 +3788,8 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     const handedOff = await queue.get(assigned.id);
     expect(handedOff).toMatchObject({
       status: "not-started",
-      assignee: "owner",
-      author: "oru",
+      assignee: ownerActor,
+      author: oruActor,
       latestRun: { id: attempt, outcome: "setup-failed" },
     });
     expect(handedOff.revision).not.toBe(claimedTask.revision);
@@ -3802,7 +3811,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         "x-effect-auth-csrf": "1",
       },
       body: JSON.stringify({
-        ...current,
+        ...(await readWebTask(current.id)),
         title: "Changed by the owner",
         assignee: null,
         status: "in-review",
@@ -3812,7 +3821,11 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     const saved = Schema.decodeUnknownSync(Task)(await edited.json());
     expect(await queue.report(current.id, superseded, failure)).toBe("updated");
     expect(await queue.get(current.id)).toMatchObject({
-      ...saved,
+      id: saved.id,
+      revision: saved.revision,
+      title: saved.title,
+      status: saved.status,
+      assignee: null,
       latestRun: expect.objectContaining({
         id: superseded,
         outcome: "setup-failed",
@@ -3839,7 +3852,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     expect(
       await queue.report(success.id, successfulRun, { phase: "deployment" }),
     ).toBe("updated");
-    const inFlight = await queue.get(success.id);
+    const inFlight = await readWebTask(success.id);
     expect(
       (
         await request(taskApi(success.id), {
@@ -3868,7 +3881,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     const finished = await queue.get(success.id);
     expect(finished).toMatchObject({
       status: "in-review",
-      assignee: "oru",
+      assignee: oruActor,
     });
     expect(published).toEqual([tasksChanged]);
     expect(await latestDeployment()).toEqual({

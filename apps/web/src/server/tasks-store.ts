@@ -1,6 +1,8 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { Tag } from "../items-contract.ts";
+import type { TaskAttachment } from "../task-attachment-contract.ts";
 import { taskImageIds } from "../task-image-markdown.ts";
+import type { Project } from "../task-projects-contract.ts";
 import {
   claimed,
   deleteTags,
@@ -11,6 +13,7 @@ import {
   tagCatalog,
   tagPageStatement,
   tagsAreAvailable,
+  tagsByIdsStatement,
 } from "./items-store.ts";
 import {
   defaultTaskStatus,
@@ -28,8 +31,12 @@ import {
   commitDraftImages,
   draftImagesAvailable,
   reconcileTaskImages,
+  taskAttachmentsByIdsStatement,
 } from "./task-attachments-store.ts";
-import { projectIsAvailable } from "./task-projects-store.ts";
+import {
+  projectIsAvailable,
+  projectsByIdsStatement,
+} from "./task-projects-store.ts";
 
 type TaskSummary = Omit<Task, "description">;
 type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
@@ -93,6 +100,51 @@ const decodeTask = <T extends TaskRow<TaskSummary>>({
 export const getTask = async (db: D1Database, account: string, id: string) => {
   const task = await taskStatement(db, account, id).first<TaskRow>();
   return task ? decodeTask(task) : null;
+};
+
+export const resolveTaskRelations = async <T extends TaskSummary>(
+  db: D1Database,
+  account: string,
+  tasks: readonly T[],
+) => {
+  if (!tasks.length) return [];
+  const projectIds = new Set<string>();
+  const tagIds = new Set<string>();
+  for (const task of tasks) {
+    if (task.projectId) projectIds.add(task.projectId);
+    for (const id of task.tagIds) tagIds.add(id);
+  }
+  type AttachmentRow = TaskAttachment & { taskId: string };
+  const [projectRows, tagRows, attachmentRows] = await db.batch<
+    Project | Tag | AttachmentRow
+  >([
+    projectsByIdsStatement(db, account, [...projectIds]),
+    tagsByIdsStatement(db, account, [...tagIds]),
+    taskAttachmentsByIdsStatement(
+      db,
+      account,
+      tasks.map(({ id }) => id),
+    ),
+  ]);
+  const projects = new Map(
+    (projectRows!.results as Project[]).map((project) => [project.id, project]),
+  );
+  const tags = new Map((tagRows!.results as Tag[]).map((tag) => [tag.id, tag]));
+  const attachments = Map.groupBy(
+    attachmentRows!.results as AttachmentRow[],
+    ({ taskId }) => taskId,
+  );
+  return tasks.map(({ projectId, tagIds, ...task }) => ({
+    ...task,
+    project: projectId ? (projects.get(projectId) ?? null) : null,
+    tags: tagIds.flatMap((id) => {
+      const tag = tags.get(id);
+      return tag ? [tag] : [];
+    }),
+    attachments: (attachments.get(task.id) ?? []).map(
+      ({ taskId, ...attachment }) => attachment,
+    ),
+  }));
 };
 
 export const taskVersion = async (db: D1Database, account: string) =>
@@ -209,7 +261,7 @@ type TaskFilters = {
   status?: "active" | "all" | Task["status"] | undefined;
   priority?: Task["priority"] | undefined;
   assignee?: Task["assignee"] | undefined;
-  projectless?: boolean;
+  projectId?: Task["projectId"];
   tagId?: string | undefined;
   dueOnOrAfter?: string | undefined;
   dueOnOrBefore?: string | undefined;
@@ -225,7 +277,7 @@ export const listTasks = async (
     status = "active",
     priority,
     assignee,
-    projectless,
+    projectId,
     tagId,
     dueOnOrAfter,
     dueOnOrBefore,
@@ -245,7 +297,11 @@ export const listTasks = async (
   else if (status !== "all") filter("t.status = ?", status);
   if (priority !== undefined) filter("t.priority IS ?", priority);
   if (assignee !== undefined) filter("t.assignee IS ?", assignee);
-  if (projectless) filters.push("t.project_id IS NULL");
+  if (projectId !== undefined)
+    filter(
+      `t.project_id IS ? AND ${projectIsAvailable("t.project_id")}`,
+      projectId,
+    );
   if (tagId)
     filter(
       "EXISTS (SELECT 1 FROM item_tags WHERE account_id = i.account_id AND item_id = i.id AND tag_id = ?)",

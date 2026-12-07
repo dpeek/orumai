@@ -17,6 +17,15 @@ const tagProjection = `SELECT id, name ${tagSource}`;
 export const tagCatalog = (db: D1Database, account: string) =>
   db.prepare(`${tagProjection} ORDER BY name_key`).bind(account);
 
+export const tagsByIdsStatement = (
+  db: D1Database,
+  account: string,
+  ids: readonly string[],
+) =>
+  db
+    .prepare(`${tagProjection} AND id IN (SELECT value FROM json_each(?2))`)
+    .bind(account, JSON.stringify(ids));
+
 export const tagPageStatement = (
   db: D1Database,
   account: string,

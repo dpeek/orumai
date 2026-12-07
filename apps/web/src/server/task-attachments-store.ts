@@ -8,6 +8,8 @@ import { claimed } from "./items-store.ts";
 
 const columns =
   "id, name, media_type AS mediaType, size, created_at AS createdAt";
+const visibleAttachmentSource = `FROM task_attachments
+  WHERE account_id = ? AND state = 'ready' AND inline_delete_after IS NULL`;
 const pendingLifetime = 60 * 60_000;
 const imageUndoWindow = 60 * 60_000;
 
@@ -18,15 +20,25 @@ export const listTaskAttachments = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT ${columns} FROM task_attachments
-       WHERE account_id = ? AND task_id = ? AND state = 'ready'
-         AND inline_delete_after IS NULL
+      `SELECT ${columns} ${visibleAttachmentSource} AND task_id = ?
        ORDER BY created_at, id`,
     )
     .bind(account, taskId)
     .all<TaskAttachment>();
   return results;
 };
+
+export const taskAttachmentsByIdsStatement = (
+  db: D1Database,
+  account: string,
+  taskIds: readonly string[],
+) =>
+  db
+    .prepare(
+      `SELECT task_id AS taskId, ${columns} ${visibleAttachmentSource}
+       AND task_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id`,
+    )
+    .bind(account, JSON.stringify(taskIds));
 
 const getAttachment = (
   db: D1Database,

@@ -70,7 +70,7 @@ export const TaskStatus = Schema.Literals(taskStatuses);
 export const taskPriorities = ["low", "medium", "high", "urgent"] as const;
 export const TaskPriority = Schema.NullOr(Schema.Literals(taskPriorities));
 export const workspaceActorKinds = ["owner", "oru"] as const;
-const WorkspaceActorKind = Schema.Literals(workspaceActorKinds);
+export const WorkspaceActorKind = Schema.Literals(workspaceActorKinds);
 export const TaskAssignee = Schema.NullOr(WorkspaceActorKind);
 export const TaskProjectId = Schema.NullOr(ItemId);
 

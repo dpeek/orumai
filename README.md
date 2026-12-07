@@ -450,9 +450,9 @@ For read-only access to both features, request the read scopes.
 codex mcp login orumai --scopes links:read,tasks:read
 ```
 
-`tasks:read` exposes `list_tasks`, `get_task`, `get_task_attachment`, and `list_tags`. The task list defaults to active tasks and supports title, status, priority, tag ID, and due-date filters. `get_task` returns the Markdown description and screenshot metadata. Pass the task ID and attachment ID to `get_task_attachment` to view the screenshot as a native MCP image. Both list tools return `nextOffset` for paging.
+`tasks:read` exposes `list_tasks`, `get_task`, `get_task_attachment`, `list_projects`, and `list_tags`. Search projects by name to find their IDs, repository URLs, and base branches. The task list defaults to active tasks and supports title, status, priority, assignee kind, project ID, tag ID, and due-date filters. Omit `projectId` to include tasks across projects and projectless tasks, or pass `null` for projectless tasks only. Both task reads include the project, tags, actors, latest run, and screenshot metadata. `get_task` also returns the Markdown description. Pass the task ID and attachment ID to `get_task_attachment` to view the screenshot as a native MCP image. List tools return `nextOffset` for paging.
 
-`tasks:write` exposes `create_task`, `update_task`, `delete_task`, `create_tag`, and `upload_task_screenshot`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Use `addTagIds` or `removeTagIds` to change its tags. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
+`tasks:write` exposes `create_task`, `update_task`, `delete_task`, `create_tag`, and `upload_task_screenshot`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Set `projectId` to assign a project or pass `null` to clear it. Use `addTagIds` or `removeTagIds` to change tags on an existing task. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
 
 ### Inline task screenshots
 

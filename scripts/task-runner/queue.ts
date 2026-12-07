@@ -4,12 +4,16 @@ import {
 } from "@modelcontextprotocol/client";
 import { taskRunnerMcpPath } from "@orumai/core/cli-auth";
 import { Schema } from "effect";
-import { ItemId, Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
+import { Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
+import {
+  McpTaskPage,
+  McpTaskReceipt,
+  McpTaskResult,
+} from "../../apps/web/src/mcp-tasks-contract.ts";
 import {
   TaskAttachment,
   taskAttachmentLimit,
 } from "../../apps/web/src/task-attachment-contract.ts";
-import { Task } from "../../apps/web/src/tasks-contract.ts";
 import {
   TaskRunClaimReceipt,
   TaskRunUpdateReceipt,
@@ -17,22 +21,10 @@ import {
   type TaskRunUpdate,
 } from "../../apps/web/src/task-run-contract.ts";
 
-const TaskPage = Schema.Struct({
-  tasks: Schema.Array(Schema.Struct({ id: ItemId })),
-});
 const TagPage = Schema.Struct({
   tags: Schema.Array(Tag),
   nextOffset: Schema.NullOr(Schema.Int),
 });
-const TaskDetails = Schema.Struct({
-  task: Schema.Struct({
-    ...Task.fields,
-    author: Schema.optionalKey(Task.fields.author),
-    assignee: Schema.optionalKey(Task.fields.assignee),
-    attachments: Schema.Array(TaskAttachment),
-  }),
-});
-const Receipt = Schema.Struct({ id: ItemId, revision: ItemId });
 const readyTag = "ready";
 
 export class TaskQueue {
@@ -104,8 +96,9 @@ export class TaskQueue {
   async next() {
     const tag = await this.findReadyTag();
     if (tag) {
-      const { tasks } = await this.read(TaskPage, "list_tasks", {
+      const { tasks } = await this.read(McpTaskPage, "list_tasks", {
         status: "not-started",
+        projectId: null,
         tagId: tag.id,
         limit: 1,
       });
@@ -114,8 +107,9 @@ export class TaskQueue {
         return { id: first.id, source: "ready-tag" as const, tagId: tag.id };
     }
 
-    const { tasks } = await this.read(TaskPage, "list_tasks", {
+    const { tasks } = await this.read(McpTaskPage, "list_tasks", {
       status: "not-started",
+      projectId: null,
       assignee: "oru",
       limit: 1,
     });
@@ -124,7 +118,7 @@ export class TaskQueue {
   }
 
   async get(id: string) {
-    const { task } = await this.read(TaskDetails, "get_task", { id });
+    const { task } = await this.read(McpTaskResult, "get_task", { id });
     if (task.id !== id) throw new Error("MCP returned a different task ID.");
     return task;
   }
@@ -168,7 +162,9 @@ export class TaskQueue {
       if (current.revision !== revision) return "changed";
       throw new Error("MCP could not set task status to completed.");
     }
-    const receipt = Schema.decodeUnknownSync(Receipt)(result.structuredContent);
+    const receipt = Schema.decodeUnknownSync(McpTaskReceipt)(
+      result.structuredContent,
+    );
     if (receipt.id !== id || receipt.revision === revision)
       throw new Error("MCP returned an unexpected task update receipt.");
     return "completed";

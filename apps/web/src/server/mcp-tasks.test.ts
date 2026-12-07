@@ -4,14 +4,20 @@ import { Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { fileNameHeader } from "../files-contract.ts";
-import { Tag, tagsApi } from "../items-contract.ts";
+import { Tag, tagApi, tagsApi } from "../items-contract.ts";
 import { tasksReadScope, tasksWriteScope } from "../mcp-access-contract.ts";
+import {
+  McpTaskPage,
+  McpTaskReceipt,
+  McpTaskResult,
+} from "../mcp-tasks-contract.ts";
 import {
   TaskAttachment,
   taskAttachmentApi,
   taskAttachmentLimit,
   taskAttachmentsApi,
 } from "../task-attachment-contract.ts";
+import { Project, taskProjectsApi } from "../task-projects-contract.ts";
 import { Task, taskApi, TaskIndex, tasksApi } from "../tasks-contract.ts";
 import { setupMcp } from "./mcp-test-fixture.ts";
 import {
@@ -20,6 +26,9 @@ import {
   pilotPassword,
   screenPilotPasswords,
 } from "./worker-test-fixture.ts";
+
+const ownerActor = { kind: "owner", label: "Workspace owner" };
+const oruActor = { kind: "oru", label: "Oru" };
 
 it("uses scoped MCP tools to read and edit the same tasks and tags as the web app", async () => {
   using sqlite = new Database(":memory:");
@@ -63,6 +72,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     "get_task",
     "get_task_attachment",
     "list_links",
+    "list_projects",
     "list_tags",
     "list_tasks",
     "save_link",
@@ -74,6 +84,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   expect(await names(read)).toEqual([
     "get_task",
     "get_task_attachment",
+    "list_projects",
     "list_tags",
     "list_tasks",
   ]);
@@ -88,6 +99,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     (await useTool(read, "create_task", { title: "Restricted" })).error,
   ).toBeDefined();
   expect((await useTool(write, "list_tasks")).error).toBeDefined();
+  expect((await useTool(write, "list_projects")).error).toBeDefined();
   expect(await listGrants()).toHaveLength(3);
 
   const receipts = Schema.decodeUnknownSync(Tag)(
@@ -127,19 +139,19 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   expect(receipt).toEqual({
     id: requestId,
     revision: expect.any(String),
-    assignee: "owner",
+    assignee: ownerActor,
     url: `${origin}/app/tasks/${requestId}`,
   });
   const getTask = async () => {
     const reply = await useTool(read, "get_task", { id: requestId });
-    return Schema.decodeUnknownSync(Schema.Struct({ task: Task }))(
+    return Schema.decodeUnknownSync(McpTaskResult)(
       reply.result?.structuredContent,
     ).task;
   };
   expect(await getTask()).toMatchObject({
     description,
-    author: "owner",
-    assignee: "owner",
+    author: ownerActor,
+    assignee: ownerActor,
     revision: receipt.revision,
     dueOn: creation.dueOn,
   });
@@ -179,6 +191,10 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     (await useTool(read, "get_task", { id: requestId })).result
       ?.structuredContent,
   ).toMatchObject({ task: { attachments: [attachment] } });
+  expect(
+    (await useTool(read, "list_tasks", { query: creation.title })).result
+      ?.structuredContent,
+  ).toMatchObject({ tasks: [{ attachments: [attachment] }] });
   const screenshot = { taskId: requestId, attachmentId: attachment.id };
   expect(
     (await useTool(read, "get_task_attachment", screenshot)).result?.content,
@@ -252,6 +268,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   expect(edited.result?.structuredContent).toMatchObject({
     id: requestId,
     revision: persisted.revision,
+    assignee: oruActor,
   });
   expect(persisted).toMatchObject({
     title: creation.title,
@@ -259,23 +276,27 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     status: "not-started",
     priority: null,
     dueOn: null,
-    author: "owner",
-    assignee: "oru",
+    author: ownerActor,
+    assignee: oruActor,
+    project: null,
   });
-  expect(persisted.tagIds.toSorted()).toEqual(
-    [review.id, finance.id].toSorted(),
-  );
+  expect(persisted.tags).toEqual(expect.arrayContaining([review, finance]));
+  expect(persisted.tags).toHaveLength(2);
   expect(
     (await useTool(write, "create_task", creation)).result?.structuredContent,
   ).toEqual(edited.result?.structuredContent);
   const browserIndex = Schema.decodeUnknownSync(TaskIndex)(
     await (await call(tasksApi, undefined, session)).json(),
   );
-  expect(browserIndex.tasks.find(({ id }) => id === requestId)).toEqual(
-    persisted,
-  );
+  const browserTask = browserIndex.tasks.find(({ id }) => id === requestId)!;
+  expect(browserTask).toMatchObject({
+    revision: persisted.revision,
+    author: persisted.author?.kind,
+    assignee: persisted.assignee?.kind,
+    tagIds: persisted.tags.map(({ id }) => id),
+  });
 
-  const { assignee: _assignee, ...currentFields } = persisted;
+  const { assignee: _assignee, ...currentFields } = browserTask;
   const savedInBrowser = await request(taskApi(requestId), {
     method: "PUT",
     headers: {
@@ -299,7 +320,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   const renamed = await getTask();
   expect(renamed).toMatchObject({
     title: "Renamed in the browser",
-    assignee: "oru",
+    assignee: oruActor,
   });
   const clear = await useTool(write, "update_task", {
     id: requestId,
@@ -311,7 +332,7 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     (await useTool(read, "list_tasks", { assignee: null })).result
       ?.structuredContent,
   ).toMatchObject({
-    tasks: [{ id: requestId, assignee: null, author: "owner" }],
+    tasks: [{ id: requestId, assignee: null, author: ownerActor }],
   });
   expect(
     await (
@@ -338,6 +359,225 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
   });
   expect(unknownTag.result?.isError).toBe(true);
   expect(sqlite.query("SELECT id FROM items").all()).toHaveLength(2);
+});
+
+it("discovers projects and pages through task associations within the current account", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupMcp(sqlite);
+  const { call, connect, origin, request, session, useTool } = fixture;
+  const scopes = [tasksReadScope, tasksWriteScope];
+  const token = (await connect(scopes)).access_token;
+  const tool = async (name: string, args: object = {}, access = token) => {
+    const { result, error } = await useTool(access, name, args);
+    expect(error).toBeUndefined();
+    expect(result?.isError, JSON.stringify(result?.content)).toBeFalsy();
+    return result?.structuredContent;
+  };
+  const addProject = async (name: string, cookie = session) => {
+    const response = await call(
+      taskProjectsApi,
+      {
+        id: crypto.randomUUID(),
+        name,
+        repositoryUrl: "https://example.net/workspace/repo.git",
+        baseBranch: "release/current",
+      },
+      cookie,
+    );
+    expect(response.status).toBe(201);
+    return Schema.decodeUnknownSync(Project)(await response.json());
+  };
+  const addTask = async (args: object, access = token) =>
+    Schema.decodeUnknownSync(McpTaskReceipt)(
+      await tool("create_task", args, access),
+    );
+  const list = async (args: object, access = token) =>
+    Schema.decodeUnknownSync(McpTaskPage)(
+      await tool("list_tasks", args, access),
+    );
+  const read = async (id: string) =>
+    Schema.decodeUnknownSync(McpTaskResult)(await tool("get_task", { id }))
+      .task;
+
+  const project = await addProject("Équipe docs");
+  const other = await addProject("Équipe app");
+  await addProject("Operations");
+  expect(await tool("list_projects", { query: "  ÉQUIPE DOCS " })).toEqual({
+    projects: [project],
+    nextOffset: null,
+  });
+  const catalog = [];
+  for (const offset of [0, 1]) {
+    const page = await tool("list_projects", {
+      query: "éQuIpE",
+      limit: 1,
+      offset,
+    });
+    expect(page).toMatchObject({ nextOffset: offset === 0 ? 1 : null });
+    catalog.push(...(page as { projects: Project[] }).projects);
+  }
+  expect(catalog).toHaveLength(2);
+  expect(catalog).toEqual(expect.arrayContaining([project, other]));
+
+  const tag = Schema.decodeUnknownSync(Tag)(
+    await (await call(tagsApi, { name: "Workstream" }, session)).json(),
+  );
+  const related = { projectId: project.id, tagIds: [tag.id] };
+  const first = await addTask({ title: "First match", ...related });
+  const second = await addTask({ title: "Second match", ...related });
+  await addTask({ title: "Completed", ...related, status: "completed" });
+  await addTask({ title: "No tag", projectId: project.id });
+  await addTask({ title: "Other project", ...related, projectId: other.id });
+  const projectless = await addTask({ title: "Without a project" });
+  sqlite.run(
+    "UPDATE tasks SET author = NULL, assignee = NULL WHERE item_id = ?",
+    [projectless.id],
+  );
+  expect(await read(projectless.id)).toMatchObject({
+    project: null,
+    tags: [],
+    author: null,
+    assignee: null,
+    attachments: [],
+    latestRun: null,
+  });
+  expect((await list({ projectId: null })).tasks.map(({ id }) => id)).toEqual([
+    projectless.id,
+  ]);
+  expect((await list({ status: "all" })).tasks).toHaveLength(6);
+  const returned = [];
+  for (const offset of [0, 1]) {
+    const page = await list({
+      projectId: project.id,
+      status: "not-started",
+      tagId: tag.id,
+      limit: 1,
+      offset,
+    });
+    expect(page.nextOffset).toBe(offset === 0 ? 1 : null);
+    expect(page.tasks).toHaveLength(1);
+    const summary = page.tasks[0]!;
+    const { description, ...detail } = await read(summary.id);
+    expect(description).toBe("");
+    expect(detail).toEqual(summary);
+    expect(summary).toMatchObject({
+      project,
+      tags: [tag],
+      author: ownerActor,
+      assignee: ownerActor,
+    });
+    expect(summary).not.toHaveProperty("tagIds");
+    expect(summary).not.toHaveProperty("projectId");
+    returned.push(summary.id);
+  }
+  expect(returned.toSorted()).toEqual([first.id, second.id].toSorted());
+
+  const renamedProject = { ...project, name: "Documentation" };
+  const renamedTag = { ...tag, name: "Docs review" };
+  const rename = (path: string, body: object) =>
+    request(path, {
+      method: "PUT",
+      headers: {
+        cookie: session,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify(body),
+    });
+  expect((await rename(taskProjectsApi, renamedProject)).ok).toBe(true);
+  expect((await rename(tagApi(tag.id), { name: renamedTag.name })).ok).toBe(
+    true,
+  );
+  expect(await tool("list_projects", { query: "UMENT" })).toEqual({
+    projects: [renamedProject],
+    nextOffset: null,
+  });
+  expect(
+    (await list({ projectId: project.id, tagId: tag.id })).tasks,
+  ).toMatchObject([
+    { project: renamedProject, tags: [renamedTag] },
+    { project: renamedProject, tags: [renamedTag] },
+  ]);
+  expect(await read(first.id)).toMatchObject({
+    project: renamedProject,
+    tags: [renamedTag],
+  });
+  await tool("update_task", {
+    id: first.id,
+    revision: first.revision,
+    projectId: null,
+    removeTagIds: [tag.id],
+  });
+  const cleared = await read(first.id);
+  expect(cleared).toMatchObject({ project: null, tags: [] });
+  await tool("update_task", {
+    id: first.id,
+    revision: cleared.revision,
+    projectId: project.id,
+    addTagIds: [tag.id],
+  });
+  expect(await read(first.id)).toMatchObject({
+    project: renamedProject,
+    tags: [renamedTag],
+  });
+
+  const invitation = await invitePilot(fixture);
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilot = fixture.cookies(
+    await fixture.signIn(pilotPassword, pilotEmail),
+  );
+  const foreign = (await connect(scopes, pilot)).access_token;
+  const foreignProject = await addProject(project.name, pilot);
+  const foreignTask = await addTask(
+    { title: "Foreign task", projectId: foreignProject.id },
+    foreign,
+  );
+  expect(await tool("list_projects", {}, foreign)).toEqual({
+    projects: [foreignProject],
+    nextOffset: null,
+  });
+  expect(await tool("list_projects", { query: project.name })).toEqual({
+    projects: [],
+    nextOffset: null,
+  });
+  expect(await list({ projectId: project.id }, foreign)).toEqual({
+    tasks: [],
+    nextOffset: null,
+  });
+  expect(await list({ projectId: foreignProject.id })).toEqual({
+    tasks: [],
+    nextOffset: null,
+  });
+  expect(
+    (await useTool(foreign, "get_task", { id: first.id })).result?.isError,
+  ).toBe(true);
+  for (const fields of [{ projectId: project.id }, { addTagIds: [tag.id] }]) {
+    expect(
+      (
+        await useTool(foreign, "update_task", {
+          id: foreignTask.id,
+          revision: foreignTask.revision,
+          ...fields,
+        })
+      ).result?.isError,
+    ).toBe(true);
+  }
+  expect((await list({}, foreign)).tasks).toMatchObject([
+    { id: foreignTask.id, project: foreignProject, tags: [] },
+  ]);
 });
 
 it("stages and publishes inline screenshots through scoped task MCP calls", async () => {
@@ -375,12 +615,7 @@ it("stages and publishes inline screenshots through scoped task MCP calls", asyn
     });
   };
   const get = async (id: string) =>
-    (
-      await tool<{ task: Task & { attachments: TaskAttachment[] } }>(
-        "get_task",
-        { id },
-      )
-    ).task;
+    (await tool<typeof McpTaskResult.Type>("get_task", { id })).task;
   const save = (args: { revision: string } & Record<string, unknown>) =>
     tool<Pick<Task, "id" | "revision">>("update_task", args);
   const png = Uint8Array.fromBase64(
@@ -544,7 +779,7 @@ it("stages and publishes inline screenshots through scoped task MCP calls", asyn
   expect(original).toMatchObject({
     description,
     status: "in-review",
-    assignee: "owner",
+    assignee: ownerActor,
   });
   expect(original.attachments).toEqual(
     expect.arrayContaining([one.attachment, two.attachment]),
