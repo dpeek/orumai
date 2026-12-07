@@ -1,11 +1,19 @@
-import { button, item, itemGroup, outlineIcon, spinner } from "@orumai/ui";
+import {
+  alert,
+  button,
+  empty,
+  item,
+  itemGroup,
+  outlineIcon,
+  spinner,
+} from "@orumai/ui";
 import { CliTokenList, cliTokensPath } from "@orumai/core/cli-auth";
 import {
   ExtensionAccessList,
   extensionAccessPath,
 } from "@orumai/core/extension-auth";
 import { Effect, Schema } from "effect";
-import { Command, Submodel, type Update } from "foldkit";
+import { Command, Render, Submodel, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { Notification } from "./notifications.ts";
 import {
@@ -68,6 +76,7 @@ export const Message = defineMessageUnion({
   Revoked: { ...ConnectionKey, request: Schema.String },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
+  Focused: {},
 });
 type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
@@ -78,6 +87,10 @@ export const OutMessage = defineMessageUnion({
 export type OutMessage = typeof OutMessage.Type;
 const notificationKey = (connection: Connection) =>
   `client-revoke:${connection.type}:${connection.id}`;
+const sectionId = "connected-clients-content";
+const retryId = "connected-clients-retry";
+const revokeId = ({ type, id }: Pick<Connection, "type" | "id">) =>
+  `client-revoke-${type}-${id}`;
 
 const paths = {
   CLI: cliTokensPath,
@@ -187,6 +200,21 @@ const Revoke = Command.define("RevokeConnectedClient", {
     ),
 });
 
+const RecoverFocus = Command.define("RecoverConnectedClientsFocus", {
+  args: { id: Schema.String },
+  messages: [Message.Focused],
+  execute: ({ id }) =>
+    Render.afterCommit.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          if (document.activeElement === document.body)
+            document.getElementById(id)?.focus();
+          return Message.Focused();
+        }),
+      ),
+    ),
+});
+
 export const update = (model: Model, message: Message, visible = true) =>
   Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
@@ -206,18 +234,30 @@ export const update = (model: Model, message: Message, visible = true) =>
       Loaded: ({ request, connections, unavailable }) => {
         if (model.request?._tag !== "Load" || model.request.id !== request)
           return { model };
+        const sorted = [
+          ...connections,
+          ...(model.connections ?? []).filter(({ type }) =>
+            unavailable.includes(type),
+          ),
+        ].sort((a, b) => b.createdAt - a.createdAt);
         return {
           model: {
             ...model,
-            connections: [
-              ...connections,
-              ...(model.connections ?? []).filter(({ type }) =>
-                unavailable.includes(type),
-              ),
-            ].sort((a, b) => b.createdAt - a.createdAt),
+            connections: sorted,
             unavailable,
             request: null,
           },
+          ...(visible &&
+          model.unavailable.length > 0 &&
+          unavailable.length === 0
+            ? {
+                commands: [
+                  RecoverFocus({
+                    id: sorted[0] ? revokeId(sorted[0]) : sectionId,
+                  }),
+                ],
+              }
+            : {}),
         };
       },
       RequestedRevocation: ({ type, id }) => {
@@ -244,16 +284,34 @@ export const update = (model: Model, message: Message, visible = true) =>
           pending.connection.id !== id
         )
           return { model };
+        const connections = model.connections ?? [];
+        const index = connections.findIndex(
+          (item) => item.type === type && item.id === id,
+        );
+        const remaining = connections.filter(
+          (item) => item.type !== type || item.id !== id,
+        );
+        const neighbor = remaining[index] ?? remaining.at(-1);
         return {
           model: {
             ...model,
-            connections:
-              model.connections?.filter(
-                (item) => item.type !== type || item.id !== id,
-              ) ?? null,
+            connections: remaining,
             request: null,
             error: "",
           },
+          ...(visible
+            ? {
+                commands: [
+                  RecoverFocus({
+                    id: neighbor
+                      ? revokeId(neighbor)
+                      : model.unavailable.length > 0
+                        ? retryId
+                        : sectionId,
+                  }),
+                ],
+              }
+            : {}),
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(pending.connection),
           }),
@@ -287,6 +345,7 @@ export const update = (model: Model, message: Message, visible = true) =>
         model.request?.id === request
           ? { model, outMessage: OutMessage.SessionExpired() }
           : { model },
+      Focused: () => ({ model }),
     },
   );
 
@@ -297,81 +356,100 @@ const clientIcons = {
   Bitwarden: ["M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"],
 } satisfies Record<ClientType, readonly string[]>;
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.section(
-    [h.Class("settings-section"), h.AriaLabel("Clients")],
+export const view = Submodel.defineView<Model, Message>((model, h) => {
+  const { connections, unavailable, request, error } = model;
+  const loadError =
+    unavailable.length > 0
+      ? `Could not load connections for ${unavailable.join(", ")}.`
+      : null;
+  return h.section(
     [
-      h.p(
-        [h.Class("account-hint")],
-        ["Run ", h.code([], ["oru auth login"]), " to connect a CLI device."],
-      ),
-      ...(model.connections === null
-        ? [
-            h.div(
-              [h.Class("settings-loading")],
-              [spinner("Loading connections…", h)],
-            ),
-          ]
-        : model.connections.length > 0
-          ? [
-              itemGroup(
-                model.connections.map(({ name, type, id }) =>
-                  item(
-                    {
-                      key: `client-${type}:${id}`,
-                      title: name,
-                      description: h.span([], [type]),
-                      media: h.span(
-                        [h.Class("settings-client-icon")],
-                        [outlineIcon(h, clientIcons[type])],
-                      ),
-                      action: button(
-                        {
-                          size: "sm",
-                          variant: "ghost",
-                          disabled: model.request !== null,
-                          ariaLabel: `Revoke ${name} access`,
-                          onClick: Message.RequestedRevocation({ type, id }),
-                          children: ["Revoke"],
-                        },
-                        h,
-                      ),
-                    },
-                    h,
-                  ),
-                ),
+      h.Class("settings-section"),
+      h.AriaLabel("Clients"),
+      h.Id(sectionId),
+      h.Tabindex(-1),
+    ],
+    [
+      alert(
+        {
+          message: loadError,
+          severity: "error",
+          announcement: "alert",
+          action: loadError
+            ? button(
+                {
+                  size: "sm",
+                  variant: "outline",
+                  disabled: request !== null,
+                  focusableWhenDisabled: request?._tag === "Load",
+                  attributes: [h.Id(retryId)],
+                  onClick: Message.Requested(),
+                  children: ["Retry"],
+                },
                 h,
-              ),
-            ]
-          : model.unavailable.length === 0
-            ? [h.p([h.Class("account-hint")], ["No connected clients."])]
-            : []),
-      ...(model.unavailable.length > 0
-        ? [
-            h.p(
-              [h.Role("alert")],
-              [
-                `Could not load connections for ${model.unavailable.join(", ")}.`,
-              ],
-            ),
-            h.div(
-              [],
-              [
-                button(
+              )
+            : undefined,
+        },
+        h,
+      ),
+      connections === null
+        ? h.div(
+            [h.Class("settings-loading")],
+            [spinner("Loading connected clients…", h)],
+          )
+        : connections.length > 0
+          ? itemGroup(
+              connections.map((connection) => {
+                const { name, type, id } = connection;
+                return item(
                   {
-                    size: "sm",
-                    variant: "outline",
-                    disabled: model.request !== null,
-                    onClick: Message.Requested(),
-                    children: ["Retry loading connections"],
+                    key: `client-${type}:${id}`,
+                    title: name,
+                    description: h.span([], [type]),
+                    media: h.span(
+                      [h.Class("settings-client-icon")],
+                      [outlineIcon(h, clientIcons[type])],
+                    ),
+                    action: button(
+                      {
+                        size: "sm",
+                        variant: "ghost",
+                        disabled: request !== null,
+                        focusableWhenDisabled:
+                          request?._tag === "Revoke" &&
+                          request.connection.type === type &&
+                          request.connection.id === id,
+                        ariaLabel: `Revoke ${name} access`,
+                        attributes: [h.Id(revokeId(connection))],
+                        onClick: Message.RequestedRevocation({ type, id }),
+                        children: ["Revoke"],
+                      },
+                      h,
+                    ),
                   },
                   h,
-                ),
-              ],
-            ),
-          ]
-        : []),
-      ...(model.error ? [h.p([h.Role("alert")], [model.error])] : []),
+                );
+              }),
+              h,
+            )
+          : loadError
+            ? h.empty
+            : empty(
+                {
+                  title: "No connected clients",
+                  icon: outlineIcon(h, clientIcons.CLI),
+                  description: h.span(
+                    [],
+                    [
+                      "Run ",
+                      h.code([], ["oru auth login"]),
+                      " to connect a CLI device.",
+                    ],
+                  ),
+                },
+                h,
+              ),
+      alert({ message: error, severity: "error", announcement: "alert" }, h),
     ],
-  ),
-);
+  );
+});

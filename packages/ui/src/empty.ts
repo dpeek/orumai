@@ -47,7 +47,12 @@ const styles = stylex.create({
 });
 
 export const empty = <Message>(
-  props: { title: string; icon: Html; description?: string; action?: Html },
+  props: {
+    title: string;
+    icon: Html;
+    description?: string | Html;
+    action?: Html;
+  },
   h: HtmlBuilder<Message>,
 ): Html =>
   h.div(

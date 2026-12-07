@@ -353,21 +353,42 @@ it("ignores stale client completions and session expiry after reset or a newer r
 });
 
 it("keeps partial client loading failures contextual, preserving unavailable client types", () => {
+  const codex = {
+    type: "MCP" as const,
+    id: "codex",
+    name: "Codex",
+    createdAt: 2,
+  };
   const pending = Clients.update(clients(), Clients.Message.Requested());
   const loaded = Clients.update(
     pending.model,
     Clients.Message.Loaded({
       request: pending.model.request!.id,
-      connections: [],
+      connections: [codex],
       unavailable: ["CLI"],
     }),
   );
-  expect(loaded.model.connections).toEqual([connection]);
+  expect(loaded.model.connections).toEqual([codex, connection]);
   expect(loaded.model.unavailable).toEqual(["CLI"]);
   expect(loaded.outMessage).toBeUndefined();
-  expect(
-    Clients.update(loaded.model, Clients.Message.Requested()).commands,
-  ).toHaveLength(1);
+
+  const retry = Clients.update(loaded.model, Clients.Message.Requested());
+  expect(retry.model.connections).toBe(loaded.model.connections);
+  expect(retry.model.unavailable).toBe(loaded.model.unavailable);
+  expect(retry.commands).toHaveLength(1);
+  expect(Clients.update(retry.model, Clients.Message.Requested()).model).toBe(
+    retry.model,
+  );
+  const recovered = Clients.update(
+    retry.model,
+    Clients.Message.Loaded({
+      request: retry.model.request!.id,
+      connections: [codex],
+      unavailable: [],
+    }),
+  );
+  expect(recovered.model.connections).toEqual([codex]);
+  expect(recovered.model.unavailable).toEqual([]);
   expect(
     Clients.update(
       Clients.initial,
@@ -378,4 +399,39 @@ it("keeps partial client loading failures contextual, preserving unavailable cli
       }),
     ).model,
   ).toBe(Clients.initial);
+});
+
+it("distinguishes a first load and a failed load from a confirmed empty list for invited accounts", () => {
+  const started = Clients.update(
+    { ...Clients.initial, allowBitwarden: false },
+    Clients.Message.Requested(),
+  );
+  expect(started.model.connections).toBeNull();
+  expect(started.commands?.[0]?.args).toMatchObject({ allowBitwarden: false });
+
+  const failed = Clients.update(
+    started.model,
+    Clients.Message.Loaded({
+      request: started.model.request!.id,
+      connections: [],
+      unavailable: ["CLI", "Extension", "MCP"],
+    }),
+  );
+  expect(failed.model.connections).toEqual([]);
+  expect(failed.model.unavailable).toEqual(["CLI", "Extension", "MCP"]);
+
+  const retry = Clients.update(failed.model, Clients.Message.Requested());
+  const recovered = Clients.update(
+    retry.model,
+    Clients.Message.Loaded({
+      request: retry.model.request!.id,
+      connections: [],
+      unavailable: [],
+    }),
+  );
+  expect(recovered.model).toMatchObject({
+    connections: [],
+    unavailable: [],
+    request: null,
+  });
 });
