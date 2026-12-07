@@ -17,6 +17,7 @@ import {
   captureCommand,
   commandEnv,
   createWorkflow,
+  remoteBranchMatches,
   withWorkflowServer,
 } from "./workflow.ts";
 
@@ -66,9 +67,8 @@ const exerciseWorkflow = () =>
         JSON.stringify({
           name: "workflow-fixture",
           scripts: {
-            check: "echo fixture check",
-            test: "bun fixture-test.ts",
-            build: "echo fixture build",
+            "orumai:setup": "echo fixture setup > prepared",
+            "orumai:verify": "test -f prepared && bun fixture-test.ts",
           },
         }),
       );
@@ -82,6 +82,7 @@ const exerciseWorkflow = () =>
       `,
       );
       await Bun.write(join(upstream, "message.txt"), "initial\n");
+      await Bun.write(join(upstream, ".gitignore"), "prepared\n");
       await commit(upstream, "Initial");
       await git(upstream, "push", "origin", "main");
       await git(root, "clone", "--bare", "--no-local", remote, mirror);
@@ -227,7 +228,9 @@ const exerciseWorkflow = () =>
         await secondQueued.promise;
         const failed = await command("verify");
         expect(failed.exitCode).toBe(7);
-        expect(failed.stderr).toContain("bun run test failed (exit 7)");
+        expect(failed.stderr).toContain(
+          "bun run orumai:verify failed (exit 7)",
+        );
         expect(failed.stderr).toContain(
           "fixture test: expected a valid message",
         );
@@ -312,8 +315,8 @@ const exerciseWorkflow = () =>
         expect(await git(remote, "rev-parse", "main")).toBe(resolved);
         expect(phases.at(-1)).toBe("deployment");
         const log = await readFile(join(root, "verify.log"), "utf8");
-        expect(log.match(/bun install --frozen-lockfile/g)).toHaveLength(4);
-        expect(log.match(/bun run build/g)).toHaveLength(3);
+        expect(log.match(/\] bun run orumai:setup/g)).toHaveLength(4);
+        expect(log.match(/\] bun run orumai:verify/g)).toHaveLength(4);
       });
 
       expect(await secondTurn!).toMatchObject({
@@ -484,3 +487,130 @@ it.effect(
   exerciseWorkflow,
   30_000,
 );
+
+it("verifies a project candidate and reports its review branch without updating the base", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orumai-review-"));
+  const signal = AbortSignal.timeout(15_000);
+  const upstream = join(root, "upstream");
+  const mirror = join(root, "mirror.git");
+  const repo = join(root, "repo");
+  const run = join(root, "attempt");
+  const runId = crypto.randomUUID();
+  const taskId = crypto.randomUUID();
+  const revision = crypto.randomUUID();
+  const origin = "https://orumai.example";
+  const repository = "example/project";
+  const baseBranch = "integration";
+  const reviewBranch = `codex/${runId}`;
+  const git = async (cwd: string, ...args: string[]) => {
+    const result = await captureCommand(
+      [
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      cwd,
+      signal,
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  try {
+    await mkdir(upstream);
+    await mkdir(run);
+    await git(upstream, "init", "--initial-branch", baseBranch);
+    await Bun.write(
+      join(upstream, "package.json"),
+      JSON.stringify({
+        name: "review-fixture",
+        scripts: { "orumai:verify": "test -f candidate.txt" },
+      }),
+    );
+    await git(upstream, "add", ".");
+    await git(upstream, "commit", "-m", "Base");
+    const base = await git(upstream, "rev-parse", "HEAD");
+    await git(root, "clone", "--bare", "--no-local", upstream, mirror);
+    await git(root, "clone", "--no-local", mirror, repo);
+    await Bun.write(join(repo, "candidate.txt"), "verified\n");
+    await git(repo, "add", "candidate.txt");
+    await git(repo, "commit", "-m", "Candidate");
+    const candidate = await git(repo, "rev-parse", "HEAD");
+    const workflow = createWorkflow({
+      repo,
+      mirror,
+      run,
+      sandbox: [],
+      env: commandEnv,
+      signal,
+      queue: new PublishQueue(),
+      baseBranch,
+      reviewBranch,
+      waiting: async () => {},
+      publishing: async () => {},
+      checking: async () => {},
+      working: async () => {},
+      preparePush: (sha, summary) =>
+        preparePendingPush(root, run, {
+          taskId,
+          runId,
+          revision,
+          origin,
+          repository,
+          sha,
+          reviewBranch,
+          ...(summary ? { summary } : {}),
+        }),
+      trackPush: async (_sha, _summary, accepted) =>
+        expect(accepted).toBe(true),
+    });
+    try {
+      expect((await workflow.dispatch("fetch")).exitCode).toBe(0);
+      expect((await workflow.dispatch("publish")).exitCode).toBe(1);
+      expect(await workflow.dispatch("verify")).toMatchObject({
+        exitCode: 0,
+        message: `Verified ${candidate}.`,
+      });
+      expect(
+        (await workflow.dispatch("publish", "Verified review")).exitCode,
+      ).toBe(0);
+    } finally {
+      await workflow.close();
+    }
+    expect(await git(upstream, "rev-parse", baseBranch)).toBe(base);
+    expect(await git(upstream, "rev-parse", reviewBranch)).toBe(candidate);
+    expect(await readdir(join(root, "deployments"))).toEqual(["attempt.json"]);
+    const updates: unknown[] = [];
+    await watchDeployments({
+      directory: root,
+      origin,
+      repository,
+      signal,
+      implementationFinished: AbortSignal.abort(),
+      review: (branch, sha) =>
+        remoteBranchMatches(root, upstream, branch, sha, signal),
+      complete: async () => {
+        throw new Error("A review branch must leave the task open.");
+      },
+      report: async (_task, _run, update) => {
+        updates.push(update);
+        return "updated";
+      },
+    });
+    expect(updates).toEqual([
+      {
+        phase: "finished",
+        outcome: "published",
+        summary: "Verified review",
+        reviewUrl: `https://github.com/${repository}/tree/${reviewBranch}`,
+      },
+    ]);
+    expect(await readdir(join(root, "deployments"))).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -3,23 +3,21 @@ import { join } from "node:path";
 import { GitSha } from "./git.ts";
 import { Schema } from "effect";
 import { waitForProcessGroup } from "./processes.ts";
+import {
+  projectScriptArgs,
+  projectScripts,
+  requireDeployScript,
+} from "./project-scripts.ts";
 import type { PublishQueue } from "./publish-queue.ts";
 import type { WorkflowResult } from "./workflow-client.ts";
 
-const mainRef = "refs/heads/main";
 const publishTimeoutMs = 15 * 60_000;
-const maxMainAdvances = 2;
+const maxBaseAdvances = 2;
 const statusArgs = [
   "status",
   "--porcelain",
   "--untracked-files=all",
   "--ignore-submodules=none",
-];
-const checks = [
-  ["install", "--frozen-lockfile"],
-  ["check"],
-  ["run", "test"],
-  ["run", "build"],
 ];
 
 export const commandEnv = {
@@ -75,6 +73,29 @@ const failure = (message: string, exitCode = 1): WorkflowResult => ({
 });
 const success = (message: string): WorkflowResult => ({ exitCode: 0, message });
 
+export async function remoteBranchMatches(
+  cwd: string,
+  remote: string,
+  branch: string,
+  sha: string,
+  signal: AbortSignal,
+) {
+  const ref = `refs/heads/${branch}`;
+  const refs = requireSuccess(
+    "Read remote branch",
+    await captureCommand(
+      ["git", "ls-remote", "--refs", "--", remote, ref],
+      cwd,
+      signal,
+      {
+        ...commandEnv,
+        ...gitEnv,
+      },
+    ),
+  );
+  return refs === `${sha}\t${ref}`;
+}
+
 async function failureDetails(
   log: Awaited<ReturnType<typeof open>>,
   from: number,
@@ -97,10 +118,13 @@ export function createWorkflow(options: {
   env: Record<string, string | undefined>;
   signal: AbortSignal;
   queue: PublishQueue;
+  baseBranch?: string;
+  reviewBranch?: string;
+  scriptedDeployment?: boolean;
   slotTimeoutMs?: number;
   waiting: () => Promise<void>;
   publishing: () => Promise<void>;
-  waitForProduction: (sha: string, signal: AbortSignal) => Promise<void>;
+  waitForProduction?: (sha: string, signal: AbortSignal) => Promise<void>;
   checking: (sha: string) => Promise<void>;
   working: (sha: string, result: WorkflowResult) => Promise<void>;
   preparePush: (
@@ -115,6 +139,11 @@ export function createWorkflow(options: {
   ) => Promise<void>;
 }) {
   const { repo, mirror, run, sandbox, env, queue } = options;
+  const baseBranch = options.baseBranch ?? "main";
+  const baseRef = `refs/heads/${baseBranch}`;
+  const reviewBranch = options.reviewBranch;
+  const targetBranch = reviewBranch ?? baseBranch;
+  const targetRef = `refs/heads/${targetBranch}`;
   const stopped = new AbortController();
   const signal = AbortSignal.any([options.signal, stopped.signal]);
   const localGitEnv = {
@@ -132,7 +161,7 @@ export function createWorkflow(options: {
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let deadlineAt = 0;
   let fetched = false;
-  let mainAdvances = 0;
+  let baseAdvances = 0;
 
   const startDeadline = (remaining: number) => {
     deadlineAt = performance.now() + remaining;
@@ -216,15 +245,15 @@ export function createWorkflow(options: {
         "--no-tags",
         "--no-recurse-submodules",
         "origin",
-        `${mainRef}:${mainRef}`,
+        `${baseRef}:${baseRef}`,
       ],
       commandSignal,
     );
 
-  const fetchMain = async () => {
+  const fetchBase = async () => {
     if (!slot) {
       const sha = await cleanHead();
-      if (sha === (await git(["rev-parse", mainRef])))
+      if (sha === (await git(["rev-parse", baseRef])))
         return failure(
           "Commit the candidate before requesting the publish slot.",
         );
@@ -250,7 +279,7 @@ export function createWorkflow(options: {
     signal.throwIfAborted();
     fetched = true;
     return success(
-      `Fetched main at ${await git(["rev-parse", mainRef])}. Run git fetch origin in the checkout.`,
+      `Fetched ${baseBranch} at ${await git(["rev-parse", baseRef])}. Run git fetch origin in the checkout.`,
     );
   };
 
@@ -273,13 +302,16 @@ export function createWorkflow(options: {
       );
       const log = await open(logPath, "a+", 0o600);
       try {
-        for (const args of checks) {
-          const command = `bun ${args.join(" ")}`;
+        const scripts = await projectScripts(snapshot);
+        if (options.scriptedDeployment) requireDeployScript(scripts);
+        for (const script of [scripts.setup, scripts.verify]) {
+          if (!script) continue;
+          const command = `bun run ${script}`;
           await log.write(`\n[${sha}] ${command}\n`);
           const from = (await log.stat()).size;
           signal.throwIfAborted();
           const child = Bun.spawn(
-            [...sandbox, process.execPath, "--no-env-file", ...args],
+            [...sandbox, process.execPath, ...projectScriptArgs(script)],
             {
               cwd: snapshot,
               env,
@@ -315,9 +347,11 @@ export function createWorkflow(options: {
 
   const verify = async () => {
     if (!fetched)
-      return failure("Run Fetch and rebase onto origin/main before Verify.");
+      return failure(
+        `Run Fetch and rebase onto origin/${baseBranch} before Verify.`,
+      );
     const sha = await cleanHead();
-    const upstream = await git(["rev-parse", mainRef]);
+    const upstream = await git(["rev-parse", baseRef]);
     const candidate = `refs/orumai/candidates/${sha}`;
     // Copy the commit without credentials.
     await git([
@@ -329,7 +363,7 @@ export function createWorkflow(options: {
     ]);
     if (sha === upstream || !(await isAncestor(upstream, sha)))
       return failure(
-        "Verify requires a candidate rebased onto the freshly fetched main.",
+        `Verify requires a candidate rebased onto the freshly fetched ${baseBranch}.`,
       );
     if (pendingActivity) {
       await options.working(pendingActivity.sha, pendingActivity.result);
@@ -365,11 +399,13 @@ export function createWorkflow(options: {
   const reconcile = async (sha: string) => {
     // The slot stays held until a fresh remote read settles the push.
     const probe = AbortSignal.timeout(30_000);
+    if (reviewBranch)
+      return remoteBranchMatches(mirror, "origin", reviewBranch, sha, probe);
     requireSuccess("Push reconciliation fetch", await refreshMirror(probe));
     const head = requireSuccess(
       "git rev-parse",
       await captureCommand(
-        ["git", "rev-parse", mainRef],
+        ["git", "rev-parse", baseRef],
         mirror,
         probe,
         localGitEnv,
@@ -384,17 +420,17 @@ export function createWorkflow(options: {
       return failure(
         `HEAD ${sha} has no successful verification. Run Verify before publishing.`,
       );
-    const upstream = await git(["rev-parse", mainRef]);
+    const upstream = await git(["rev-parse", baseRef]);
     if (sha === upstream)
       return failure(
-        "HEAD matches main. Commit the task changes before publishing.",
+        `HEAD matches ${baseBranch}. Commit the task changes before publishing.`,
       );
     // Time spent waiting for a production release is outside the verification
     // budget, including when the preceding release needs a repair.
     const remaining = Math.max(0, deadlineAt - performance.now());
     clearTimeout(deadline);
     try {
-      await options.waitForProduction(upstream, signal);
+      await options.waitForProduction?.(upstream, signal);
     } finally {
       if (!signal.aborted) startDeadline(remaining);
     }
@@ -424,28 +460,30 @@ export function createWorkflow(options: {
         "--no-verify",
         "--no-follow-tags",
         "--recurse-submodules=no",
+        ...(reviewBranch ? [`--force-with-lease=${targetRef}:`] : []),
         "origin",
-        `${sha}:${mainRef}`,
+        `${sha}:${targetRef}`,
       ]);
       const status = result.stdout.split("\n").find((line) => {
         const [, refs] = line.split("\t");
-        return refs?.endsWith(`:${mainRef}`);
+        return refs?.endsWith(`:${targetRef}`);
       });
       if (status && /^!\t[^\t]+\t\[(?:remote )?rejected\]/.test(status)) {
         const advanced =
           /\((fetch first|non-fast-forward|failed to update ref)\)/.test(
             status,
           );
-        if (advanced && ++mainAdvances <= maxMainAdvances) {
+        if (!reviewBranch && advanced && ++baseAdvances <= maxBaseAdvances) {
           fetched = false;
           verified = undefined;
           rejection = failure(
-            `Push rejected. Fetch, rebase onto origin/main, and verify again.\n${status}`,
+            `Push rejected. Fetch, rebase onto origin/${baseBranch}, and verify again.\n${status}`,
           );
         } else {
-          ended = advanced
-            ? `Main kept advancing. Stopped after ${maxMainAdvances} publish retries.`
-            : `Push rejected. ${status} ${result.stderr}`.trim();
+          ended =
+            !reviewBranch && advanced
+              ? `${baseBranch} kept advancing. Stopped after ${maxBaseAdvances} publish retries.`
+              : `Push rejected. ${status} ${result.stderr}`.trim();
           rejection = failure(ended);
         }
       }
@@ -466,26 +504,27 @@ export function createWorkflow(options: {
       } catch (error) {
         detail = [detail, String(error)].filter(Boolean).join("\n");
         queue.block(
-          `Publishing is paused because the runner could not reconcile the push of ${sha}. Check origin/main and restart the runner.`,
+          `Publishing is paused because the runner could not reconcile the push of ${sha}. Check origin/${targetBranch} and restart the runner.`,
         );
       }
       if (!accepted && reconciled) {
         await release(false);
         ended =
-          `Origin/main does not contain ${sha} after the push. ${detail}`.trim();
+          `origin/${targetBranch} does not contain ${sha} after the push. ${detail}`.trim();
         return failure(ended);
       }
     }
-    ended = "The runner is already tracking this run's deployment.";
+    const tracking = reviewBranch ? "the review branch" : "deployment";
+    ended = `The runner is already tracking ${tracking}.`;
     try {
       await options.trackPush(sha, summary, accepted, detail);
     } finally {
       await release(true);
     }
     return accepted
-      ? success(`Published ${sha}. The runner is tracking deployment.`)
+      ? success(`Published ${sha}. The runner is tracking ${tracking}.`)
       : failure(
-          `Push acceptance is uncertain for ${sha}. The runner is tracking deployment.\n${detail}`,
+          `Push acceptance is uncertain for ${sha}. The runner is tracking ${tracking}.\n${detail}`,
         );
   };
 
@@ -501,7 +540,7 @@ export function createWorkflow(options: {
       if (active) return failure("Another workflow command is running.");
       const operation =
         command === "fetch"
-          ? fetchMain
+          ? fetchBase
           : command === "verify"
             ? verify
             : command === "publish"

@@ -7,6 +7,7 @@ import {
   Dialog,
   DropdownMenu,
   empty,
+  linkIconPaths,
   MultiCombobox,
   navigationLinks,
   outlineIcon,
@@ -109,6 +110,8 @@ const runPhaseLabels = {
 } satisfies Record<Exclude<TaskRun["phase"], "finished">, string>;
 const runOutcomeLabels = {
   deployed: "Deployed",
+  "project-deployed": "Deployed",
+  published: "Published for review",
   "setup-failed": "Setup failed",
   "implementation-failed": "Implementation failed",
   "publish-failed": "Publish failed",
@@ -142,7 +145,14 @@ const runActivity = (
     ? h.DataAttribute("outcome", outcome)
     : h.DataAttribute("activity", phase);
   const icon = outcome
-    ? outlineIcon(h, outcome === "deployed" ? cloudIconPaths : circleXIconPaths)
+    ? outlineIcon(
+        h,
+        outcome === "published"
+          ? linkIconPaths
+          : outcome === "deployed" || outcome === "project-deployed"
+            ? cloudIconPaths
+            : circleXIconPaths,
+      )
     : spinnerIcon(h, 16);
   if (row)
     return Tooltip.tooltip(
@@ -180,6 +190,7 @@ const latestRunDetails = (
   h: HtmlBuilder<Message>,
 ) => {
   const reason = runReason(run, now);
+  const resultUrl = run.reviewUrl ?? run.deploymentUrl;
   return h.section(
     [h.Class("task-latest-run"), h.AriaLabel("Latest run")],
     [
@@ -187,15 +198,11 @@ const latestRunDetails = (
       h.div([h.Role("status")], [runActivity(run, now, h)]),
       ...(run.summary ? [h.p([], [run.summary])] : []),
       ...(reason ? [h.p([], [reason])] : []),
-      ...(run.deploymentUrl
+      ...(resultUrl
         ? [
             h.a(
-              [
-                h.Href(run.deploymentUrl),
-                h.Target("_blank"),
-                h.Rel("noreferrer"),
-              ],
-              ["View deployment"],
+              [h.Href(resultUrl), h.Target("_blank"), h.Rel("noreferrer")],
+              [run.reviewUrl ? "View review branch" : "View deployment"],
             ),
           ]
         : []),

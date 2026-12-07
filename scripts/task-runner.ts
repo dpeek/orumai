@@ -6,7 +6,7 @@ import { ItemId } from "../apps/web/src/items-contract.ts";
 import type { Project } from "../apps/web/src/task-projects-contract.ts";
 import { taskPath } from "../apps/web/src/tasks-contract.ts";
 import { Effect, Redacted, Schema } from "effect";
-import { mkdir, open, rm } from "node:fs/promises";
+import { mkdir, open, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -16,7 +16,10 @@ import {
   watchDeployments,
 } from "./task-runner/deployments.ts";
 import { githubRepository } from "./task-runner/git.ts";
-import { productionDeployer } from "./task-runner/production.ts";
+import {
+  productionDeployer,
+  productionEnvFile,
+} from "./task-runner/production.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { TaskQueue } from "./task-runner/queue.ts";
 import {
@@ -27,17 +30,19 @@ import {
 } from "./task-runner/run.ts";
 import { configureBrowser, resolveBrowser } from "./task-runner/settings.ts";
 import { watchTaskQueue } from "./task-runner/watch-queue.ts";
+import { remoteBranchMatches } from "./task-runner/workflow.ts";
 
-const usage = `Usage: bun --no-env-file run tasks:runner [--server <origin>] [--project <id>] [--once | --dry-run]
+const usage = `Usage: bun --no-env-file run tasks:runner [--server <origin>] [--project <id> [--checkout <path>] [--deploy]] [--once | --dry-run]
        bun --no-env-file run tasks:runner --deploy-main
        bun --no-env-file run tasks:runner --login [--no-browser] [--server <origin>]
        bun --no-env-file run tasks:runner --configure-browser <executable>
 
 Runs up to two not-started tasks in parallel. Tasks tagged ready take priority,
-followed by tasks assigned to Oru. A successful run pushes to origin/main
-and deploys the verified commit to production. --once attempts one task and
-follows pending deployments. --dry-run lists the next eligible task.
---project selects a project matching this Orumai checkout and its main branch.
+followed by tasks assigned to Oru. Orumai main runs deploy to production.
+Other project runs publish a branch for review. --once attempts one task and
+follows pending publications. --dry-run lists the next eligible task.
+--checkout supplies a Git remote for a project in another repository.
+--deploy pushes to the selected project's base branch and runs orumai:deploy.
 Omit --project to run projectless tasks.
 --deploy-main verifies and deploys the current origin/main without claiming tasks.`;
 const credentialService = "orumai-task-runner";
@@ -58,6 +63,8 @@ async function main() {
     options: {
       server: { type: "string", default: defaultServerUrl },
       project: { type: "string" },
+      checkout: { type: "string" },
+      deploy: { type: "boolean" },
       login: { type: "boolean" },
       "no-browser": { type: "boolean" },
       "dry-run": { type: "boolean" },
@@ -72,6 +79,11 @@ async function main() {
     return;
   }
   const projectId = values.project;
+  if (
+    (values.checkout !== undefined || values.deploy) &&
+    projectId === undefined
+  )
+    throw new Error("--checkout and --deploy require --project.");
   if (projectId !== undefined) {
     if (
       values.login ||
@@ -149,19 +161,27 @@ async function main() {
       : null;
   const source = resolve(import.meta.dir, "..");
   const readTarget = async () => {
-    const remote = await gitOrigin(source, signal);
-    const repository = githubRepository(remote);
+    const orumaiRemote = await gitOrigin(source, signal);
+    const orumaiRepository = githubRepository(orumaiRemote);
     const baseBranch = project?.baseBranch ?? "main";
-    // The existing publish and release workflow targets this checkout's main.
-    if (
-      project &&
-      (baseBranch !== "main" ||
-        githubRepository(project.repositoryUrl) !== repository)
-    )
+    const checkout =
+      values.checkout === undefined
+        ? source
+        : await realpath(resolve(values.checkout));
+    const remote =
+      checkout === source ? orumaiRemote : await gitOrigin(checkout, signal);
+    const repository = githubRepository(remote);
+    if (project && githubRepository(project.repositoryUrl) !== repository)
       throw new Error(
-        "The selected project must match this Orumai checkout's GitHub repository and use the main branch.",
+        "The checkout's GitHub origin must match the selected project. Supply --checkout for a different repository.",
       );
-    return { remote, repository, baseBranch };
+    return {
+      checkout,
+      remote,
+      repository,
+      baseBranch,
+      orumaiRelease: repository === orumaiRepository && baseBranch === "main",
+    };
   };
   if (values["dry-run"] && token) {
     if (project) await readTarget();
@@ -176,13 +196,23 @@ async function main() {
     return;
   }
 
-  const { remote, repository, baseBranch } = await readTarget();
-  const directory = join(
+  const { checkout, remote, repository, baseBranch, orumaiRelease } =
+    await readTarget();
+  const scripted = Boolean(values.deploy && !orumaiRelease);
+  const stateDirectory = join(
     process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
     "orumai-task-runner",
   );
+  const repositoryDirectory = orumaiRelease
+    ? stateDirectory
+    : join(stateDirectory, "projects", encodeURIComponent(repository));
+  const directory = orumaiRelease
+    ? repositoryDirectory
+    : scripted
+      ? join(repositoryDirectory, "deploy", encodeURIComponent(baseBranch))
+      : join(repositoryDirectory, "review");
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const lockPath = join(directory, ".lock");
+  const lockPath = join(repositoryDirectory, ".lock");
   const lock = await open(lockPath, "wx", 0o600).catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
@@ -193,13 +223,19 @@ async function main() {
   );
   try {
     await lock.writeFile(String(process.pid));
-    const production = await productionDeployer({
-      source,
-      directory,
-      remote,
-      signal,
-    });
+    const production =
+      orumaiRelease || scripted
+        ? await productionDeployer({
+            source,
+            directory,
+            remote,
+            signal,
+            ...(scripted ? { scripted: { baseBranch } } : {}),
+          })
+        : undefined;
     if (!token) {
+      if (!production)
+        throw new Error("--deploy-main requires the Orumai release workflow.");
       const { sha, versionId } = await production.deployMain();
       console.log(
         `Production is serving ${sha} (Worker version ${versionId}).`,
@@ -209,8 +245,24 @@ async function main() {
 
     if (!Bun.which("codex"))
       throw new Error("Install the Codex CLI on the runner.");
-    const browser = await resolveBrowser();
     const bunCache = await resolveBunCache(source, signal);
+    const productionRun = production && {
+      browser: orumaiRelease ? await resolveBrowser() : undefined,
+      scripted,
+      waitForDeployment: (signal: AbortSignal) =>
+        waitForDirectDeployments(directory, origin, repository, signal),
+    };
+    const deployPrivatePaths = [
+      ...new Set([
+        ...(production?.privatePaths ?? []),
+        productionEnvFile(source),
+        join(source, ".env"),
+        join(source, ".alchemy"),
+        join(stateDirectory, "deployments"),
+        join(directory, "deployments"),
+        ...(checkout === source ? [] : [checkout]),
+      ]),
+    ];
     let legacyBuilds: Awaited<ReturnType<typeof cloudflareBuilds>> | undefined;
     const implementationFinished = new AbortController();
     const publishQueue = new PublishQueue();
@@ -226,12 +278,10 @@ async function main() {
           baseBranch,
           directory,
           signal,
-          browser,
           bunCache,
           publishQueue,
-          deployPrivatePaths: production.privatePaths,
-          waitForProduction: (_sha, signal) =>
-            waitForDirectDeployments(directory, origin, repository, signal),
+          deployPrivatePaths,
+          production: productionRun,
           claimed,
         }),
       );
@@ -267,28 +317,46 @@ async function main() {
       implementationFinished: values.once
         ? implementationFinished.signal
         : undefined,
-      checks: () => {
-        let check:
-          | ReturnType<Awaited<ReturnType<typeof cloudflareBuilds>>["checks"]>
-          | undefined;
-        return async (sha) => {
-          legacyBuilds ??= await cloudflareBuilds(source, signal);
-          check ??= legacyBuilds.checks(signal);
-          return check.deployed(sha);
-        };
-      },
-      release: production.observe,
-      recover: (deployment, run, failure, recoverySignal) =>
-        withQueue((queue) =>
-          recoverDeployment(queue, deployment, run, failure, {
-            source,
-            directory,
-            bunCache,
-            signal: recoverySignal,
-            publishQueue,
-            deployPrivatePaths: production.privatePaths,
-          }),
-        ),
+      projectDeployment: scripted,
+      checks: orumaiRelease
+        ? () => {
+            let check:
+              | ReturnType<
+                  Awaited<ReturnType<typeof cloudflareBuilds>>["checks"]
+                >
+              | undefined;
+            return async (sha) => {
+              legacyBuilds ??= await cloudflareBuilds(source, signal);
+              check ??= legacyBuilds.checks(signal);
+              return check.deployed(sha);
+            };
+          }
+        : undefined,
+      release: production?.observe,
+      recover:
+        production && orumaiRelease
+          ? (deployment, run, failure, recoverySignal) =>
+              withQueue((queue) =>
+                recoverDeployment(queue, deployment, run, failure, {
+                  source,
+                  directory,
+                  bunCache,
+                  signal: recoverySignal,
+                  publishQueue,
+                  deployPrivatePaths: production.privatePaths,
+                }),
+              )
+          : undefined,
+      review: production
+        ? undefined
+        : (branch, sha) =>
+            remoteBranchMatches(
+              checkout,
+              remote,
+              branch,
+              sha,
+              AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+            ),
       complete: (id, revision) =>
         withQueue((queue) => queue.complete(id, revision)),
       report: (id, runId, update) =>
@@ -299,7 +367,7 @@ async function main() {
     } finally {
       shutdown.abort();
       await Promise.allSettled([implementations, deployments]);
-      await production.close();
+      await production?.close();
     }
   } finally {
     await lock.close();

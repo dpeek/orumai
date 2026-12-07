@@ -294,13 +294,21 @@
   --task-row-icon-color: var(--alert-success);
 }
 
-.task-row-value[data-outcome="deployed"] {
+.task-row-value:is(
+  [data-outcome="deployed"],
+  [data-outcome="project-deployed"],
+  [data-outcome="published"]
+) {
   --task-row-icon-color: light-dark(#0875ee, #54a9ff);
 }
 
 .task-row-value:is(
   [data-status="canceled"],
-  [data-outcome]:not([data-outcome="deployed"])
+  [data-outcome]:not(
+    [data-outcome="deployed"],
+    [data-outcome="project-deployed"],
+    [data-outcome="published"]
+  )
 ) {
   --task-row-icon-color: light-dark(#b42332, #ff8d98);
 }

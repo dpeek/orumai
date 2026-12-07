@@ -16,9 +16,13 @@ import type { ProductionDeployment } from "./cloudflare.ts";
 import { notifyDeploymentChange } from "./deployments.ts";
 import { GitSha } from "./git.ts";
 import { waitForProcessGroup } from "./processes.ts";
+import {
+  projectScriptArgs,
+  projectScripts,
+  requireDeployScript,
+} from "./project-scripts.ts";
 import { captureCommand, commandEnv, gitEnv } from "./workflow.ts";
 
-const mainRef = "refs/heads/main";
 const releaseTimeout = 30 * 60_000;
 const deploymentsUrl =
   "https://dash.cloudflare.com/?to=/:account/workers/services/view/orumai/production/deployments";
@@ -32,7 +36,7 @@ const Release = Schema.fromJsonString(
     Schema.Struct({ status: Schema.Literal("applying") }),
     Schema.Struct({
       status: Schema.Literal("success"),
-      versionId: Schema.String,
+      versionId: Schema.optionalKey(Schema.String),
     }),
     Schema.Struct({
       status: Schema.Literal("failure"),
@@ -140,21 +144,29 @@ async function waitForHealth(sha: string, signal: AbortSignal) {
   throw new Error(`Production did not confirm SHA ${sha} at /api/health.`);
 }
 
+export const productionEnvFile = (source: string) =>
+  resolve(
+    process.env.ORUMAI_DEPLOY_ENV_FILE ?? join(source, ".env.production"),
+  );
+
 export async function productionDeployer(options: {
   directory: string;
   remote: string;
   source: string;
   signal: AbortSignal;
+  scripted?: { baseBranch: string };
 }) {
-  const { directory, remote, source, signal } = options;
-  const envFile = resolve(
-    process.env.ORUMAI_DEPLOY_ENV_FILE ?? join(source, ".env.production"),
-  );
-  await access(envFile).catch(() => {
-    throw new Error(
-      `Production deploy configuration is unavailable at ${envFile}.`,
-    );
-  });
+  const { directory, remote, source, signal, scripted } = options;
+  const baseBranch = scripted?.baseBranch ?? "main";
+  const baseRef = `refs/heads/${baseBranch}`;
+  const buildUrl = scripted ? null : deploymentsUrl;
+  const envFile = productionEnvFile(source);
+  if (!scripted)
+    await access(envFile).catch(() => {
+      throw new Error(
+        `Production deploy configuration is unavailable at ${envFile}.`,
+      );
+    });
   const pending = join(directory, "deployments");
   const alchemyHome = join(source, ".alchemy");
   await mkdir(pending, { recursive: true, mode: 0o700 });
@@ -169,10 +181,10 @@ export async function productionDeployer(options: {
       throw new Error(`git ${args[0]} failed. ${result.stderr}`.trim());
     return result.stdout;
   };
-  const readMain = async (signal: AbortSignal) => {
+  const readBase = async (signal: AbortSignal) => {
     const ref = await git(
       source,
-      ["ls-remote", "--exit-code", "--", remote, mainRef],
+      ["ls-remote", "--exit-code", "--", remote, baseRef],
       signal,
     );
     return Schema.decodeUnknownSync(GitSha)(ref.split("\t")[0]);
@@ -268,7 +280,7 @@ export async function productionDeployer(options: {
           "--no-checkout",
           "--single-branch",
           "--branch",
-          "main",
+          baseBranch,
           "--",
           remote,
           ".",
@@ -278,11 +290,11 @@ export async function productionDeployer(options: {
       if (
         (await git(
           checkout,
-          ["rev-parse", "refs/remotes/origin/main"],
+          ["rev-parse", `refs/remotes/origin/${baseBranch}`],
           attemptSignal,
         )) !== sha
       ) {
-        const message = `Origin/main is no longer at ${sha}.`;
+        const message = `origin/${baseBranch} is no longer at ${sha}.`;
         throw new ReleaseError(message, message, false, true);
       }
       await git(
@@ -290,16 +302,21 @@ export async function productionDeployer(options: {
         ["checkout", "--quiet", "--detach", sha],
         attemptSignal,
       );
-      await command("Install release dependencies", [
-        "--no-env-file",
-        "install",
-        "--frozen-lockfile",
-      ]);
-      if (verify) {
-        await command("Type check", ["--no-env-file", "check"]);
-        await command("Test", ["--no-env-file", "run", "test"]);
-        await command("Build apps", ["--no-env-file", "run", "build"]);
+      const scripts =
+        verify || scripted ? await projectScripts(checkout) : undefined;
+      const deployScript =
+        scripted && scripts ? requireDeployScript(scripts) : undefined;
+      if (scripts) {
+        if (scripts.setup)
+          await command(scripts.setup, [...projectScriptArgs(scripts.setup)]);
+        if (verify)
+          await command(scripts.verify, [...projectScriptArgs(scripts.verify)]);
       } else {
+        await command("Install release dependencies", [
+          "--no-env-file",
+          "install",
+          "--frozen-lockfile",
+        ]);
         await command("Build web app", [
           "--no-env-file",
           "run",
@@ -317,15 +334,24 @@ export async function productionDeployer(options: {
         ))
       )
         throw new Error(`Release preparation changed the checkout of ${sha}.`);
-      const baseline = await readHealth(attemptSignal, 2_000).catch(
-        () => undefined,
-      );
-      if ((await readMain(attemptSignal)) !== sha) {
-        const message = `Origin/main advanced during release preparation for ${sha}.`;
+      const baseline = scripted
+        ? undefined
+        : await readHealth(attemptSignal, 2_000).catch(() => undefined);
+      if ((await readBase(attemptSignal)) !== sha) {
+        const message = `origin/${baseBranch} advanced during release preparation for ${sha}.`;
         throw new ReleaseError(message, message, false, true);
       }
       await beforeApply();
       applying = true;
+      if (deployScript) {
+        await command(deployScript, [...projectScriptArgs(deployScript)], {
+          ...bunEnv,
+          CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+          CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+        });
+        await log.write(`\nDeployment script succeeded for ${sha}.\n`);
+        return;
+      }
       const apply = () =>
         command(
           "Deploy through Alchemy",
@@ -360,7 +386,7 @@ export async function productionDeployer(options: {
         if (
           live?.sha !== baseline.sha ||
           live.versionId !== baseline.versionId ||
-          (await readMain(attemptSignal).catch(() => undefined)) !== sha
+          (await readBase(attemptSignal).catch(() => undefined)) !== sha
         )
           throw error;
         // The single runner still owns the release. Keep the original applying
@@ -379,11 +405,14 @@ export async function productionDeployer(options: {
     } catch (error) {
       if (error instanceof ReleaseError || signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      const health = applying
-        ? await readHealth(signal).catch(() => undefined)
-        : undefined;
+      const health =
+        applying && !scripted
+          ? await readHealth(signal).catch(() => undefined)
+          : undefined;
       const diagnostic = applying
-        ? `${applied ? "Alchemy finished but the health check did not confirm the release." : "Alchemy did not return a confirmed result."} ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`
+        ? scripted
+          ? `The deployment script did not return a confirmed result for ${sha}.`
+          : `${applied ? "Alchemy finished but the health check did not confirm the release." : "Alchemy did not return a confirmed result."} ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`
         : `Release preparation failed before Alchemy applied changes for ${sha}.`;
       throw new ReleaseError(
         message,
@@ -411,7 +440,7 @@ export async function productionDeployer(options: {
         () => save({ status: "applying" }),
         false,
       );
-      result = { status: "success", versionId };
+      result = { status: "success", ...(versionId ? { versionId } : {}) };
     } catch (error) {
       if (signal.aborted) return;
       result = {
@@ -434,7 +463,7 @@ export async function productionDeployer(options: {
   return {
     privatePaths: [envFile, alchemyHome, pending],
     deployMain: async () => {
-      const sha = await readMain(signal);
+      const sha = await readBase(signal);
       const run = await mkdtemp(join(directory, "manual-release-"));
       console.log(`Deploying ${sha}. Logs: ${join(run, "deploy.log")}`);
       return { sha, versionId: await deploy(sha, run, async () => {}, true) };
@@ -451,7 +480,7 @@ export async function productionDeployer(options: {
       if (failedReceipt?.file === file)
         return {
           sha,
-          buildUrl: deploymentsUrl,
+          buildUrl,
           conclusion: "failure",
           reason: failedReceipt.reason,
         };
@@ -467,25 +496,32 @@ export async function productionDeployer(options: {
           return {
             sha,
             conclusion: "success",
-            buildUrl: deploymentsUrl,
+            buildUrl,
             versionId: receipt.versionId,
           };
         if (receipt.status === "failure")
           return {
             sha,
             conclusion: "failure",
-            buildUrl: deploymentsUrl,
+            buildUrl,
             reason: receipt.reason,
             diagnostic: receipt.diagnostic,
             retrySafe: receipt.retrySafe,
             repairAllowed: receipt.repairAllowed,
           };
         if (active) return;
+        if (scripted)
+          return {
+            sha,
+            buildUrl,
+            conclusion: "failure",
+            reason: `The deployment script was interrupted. See ${join(run, "deploy.log")} to reconcile the release.`,
+          };
         const health = await readHealth(signal).catch(() => undefined);
         return {
           sha,
           conclusion: "failure",
-          buildUrl: deploymentsUrl,
+          buildUrl,
           reason: `Alchemy was interrupted. ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."} See ${join(run, "deploy.log")} and use --deploy-main to reconcile the release.`,
           diagnostic: `Alchemy was interrupted. ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`,
         };

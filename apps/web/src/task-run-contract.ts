@@ -21,13 +21,14 @@ const activePhases = [
 export const taskRunPhases = [...activePhases, "finished"] as const;
 const outcomes = [
   "deployed",
+  "project-deployed",
   "setup-failed",
   "implementation-failed",
   "publish-failed",
   "checks-failed",
   "deployment-failed",
 ] as const;
-export const TaskRunOutcome = Schema.Literals(outcomes);
+export const TaskRunOutcome = Schema.Literals([...outcomes, "published"]);
 export const TaskRunSummary = Schema.String.check(Schema.isMaxLength(2_000));
 const DeploymentUrl = Schema.String.check(
   Schema.isMaxLength(2_048),
@@ -47,6 +48,7 @@ export const TaskRun = Schema.Struct({
   summary: Schema.NullOr(TaskRunSummary),
   reason: Schema.NullOr(TaskRunSummary),
   deploymentUrl: Schema.NullOr(DeploymentUrl),
+  reviewUrl: Schema.optionalKey(Schema.NullOr(DeploymentUrl)),
 });
 export type TaskRun = typeof TaskRun.Type;
 
@@ -80,10 +82,16 @@ export const TaskRunUpdate = Schema.Union([
   }),
   Schema.Struct({
     phase: Schema.Literal("finished"),
-    outcome: TaskRunOutcome,
+    outcome: Schema.Literals(outcomes),
     summary: Schema.optional(TaskRunSummary),
     reason: Schema.optional(TaskRunSummary),
     deploymentUrl: Schema.optional(DeploymentUrl),
+  }),
+  Schema.Struct({
+    phase: Schema.Literal("finished"),
+    outcome: Schema.Literal("published"),
+    summary: Schema.optionalKey(TaskRunSummary),
+    reviewUrl: DeploymentUrl,
   }),
 ]);
 export type TaskRunUpdate = typeof TaskRunUpdate.Type;

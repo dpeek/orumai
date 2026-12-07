@@ -47,11 +47,15 @@ const taskColumns = `
   i.id, i.title, i.revision, i.created_at AS createdAt,
     i.updated_at AS updatedAt, t.status, t.priority, t.due_on AS dueOn,
     t.author, t.assignee, t.project_id AS projectId,
-    CASE WHEN r.id IS NOT NULL THEN json_object(
+    CASE WHEN r.id IS NOT NULL THEN json_patch(json_object(
       'id', r.id, 'phase', r.phase, 'startedAt', r.started_at,
       'updatedAt', r.updated_at, 'expiresAt', r.expires_at,
       'finishedAt', r.finished_at, 'outcome', r.outcome, 'summary', r.summary,
-      'reason', r.reason, 'deploymentUrl', r.deployment_url
+      'reason', r.reason,
+      'deploymentUrl', CASE WHEN r.outcome IS NOT 'published' THEN r.deployment_url END
+    ), CASE WHEN r.outcome = 'published'
+      THEN json_object('reviewUrl', r.deployment_url)
+      ELSE '{}' END
     ) END AS latestRun,
     ${itemTagIdsColumn}`;
 const taskSource = `

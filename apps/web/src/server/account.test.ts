@@ -3555,6 +3555,52 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       expect(
         await queue.claim(task.id, task.revision, runId, source),
       ).toBeUndefined();
+      if (source === "assignment") {
+        const reviewUrl = `https://github.com/example/project/tree/codex/${runId}`;
+        expect(
+          await projectQueue.report(task.id, runId, {
+            phase: "implementation",
+          }),
+        ).toBe("updated");
+        expect(
+          await projectQueue.report(task.id, runId, {
+            phase: "finished",
+            outcome: "published",
+            reviewUrl,
+            summary: "Ready for review",
+          }),
+        ).toBe("updated");
+        expect(await projectQueue.get(task.id)).toMatchObject({
+          status: "in-progress",
+          revision,
+          latestRun: {
+            outcome: "published",
+            reviewUrl,
+            deploymentUrl: null,
+            expiresAt: null,
+          },
+        });
+      } else {
+        expect(
+          await projectQueue.report(task.id, runId, {
+            phase: "implementation",
+          }),
+        ).toBe("updated");
+        expect(
+          await projectQueue.report(task.id, runId, { phase: "deployment" }),
+        ).toBe("updated");
+        expect(
+          await projectQueue.report(task.id, runId, {
+            phase: "finished",
+            outcome: "project-deployed",
+          }),
+        ).toBe("updated");
+        expect(await projectQueue.get(task.id)).toMatchObject({
+          status: "completed",
+          latestRun: { outcome: "project-deployed" },
+        });
+      }
+      expect(await latestDeployment()).toBeNull();
     }
     expect(await queue.next()).toBeUndefined();
 

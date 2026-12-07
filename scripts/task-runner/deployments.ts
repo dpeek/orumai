@@ -32,6 +32,9 @@ const Deployment = Schema.Struct({
   activate: Schema.optionalKey(Schema.Literal(true)),
   summary: Schema.optionalKey(TaskRunSummary),
   direct: Schema.optionalKey(Schema.Literal(true)),
+  reviewBranch: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^codex\/[a-f0-9-]+$/)),
+  ),
   sessionId: Schema.optionalKey(AgentSessionId),
   repair: Schema.optionalKey(Schema.Literal(true)),
   recovery: Schema.optionalKey(
@@ -167,7 +170,8 @@ export async function preparePendingPush(
   return async (track: boolean) => {
     if (!track) await rm(file, { force: true });
     pushesInFlight.delete(file);
-    if (track && deployment.direct) notifyDeploymentChange();
+    if (track && (deployment.direct || deployment.reviewBranch))
+      notifyDeploymentChange();
   };
 }
 
@@ -177,7 +181,9 @@ export async function watchDeployments(options: {
   repository: string;
   signal: AbortSignal;
   implementationFinished?: AbortSignal;
-  checks: () => (sha: string) => Promise<ProductionDeployment | undefined>;
+  checks?: () => (sha: string) => Promise<ProductionDeployment | undefined>;
+  review?: (branch: string, sha: string) => Promise<boolean>;
+  projectDeployment?: boolean;
   release?: (
     sha: string,
     run: string,
@@ -230,7 +236,7 @@ export async function watchDeployments(options: {
     const implementationDone = implementationFinished?.aborted;
     const change = changed.signal;
     const names = await pendingDeployments(directory);
-    const check = options.checks();
+    const check = options.checks?.();
     let waiting = false;
     for (const name of names) {
       if (signal.aborted) return;
@@ -248,6 +254,57 @@ export async function watchDeployments(options: {
       const run = join(directory, name.slice(0, -5));
       const record = (phase: string, detail: Record<string, unknown>) =>
         recordRunEvent(run, taskId, origin, phase, { sha, ...detail });
+      if (deployment.reviewBranch) {
+        const branch = deployment.reviewBranch;
+        if (!options.review || !runId) continue;
+        if (implementationRuns.has(run)) {
+          waiting = true;
+          continue;
+        }
+        try {
+          const published = await options.review(branch, sha);
+          const reviewUrl = `https://github.com/${repository}/tree/${branch}`;
+          const reason = `The remote review branch ${branch} does not point to ${sha}.`;
+          const status = await options.report(
+            taskId,
+            runId,
+            published
+              ? {
+                  phase: "finished",
+                  outcome: "published",
+                  reviewUrl,
+                  ...(deployment.summary
+                    ? { summary: deployment.summary }
+                    : {}),
+                }
+              : { phase: "finished", outcome: "publish-failed", reason },
+          );
+          await record(
+            status === "stale"
+              ? "review-report-skipped"
+              : published
+                ? "published-for-review"
+                : "publish-failed",
+            published ? { reviewUrl } : { reason },
+          );
+          await rm(file);
+          reported.delete(name);
+          if (!published) failed = true;
+        } catch (error) {
+          if (signal.aborted) return;
+          const reason = error instanceof Error ? error.message : String(error);
+          if (reported.get(name) !== reason) {
+            await record("review-waiting", { reason });
+            reported.set(name, reason);
+          }
+          if (implementationDone && Date.now() - createdAt >= deploymentTimeout)
+            throw new Error(
+              "Could not confirm the review branch. Check the runner logs.",
+            );
+          waiting = true;
+        }
+        continue;
+      }
       let production: ProductionDeployment | undefined;
       let reason: string | undefined;
       try {
@@ -283,7 +340,7 @@ export async function watchDeployments(options: {
         } else {
           production = deployment.direct
             ? await options.release?.(sha, run, deployment.repair)
-            : await check(sha);
+            : await check?.(sha);
         }
       } catch (error) {
         reason = error instanceof Error ? error.message : String(error);
@@ -314,7 +371,9 @@ export async function watchDeployments(options: {
           const status = runId
             ? await options.report(taskId, runId, {
                 phase: "finished",
-                outcome: "deployed",
+                outcome: options.projectDeployment
+                  ? "project-deployed"
+                  : "deployed",
                 deploymentUrl,
               })
             : await options.complete(taskId, revision);
@@ -463,7 +522,11 @@ export async function watchDeployments(options: {
     if (implementationDone && !waiting) {
       if (failed)
         throw new Error(
-          "A production deployment failed. Check the runner logs.",
+          options.review
+            ? "Review branch publishing failed. Check the runner logs."
+            : options.projectDeployment
+              ? "A project deployment failed. Check the runner logs."
+              : "A production deployment failed. Check the runner logs.",
         );
       return;
     }

@@ -167,3 +167,75 @@ it.each([
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("deploys the confirmed project branch through its script and resumes from the saved result", async () => {
+  const root = await mkdtemp(join(tmpdir(), "orumai-scripted-release-"));
+  const source = join(root, "source");
+  const run = join(root, "run");
+  const attempts = join(root, "attempts");
+  const git = (...args: string[]) => {
+    const command = Bun.spawnSync(
+      [
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: source },
+    );
+    if (!command.success) throw new Error(command.stderr.toString());
+    return command.stdout.toString().trim();
+  };
+  try {
+    await mkdir(source);
+    await mkdir(run);
+    git("init", "-b", "integration");
+    await writeFile(join(source, ".gitignore"), "prepared\n");
+    await writeFile(
+      join(source, "package.json"),
+      JSON.stringify({
+        name: "scripted-release-fixture",
+        scripts: {
+          "orumai:setup": "echo ready > prepared",
+          "orumai:verify": "false",
+          "orumai:deploy": "test -f prepared && bun deploy.ts",
+        },
+      }),
+    );
+    await writeFile(
+      join(source, "deploy.ts"),
+      `import { appendFileSync } from "node:fs";
+      const head = Bun.spawnSync(["git", "rev-parse", "HEAD"]);
+      if (!head.success) process.exit(1);
+      appendFileSync(${JSON.stringify(attempts)}, head.stdout);
+    `,
+    );
+    git("add", ".");
+    git("commit", "-m", "Deploy fixture");
+    const sha = git("rev-parse", "HEAD");
+    const options = {
+      directory: root,
+      remote: source,
+      source,
+      scripted: { baseBranch: "integration" },
+      signal: AbortSignal.timeout(10_000),
+    };
+    const runner = await productionDeployer(options);
+    expect(await runner.observe(sha, run)).toBeUndefined();
+    await runner.close();
+    const restarted = await productionDeployer(options);
+    expect(await restarted.observe(sha, run)).toMatchObject({
+      sha,
+      conclusion: "success",
+      buildUrl: null,
+    });
+    await restarted.close();
+    expect(await readFile(attempts, "utf8")).toBe(sha + "\n");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

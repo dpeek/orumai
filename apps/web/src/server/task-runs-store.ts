@@ -122,6 +122,8 @@ const outcomePhase = {
   "checks-failed": "checks",
   "deployment-failed": "deployment",
   deployed: "deployment",
+  "project-deployed": "deployment",
+  published: "implementation",
 } satisfies Record<typeof TaskRunOutcome.Type, string>;
 
 export const updateTaskRun = async (
@@ -175,14 +177,18 @@ export const updateTaskRun = async (
 
   // Record the outcome even after an edit. Task changes require the claim revision.
   const revision = crypto.randomUUID();
-  const deployed = update.outcome === "deployed";
+  const deployed =
+    update.outcome === "deployed" || update.outcome === "project-deployed";
+  const published = update.outcome === "published";
+  const otherPhase =
+    update.outcome === "publish-failed" ? "implementation" : null;
   const results = await db.batch<{ reason: string | null }>([
     db
       .prepare(
         `UPDATE items SET revision = ?4, updated_at = ?5
-       WHERE account_id = ?1 AND id = ?2
+       WHERE account_id = ?1 AND id = ?2 AND ?9
          AND revision = (SELECT claim_revision FROM task_runs
-           WHERE ${match} AND phase = ?6 AND (?7 OR assignment_request_revision IS NOT NULL))
+           WHERE ${match} AND phase IN (?6, ?8) AND (?7 OR assignment_request_revision IS NOT NULL))
          AND EXISTS (SELECT 1 FROM tasks
            WHERE account_id = ?1 AND item_id = ?2 AND status = 'in-progress'
              AND (?7 OR assignee = 'oru'))`,
@@ -195,6 +201,8 @@ export const updateTaskRun = async (
         now,
         outcomePhase[update.outcome],
         Number(deployed),
+        otherPhase,
+        Number(!published),
       ),
     db
       .prepare(
@@ -209,10 +217,10 @@ export const updateTaskRun = async (
          finished_at = ?4, outcome = ?5, deployment_url = COALESCE(?6, deployment_url),
          summary = COALESCE(?9, summary),
          reason = CASE
-           WHEN ?5 = 'deployed' AND NOT ${taskIsCompleted} THEN 'The task changed after it was claimed.'
+           WHEN ?5 IN ('deployed', 'project-deployed') AND NOT ${taskIsCompleted} THEN 'The task changed after it was claimed.'
            WHEN ?5 = 'deployment-failed' THEN COALESCE(?7, reason, 'No successful production deployment was confirmed.')
            ELSE ?7 END
-       WHERE ${match} AND phase = ?8`,
+       WHERE ${match} AND phase IN (?8, ?10)`,
       )
       .bind(
         account,
@@ -220,10 +228,11 @@ export const updateTaskRun = async (
         runId,
         now,
         update.outcome,
-        update.deploymentUrl ?? null,
-        update.reason ?? null,
+        published ? update.reviewUrl : (update.deploymentUrl ?? null),
+        published ? null : (update.reason ?? null),
         outcomePhase[update.outcome],
         update.summary ?? null,
+        otherPhase,
       ),
     incrementTaskVersion(db, "changes() = 1").bind(account),
     db
@@ -232,7 +241,5 @@ export const updateTaskRun = async (
   ]);
   const row = results.at(-1)!.results[0];
   if (!row) return "stale";
-  return update.outcome === "deployed" && row.reason
-    ? "completion-skipped"
-    : "updated";
+  return deployed && row.reason ? "completion-skipped" : "updated";
 };
