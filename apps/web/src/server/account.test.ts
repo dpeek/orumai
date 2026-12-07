@@ -3441,6 +3441,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     runner.secret,
     AbortSignal.timeout(10_000),
   );
+  let projectQueue: TaskQueue | undefined;
   try {
     await queue.connect();
     const oruActor = { kind: "oru", label: "Oru" };
@@ -3486,6 +3487,15 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         )
       ).json(),
     );
+    const resolvedProject = await queue.getProject(project.id);
+    expect(resolvedProject).toEqual(project);
+    projectQueue = new TaskQueue(
+      listener.url.origin,
+      runner.secret,
+      AbortSignal.timeout(10_000),
+      resolvedProject,
+    );
+    await projectQueue.connect();
     for (const source of ["ready-tag", "assignment"] as const) {
       const response = await call(
         tasksApi,
@@ -3511,12 +3521,55 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         latestRun: null,
         revision: task.revision,
       });
+      expect(await projectQueue.next()).toMatchObject({ id: task.id, source });
+      const runId = crypto.randomUUID();
+      const otherProject = await mcpRequest(
+        request,
+        taskRunnerMcpPath,
+        runner.secret,
+        "tools/call",
+        {
+          name: "claim_task_run",
+          arguments: {
+            taskId: task.id,
+            revision: task.revision,
+            runId,
+            source,
+            projectId: crypto.randomUUID(),
+          },
+        },
+      );
+      expect(otherProject.result?.structuredContent).toEqual({
+        revision: null,
+      });
+      const revision = await projectQueue.claim(
+        task.id,
+        task.revision,
+        runId,
+        source,
+      );
+      expect(revision).toEqual(expect.any(String));
+      expect(
+        await projectQueue.claim(task.id, task.revision, runId, source),
+      ).toBe(revision);
+      expect(
+        await queue.claim(task.id, task.revision, runId, source),
+      ).toBeUndefined();
     }
     expect(await queue.next()).toBeUndefined();
 
     const assigned = await createAssigned();
     const assignmentCandidate = { id: assigned.id, source: "assignment" };
     expect(await queue.next()).toEqual(assignmentCandidate);
+    expect(await projectQueue.next()).toBeUndefined();
+    expect(
+      await projectQueue.claim(
+        assigned.id,
+        assigned.revision,
+        crypto.randomUUID(),
+        "assignment",
+      ),
+    ).toBeUndefined();
 
     const otherTag = await createTag("not-ready");
     const readyId = crypto.randomUUID();
@@ -3890,7 +3943,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       title: "Deployment with a concurrent edit",
     });
   } finally {
-    await queue.close();
+    await Promise.all([queue.close(), projectQueue?.close()]);
   }
   expect(
     (

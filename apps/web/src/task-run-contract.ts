@@ -55,6 +55,7 @@ export const TaskRunClaim = Schema.Struct({
   taskId: ItemId,
   revision: ItemId,
   runId: ItemId,
+  projectId: Schema.optionalKey(Schema.NullOr(ItemId)),
   source: Schema.optionalKey(Schema.Literals(taskRunClaimSources)),
 });
 export const TaskRunClaimReceipt = Schema.Struct({

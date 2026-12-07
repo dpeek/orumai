@@ -5,6 +5,7 @@ import { detectFilePreviewType } from "../file-preview-type.ts";
 import { FileName } from "../files-contract.ts";
 import { ItemId, Tag, TagCreate, tagsChanged } from "../items-contract.ts";
 import {
+  McpProjectPage,
   McpTaskPage,
   McpTaskReceipt,
   McpTaskResult,
@@ -20,7 +21,6 @@ import {
   hasNewForeignTaskImages,
   taskScreenshotMarkdown,
 } from "../task-image-markdown.ts";
-import { Project } from "../task-projects-contract.ts";
 import {
   TaskRunClaim,
   TaskRunClaimReceipt,
@@ -134,10 +134,6 @@ const TagPage = Schema.Struct({
   tags: Schema.Array(Tag),
   nextOffset: Schema.NullOr(Schema.Int),
 });
-const ProjectPage = Schema.Struct({
-  projects: Schema.Array(Project),
-  nextOffset: Schema.NullOr(Schema.Int),
-});
 const TagResult = Schema.Struct({ tag: Tag });
 
 const actorLabels = { owner: "Workspace owner", oru: "Oru" };
@@ -159,7 +155,7 @@ export const registerTaskRunnerTools = (
     {
       title: "Claim a task for a runner attempt",
       description:
-        "Claim a projectless, not-started task at the supplied revision. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
+        "Claim a not-started task at the supplied revision in the specified project. Omit projectId or pass null for projectless tasks. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
       inputSchema: standardSchema(TaskRunClaim),
       outputSchema: standardSchema(TaskRunClaimReceipt),
     },
@@ -327,7 +323,7 @@ export const registerTaskTools = (
         description:
           "List your task projects with their stable IDs, names, repository URLs, and base branches. Search by full or partial name, ignoring case. Use nextOffset to retrieve the next page.",
         inputSchema: standardSchema(CatalogListInput),
-        outputSchema: standardSchema(ProjectPage),
+        outputSchema: standardSchema(McpProjectPage),
         annotations: readOnly,
       },
       ({ query = "", limit = 50, offset = 0 }) =>

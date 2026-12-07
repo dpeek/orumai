@@ -193,6 +193,7 @@ export async function runNext(
     source: string;
     remote: string;
     repository: string;
+    baseBranch: string;
     directory: string;
     signal: AbortSignal;
     browser: string;
@@ -211,14 +212,22 @@ export async function runNext(
       ? assignee?.kind === "oru"
       : tags.some(({ id }) => id === next.tagId);
   if (
-    task.project ||
+    !queue.matchesProject(task.project) ||
     task.status !== "not-started" ||
     !matchesClaimSource(task)
   )
     return;
 
-  const { origin, directory, source, remote, repository, signal, bunCache } =
-    settings;
+  const {
+    origin,
+    directory,
+    source,
+    remote,
+    repository,
+    baseBranch,
+    signal,
+    bunCache,
+  } = settings;
   const run = await mkdtemp(join(directory, `${task.id}-`));
   const runId = crypto.randomUUID();
   const repo = join(run, "repo");
@@ -257,7 +266,11 @@ export async function runNext(
   const stopTrackingImplementation = trackImplementation(run);
 
   try {
-    await record("claiming");
+    await record("claiming", {
+      projectId: task.project?.id ?? null,
+      repository,
+      baseBranch,
+    });
     const revision = await queue.claim(
       task.id,
       task.revision,
@@ -292,7 +305,7 @@ export async function runNext(
         "--no-local",
         "--single-branch",
         "--branch",
-        "main",
+        baseBranch,
         "--",
         remote,
         mirror,
@@ -308,7 +321,7 @@ export async function runNext(
         "--no-local",
         "--single-branch",
         "--branch",
-        "main",
+        baseBranch,
         "--",
         mirror,
         repo,
@@ -413,6 +426,7 @@ ${JSON.stringify({ id: task.id, title: task.title, description: task.description
           current.latestRun?.id !== runId ||
           current.latestRun.phase !== "implementation" ||
           isTaskRunInterrupted(current.latestRun, Date.now()) ||
+          !queue.matchesProject(current.project) ||
           !matchesClaimSource(current)
         )
           throw new Error(

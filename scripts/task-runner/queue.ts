@@ -6,6 +6,7 @@ import { taskRunnerMcpPath } from "@orumai/core/cli-auth";
 import { Schema } from "effect";
 import { Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
 import {
+  McpProjectPage,
   McpTaskPage,
   McpTaskReceipt,
   McpTaskResult,
@@ -14,6 +15,7 @@ import {
   TaskAttachment,
   taskAttachmentLimit,
 } from "../../apps/web/src/task-attachment-contract.ts";
+import type { Project } from "../../apps/web/src/task-projects-contract.ts";
 import {
   TaskRunClaimReceipt,
   TaskRunUpdateReceipt,
@@ -37,6 +39,7 @@ export class TaskQueue {
     private readonly origin: string,
     private readonly token: string,
     private readonly signal: AbortSignal,
+    private readonly project: Project | null = null,
   ) {}
 
   async connect() {
@@ -93,12 +96,37 @@ export class TaskQueue {
     }
   }
 
+  async getProject(id: string) {
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page: typeof McpProjectPage.Type = await this.read(
+        McpProjectPage,
+        "list_projects",
+        { limit: 100, offset },
+      );
+      const project = page.projects.find((project) => project.id === id);
+      if (project) return project;
+      if (page.nextOffset !== null && page.nextOffset <= offset)
+        throw new Error("MCP returned an invalid project page offset.");
+      offset = page.nextOffset;
+    }
+    throw new Error(`Project ${id} was not found in the runner account.`);
+  }
+
+  matchesProject(project: Project | null) {
+    return (
+      project?.id === this.project?.id &&
+      project?.repositoryUrl === this.project?.repositoryUrl &&
+      project?.baseBranch === this.project?.baseBranch
+    );
+  }
+
   async next() {
     const tag = await this.findReadyTag();
     if (tag) {
       const { tasks } = await this.read(McpTaskPage, "list_tasks", {
         status: "not-started",
-        projectId: null,
+        projectId: this.project?.id ?? null,
         tagId: tag.id,
         limit: 1,
       });
@@ -109,7 +137,7 @@ export class TaskQueue {
 
     const { tasks } = await this.read(McpTaskPage, "list_tasks", {
       status: "not-started",
-      projectId: null,
+      projectId: this.project?.id ?? null,
       assignee: "oru",
       limit: 1,
     });
@@ -133,6 +161,7 @@ export class TaskQueue {
       taskId,
       revision,
       runId,
+      ...(this.project ? { projectId: this.project.id } : {}),
       source,
     });
     return claim.revision ?? undefined;

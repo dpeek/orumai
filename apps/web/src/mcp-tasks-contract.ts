@@ -4,6 +4,11 @@ import { TaskAttachment } from "./task-attachment-contract.ts";
 import { Project } from "./task-projects-contract.ts";
 import { Task, WorkspaceActorKind } from "./tasks-contract.ts";
 
+export const McpProjectPage = Schema.Struct({
+  projects: Schema.Array(Project),
+  nextOffset: Schema.NullOr(Schema.Int),
+});
+
 export const TaskActor = Schema.NullOr(
   Schema.Struct({
     kind: WorkspaceActorKind,

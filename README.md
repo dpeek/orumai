@@ -535,6 +535,8 @@ Approve the runner in your browser. `--login --no-browser` prints the approval U
 
 Add the `ready` tag to a **Not started** task or assign it to **Oru** to opt it in. The runner checks tagged tasks first. **Dry run** prints the next eligible task without claiming it. **Once** attempts one task and waits for pending deployments. Omit `--once` to run up to two implementation sessions in parallel. The runner fills free slots from the queue and polls every minute when idle. Each claimed task gets a fresh clone of `origin/main` and runs Codex with GPT-6.2 Sol at high reasoning effort.
 
+Use `--project <id>` to select and claim only tasks in that project. For the existing Orumai verification and deployment flow, the project's repository must match this checkout's GitHub origin and its base branch must be `main`. The runner uses the checkout's Git remote for authentication. Omit `--project` to select projectless tasks. Use `--project <id> --dry-run` to check the next task before a run.
+
 Codex commits locally and uses the runner's commands from the task checkout.
 
 - `bun --no-env-file "$ORUMAI_WORKFLOW" fetch` joins the FIFO publish queue after the candidate is committed. Activity shows **Waiting to publish** while an earlier candidate holds the slot. Once the slot opens, Fetch refreshes the local mirror and Codex runs `git fetch origin` and `git rebase origin/main` in its checkout.

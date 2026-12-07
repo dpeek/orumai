@@ -2,6 +2,8 @@ import { defaultServerUrl } from "@orumai/core";
 import { CliTokenSecret, taskRunnerScopes } from "@orumai/core/cli-auth";
 import { serverOrigin } from "../apps/cli/src/credentials.ts";
 import { browserLogin } from "../apps/cli/src/login.ts";
+import { ItemId } from "../apps/web/src/items-contract.ts";
+import type { Project } from "../apps/web/src/task-projects-contract.ts";
 import { taskPath } from "../apps/web/src/tasks-contract.ts";
 import { Effect, Redacted, Schema } from "effect";
 import { mkdir, open, rm } from "node:fs/promises";
@@ -26,7 +28,7 @@ import {
 import { configureBrowser, resolveBrowser } from "./task-runner/settings.ts";
 import { watchTaskQueue } from "./task-runner/watch-queue.ts";
 
-const usage = `Usage: bun --no-env-file run tasks:runner [--server <origin>] [--once | --dry-run]
+const usage = `Usage: bun --no-env-file run tasks:runner [--server <origin>] [--project <id>] [--once | --dry-run]
        bun --no-env-file run tasks:runner --deploy-main
        bun --no-env-file run tasks:runner --login [--no-browser] [--server <origin>]
        bun --no-env-file run tasks:runner --configure-browser <executable>
@@ -35,6 +37,8 @@ Runs up to two not-started tasks in parallel. Tasks tagged ready take priority,
 followed by tasks assigned to Oru. A successful run pushes to origin/main
 and deploys the verified commit to production. --once attempts one task and
 follows pending deployments. --dry-run lists the next eligible task.
+--project selects a project matching this Orumai checkout and its main branch.
+Omit --project to run projectless tasks.
 --deploy-main verifies and deploys the current origin/main without claiming tasks.`;
 const credentialService = "orumai-task-runner";
 
@@ -53,6 +57,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       server: { type: "string", default: defaultServerUrl },
+      project: { type: "string" },
       login: { type: "boolean" },
       "no-browser": { type: "boolean" },
       "dry-run": { type: "boolean" },
@@ -65,6 +70,17 @@ async function main() {
   if (values.help) {
     console.log(usage);
     return;
+  }
+  const projectId = values.project;
+  if (projectId !== undefined) {
+    if (
+      values.login ||
+      values["configure-browser"] !== undefined ||
+      values["deploy-main"]
+    )
+      throw new Error(usage);
+    if (!Schema.is(ItemId)(projectId))
+      throw new Error("--project requires a project ID.");
   }
   if (
     values["deploy-main"] &&
@@ -113,25 +129,54 @@ async function main() {
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => shutdown.abort());
   const { signal } = shutdown;
-  if (values["dry-run"]) {
-    const queue = new TaskQueue(origin, await runnerToken(origin), signal);
+  const token = values["deploy-main"] ? null : await runnerToken(origin);
+  const useTaskQueue = async <A>(
+    token: string,
+    project: Project | null,
+    use: (queue: TaskQueue) => Promise<A>,
+  ) => {
+    const queue = new TaskQueue(origin, token, signal, project);
     try {
       await queue.connect();
+      return await use(queue);
+    } finally {
+      await queue.close();
+    }
+  };
+  const project =
+    token && projectId
+      ? await useTaskQueue(token, null, (queue) => queue.getProject(projectId))
+      : null;
+  const source = resolve(import.meta.dir, "..");
+  const readTarget = async () => {
+    const remote = await gitOrigin(source, signal);
+    const repository = githubRepository(remote);
+    const baseBranch = project?.baseBranch ?? "main";
+    // The existing publish and release workflow targets this checkout's main.
+    if (
+      project &&
+      (baseBranch !== "main" ||
+        githubRepository(project.repositoryUrl) !== repository)
+    )
+      throw new Error(
+        "The selected project must match this Orumai checkout's GitHub repository and use the main branch.",
+      );
+    return { remote, repository, baseBranch };
+  };
+  if (values["dry-run"] && token) {
+    if (project) await readTarget();
+    await useTaskQueue(token, project, async (queue) => {
       const next = await queue.next();
       console.log(
         next
           ? `Next eligible task: ${new URL(taskPath(next.id), origin)}`
           : "No eligible tasks.",
       );
-    } finally {
-      await queue.close();
-    }
+    });
     return;
   }
 
-  const source = resolve(import.meta.dir, "..");
-  const remote = await gitOrigin(source, signal);
-  const repository = githubRepository(remote);
+  const { remote, repository, baseBranch } = await readTarget();
   const directory = join(
     process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
     "orumai-task-runner",
@@ -154,7 +199,7 @@ async function main() {
       remote,
       signal,
     });
-    if (values["deploy-main"]) {
+    if (!token) {
       const { sha, versionId } = await production.deployMain();
       console.log(
         `Production is serving ${sha} (Worker version ${versionId}).`,
@@ -162,7 +207,6 @@ async function main() {
       return;
     }
 
-    const token = await runnerToken(origin);
     if (!Bun.which("codex"))
       throw new Error("Install the Codex CLI on the runner.");
     const browser = await resolveBrowser();
@@ -170,15 +214,8 @@ async function main() {
     let legacyBuilds: Awaited<ReturnType<typeof cloudflareBuilds>> | undefined;
     const implementationFinished = new AbortController();
     const publishQueue = new PublishQueue();
-    const withQueue = async <A>(use: (queue: TaskQueue) => Promise<A>) => {
-      const queue = new TaskQueue(origin, token, signal);
-      try {
-        await queue.connect();
-        return await use(queue);
-      } finally {
-        await queue.close();
-      }
-    };
+    const withQueue = <A>(use: (queue: TaskQueue) => Promise<A>) =>
+      useTaskQueue(token, project, use);
     const run = (claimed?: () => void) =>
       withQueue((queue) =>
         runNext(queue, {
@@ -186,6 +223,7 @@ async function main() {
           source,
           remote,
           repository,
+          baseBranch,
           directory,
           signal,
           browser,
