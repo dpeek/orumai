@@ -49,12 +49,21 @@ export const createReplicaCache = <A extends object>({
   legacyCacheVersion,
   schema,
   versionOf,
+  sidecar,
 }: {
   databaseName: string;
   cacheVersion: number;
   legacyCacheVersion?: number;
   schema: Schema.Decoder<A>;
   versionOf: (snapshot: A) => number;
+  sidecar?: {
+    key: (accountId: string) => IDBValidKey;
+    reconcile: (
+      store: IDBObjectStore,
+      accountId: string,
+      snapshot: A,
+    ) => Promise<unknown>;
+  };
 }) => {
   const decodeSnapshot = Schema.decodeUnknownOption(schema);
   const decodeCachedSnapshot = (value: unknown) => {
@@ -73,6 +82,8 @@ export const createReplicaCache = <A extends object>({
   };
 
   const withStore = browserCacheStore(databaseName);
+  const readInStore = async (store: IDBObjectStore, accountId: string) =>
+    decodeCachedSnapshot(await requestResult(store.get(accountId))).snapshot;
 
   const read = (accountId: string) =>
     withStore("readwrite", async (store) => {
@@ -101,6 +112,11 @@ export const createReplicaCache = <A extends object>({
           versionOf(cached.snapshot) >= versionOf(snapshot))
       )
         return;
+      if (sidecar) {
+        const value = await sidecar.reconcile(store, accountId, snapshot);
+        if (signal.aborted || !isCurrent()) return;
+        if (value !== undefined) store.put(value, sidecar.key(accountId));
+      }
       await requestResult(store.put({ ...snapshot, cacheVersion }, accountId));
       return cached.snapshot;
     });
@@ -114,10 +130,14 @@ export const createReplicaCache = <A extends object>({
       const keys = await requestResult(store.getAllKeys());
       await Promise.all(
         keys
-          .filter((key) => key !== keep)
+          .filter(
+            (key) =>
+              key !== keep &&
+              (!sidecar || indexedDB.cmp(key, sidecar.key(keep)) !== 0),
+          )
           .map((key) => requestResult(store.delete(key))),
       );
     });
 
-  return { read, write, clear };
+  return { read, write, clear, withStore, readInStore };
 };

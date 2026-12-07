@@ -745,8 +745,20 @@ const taskDocumentDescription = (
   h: HtmlBuilder<Message>,
   creation?: CreationForm,
 ) => {
-  if (!creation && task.status !== defaultTaskStatus)
-    return taskDescriptionView(task, h);
+  if (!creation && task.status !== defaultTaskStatus) {
+    const confirmed = selectedTask(model);
+    return taskDescriptionView(
+      task,
+      confirmed && model.accountId && model.index
+        ? {
+            accountId: model.accountId,
+            description: confirmed.description,
+            version: model.writeVersions.tasks[task.id] ?? model.index.version,
+          }
+        : null,
+      h,
+    );
+  }
   const draft = creation ? undefined : model.edits[task.id]?.text.description;
   const editor = markdownEditor.withMessage(h);
   return editor([

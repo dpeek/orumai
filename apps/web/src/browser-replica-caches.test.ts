@@ -14,6 +14,14 @@ const stores = {
   ],
   "orumai-tasks": (account: string) => [
     [account, { cacheVersion: 1, version: 1, tasks: [], tags: [] }],
+    [
+      [account],
+      {
+        generation: "fixture",
+        entries: [{ taskId: "task", imageId: "image", body: new Blob() }],
+        invalidations: {},
+      },
+    ],
   ],
   "orumai-file-documents": (account: string) => [
     [[account, "deleted"], 1],

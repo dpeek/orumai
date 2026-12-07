@@ -314,6 +314,7 @@ export const Message = defineMessageUnion({
   },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
+  ImageAccessDenied: { accountId: Schema.String },
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
@@ -1895,6 +1896,10 @@ const transition = (
               : next,
         };
       },
+      ImageAccessDenied: ({ accountId }) =>
+        accountId === model.accountId
+          ? { model, outMessage: OutMessage.SessionExpired() }
+          : { model },
       SessionExpired: () => ({
         model,
         outMessage: OutMessage.SessionExpired(),

@@ -1,7 +1,13 @@
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { IDBFactory } from "fake-indexeddb";
-import { tasksCache } from "./tasks-cache.ts";
+import {
+  beginTaskImageRead,
+  resolveTaskImage,
+  taskImageCacheLimit,
+  tasksCache,
+} from "./tasks-cache.ts";
+import { taskScreenshotMarkdown } from "./task-image-markdown.ts";
 import { createTag } from "./server/items-store.ts";
 import {
   createTask,
@@ -178,4 +184,140 @@ it("keeps a confirmed empty account and protects account cleanup from late snaps
   await cache.write("owner", owner, signal.signal, () => current);
   expect(await cache.read("owner")).toBeNull();
   expect(await cache.read("pilot")).toBeNull();
+});
+
+const imageFixture = () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const accountId = "owner";
+  const taskId = crypto.randomUUID();
+  const image = (imageId = crypto.randomUUID()) => ({
+    accountId,
+    taskId,
+    version: 1,
+    imageId,
+  });
+  const snapshot = async (version: number, ids: string[] | null) =>
+    tasksCache.write(
+      accountId,
+      {
+        version,
+        tasks: ids
+          ? [
+              makeTask({
+                id: taskId,
+                description: ids
+                  .map((id) => taskScreenshotMarkdown(taskId, id, "Fixture"))
+                  .join("\n\n"),
+              }),
+            ]
+          : [],
+        tags: [],
+      },
+      new AbortController().signal,
+    );
+  const current = () => true;
+  type Image = ReturnType<typeof image>;
+  const begin = async (target: Image) => {
+    const lease = await beginTaskImageRead(target, current);
+    expect(lease).not.toBeNull();
+    return lease!;
+  };
+  const body = new Blob(["fixture"], { type: "image/png" });
+  const read = async (target: Image) =>
+    resolveTaskImage(
+      target,
+      await begin(target),
+      { kind: "unavailable" },
+      current,
+    );
+  const save = async (
+    target: Image,
+    data = body,
+    lease?: Awaited<ReturnType<typeof begin>>,
+  ) =>
+    resolveTaskImage(
+      target,
+      lease ?? (await begin(target)),
+      { kind: "loaded", body: data },
+      current,
+    );
+  return { image, snapshot, body, begin, current, read, save };
+};
+
+it("keeps a warm screenshot through transient failures and invalidates only the confirmed 404", async () => {
+  const { image, snapshot, body, begin, current, read, save } = imageFixture();
+  const linked = image();
+  const other = image();
+  await snapshot(1, [linked.imageId, other.imageId]);
+  expect(await read(linked)).toBeNull();
+  await save(linked);
+  expect(await (await read(linked))?.text()).toBe("fixture");
+  const pending = await begin(linked);
+  const unrelated = await begin(other);
+  await resolveTaskImage(
+    linked,
+    await begin(linked),
+    { kind: "missing" },
+    current,
+  );
+  expect(await save(linked, body, pending)).toBeNull();
+  expect(await read(linked)).toBeNull();
+  expect(await save(other, body, unrelated)).toBe(body);
+});
+
+it("prunes unlinked and deleted task images and prevents late responses after cleanup", async () => {
+  const { image, snapshot, body, begin, current, read, save } = imageFixture();
+  const unlinked = image();
+  const deleted = image();
+  await snapshot(1, [unlinked.imageId, deleted.imageId]);
+  await save(unlinked);
+  await save(deleted);
+  const first = await begin(unlinked);
+  const second = await begin(deleted);
+  await snapshot(2, [deleted.imageId]);
+  expect(await save(unlinked, body, first)).toBeNull();
+  expect(await beginTaskImageRead(unlinked, current)).toBeNull();
+  expect(await (await read(deleted))?.text()).toBe("fixture");
+  await snapshot(3, null);
+  expect(await save(deleted, body, second)).toBeNull();
+  await snapshot(4, [unlinked.imageId, deleted.imageId]);
+  expect(await read(unlinked)).toBeNull();
+  expect(await read(deleted)).toBeNull();
+  const pending = await begin(unlinked);
+  await tasksCache.clear("another-account");
+  await snapshot(1, [unlinked.imageId]);
+  await begin(unlinked);
+  expect(await save(unlinked, body, pending)).toBeNull();
+  const lease = await begin(unlinked);
+  expect(
+    await resolveTaskImage(
+      unlinked,
+      lease,
+      { kind: "loaded", body },
+      () => false,
+    ),
+  ).toBeNull();
+  expect(await read(unlinked)).toBeNull();
+});
+
+it("renders an oversized response without saving it and evicts least recently used bytes", async () => {
+  const { image, snapshot, read, save } = imageFixture();
+  const images = Array.from({ length: 18 }, () => image());
+  await snapshot(
+    1,
+    images.map(({ imageId }) => imageId),
+  );
+  const oversize = new Blob([new Uint8Array(taskImageCacheLimit + 1)], {
+    type: "image/png",
+  });
+  expect(await save(images[17]!, oversize)).toBe(oversize);
+  expect(await read(images[17]!)).toBeNull();
+  const full = new Blob([new Uint8Array(taskImageCacheLimit)], {
+    type: "image/jpeg",
+  });
+  for (const item of images.slice(0, 16)) await save(item, full);
+  expect((await read(images[0]!))?.size).toBe(full.size);
+  await save(images[16]!, full);
+  expect(await read(images[1]!)).toBeNull();
+  expect((await read(images[0]!))?.size).toBe(full.size);
 });
