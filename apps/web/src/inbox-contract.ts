@@ -163,6 +163,7 @@ export const InboxSenders = Schema.Struct({
 });
 export const ReadableMailboxes = Schema.Struct({
   ...Mailboxes.fields,
+  manageableMailboxIds: Schema.optionalKey(Schema.Array(MailboxId)),
   senders: Schema.optionalKey(InboxSenders.fields.senders),
   senderIdentities: InboxSenders.fields.senderIdentities,
 });
@@ -302,6 +303,7 @@ export const SentPage = Schema.Struct({
 export const ConversationSummary = Schema.Struct({
   ...messageFields,
   id: MailMessageId,
+  mailboxId: Schema.optionalKey(MailboxId),
   deletedAt: Schema.optionalKey(Schema.Number),
   trashBatch: Schema.optionalKey(TrashBatchId),
   latestIncomingId: Schema.NullOr(InboxMessageId),
@@ -544,6 +546,7 @@ export const MailEntry = Schema.Union([InboxEntry, SentEntry]);
 export const ConversationMessage = Schema.Struct({
   ...messageFields,
   id: MailMessageId,
+  mailboxId: Schema.optionalKey(MailboxId),
   folder: MailFolder,
   to: Schema.String,
   deliveryAddress: Schema.optionalKey(Schema.String),

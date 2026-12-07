@@ -12,6 +12,7 @@ import {
 } from "../account-invitation-contract.ts";
 import {
   allMailApiPath,
+  archiveApiPath,
   conversationApi,
   conversationArchiveApi,
   conversationsApiPath,
@@ -26,11 +27,13 @@ import {
   inboxSendersPath,
   inboxUnreadPath,
   mailMessageLink,
+  noiseApiPath,
   readableMailboxesPath,
   replyCompletionHeader,
   sentApiPath,
   sentMailboxHeader,
   sentMessageHeader,
+  senderRuleApiPath,
   trashApiPath,
 } from "../inbox-contract.ts";
 import { defaultCalendarId } from "../calendar-contract.ts";
@@ -594,7 +597,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       to: "inbox@example.test",
       subject,
       timestamp,
-      messageIds: [],
+      messageIds: [`<${id}@example.test>`],
       unread: kind === "request",
     });
     return id;
@@ -626,6 +629,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     mailboxId: string,
     method: "POST" | "PUT" | "DELETE" = "POST",
     canRead = true,
+    canManage = true,
   ) =>
     api(
       owner,
@@ -633,8 +637,17 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       method,
       method === "DELETE"
         ? { mailboxId }
-        : { mailboxId, canRead, canManage: true, canSendAs: false },
+        : { mailboxId, canRead, canManage, canSendAs: false },
     );
+  const archive = (
+    cookie: string,
+    id: string,
+    archived: boolean,
+    mailboxId: string | null = null,
+  ) =>
+    api(cookie, mailboxUrl(conversationArchiveApi(id), mailboxId), "PATCH", {
+      archived,
+    });
 
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
@@ -650,8 +663,12 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   const secondSocket = lastSocket(workspaceSocketName(second.accountId));
   const ownerSocket = lastSocket(workspaceSocketName("owner"));
   expect((await changeGrant(first, shared)).status).toBe(200);
-  expect((await changeGrant(second, shared)).status).toBe(200);
-  expect((await changeGrant(first, extra)).status).toBe(200);
+  expect((await changeGrant(second, shared, "POST", true, false)).status).toBe(
+    200,
+  );
+  expect((await changeGrant(first, extra, "POST", true, false)).status).toBe(
+    200,
+  );
   await awaitDeliveries();
   expect(firstSocket.send.mock.calls.flat()).toEqual([
     mailboxAccessChanged,
@@ -661,7 +678,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
 
   // A stray Personal grant must never open the migrated history.
   sqlite
-    .query(`INSERT INTO mailbox_grants VALUES (?, 'personal', 1, 0, 0)`)
+    .query(`INSERT INTO mailbox_grants VALUES (?, 'personal', 1, 0, 1)`)
     .run(first.accountId);
   expect((await socketFor(first.cookie, "personal")).status).toBe(403);
   expect((await socketFor(first.cookie, shared)).status).toBe(204);
@@ -671,6 +688,12 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       .map(({ id }: { id: string }) => id)
       .sort(),
   ).toEqual([shared, extra].sort());
+  expect(await read(first.cookie, readableMailboxesPath)).toMatchObject({
+    manageableMailboxIds: [shared],
+  });
+  expect(await read(second.cookie, readableMailboxesPath)).not.toHaveProperty(
+    "manageableMailboxIds",
+  );
   expect(await subjects(first.cookie, conversationsApiPath)).toEqual([
     "Fixture Shared",
     "Fixture Extra",
@@ -780,7 +803,11 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
 
   for (const [method, path, body] of [
     ["POST", `${inboxMessageApi(sharedId)}/reply`, {}],
-    ["PATCH", conversationArchiveApi(sharedId), { archived: true }],
+    [
+      "PATCH",
+      senderRuleApiPath,
+      { address: "sender@example.test", priority: "signal" },
+    ],
     ["DELETE", conversationApi(sharedId), undefined],
     ["DELETE", inboxMessageApi(sharedId), undefined],
     ["DELETE", trashApiPath, undefined],
@@ -816,6 +843,124 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
   expect(await count(first.cookie)).toBe(1);
   expect(await count(second.cookie)).toBe(1);
   expect(await count(owner)).toBe(4);
+
+  expect((await archive(second.cookie, sharedId, true)).status).toBe(403);
+  expect((await archive(first.cookie, extraId, true)).status).toBe(403);
+  expect((await archive(first.cookie, extraId, true, shared)).status).toBe(404);
+  expect((await archive(first.cookie, personalId, true)).status).toBe(404);
+  expect(
+    (await archive(first.cookie, personalId, true, "personal")).status,
+  ).toBe(403);
+  expect(
+    (
+      await api(first.cookie, conversationArchiveApi(extraId), "PATCH", {
+        archived: true,
+        mailboxId: shared,
+      })
+    ).status,
+  ).toBe(400);
+  expect((await archive(owner, personalId, true)).status).toBe(204);
+  expect((await archive(owner, personalId, false)).status).toBe(204);
+  await awaitDeliveries();
+
+  const readers = [
+    { cookie: first.cookie, socket: firstSocket, unread: false },
+    { cookie: second.cookie, socket: secondSocket, unread: true },
+    { cookie: owner, socket: ownerSocket, unread: true },
+  ];
+  for (const archived of [true, false]) {
+    for (const { socket } of readers) socket.send.mockClear();
+    expect(
+      (
+        await archive(
+          first.cookie,
+          sharedId,
+          archived,
+          archived ? null : shared,
+        )
+      ).status,
+    ).toBe(204);
+    expect((await archive(first.cookie, sharedId, archived)).status).toBe(204);
+    await awaitDeliveries();
+    for (const { cookie, socket, unread } of readers) {
+      expect(socket.send.mock.calls).toEqual([[inboxChanged]]);
+      expect(await read(cookie, conversationApi(sharedId))).toMatchObject({
+        archived,
+        messages: [{ id: sharedId, mailboxId: shared, unread }],
+      });
+      expect(
+        await subjects(cookie, mailboxUrl(archiveApiPath, shared)),
+      ).toEqual(archived ? ["Fixture Shared"] : []);
+      expect(
+        await subjects(
+          cookie,
+          mailboxUrl(
+            cookie === owner ? noiseApiPath : conversationsApiPath,
+            shared,
+          ),
+        ),
+      ).toEqual(archived ? [] : ["Fixture Shared"]);
+    }
+    expect(
+      await subjects(first.cookie, mailboxUrl(conversationsApiPath, extra)),
+    ).toEqual(["Fixture Extra"]);
+  }
+
+  const runBatch = env.DB.batch.bind(env.DB);
+  const setManager = sqlite.query(
+    "UPDATE mailbox_grants SET can_manage = ? WHERE account_id = ? AND mailbox_id = ?",
+  );
+  const revokeDuringArchive = vi
+    .spyOn(env.DB, "batch")
+    .mockImplementationOnce(
+      async (statements: Parameters<typeof runBatch>[0]) => {
+        setManager.run(0, first.accountId, shared);
+        return runBatch(statements);
+      },
+    );
+  try {
+    expect((await archive(first.cookie, sharedId, true)).status).toBe(403);
+    expect(revokeDuringArchive).toHaveBeenCalledOnce();
+    expect((await archive(first.cookie, sharedId, false)).status).toBe(403);
+  } finally {
+    revokeDuringArchive.mockRestore();
+    setManager.run(1, first.accountId, shared);
+  }
+
+  const replyId = `0-0000000000002-${crypto.randomUUID()}.eml`;
+  const sharedDb = mailDatabase(env.DB, shared);
+  const replyDuringArchive = vi
+    .spyOn(env.DB, "batch")
+    .mockImplementationOnce(
+      async (statements: Parameters<typeof runBatch>[0]) => {
+        await indexMail(
+          sharedDb,
+          {
+            id: replyId,
+            folder: "inbox",
+            from: "sender@example.test",
+            to: "inbox@example.test",
+            subject: "Re: Fixture Shared",
+            timestamp: 5,
+            messageIds: [`<${sharedId}@example.test>`],
+          },
+          { reopensArchive: true },
+        );
+        return runBatch(statements);
+      },
+    );
+  try {
+    expect((await archive(first.cookie, sharedId, true)).status).toBe(409);
+    expect(await read(first.cookie, conversationApi(sharedId))).toMatchObject({
+      archived: false,
+      messages: [{ id: sharedId }, { id: replyId }],
+    });
+  } finally {
+    replyDuringArchive.mockRestore();
+    sqlite
+      .query("DELETE FROM mail_index_messages WHERE mailbox_id = ? AND id = ?")
+      .run(shared, replyId);
+  }
 
   const updateId = await seed(shared, "Fixture Reschedule", 5, "update");
   const updateMessage = mailboxUrl(inboxMessageApi(updateId), shared);
@@ -976,6 +1121,10 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
       .run(first.accountId, shared);
   }
   expect((await changeGrant(first, shared, "PUT", false)).status).toBe(200);
+  expect((await archive(first.cookie, sharedId, true, shared)).status).toBe(
+    403,
+  );
+  expect((await archive(first.cookie, sharedId, true)).status).toBe(403);
   expect((await add(first.cookie)).status).toBe(403);
   expect((await apply(first.cookie, firstReview.revision)).status).toBe(403);
   expect(
@@ -1031,6 +1180,7 @@ it("scopes shared mail, unread state, and existing connections to each reader's 
     );
   }
   expect((await changeGrant(first, extra, "DELETE")).status).toBe(204);
+  expect((await archive(first.cookie, extraId, true)).status).toBe(403);
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
     senders: [],
@@ -1166,7 +1316,7 @@ it("composes from current assigned senders and files copies for the selected mai
       mailboxId,
       canRead,
       canSendAs,
-      canManage: true,
+      canManage: false,
     });
   expect((await read(owner, assignmentPath)).mailboxes).toEqual([
     { id: aliasBox, address: alias, sendAvailable: true },
@@ -1269,13 +1419,19 @@ it("composes from current assigned senders and files copies for the selected mai
   });
   for (const [method, path] of [
     ["POST", inboxReplyApi(original)],
-    ["PATCH", conversationArchiveApi(original)],
     ["DELETE", inboxMessageApi(original)],
     ["GET", assignmentPath],
     ["PUT", mailboxSendingApiPath],
     ["GET", mailSettingsApiPath],
   ] as const)
     expect((await api(first.cookie, path, method)).status, path).toBe(403);
+  expect(
+    (
+      await api(first.cookie, conversationArchiveApi(original), "PATCH", {
+        archived: true,
+      })
+    ).status,
+  ).toBe(403);
 
   const assertStale = async (expected: string[]) => {
     const rejected = await deliver(alias);

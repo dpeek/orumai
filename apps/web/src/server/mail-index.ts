@@ -415,33 +415,40 @@ export const setThreadArchived = async (
   `;
   const anchor = requireLatest ? id : localIdentity(anchorId);
   const state = Number(archived);
+  const canArchive = db.readerAccount
+    ? sharedMailboxGrant(mailbox, readerSql(db.readerAccount), "manage")
+    : "1";
   const update = db
     .prepare(
       `
     UPDATE mail_index_messages SET archived = ?2
     WHERE mailbox_id = ${mailbox} AND thread_id = (${thread})
       AND folder = 'inbox' AND deleted = 0 AND archived <> ?2
+      AND ${canArchive}
       AND (${requireLatest ? "" : "?2 = 0 OR "}?3 = (SELECT id FROM (${newestIncoming})))
     RETURNING id, archived
   `,
     )
     .bind(anchor, state, id);
-  const readCurrent = db.prepare(newestIncoming).bind(anchor);
-  type ArchiveRow = { id: string; archived: number };
-  if (requireLatest) {
-    // Classify a no-op in the same transaction that checked the precondition.
-    const [changed, newest] = await db.batch<ArchiveRow>([update, readCurrent]);
-    if (changed?.results.length) return "changed";
-    const current = newest?.results[0];
-    if (!current) return "missing";
-    return current.id === id && current.archived === state
-      ? "unchanged"
-      : "stale";
-  }
-  if (await update.first<ArchiveRow>()) return "changed";
-  const current = await readCurrent.first<ArchiveRow>();
-  if (!current) return "missing";
-  return current.archived === state ? "unchanged" : "stale";
+  const readCurrent = db
+    .prepare(
+      `SELECT current.id, current.archived, (${canArchive}) AS canArchive
+       FROM (SELECT 1) LEFT JOIN (${newestIncoming}) current ON true`,
+    )
+    .bind(anchor);
+  // Classify a no-op in the transaction that checked access and the latest reply.
+  const [changed, newest] = await db.batch<{
+    id: string | null;
+    archived: number | null;
+    canArchive: number;
+  }>([update, readCurrent]);
+  if (changed?.results.length) return "changed";
+  const current = newest?.results[0];
+  if (!current?.canArchive) return "forbidden";
+  if (!current.id) return "missing";
+  return (!requireLatest || current.id === id) && current.archived === state
+    ? "unchanged"
+    : "stale";
 };
 
 type ConversationView = Exclude<MailboxView, "sent">;

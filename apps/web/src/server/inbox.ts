@@ -1,4 +1,9 @@
-import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
+import {
+  mailDatabase,
+  mailboxSql,
+  mailScopeSql,
+  type MailDatabase,
+} from "./mailbox.ts";
 import type { R2Object, R2Bucket, R2Objects } from "@cloudflare/workers-types";
 import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -1287,13 +1292,18 @@ export const inboxRoutes = (
     const result = yield* Effect.tryPromise(() =>
       setThreadArchived(env.DB, id, body.value.archived),
     );
+    if (result === "forbidden")
+      return yield* jsonError(403, "Request not allowed");
     if (result === "missing") return yield* notFound();
     if (result === "stale")
       return yield* jsonError(
         409,
         "A new reply arrived. Review it before archiving.",
       );
-    if (result === "changed") yield* Effect.sync(() => defer(notifyInbox(env)));
+    if (result === "changed")
+      defer(
+        notifyInbox({ ...env, DB: mailDatabase(env.DB, env.DB.mailboxId) }),
+      );
     return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
   });
 

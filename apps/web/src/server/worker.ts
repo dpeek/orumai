@@ -48,6 +48,7 @@ import { searchApi } from "../search-contract.ts";
 import { searchResponse } from "./search.ts";
 import {
   inboxApiPath,
+  conversationsApiPath,
   inboxInvitationRequest,
   inboxSendPath,
   inboxSendersPath,
@@ -732,10 +733,20 @@ export default {
           readId.length === 2 &&
           readId[1] === "read" &&
           Schema.is(InboxMessageId)(readId[0]);
+        const archiveId = path
+          .slice(conversationsApiPath.length + 1)
+          .split("/");
+        const updatesArchive =
+          request.method === "PATCH" &&
+          path.startsWith(`${conversationsApiPath}/`) &&
+          archiveId.length === 2 &&
+          archiveId[1] === "archive" &&
+          Schema.is(InboxMessageId)(archiveId[0]);
         if (
           (!composePost &&
             !invitationPost &&
             !updatesReadStatus &&
+            !updatesArchive &&
             request.method !== "GET") ||
           path === noiseSendersApiPath ||
           path === trashApiPath ||
@@ -746,9 +757,15 @@ export default {
       const mailboxes = await browserMailboxes(accountId);
       if (path === readableMailboxesPath && request.method === "GET") {
         const senders = isOwner ? [] : await loadSenders();
+        const manageableMailboxIds = mailboxes
+          .filter(({ canManage }) => canManage === 1)
+          .map(({ id }) => id);
         return Response.json(
           Schema.encodeSync(ReadableMailboxes)({
             mailboxes,
+            ...(manageableMailboxIds.length > 0
+              ? { manageableMailboxIds }
+              : {}),
             ...(isOwner ? {} : webSenderCapabilities(senders, true)),
           }),
           { headers: privateHeaders },

@@ -69,22 +69,28 @@ export const ownedMailboxIds = async (db: D1Database, accountId: string) => {
 export const sharedMailboxGrant = (
   mailbox: string,
   account: string,
+  access: "read" | "manage" = "read",
 ) => `${mailbox} <> '${defaultMailboxId}' AND EXISTS (
   SELECT 1 FROM mailbox_grants g
+  ${access === "manage" ? "JOIN accounts a ON a.id = g.account_id" : ""}
   WHERE g.mailbox_id = ${mailbox} AND g.account_id = ${account} AND g.can_read = 1
+  ${access === "manage" ? "AND g.can_manage = 1 AND a.active = 1" : ""}
 )`;
 
 export const readableMailboxes = async (db: D1Database, accountId: string) => {
   const { results } = await db
     .prepare(
-      `SELECT b.id, b.name, r.address FROM mailboxes b
+      `SELECT b.id, b.name, r.address,
+       CASE WHEN ?1 = '${ownerId}' THEN 1
+            ELSE (${sharedMailboxGrant("b.id", "?1", "manage")}) END AS canManage
+     FROM mailboxes b
      LEFT JOIN mail_inbound_routes r ON r.mailbox_id = b.id
      WHERE CASE WHEN ?1 = '${ownerId}' THEN b.owner_account_id = ?1
                 ELSE ${sharedMailboxGrant("b.id", "?1")} END
      ORDER BY b.id = '${defaultMailboxId}' DESC, b.id`,
     )
     .bind(accountId)
-    .all<Mailbox>();
+    .all<Mailbox & { canManage: number }>();
   return results;
 };
 

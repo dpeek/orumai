@@ -1823,6 +1823,7 @@ const update = (
     LoadedSharedMailboxes: ({
       generation,
       mailboxes,
+      manageableMailboxIds = [],
       senders,
       senderIdentities,
     }) => {
@@ -1840,11 +1841,18 @@ const update = (
         model.sharedMailboxes &&
         sameMailboxes(model.sharedMailboxes, mailboxes)
       )
-        return foldInbox(model, refreshed);
+        return foldInbox(
+          { ...model, inbox: { ...model.inbox, manageableMailboxIds } },
+          refreshed,
+        );
       const next: Model = {
         ...model,
         sharedMailboxes: mailboxes,
-        inbox: { ...Inbox.init(true), compose: model.inbox.compose },
+        inbox: {
+          ...Inbox.init(true),
+          compose: model.inbox.compose,
+          manageableMailboxIds,
+        },
         search: {
           ...model.search,
           mailAvailable: mailboxes.length > 0,

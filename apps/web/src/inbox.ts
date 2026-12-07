@@ -3,6 +3,7 @@ import {
   mailboxUrl,
   type Mailbox,
 } from "./mail-settings-contract.ts";
+import { MailboxId } from "@orumai/core/mail-import";
 import {
   mailFetch,
   selectedMailbox,
@@ -170,6 +171,7 @@ const mailboxApiPaths = {
 
 const ArchiveChange = Schema.Struct({
   id: InboxMessageId,
+  mailboxId: Schema.optionalKey(MailboxId),
   archived: Schema.Boolean,
 });
 
@@ -212,6 +214,7 @@ const LiveChange = Schema.Struct({
 
 export const Model = Schema.Struct({
   readOnly: Schema.Boolean,
+  manageableMailboxIds: Schema.Array(MailboxId),
   folder: MailboxView,
   layout: WorkspaceLayout,
   filters: Filters.Model,
@@ -301,6 +304,7 @@ type Model = typeof Model.Type;
 
 export const initial: Model = {
   readOnly: false,
+  manageableMailboxIds: [],
   folder: "inbox",
   layout: { wide: false, split: false },
   filters: Filters.initial,
@@ -1091,17 +1095,20 @@ const SaveArchive = Command.define("SaveConversationArchive", {
     Message.ArchiveFailed,
     Message.SessionExpired,
   ],
-  execute: ({ id, archived, request }) =>
+  execute: ({ id, mailboxId, archived, request }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(conversationArchiveApi(id), {
-        method: "PATCH",
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      const response = await fetch(
+        mailboxUrl(conversationArchiveApi(id), mailboxId ?? selectedMailbox()),
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify({ archived }),
+          signal,
         },
-        body: JSON.stringify({ archived }),
-        signal,
-      });
+      );
       if (response.status === 401) return Message.SessionExpired({ request });
       if (response.status === 204) return Message.ArchiveChanged({ request });
       return Message.ArchiveFailed({
@@ -1220,6 +1227,20 @@ const changeArchive = (
     },
     commands: [SaveArchive({ ...change, request })],
   };
+};
+
+const canArchiveIn = (model: Model, mailboxId: string | undefined) =>
+  !model.readOnly ||
+  (mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId));
+
+const conversationArchiveTarget = (model: Model) => {
+  if (model.folder === "sent" || model.folder === "trash") return undefined;
+  const incoming = model.thread?.messages.findLast(
+    ({ folder }) => folder === "inbox",
+  );
+  return incoming && canArchiveIn(model, incoming.mailboxId)
+    ? incoming
+    : undefined;
 };
 
 const loadEntry = (model: Model): Update.Return<Model, Message> => {
@@ -1737,21 +1758,23 @@ const foldConversationMenu = Update.foldChild({
     ({ value }) =>
     (model) => {
       if (value === "archive") {
-        if (model.archiveRequest || model.folder === "sent" || !model.thread)
-          return { model };
-        const newest = model.thread.messages.findLast(
-          ({ folder }) => folder === "inbox",
-        );
-        return newest
+        const newest = conversationArchiveTarget(model);
+        return newest && model.thread && !model.archiveRequest
           ? changeArchive(
               model,
-              { id: newest.id, archived: !model.thread.archived },
+              {
+                id: newest.id,
+                ...(newest.mailboxId ? { mailboxId: newest.mailboxId } : {}),
+                archived: !model.thread.archived,
+              },
               model.selected,
               conversationSubject(model.thread.messages),
             )
           : { model };
       }
-      return changeSenderPriority(model, model.thread?.senderRule, value);
+      return model.readOnly
+        ? { model }
+        : changeSenderPriority(model, model.thread?.senderRule, value);
     },
 });
 
@@ -1864,7 +1887,11 @@ const foldRowMenu = Update.foldChild({
           return row.latestIncomingId
             ? changeArchive(
                 model,
-                { id: row.latestIncomingId, archived: !row.archived },
+                {
+                  id: row.latestIncomingId,
+                  ...(row.mailboxId ? { mailboxId: row.mailboxId } : {}),
+                  archived: !row.archived,
+                },
                 null,
                 subject,
               )
@@ -1962,6 +1989,7 @@ const transition = (model: Model, message: Message): Result =>
           : {
               ...initial,
               readOnly: model.readOnly,
+              manageableMailboxIds: model.manageableMailboxIds,
               folder,
               layout: model.layout,
               filters: Filters.resetMenu(model.filters),
@@ -2282,7 +2310,10 @@ const transition = (model: Model, message: Message): Result =>
           ? {
               ...model.list,
               messages: model.list.messages.filter(
-                ({ id }) => id !== change.id,
+                (row) =>
+                  "sentAt" in row ||
+                  row.latestIncomingId !== change.id ||
+                  row.mailboxId !== change.mailboxId,
               ),
             }
           : model.list;
@@ -3929,9 +3960,9 @@ const rowActionItems = (
           readTargets.includes(id),
       ),
     });
-  if (model.readOnly) return items;
-  if (row.latestIncomingId)
+  if (row.latestIncomingId && canArchiveIn(model, row.mailboxId))
     items.push(archiveItem(row.archived, model.archiveRequest !== null));
+  if (model.readOnly) return items;
   items.push(
     ...senderPriorityItems(row.senderRule, model.senderRuleRequest !== null),
     {
@@ -3946,19 +3977,19 @@ const rowActionItems = (
 };
 
 const conversationActions = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.readOnly || model.folder === "trash") return h.empty;
-  const canArchive =
-    model.folder !== "sent" &&
-    model.thread?.messages.some(({ folder }) => folder === "inbox");
+  if (model.folder === "trash") return h.empty;
+  const canArchive = conversationArchiveTarget(model);
   const items = withActionIcons<ConversationAction>(
     [
       ...(canArchive
         ? [archiveItem(Boolean(model.thread?.archived), false)]
         : []),
-      ...senderPriorityItems(
-        model.thread?.senderRule,
-        model.senderRuleRequest !== null,
-      ),
+      ...(model.readOnly
+        ? []
+        : senderPriorityItems(
+            model.thread?.senderRule,
+            model.senderRuleRequest !== null,
+          )),
     ],
     h,
   );
