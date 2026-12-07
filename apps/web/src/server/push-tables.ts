@@ -16,9 +16,7 @@ export const pushSubscriptions = sqliteTable(
     accountId: text("account_id")
       .notNull()
       .references(() => accounts.id),
-    mailboxId: text("mailbox_id")
-      .notNull()
-      .references(() => mailboxes.id),
+    mailboxId: text("mailbox_id").references(() => mailboxes.id),
     sessionId: text("session_id").notNull(),
     securityRevision: text("security_revision").notNull(),
     endpoint: text().notNull(),

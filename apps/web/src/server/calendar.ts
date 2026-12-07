@@ -41,7 +41,7 @@ import {
 } from "./calendar-ical.ts";
 import { calendarEventDeletion } from "./calendar-tables.ts";
 import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
-import { activePushSubscription } from "./push-store.ts";
+import { livePushSession } from "./push-store.ts";
 
 const query = HttpServerRequest.schemaSearchParams(
   Schema.Struct({
@@ -185,7 +185,7 @@ export const listCalendarWeek = async (
     pushConfiguration(env)
       ? env.DB.prepare(
           `SELECT 1 FROM push_subscriptions p WHERE p.account_id = ?
-             AND ${activePushSubscription} LIMIT 1`,
+             AND ${livePushSession} LIMIT 1`,
         )
           .bind(account, Date.now(), Date.now())
           .first()

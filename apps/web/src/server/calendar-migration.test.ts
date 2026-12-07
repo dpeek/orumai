@@ -2,6 +2,61 @@ import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { defaultCalendarColor } from "../calendar-contract.ts";
 
+it("preserves populated push outboxes when making the device mailbox optional", async () => {
+  using db = new Database(":memory:");
+  const root = new URL("../../drizzle/", import.meta.url).pathname;
+  const files = Array.from(
+    new Bun.Glob("*/migration.sql").scanSync(root),
+  ).sort();
+  const upgrade = files.find((file) => file.includes("_calendar_only_push/"))!;
+  for (const file of files.filter((file) => file < upgrade))
+    db.exec(await Bun.file(root + file).text());
+
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    INSERT INTO accounts (id, active, security_revision) VALUES ('owner', 1, '1'), ('pilot', 1, '1');
+    INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('mail', 'owner', 'Mail');
+    INSERT INTO calendars (account_id, id, name, name_key) VALUES ('owner', 'default', 'Personal', 'personal');
+    INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision)
+      VALUES ('event', 'owner', 'default', 'uid', 'ics', 'revision');
+    INSERT INTO push_subscriptions
+      VALUES ('device', 'owner', 'mail', 'session', '1', 'endpoint', 'key', 'auth', 100);
+    INSERT INTO mail_push_outbox
+      (mailbox_id, message_id, subscription_id, created_at, next_attempt_at, attempts, lease, completed_at)
+      VALUES ('mail', 'message', 'device', 100, 300, 2, 'mail-lease', NULL),
+        ('mail', 'completed-message', 'device', 100, 300, 1, NULL, 150);
+    INSERT INTO calendar_push_outbox
+      (event_id, subscription_id, remind_at, expires_at, next_attempt_at, attempts, lease)
+      VALUES ('event', 'device', 100, 1000, 200, 1, 'calendar-lease');
+  `);
+  const tables = [
+    "push_subscriptions",
+    "mail_push_outbox",
+    "calendar_push_outbox",
+  ];
+  const contents = () =>
+    tables.map((table) =>
+      db.query(`SELECT * FROM ${table} ORDER BY 1, 2`).all(),
+    );
+  const before = contents();
+  const migration = await Bun.file(root + upgrade).text();
+  db.transaction(() => db.exec(migration))();
+
+  expect(contents()).toEqual(before);
+  expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  const subscribe = db.query(
+    "INSERT INTO push_subscriptions VALUES (?, 'pilot', NULL, 'session', '1', ?, 'key', 'auth', 100)",
+  );
+  expect(() => subscribe.run("collision", "endpoint")).toThrow(/UNIQUE/u);
+  subscribe.run("pilot-device", "pilot-endpoint");
+  db.exec("DELETE FROM push_subscriptions WHERE id = 'device'");
+  expect(contents()).toEqual([
+    [expect.objectContaining({ id: "pilot-device", mailbox_id: null })],
+    [],
+    [],
+  ]);
+});
+
 it("preserves existing events and reminders and gives existing calendars a default colour", async () => {
   using db = new Database(":memory:");
   const root = new URL("../../drizzle/", import.meta.url).pathname;

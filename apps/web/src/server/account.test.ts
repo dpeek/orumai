@@ -10460,6 +10460,132 @@ it("keeps push subscriptions isolated across devices and resets pending alerts w
   );
 });
 
+it("keeps Calendar-only push registrations scoped to invited accounts and device sessions", async () => {
+  using sqlite = new Database(":memory:");
+  const vapid = generateVAPIDKeys();
+  const fixture = await setup(sqlite, {
+    PUSH_PUBLIC_KEY: vapid.publicKey,
+    PUSH_PRIVATE_KEY: vapid.privateKey,
+    PUSH_SUBJECT: "mailto:mail@example.com",
+  });
+  const { call, request, origin, signIn, cookies } = fixture;
+  const owner = cookies(await signIn(password));
+  const invite = async (address: string) => {
+    const invitation = await invitePilot(
+      { ...fixture, session: owner },
+      address,
+    );
+    screenPilotPasswords();
+    try {
+      expect(
+        (
+          await call(redeemInvitationPath, {
+            secret: invitation.secret,
+            newPassword: pilotPassword,
+          })
+        ).status,
+      ).toBe(204);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    return invitation.accountId;
+  };
+  const firstEmail = "calendar-first@example.net";
+  const secondEmail = "calendar-second@example.net";
+  const firstId = await invite(firstEmail);
+  const secondId = await invite(secondEmail);
+  const first = cookies(await signIn(pilotPassword, firstEmail));
+  const otherDevice = cookies(await signIn(pilotPassword, firstEmail));
+  const second = cookies(await signIn(pilotPassword, secondEmail));
+  const endpoint = (name: string) => ({
+    endpoint: `https://web.push.apple.com/${name}`,
+  });
+  const input = {
+    ...endpoint("first"),
+    keys: {
+      p256dh: generateVAPIDKeys().publicKey,
+      auth: Buffer.alloc(16, 1).toString("base64url"),
+    },
+  };
+  const register = async (name: string, cookie: string) =>
+    (
+      await call(
+        "/api/push/subscription",
+        { ...input, ...endpoint(name) },
+        cookie,
+      )
+    ).status;
+  const status = async (name: string, cookie: string) =>
+    (await call("/api/push/status", endpoint(name), cookie)).json();
+  const disable = async (name: string, cookie: string) =>
+    (
+      await request("/api/push/subscription", {
+        method: "DELETE",
+        headers: {
+          cookie,
+          origin,
+          "x-effect-auth-csrf": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(endpoint(name)),
+      })
+    ).status;
+  const available = async (cookie: string) => {
+    const response = await call(
+      "/api/calendar?start=2026-12-07&timeZone=UTC",
+      undefined,
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { remindersAvailable: boolean })
+      .remindersAvailable;
+  };
+
+  expect(await (await call("/api/push", undefined, first)).json()).toEqual({
+    publicKey: vapid.publicKey,
+  });
+  expect(await register("owner", owner)).toBe(204);
+  expect(await available(first)).toBe(false);
+  expect(await register("first", first)).toBe(204);
+  expect(await register("other-device", otherDevice)).toBe(204);
+  expect(await status("first", first)).toEqual({ enabled: true });
+  expect(await status("first", otherDevice)).toEqual({ enabled: false });
+  expect(await status("first", second)).toEqual({ enabled: false });
+  expect(await available(first)).toBe(true);
+  expect(await available(second)).toBe(false);
+
+  const registration = () =>
+    sqlite
+      .query("SELECT * FROM push_subscriptions WHERE endpoint = ?")
+      .get(input.endpoint);
+  const before = registration();
+  expect(await register("first", second)).toBe(409);
+  expect(await disable("first", second)).toBe(204);
+  expect(await disable("first", otherDevice)).toBe(204);
+  expect(registration()).toEqual(before);
+  expect(await register("replacement", second)).toBe(204);
+  expect(await available(second)).toBe(true);
+  expect(
+    sqlite
+      .query(
+        "SELECT account_id, mailbox_id FROM push_subscriptions ORDER BY endpoint",
+      )
+      .all(),
+  ).toEqual([
+    { account_id: firstId, mailbox_id: null },
+    { account_id: firstId, mailbox_id: null },
+    { account_id: "owner", mailbox_id: "personal" },
+    { account_id: secondId, mailbox_id: null },
+  ]);
+
+  expect(await disable("first", first)).toBe(204);
+  expect(await status("first", first)).toEqual({ enabled: false });
+  expect(await status("other-device", otherDevice)).toEqual({ enabled: true });
+  expect((await call("/api/auth/signOut", {}, otherDevice)).status).toBe(200);
+  expect(await available(first)).toBe(false);
+  expect(await status("replacement", second)).toEqual({ enabled: true });
+});
+
 it("persists reusable task tags and rejects stale or cross-account task edits atomically", async () => {
   using sqlite = new Database(":memory:");
   const { call, request, signIn, cookies, env } = await setup(sqlite);

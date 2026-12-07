@@ -1862,8 +1862,11 @@ const eventEditorContent = (
                       [
                         "Set up notifications on a device in ",
                         h.a(
-                          [h.Href(settingsSectionPath("notifications"))],
-                          ["Settings"],
+                          [
+                            h.Href(settingsSectionPath("notifications")),
+                            h.OnClick(Message.ClosedEventEditor()),
+                          ],
+                          ["Settings → Notifications"],
                         ),
                         ".",
                       ],

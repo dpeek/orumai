@@ -60,6 +60,7 @@ export const settingsSectionLabel = (section: SettingsSection) =>
 
 const pilotSettings = new Set<SettingsSection>([
   "account",
+  "notifications",
   "tags",
   "clients",
   "teams",

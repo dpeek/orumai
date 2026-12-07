@@ -9,7 +9,7 @@ import {
   type PushEnv,
   type PushSubscription,
 } from "./push-delivery.ts";
-import { activePushSubscription } from "./push-store.ts";
+import { livePushSession } from "./push-store.ts";
 
 type Job = {
   event_id: string;
@@ -39,7 +39,7 @@ export const deliverCalendarPush = async (
        SELECT e.id, p.id, e.remind_at, e.reminder_ends_at, ?
        FROM calendar_events e JOIN push_subscriptions p ON p.account_id = e.account_id
        WHERE e.deleted = 0 AND e.remind_at > ? AND e.remind_at <= ? AND e.reminder_ends_at > ?
-         AND ${activePushSubscription}`,
+         AND ${livePushSession}`,
       )
       .bind(now, now - calendarReminderMinutes * 60_000, now, now, now, now),
   ]);
@@ -72,7 +72,7 @@ export const deliverCalendarPush = async (
         `SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
        JOIN calendar_events e ON e.account_id = p.account_id
        WHERE e.id = ? AND p.id = ? AND e.deleted = 0 AND e.remind_at = ?
-         AND e.reminder_ends_at > ? AND ${activePushSubscription}`,
+         AND e.reminder_ends_at > ? AND ${livePushSession}`,
       )
       .bind(job.event_id, job.subscription_id, job.remind_at, now, now, now)
       .first<PushSubscription>();

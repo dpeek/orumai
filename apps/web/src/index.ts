@@ -2660,7 +2660,7 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const content = {
     account: () => accountSettingsView(model, h),
     notifications: () => [
-      PushSettings.view(model.pushSettings, toPushSettingsMessage, h),
+      PushSettings.view(model.pushSettings, owner, toPushSettingsMessage, h),
     ],
     mail: () => [
       h.submodel({

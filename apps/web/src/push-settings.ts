@@ -154,9 +154,13 @@ export const update = (
 
 export const view = <Parent>(
   model: Model,
+  isOwner: boolean,
   emit: (message: Message) => Parent,
   h: HtmlBuilder<Parent>,
 ) => {
+  const privateDetails = isOwner
+    ? "Mail and event details stay private."
+    : "Event details stay private.";
   const descriptions = {
     checking: "Checking notifications on this device…",
     unsupported: "This browser does not support push notifications.",
@@ -165,8 +169,8 @@ export const view = <Parent>(
     unconfigured: "Notifications are not available on this deployment yet.",
     blocked:
       "Notifications are blocked. Allow them in your device or browser notification settings, then check again.",
-    on: "Alerts are enabled on this device. Mail and event details stay private. Signing out or an expired session stops alerts.",
-    off: "Get alerts even when Orumai is closed. Mail and event details stay private.",
+    on: `Alerts are enabled on this device. ${privateDetails} Signing out or an expired session stops alerts.`,
+    off: `Get alerts even when Orumai is closed. ${privateDetails}`,
   };
   return h.section(
     [h.Class("settings-section"), h.AriaLabel("Device notifications")],
@@ -176,7 +180,9 @@ export const view = <Parent>(
           item(
             {
               key: "device-push",
-              title: "New mail and Calendar reminders",
+              title: isOwner
+                ? "New mail and Calendar reminders"
+                : "Calendar reminders",
               description: h.div(
                 [],
                 [

@@ -8,7 +8,10 @@ vi.mock("@orumai/ui", () => ({
   itemGroup: vi.fn(() => null),
 }));
 import { initial, Message, update, view } from "./push-settings.ts";
-import { bindNotificationPermission } from "./push-browser.ts";
+import {
+  bindNotificationPermission,
+  enableNotifications,
+} from "./push-browser.ts";
 
 it.each([
   ["off", "Enable notifications"],
@@ -21,6 +24,7 @@ it.each([
     vi.clearAllMocks();
     view(
       { ...initial, status },
+      true,
       vi.fn<(message: typeof Message.Type) => never>(),
       inertHtml,
     );
@@ -35,6 +39,69 @@ it.each([
     ).toEqual(control ? [[control], ["Check status"]] : [["Check status"]]);
   },
 );
+
+it("shows only Calendar reminders to invited accounts", () => {
+  vi.clearAllMocks();
+  view(
+    { ...initial, status: "on" },
+    false,
+    vi.fn<(message: typeof Message.Type) => never>(),
+    inertHtml,
+  );
+  const row = vi.mocked(item).mock.calls[0]![0];
+  expect(row.title).toBe("Calendar reminders");
+  expect(JSON.stringify(row.description)).toContain(
+    "Event details stay private.",
+  );
+  expect(JSON.stringify(row.description)).not.toContain("Mail");
+});
+
+it("replaces a conflicting browser endpoint and registers the replacement", async () => {
+  const oldEndpoint = "https://web.push.apple.com/old";
+  const newEndpoint = "https://web.push.apple.com/new";
+  const unsubscribe = vi.fn(async () => true);
+  const subscribe = vi.fn(async () => ({
+    toJSON: () => ({ endpoint: newEndpoint }),
+  }));
+  const worker = {
+    pushManager: {
+      getSubscription: async () => ({
+        options: {},
+        unsubscribe,
+        toJSON: () => ({ endpoint: oldEndpoint }),
+      }),
+      subscribe,
+    },
+  };
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      register: async () => worker,
+      ready: Promise.resolve(worker),
+    },
+  });
+  const request = vi.fn(
+    async (_path: string, _init: RequestInit) =>
+      new Response(null, { status: 204 }),
+  );
+  request.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  vi.stubGlobal("fetch", request);
+  try {
+    await enableNotifications("AA");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(
+      request.mock.calls.map(([, init]) => [
+        init.method,
+        JSON.parse(String(init.body)).endpoint,
+      ]),
+    ).toEqual([
+      ["POST", oldEndpoint],
+      ["POST", newEndpoint],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("calls permission from the click handler and cleans up the listener", async () => {
   const permission = vi.fn(() => Promise.resolve("granted"));

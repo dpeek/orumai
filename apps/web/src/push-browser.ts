@@ -44,11 +44,9 @@ export const registerServiceWorker = () =>
     throw error;
   }));
 
-export const pushRequest = async (
-  path: string,
-  method = "GET",
-  body?: object,
-) => {
+class PushEndpointConflict extends Error {}
+
+const pushRequest = async (path: string, method = "GET", body?: object) => {
   const response = await fetch(`${pushPath}${path}`, {
     method,
     cache: "no-store",
@@ -58,6 +56,7 @@ export const pushRequest = async (
   });
   if (response.status === 401)
     throw new Error("Sign in again to manage notifications.");
+  if (response.status === 409) throw new PushEndpointConflict();
   if (!response.ok)
     throw new Error("Could not update notifications. Try again.");
   return response;
@@ -110,11 +109,20 @@ export const enableNotifications = async (publicKey: string) => {
     await subscription.unsubscribe();
     subscription = null;
   }
-  subscription ??= await worker.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: key,
-  });
-  await pushRequest("/subscription", "POST", subscription.toJSON());
+  const subscribe = () =>
+    worker.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: key,
+    });
+  subscription ??= await subscribe();
+  try {
+    await pushRequest("/subscription", "POST", subscription.toJSON());
+  } catch (error) {
+    if (!(error instanceof PushEndpointConflict)) throw error;
+    await subscription.unsubscribe();
+    const replacement = await subscribe();
+    await pushRequest("/subscription", "POST", replacement.toJSON());
+  }
 };
 
 export const disableNotifications = async () => {

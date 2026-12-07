@@ -99,15 +99,24 @@ const setup = async (sqlite: Database) => {
   const receiver = createECDH("prime256v1");
   receiver.generateKeys();
   const auth = randomBytes(16);
-  const subscribe = (id = "device", created = now - 1000) =>
+  const subscribe = (
+    id = "device",
+    created = now - 1000,
+    account = "owner",
+    mailbox: string | null = "personal",
+    session = "session",
+  ) =>
     sqlite
       .query(
         `INSERT INTO push_subscriptions
     (id, account_id, mailbox_id, session_id, security_revision, endpoint, p256dh, auth, created_at)
-    VALUES (?, 'owner', 'personal', 'session', '1', ?, ?, ?, ?)`,
+    VALUES (?, ?, ?, ?, '1', ?, ?, ?, ?)`,
       )
       .run(
         id,
+        account,
+        mailbox,
+        session,
         `https://web.push.apple.com/${id}`,
         receiver.getPublicKey().toString("base64url"),
         auth.toString("base64url"),
@@ -432,13 +441,146 @@ it("replays an import without overwriting an edit or restoring a deleted event",
 });
 
 const calendarEventId = "00000000-0000-4000-8000-000000000001";
-const scheduleCalendarEvent = (sqlite: Database, remindAt: number) =>
+const scheduleCalendarEvent = (
+  sqlite: Database,
+  remindAt: number,
+  account = "owner",
+  eventId = calendarEventId,
+) =>
   sqlite
     .query(
       `INSERT INTO calendar_events (id, account_id, calendar_id, uid, ics, revision, remind_at, reminder_ends_at)
-     VALUES (?, 'owner', ?, 'event@oneapp', 'Confidential event', 'rev', ?, ?)`,
+     VALUES (?, ?, ?, ?, 'Confidential event', 'rev', ?, ?)`,
     )
-    .run(calendarEventId, defaultCalendarId, remindAt, remindAt + 10 * 60_000);
+    .run(
+      eventId,
+      account,
+      defaultCalendarId,
+      eventId,
+      remindAt,
+      remindAt + 10 * 60_000,
+    );
+
+const addCalendarAccount = async (
+  sqlite: Database,
+  db: D1Database,
+  account: string,
+) => {
+  sqlite
+    .query(
+      "INSERT INTO accounts (id, active, security_revision) VALUES (?, 1, '1')",
+    )
+    .run(account);
+  await ensureDefaultCalendar(db, account);
+  sqlite
+    .query(
+      `INSERT INTO oneapp_auth_sessions
+    (session_id, subject_id, digest, security_revision, issued_at, expires_at, absolute_expires_at, record)
+    VALUES (?, ?, ?, '1', ?, ?, ?, '{}')`,
+    )
+    .run(
+      account,
+      account,
+      account,
+      now - 1000,
+      now + 86_400_000,
+      now + 86_400_000,
+    );
+};
+
+it("keeps Calendar-only devices live and isolates reminders and Mail by account and binding", async () => {
+  using sqlite = new Database(":memory:");
+  const store = await setup(sqlite);
+  await addCalendarAccount(sqlite, store.db, "first");
+  await addCalendarAccount(sqlite, store.db, "second");
+  store.subscribe("first-device", now - 1000, "first", null, "first");
+  store.subscribe("second-device", now - 1000, "second", null, "second");
+  sqlite.exec(
+    "INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('pilot-mail', 'first', 'Pilot'), ('other-mail', 'owner', 'Other')",
+  );
+  store.subscribe("wrong-mailbox", now - 1000, "owner", "pilot-mail");
+  store.subscribe("other-mailbox", now - 1000, "owner", "other-mail");
+
+  await indexMail(store.db, mail);
+  await indexMail(mailDatabase(store.db, "pilot-mail"), mail);
+  expect(store.queued().map((job) => job.subscription_id)).toEqual(["device"]);
+  sqlite
+    .query(
+      `INSERT INTO mail_push_outbox
+    (mailbox_id, message_id, subscription_id, created_at, next_attempt_at)
+    VALUES ('pilot-mail', ?, 'first-device', ?, ?), ('personal', ?, 'wrong-mailbox', ?, ?),
+      ('personal', ?, 'other-mailbox', ?, ?)`,
+    )
+    .run(id, now, now, id, now, now, id, now, now);
+  const send = vi.fn(
+    async (_url: string) => new Response(null, { status: 201 }),
+  );
+  await deliverMailPush(store.env, send, now);
+  expect(send.mock.calls).toEqual([
+    ["https://web.push.apple.com/device", expect.anything()],
+  ]);
+
+  scheduleCalendarEvent(sqlite, now, "first");
+  sqlite
+    .query(
+      `INSERT INTO calendar_push_outbox
+    (event_id, subscription_id, remind_at, expires_at, next_attempt_at)
+    VALUES (?, 'second-device', ?, ?, ?)`,
+    )
+    .run(calendarEventId, now, now + 60_000, now);
+  send.mockClear();
+  await deliverCalendarPush(store.env, send, now);
+  expect(send.mock.calls).toEqual([
+    ["https://web.push.apple.com/first-device", expect.anything()],
+  ]);
+  expect(
+    sqlite.query("SELECT subscription_id FROM calendar_push_outbox").all(),
+  ).toEqual([{ subscription_id: "first-device" }]);
+});
+
+it.each([
+  [
+    "revoked session",
+    "DELETE FROM oneapp_auth_sessions WHERE session_id = 'first'",
+  ],
+  [
+    "changed security revision",
+    "UPDATE accounts SET security_revision = '2' WHERE id = 'first'",
+  ],
+  [
+    "idle expiry",
+    "UPDATE oneapp_auth_sessions SET expires_at = 0 WHERE session_id = 'first'",
+  ],
+  [
+    "absolute expiry",
+    "UPDATE oneapp_auth_sessions SET absolute_expires_at = 0 WHERE session_id = 'first'",
+  ],
+] as const)(
+  "suppresses both new and pending Calendar reminders after %s",
+  async (_change, revoke) => {
+    using sqlite = new Database(":memory:");
+    const store = await setup(sqlite);
+    await addCalendarAccount(sqlite, store.db, "first");
+    store.subscribe("first-device", now - 1000, "first", null, "first");
+    scheduleCalendarEvent(sqlite, now, "first");
+    scheduleCalendarEvent(sqlite, now, "first", crypto.randomUUID());
+    sqlite
+      .query(
+        `INSERT INTO calendar_push_outbox
+    (event_id, subscription_id, remind_at, expires_at, next_attempt_at)
+    VALUES (?, 'first-device', ?, ?, ?)`,
+      )
+      .run(calendarEventId, now, now + 60_000, now);
+    sqlite.exec(revoke);
+
+    const send = vi.fn(async () => new Response(null, { status: 201 }));
+    await deliverCalendarPush(store.env, send, now);
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      sqlite.query("SELECT subscription_id FROM calendar_push_outbox").all(),
+    ).toEqual([]);
+  },
+);
 
 it("delivers private calendar reminders when due and once per device", async () => {
   using sqlite = new Database(":memory:");

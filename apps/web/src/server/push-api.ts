@@ -5,23 +5,15 @@ import {
   PushEndpointInput,
   PushSubscriptionInput,
 } from "../push-contract.ts";
-import { requireOwnerSession, type authHttp } from "./auth.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import {
-  defaultMailboxId,
-  ensureDefaultMailbox,
-  requireMailbox,
-} from "./mailbox.ts";
+import { defaultMailboxId, ensureDefaultMailbox } from "./mailbox.ts";
 import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 
 export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
-  const owner = Effect.gen(function* () {
-    const session = yield* requireOwnerSession;
-    yield* Effect.tryPromise(async () => {
-      await ensureDefaultMailbox(env.DB);
-      await requireMailbox(env.DB, defaultMailboxId, session.subjectId);
-    });
-    return session;
+  const requireSession = Effect.gen(function* () {
+    const auth = yield* AppAuth;
+    return yield* auth.requireSession;
   });
   const endpointBody = HttpServerRequest.schemaBodyJson(PushEndpointInput).pipe(
     Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(4)),
@@ -49,7 +41,7 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
       pushPath,
       handle(
         Effect.gen(function* () {
-          yield* owner;
+          yield* requireSession;
           return yield* HttpServerResponse.json(
             { publicKey: pushConfiguration(env)?.publicKey ?? null },
             { headers: privateHeaders },
@@ -63,19 +55,18 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
       handle(
         http.protect(
           Effect.gen(function* () {
-            const session = yield* owner;
+            const session = yield* requireSession;
             const input = yield* endpointBody;
             if (input._tag === "None")
               return yield* jsonError(400, "Invalid subscription");
             const row = yield* Effect.tryPromise(() =>
               env.DB.prepare(
                 `SELECT id FROM push_subscriptions
-        WHERE endpoint = ? AND account_id = ? AND mailbox_id = ? AND session_id = ? AND security_revision = ?`,
+        WHERE endpoint = ? AND account_id = ? AND session_id = ? AND security_revision = ?`,
               )
                 .bind(
                   input.value.endpoint,
                   session.subjectId,
-                  defaultMailboxId,
                   session.sessionId,
                   session.securityRevision,
                 )
@@ -95,7 +86,7 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
       handle(
         http.protect(
           Effect.gen(function* () {
-            const session = yield* owner;
+            const session = yield* requireSession;
             if (!pushConfiguration(env))
               return yield* jsonError(
                 503,
@@ -125,26 +116,39 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
             if (publicKey._tag === "None")
               return yield* jsonError(400, "Invalid subscription key");
             const db = env.DB;
-            yield* Effect.tryPromise(() =>
+            const mailboxId =
+              session.subjectId === ownerId ? defaultMailboxId : null;
+            if (mailboxId !== null)
+              yield* Effect.tryPromise(() => ensureDefaultMailbox(db));
+            const [, registered] = yield* Effect.tryPromise(() =>
               db.batch([
                 // Re-enabling after signing in starts a new subscription lifetime and
                 // discards pending jobs associated with the old session.
                 db
                   .prepare(
-                    "DELETE FROM push_subscriptions WHERE endpoint = ? AND account_id = ? AND session_id <> ?",
+                    `DELETE FROM push_subscriptions WHERE endpoint = ? AND account_id = ?
+                       AND (session_id <> ? OR security_revision <> ?)`,
                   )
-                  .bind(endpoint, session.subjectId, session.sessionId),
+                  .bind(
+                    endpoint,
+                    session.subjectId,
+                    session.sessionId,
+                    session.securityRevision,
+                  ),
                 db
                   .prepare(
                     `INSERT INTO push_subscriptions (id, account_id, mailbox_id, session_id, security_revision, endpoint, p256dh, auth, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth
-          WHERE push_subscriptions.account_id = excluded.account_id AND push_subscriptions.session_id = excluded.session_id`,
+          WHERE push_subscriptions.account_id = excluded.account_id
+            AND push_subscriptions.session_id = excluded.session_id
+            AND push_subscriptions.security_revision = excluded.security_revision
+          RETURNING id`,
                   )
                   .bind(
                     crypto.randomUUID(),
                     session.subjectId,
-                    defaultMailboxId,
+                    mailboxId,
                     session.sessionId,
                     session.securityRevision,
                     endpoint,
@@ -154,7 +158,9 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
                   ),
               ]),
             );
-            return noContent();
+            return registered?.results.length
+              ? noContent()
+              : yield* jsonError(409, "This browser needs a new subscription.");
           }),
         ),
       ),
@@ -165,15 +171,21 @@ export const pushRoutes = (http: ReturnType<typeof authHttp>, env: PushEnv) => {
       handle(
         http.protect(
           Effect.gen(function* () {
-            const session = yield* owner;
+            const session = yield* requireSession;
             const input = yield* endpointBody;
             if (input._tag === "None")
               return yield* jsonError(400, "Invalid subscription");
             yield* Effect.tryPromise(() =>
               env.DB.prepare(
-                "DELETE FROM push_subscriptions WHERE endpoint = ? AND account_id = ?",
+                `DELETE FROM push_subscriptions
+                 WHERE endpoint = ? AND account_id = ? AND session_id = ? AND security_revision = ?`,
               )
-                .bind(input.value.endpoint, session.subjectId)
+                .bind(
+                  input.value.endpoint,
+                  session.subjectId,
+                  session.sessionId,
+                  session.securityRevision,
+                )
                 .run(),
             );
             return noContent();
