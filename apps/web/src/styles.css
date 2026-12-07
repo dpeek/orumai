@@ -421,10 +421,12 @@ orumai-vault-reader {
 .workspace-results > [data-slot="item-group"],
 .workspace-results > .workspace-list-skeleton,
 .inbox-list > .workspace-results > [data-slot="alert"],
+.people-list
+  > .workspace-results
+  > [data-slot="alert"]:has([data-slot="alert-action"]),
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
-.people-list-status,
 .vault-list-header,
 .vault-list-status,
 .vault-items,
@@ -437,6 +439,9 @@ orumai-vault-reader {
 .workspace-results > [data-slot="item-group"],
 .workspace-results > .workspace-list-skeleton,
 .inbox-list > .workspace-results > [data-slot="alert"],
+.people-list
+  > .workspace-results
+  > [data-slot="alert"]:has([data-slot="alert-action"]),
 .home-list nav,
 .home-source-feedback,
 .links-list-content,
@@ -1271,22 +1276,13 @@ orumai-vault-reader {
   white-space: nowrap;
 }
 
-.people-list-status {
-  margin-block: 0.75rem;
-  color: var(--muted);
-}
-
-.people-list-status > p {
-  margin-block-start: 0;
-}
-
 .people-loading {
   display: grid;
   min-block-size: 6rem;
   place-items: center;
 }
 
-.people-list .people-loading:only-child {
+.people-list .people-loading {
   min-block-size: 100%;
 }
 

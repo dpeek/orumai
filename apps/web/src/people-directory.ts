@@ -1,6 +1,8 @@
 import {
+  alert,
   button,
   editIconPaths,
+  empty,
   item,
   ItemActionMenu,
   itemGroup,
@@ -12,8 +14,9 @@ import {
 } from "@orumai/ui";
 import { Effect } from "effect";
 import { Submodel } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
+import { contactsIconPaths } from "./navigation.ts";
 import {
   contactsListPath,
   contactPath,
@@ -78,25 +81,34 @@ const FocusDetail = Mount.define("FocusPersonDetail", {
     }),
 });
 
-const loading = (label: string, h: HtmlBuilder<DirectoryMessage>) =>
-  h.div([h.Class("people-loading")], [spinner(label, h)]);
-
-const loadError = (label: string, h: HtmlBuilder<DirectoryMessage>) =>
-  h.div(
-    [h.Class("people-list-status")],
-    [
-      h.p([h.Role("alert")], [label]),
-      button(
-        {
-          variant: "outline",
-          size: "sm",
-          onClick: Message.RetriedDirectory(),
-          children: ["Retry"],
-        },
-        h,
-      ),
-    ],
-  );
+const loadFeedback = (
+  directory: Directory,
+  label: string,
+  h: HtmlBuilder<DirectoryMessage>,
+): readonly Html[] => [
+  alert(
+    {
+      message: directory.listFailed ? `Could not load ${label}.` : null,
+      severity: "error",
+      announcement: "alert",
+      action: directory.listFailed
+        ? button(
+            {
+              variant: "outline",
+              size: "sm",
+              onClick: Message.RetriedDirectory(),
+              children: ["Retry"],
+            },
+            h,
+          )
+        : undefined,
+    },
+    h,
+  ),
+  ...(!directory.records && !directory.listFailed
+    ? [h.div([h.Class("people-loading")], [spinner(`Loading ${label}…`, h)])]
+    : []),
+];
 
 const personItem = (
   person: Person,
@@ -175,13 +187,12 @@ const personItem = (
 const listView = (
   directory: Directory,
   section: ContactKind,
+  feedback: readonly Html[],
   h: HtmlBuilder<DirectoryMessage>,
 ) => {
   const label = sectionLabels[section];
   const labelLower = label.toLowerCase();
   const records = directoryContacts(directory, section);
-  const loadingRecords =
-    directory.listRequest || (!directory.records && !directory.listFailed);
   return h.section(
     [
       h.Class("workspace-list people-list"),
@@ -194,9 +205,7 @@ const listView = (
       h.div(
         [h.Class("workspace-results")],
         [
-          ...(directory.listFailed
-            ? [loadError(`Could not load ${labelLower}.`, h)]
-            : []),
+          ...feedback,
           ...(records.length
             ? [
                 itemGroup(
@@ -204,16 +213,17 @@ const listView = (
                   h,
                 ),
               ]
-            : loadingRecords
-              ? [loading(`Loading ${labelLower}…`, h)]
-              : directory.listFailed
-                ? []
-                : [
-                    h.p(
-                      [h.Class("people-list-status")],
-                      [`No ${labelLower} yet.`],
-                    ),
-                  ]),
+            : directory.records && !directory.listFailed
+              ? [
+                  empty(
+                    {
+                      title: `No ${labelLower} yet.`,
+                      icon: outlineIcon(h, contactsIconPaths),
+                    },
+                    h,
+                  ),
+                ]
+              : []),
         ],
       ),
     ],
@@ -279,6 +289,7 @@ const detailView = (
   selected: string,
   person: Person | undefined,
   directory: Directory,
+  feedback: readonly Html[],
   h: HtmlBuilder<DirectoryMessage>,
 ) => {
   const { records, editRequest, editError } = directory;
@@ -313,13 +324,9 @@ const detailView = (
           ? []
           : addressList(h, "Website domains", person.domains ?? [])),
       ]
-    : [
-        directory.listFailed
-          ? loadError("Could not load the profile.", h)
-          : directory.listRequest || !records
-            ? loading("Loading profile…", h)
-            : h.p([], ["Contact not found."]),
-      ];
+    : records && !directory.listRequest && !directory.listFailed
+      ? [h.p([], ["Contact not found."])]
+      : [];
   return h.article(
     [
       h.Key(selected),
@@ -328,7 +335,7 @@ const detailView = (
       h.Tabindex(-1),
       ...(edit ? [] : [h.OnMount(FocusDetail())]),
     ],
-    [h.div([h.Class("people-detail-content")], content)],
+    [h.div([h.Class("people-detail-content")], [...feedback, ...content])],
   );
 };
 
@@ -343,6 +350,11 @@ export const view = Submodel.defineView<
   const person = directory.records?.find(({ id }) => id === selected);
   const currentSection = person?.kind ?? section;
   const backLabel = `Back to ${sectionLabels[currentSection]}`;
+  const feedback = loadFeedback(
+    directory,
+    listVisible ? sectionLabels[currentSection].toLowerCase() : "the profile",
+    h,
+  );
   const toFolderSheetMessage = (message: typeof Sheet.Message.Type) =>
     Message.GotFolderSheetMessage({ message });
   return workspace(
@@ -414,9 +426,17 @@ export const view = Submodel.defineView<
         title: "Contacts",
         content: directoryNavigation(currentSection, h),
       },
-      list: listView(directory, currentSection, h),
+      list: listView(directory, currentSection, listVisible ? feedback : [], h),
       ...(selected
-        ? { detail: detailView(selected, person, directory, h) }
+        ? {
+            detail: detailView(
+              selected,
+              person,
+              directory,
+              listVisible ? [] : feedback,
+              h,
+            ),
+          }
         : {}),
       hasSelection: selected !== null,
       sheet: Sheet.sheet(
