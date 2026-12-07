@@ -17,6 +17,13 @@ const pdfWorker = fileURLToPath(
 export default defineConfig({
   root: fileURLToPath(new URL("./", import.meta.url)),
   appType: "mpa",
+  // Native file events can be missed in the macOS task sandbox.
+  server: {
+    watch:
+      process.env.ONEAPP_DEV_WATCH_POLLING === "true"
+        ? { usePolling: true }
+        : undefined,
+  },
   // Development serves source files, independently of production's dist/.
   plugins: [
     foldkit({ devToolsMcpPort: false }),

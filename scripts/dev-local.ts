@@ -117,6 +117,9 @@ export const startDev = (
       env: {
         ...env,
         ONEAPP_DEV_PORT: String(port),
+        ...(stage === "runner" && process.platform === "darwin"
+          ? { ONEAPP_DEV_WATCH_POLLING: "true" }
+          : {}),
         ...(isRestoredStage(stage) ? { ONEAPP_DEV_SNAPSHOT: "true" } : {}),
       },
       stdin: interactive ? "inherit" : "ignore",
