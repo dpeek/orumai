@@ -17,14 +17,14 @@ export const AppAuth = Auth.make(AuthApi, {
   sessions: Sessions.stateful(),
   strategies: {
     password: Password.make({
-      registration: Schema.Struct({
-        invitation: Schema.optionalKey(
-          Schema.Struct({
-            accountId: AuthSchema.SubjectId,
-            redemptionId: Schema.String.check(Schema.isUUID(4)),
-          }),
-        ),
-      }),
+      registration: Schema.Union([
+        Schema.TaggedStruct("Owner", {}),
+        Schema.TaggedStruct("Invited", {
+          accountId: AuthSchema.SubjectId,
+          redemptionId: Schema.String.check(Schema.isUUID(4)),
+        }),
+        Schema.TaggedStruct("Direct", { accountId: AuthSchema.SubjectId }),
+      ]),
       policy: {
         ...Password.defaultPasswordMethodPolicy,
         requireImmediateInvalidation: true,

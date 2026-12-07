@@ -195,9 +195,11 @@ const PersistenceLive = Persistence.layer.pipe(
       password: {
         values: ({ registration }) =>
           Effect.succeed({
-            id: registration.invitation?.accountId ?? ownerId,
+            id:
+              registration._tag === "Owner" ? ownerId : registration.accountId,
             active: true,
-            securityRevision: registration.invitation?.redemptionId ?? "1",
+            securityRevision:
+              registration._tag === "Invited" ? registration.redemptionId : "1",
           }),
       },
     }),

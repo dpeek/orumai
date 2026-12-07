@@ -35,6 +35,13 @@ export const InviteAccount = Schema.Struct({
   ...RequestPasswordReset.fields,
   createOnly: Schema.optionalKey(Schema.Boolean),
 });
+const InitialPassword = Schema.RedactedFromValue(
+  Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+);
+export const CreateAccount = Schema.Struct({
+  ...RequestPasswordReset.fields,
+  newPassword: InitialPassword,
+});
 export const PendingInvitationConflict = Schema.Struct({
   code: Schema.Literal("pending-invitation"),
   email: Schema.String,
@@ -45,9 +52,7 @@ export const InvitationSecret = Schema.String.check(
 );
 export const RedeemInvitation = Schema.Struct({
   secret: Schema.RedactedFromValue(InvitationSecret),
-  newPassword: Schema.RedactedFromValue(
-    Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
-  ),
+  newPassword: InitialPassword,
 });
 export const DisablePilot = Schema.Struct({
   accountId: InvitationId,

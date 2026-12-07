@@ -3981,6 +3981,134 @@ it("redeems pilot invitations once", async () => {
   }
 });
 
+it("lets only the owner provision an unverified account and revoke its access", async () => {
+  using sqlite = new Database(":memory:");
+  const disconnectAccount = vi.fn(async (_id: string) => {});
+  const fixture = await setupMcp(sqlite, {
+    ...productionBindings,
+    INBOX_UPDATES: {
+      getByName: () => ({ disconnectAccount }),
+    } as unknown as WorkerEnv["INBOX_UPDATES"],
+  });
+  const { call, cookies, messages, request, session, signIn } = fixture;
+  const create = (
+    address: string,
+    newPassword = pilotPassword,
+    cookie = session,
+  ) => call(usersPath, { email: address, newPassword }, cookie);
+
+  expect((await create(pilotEmail, pilotPassword, "")).status).toBe(401);
+  expect((await create(email)).status).toBe(409);
+  expect((await create("invalid")).status).toBe(400);
+  expect((await create(pilotEmail, "short")).status).toBe(400);
+  expect((await signIn(pilotPassword, pilotEmail)).status).toBe(400);
+  expect(sqlite.query("SELECT count(*) AS count FROM accounts").get()).toEqual({
+    count: 1,
+  });
+  expect(
+    await (await call(invitationsPath, undefined, session)).json(),
+  ).toEqual([]);
+  expect(messages).toEqual([]);
+
+  const invitation = await invitePilot(fixture);
+  fixture.setEmailAvailable(false);
+  screenPilotPasswords();
+  try {
+    const attempts = await Promise.all([
+      create(pilotEmail),
+      create(pilotEmail),
+    ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([204, 409]);
+    const created = attempts.find(({ ok }) => ok)!;
+    expect(await created.text()).toBe("");
+    expect(created.headers.get("set-cookie")).toBeNull();
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(410);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(messages).toHaveLength(1);
+  expect(
+    await (await call(invitationsPath, undefined, session)).json(),
+  ).toEqual([]);
+  expect((await create(pilotEmail, password)).status).toBe(409);
+  expect((await signIn(password, pilotEmail)).status).toBe(400);
+  expect((await signIn(password)).status).toBe(200);
+  const userSession = cookies(await signIn(pilotPassword, pilotEmail));
+  const account = (await (
+    await call("/api/me", undefined, userSession)
+  ).json()) as { id: string };
+  expect(account).toMatchObject({ email: pilotEmail, emailVerified: false });
+  expect(account.id).not.toBe(invitation.accountId);
+  expect(await (await call(usersPath, undefined, session)).json()).toEqual([
+    { id: "owner", email, active: true, canDisable: false, profile: null },
+    {
+      id: account.id,
+      email: pilotEmail,
+      active: true,
+      canDisable: true,
+      profile: null,
+    },
+  ]);
+  expect(
+    (await create("denied@example.net", pilotPassword, userSession)).status,
+  ).toBe(403);
+  expect(sqlite.query("SELECT count(*) AS count FROM accounts").get()).toEqual({
+    count: 2,
+  });
+
+  const secret = `one_${"a".repeat(43)}`;
+  const client = (path: string, method = "GET", body?: object) =>
+    request(path, {
+      method,
+      headers: {
+        authorization: `Bearer ${secret}`,
+        "content-type": "application/json",
+      },
+      body: body && JSON.stringify(body),
+    });
+  const start = await client(cliLoginPath, "POST", {
+    label: "Direct user CLI",
+  });
+  expect(start.status).toBe(201);
+  const { id } = (await start.json()) as { id: string };
+  const approval = `${cliLoginPath}/${id}`;
+  expect(
+    (
+      await call(
+        approval,
+        { approve: true, scopes: cliLinkScopes },
+        userSession,
+      )
+    ).status,
+  ).toBe(204);
+  expect((await client(`${approval}/poll`, "POST")).status).toBe(204);
+  expect((await client(linksPath)).status).toBe(200);
+
+  expect(
+    (await call(disablePilotPath, { accountId: account.id }, session)).status,
+  ).toBe(204);
+  expect(disconnectAccount).toHaveBeenCalledWith(account.id);
+  expect((await call("/api/me", undefined, userSession)).status).toBe(401);
+  expect((await client(linksPath)).status).toBe(401);
+  expect((await signIn(pilotPassword, pilotEmail)).status).toBe(400);
+  expect(
+    await (await call(usersPath, undefined, session)).json(),
+  ).toContainEqual({
+    id: account.id,
+    email: pilotEmail,
+    active: false,
+    canDisable: false,
+    profile: null,
+  });
+});
+
 it("creates only when no invitation is pending and still replaces by default", async () => {
   using sqlite = new Database(":memory:");
   const { call, session, messages } = await setupMcp(

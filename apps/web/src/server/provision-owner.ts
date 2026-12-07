@@ -71,7 +71,7 @@ export const ensureOwner = Effect.fnUntraced(function* (
       email,
       newPassword: Redacted.value(password),
       requestId: Password.PasswordCommandId.make(crypto.randomUUID()),
-      registration: {},
+      registration: { _tag: "Owner" },
     });
   }).pipe(
     Effect.provide(AppAuth.layer.pipe(Layer.provide(dependencies))),

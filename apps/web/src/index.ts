@@ -2756,6 +2756,21 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
           ],
           endControls: users
             ? [
+                ...(usersListVisible
+                  ? [
+                      button(
+                        {
+                          size: "sm",
+                          dialogId: users.createDialog.id,
+                          onClick: toUserSettingsMessage(
+                            UserSettings.Message.RequestedCreate(),
+                          ),
+                          children: ["Create user"],
+                        },
+                        h,
+                      ),
+                    ]
+                  : []),
                 workspaceLayoutButton(
                   users.layout,
                   toUserSettingsMessage(

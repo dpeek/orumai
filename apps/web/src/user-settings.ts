@@ -3,6 +3,8 @@ import {
   button,
   checkbox,
   Dialog,
+  field,
+  input,
   item,
   itemGroup,
   nativeSelect,
@@ -40,6 +42,7 @@ import {
 const splitViewKey = "orumai-users-split-view";
 const listId = "platform-users";
 const rowLinkId = (id: string) => `platform-user-${encodeURIComponent(id)}`;
+const createFormId = "create-platform-user-form";
 
 export const Model = Schema.Struct({
   users: Schema.NullOr(PlatformUsers),
@@ -56,6 +59,10 @@ export const Model = Schema.Struct({
   loadError: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.String),
   dialog: Dialog.Model,
+  createDialog: Dialog.Model,
+  createRequest: Schema.NullOr(Schema.String),
+  createError: Schema.NullOr(Schema.String),
+  createStatus: Schema.NullOr(Schema.String),
 });
 type Model = typeof Model.Type;
 
@@ -74,6 +81,10 @@ export const initial: Model = {
   loadError: null,
   status: null,
   dialog: Dialog.init({ id: "disable-platform-account" }),
+  createDialog: Dialog.init({ id: "create-platform-user" }),
+  createRequest: null,
+  createError: null,
+  createStatus: null,
 };
 
 export const init = (): Model => ({
@@ -108,6 +119,13 @@ export const Message = defineMessageUnion({
     grant: MailboxGrant,
     error: Schema.NullOr(Schema.String),
   },
+  RequestedCreate: {},
+  SubmittedCreate: {},
+  GotCreateDialogMessage: { message: Dialog.Message },
+  FinishedCreate: {
+    createRequest: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
   RequestedDisable: { id: Schema.String },
   ConfirmedDisable: {},
   GotDialogMessage: { message: Dialog.Message },
@@ -134,6 +152,52 @@ const foldDialog = Update.foldChild({
   write: (model, dialog) => ({ ...model, dialog }),
   toParentMessage: toDialogMessage,
   foldOutMessage: () => (model) => ({ model }),
+});
+
+const toCreateDialogMessage = (message: typeof Dialog.Message.Type) =>
+  Message.GotCreateDialogMessage({ message });
+const foldCreateDialog = Update.foldChild({
+  update: Dialog.update,
+  read: (model: Model) => Option.some(model.createDialog),
+  write: (model, createDialog) => ({ ...model, createDialog }),
+  toParentMessage: toCreateDialogMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
+
+const create = Command.define("CreatePlatformUser", {
+  args: { createRequest: Schema.String },
+  messages: [Message.FinishedCreate],
+  execute: ({ createRequest }) =>
+    Effect.suspend(() => {
+      const form = document.getElementById(createFormId);
+      if (!(form instanceof HTMLFormElement))
+        return Effect.succeed(
+          Message.FinishedCreate({
+            createRequest,
+            error: "Could not read the user form. Try again.",
+          }),
+        );
+      const values = new FormData(form);
+      return adminRequest(
+        usersPath,
+        "Could not create the account. Try again.",
+        async () => form.reset(),
+        {
+          method: "POST",
+          body: {
+            email: values.get("email"),
+            newPassword: values.get("new-password"),
+          },
+        },
+      ).pipe(
+        Effect.match({
+          onSuccess: () =>
+            Message.FinishedCreate({ createRequest, error: null }),
+          onFailure: (error) =>
+            Message.FinishedCreate({ createRequest, error }),
+        }),
+      );
+    }),
 });
 
 const load = Command.define("LoadPlatformUsers", {
@@ -346,10 +410,13 @@ export const update = (
           !next.users && !next.request ? reload(next) : { model: next },
       ]),
     Requested: () => (model.request ? { model } : reload(model)),
-    Left: () => ({
-      ...foldDialog(model, Dialog.Message.Unmounted()),
-      model: { ...initial, layout: model.layout },
-    }),
+    Left: () => {
+      const closed = Update.combine<Model, Message>(model, [
+        (next) => foldDialog(next, Dialog.Message.Unmounted()),
+        (next) => foldCreateDialog(next, Dialog.Message.Unmounted()),
+      ]);
+      return { ...closed, model: { ...initial, layout: model.layout } };
+    },
     ChangedLayoutWidth: ({ wide }) => ({
       model:
         wide === model.layout.wide
@@ -418,6 +485,32 @@ export const update = (
               : "Mailbox assignment saved.",
         },
       };
+    },
+    RequestedCreate: () =>
+      foldCreateDialog(
+        { ...model, createError: null, createStatus: null },
+        Dialog.Message.RequestedOpen(),
+      ),
+    SubmittedCreate: () => {
+      if (!model.createDialog.isOpen || model.createRequest) return { model };
+      const createRequest = crypto.randomUUID();
+      return {
+        model: { ...model, createRequest, createError: null },
+        commands: [create({ createRequest })],
+      };
+    },
+    GotCreateDialogMessage: ({ message }) =>
+      message._tag === "RequestedClose" && model.createRequest
+        ? { model }
+        : foldCreateDialog(model, message),
+    FinishedCreate: ({ createRequest, error }) => {
+      if (createRequest !== model.createRequest) return { model };
+      const next = { ...model, createRequest: null, createError: error };
+      if (error) return { model: next };
+      return Update.combine({ ...next, createStatus: "Account created." }, [
+        (current) => foldCreateDialog(current, Dialog.Message.RequestedClose()),
+        reload,
+      ]);
     },
     RequestedDisable: ({ id }) =>
       model.request ||
@@ -753,6 +846,100 @@ const usersStatusView = (model: Model, h: HtmlBuilder<Message>) =>
       ? h.p([], ["No users yet."])
       : h.div([h.Class("settings-loading")], [spinner("Loading users…", h)]);
 
+const createUserDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const busy = model.createRequest !== null;
+  return Dialog.view(
+    {
+      model: model.createDialog,
+      title: "Create user",
+      showCloseButton: false,
+      toParentMessage: toCreateDialogMessage,
+      content: (initialFocus) =>
+        h.form(
+          [
+            h.Id(createFormId),
+            h.Class("account-form"),
+            h.Method("post"),
+            h.OnSubmit(Message.SubmittedCreate()),
+          ],
+          [
+            field(
+              "Email address",
+              input(
+                [
+                  h.Name("email"),
+                  h.Type("email"),
+                  h.Autocomplete("off"),
+                  h.Required(true),
+                  h.Maxlength(320),
+                  h.Readonly(busy),
+                  ...initialFocus,
+                ],
+                h,
+              ),
+              h,
+            ),
+            field(
+              "Initial password",
+              input(
+                [
+                  h.Name("new-password"),
+                  h.Type("password"),
+                  h.Autocomplete("new-password"),
+                  h.Required(true),
+                  h.Maxlength(4096),
+                  h.Readonly(busy),
+                  h.AriaDescribedBy("create-user-password-hint"),
+                ],
+                h,
+              ),
+              h,
+            ),
+            h.p(
+              [h.Id("create-user-password-hint"), h.Class("account-hint")],
+              ["Use at least 15 characters."],
+            ),
+            alert(
+              {
+                message: model.createError,
+                severity: "error",
+                announcement: "alert",
+              },
+              h,
+            ),
+            Dialog.footer(
+              [
+                button(
+                  {
+                    variant: "outline",
+                    disabled: busy,
+                    onClick: toCreateDialogMessage(
+                      Dialog.Message.RequestedClose(),
+                    ),
+                    children: ["Cancel"],
+                  },
+                  h,
+                ),
+                button(
+                  {
+                    type: "submit",
+                    disabled: busy,
+                    focusableWhenDisabled: true,
+                    attributes: [h.AriaBusy(busy)],
+                    children: [busy ? "Creating…" : "Create user"],
+                  },
+                  h,
+                ),
+              ],
+              h,
+            ),
+          ],
+        ),
+    },
+    h,
+  );
+};
+
 export const listView = Submodel.defineView<Model, Message>((model, h) =>
   h.section(
     [
@@ -767,6 +954,14 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
       h.div(
         [h.Class("workspace-results")],
         [
+          alert(
+            {
+              message: model.createStatus,
+              severity: "success",
+              announcement: "status",
+            },
+            h,
+          ),
           ...(model.users?.length
             ? [
                 itemGroup(
@@ -808,6 +1003,7 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
               : []),
         ],
       ),
+      createUserDialog(model, h),
     ],
   ),
 );

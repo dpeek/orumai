@@ -12,6 +12,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
   acceptInvitationPage,
+  CreateAccount,
   DisablePilot,
   disablePilotPath,
   InviteAccount,
@@ -55,10 +56,17 @@ const noContent = () =>
 const isInvitationId = Schema.is(InvitationId);
 const pending =
   "consumed_at IS NULL AND expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const pilotAccount = `a.id <> ?1 AND EXISTS (
-  SELECT 1 FROM account_invitations
-  WHERE account_id = a.id AND consumed_at IS NOT NULL
+const canDisableAccount = `a.active = 1 AND a.id <> ?1 AND EXISTS (
+  SELECT 1 FROM oneapp_auth_identifiers
+  WHERE subject_id = a.id AND namespace = 'email' AND active = 1
 )`;
+const emailInUse = () =>
+  jsonError(409, "That email address already belongs to an account.");
+const guestRegistration = {
+  invocation: { _tag: "Guest" as const },
+  credentials: {},
+  credentialCommandSink: () => Effect.void,
+};
 
 const createInvitation = Effect.fnUntraced(function* () {
   const accountId = crypto.randomUUID();
@@ -142,7 +150,7 @@ export const accountInvitationRoutes = (
       db
         .prepare(
           `
-        SELECT a.id, a.active, a.active = 1 AND ${pilotAccount} AS canDisable,
+        SELECT a.id, a.active, ${canDisableAccount} AS canDisable,
           (SELECT value FROM oneapp_auth_identifiers
             WHERE subject_id = a.id AND namespace = 'email' AND active = 1
             ORDER BY value LIMIT 1) AS email,
@@ -176,6 +184,49 @@ export const accountInvitationRoutes = (
       ),
       { headers: privateHeaders },
     );
+  });
+
+  const createUser = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const body = yield* readBody(CreateAccount);
+    if (body._tag === "None")
+      return yield* jsonError(
+        400,
+        "Enter a valid email address and initial password.",
+      );
+    const { email, newPassword } = body.value;
+    const findAccount = Effect.tryPromise(() =>
+      db
+        .prepare(
+          `SELECT subject_id AS id FROM oneapp_auth_identifiers
+           WHERE namespace = 'email' AND value = ?`,
+        )
+        .bind(email)
+        .first<{ id: string }>(),
+    );
+    if (yield* findAccount) return yield* emailInUse();
+
+    const auth = yield* AppAuth;
+    const accountId = AuthSchema.SubjectId.make(crypto.randomUUID());
+    const result = yield* auth
+      .register({
+        email,
+        newPassword: Redacted.value(newPassword),
+        requestId: Password.PasswordCommandId.make(accountId),
+        registration: { _tag: "Direct", accountId },
+      })
+      .pipe(
+        Effect.provideService(Auth.AuthRequest, guestRegistration),
+        Effect.result,
+      );
+
+    // Registration can suppress duplicates, and a concurrent registration can
+    // win the unique email after the first read.
+    const account = yield* findAccount;
+    if (account?.id === accountId) return noContent();
+    if (account) return yield* emailInUse();
+    if (result._tag === "Failure") return yield* Effect.fail(result.failure);
+    return yield* jsonError(503, "Could not create the account. Try again.");
   });
 
   const listInvitations = Effect.gen(function* () {
@@ -279,10 +330,7 @@ export const accountInvitationRoutes = (
           },
           { status: 409, headers: privateHeaders },
         );
-      return yield* jsonError(
-        409,
-        "That email address already belongs to an account.",
-      );
+      return yield* emailInUse();
     }
 
     return yield* deliver(email, invitation);
@@ -388,18 +436,13 @@ export const accountInvitationRoutes = (
         newPassword: Redacted.value(body.value.newPassword),
         requestId: Password.PasswordCommandId.make(redemptionId),
         registration: {
-          invitation: {
-            accountId: AuthSchema.SubjectId.make(invite.accountId),
-            redemptionId,
-          },
+          _tag: "Invited",
+          accountId: AuthSchema.SubjectId.make(invite.accountId),
+          redemptionId,
         },
       })
       .pipe(
-        Effect.provideService(Auth.AuthRequest, {
-          invocation: { _tag: "Guest" },
-          credentials: {},
-          credentialCommandSink: () => Effect.void,
-        }),
+        Effect.provideService(Auth.AuthRequest, guestRegistration),
         Effect.result,
       );
     const current = yield* Effect.tryPromise(readInvite);
@@ -424,24 +467,24 @@ export const accountInvitationRoutes = (
     yield* requireOwnerSession;
     const body = yield* readBody(DisablePilot);
     if (body._tag === "None")
-      return yield* jsonError(400, "Enter the pilot account ID.");
+      return yield* jsonError(400, "Enter a valid account ID.");
     const { accountId } = body.value;
     const ineligible = () =>
       jsonError(
         409,
         "This account is no longer eligible to be disabled. Check the refreshed list.",
       );
-    const pilot = yield* Effect.tryPromise(() =>
+    const eligible = yield* Effect.tryPromise(() =>
       db
         .prepare(
           `
-      SELECT a.id FROM accounts a WHERE a.id = ?2 AND a.active = 1 AND ${pilotAccount}
+      SELECT a.id FROM accounts a WHERE a.id = ?2 AND ${canDisableAccount}
     `,
         )
         .bind(ownerId, accountId)
         .first(),
     );
-    if (!pilot) return yield* ineligible();
+    if (!eligible) return yield* ineligible();
     const now = Date.now();
     const revision = crypto.randomUUID();
     const [account] = yield* Effect.tryPromise(() =>
@@ -506,6 +549,14 @@ export const accountInvitationRoutes = (
       "GET",
       usersPath,
       handle(listUsers, "Could not load users. Try again."),
+    ),
+    HttpRouter.add(
+      "POST",
+      usersPath,
+      handle(
+        http.protect(createUser),
+        "Could not create the account. Try again.",
+      ),
     ),
     HttpRouter.add("GET", invitationsPath, handle(listInvitations)),
     HttpRouter.add("POST", invitationsPath, handle(http.protect(issue))),
