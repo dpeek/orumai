@@ -226,8 +226,8 @@ const fileTypes = {
 
 const fileCategories = {
   all: { label: "All files", paths: filesIconPaths, empty: "No files yet" },
-  image: { ...fileTypes.image, empty: "No images yet" },
-  document: { ...fileTypes.document, empty: "No documents yet" },
+  image: { ...fileTypes.image, label: "Images", empty: "No images yet" },
+  document: { ...fileTypes.document, label: "Documents", empty: "No documents yet" },
 };
 
 const fileNavigationLabel = "Files navigation";
