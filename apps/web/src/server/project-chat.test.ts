@@ -3,6 +3,7 @@ import { taskRunnerScopes } from "@orumai/core/cli-auth";
 import { Database } from "bun:sqlite";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
+  chatAuthorPhotoApi,
   chatChannelChanged,
   chatChannelsApi,
   chatMembersApi,
@@ -24,10 +25,16 @@ import {
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
-import { password, setupWorker } from "./worker-test-fixture.ts";
+import {
+  email as ownerEmail,
+  password,
+  setupWorker,
+} from "./worker-test-fixture.ts";
 
 it("keeps project messages private and fences concurrent, expired, and repeated runner updates", async () => {
   using db = new Database(":memory:");
+  const photoKey = crypto.randomUUID();
+  const photoBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
   const makeSocket = (headers: Headers) => ({
     readyState: WebSocket.OPEN as number,
     deserializeAttachment: () => socketSession(headers),
@@ -45,6 +52,10 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     messages,
     awaitDeliveries,
   } = await setupWorker(db, {
+    PROFILE_PHOTOS: {
+      get: async (key: string) =>
+        key === photoKey ? { body: new Response(photoBytes).body } : null,
+    } as unknown as WorkerEnv["PROFILE_PHOTOS"],
     INBOX_UPDATES: {
       getByName: () => ({
         fetch: async (_url: string, init: RequestInit) => {
@@ -175,7 +186,16 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   expect((await post("Duplicate", requestId)).status).toBe(204);
   expect((await post("Overlapping")).status).toBe(409);
   expect(await history()).toMatchObject({
-    messages: [{ sequence: 1, body: "Where is the entry point?" }],
+    messages: [
+      {
+        sequence: 1,
+        authorId: "owner",
+        authorName: null,
+        authorEmail: ownerEmail,
+        authorPhoto: null,
+        body: "Where is the entry point?",
+      },
+    ],
     project: { turn: { status: "queued" } },
   });
   await awaitDeliveries();
@@ -237,21 +257,55 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   };
   await runner(projectChatEventsApi, finish);
   await runner(projectChatEventsApi, finish);
+  db.run(
+    `INSERT INTO people (id, account_id, name, photo, revision)
+     VALUES (?, 'owner', 'Project Owner', ?, ?)`,
+    [crypto.randomUUID(), photoKey, crypto.randomUUID()],
+  );
   expect(await history()).toMatchObject({
     messages: [
-      { sequence: 1, body: "Where is the entry point?" },
+      {
+        sequence: 1,
+        authorId: "owner",
+        authorName: "Project Owner",
+        authorEmail: ownerEmail,
+        authorPhoto: photoKey,
+        body: "Where is the entry point?",
+      },
       {
         sequence: 2,
         authorId: "oru",
         authorName: "Oru",
+        authorEmail: null,
+        authorPhoto: null,
         body: "src/beacon.ts",
         revision,
       },
     ],
     project: { turn: null },
   });
+  const photo = chatAuthorPhotoApi(projectId, "owner", photoKey);
+  expect((await call(photo, undefined, colleague)).status).toBe(404);
+  const image = await call(photo, undefined, owner);
+  expect(image.status).toBe(200);
+  expect(image.headers.get("content-type")).toBe("image/jpeg");
+  expect(new Uint8Array(await image.arrayBuffer())).toEqual(photoBytes);
+  expect(
+    (
+      await call(
+        chatAuthorPhotoApi(projectId, "oru", photoKey),
+        undefined,
+        owner,
+      )
+    ).status,
+  ).toBe(404);
 
   expect((await post("What does it export?")).status).toBe(201);
+  expect(await history("?after=2")).toMatchObject({
+    messages: [
+      { sequence: 3, authorName: "Project Owner", authorPhoto: photoKey },
+    ],
+  });
   const followup = await (await claim()).json();
   expect(followup).toMatchObject({
     sessionId,

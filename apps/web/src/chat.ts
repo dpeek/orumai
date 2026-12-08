@@ -12,6 +12,7 @@ import {
   kbd,
   message,
   navigationLinks,
+  orumaiLogo,
   sidebarGroup,
   outlineIcon,
   plusIcon,
@@ -806,6 +807,16 @@ const assistantReply = (body: string, h: HtmlBuilder<Message>) => {
   );
 };
 
+const oruAvatar = (id: string, sequence: number, h: HtmlBuilder<Message>) =>
+  avatar(
+    {
+      fallback: orumaiLogo({ id: `chat-oru-${id}-${sequence}` }, h),
+      src: null,
+      imageMounted: Message.MountedAuthorAvatar(),
+    },
+    h,
+  );
+
 const chatMessages = (
   id: string,
   accountId: string,
@@ -835,6 +846,7 @@ const chatMessages = (
           Math.abs(sentAt - previous.sentAt) <= messageGroupWindowMs;
         const date = new Date(sentAt);
         const timestamp = date.toDateString() === today ? time : dateTime;
+        const isAssistant = authorId === projectChatAssistantId;
         const author =
           authorName ||
           (authorId === accountId ? "You" : (authorEmail ?? "Orumai account"));
@@ -851,24 +863,26 @@ const chatMessages = (
                 continuation,
                 avatar: continuation
                   ? h.empty
-                  : avatar(
-                      {
-                        fallback: profileInitials(
-                          authorName ?? "",
-                          authorEmail ?? "",
-                        ),
-                        src: authorPhoto
-                          ? chatAuthorPhotoApi(
-                              id,
-                              encodeURIComponent(authorId),
-                              authorPhoto,
-                            )
-                          : null,
-                        fit: "cover",
-                        imageMounted: Message.MountedAuthorAvatar(),
-                      },
-                      h,
-                    ),
+                  : isAssistant
+                    ? oruAvatar(id, sequence, h)
+                    : avatar(
+                        {
+                          fallback: profileInitials(
+                            authorName ?? "",
+                            authorEmail ?? "",
+                          ),
+                          src: authorPhoto
+                            ? chatAuthorPhotoApi(
+                                id,
+                                encodeURIComponent(authorId),
+                                authorPhoto,
+                              )
+                            : null,
+                          fit: "cover",
+                          imageMounted: Message.MountedAuthorAvatar(),
+                        },
+                        h,
+                      ),
                 timestamp: h.time(
                   [h.Datetime(date.toISOString())],
                   [timestamp.format(date)],
@@ -876,7 +890,7 @@ const chatMessages = (
                 content: h.div(
                   [],
                   [
-                    authorId === projectChatAssistantId
+                    isAssistant
                       ? assistantReply(body, h)
                       : plainMessage(body, h),
                     revision ? revisionLabel(revision, h) : h.empty,
@@ -901,7 +915,7 @@ const revisionLabel = (
     [branch, " · ", h.code([h.Title(commit)], [commit.slice(0, 12)])],
   );
 
-const projectTurn = (model: Model, h: HtmlBuilder<Message>) => {
+const projectTurn = (id: string, model: Model, h: HtmlBuilder<Message>) => {
   const turn = model.project?.turn;
   if (!turn || turn.status === "completed") return h.empty;
   const labels = {
@@ -940,7 +954,15 @@ const projectTurn = (model: Model, h: HtmlBuilder<Message>) => {
         ],
       ),
       turn.reply && (turn.status === "active" || turn.status === "stopping")
-        ? h.div([], [h.strong([], ["Oru"]), assistantReply(turn.reply, h)])
+        ? message(
+            {
+              author: "Oru",
+              avatar: oruAvatar(id, turn.sequence + 1, h),
+              timestamp: h.empty,
+              content: assistantReply(turn.reply, h),
+            },
+            h,
+          )
         : h.empty,
     ],
   );
@@ -979,7 +1001,7 @@ const chatHistory = (
             h,
           )
         : chatMessages(id, accountId, model.messages, h),
-      projectTurn(model, h),
+      projectTurn(id, model, h),
     ],
   );
 

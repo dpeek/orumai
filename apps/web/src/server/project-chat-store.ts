@@ -43,6 +43,22 @@ export const canReadProjectChat = async (
   return !!project && !!runnerRepositoryName(project.repositoryUrl);
 };
 
+export const canReadProjectAuthorPhoto = async (
+  db: D1Database,
+  id: string,
+  account: string,
+  key: string,
+) =>
+  (await canReadProjectChat(db, id, account)) &&
+  (await db
+    .prepare(
+      `SELECT 1 FROM people
+      WHERE account_id = ?2 AND photo = ?3
+        AND EXISTS (SELECT 1 FROM project_chat_turns WHERE project_id = ?1 AND body <> '')`,
+    )
+    .bind(id, account, key)
+    .first()) !== null;
+
 export const nextProjectChat = async (
   db: D1Database,
   account: string,
@@ -150,12 +166,18 @@ export const readProjectHistory = async (
     db
       .prepare(
         `WITH messages AS (
-      SELECT sequence, ?2 AS authorId, NULL AS authorName, body, sent_at AS sentAt,
-        NULL AS branch, NULL AS "commit" FROM project_chat_turns WHERE project_id = ?1 AND body <> ''
+      SELECT t.sequence, ?2 AS authorId, p.name AS authorName, p.photo AS authorPhoto,
+        (SELECT value FROM oneapp_auth_identifiers
+         WHERE subject_id = ?2 AND namespace = 'email' AND active = 1
+         ORDER BY value LIMIT 1) AS authorEmail,
+        t.body, t.sent_at AS sentAt, NULL AS branch, NULL AS "commit"
+      FROM project_chat_turns t LEFT JOIN people p ON p.account_id = ?2
+      WHERE t.project_id = ?1 AND t.body <> ''
       UNION ALL
-      SELECT sequence + 1, ?5, 'Oru', reply, replied_at, branch, commit_sha
+      SELECT sequence + 1, ?5, 'Oru', NULL, NULL,
+        reply, replied_at, branch, commit_sha
       FROM project_chat_turns WHERE project_id = ?1 AND status = 'completed' AND body <> ''
-    ) SELECT *, NULL AS authorEmail FROM messages
+    ) SELECT * FROM messages
     WHERE EXISTS (${projectOwnership}) AND ${ascending ? "sequence > ?3" : "(?3 IS NULL OR sequence < ?3)"}
     ORDER BY sequence ${ascending ? "ASC" : "DESC"} LIMIT ?4`,
       )

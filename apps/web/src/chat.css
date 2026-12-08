@@ -252,7 +252,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  padding-block: 0.5rem;
 }
 
 .chat-project-status {
@@ -260,6 +260,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem;
+  padding-inline: 0.75rem;
 }
 
 .chat-revision {

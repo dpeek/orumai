@@ -42,6 +42,7 @@ import {
   projectChatEventsApi,
 } from "../project-chat-contract.ts";
 import {
+  canReadProjectAuthorPhoto,
   canReadProjectChat,
   changeProjectChat,
   claimProjectChat,
@@ -587,6 +588,11 @@ export const chatRoutes = (
     )
       return yield* authorPhotoNotFound();
     const image = yield* Effect.tryPromise(async () => {
+      if (Schema.is(ProjectChatId)(conversationId))
+        return authorId === accountId &&
+          (await canReadProjectAuthorPhoto(db, conversationId, accountId, key))
+          ? photos.get(key)
+          : null;
       const permitted = await db
         .prepare(
           `
