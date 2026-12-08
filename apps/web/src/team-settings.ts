@@ -17,6 +17,7 @@ import { settingsSectionPath, teamSettingsPath } from "./settings-route.ts";
 import {
   acceptTeamInvitationApi,
   CreateTeam,
+  RenameTeam,
   teamApi,
   TeamDetail,
   TeamId,
@@ -30,6 +31,7 @@ import {
 
 const Action = defineMessageUnion({
   Create: { name: Schema.String },
+  Rename: { teamId: TeamId, name: Schema.String },
   Invite: { teamId: TeamId, email: Schema.String },
   Accept: { invitationId: TeamId },
   Remove: { teamId: TeamId, accountId: Schema.String },
@@ -47,6 +49,12 @@ export const Model = Schema.Struct({
   value: Schema.String,
   error: Schema.NullOr(Schema.String),
   inviteEmailError: Schema.NullOr(Schema.String),
+  rename: Schema.NullOr(
+    Schema.Struct({
+      value: Schema.String,
+      error: Schema.NullOr(Schema.String),
+    }),
+  ),
   status: Schema.NullOr(Schema.String),
   removing: Schema.NullOr(Member),
   dialog: Dialog.Model,
@@ -60,6 +68,7 @@ export const initial: Model = {
   value: "",
   error: null,
   inviteEmailError: null,
+  rename: null,
   status: null,
   removing: null,
   dialog: Dialog.init({ id: "remove-team-member" }),
@@ -70,6 +79,10 @@ export const Message = defineMessageUnion({
   Left: {},
   Changed: { value: Schema.String },
   Submitted: {},
+  RequestedRename: {},
+  ChangedName: { value: Schema.String },
+  SubmittedName: {},
+  CancelledRename: {},
   Accepted: { invitationId: TeamId },
   RequestedRemove: { accountId: Schema.String },
   ConfirmedRemove: {},
@@ -77,6 +90,7 @@ export const Message = defineMessageUnion({
   Loaded: { request: TeamId, data: ViewData },
   Saved: { request: TeamId, action: Action },
   Failed: { request: TeamId, error: Schema.String, loading: Schema.Boolean },
+  RenameFailed: { request: TeamId, error: Schema.String },
   InviteRecipientUnavailable: {
     request: TeamId,
     email: Schema.String,
@@ -129,17 +143,39 @@ const load = Command.define("LoadTeams", {
 
 const save = Command.define("SaveTeamSettings", {
   args: { request: TeamId, action: Action },
-  messages: [Message.Saved, Message.Failed, Message.InviteRecipientUnavailable],
-  execute: ({ request, action }) =>
-    Effect.tryPromise(async (signal) => {
-      const [url, body] = Action.match<readonly [string, object?]>(action, {
-        Create: ({ name }) => [teamsApi, { name }],
-        Invite: ({ teamId, email }) => [teamInvitationsApi(teamId), { email }],
-        Accept: ({ invitationId }) => [acceptTeamInvitationApi(invitationId)],
-        Remove: ({ teamId, accountId }) => [teamMemberApi(teamId, accountId)],
+  messages: [
+    Message.Saved,
+    Message.Failed,
+    Message.RenameFailed,
+    Message.InviteRecipientUnavailable,
+  ],
+  execute: ({ request, action }) => {
+    const failure = (error: string) =>
+      action._tag === "Rename"
+        ? Message.RenameFailed({ request, error })
+        : Message.Failed({ request, loading: false, error });
+    return Effect.tryPromise(async (signal) => {
+      const [url, method, body] = Action.match<
+        readonly [string, string, object?]
+      >(action, {
+        Create: ({ name }) => [teamsApi, "POST", { name }],
+        Rename: ({ teamId, name }) => [teamApi(teamId), "PATCH", { name }],
+        Invite: ({ teamId, email }) => [
+          teamInvitationsApi(teamId),
+          "POST",
+          { email },
+        ],
+        Accept: ({ invitationId }) => [
+          acceptTeamInvitationApi(invitationId),
+          "POST",
+        ],
+        Remove: ({ teamId, accountId }) => [
+          teamMemberApi(teamId, accountId),
+          "DELETE",
+        ],
       });
       const response = await fetch(url, {
-        method: action._tag === "Remove" ? "DELETE" : "POST",
+        method,
         headers: {
           "x-effect-auth-csrf": "1",
           ...(body ? { "content-type": "application/json" } : {}),
@@ -161,11 +197,20 @@ const save = Command.define("SaveTeamSettings", {
           email: action.email,
           error,
         });
-      return Message.Failed({ request, loading: false, error });
-    }).pipe(
-      Effect.orElseSucceed(() =>
-        Message.Failed({ request, error: failed, loading: false }),
-      ),
+      return failure(error);
+    }).pipe(Effect.orElseSucceed(() => failure(failed)));
+  },
+});
+
+const renameInputId = "team-rename-name";
+const editNameButtonId = "team-edit-name";
+const focusRename = Command.define("FocusTeamRename", {
+  args: { id: Schema.String },
+  messages: [Message.Focused],
+  execute: ({ id }) =>
+    focus(`#${id}`, { preventScroll: true }).pipe(
+      Effect.ignore,
+      Effect.as(Message.Focused()),
     ),
 });
 
@@ -208,6 +253,7 @@ const submit = (
 
 const statusFor = {
   Create: "Team created.",
+  Rename: "Team renamed.",
   Invite: "Invitation sent.",
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
@@ -251,6 +297,52 @@ export const update = (
         return { model: { ...model, error: "Enter a team name." } };
       return submit(model, Action.Create(value.value));
     },
+    RequestedRename: () =>
+      model.request || model.removing || detail?.role !== "owner"
+        ? { model }
+        : {
+            model: {
+              ...model,
+              rename: { value: detail.name, error: null },
+              status: null,
+            },
+            commands: [focusRename({ id: renameInputId })],
+          },
+    ChangedName: ({ value }) =>
+      model.rename && !model.request
+        ? { model: { ...model, rename: { value, error: null } } }
+        : { model },
+    SubmittedName: () => {
+      if (
+        model.request ||
+        model.removing ||
+        !model.rename ||
+        detail?.role !== "owner"
+      )
+        return { model };
+      const name = Schema.decodeUnknownOption(RenameTeam)({
+        name: model.rename.value,
+      });
+      if (Option.isNone(name))
+        return {
+          model: {
+            ...model,
+            rename: { ...model.rename, error: "Enter a team name." },
+          },
+          commands: [focusRename({ id: renameInputId })],
+        };
+      return submit(
+        { ...model, rename: { ...model.rename, error: null } },
+        Action.Rename({ teamId: detail.id, ...name.value }),
+      );
+    },
+    CancelledRename: () =>
+      model.request
+        ? { model }
+        : {
+            model: { ...model, rename: null },
+            commands: [focusRename({ id: editNameButtonId })],
+          },
     Accepted: ({ invitationId }) =>
       model.request ||
       !model.data ||
@@ -316,6 +408,13 @@ export const update = (
         request: null,
       },
     }),
+    RenameFailed: ({ error }) => ({
+      model: {
+        ...model,
+        request: null,
+        rename: model.rename && { ...model.rename, error },
+      },
+    }),
     InviteRecipientUnavailable: ({ email, error }) => ({
       model: {
         ...model,
@@ -324,6 +423,17 @@ export const update = (
       },
     }),
     Saved: ({ action }) => {
+      if (action._tag === "Rename" && detail)
+        return {
+          model: {
+            ...model,
+            data: { ...detail, name: action.name },
+            request: null,
+            rename: null,
+            status: statusFor.Rename,
+          },
+          commands: [focusRename({ id: editNameButtonId })],
+        };
       const next: Model = {
         ...model,
         request: null,
@@ -524,6 +634,72 @@ const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
     h,
   );
 
+const renameForm = (
+  draft: NonNullable<Model["rename"]>,
+  busy: boolean,
+  h: HtmlBuilder<Message>,
+) => {
+  const errorId = "team-rename-error";
+  return h.form(
+    [
+      h.Class("settings-section"),
+      h.Novalidate(true),
+      h.OnSubmit(Message.SubmittedName()),
+    ],
+    [
+      field(
+        "Team name",
+        input(
+          [
+            h.Id(renameInputId),
+            h.Autocomplete("off"),
+            h.Maxlength(teamNameLimit),
+            h.Required(true),
+            h.Readonly(busy),
+            h.Value(draft.value),
+            h.OnInput((value) => Message.ChangedName({ value })),
+            ...(draft.error ? [h.AriaDescribedBy(errorId)] : []),
+          ],
+          h,
+        ),
+        h,
+      ),
+      alert(
+        {
+          message: draft.error,
+          severity: "error",
+          announcement: "alert",
+          messageId: errorId,
+        },
+        h,
+      ),
+      h.div(
+        [h.Class("settings-team-name-actions")],
+        [
+          button(
+            {
+              type: "submit",
+              disabled: busy,
+              focusableWhenDisabled: true,
+              children: ["Save name"],
+            },
+            h,
+          ),
+          button(
+            {
+              variant: "outline",
+              disabled: busy,
+              onClick: Message.CancelledRename(),
+              children: ["Cancel"],
+            },
+            h,
+          ),
+        ],
+      ),
+    ],
+  );
+};
+
 const teamDetailView = (
   data: typeof TeamDetail.Type,
   model: Model,
@@ -542,6 +718,26 @@ const teamDetailView = (
             : "You’re a member of this team.",
         ],
       ),
+      data.role === "owner"
+        ? model.rename
+          ? renameForm(model.rename, model.request !== null, h)
+          : h.div(
+              [],
+              [
+                button(
+                  {
+                    variant: "outline",
+                    size: "sm",
+                    attributes: [h.Id(editNameButtonId)],
+                    disabled: model.request !== null,
+                    onClick: Message.RequestedRename(),
+                    children: ["Edit name"],
+                  },
+                  h,
+                ),
+              ],
+            )
+        : h.empty,
     ],
   ),
   ...(data.role === "owner"

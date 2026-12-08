@@ -12,11 +12,13 @@ export const teamMemberApi = (teamId: string, accountId: string) =>
 
 export const TeamId = Schema.String.check(Schema.isUUID(4));
 export const teamNameLimit = 100;
-export const CreateTeam = Schema.Struct({
+const TeamNameInput = Schema.Struct({
   name: Schema.Trim.pipe(
     Schema.check(Schema.isMinLength(1), Schema.isMaxLength(teamNameLimit)),
   ),
 });
+export const CreateTeam = TeamNameInput;
+export const RenameTeam = TeamNameInput;
 export const InviteTeamMember = InviteAccount;
 export const teamInviteRecipientUnavailable =
   "team-invite-recipient-unavailable";

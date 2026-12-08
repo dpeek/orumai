@@ -5,6 +5,7 @@ import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
   invitationsPath,
   redeemInvitationPath,
+  usersPath,
 } from "../account-invitation-contract.ts";
 import {
   chatAuthorPhotoApi,
@@ -35,7 +36,122 @@ import {
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
-import { email, password, setupWorker } from "./worker-test-fixture.ts";
+import {
+  email,
+  password,
+  pilotPassword,
+  setupWorker,
+} from "./worker-test-fixture.ts";
+
+it("lets a regular team owner rename a team without changing its memberships or invitations", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, request, signIn, cookies, origin } = await setupWorker(sqlite);
+  const admin = cookies(await signIn(password));
+  const regularAccount = async (email: string) => {
+    vi.stubGlobal("fetch", async () => new Response(""));
+    try {
+      const response = await call(
+        usersPath,
+        { email, newPassword: pilotPassword },
+        admin,
+      );
+      expect(response.status).toBe(204);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const session = cookies(await signIn(pilotPassword, email));
+    expect(session).toBeTruthy();
+    return { email, session };
+  };
+  const owner = await regularAccount("team-owner@example.net");
+  const member = await regularAccount("team-member@example.net");
+  const invitee = await regularAccount("team-invitee@example.net");
+  const list = async (session: string): Promise<typeof TeamList.Type> => {
+    const response = await call(teamsApi, undefined, session);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  expect(
+    (await call(teamsApi, { name: "Original" }, owner.session)).status,
+  ).toBe(201);
+  const [team] = (await list(owner.session)).teams;
+  expect(team).toMatchObject({ name: "Original", role: "owner" });
+  const path = teamApi(team!.id);
+  const invite = (email: string) =>
+    call(teamInvitationsApi(team!.id), { email }, owner.session);
+  const accept = (id: string, session: string) =>
+    call(acceptTeamInvitationApi(id), {}, session);
+
+  expect((await invite(member.email)).status).toBe(201);
+  const [memberInvitation] = (await list(member.session)).invitations;
+  expect((await accept(memberInvitation!.id, member.session)).status).toBe(204);
+  expect((await invite(invitee.email)).status).toBe(201);
+  const [pendingInvitation] = (await list(invitee.session)).invitations;
+  expect(pendingInvitation).toMatchObject({ name: "Original" });
+
+  const rename = (name: string, cookie: string, requestOrigin = origin) =>
+    request(path, {
+      method: "PATCH",
+      headers: {
+        cookie,
+        origin: requestOrigin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify({ name }),
+    });
+  for (const session of [invitee.session, admin]) {
+    const detail = await call(path, undefined, session);
+    const response = await rename("Forbidden", session);
+    expect(response.status).toBe(404);
+    expect(response.status).toBe(detail.status);
+    expect(await response.json()).toEqual(await detail.json());
+  }
+  const denied = await rename("Forbidden", member.session);
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({
+    error: "Only the team owner can rename this team.",
+  });
+  expect(
+    (await rename("Cross-origin", owner.session, "https://other.example"))
+      .status,
+  ).toBe(403);
+  for (const name of ["", "  ", "x".repeat(101)]) {
+    const response = await rename(name, owner.session);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Enter a team name." });
+  }
+  expect((await list(owner.session)).teams).toEqual([team]);
+
+  expect((await rename("  Renamed team  ", owner.session)).status).toBe(204);
+  const renamedTeam = { ...team, name: "Renamed team" };
+  const renamedMembership = { ...renamedTeam, role: "member" };
+  expect((await list(owner.session)).teams).toEqual([renamedTeam]);
+  expect(
+    await (await call(path, undefined, owner.session)).json(),
+  ).toMatchObject({
+    ...renamedTeam,
+    members: [
+      { email: owner.email, role: "owner" },
+      { email: member.email, role: "member" },
+    ],
+    invitations: [{ id: pendingInvitation!.id, email: invitee.email }],
+  });
+  expect((await list(member.session)).teams).toEqual([renamedMembership]);
+  expect(
+    await (await call(path, undefined, member.session)).json(),
+  ).toMatchObject(renamedMembership);
+  expect((await list(invitee.session)).invitations).toEqual([
+    { id: pendingInvitation!.id, name: renamedTeam.name },
+  ]);
+  expect((await accept(pendingInvitation!.id, invitee.session)).status).toBe(
+    204,
+  );
+  expect(await list(invitee.session)).toEqual({
+    teams: [renamedMembership],
+    invitations: [],
+  });
+}, 15_000);
 
 it("scopes invitations and team ownership to each account and preserves private records after removal", async () => {
   using sqlite = new Database(":memory:");

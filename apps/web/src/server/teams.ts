@@ -5,6 +5,7 @@ import {
   acceptTeamInvitationApi,
   CreateTeam,
   InviteTeamMember,
+  RenameTeam,
   teamApi,
   TeamDetail,
   TeamId,
@@ -180,6 +181,29 @@ export const teamRoutes = (
     );
   });
 
+  const rename = Effect.gen(function* () {
+    const accountId = yield* sessionAccount;
+    const { teamId } = yield* HttpRouter.params;
+    if (!Schema.is(TeamId)(teamId)) return yield* teamNotFound();
+    const team = yield* findTeam(teamId, accountId);
+    if (!team) return yield* teamNotFound();
+    if (team.role !== "owner")
+      return yield* jsonError(403, "Only the team owner can rename this team.");
+    const body = yield* readBody(RenameTeam);
+    if (body._tag === "None")
+      return yield* jsonError(400, "Enter a team name.");
+    const { results } = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          "UPDATE teams SET name = ? WHERE id = ? AND owner_id = ? RETURNING id",
+        )
+        .bind(body.value.name, teamId, accountId)
+        .all(),
+    );
+    if (!results.length) return yield* teamNotFound();
+    return noContent();
+  });
+
   const invite = Effect.gen(function* () {
     const accountId = yield* sessionAccount;
     const { teamId } = yield* HttpRouter.params;
@@ -294,6 +318,7 @@ export const teamRoutes = (
     HttpRouter.add("GET", teamsApi, handle(list)),
     HttpRouter.add("POST", teamsApi, handle(http.protect(create))),
     HttpRouter.add("GET", teamApi(":teamId"), handle(detail)),
+    HttpRouter.add("PATCH", teamApi(":teamId"), handle(http.protect(rename))),
     HttpRouter.add(
       "POST",
       teamInvitationsApi(":teamId"),
