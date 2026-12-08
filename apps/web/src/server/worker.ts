@@ -594,10 +594,12 @@ export default {
       );
 
     if (path === replicaProbePath) {
+      const { REPLICA_PROBE_KEY: key, RELEASE_SHA: sha } = env;
       if (
         request.method !== "POST" ||
-        !env.RELEASE_SHA ||
-        !(await verifyReplicaProbe(request, env.AUTH_SECRET, env.RELEASE_SHA))
+        !key ||
+        !sha ||
+        !(await verifyReplicaProbe(request, key, sha))
       )
         return new Response(null, { status: 404, headers: privateHeaders });
       const health = await Promise.all([

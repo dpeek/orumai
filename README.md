@@ -341,6 +341,9 @@ format. For an incompatible projection, increase its `storageVersion` and
 name starts with fresh SQLite storage and seeds from D1. Production release
 checks the candidate against the live replica formats before applying and
 requires Tasks and Files WebSocket snapshots after the new SHA goes live.
+The release script generates a signing key for each release and supplies it to
+the Worker and the snapshot check. The probe requires no app authentication
+secret in its release configuration.
 
 Use the same authentication wrapper for Alchemy maintenance commands:
 

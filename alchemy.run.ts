@@ -105,6 +105,9 @@ export const Web = Cloudflare.Worker(
     const externalAuthSecrets = yield* Config.Boolean(
       "ONEAPP_EXTERNAL_AUTH_SECRETS",
     ).pipe(Config.withDefault(false));
+    const replicaProbeKey = yield* Config.option(
+      Config.Redacted("ORUMAI_REPLICA_PROBE_KEY"),
+    );
     const accountEmailDomain = production ? orumaiMailDomain : hostname;
     const accountEmailZone = production
       ? (yield* resolveSendingZone("ResolveAccountSendingZone", {
@@ -218,6 +221,9 @@ export const Web = Cloudflare.Worker(
         RELEASE_SHA: Config.String("ORUMAI_RELEASE_SHA").pipe(
           Config.withDefault(""),
         ),
+        ...(Option.isSome(replicaProbeKey)
+          ? { REPLICA_PROBE_KEY: replicaProbeKey.value }
+          : {}),
         VERSION_METADATA: Cloudflare.Workers.VersionMetadata(),
         PUSH_PUBLIC_KEY: Config.String("PUSH_PUBLIC_KEY").pipe(
           Config.withDefault(""),
@@ -301,10 +307,11 @@ export const Web = Cloudflare.Worker(
 
 export type WorkerEnv = Omit<
   Cloudflare.InferEnv<typeof Web>,
-  "AUTH_SECRET" | "MCP_OAUTH_SECRET"
+  "AUTH_SECRET" | "MCP_OAUTH_SECRET" | "REPLICA_PROBE_KEY"
 > & {
   AUTH_SECRET: string;
   MCP_OAUTH_SECRET: string;
+  REPLICA_PROBE_KEY?: string;
 };
 
 export default Alchemy.Stack(

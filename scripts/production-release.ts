@@ -1,17 +1,10 @@
 import { defaultServerUrl } from "@orumai/core";
 import { Schema } from "effect";
-import {
-  access,
-  mkdtemp,
-  open,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { access, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { parseEnv } from "node:util";
 import { replicaFormats } from "../apps/web/src/replica-formats.ts";
 import {
   ReplicaFormats,
@@ -46,9 +39,14 @@ const unchangedDurableObjects = Schema.fromJsonString(
 export function rejectedWorkerUpload(output: string) {
   const lines = output.split("\n");
   const plans = lines.filter((line) => line.startsWith("INFO: Plan: "));
+  const probeKeyChanges = lines.filter((line) =>
+    /^INFO: \[Web\/REPLICA_PROBE_KEY\] (create|update)$/.test(line),
+  );
+  const bindingCount = 1 + probeKeyChanges.length;
   if (
     plans.length !== 1 ||
-    plans[0] !== "INFO: Plan: 1 to update, 1 binding changes" ||
+    probeKeyChanges.length > 1 ||
+    plans[0] !== `INFO: Plan: 1 to update, ${bindingCount} binding changes` ||
     !lines.includes("INFO: [Database] noop") ||
     !lines.includes("INFO: [Web] update") ||
     !lines.includes("INFO: [Web/RELEASE_SHA] update")
@@ -61,7 +59,8 @@ export function rejectedWorkerUpload(output: string) {
       resource[1] !== "Web" &&
       resource[2] !== "noop" &&
       resource[2] !== "skipped" &&
-      line !== "INFO: [Web/RELEASE_SHA] update"
+      line !== "INFO: [Web/RELEASE_SHA] update" &&
+      !probeKeyChanges.includes(line)
     )
       return false;
   }
@@ -225,7 +224,7 @@ export async function deployProduction(options: {
     const checksReplicas = await Bun.file(
       join(checkout, "apps/web/src/replica-formats.ts"),
     ).exists();
-    let replicaProbeSecret: string | undefined;
+    let replicaProbeKey: string | undefined;
     if (checksReplicas) {
       await verifyReplicaReview(checkout);
       if (!baseline)
@@ -235,13 +234,7 @@ export async function deployProduction(options: {
       const rebuilds = replicaRebuilds(replicaFormats, baseline.replicaFormats);
       if (rebuilds.length)
         console.log(`Rebuild replicas from D1: ${rebuilds.join(", ")}`);
-      replicaProbeSecret = parseEnv(
-        await readFile(envFile, "utf8"),
-      ).AUTH_SECRET;
-      if (!replicaProbeSecret)
-        throw new Error(
-          "Set AUTH_SECRET in the production deploy configuration for the replica check.",
-        );
+      replicaProbeKey = randomBytes(32).toString("base64url");
     }
     if ((await readBase()) !== sha)
       throw new Error(
@@ -280,6 +273,7 @@ export async function deployProduction(options: {
                 CI: "true",
                 ALCHEMY_HOME: join(source, ".alchemy"),
                 ORUMAI_RELEASE_SHA: sha,
+                ORUMAI_REPLICA_PROBE_KEY: replicaProbeKey,
               },
               stdin: "ignore",
               stdout: log.fd,
@@ -354,12 +348,12 @@ export async function deployProduction(options: {
     applied = true;
     diagnostic = undefined;
     const versionId = await waitForHealth(sha, signal);
-    if (replicaProbeSecret) {
+    if (replicaProbeKey) {
       try {
         await verifyLiveReplicaSockets(
           defaultServerUrl,
           sha,
-          replicaProbeSecret,
+          replicaProbeKey,
           signal,
         );
         console.log(

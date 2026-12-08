@@ -32,8 +32,18 @@ const report = [
 
 it("requires a release-only plan, empty migrations and a definitive upload refusal", () => {
   expect(rejectedWorkerUpload(report)).toBe(true);
+  for (const change of ["create", "update"]) {
+    const withProbeKey = report
+      .replace("1 binding changes", "2 binding changes")
+      .replace(
+        "INFO: [Web/RELEASE_SHA] update",
+        `INFO: [Web/RELEASE_SHA] update\nINFO: [Web/REPLICA_PROBE_KEY] ${change}`,
+      );
+    expect(rejectedWorkerUpload(withProbeKey)).toBe(true);
+  }
   for (const ambiguous of [
     report.replace("1 to update", "2 to update"),
+    report.replace("1 binding changes", "2 binding changes"),
     report.replace("[Database] noop", "[Database] updating"),
     report.replace(
       "INFO: [Web] updating",

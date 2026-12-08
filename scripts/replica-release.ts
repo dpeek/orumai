@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import {
   replicaFormats,
@@ -113,14 +114,25 @@ export const verifyLiveReplicaSockets = async (
   secret: string,
   signal: AbortSignal,
 ) => {
-  const response = await fetch(new URL(replicaProbePath, origin), {
-    method: "POST",
-    redirect: "error",
-    headers: { [replicaProbeHeader]: await signReplicaProbe(secret, sha) },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-  });
-  const health = await response.json().catch(() => undefined);
-  if (!response.ok || health?.tasks !== true || health?.files !== true) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const response = await fetch(new URL(replicaProbePath, origin), {
+      method: "POST",
+      redirect: "error",
+      headers: { [replicaProbeHeader]: await signReplicaProbe(secret, sha) },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    });
+    if (response.status === 404) {
+      // The probe may reach an older Worker while the new release propagates.
+      await response.body?.cancel();
+      if (attempt === 4)
+        throw new Error(
+          "Production did not accept the replica release proof (HTTP 404).",
+        );
+      await setTimeout(2_000, undefined, { signal });
+      continue;
+    }
+    const health = await response.json().catch(() => undefined);
+    if (response.ok && health?.tasks === true && health?.files === true) return;
     const failed = [
       ...(health?.tasks === true ? [] : ["Tasks"]),
       ...(health?.files === true ? [] : ["Files"]),
