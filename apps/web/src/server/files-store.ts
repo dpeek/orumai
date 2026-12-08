@@ -1,4 +1,7 @@
-import { withAccountObjectWrite } from "./account-object-writes.ts";
+import {
+  putImmutableFileObject,
+  withAccountObjectWrite,
+} from "./account-object-writes.ts";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import {
   fileImageKey,
@@ -291,11 +294,13 @@ const reserveObject = async (
     .bind(key, account, id, kind, now + objectLifetime)
     .run();
   if (!reserved.meta.changes) return false;
-  const stored = await withAccountObjectWrite(db, account, "file", key, () =>
-    bucket.put(key, bytes, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      httpMetadata: { contentType: mediaType },
-    }),
+  const stored = await putImmutableFileObject(
+    db,
+    bucket,
+    account,
+    key,
+    bytes,
+    mediaType,
   );
   if (!stored) throw new Error("Could not reserve a document object.");
   return true;

@@ -19,6 +19,7 @@ import {
   FirstDirectMessageResult,
   PostChatMessage,
   PostFirstDirectMessage,
+  PostProjectChatMessage,
   RenameChatChannel,
   chatAuthorPhotoApi,
   chatCandidatesApi,
@@ -37,9 +38,13 @@ import {
   ProjectChatBatch,
   ProjectChatClaimInput,
   ProjectChatId,
+  ProjectChatImageLease,
   projectChatActionApi,
   projectChatClaimApi,
   projectChatEventsApi,
+  projectChatImageApi,
+  projectChatRunnerImageApi,
+  projectChatStageImageApi,
 } from "../project-chat-contract.ts";
 import {
   canReadProjectAuthorPhoto,
@@ -54,8 +59,16 @@ import {
 } from "./project-chat-store.ts";
 import { requireCliScope } from "./cli-tokens.ts";
 import { PersonId } from "../people-contract.ts";
-import { jsonError, privateHeaders } from "./api-response.ts";
+import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { AppAuth, type authHttp } from "./auth.ts";
+import { fileNameHeader } from "../files-contract.ts";
+import { invalidImage } from "../image-upload.ts";
+import { ItemId } from "../items-contract.ts";
+import { readImageUpload } from "./image-upload.ts";
+import {
+  readProjectChatImage,
+  stageProjectChatImage,
+} from "./project-chat-images.ts";
 
 export const conversationAccounts = async (
   db: D1Database,
@@ -88,6 +101,21 @@ const pageSize = 50;
 const channelNotFound = () => jsonError(404, "Channel not found.");
 const conversationNotFound = () => jsonError(404, "Conversation not found.");
 const authorPhotoNotFound = () => jsonError(404, "Author photo not found.");
+const screenshotNotFound = () => jsonError(404, "Screenshot not found.");
+const screenshotResponse = ({
+  object,
+  mediaType,
+}: NonNullable<Awaited<ReturnType<typeof readProjectChatImage>>>) =>
+  HttpServerResponse.fromWeb(
+    new Response(object.body as unknown as ReadableStream<Uint8Array>, {
+      headers: {
+        ...privateHeaders,
+        "content-type": mediaType,
+        "content-length": String(object.size),
+        "x-content-type-options": "nosniff",
+      },
+    }),
+  );
 const noContent = () =>
   HttpServerResponse.empty({ status: 204, headers: privateHeaders });
 const readBody = <A>(schema: Schema.Decoder<A>, maxKiB = 4) =>
@@ -163,7 +191,8 @@ export const chatRoutes = (
   {
     DB: db,
     PROFILE_PHOTOS: photos,
-  }: { DB: D1Database; PROFILE_PHOTOS: WorkerEnv["PROFILE_PHOTOS"] },
+    FILE_UPLOADS: files,
+  }: { DB: D1Database } & Pick<WorkerEnv, "PROFILE_PHOTOS" | "FILE_UPLOADS">,
   notifyConversation: (conversationId: string) => void,
   notifyMemberships: (accountId: string) => void,
   notifyProject?: (id: string, wakeRunner: boolean) => void,
@@ -625,16 +654,24 @@ export const chatRoutes = (
     const { accountId, conversationId } = yield* conversationParams;
     if (!Schema.is(ChatConversationId)(conversationId))
       return yield* conversationNotFound();
-    const input = yield* readBody(PostChatMessage, 32);
-    if (input._tag === "None")
-      return yield* jsonError(400, "Enter a valid message.");
     if (Schema.is(ProjectChatId)(conversationId)) {
+      const input = yield* readBody(PostProjectChatMessage, 32);
+      if (input._tag === "None")
+        return yield* jsonError(
+          400,
+          "Enter a valid message or attach a screenshot.",
+        );
       const result = yield* Effect.tryPromise(async () =>
         (await canReadProjectChat(db, conversationId, accountId))
           ? postProjectMessage(db, conversationId, accountId, input.value)
           : null,
       );
       if (!result) return yield* conversationNotFound();
+      if (result === "images")
+        return yield* jsonError(
+          422,
+          "A screenshot is unavailable. Try sending again.",
+        );
       if (result === "busy")
         return yield* jsonError(
           409,
@@ -646,6 +683,9 @@ export const chatRoutes = (
         headers: privateHeaders,
       });
     }
+    const input = yield* readBody(PostChatMessage, 32);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Enter a valid message.");
     const { results } = yield* Effect.tryPromise(() =>
       writeMessage(db, { conversationId }, accountId, input.value).all(),
     );
@@ -660,6 +700,92 @@ export const chatRoutes = (
       status: results.length ? 201 : 204,
       headers: privateHeaders,
     });
+  });
+
+  const projectStageImage = Effect.gen(function* () {
+    const { conversationId, accountId } = yield* conversationParams;
+    const { requestId, imageId } = yield* HttpRouter.params;
+    if (
+      !Schema.is(ProjectChatId)(conversationId) ||
+      !Schema.is(ItemId)(requestId) ||
+      !Schema.is(ItemId)(imageId) ||
+      !(yield* Effect.tryPromise(() =>
+        canReadProjectChat(db, conversationId, accountId),
+      ))
+    )
+      return yield* screenshotNotFound();
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const name = readFileName(request.headers[fileNameHeader]);
+    if (!name)
+      return yield* jsonError(400, "Rename the screenshot and try again.");
+    const image = yield* readImageUpload;
+    if (image === "tooLarge") return yield* jsonError(413, invalidImage);
+    if (image === "unsupported") return yield* jsonError(415, invalidImage);
+    const result = yield* Effect.tryPromise(() =>
+      stageProjectChatImage(
+        db,
+        files,
+        accountId,
+        conversationId,
+        requestId,
+        imageId,
+        name,
+        image,
+      ),
+    );
+    if (result === "conflict")
+      return yield* jsonError(409, "Screenshot ID already in use.");
+    return result === "saved" ? noContent() : yield* screenshotNotFound();
+  });
+
+  const projectImage = Effect.gen(function* () {
+    const { conversationId, accountId } = yield* conversationParams;
+    const { sequence, imageId } = yield* HttpRouter.params;
+    if (
+      !Schema.is(ProjectChatId)(conversationId) ||
+      !Schema.is(ItemId)(imageId) ||
+      !sequence ||
+      !cursorValue(sequence)
+    )
+      return yield* screenshotNotFound();
+    const image = yield* Effect.tryPromise(async () =>
+      (await canReadProjectChat(db, conversationId, accountId))
+        ? readProjectChatImage(
+            db,
+            files,
+            accountId,
+            conversationId,
+            Number(sequence),
+            imageId,
+          )
+        : null,
+    );
+    return image ? screenshotResponse(image) : yield* screenshotNotFound();
+  });
+
+  const runnerImage = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const { projectId, imageId } = yield* HttpRouter.params;
+    if (!Schema.is(ProjectChatId)(projectId) || !Schema.is(ItemId)(imageId))
+      return yield* screenshotNotFound();
+    const input = yield* readBody(ProjectChatImageLease);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Invalid screenshot lease.");
+    const { sequence, leaseId } = input.value;
+    const image = yield* Effect.tryPromise(async () =>
+      (await canReadProjectChat(db, projectId, token.ownerId))
+        ? readProjectChatImage(
+            db,
+            files,
+            token.ownerId,
+            projectId,
+            sequence,
+            imageId,
+            { leaseId, tokenId: token.id },
+          )
+        : null,
+    );
+    return image ? screenshotResponse(image) : yield* screenshotNotFound();
   });
 
   const projectAction = Effect.gen(function* () {
@@ -688,15 +814,27 @@ export const chatRoutes = (
     const input = yield* readBody(ProjectChatClaimInput);
     if (input._tag === "None")
       return yield* jsonError(400, "Invalid project ID.");
+    const supportsImages = input.value.supportsImages ?? false;
     const projectId =
       input.value.projectId ??
       (yield* Effect.tryPromise(() =>
-        nextProjectChat(db, token.ownerId, input.value.skip ?? []),
+        nextProjectChat(
+          db,
+          token.ownerId,
+          input.value.skip ?? [],
+          supportsImages,
+        ),
       ));
     if (!projectId) return noContent();
     const claim = yield* Effect.tryPromise(async () =>
       (await canReadProjectChat(db, projectId, token.ownerId))
-        ? claimProjectChat(db, projectId, token.ownerId, token.id)
+        ? claimProjectChat(
+            db,
+            projectId,
+            token.ownerId,
+            token.id,
+            supportsImages,
+          )
         : null,
     );
     if (!claim) return noContent();
@@ -722,6 +860,21 @@ export const chatRoutes = (
   });
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "PUT",
+      projectChatStageImageApi(":conversationId", ":requestId", ":imageId"),
+      handle(http.protect(projectStageImage)),
+    ),
+    HttpRouter.add(
+      "GET",
+      projectChatImageApi(":conversationId", ":sequence", ":imageId"),
+      handle(projectImage),
+    ),
+    HttpRouter.add(
+      "POST",
+      projectChatRunnerImageApi(":projectId", ":imageId"),
+      handle(runnerImage),
+    ),
     HttpRouter.add(
       "POST",
       projectChatActionApi(":conversationId"),

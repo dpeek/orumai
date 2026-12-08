@@ -1,12 +1,15 @@
 import { sql } from "drizzle-orm";
 import {
   integer,
+  index,
   primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import { taskProjects } from "./task-tables.ts";
+import { fileObjects } from "./file-tables.ts";
+import type { ImageMediaType } from "../image-upload.ts";
 
 export const projectChatSessions = sqliteTable("project_chat_sessions", {
   projectId: text("project_id")
@@ -47,5 +50,27 @@ export const projectChatTurns = sqliteTable(
       .where(
         sql`${table.status} IN ('queued', 'active', 'stopping', 'interrupted')`,
       ),
+  ],
+);
+
+export const projectChatImages = sqliteTable(
+  "project_chat_images",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => taskProjects.id, { onDelete: "cascade" }),
+    requestId: text("request_id").notNull(),
+    id: text().notNull(),
+    name: text().notNull(),
+    mediaType: text("media_type").$type<typeof ImageMediaType.Type>().notNull(),
+    size: integer().notNull(),
+    objectKey: text("object_key")
+      .notNull()
+      .references(() => fileObjects.key, { onDelete: "cascade" }),
+    position: integer(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.requestId, table.id] }),
+    index("project_chat_images_object").on(table.objectKey),
   ],
 );

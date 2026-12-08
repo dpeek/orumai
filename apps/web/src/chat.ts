@@ -4,6 +4,7 @@ import {
   alert,
   avatar,
   button,
+  buttonClassName,
   chatIconPaths,
   editIconPaths,
   empty,
@@ -18,8 +19,8 @@ import {
   plusIcon,
   spinnerIcon,
 } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Navigation, Submodel, Update } from "foldkit";
+import { Effect, Option, Queue, Schema, Stream } from "effect";
+import { Command, Mount, Navigation, Submodel, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as ChannelEditor from "./chat-channel-editor.ts";
@@ -46,10 +47,17 @@ import {
 import {
   ProjectChatAction,
   ProjectChatId,
+  ProjectChatImage,
   ProjectChatState,
   projectChatActionApi,
   projectChatAssistantId,
+  projectChatImageApi,
+  projectChatImageLimit,
+  projectChatStageImageApi,
 } from "./project-chat-contract.ts";
+import { fileNameHeader } from "./files-contract.ts";
+import { ImageMediaType, validateImageUpload } from "./image-upload.ts";
+import { ItemId } from "./items-contract.ts";
 import { markdownTemplate } from "./markdown-view.ts";
 import { profileInitials } from "./people.ts";
 import {
@@ -61,6 +69,12 @@ import {
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
 const CreateMenuLocation = Schema.Literals(["sidebar", "detail"]);
 const createMenu = DropdownMenu.create<"channel" | "direct">();
+const DraftImage = Schema.Struct({
+  ...ProjectChatImage.fields,
+  file: Schema.instanceOf(File),
+  mediaType: ImageMediaType,
+});
+const DraftImages = Schema.Array(DraftImage);
 
 export const Model = Schema.Struct({
   id: ChatSelection,
@@ -79,6 +93,8 @@ export const Model = Schema.Struct({
   sending: Schema.Boolean,
   draft: Schema.String,
   draftId: Schema.NullOr(Schema.String),
+  draftImages: DraftImages,
+  imageValidation: Schema.NullOr(ItemId),
   loadError: Schema.NullOr(Schema.String),
   sendError: Schema.NullOr(Schema.String),
   sendTooltip: Tooltip.Model,
@@ -108,6 +124,8 @@ export const initial: Model = {
   sending: false,
   draft: "",
   draftId: null,
+  draftImages: [],
+  imageValidation: null,
   loadError: null,
   sendError: null,
   sendTooltip: Tooltip.init({ id: "chat-send" }),
@@ -133,6 +151,17 @@ export const Message = defineMessageUnion({
   RequestedOlder: {},
   LoadedOlder: { request: Schema.String, history: HistoryResult },
   EditedDraft: { value: Schema.String },
+  PickedImages: {
+    id: ProjectChatId,
+    files: Schema.Array(Schema.instanceOf(File)),
+  },
+  ValidatedImages: {
+    request: ItemId,
+    images: DraftImages,
+    error: Schema.NullOr(Schema.String),
+  },
+  RemovedImage: { id: ItemId },
+  MountedImagePreview: {},
   Submitted: {},
   RequestedProjectAction: { action: ProjectChatAction.fields.action },
   FinishedProjectAction: { request: Schema.String, ok: Schema.Boolean },
@@ -148,7 +177,7 @@ export const Message = defineMessageUnion({
     id: ChatSelection,
     request: Schema.String,
     result: Schema.Union([
-      Schema.Literals(["sent", "denied", "failed", "busy"]),
+      Schema.Literals(["sent", "denied", "failed", "busy", "uploadFailed"]),
       FirstDirectMessageResult,
     ]),
   },
@@ -240,11 +269,28 @@ const send = Command.define("SendChatMessage", {
     recipient: Schema.NullOr(ChatDirectRecipient),
     request: Schema.String,
     body: Schema.String,
+    images: DraftImages,
   },
   messages: [Message.Sent],
-  execute: ({ id, recipient, request, body }) =>
+  execute: ({ id, recipient, request, body, images }) =>
     Effect.tryPromise(async (signal) => {
       if (id === null) return Message.Sent({ id, request, result: "failed" });
+      for (const image of images) {
+        const uploaded = await fetch(
+          projectChatStageImageApi(id, request, image.id),
+          {
+            method: "PUT",
+            headers: {
+              [fileNameHeader]: encodeURIComponent(image.name),
+              "x-effect-auth-csrf": "1",
+            },
+            body: image.file,
+            signal,
+          },
+        ).catch(() => null);
+        if (!uploaded?.ok)
+          return Message.Sent({ id, request, result: "uploadFailed" });
+      }
       const first = id === newChatDirectMessage && recipient;
       const response = await fetch(
         first ? chatFirstDirectMessageApi : chatMessagesApi(id),
@@ -257,6 +303,7 @@ const send = Command.define("SendChatMessage", {
           body: JSON.stringify({
             requestId: request,
             body,
+            ...(images.length ? { imageIds: images.map(({ id }) => id) } : {}),
             ...(first ? { recipientId: first.id, email: first.email } : {}),
           }),
           signal,
@@ -279,6 +326,68 @@ const send = Command.define("SendChatMessage", {
         Message.Sent({ id, request, result: "failed" }),
       ),
     ),
+});
+
+const validateImages = Command.define("ValidateChatImages", {
+  args: { request: ItemId, files: Message.PickedImages.fields.files },
+  messages: [Message.ValidatedImages],
+  execute: ({ request, files }) =>
+    Effect.promise(async () => {
+      const results = await Promise.all(
+        files.map(async (file) => {
+          const result = await validateImageUpload(file);
+          return typeof result === "string"
+            ? result
+            : { id: crypto.randomUUID(), file, ...result };
+        }),
+      );
+      return Message.ValidatedImages({
+        request,
+        images: results.filter((result) => typeof result !== "string"),
+        error: results.find((result) => typeof result === "string") ?? null,
+      });
+    }),
+});
+
+const watchImagePaste = Mount.defineStream("WatchChatImagePaste", {
+  args: { id: ProjectChatId },
+  messages: [Message.PickedImages],
+  execute: ({ element, id }) =>
+    Stream.callback<typeof Message.PickedImages.Type>((queue) => {
+      if (!(element instanceof HTMLTextAreaElement)) return Effect.void;
+      const paste = (event: ClipboardEvent) => {
+        if (element.readOnly) return;
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (!files.length) return;
+        // Clipboard text can accompany an image and become its caption.
+        if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
+        Queue.offerUnsafe(queue, Message.PickedImages({ id, files }));
+      };
+      return Effect.acquireRelease(
+        Effect.sync(() => element.addEventListener("paste", paste)),
+        () => Effect.sync(() => element.removeEventListener("paste", paste)),
+      ).pipe(Effect.andThen(Effect.never));
+    }),
+});
+
+const previewImage = Mount.define("PreviewChatImage", {
+  args: { image: DraftImage },
+  messages: [Message.MountedImagePreview],
+  execute: ({ element, image }) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        if (!(element instanceof HTMLImageElement)) return;
+        const url = URL.createObjectURL(
+          image.file.slice(0, image.file.size, image.mediaType),
+        );
+        element.src = url;
+        return url;
+      }),
+      (url) =>
+        Effect.sync(() => {
+          if (url) URL.revokeObjectURL(url);
+        }),
+    ).pipe(Effect.as(Message.MountedImagePreview())),
 });
 
 const runProjectAction = Command.define("RunProjectChatAction", {
@@ -588,6 +697,52 @@ export const update = (
       model.sending
         ? { model }
         : { model: { ...model, draft: value, draftId: null, sendError: null } },
+    PickedImages: ({ id, files }) => {
+      if (
+        model.id !== id ||
+        model.sending ||
+        model.imageValidation ||
+        projectBusy(model) ||
+        !files.length
+      )
+        return { model };
+      if (model.draftImages.length + files.length > projectChatImageLimit)
+        return {
+          model: {
+            ...model,
+            sendError: `Attach up to ${projectChatImageLimit} screenshots per message.`,
+          },
+        };
+      const request = crypto.randomUUID();
+      return {
+        model: { ...model, imageValidation: request, sendError: null },
+        commands: [validateImages({ request, files })],
+      };
+    },
+    ValidatedImages: ({ request, images, error }) =>
+      model.imageValidation !== request
+        ? { model }
+        : {
+            model: {
+              ...model,
+              imageValidation: null,
+              draftImages: [...model.draftImages, ...images],
+              draftId: images.length ? null : model.draftId,
+              sendError: error,
+            },
+          },
+    RemovedImage: ({ id }) =>
+      model.sending
+        ? { model }
+        : {
+            model: {
+              ...model,
+              draftImages: model.draftImages.filter((image) => image.id !== id),
+              draftId: null,
+              sendError: null,
+            },
+          },
+    MountedImagePreview: () => ({ model }),
     GotSendTooltipMessage: ({ message }) => foldSendTooltip(model, message),
     GotCreateMenuMessage: ({ location, message }) =>
       foldCreateMenu(location)(model, message),
@@ -601,8 +756,9 @@ export const update = (
         !model.id ||
         !model.ready ||
         model.sending ||
+        model.imageValidation ||
         projectBusy(model) ||
-        !body ||
+        (!body && !model.draftImages.length) ||
         body.length > chatMessageLimit
       )
         return { model };
@@ -610,7 +766,13 @@ export const update = (
       return {
         model: { ...model, draftId: request, sending: true, sendError: null },
         commands: [
-          send({ id: model.id, recipient: model.recipient, request, body }),
+          send({
+            id: model.id,
+            recipient: model.recipient,
+            request,
+            body,
+            images: model.draftImages,
+          }),
         ],
       };
     },
@@ -650,7 +812,7 @@ export const update = (
             navigateToConversation({ id: result.id, mode: "replace" }),
           ],
         };
-      if (result === "denied")
+      if (result === "denied" && !Schema.is(ProjectChatId)(id))
         return id === newChatDirectMessage
           ? {
               model: {
@@ -667,15 +829,28 @@ export const update = (
           sendError:
             "Resolve the current reply before sending another message.",
         });
-      if (result === "failed")
+      if (
+        result === "failed" ||
+        result === "denied" ||
+        result === "uploadFailed"
+      )
         return {
           model: {
             ...model,
             sending: false,
-            sendError: "Could not send your message. Try again.",
+            sendError:
+              result === "uploadFailed"
+                ? "Could not upload your screenshots. Try sending again."
+                : "Could not send your message. Try again.",
           },
         };
-      return refresh({ ...model, draft: "", draftId: null, sending: false });
+      return refresh({
+        ...model,
+        draft: "",
+        draftId: null,
+        draftImages: [],
+        sending: false,
+      });
     },
     Scrolled: () => ({ model }),
     MountedAuthorAvatar: () => ({ model }),
@@ -834,6 +1009,7 @@ const chatMessages = (
           authorName,
           authorPhoto,
           body,
+          images,
           revision,
           sentAt,
           sequence,
@@ -892,7 +1068,37 @@ const chatMessages = (
                   [
                     isAssistant
                       ? assistantReply(body, h)
-                      : plainMessage(body, h),
+                      : body
+                        ? plainMessage(body, h)
+                        : h.empty,
+                    images?.length
+                      ? h.div(
+                          [h.Class("chat-sent-images")],
+                          images.map((image) => {
+                            const url = projectChatImageApi(
+                              id,
+                              sequence,
+                              image.id,
+                            );
+                            return h.a(
+                              [
+                                h.Key(image.id),
+                                h.Href(url),
+                                h.Target("_blank"),
+                                h.Rel("noopener"),
+                                h.AriaLabel(`Open ${image.name}`),
+                              ],
+                              [
+                                h.img([
+                                  h.Src(url),
+                                  h.Alt(image.name),
+                                  h.Loading("lazy"),
+                                ]),
+                              ],
+                            );
+                          }),
+                        )
+                      : h.empty,
                     revision ? revisionLabel(revision, h) : h.empty,
                   ],
                 ),
@@ -1005,14 +1211,47 @@ const chatHistory = (
     ],
   );
 
-const composer = (model: Model, h: HtmlBuilder<Message>) =>
-  h.form(
-    [h.Class("chat-composer"), h.OnSubmit(Message.Submitted())],
+const composer = (model: Model, h: HtmlBuilder<Message>) => {
+  const projectId = Schema.is(ProjectChatId)(model.id) ? model.id : null;
+  const locked = model.sending || projectBusy(model);
+  return h.form(
+    [
+      h.Key(model.id ?? ""),
+      h.Class("chat-composer"),
+      h.OnSubmit(Message.Submitted()),
+    ],
     [
       alert(
         { message: model.sendError, severity: "error", announcement: "alert" },
         h,
       ),
+      model.draftImages.length
+        ? h.ul(
+            [h.Class("chat-draft-images"), h.AriaLabel("Draft screenshots")],
+            model.draftImages.map((image) =>
+              h.li(
+                [h.Key(image.id)],
+                [
+                  h.img([
+                    h.Alt(image.name),
+                    h.OnMount(previewImage({ image })),
+                  ]),
+                  button(
+                    {
+                      variant: "outline",
+                      size: "icon-sm",
+                      disabled: model.sending,
+                      ariaLabel: `Remove ${image.name}`,
+                      onClick: Message.RemovedImage({ id: image.id }),
+                      children: [outlineIcon(h, ["m6 6 12 12M18 6 6 18"])],
+                    },
+                    h,
+                  ),
+                ],
+              ),
+            ),
+          )
+        : h.empty,
       h.div(
         [h.Class("chat-composer-input")],
         [
@@ -1025,7 +1264,10 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
             h.Rows(model.draft.split("\n", 6).length),
             h.Maxlength(chatMessageLimit),
             h.Value(model.draft),
-            h.Readonly(model.sending || projectBusy(model)),
+            h.Readonly(locked),
+            ...(projectId
+              ? [h.OnMount(watchImagePaste({ id: projectId }))]
+              : []),
             h.OnInput((value) => Message.EditedDraft({ value })),
             h.OnKeyDownPreventDefault((key, modifiers) =>
               key === "Enter" &&
@@ -1037,6 +1279,31 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
                 : Option.none(),
             ),
           ]),
+          projectId
+            ? h.label(
+                [
+                  h.Class(
+                    `chat-image-picker ${buttonClassName({ variant: "ghost", size: "icon-sm" })}`,
+                  ),
+                  h.Title("Attach screenshots"),
+                ],
+                [
+                  outlineIcon(h, [
+                    "m21.44 11.05-9.2 9.19a6 6 0 0 1-8.49-8.49l10.61-10.6a4 4 0 0 1 5.66 5.65L9.41 17.41a2 2 0 0 1-2.83-2.83l9.2-9.19",
+                  ]),
+                  h.input([
+                    h.Type("file"),
+                    h.AriaLabel("Attach screenshots"),
+                    h.Accept(ImageMediaType.literals.join(",")),
+                    h.Multiple(true),
+                    h.Disabled(locked || !!model.imageValidation),
+                    h.OnFileChange((files) =>
+                      Message.PickedImages({ id: projectId, files }),
+                    ),
+                  ]),
+                ],
+              )
+            : h.empty,
           Tooltip.tooltip(
             {
               model: model.sendTooltip,
@@ -1045,7 +1312,9 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
               toParentMessage: toSendTooltipMessage,
               renderTrigger: (attributes) => {
                 const disabled =
-                  model.sending || projectBusy(model) || !model.draft.trim();
+                  locked ||
+                  !!model.imageValidation ||
+                  (!model.draft.trim() && !model.draftImages.length);
                 return button(
                   {
                     size: "icon-sm",
@@ -1073,6 +1342,7 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
       ),
     ],
   );
+};
 
 const threadContent = (
   model: Model,

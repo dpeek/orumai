@@ -2,6 +2,8 @@ import { expect, it, vi } from "@effect/vitest";
 import { taskRunnerScopes } from "@orumai/core/cli-auth";
 import { Database } from "bun:sqlite";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { fileNameHeader } from "../files-contract.ts";
+import { imageUploadLimit } from "../image-upload.ts";
 import {
   chatAuthorPhotoApi,
   chatChannelChanged,
@@ -17,7 +19,10 @@ import {
   projectChatActionApi,
   projectChatClaimApi,
   projectChatEventsApi,
+  projectChatImageApi,
   projectChatQueued,
+  projectChatRunnerImageApi,
+  projectChatStageImageApi,
 } from "../project-chat-contract.ts";
 import {
   taskRunnerEventsPath,
@@ -25,6 +30,7 @@ import {
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
+import { collectFileObjects } from "./files-store.ts";
 import {
   email as ownerEmail,
   password,
@@ -35,6 +41,11 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   using db = new Database(":memory:");
   const photoKey = crypto.randomUUID();
   const photoBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+  const objects = new Map<string, ArrayBuffer>();
+  let loseUploadResponse = true;
   const makeSocket = (headers: Headers) => ({
     readyState: WebSocket.OPEN as number,
     deserializeAttachment: () => socketSession(headers),
@@ -52,6 +63,26 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     messages,
     awaitDeliveries,
   } = await setupWorker(db, {
+    FILE_UPLOADS: {
+      put: async (key: string, bytes: ArrayBuffer) => {
+        if (objects.has(key)) return null;
+        objects.set(key, bytes);
+        if (loseUploadResponse) {
+          loseUploadResponse = false;
+          throw new Error("Fixture lost the upload response");
+        }
+        return { key };
+      },
+      get: async (key: string) => {
+        const bytes = objects.get(key);
+        return bytes
+          ? { size: bytes.byteLength, body: new Response(bytes).body }
+          : null;
+      },
+      delete: async (keys: string[]) => {
+        for (const key of keys) objects.delete(key);
+      },
+    } as unknown as WorkerEnv["FILE_UPLOADS"],
     PROFILE_PHOTOS: {
       get: async (key: string) =>
         key === photoKey ? { body: new Response(photoBytes).body } : null,
@@ -144,7 +175,8 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     call(projectChatActionApi(projectId), { action, sequence }, owner);
   const post = (body: string, requestId = crypto.randomUUID()) =>
     call(chatMessagesApi(projectId), { requestId, body }, owner);
-  const claim = () => runner(projectChatClaimApi, { projectId });
+  const claim = (supportsImages = true) =>
+    runner(projectChatClaimApi, { projectId, supportsImages });
 
   expect(await (await call(chatChannelsApi, undefined, owner)).json()).toEqual([
     { id: projectId, name: "Lantern", role: "project" },
@@ -182,7 +214,65 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   expect((await claim()).status).toBe(204);
 
   const requestId = crypto.randomUUID();
-  expect((await post("Where is the entry point?", requestId)).status).toBe(201);
+  const imageId = crypto.randomUUID();
+  const jpegId = crypto.randomUUID();
+  const imageIds = [imageId, jpegId];
+  const sentImage = projectChatImageApi(projectId, 1, imageId);
+  const runnerImage = projectChatRunnerImageApi(projectId, imageId);
+  const stage = (
+    id: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    cookie = owner,
+    name = "Beacon.png",
+  ) =>
+    request(projectChatStageImageApi(projectId, requestId, id), {
+      method: "PUT",
+      headers: {
+        cookie,
+        origin,
+        [fileNameHeader]: name,
+        "x-effect-auth-csrf": "1",
+      },
+      body: bytes,
+    });
+  const sendImages = (ids = imageIds, draft = requestId) =>
+    call(
+      chatMessagesApi(projectId),
+      { requestId: draft, body: " ", imageIds: ids },
+      owner,
+    );
+
+  expect((await post("")).status).toBe(400);
+  expect((await stage(imageId, pngBytes, colleague)).status).toBe(404);
+  expect(
+    (await stage(imageId, new Uint8Array(imageUploadLimit + 1))).status,
+  ).toBe(413);
+  expect((await stage(imageId, new Uint8Array([1]))).status).toBe(415);
+  expect((await stage(imageId, pngBytes)).status).toBe(503);
+  expect((await sendImages()).status).toBe(422);
+  expect((await stage(imageId, pngBytes)).status).toBe(204);
+  expect(objects.size).toBe(1);
+  expect((await call(sentImage, undefined, owner)).status).toBe(404);
+  expect((await sendImages([imageId], crypto.randomUUID())).status).toBe(422);
+  const discarded = crypto.randomUUID();
+  expect((await stage(discarded, pngBytes)).status).toBe(204);
+  db.run(
+    "UPDATE file_objects SET expires_at = 0 WHERE key IN (SELECT object_key FROM project_chat_images WHERE id = ?)",
+    [discarded],
+  );
+  expect((await sendImages([imageId, discarded])).status).toBe(422);
+  expect(await history()).toMatchObject({ messages: [] });
+  await collectFileObjects(env.DB, env.FILE_UPLOADS);
+  expect(objects.size).toBe(1);
+  expect((await stage(jpegId, photoBytes, owner, "Entry.jpg")).status).toBe(
+    204,
+  );
+  const sends = await Promise.all([
+    sendImages([imageId, jpegId, imageId]),
+    sendImages(),
+  ]);
+  expect(sends.map(({ status }) => status).sort()).toEqual([201, 204]);
+  expect((await stage(imageId, pngBytes)).status).toBe(204);
   expect((await post("Duplicate", requestId)).status).toBe(204);
   expect((await post("Overlapping")).status).toBe(409);
   expect(await history()).toMatchObject({
@@ -193,11 +283,23 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
         authorName: null,
         authorEmail: ownerEmail,
         authorPhoto: null,
-        body: "Where is the entry point?",
+        body: "",
+        images: [
+          { id: imageId, name: "Beacon.png" },
+          { id: jpegId, name: "Entry.jpg" },
+        ],
       },
     ],
     project: { turn: { status: "queued" } },
   });
+  expect((await call(sentImage, undefined, colleague)).status).toBe(404);
+  const screenshot = await call(sentImage, undefined, owner);
+  expect(screenshot.headers.get("content-type")).toBe("image/png");
+  expect(new Uint8Array(await screenshot.arrayBuffer())).toEqual(pngBytes);
+  expect(
+    (await runner(runnerImage, { sequence: 1, leaseId: crypto.randomUUID() }))
+      .status,
+  ).toBe(404);
   await awaitDeliveries();
   expect(ownerSocket.send).toHaveBeenCalledWith(chatChannelChanged(projectId));
   expect(colleagueSocket.send).not.toHaveBeenCalled();
@@ -206,10 +308,29 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     chatChannelChanged(projectId),
   );
 
-  const claims = await Promise.all([runner(projectChatClaimApi, {}), claim()]);
+  expect((await runner(projectChatClaimApi, {})).status).toBe(204);
+  expect((await runner(projectChatClaimApi, { projectId })).status).toBe(204);
+  const claims = await Promise.all([
+    runner(projectChatClaimApi, { supportsImages: true }),
+    claim(),
+  ]);
   expect(claims.map(({ status }) => status).sort()).toEqual([200, 204]);
   const first = await claims.find(({ status }) => status === 200)!.json();
   const { leaseId, sessionId } = first;
+  expect(first.imageIds).toEqual(imageIds);
+  const imageLease = { sequence: 1, leaseId };
+  expect((await runner(runnerImage, imageLease, otherRunner)).status).toBe(404);
+  expect(
+    (await runner(runnerImage, { ...imageLease, sequence: 2 })).status,
+  ).toBe(404);
+  expect(
+    (await runner(projectChatRunnerImageApi(ineligible, imageId), imageLease))
+      .status,
+  ).toBe(404);
+  const runnerScreenshot = await runner(runnerImage, imageLease);
+  expect(new Uint8Array(await runnerScreenshot.arrayBuffer())).toEqual(
+    pngBytes,
+  );
   const revision = { branch: "main", commit: "a".repeat(40) };
   const batch = {
     projectId,
@@ -232,6 +353,7 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   });
 
   db.run("UPDATE project_chat_turns SET lease_until = 0");
+  expect((await runner(runnerImage, imageLease)).status).toBe(404);
   expect(await history()).toMatchObject({
     project: { turn: { status: "interrupted" } },
   });
@@ -241,7 +363,8 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     sessionId,
     sequence: 1,
     revision,
-    body: "Where is the entry point?",
+    body: "",
+    imageIds,
   });
   expect(retry.leaseId).not.toBe(leaseId);
   expect(
@@ -257,6 +380,10 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   };
   await runner(projectChatEventsApi, finish);
   await runner(projectChatEventsApi, finish);
+  expect(
+    (await runner(runnerImage, { sequence: 1, leaseId: retry.leaseId })).status,
+  ).toBe(404);
+  expect((await sendImages()).status).toBe(204);
   db.run(
     `INSERT INTO people (id, account_id, name, photo, revision)
      VALUES (?, 'owner', 'Project Owner', ?, ?)`,
@@ -270,7 +397,7 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
         authorName: "Project Owner",
         authorEmail: ownerEmail,
         authorPhoto: photoKey,
-        body: "Where is the entry point?",
+        body: "",
       },
       {
         sequence: 2,
@@ -306,7 +433,7 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
       { sequence: 3, authorName: "Project Owner", authorPhoto: photoKey },
     ],
   });
-  const followup = await (await claim()).json();
+  const followup = await (await claim(false)).json();
   expect(followup).toMatchObject({
     sessionId,
     previousSequence: 1,

@@ -99,6 +99,7 @@ export {
   chatConversationMembers,
 } from "./chat-tables.ts";
 export {
+  projectChatImages,
   projectChatSessions,
   projectChatTurns,
 } from "./project-chat-tables.ts";

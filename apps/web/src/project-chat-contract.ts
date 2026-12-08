@@ -1,16 +1,37 @@
 import { Schema } from "effect";
+import { FileName } from "./files-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { Project } from "./task-projects-contract.ts";
 
 export const ProjectChatId = ItemId;
 export const projectChatActionApi = (id: string) =>
   `/api/chat/projects/${id}/action` as const;
+export const projectChatStageImageApi = (
+  projectId: string,
+  requestId: string,
+  imageId: string,
+) =>
+  `/api/chat/projects/${projectId}/drafts/${requestId}/images/${imageId}` as const;
+export const projectChatImageApi = (
+  projectId: string,
+  sequence: number | string,
+  imageId: string,
+) =>
+  `/api/chat/projects/${projectId}/messages/${sequence}/images/${imageId}` as const;
+export const projectChatRunnerImageApi = (projectId: string, imageId: string) =>
+  `/api/chat/runner/projects/${projectId}/images/${imageId}` as const;
 export const projectChatClaimApi = "/api/chat/runner/claim";
 export const projectChatEventsApi = "/api/chat/runner/events";
 export const projectChatQueued = "project-chat-queued";
 export const projectChatAssistantId = "oru";
 export const projectChatLeaseMs = 25_000;
 export const projectChatReplyLimit = 32_000;
+export const projectChatImageLimit = 4;
+export const ProjectChatImage = Schema.Struct({ id: ItemId, name: FileName });
+export const ProjectChatImageLease = Schema.Struct({
+  sequence: Schema.Int,
+  leaseId: ItemId,
+});
 
 export const runnerRepositoryName = (url: string) =>
   /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/iu
@@ -53,6 +74,7 @@ export const ProjectChatAction = Schema.Struct({
 });
 export const ProjectChatClaimInput = Schema.Struct({
   projectId: Schema.optionalKey(ProjectChatId),
+  supportsImages: Schema.optionalKey(Schema.Boolean),
   skip: Schema.optionalKey(
     Schema.Array(ProjectChatId).check(Schema.isMaxLength(8)),
   ),
@@ -63,6 +85,9 @@ export const ProjectChatClaim = Schema.Struct({
   leaseId: ItemId,
   sequence: Schema.Int,
   body: Schema.String,
+  imageIds: Schema.optionalKey(
+    Schema.Array(ItemId).check(Schema.isMaxLength(projectChatImageLimit)),
+  ),
   previousSequence: Schema.NullOr(Schema.Int),
   revision: Schema.NullOr(ProjectChatRevision),
 });

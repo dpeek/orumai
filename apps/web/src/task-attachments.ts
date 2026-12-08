@@ -1,8 +1,12 @@
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
-import { detectFilePreviewType } from "./file-preview-type.ts";
 import { FileName, fileNameHeader } from "./files-contract.ts";
+import {
+  imageUploadError,
+  imageUploadName,
+  validateImageUpload,
+} from "./image-upload.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   InlineImagePaste,
@@ -10,10 +14,7 @@ import {
 } from "./markdown-editor-contract.ts";
 import {
   TaskAttachment,
-  TaskAttachmentMediaType,
   taskAttachmentIdHeader,
-  taskAttachmentLimit,
-  taskAttachmentLimitMiB,
   taskAttachmentsApi,
   taskInlineImageHeader,
 } from "./task-attachment-contract.ts";
@@ -53,18 +54,7 @@ type Message = typeof Message.Type;
 const OutMessage = defineMessageUnion({ SessionExpired: {} });
 type OutMessage = typeof OutMessage.Type;
 
-const invalidImage = `Choose a PNG or JPEG image up to ${taskAttachmentLimitMiB} MiB.`;
 const uploadFailed = "Could not upload the image. Try inserting it again.";
-
-const imageName = (file: File) =>
-  file.name || (file.type === "image/jpeg" ? "Image.jpg" : "Image.png");
-
-const fileError = (file: File, name: string) =>
-  file.size === 0 || file.size > taskAttachmentLimit
-    ? invalidImage
-    : !Schema.is(FileName)(name)
-      ? "Rename the image and try again."
-      : null;
 
 export const ValidateDraftScreenshot = Command.define(
   "ValidateDraftTaskImage",
@@ -73,24 +63,15 @@ export const ValidateDraftScreenshot = Command.define(
     messages: [Message.Validated],
     execute: ({ draftId, id, file }) =>
       Effect.promise(async () => {
-        const name = imageName(file);
-        let error = fileError(file, name);
-        if (!error) {
-          try {
-            const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-            if (
-              !Schema.is(TaskAttachmentMediaType)(detectFilePreviewType(bytes))
-            )
-              error = invalidImage;
-          } catch {
-            error = "Could not read the image. Try inserting it again.";
-          }
-        }
+        const result = await validateImageUpload(file);
         return Message.Validated({
           draftId,
           id,
-          screenshot: error ? null : { id, name, file, error: null },
-          error,
+          screenshot:
+            typeof result === "string"
+              ? null
+              : { id, name: result.name, file, error: null },
+          error: typeof result === "string" ? result : null,
         });
       }),
   },
@@ -151,8 +132,8 @@ export const update = (
   return Message.match(message, {
     Picked: ({ taskId, id, file }) => {
       const current = model.taskId === taskId ? model : { ...initial, taskId };
-      const name = imageName(file);
-      const error = fileError(file, name);
+      const name = imageUploadName(file);
+      const error = imageUploadError(file, name);
       return error
         ? { model: settle(current, id, error) }
         : {

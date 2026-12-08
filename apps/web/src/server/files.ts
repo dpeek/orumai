@@ -21,11 +21,7 @@ import {
   fileUploadLimit,
 } from "../files-contract.ts";
 import { filesAccountHeader } from "../files-sync-contract.ts";
-import {
-  ImageMediaType,
-  imageUploadLimit,
-  invalidImage,
-} from "../image-upload.ts";
+import { ImageMediaType, invalidImage } from "../image-upload.ts";
 import { ItemId } from "../items-contract.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import {
@@ -36,6 +32,7 @@ import {
 } from "./api-response.ts";
 import { AppAuth, type authHttp } from "./auth.ts";
 import { detectFilePreviewType } from "../file-preview-type.ts";
+import { readImageUpload } from "./image-upload.ts";
 import {
   createDocument,
   createDocumentImage,
@@ -336,21 +333,9 @@ export const filesRoutes = (
       Effect.gen(function* () {
         const { id, imageId } = yield* HttpRouter.params;
         if (!isId(id) || !isId(imageId)) return yield* notFound();
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        if (Number(request.headers["content-length"]) > imageUploadLimit)
-          return yield* jsonError(413, invalidImage);
-        const body = yield* request.arrayBuffer.pipe(
-          Effect.provideService(
-            HttpServerRequest.MaxBodySize,
-            ByteSize.bytes(imageUploadLimit),
-          ),
-          Effect.option,
-        );
-        if (body._tag === "None" || body.value.byteLength > imageUploadLimit)
-          return yield* jsonError(413, invalidImage);
-        const mediaType = detectFilePreviewType(new Uint8Array(body.value));
-        if (!Schema.is(ImageMediaType)(mediaType))
-          return yield* jsonError(415, invalidImage);
+        const image = yield* readImageUpload;
+        if (image === "tooLarge") return yield* jsonError(413, invalidImage);
+        if (image === "unsupported") return yield* jsonError(415, invalidImage);
         const now = yield* Clock.currentTimeMillis;
         const saved = yield* Effect.tryPromise(() =>
           createDocumentImage(
@@ -359,8 +344,8 @@ export const filesRoutes = (
             account,
             id,
             imageId,
-            mediaType,
-            body.value,
+            image.mediaType,
+            image.bytes,
             now,
           ),
         );

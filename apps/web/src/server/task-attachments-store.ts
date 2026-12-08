@@ -1,4 +1,7 @@
-import { withAccountObjectWrite } from "./account-object-writes.ts";
+import {
+  putImmutableFileObject,
+  withAccountObjectWrite,
+} from "./account-object-writes.ts";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import {
   type TaskAttachment,
@@ -130,11 +133,13 @@ export const createTaskAttachment = async (
   // Abandoned reservations give the collector an object key even when a put
   // succeeds but its response is lost. The conditional put lets a retry
   // finalize the existing object without overwriting it.
-  await withAccountObjectWrite(db, account, "file", key, () =>
-    bucket.put(key, bytes, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      httpMetadata: { contentType: metadata.mediaType },
-    }),
+  await putImmutableFileObject(
+    db,
+    bucket,
+    account,
+    key,
+    bytes,
+    metadata.mediaType,
   );
   try {
     const saved = await db

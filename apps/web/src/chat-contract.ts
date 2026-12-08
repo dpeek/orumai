@@ -2,9 +2,12 @@ import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
 import {
   ProjectChatId,
+  ProjectChatImage,
   ProjectChatRevision,
   ProjectChatState,
+  projectChatImageLimit,
 } from "./project-chat-contract.ts";
+import { ItemId } from "./items-contract.ts";
 import { PersonId } from "./people-contract.ts";
 
 export const chatPath = `${workspacePath}/chat`;
@@ -101,6 +104,7 @@ export const ChatMessage = Schema.Struct({
   authorName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   authorPhoto: Schema.optionalKey(Schema.NullOr(PersonId)),
   body: Schema.String,
+  images: Schema.optionalKey(Schema.Array(ProjectChatImage)),
   revision: Schema.optionalKey(ProjectChatRevision),
   sentAt: Schema.Int,
 });
@@ -117,6 +121,15 @@ export const PostChatMessage = Schema.Struct({
     Schema.check(Schema.isMinLength(1), Schema.isMaxLength(chatMessageLimit)),
   ),
 });
+export const PostProjectChatMessage = Schema.Struct({
+  requestId: PostChatMessage.fields.requestId,
+  body: Schema.Trim.pipe(Schema.check(Schema.isMaxLength(chatMessageLimit))),
+  imageIds: Schema.optionalKey(
+    Schema.Array(ItemId).check(Schema.isMaxLength(projectChatImageLimit)),
+  ),
+}).check(
+  Schema.makeFilter(({ body, imageIds }) => !!body || !!imageIds?.length),
+);
 export const PostFirstDirectMessage = Schema.Struct({
   ...PostChatMessage.fields,
   recipientId: Schema.String,

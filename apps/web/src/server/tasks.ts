@@ -12,10 +12,8 @@ import {
 import { fileNameHeader } from "../files-contract.ts";
 import { filesAccountHeader } from "../files-sync-contract.ts";
 import {
-  TaskAttachmentMediaType,
   taskAttachmentApi,
   taskAttachmentIdHeader,
-  taskAttachmentLimit,
   taskAttachmentLimitMiB,
   taskAttachmentsApi,
   taskInlineImageHeader,
@@ -55,7 +53,7 @@ import {
   taskVersion,
   updateTask,
 } from "./tasks-store.ts";
-import { detectFilePreviewType } from "../file-preview-type.ts";
+import { readImageUpload } from "./image-upload.ts";
 import {
   createTaskAttachment,
   listTaskAttachments,
@@ -271,24 +269,13 @@ export const tasksRoutes = (
         const name = readFileName(request.headers[fileNameHeader]);
         if (!name)
           return yield* jsonError(400, "Rename the screenshot and try again.");
-        const tooLarge = () =>
-          jsonError(
+        const image = yield* readImageUpload;
+        if (image === "tooLarge")
+          return yield* jsonError(
             413,
             `Choose a PNG or JPEG up to ${taskAttachmentLimitMiB} MiB.`,
           );
-        if (Number(request.headers["content-length"]) > taskAttachmentLimit)
-          return yield* tooLarge();
-        const body = yield* request.arrayBuffer.pipe(
-          Effect.provideService(
-            HttpServerRequest.MaxBodySize,
-            ByteSize.bytes(taskAttachmentLimit),
-          ),
-          Effect.option,
-        );
-        if (body._tag === "None" || body.value.byteLength > taskAttachmentLimit)
-          return yield* tooLarge();
-        const mediaType = detectFilePreviewType(new Uint8Array(body.value));
-        if (!Schema.is(TaskAttachmentMediaType)(mediaType))
+        if (image === "unsupported")
           return yield* jsonError(415, "Choose or paste a PNG or JPEG image.");
         const now = yield* Clock.currentTimeMillis;
         const attachment = yield* Effect.tryPromise(() =>
@@ -297,8 +284,8 @@ export const tasksRoutes = (
             bucket,
             account,
             taskId,
-            { name, mediaType },
-            body.value,
+            { name, mediaType: image.mediaType },
+            image.bytes,
             now,
             id,
             request.headers[taskInlineImageHeader] === "1",

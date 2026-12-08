@@ -177,7 +177,12 @@ const writeState = async (path: string, value: object) => {
 
 export async function runProjectChatCodex(
   workspace: Checkout,
-  turn: { sequence: number; previousSequence: number | null; body: string },
+  turn: {
+    sequence: number;
+    previousSequence: number | null;
+    body: string;
+    imageUrls: readonly string[];
+  },
   {
     signal,
     stop,
@@ -342,7 +347,16 @@ export async function runProjectChatCodex(
       app.request<{ turn: { id: string } }>("turn/start", {
         threadId,
         environments: [],
-        input: [{ type: "text", text: turn.body, text_elements: [] }],
+        input: [
+          {
+            type: "text",
+            text:
+              turn.body ||
+              "Describe what is visible in the attached screenshot(s).",
+            text_elements: [],
+          },
+          ...turn.imageUrls.map((url) => ({ type: "image", url })),
+        ],
       }),
     );
     if (!started) return null;

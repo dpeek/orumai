@@ -1,4 +1,4 @@
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 
 export type AccountObjectBucket = "vault" | "photo" | "file";
 
@@ -30,3 +30,18 @@ export const withAccountObjectWrite = async <A>(
       .run();
   }
 };
+
+export const putImmutableFileObject = (
+  db: D1Database,
+  bucket: R2Bucket,
+  account: string,
+  key: string,
+  bytes: Uint8Array | ArrayBuffer,
+  mediaType: string,
+) =>
+  withAccountObjectWrite(db, account, "file", key, () =>
+    bucket.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType: mediaType },
+    }),
+  );

@@ -44,7 +44,9 @@ export const fileObjects = sqliteTable(
     key: text().primaryKey(),
     accountId: text("account_id").notNull(),
     itemId: text("item_id").notNull(),
-    kind: text().$type<"body" | "image" | "upload">().notNull(),
+    kind: text()
+      .$type<"body" | "image" | "upload" | "project-chat-image">()
+      .notNull(),
     state: text().$type<"pending" | "staged" | "live" | "removed">().notNull(),
     expiresAt: integer("expires_at"),
   },

@@ -2,11 +2,16 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import {
+  ImageMediaType,
+  imageUploadLimit,
+} from "../../apps/web/src/image-upload.ts";
+import {
   ProjectChatBatchResult,
   ProjectChatClaim,
   projectChatClaimApi,
   projectChatEventsApi,
   projectChatLeaseMs,
+  projectChatRunnerImageApi,
   type ProjectChatBatch,
 } from "../../apps/web/src/project-chat-contract.ts";
 import { githubRepository } from "./git.ts";
@@ -21,7 +26,12 @@ export function projectChatWorker(
   root: string,
   failed: (error: unknown) => void,
 ) {
-  const post = async (path: string, body: object, timeout: AbortSignal) => {
+  const request = async (
+    path: string,
+    body: object,
+    signal: AbortSignal,
+    timeoutMs = 4_000,
+  ) => {
     const response = await fetch(new URL(path, origin), {
       method: "POST",
       headers: {
@@ -30,10 +40,14 @@ export function projectChatWorker(
       },
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.any([timeout, AbortSignal.timeout(4_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     });
     if (!response.ok)
       throw new Error(`Project chat request failed (${response.status}).`);
+    return response;
+  };
+  const post = async (path: string, body: object, timeout: AbortSignal) => {
+    const response = await request(path, body, timeout);
     return response.status === 204
       ? null
       : ((await response.json()) as unknown);
@@ -114,18 +128,43 @@ export function projectChatWorker(
         AbortSignal.any([work, stopped.signal]),
       );
       revision = workspace.revision;
+      const imageUrls = [];
+      for (const imageId of claim.imageIds ?? []) {
+        const response = await request(
+          projectChatRunnerImageApi(claim.project.id, imageId),
+          { sequence: claim.sequence, leaseId: claim.leaseId },
+          AbortSignal.any([work, stopped.signal]),
+          30_000,
+        );
+        const mediaType = response.headers.get("content-type");
+        if (
+          !Schema.is(ImageMediaType)(mediaType) ||
+          Number(response.headers.get("content-length")) > imageUploadLimit
+        ) {
+          await response.body?.cancel();
+          throw new Error("Project chat returned an invalid screenshot.");
+        }
+        const bytes = await response.bytes();
+        if (!bytes.length || bytes.length > imageUploadLimit)
+          throw new Error("Project chat returned an invalid screenshot.");
+        imageUrls.push(`data:${mediaType};base64,${bytes.toBase64()}`);
+      }
       // Refresh claims pin a new checkout without injecting a prompt into its thread.
       const answer =
-        claim.body === ""
+        claim.body === "" && !imageUrls.length
           ? ""
-          : await runProjectChatCodex(workspace, claim, {
-              signal: work,
-              stop: stopped.signal,
-              progress: (status, partial) => {
-                activity = status;
-                if (partial !== undefined) reply = partial;
+          : await runProjectChatCodex(
+              workspace,
+              { ...claim, imageUrls },
+              {
+                signal: work,
+                stop: stopped.signal,
+                progress: (status, partial) => {
+                  activity = status;
+                  if (partial !== undefined) reply = partial;
+                },
               },
-            });
+            );
       if (answer !== null && !stopped.signal.aborted && !work.aborted) {
         outcome = "completed";
         reply = answer;
@@ -157,7 +196,7 @@ export function projectChatWorker(
     async start() {
       const result = await post(
         projectChatClaimApi,
-        { skip: [...active] },
+        { skip: [...active], supportsImages: true },
         signal,
       );
       if (result === null) return;
