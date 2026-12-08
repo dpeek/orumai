@@ -1,13 +1,16 @@
 import { D1Client } from "@effect/sql-d1/D1Client";
 import {
   cliLinkScopes,
+  cliRunnerScopes,
   CliRequestedScopes,
   CliLoginApproval,
   CliLoginDecision,
   CliLoginId,
   CliLoginRequest,
   cliLoginPath,
+  taskRunnerScope,
 } from "@orumai/core/cli-auth";
+import { mailImportScope } from "@orumai/core/mail-import";
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
 import { Hex } from "effect/encoding";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -30,6 +33,8 @@ const denied = () => jsonError(403, "Request not allowed");
 const empty = (status: number) =>
   HttpServerResponse.empty({ status, headers: privateHeaders });
 const owner = Effect.flatMap(AppAuth, (auth) => auth.requireSession);
+const storedLinkScopes = JSON.stringify(cliLinkScopes);
+const storedRunnerScopes = JSON.stringify(cliRunnerScopes);
 
 const readInput = <A>(schema: Schema.Decoder<A>) =>
   HttpServerRequest.schemaBodyJson(schema).pipe(
@@ -74,7 +79,7 @@ const start = Effect.gen(function* () {
 }).pipe(Effect.catchTag("InvalidCliToken", invalidTokenResponse));
 
 const details = Effect.gen(function* () {
-  yield* owner;
+  const session = yield* owner;
   const { id } = yield* HttpRouter.params;
   if (!isId(id)) return yield* expired();
   const now = yield* Clock.currentTimeMillis;
@@ -87,13 +92,14 @@ const details = Effect.gen(function* () {
       AND owner_id IS NULL AND denied_at IS NULL
   `;
   if (!approval) return yield* expired();
+  const scopes =
+    session.subjectId !== ownerId && approval.scopes === storedRunnerScopes
+      ? cliLinkScopes
+      : Schema.decodeUnknownSync(Schema.fromJsonString(CliRequestedScopes))(
+          approval.scopes ?? storedLinkScopes,
+        );
   return yield* HttpServerResponse.schemaJson(CliLoginApproval)(
-    {
-      ...approval,
-      scopes: Schema.decodeUnknownSync(
-        Schema.fromJsonString(CliRequestedScopes),
-      )(approval.scopes ?? JSON.stringify(cliLinkScopes)),
-    },
+    { ...approval, scopes },
     {
       headers: privateHeaders,
     },
@@ -161,20 +167,31 @@ export const cliLoginRoutes = (http: ReturnType<typeof authHttp>) =>
             if (
               decision.value.approve &&
               session.subjectId !== ownerId &&
-              decision.value.scopes[0] !== cliLinkScopes[0]
+              decision.value.scopes.some(
+                (scope) =>
+                  scope === taskRunnerScope || scope === mailImportScope,
+              )
             )
               return yield* denied();
+            const approvedScopes = decision.value.approve
+              ? JSON.stringify(decision.value.scopes)
+              : null;
+            const canApproveLinksOnly =
+              session.subjectId !== ownerId &&
+              approvedScopes === storedLinkScopes;
             const now = yield* Clock.currentTimeMillis;
             const sql = yield* SqlClient.SqlClient;
             const [updated] = yield* sql<{ id: string }>`
             UPDATE cli_logins
             SET owner_id = ${decision.value.approve ? session.subjectId : null},
                 denied_at = ${decision.value.approve ? null : now},
-                scopes = ${decision.value.approve ? JSON.stringify(decision.value.scopes) : null}
+                scopes = ${approvedScopes}
             WHERE id = ${id} AND expires_at > ${now}
               AND owner_id IS NULL AND denied_at IS NULL
               AND EXISTS (SELECT 1 FROM accounts WHERE id = ${session.subjectId} AND active = 1)
-              AND (${!decision.value.approve} OR coalesce(scopes, ${JSON.stringify(cliLinkScopes)}) = ${decision.value.approve ? JSON.stringify(decision.value.scopes) : ""})
+              AND (${!decision.value.approve}
+                OR coalesce(scopes, ${storedLinkScopes}) = ${approvedScopes}
+                OR (${canApproveLinksOnly} AND scopes = ${storedRunnerScopes}))
             RETURNING id
           `;
             return updated ? empty(204) : yield* expired();

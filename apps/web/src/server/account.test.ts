@@ -21,6 +21,7 @@ import { expect, it, vi } from "@effect/vitest";
 import {
   cliLinkScopes,
   cliLoginPath,
+  cliRunnerScopes,
   cliTokensPath,
   taskRunnerMcpPath,
   taskRunnerScopes,
@@ -3332,7 +3333,7 @@ it("unifies extension access and replaces only the specified legacy grants", asy
   );
 });
 
-it("lets a dedicated runner claim opted-in tasks and report only the latest run over MCP", async () => {
+it("lets a shared CLI credential access Links and manage opted-in tasks over MCP", async () => {
   using sqlite = new Database(":memory:");
   const published: string[] = [];
   const projections: (typeof TaskSnapshot.Type)[] = [];
@@ -3364,7 +3365,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
   };
   expect(await latestDeployment()).toBeNull();
   const issue = async (
-    scopes: typeof cliLinkScopes | typeof taskRunnerScopes,
+    scopes: typeof cliLinkScopes | typeof cliRunnerScopes,
   ) => {
     const secret = `one_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;
     const headers = {
@@ -3388,7 +3389,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     ).toBe(204);
     return { id, secret, headers };
   };
-  const runner = await issue(taskRunnerScopes);
+  const runner = await issue(cliRunnerScopes);
   const links = await issue(cliLinkScopes);
   const runnerTools = await mcpRequest(
     request,
@@ -3423,7 +3424,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
     (await request(taskRunnerMcpPath, { headers: links.headers })).status,
   ).toBe(403);
   expect((await request(linksPath, { headers: runner.headers })).status).toBe(
-    403,
+    200,
   );
 
   using listener = Bun.serve({
@@ -3436,14 +3437,42 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         body: incoming.body ? await incoming.arrayBuffer() : undefined,
       }),
   });
+  const addProject = async (name: string, repository: string) =>
+    Schema.decodeUnknownSync(Project)(
+      await (
+        await call(
+          taskProjectsApi,
+          {
+            id: crypto.randomUUID(),
+            name,
+            repositoryUrl: `https://github.com/example/${repository}`,
+            baseBranch: "main",
+          },
+          cookie,
+        )
+      ).json(),
+    );
+  const primary = await addProject("Primary repository", "primary");
+  const project = await addProject("Other repository", "other");
+  const signal = AbortSignal.timeout(10_000);
   const queue = new TaskQueue(
     listener.url.origin,
     runner.secret,
-    AbortSignal.timeout(10_000),
+    signal,
+    primary,
   );
-  let projectQueue: TaskQueue | undefined;
+  const projectQueue = new TaskQueue(
+    listener.url.origin,
+    runner.secret,
+    signal,
+    project,
+  );
   try {
     await queue.connect();
+    await projectQueue.connect();
+    expect(await queue.listProjects()).toEqual(
+      expect.arrayContaining([primary, project]),
+    );
     const oruActor = { kind: "oru", label: "Oru" };
     const ownerActor = { kind: "owner", label: "Workspace owner" };
     const createAssigned = async (status = "not-started") => {
@@ -3455,7 +3484,12 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         "tools/call",
         {
           name: "create_task",
-          arguments: { requestId: id, title: "Oru task", status },
+          arguments: {
+            requestId: id,
+            title: "Oru task",
+            status,
+            projectId: primary.id,
+          },
         },
       );
       expect(reply.error).toBeUndefined();
@@ -3473,30 +3507,38 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
         await (await call(tagsApi, { name }, cookie)).json(),
       );
     const tag = await createTag("ready");
-    const project = Schema.decodeUnknownSync(Project)(
+    const projectless = Schema.decodeUnknownSync(Task)(
       await (
         await call(
-          taskProjectsApi,
+          tasksApi,
           {
             id: crypto.randomUUID(),
-            name: "Other repository",
-            repositoryUrl: "https://example.net/workspace/other.git",
-            baseBranch: "main",
+            title: "Projectless task",
+            assignee: "oru",
+            tagIds: [tag.id],
           },
           cookie,
         )
       ).json(),
     );
-    const resolvedProject = await queue.getProject(project.id);
-    expect(resolvedProject).toEqual(project);
-    projectQueue = new TaskQueue(
-      listener.url.origin,
-      runner.secret,
-      AbortSignal.timeout(10_000),
-      resolvedProject,
-    );
-    await projectQueue.connect();
     for (const source of ["ready-tag", "assignment"] as const) {
+      const rejected = await mcpRequest(
+        request,
+        taskRunnerMcpPath,
+        runner.secret,
+        "tools/call",
+        {
+          name: "claim_task_run",
+          arguments: {
+            taskId: projectless.id,
+            revision: projectless.revision,
+            runId: crypto.randomUUID(),
+            source,
+            ...(source === "assignment" ? { projectId: null } : {}),
+          },
+        },
+      );
+      expect(rejected.result?.structuredContent).toEqual({ revision: null });
       const response = await call(
         tasksApi,
         {
@@ -3603,6 +3645,12 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       expect(await latestDeployment()).toBeNull();
     }
     expect(await queue.next()).toBeUndefined();
+    expect(await projectQueue.next()).toBeUndefined();
+    expect(await queue.get(projectless.id)).toMatchObject({
+      project: null,
+      status: "not-started",
+      latestRun: null,
+    });
 
     const assigned = await createAssigned();
     const assignmentCandidate = { id: assigned.id, source: "assignment" };
@@ -3623,7 +3671,12 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       (
         await call(
           tasksApi,
-          { id: readyId, title: "Fix a typo", tagIds: [tag.id] },
+          {
+            id: readyId,
+            title: "Fix a typo",
+            tagIds: [tag.id],
+            projectId: primary.id,
+          },
           cookie,
         )
       ).status,
@@ -3632,7 +3685,11 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       (
         await call(
           tasksApi,
-          { id: crypto.randomUUID(), title: "Manual backlog" },
+          {
+            id: crypto.randomUUID(),
+            title: "Manual backlog",
+            projectId: primary.id,
+          },
           cookie,
         )
       ).status,
@@ -3641,7 +3698,12 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       (
         await call(
           tasksApi,
-          { id: crypto.randomUUID(), title: "Draft", tagIds: [otherTag.id] },
+          {
+            id: crypto.randomUUID(),
+            title: "Draft",
+            tagIds: [otherTag.id],
+            projectId: primary.id,
+          },
           cookie,
         )
       ).status,
@@ -3652,7 +3714,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       tagId: tag.id,
     });
     const task = await queue.get(readyId);
-    expect(task).toMatchObject({ project: null, tags: [tag] });
+    expect(task).toMatchObject({ project: primary, tags: [tag] });
     expect(task.latestRun).toBeNull();
     const runId = crypto.randomUUID();
     const revision = await queue.claim(task.id, task.revision, runId);
@@ -3989,7 +4051,7 @@ it("lets a dedicated runner claim opted-in tasks and report only the latest run 
       title: "Deployment with a concurrent edit",
     });
   } finally {
-    await Promise.all([queue.close(), projectQueue?.close()]);
+    await Promise.all([queue.close(), projectQueue.close()]);
   }
   expect(
     (
@@ -4943,17 +5005,18 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
   expect(
     (await api("", taskRunnerMcpPath, "POST", {}, cliHeaders)).status,
   ).toBe(403);
+  const runnerHeaders = {
+    authorization:
+      "Bearer one_" +
+      Base64Url.encode(crypto.getRandomValues(new Uint8Array(32))),
+  };
   const runner = await json<{ id: string }>(
     api(
       "",
       cliLoginPath,
       "POST",
-      { label: "Runner fixture", scopes: taskRunnerScopes },
-      {
-        authorization:
-          "Bearer one_" +
-          Base64Url.encode(crypto.getRandomValues(new Uint8Array(32))),
-      },
+      { label: "Runner fixture", scopes: cliRunnerScopes },
+      runnerHeaders,
     ),
     201,
   );
@@ -4961,9 +5024,33 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     (
       await api(pilot, cliLoginPath + "/" + runner.id, "POST", {
         approve: true,
-        scopes: taskRunnerScopes,
+        scopes: cliRunnerScopes,
       })
     ).status,
+  ).toBe(403);
+  const runnerPath = cliLoginPath + "/" + runner.id;
+  const pilotApproval = await json<{ scopes: string[] }>(
+    api(pilot, runnerPath, "GET"),
+    200,
+  );
+  expect(pilotApproval.scopes).toEqual(cliLinkScopes);
+  expect(
+    (
+      await api(pilot, runnerPath, "POST", {
+        approve: true,
+        scopes: cliLinkScopes,
+      })
+    ).status,
+  ).toBe(204);
+  expect(
+    (await api("", runnerPath + "/poll", "POST", undefined, runnerHeaders))
+      .status,
+  ).toBe(204);
+  expect(
+    (await api("", linksPath, "GET", undefined, runnerHeaders)).status,
+  ).toBe(200);
+  expect(
+    (await api("", taskRunnerMcpPath, "POST", {}, runnerHeaders)).status,
   ).toBe(403);
 
   const extensionSecret =

@@ -29,6 +29,26 @@ const TagPage = Schema.Struct({
 });
 const readyTag = "ready";
 
+export type QueueConnection = {
+  origin: string;
+  token: string;
+  signal: AbortSignal;
+};
+
+export async function withTaskQueue<A>(
+  { origin, token, signal }: QueueConnection,
+  project: Project | null,
+  use: (queue: TaskQueue) => Promise<A>,
+) {
+  const queue = new TaskQueue(origin, token, signal, project);
+  try {
+    await queue.connect();
+    return await use(queue);
+  } finally {
+    await queue.close();
+  }
+}
+
 export class TaskQueue {
   private readonly client = new Client({
     name: "Orumai task runner",
@@ -96,7 +116,8 @@ export class TaskQueue {
     }
   }
 
-  async getProject(id: string) {
+  async listProjects() {
+    const projects = new Map<string, Project>();
     let offset: number | null = 0;
     while (offset !== null) {
       const page: typeof McpProjectPage.Type = await this.read(
@@ -104,29 +125,31 @@ export class TaskQueue {
         "list_projects",
         { limit: 100, offset },
       );
-      const project = page.projects.find((project) => project.id === id);
-      if (project) return project;
+      for (const project of page.projects) projects.set(project.id, project);
       if (page.nextOffset !== null && page.nextOffset <= offset)
         throw new Error("MCP returned an invalid project page offset.");
       offset = page.nextOffset;
     }
-    throw new Error(`Project ${id} was not found in the runner account.`);
+    return [...projects.values()];
   }
 
   matchesProject(project: Project | null) {
     return (
-      project?.id === this.project?.id &&
-      project?.repositoryUrl === this.project?.repositoryUrl &&
-      project?.baseBranch === this.project?.baseBranch
+      project !== null &&
+      project.id === this.project?.id &&
+      project.repositoryUrl === this.project.repositoryUrl &&
+      project.baseBranch === this.project.baseBranch
     );
   }
 
   async next() {
+    if (!this.project) return;
+    const projectId = this.project.id;
     const tag = await this.findReadyTag();
     if (tag) {
       const { tasks } = await this.read(McpTaskPage, "list_tasks", {
         status: "not-started",
-        projectId: this.project?.id ?? null,
+        projectId,
         tagId: tag.id,
         limit: 1,
       });
@@ -137,7 +160,7 @@ export class TaskQueue {
 
     const { tasks } = await this.read(McpTaskPage, "list_tasks", {
       status: "not-started",
-      projectId: this.project?.id ?? null,
+      projectId,
       assignee: "oru",
       limit: 1,
     });
@@ -157,11 +180,12 @@ export class TaskQueue {
     runId: string,
     source: typeof TaskRunClaim.Type.source = "ready-tag",
   ) {
+    if (!this.project) return;
     const claim = await this.read(TaskRunClaimReceipt, "claim_task_run", {
       taskId,
       revision,
       runId,
-      ...(this.project ? { projectId: this.project.id } : {}),
+      projectId: this.project.id,
       source,
     });
     return claim.revision ?? undefined;

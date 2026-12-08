@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { mkdir, mkdtemp, open, realpath, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   isTaskRunInterrupted,
@@ -22,7 +22,7 @@ import {
 } from "./deployments.ts";
 import { withDevServer } from "./dev.ts";
 import { recordRunEvent } from "./events.ts";
-import { waitForProcessGroup } from "./processes.ts";
+import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import {
   projectScriptArgs,
   projectScripts,
@@ -160,11 +160,7 @@ const execute = async (
   signal.throwIfAborted();
   if (exit !== 0) {
     const operation =
-      command[0] === process.execPath
-        ? `bun ${command.slice(1, 3).join(" ")}`
-        : command[0] === "git"
-          ? `git ${command[1]}`
-          : command[0];
+      command[0] === "git" ? `git ${command[1]}` : basename(command[0]!);
     throw new Error(`${operation} exited with code ${exit}.`);
   }
   return output.trim();
@@ -178,7 +174,7 @@ export const gitOrigin = (source: string, signal: AbortSignal) =>
 
 export async function resolveBunCache(source: string, signal: AbortSignal) {
   const cache = await execute(
-    [process.execPath, "--no-env-file", "pm", "cache"],
+    [bunExecutable(), "--no-env-file", "pm", "cache"],
     source,
     signal,
     {
@@ -212,8 +208,9 @@ export async function runNext(
     };
     claimed?: () => void;
   },
+  selected?: NonNullable<Awaited<ReturnType<TaskQueue["next"]>>>,
 ) {
-  const next = await queue.next();
+  const next = selected ?? (await queue.next());
   if (!next) return;
   const task = await queue.get(next.id);
   const matchesClaimSource = ({ assignee, tags }: typeof task) =>
@@ -371,7 +368,7 @@ export async function runNext(
         await execute(
           [
             ...sandboxCommand(sandboxArgs),
-            process.execPath,
+            bunExecutable(),
             ...projectScriptArgs(scripts.setup),
           ],
           repo,

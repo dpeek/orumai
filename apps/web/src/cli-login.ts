@@ -9,6 +9,8 @@ import {
   cliLoginPath,
   taskRunnerScope,
 } from "@orumai/core/cli-auth";
+import { linksReadScope } from "@orumai/core/links";
+import { mailImportScope } from "@orumai/core/mail-import";
 import { Effect, Schema } from "effect";
 import { Command, Submodel, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
@@ -187,13 +189,22 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
           ],
         );
 
-  const { label, code, scopes } = model.approval;
-  const permission =
-    scopes?.[0] === "mail:import"
-      ? "Import mail, read import receipts, and mark eligible imported conversations complete for 24 hours."
-      : scopes?.[0] === taskRunnerScope
-        ? "Read tasks, tags, and screenshots, create, edit, and delete tasks, and create tags until access is revoked."
-        : "Read, save, and delete links until access is revoked.";
+  const { label, code, scopes = cliLinkScopes } = model.approval;
+  const permissions = [
+    ...(scopes.some((scope) => scope === linksReadScope)
+      ? ["Read, save, and delete links until access is revoked."]
+      : []),
+    ...(scopes.some((scope) => scope === taskRunnerScope)
+      ? [
+          "Run tasks, read projects and screenshots, manage tasks, and create tags until access is revoked.",
+        ]
+      : []),
+    ...(scopes.some((scope) => scope === mailImportScope)
+      ? [
+          "Import mail, read import receipts, and mark eligible imported conversations complete for 24 hours.",
+        ]
+      : []),
+  ];
 
   return h.div(
     [],
@@ -203,7 +214,10 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         [h.AriaLabelledBy("connection-permissions")],
         [
           h.h2([h.Id("connection-permissions")], ["Requested access"]),
-          h.ul([h.Class("connection-permissions")], [h.li([], [permission])]),
+          h.ul(
+            [h.Class("connection-permissions")],
+            permissions.map((permission) => h.li([], [permission])),
+          ),
         ],
       ),
       h.p(

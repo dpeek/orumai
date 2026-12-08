@@ -1,5 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverOrigin } from "./credentials.ts";
 
@@ -15,8 +18,31 @@ it.effect("the CLI entry point runs from the workspace", () =>
     expect(help).toContain("Orumai");
     expect(help).toContain("Manage CLI access");
     expect(help).toContain("Manage saved links");
+    expect(help).toContain("Run eligible Orumai tasks across projects");
   }),
 );
+
+it("checks CLI credentials when dry-run is the only runner flag", () => {
+  const entryPoint = fileURLToPath(new URL("./index.ts", import.meta.url));
+  const config = mkdtempSync(join(tmpdir(), "oru-runner-config-"));
+  try {
+    const result = Bun.spawnSync(
+      [process.execPath, "--no-env-file", entryPoint, "runner", "--dry-run"],
+      {
+        env: {
+          ...process.env,
+          ORUMAI_RUNNER_TOKEN: undefined,
+          XDG_CONFIG_HOME: config,
+        },
+        stderr: "pipe",
+      },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Run oru auth login first.");
+  } finally {
+    rmSync(config, { recursive: true, force: true });
+  }
+});
 
 it("allows login without a server flag and advertises the default origin", () => {
   const entryPoint = fileURLToPath(new URL("./index.ts", import.meta.url));

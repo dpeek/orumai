@@ -1,5 +1,11 @@
 import { setTimeout } from "node:timers/promises";
 
+export function bunExecutable() {
+  const executable = Bun.which("bun");
+  if (!executable) throw new Error("Install Bun on the runner host.");
+  return executable;
+}
+
 function hasNoLiveDarwinGroupMembers(pgid: number) {
   const processes = Bun.spawnSync(["/bin/ps", "-ax", "-o", "pgid=,stat="], {
     stderr: "ignore",

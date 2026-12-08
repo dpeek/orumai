@@ -3,6 +3,7 @@ import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { appName, defaultServerUrl } from "@orumai/core";
 import {
   cliMailImportScopes,
+  cliRunnerScopes,
   currentCliTokenPath,
 } from "@orumai/core/cli-auth";
 import {
@@ -24,6 +25,7 @@ import {
 } from "./credentials.ts";
 import { CliError } from "./errors.ts";
 import { browserLogin } from "./login.ts";
+import { runner } from "./runner.ts";
 import { version } from "../package.json";
 
 const terminalUrl = (url: string) =>
@@ -65,7 +67,7 @@ const login = Command.make(
       origin,
       browser,
       name,
-      mailImport ? cliMailImportScopes : undefined,
+      mailImport ? cliMailImportScopes : cliRunnerScopes,
     );
     yield* storeCredentials(origin, token);
     yield* Console.log(`Signed in to ${origin}`);
@@ -160,7 +162,7 @@ const links = Command.make("links").pipe(
 
 Command.make("oru").pipe(
   Command.withDescription(appName),
-  Command.withSubcommands([auth, links]),
+  Command.withSubcommands([auth, links, runner]),
   Command.run({ version }),
   Effect.provide(BunServices.layer),
   Effect.catchTag("CliError", (error) =>

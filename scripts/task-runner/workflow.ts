@@ -2,7 +2,7 @@ import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { GitSha } from "./git.ts";
 import { Schema } from "effect";
-import { waitForProcessGroup } from "./processes.ts";
+import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import {
   projectScriptArgs,
   projectScripts,
@@ -311,7 +311,7 @@ export function createWorkflow(options: {
           const from = (await log.stat()).size;
           signal.throwIfAborted();
           const child = Bun.spawn(
-            [...sandbox, process.execPath, ...projectScriptArgs(script)],
+            [...sandbox, bunExecutable(), ...projectScriptArgs(script)],
             {
               cwd: snapshot,
               env,

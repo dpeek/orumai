@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "bun ./src/index.ts",
-    "build": "bun build ./src/index.ts --compile --outfile ./dist/oru"
+    "build": "bun build ./src/index.ts --compile --no-compile-autoload-dotenv --outfile ./dist/oru"
   },
   "dependencies": {
     "@effect/platform-bun": "~4.1.0",

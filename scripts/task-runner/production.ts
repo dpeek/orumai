@@ -15,12 +15,13 @@ import { setTimeout } from "node:timers/promises";
 import type { ProductionDeployment } from "./cloudflare.ts";
 import { notifyDeploymentChange } from "./deployments.ts";
 import { GitSha } from "./git.ts";
-import { waitForProcessGroup } from "./processes.ts";
+import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import {
   projectScriptArgs,
   projectScripts,
   requireDeployScript,
 } from "./project-scripts.ts";
+import type { PublishQueue } from "./publish-queue.ts";
 import { captureCommand, commandEnv, gitEnv } from "./workflow.ts";
 
 const releaseTimeout = 30 * 60_000;
@@ -155,6 +156,7 @@ export async function productionDeployer(options: {
   source: string;
   signal: AbortSignal;
   scripted?: { baseBranch: string };
+  releaseQueue?: PublishQueue;
 }) {
   const { directory, remote, source, signal, scripted } = options;
   const baseBranch = scripted?.baseBranch ?? "main";
@@ -220,7 +222,7 @@ export async function productionDeployer(options: {
         attemptSignal.throwIfAborted();
         await log.write(`\n[${sha}] ${label}\n`);
         const start = (await log.stat()).size;
-        const child = Bun.spawn([process.execPath, ...args], {
+        const child = Bun.spawn([bunExecutable(), ...args], {
           cwd: checkout,
           env,
           detached: true,
@@ -460,6 +462,15 @@ export async function productionDeployer(options: {
 
   let active: Promise<void> | undefined;
   let failedReceipt: { file: string; reason: string } | undefined;
+  const applyRelease = async (sha: string, run: string, file: string) => {
+    const slot = options.releaseQueue?.request();
+    try {
+      await slot?.enter(signal);
+      await release(sha, run, file);
+    } finally {
+      slot?.release();
+    }
+  };
   return {
     privatePaths: [envFile, alchemyHome, pending],
     deployMain: async () => {
@@ -527,7 +538,7 @@ export async function productionDeployer(options: {
         };
       }
       if (!active) {
-        active = release(sha, run, file)
+        active = applyRelease(sha, run, file)
           .catch(() => {
             failedReceipt = {
               file,

@@ -35,7 +35,7 @@ export const claimTaskRun = async (
   }: typeof TaskRunClaim.Type,
   now: number,
 ) => {
-  if (kind !== "oru") return null;
+  if (kind !== "oru" || projectId === null) return null;
   const claimRevision = crypto.randomUUID();
   // Persist the request revision for exact retries and for failure handoff.
   const assignmentRequestRevision = source === "assignment" ? revision : null;
@@ -46,7 +46,7 @@ export const claimTaskRun = async (
        WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
          AND EXISTS (SELECT 1 FROM tasks
            WHERE account_id = ?1 AND item_id = ?2 AND status = 'not-started'
-             AND project_id IS ?8
+             AND project_id = ?8
              AND (?7 IS NULL OR assignee = 'oru'))
          AND (?7 IS NOT NULL OR EXISTS (SELECT 1 FROM item_tags it JOIN tags tag
            ON tag.account_id = it.account_id AND tag.id = it.tag_id
@@ -100,7 +100,7 @@ export const claimTaskRun = async (
          ON i.account_id = r.account_id AND i.id = r.task_id
        JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
        WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3
-         AND t.project_id IS ?5
+         AND t.project_id = ?5
          AND i.revision = r.claim_revision AND r.phase = 'setup'
          AND r.assignment_request_revision IS ?4`,
       )

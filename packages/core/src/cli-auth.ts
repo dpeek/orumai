@@ -16,13 +16,14 @@ export const CliTokenLabel = Schema.Trimmed.check(
   Schema.isMaxLength(60),
 );
 export const cliLinkScopes = [linksReadScope, linksWriteScope] as const;
-const CliLinkScopes = Schema.Tuple([
+const linkScopeFields = [
   Schema.Literal(linksReadScope),
   Schema.Literal(linksWriteScope),
-]);
+] as const;
 export const cliMailImportScopes = [mailImportScope] as const;
 export const taskRunnerScope = "tasks:run";
 export const taskRunnerScopes = [taskRunnerScope] as const;
+export const cliRunnerScopes = [...cliLinkScopes, taskRunnerScope] as const;
 export const taskRunnerMcpPath = "/mcp/runner";
 export const CliScope = Schema.Literals([
   linksReadScope,
@@ -31,7 +32,8 @@ export const CliScope = Schema.Literals([
   taskRunnerScope,
 ]);
 export const CliRequestedScopes = Schema.Union([
-  CliLinkScopes,
+  Schema.Tuple(linkScopeFields),
+  Schema.Tuple([...linkScopeFields, Schema.Literal(taskRunnerScope)]),
   Schema.Tuple([Schema.Literal(mailImportScope)]),
   Schema.Tuple([Schema.Literal(taskRunnerScope)]),
 ]);

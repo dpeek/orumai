@@ -23,5 +23,5 @@ Use `bun.lock` for resolved versions. Verify APIs against installed source befor
 ## Schema and deployment
 
 - `apps/web/src/server/schema.ts` is the Drizzle schema entry point. Use `bun run db:generate` after schema changes and review the generated SQL.
-- Production is the `OneApp/production` stage at `https://orumai.app`. The task runner deploys verified published commits. Use `bun --no-env-file run tasks:runner --deploy-main` to verify and deploy the current `origin/main` manually with the runner stopped. The web workspace's `dev` script serves the frontend only.
+- Production is the `OneApp/production` stage at `https://orumai.app`. The task runner deploys verified published commits. Use `oru runner --deploy-main` from an Orumai checkout to verify and deploy the current `origin/main` manually with the runner stopped. The web workspace's `dev` script serves the frontend only.
 - Inspect production logs and traces under the `orumai` Worker in Cloudflare Observability.

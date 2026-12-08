@@ -155,7 +155,7 @@ export const registerTaskRunnerTools = (
     {
       title: "Claim a task for a runner attempt",
       description:
-        "Claim a not-started task at the supplied revision in the specified project. Omit projectId or pass null for projectless tasks. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
+        "Claim a not-started task at the supplied revision in its project. Supply the task's projectId. A projectless task cannot be claimed. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
       inputSchema: standardSchema(TaskRunClaim),
       outputSchema: standardSchema(TaskRunClaimReceipt),
     },

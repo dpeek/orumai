@@ -31,27 +31,31 @@ export const serverOrigin = (input: string) => {
   return url.origin;
 };
 
-export const credentials = Effect.gen(function* () {
-  const origin = yield* Effect.tryPromise({
-    try: async () => {
-      const raw = await readFile(configPath, "utf8").catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return null;
-          throw error;
-        },
-      );
-      if (raw === null) return null;
-      const config = Schema.decodeUnknownSync(
-        Schema.Struct({ origin: Schema.String }),
-      )(JSON.parse(raw));
-      return serverOrigin(config.origin);
-    },
-    catch: () =>
-      new CliError({
-        message:
-          "Could not read the Orumai server setting. Run oru auth login again.",
-      }),
-  });
+export const credentialsFor = Effect.fnUntraced(function* (
+  overrideOrigin?: string,
+) {
+  const origin =
+    overrideOrigin ??
+    (yield* Effect.tryPromise({
+      try: async () => {
+        const raw = await readFile(configPath, "utf8").catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          },
+        );
+        if (raw === null) return null;
+        const config = Schema.decodeUnknownSync(
+          Schema.Struct({ origin: Schema.String }),
+        )(JSON.parse(raw));
+        return serverOrigin(config.origin);
+      },
+      catch: () =>
+        new CliError({
+          message:
+            "Could not read the Orumai server setting. Run oru auth login again.",
+        }),
+    }));
   if (!origin)
     return yield* new CliError({
       message: "Run oru auth login first.",
@@ -70,6 +74,8 @@ export const credentials = Effect.gen(function* () {
     });
   return { origin, token: Redacted.make(token) };
 });
+
+export const credentials = credentialsFor();
 
 export const storeCredentials = Effect.fnUntraced(function* (
   origin: string,

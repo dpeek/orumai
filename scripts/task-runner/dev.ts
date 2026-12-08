@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { stopProcessGroup } from "./processes.ts";
+import { bunExecutable, stopProcessGroup } from "./processes.ts";
 
 type DevSession = {
   readonly url: string;
@@ -41,7 +41,7 @@ export async function withDevServer<T>(
       child = Bun.spawn(
         [
           ...commandPrefix,
-          process.execPath,
+          bunExecutable(),
           "--no-env-file",
           "run",
           "dev",

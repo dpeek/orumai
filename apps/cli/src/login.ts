@@ -39,7 +39,7 @@ export const browserLogin = Effect.fnUntraced(function* (
   origin: string,
   browser: boolean,
   name: string,
-  scopes?: typeof CliRequestedScopes.Type,
+  scopes: typeof CliRequestedScopes.Type,
 ) {
   const label = name.trim();
   if (!Schema.is(CliTokenLabel)(label))
@@ -52,7 +52,7 @@ export const browserLogin = Effect.fnUntraced(function* (
   const response = yield* request(origin, token, cliLoginPath, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label, ...(scopes ? { scopes } : {}) }),
+    body: JSON.stringify({ label, scopes }),
   });
   yield* requireSuccess(response);
   const { id, code } = yield* readResponse(CliLoginApproval, response);

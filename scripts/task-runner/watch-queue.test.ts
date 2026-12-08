@@ -35,7 +35,7 @@ it("wakes for task and tag changes, coalesces active work, and checks on reconne
     origin: listener.url.origin,
     token,
     signal: shutdown.signal,
-    start: check,
+    workers: [{ start: check, failed: vi.fn() }],
   });
   const waitForCheck = (count: number) =>
     vi.waitFor(() => expect(check).toHaveBeenCalledTimes(count), {
@@ -86,7 +86,7 @@ it("checks immediately at startup and falls back when no notification arrives", 
     origin: listener.url.origin,
     token: "runner-fixture",
     signal: shutdown.signal,
-    start: check,
+    workers: [{ start: check, failed: vi.fn() }],
     fallbackMs: 200,
   });
   try {
@@ -99,33 +99,43 @@ it("checks immediately at startup and falls back when no notification arrives", 
   }
 });
 
-it("keeps two claimed sessions running and fills a slot as soon as one finishes", async () => {
+it("keeps four sessions per project and refills capacity independently", async () => {
   using listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: () => new Response(null, { status: 503 }),
   });
   const shutdown = new AbortController();
-  const jobs = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
-  const pending = jobs.slice();
-  const start = vi.fn(async () => {
-    const job = pending.shift();
-    if (job) return { done: job.promise };
-  });
+  const project = () => {
+    const jobs = Array.from({ length: 5 }, () => Promise.withResolvers<void>());
+    const pending = jobs.slice();
+    const start = vi.fn(async () => {
+      const job = pending.shift();
+      if (job) return { done: job.promise };
+    });
+    return { jobs, pending, start, failed: vi.fn() };
+  };
+  const first = project();
+  const second = project();
   const watcher = watchTaskQueue({
     origin: listener.url.origin,
     token: "runner-fixture",
     signal: shutdown.signal,
-    start,
+    workers: [first, second],
   });
   try {
-    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
-    expect(pending).toEqual([jobs[2]]);
-    jobs[1]!.resolve();
-    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => {
+      expect(first.start).toHaveBeenCalledTimes(4);
+      expect(second.start).toHaveBeenCalledTimes(4);
+    });
+    expect(first.pending).toEqual([first.jobs[4]]);
+    expect(second.pending).toEqual([second.jobs[4]]);
+    second.jobs[1]!.resolve();
+    await vi.waitFor(() => expect(second.start).toHaveBeenCalledTimes(5));
+    expect(first.start).toHaveBeenCalledTimes(4);
   } finally {
     shutdown.abort();
-    jobs.forEach(({ resolve }) => resolve());
+    [...first.jobs, ...second.jobs].forEach(({ resolve }) => resolve());
     await watcher;
   }
 });

@@ -329,7 +329,7 @@ The Alchemy stack deploys the Foldkit web app and Effect API to one Worker. It c
 Use a private, Git-ignored `.env.production` with permissions `600`. `.env.example` lists the deployment settings. Keep the production session and OAuth signing keys and web push key pair stable across deployments.
 
 ```sh
-bun --no-env-file run tasks:runner --deploy-main
+oru runner --deploy-main
 ```
 
 Use this command for manually published changes or to retry the current `origin/main`. It verifies and deploys a fresh checkout of the remote commit and uses the same runner lock as automated releases. The deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
@@ -418,7 +418,7 @@ oru auth logout
 
 Run `oru auth login` to start sign-in. The CLI opens a browser approval page and waits for your decision. Check that the code on the page matches your terminal, then choose **Connect CLI**. The request expires after five minutes. Use `--no-browser` to print the approval link for use on another device and `--name <label>` to name this device.
 
-New CLI tokens grant `links:read` to list links and `links:write` to save and delete links. Older CLI tokens issued without delete access are revoked by the scope migration. Run `oru auth login` to reconnect. The CLI stores the token in your OS credential store via `Bun.secrets`, keyed by server origin. Logout revokes the active token, and you can revoke any device’s token from the web app.
+CLI login grants `links:read` to list links and `links:write` to save and delete links. For the workspace owner it also grants `tasks:run` for `oru runner`. The CLI stores one token in your OS credential store via `Bun.secrets`, keyed by server origin. Logout revokes the active token, and you can revoke any device’s token from the web app.
 
 ## Chrome extension
 
@@ -519,33 +519,46 @@ Access tokens refresh automatically within the 30-day grant. Open **Settings →
 
 ### Run tagged tasks with Codex
 
-After deploying the runner's MCP endpoint, set up Bun, Git, Node.js 22 or newer, and the Codex CLI on an always-on machine. The runner needs Git credentials and a commit identity for `origin`. Codex needs its own login or `CODEX_API_KEY`. From an Orumai checkout, run:
+Set up Bun, Git, Node.js 22 or newer, the [`oru` CLI](#cli), and the Codex CLI on an always-on machine. The runner needs Git credentials and a commit identity for `origin`. Codex needs its own login or `CODEX_API_KEY`. From an Orumai checkout, run the following commands.
 
 ```sh
 bun install --frozen-lockfile
-bun --no-env-file run tasks:runner --configure-browser /path/to/chrome-headless-shell
-bun --no-env-file run tasks:runner --login
-bun --no-env-file run tasks:runner --dry-run
-bun --no-env-file run tasks:runner --once
+oru runner --configure-browser /path/to/chrome-headless-shell
+oru auth login
+oru runner --dry-run
+oru runner --once
 ```
 
 The runner deploys to Cloudflare using the private production environment file. It defaults to `.env.production` in the runner checkout. Set `ORUMAI_DEPLOY_ENV_FILE` to use another path. The runner keeps that file and Alchemy state out of task sandboxes. See [Cloudflare production](#cloudflare-production) for credential setup. Keep automatic Workers Builds disabled for the production Worker so a push has a single deployer.
 
-Approve the runner in your browser. `--login --no-browser` prints the approval URL for a machine without a browser. The runner stores its task credential in the OS credential store, separately from `oru auth login`. A service can also supply an approved credential as `ORUMAI_RUNNER_TOKEN` through its secret store. Revoke the credential under **Settings → Clients**. Use `--server <origin>` on each command to work against a different Orumai server.
+Approve CLI login as the workspace owner. Run `oru auth login` again if you signed in before runner access was added. `oru auth login --no-browser` prints the approval URL for a machine without a browser. The runner uses the CLI's active server and saved token. Use `oru runner --server <origin>` to select a different saved credential. A service can supply an approved credential through `ORUMAI_RUNNER_TOKEN`, which uses `https://orumai.app` unless you pass `--server`. Revoke CLI credentials under **Settings → Clients**.
 
-Add the `ready` tag to a **Not started** task or assign it to **Oru** to opt it in. The runner checks tagged tasks first. **Dry run** prints the next eligible task without claiming it. **Once** attempts one task and waits for pending publications. Omit `--once` to run up to two implementation sessions in parallel. The runner fills free slots from the queue and polls every minute when idle. Each claimed task gets a fresh clone of its base branch and runs Codex with GPT-6.2 Sol at high reasoning effort.
+Assign a **Not started** task to a project and either add the `ready` tag or assign it to **Oru**. The runner checks tagged tasks first. **Dry run** shows the next eligible task per project. **Once** attempts one task across all projects and waits for pending publications. Omit `--once` to run up to four implementation sessions per project with one queue subscription. Each claimed task gets a fresh clone of its base branch and runs Codex with GPT-6.2 Sol at high reasoning effort.
 
-Use `--project <id>` to select and claim tasks in that project. For a different GitHub repository, pass `--checkout <path>` pointing to a checkout of the project. The checkout's origin selects the transport used with the runner's Git credentials. The run starts from the project's remote base branch. Omit `--project` to select projectless Orumai tasks.
+The runner discovers the workspace's GitHub projects at startup. It uses each project's remote and base branch. For Orumai's repository, it uses the runner checkout's origin so existing Git authentication continues to work. Restart the runner to load new projects or changed project settings.
 
 Projects define a required `orumai:verify` script and an optional `orumai:setup` script in `package.json`. Setup runs in the agent checkout and again in the clean verification checkout. Verification runs the project checks and must exit successfully before the runner can publish the commit.
 
 The Orumai `main` workflow deploys to production. Other project runs default to publishing a new `codex/` branch and show **Published for review** with a branch link in Task Activity. The task stays open for review.
 
-For a project with an `orumai:deploy` script, pass `--deploy` to push to its base branch and deploy the confirmed commit. The runner runs setup and deployment in a fresh release checkout and completes the task when deployment exits successfully. Configure the deployment CLI's credentials on the runner host. Pigment uses Cloudflare's `cf` CLI, which requires Node.js.
+Optional per-project settings live in `$XDG_CONFIG_HOME/orumai-task-runner/projects.json` or `~/.config/orumai-task-runner/projects.json`. Set `ORUMAI_RUNNER_PROJECTS_FILE` to choose another path. Each key is an Orumai project ID. Set `checkout` to use a local checkout's Git remote and transport. Relative paths are resolved from the settings file's folder. Set `deploy` to opt a project with an `orumai:deploy` script into pushing to its base branch and deploying the confirmed commit.
+
+For example, to keep Pigment's SSH remote and deploy its opted-in tasks:
+
+```json
+{
+  "6d3c6247-ca4e-4175-bfbc-a4e7f5ca7ed6": {
+    "checkout": "/path/to/pigment",
+    "deploy": true
+  }
+}
+```
+
+The runner runs setup and deployment in a fresh release checkout and completes the task when deployment exits successfully. Configure the deployment CLI's credentials on the runner host. Pigment uses Cloudflare's `cf` CLI, which requires Node.js.
 
 ```sh
-bun --no-env-file run tasks:runner --project <id> --checkout ../pigment --dry-run
-bun --no-env-file run tasks:runner --project <id> --checkout ../pigment --deploy --once
+oru runner --dry-run
+oru runner --once
 ```
 
 Codex commits locally and uses the runner's commands from the task checkout.
