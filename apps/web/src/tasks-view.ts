@@ -70,6 +70,7 @@ import {
   Message,
   selectedTask,
   selectedProject,
+  toProjectMessage,
   selectedView,
   taskSortMenu,
   toFilterPopoverMessage,
@@ -1102,11 +1103,12 @@ const taskNavigation = (
           sidebarGroup(
             {
               label: "Projects",
-              action: createProjectButton(model.projects, h),
+              action: createProjectButton(model.projects, toProjectMessage, h),
               content: projectNavigation(
                 model.projects,
                 model.projectId,
                 surface,
+                toProjectMessage,
                 h,
               ),
             },
@@ -1278,7 +1280,10 @@ export const view = Submodel.defineView(function tasksView(
       ),
       dialog: h.div(
         [],
-        [renameTaskViewDialog(savedViews, h), projectDialog(model.projects, h)],
+        [
+          renameTaskViewDialog(savedViews, h),
+          projectDialog(model.projects, toProjectMessage, h),
+        ],
       ),
     },
     h,

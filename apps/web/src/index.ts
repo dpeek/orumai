@@ -21,6 +21,7 @@ import {
   peopleIconPaths,
   plusIcon,
   Sheet,
+  sidebarGroup,
   spinner,
   taskIconPaths,
   uploadIconPaths,
@@ -106,6 +107,12 @@ import {
   view as filesView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
+import * as Projects from "./task-projects.ts";
+import {
+  createProjectButton,
+  projectDialog,
+  projectNavigation,
+} from "./task-projects-view.ts";
 import { tasksReplica } from "./tasks-replica.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment } from "./task-run-contract.ts";
@@ -718,6 +725,8 @@ const foldTaskViewOutcome = (
 
 const toTasksMessage = (message: Tasks.Message) =>
   Message.GotTasksMessage({ message });
+const toProjectMessage = (message: Projects.Message) =>
+  toTasksMessage(Tasks.toProjectMessage(message));
 const toCreationDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotCreationDialogMessage({ message });
 const foldCreationDialog = Update.foldChild({
@@ -751,6 +760,8 @@ const foldTaskFeature = Update.foldChild({
     (out: Tasks.OutMessage): Update.Step<Model, Message> =>
     (model) => {
       if (out._tag === "SessionExpired") return expireReplicaSession(model);
+      if (out._tag === "ProjectSaved")
+        return foldChat(model, Chat.Message.Changed({ id: null }));
       if (out._tag === "ViewOutcome")
         return foldTaskViewOutcome(model, out.outcome);
       return model.page === "tasks"
@@ -1479,8 +1490,18 @@ const loadPage = (
     return foldSearch(model, Search.Message.Opened());
   if (model.page === "links")
     return foldLinks(model, Links.Message.Requested());
-  if (model.chatRoute)
-    return foldChat(model, Chat.Message.Opened(model.chatRoute));
+  const { chatRoute } = model;
+  if (chatRoute)
+    return Update.combine(model, [
+      (next) => foldChat(next, Chat.Message.Opened(chatRoute)),
+      (next) =>
+        isOwner(next)
+          ? foldTasks(
+              next,
+              Tasks.toProjectMessage(Projects.Message.Load({ refresh: true })),
+            )
+          : { model: next },
+    ]);
   if (model.calendarRoute)
     return foldCalendar(
       model,
@@ -3070,6 +3091,36 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   viewInputs: {
                     accountId: model.account?.id ?? "",
                     screenSwitcher,
+                    projectSection: () =>
+                      isOwner(model)
+                        ? sidebarGroup(
+                            {
+                              label: "Projects",
+                              className: "chat-conversation-list",
+                              action: createProjectButton(
+                                model.tasks.projects,
+                                toProjectMessage,
+                                h,
+                              ),
+                              content: projectNavigation(
+                                model.tasks.projects,
+                                model.chat.id,
+                                "chat",
+                                toProjectMessage,
+                                h,
+                              ),
+                            },
+                            h,
+                          )
+                        : h.empty,
+                    projectDialog: () =>
+                      isOwner(model)
+                        ? projectDialog(
+                            model.tasks.projects,
+                            toProjectMessage,
+                            h,
+                          )
+                        : h.empty,
                   },
                   toParentMessage: toChatMessage,
                 }),

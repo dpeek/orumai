@@ -4,6 +4,7 @@ import {
   Dialog,
   editIconPaths,
   field,
+  hashIconPaths,
   input,
   ItemActionMenu,
   outlineIcon,
@@ -11,6 +12,8 @@ import {
   sidebarClassNames,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
+import { chatConversationPath } from "./chat-contract.ts";
+import { runnerRepositoryName } from "./project-chat-contract.ts";
 import {
   baseBranchLimit,
   repositoryUrlLimit,
@@ -18,10 +21,10 @@ import {
 import * as Projects from "./task-projects.ts";
 import { taskNavigationRow } from "./task-views-view.ts";
 import { taskProjectPath, taskTitleLimit } from "./tasks-contract.ts";
-import { type Message, toProjectMessage } from "./tasks.ts";
 
-export const createProjectButton = (
+export const createProjectButton = <Message>(
   model: Projects.Model,
+  toProjectMessage: (message: Projects.Message) => Message,
   h: HtmlBuilder<Message>,
 ) =>
   button(
@@ -38,10 +41,11 @@ export const createProjectButton = (
     h,
   );
 
-export const projectNavigation = (
+export const projectNavigation = <Message>(
   model: Projects.Model,
   selectedId: string | null,
   surface: Projects.Surface,
+  toProjectMessage: (message: Projects.Message) => Message,
   h: HtmlBuilder<Message>,
 ) => {
   if (model.loadError)
@@ -54,7 +58,9 @@ export const projectNavigation = (
           {
             variant: "ghost",
             size: "sm",
-            onClick: toProjectMessage(Projects.Message.Load()),
+            onClick: toProjectMessage(
+              Projects.Message.Load({ refresh: false }),
+            ),
             children: ["Retry"],
           },
           h,
@@ -62,7 +68,14 @@ export const projectNavigation = (
       },
       h,
     );
-  if (!model.projects?.length) return h.empty;
+  const inChat = surface === "chat";
+  const projects = inChat
+    ? model.projects?.filter(({ repositoryUrl }) =>
+        runnerRepositoryName(repositoryUrl),
+      )
+    : model.projects;
+  if (!projects?.length) return h.empty;
+  const projectPath = inChat ? chatConversationPath : taskProjectPath;
   const toMenu = (message: ItemActionMenu.Message) =>
     toProjectMessage(Projects.Message.GotMenu({ surface, message }));
   const items = [
@@ -70,12 +83,13 @@ export const projectNavigation = (
   ] as const;
   return h.ul(
     [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],
-    model.projects.map(({ id, name }) =>
+    projects.map(({ id, name }) =>
       taskNavigationRow(
         {
           id,
           name,
-          href: taskProjectPath(id),
+          href: projectPath(id),
+          icon: inChat ? outlineIcon(h, hashIconPaths) : undefined,
           current: id === selectedId,
           menu: model.menus[surface],
           items,
@@ -98,8 +112,9 @@ const fields = [
   { key: "baseBranch", label: "Base branch", limit: baseBranchLimit },
 ] as const;
 
-export const projectDialog = (
+export const projectDialog = <Message>(
   model: Projects.Model,
+  toProjectMessage: (message: Projects.Message) => Message,
   h: HtmlBuilder<Message>,
 ) => {
   const { form } = model;

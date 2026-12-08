@@ -1,5 +1,4 @@
 import {
-  DropdownMenu,
   Tooltip,
   alert,
   avatar,
@@ -21,7 +20,7 @@ import {
 } from "@orumai/ui";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { Command, Mount, Navigation, Submodel, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as ChannelEditor from "./chat-channel-editor.ts";
 import * as DirectMessageDialog from "./chat-direct-message-dialog.ts";
@@ -67,8 +66,6 @@ import {
 } from "./workspace.ts";
 
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
-const CreateMenuLocation = Schema.Literals(["sidebar", "detail"]);
-const createMenu = DropdownMenu.create<"channel" | "direct">();
 const DraftImage = Schema.Struct({
   ...ProjectChatImage.fields,
   file: Schema.instanceOf(File),
@@ -98,10 +95,6 @@ export const Model = Schema.Struct({
   loadError: Schema.NullOr(Schema.String),
   sendError: Schema.NullOr(Schema.String),
   sendTooltip: Tooltip.Model,
-  createMenus: Schema.Struct({
-    sidebar: DropdownMenu.Model,
-    detail: DropdownMenu.Model,
-  }),
   channelEditor: ChannelEditor.Model,
   directMessageDialog: DirectMessageDialog.Model,
 });
@@ -129,10 +122,6 @@ export const initial: Model = {
   loadError: null,
   sendError: null,
   sendTooltip: Tooltip.init({ id: "chat-send" }),
-  createMenus: {
-    sidebar: DropdownMenu.init({ id: "chat-create-sidebar" }),
-    detail: DropdownMenu.init({ id: "chat-create-detail" }),
-  },
   channelEditor: ChannelEditor.initial,
   directMessageDialog: DirectMessageDialog.initial,
 };
@@ -166,10 +155,6 @@ export const Message = defineMessageUnion({
   RequestedProjectAction: { action: ProjectChatAction.fields.action },
   FinishedProjectAction: { request: Schema.String, ok: Schema.Boolean },
   GotSendTooltipMessage: { message: Tooltip.Message },
-  GotCreateMenuMessage: {
-    location: CreateMenuLocation,
-    message: DropdownMenu.Message,
-  },
   GotChannelEditorMessage: { message: ChannelEditor.Message },
   GotDirectMessageDialogMessage: { message: DirectMessageDialog.Message },
   NavigatedToConversation: {},
@@ -542,27 +527,6 @@ const foldDirectMessageDialog = Update.foldChild({
     },
 });
 
-const foldCreateMenu = (location: typeof CreateMenuLocation.Type) =>
-  Update.foldChild({
-    update: createMenu.update,
-    read: (model: Model) => Option.some(model.createMenus[location]),
-    write: (model, menu) => ({
-      ...model,
-      createMenus: { ...model.createMenus, [location]: menu },
-    }),
-    toParentMessage: (message) =>
-      Message.GotCreateMenuMessage({ location, message }),
-    foldOutMessage:
-      ({ value }) =>
-      (model) =>
-        value === "channel"
-          ? foldChannelEditor(model, ChannelEditor.Message.OpenedCreate())
-          : foldDirectMessageDialog(
-              model,
-              DirectMessageDialog.Message.Opened(),
-            ),
-  });
-
 const forgetConversation = (model: Model): Model => ({
   ...initial,
   id: model.id,
@@ -744,8 +708,6 @@ export const update = (
           },
     MountedImagePreview: () => ({ model }),
     GotSendTooltipMessage: ({ message }) => foldSendTooltip(model, message),
-    GotCreateMenuMessage: ({ location, message }) =>
-      foldCreateMenu(location)(model, message),
     GotChannelEditorMessage: ({ message }) => foldChannelEditor(model, message),
     GotDirectMessageDialogMessage: ({ message }) =>
       foldDirectMessageDialog(model, message),
@@ -866,8 +828,45 @@ const messageGroupWindowMs = 10 * 60 * 1000;
 const peerLabel = (peer: { name: string | null; email: string | null }) =>
   peer.name || peer.email || "Orumai account";
 
-const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
-  h.div(
+const createConversationButton = (
+  label: string,
+  dialogId: string,
+  onClick: Message,
+  h: HtmlBuilder<Message>,
+) =>
+  button(
+    {
+      variant: "ghost",
+      size: "icon-sm",
+      ariaLabel: label,
+      attributes: [h.Title(label)],
+      dialogId,
+      onClick,
+      children: [plusIcon(h, "16")],
+    },
+    h,
+  );
+
+const conversationsView = (
+  model: Model,
+  projects: Html,
+  h: HtmlBuilder<Message>,
+) => {
+  const channels = model.channels
+    ?.filter(({ role }) => role !== "project")
+    .map(({ id, name }) => ({
+      href: chatConversationPath(id),
+      label: name,
+      icon: outlineIcon(h, hashIconPaths),
+      current: id === model.id,
+    }));
+  const directMessages = model.directMessages?.map(({ id, peer }) => ({
+    href: chatConversationPath(id),
+    label: peerLabel(peer),
+    icon: outlineIcon(h, chatIconPaths),
+    current: id === model.id,
+  }));
+  return h.div(
     [h.Class("chat-conversations workspace-sidebar-groups")],
     [
       model.id === null ? loadFeedback(model.loadError, h) : h.empty,
@@ -878,61 +877,56 @@ const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
             ["Loading conversations…"],
           )
         : h.empty,
-      ...[
+      sidebarGroup(
         {
           label: "Channels",
-          destinations: model.channels
-            ?.filter(({ role }) => role !== "project")
-            .map(({ id, name }) => ({
-              href: chatConversationPath(id),
-              label: name,
-              icon: outlineIcon(h, hashIconPaths),
-              current: id === model.id,
-            })),
+          className: "chat-conversation-list",
+          action: createConversationButton(
+            "Create channel",
+            model.channelEditor.dialog.id,
+            toChannelEditorMessage(ChannelEditor.Message.OpenedCreate()),
+            h,
+          ),
+          content: channels?.length
+            ? navigationLinks(
+                {
+                  label: "Channels",
+                  variant: "sidebar",
+                  destinations: channels,
+                },
+                h,
+              )
+            : h.empty,
         },
-        {
-          label: "Projects",
-          destinations: model.channels
-            ?.filter(({ role }) => role === "project")
-            .map(({ id, name }) => ({
-              href: chatConversationPath(id),
-              label: name,
-              icon: outlineIcon(h, hashIconPaths),
-              current: id === model.id,
-            })),
-        },
+        h,
+      ),
+      projects,
+      sidebarGroup(
         {
           label: "Direct messages",
-          destinations: model.directMessages?.map(({ id, peer }) => ({
-            href: chatConversationPath(id),
-            label: peerLabel(peer),
-            icon: outlineIcon(h, chatIconPaths),
-            current: id === model.id,
-          })),
+          className: "chat-conversation-list",
+          action: createConversationButton(
+            "Create direct message",
+            model.directMessageDialog.dialog.id,
+            toDirectMessageDialogMessage(DirectMessageDialog.Message.Opened()),
+            h,
+          ),
+          content: directMessages?.length
+            ? navigationLinks(
+                {
+                  label: "Direct messages",
+                  variant: "sidebar",
+                  destinations: directMessages,
+                },
+                h,
+              )
+            : h.empty,
         },
-      ].map(({ label, destinations }) =>
-        destinations
-          ? h.div(
-              [h.Key(label), h.Class("chat-conversation-list")],
-              [
-                sidebarGroup(
-                  {
-                    label,
-                    content: destinations.length
-                      ? navigationLinks(
-                          { label, variant: "sidebar", destinations },
-                          h,
-                        )
-                      : h.empty,
-                  },
-                  h,
-                ),
-              ],
-            )
-          : h.empty,
+        h,
       ),
     ],
   );
+};
 
 const loadFeedback = (error: string | null, h: HtmlBuilder<Message>) =>
   error
@@ -1386,39 +1380,14 @@ const threadContent = (
   );
 };
 
-const createConversationMenu = (
-  model: Model,
-  location: typeof CreateMenuLocation.Type,
-  h: HtmlBuilder<Message>,
-) =>
-  createMenu.view(
-    {
-      model: model.createMenus[location],
-      label: "Create conversation",
-      trigger: plusIcon(h, "16"),
-      placement: "bottom-end",
-      items: [
-        {
-          action: "channel",
-          label: "Create channel",
-          icon: outlineIcon(h, hashIconPaths),
-        },
-        {
-          action: "direct",
-          label: "New direct message",
-          icon: outlineIcon(h, chatIconPaths),
-        },
-      ],
-      toParentMessage: (message) =>
-        Message.GotCreateMenuMessage({ location, message }),
-    },
-    h,
-  );
-
-type ViewInputs = ScreenSwitcherInputs & { accountId: string };
+type ViewInputs = ScreenSwitcherInputs & {
+  accountId: string;
+  projectSection: () => Html;
+  projectDialog: () => Html;
+};
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { accountId, screenSwitcher }, h) => {
+  (model, { accountId, projectSection, projectDialog, screenSwitcher }, h) => {
     const channel = model.channels?.find(({ id }) => id === model.id);
     const peer =
       model.id === newChatDirectMessage
@@ -1439,10 +1408,8 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
         h.DataAttribute("conversation-open", String(model.id !== null)),
       ],
       [
-        workspaceSidebarHeader(screenSwitcher, h, [
-          createConversationMenu(model, "sidebar", h),
-        ]),
-        conversationsView(model, h),
+        workspaceSidebarHeader(screenSwitcher, h),
+        conversationsView(model, projectSection(), h),
         screenHeader(
           {
             pane: "detail",
@@ -1491,12 +1458,6 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
                       ),
                     ]
                   : [],
-            endControls: [
-              h.div(
-                [h.Class("chat-mobile-create")],
-                [createConversationMenu(model, "detail", h)],
-              ),
-            ],
           },
           h,
         ),
@@ -1521,6 +1482,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
           viewInputs: {},
           toParentMessage: toDirectMessageDialogMessage,
         }),
+        projectDialog(),
       ],
     );
   },

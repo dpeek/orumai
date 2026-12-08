@@ -14,16 +14,17 @@ import {
   sidebarLabel,
   trashIconPaths,
 } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { taskTitleLimit, taskViewPath } from "./tasks-contract.ts";
 import * as Views from "./task-views.ts";
 import { type Message, toViewMessage } from "./tasks.ts";
 
-export const taskNavigationRow = <Action extends string>(
+export const taskNavigationRow = <Action extends string, ParentMessage>(
   {
     id,
     name,
     href,
+    icon,
     current,
     menu,
     items,
@@ -33,13 +34,14 @@ export const taskNavigationRow = <Action extends string>(
     id: string;
     name: string;
     href: string;
+    icon?: Html;
     current: boolean;
     menu: ItemActionMenu.Model;
     items: readonly DropdownMenu.Item<Action>[];
     actions: ReturnType<typeof ItemActionMenu.create<Action>>;
-    toMenu: (message: ItemActionMenu.Message) => Message;
+    toMenu: (message: ItemActionMenu.Message) => ParentMessage;
   },
-  h: HtmlBuilder<Message>,
+  h: HtmlBuilder<ParentMessage>,
 ) =>
   h.li(
     [
@@ -57,7 +59,7 @@ export const taskNavigationRow = <Action extends string>(
           h.Title(name),
           ...(current ? [h.AriaCurrent("true")] : []),
         ],
-        [sidebarLabel({ label: name }, h)],
+        [sidebarLabel({ label: name, icon }, h)],
       ),
       h.div(
         [h.Class("task-saved-view-more")],

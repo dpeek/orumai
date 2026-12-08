@@ -340,6 +340,7 @@ export const OutMessage = defineMessageUnion({
   OpenList: { mode: Schema.Literals(["push", "replace"]) },
   MissingView: {},
   ViewOutcome: { outcome: Views.OutMessage },
+  ProjectSaved: {},
   SessionExpired: {},
 });
 export type OutMessage = typeof OutMessage.Type;
@@ -366,7 +367,14 @@ const foldProjects = (model: Model, message: Projects.Message) => {
   return {
     model: { ...model, projects: result.model },
     commands: Command.mapMessages(result.commands ?? [], toProjectMessage),
-    ...(result.outMessage ? { outMessage: OutMessage.SessionExpired() } : {}),
+    ...(result.outMessage
+      ? {
+          outMessage:
+            result.outMessage._tag === "Saved"
+              ? OutMessage.ProjectSaved()
+              : OutMessage.SessionExpired(),
+        }
+      : {}),
   };
 };
 
@@ -1359,7 +1367,8 @@ const transition = (
             );
             return { model, commands };
           },
-          (next) => foldProjects(next, Projects.Message.Load()),
+          (next) =>
+            foldProjects(next, Projects.Message.Load({ refresh: false })),
           (next) =>
             id !== model.selectedId && next.deleteDialog.isOpen
               ? foldDeleteDialog(next, Dialog.Message.RequestedClose())
@@ -1450,7 +1459,7 @@ const transition = (
             upload: null,
           },
         };
-        return foldProjects(next, Projects.Message.Load());
+        return foldProjects(next, Projects.Message.Load({ refresh: false }));
       },
       DismissedCreate: () =>
         model.picker?.surface === "creation" && model.picker.popover.isOpen

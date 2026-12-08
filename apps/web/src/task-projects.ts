@@ -11,7 +11,7 @@ import {
 } from "./task-projects-contract.ts";
 import { tasksAccountHeader } from "./tasks-contract.ts";
 
-export const Surface = Schema.Literals(["sidebar", "sheet"]);
+export const Surface = Schema.Literals(["sidebar", "sheet", "chat"]);
 export type Surface = typeof Surface.Type;
 const Field = Schema.Literals(["name", "repositoryUrl", "baseBranch"]);
 export type Field = typeof Field.Type;
@@ -44,6 +44,7 @@ export const Model = Schema.Struct({
   menus: Schema.Struct({
     sidebar: ItemActionMenu.Model,
     sheet: ItemActionMenu.Model,
+    chat: ItemActionMenu.Model,
   }),
   dialog: Dialog.Model,
   form: Schema.NullOr(Form),
@@ -57,6 +58,7 @@ export const initial: Model = {
   menus: {
     sidebar: ItemActionMenu.init("task-project-sidebar-actions"),
     sheet: ItemActionMenu.init("task-project-sheet-actions"),
+    chat: ItemActionMenu.init("chat-project-actions"),
   },
   dialog: Dialog.init({ id: "task-project-dialog" }),
   form: null,
@@ -65,7 +67,7 @@ export const find = (model: Model, id: string | null) =>
   model.projects?.find((project) => project.id === id);
 
 export const Message = defineMessageUnion({
-  Load: {},
+  Load: { refresh: Schema.Boolean },
   Loaded: { request: ItemId, projects: Schema.NullOr(Projects) },
   OpenedCreate: {},
   ChangedField: { field: Field, value: Schema.String },
@@ -76,7 +78,7 @@ export const Message = defineMessageUnion({
   GotMenu: { surface: Surface, message: ItemActionMenu.Message },
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({ SessionExpired: {} });
+export const OutMessage = defineMessageUnion({ Saved: {}, SessionExpired: {} });
 type Result = Update.ReturnWithOutMessage<
   Model,
   Message,
@@ -165,8 +167,9 @@ export const update = (
   accountId: string,
 ): Result =>
   Message.match(message, {
-    Load: () => {
-      if (model.projects || model.load) return { model };
+    Load: ({ refresh }) => {
+      if (model.load || model.save || (model.projects && !refresh))
+        return { model };
       const request = crypto.randomUUID();
       return {
         model: { ...model, load: request, loadError: false },
@@ -178,9 +181,9 @@ export const update = (
         ? {
             model: {
               ...model,
-              projects,
+              projects: projects ?? model.projects,
               load: null,
-              loadError: projects === null,
+              loadError: projects === null && model.projects === null,
             },
           }
         : { model },
@@ -246,7 +249,7 @@ export const update = (
         return { model: { ...model, form: { ...form, errors } } };
       const request = crypto.randomUUID();
       return {
-        model: { ...model, save: request },
+        model: { ...model, load: null, save: request },
         commands: [
           Save({ accountId, request, project, editing: form.editing }),
         ],
@@ -271,7 +274,10 @@ export const update = (
             item.id === project.id ? project : item,
           )
         : [...model.projects, project];
-      return foldDialog({ ...next, projects }, Dialog.Message.RequestedClose());
+      return {
+        ...foldDialog({ ...next, projects }, Dialog.Message.RequestedClose()),
+        outMessage: OutMessage.Saved(),
+      };
     },
     SessionExpired: ({ request }) =>
       request === model.load || request === model.save
