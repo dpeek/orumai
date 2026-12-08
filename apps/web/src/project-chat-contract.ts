@@ -8,6 +8,7 @@ export const projectChatActionApi = (id: string) =>
 export const projectChatClaimApi = "/api/chat/runner/claim";
 export const projectChatEventsApi = "/api/chat/runner/events";
 export const projectChatQueued = "project-chat-queued";
+export const projectChatAssistantId = "oru";
 export const projectChatLeaseMs = 25_000;
 export const projectChatReplyLimit = 32_000;
 

@@ -1,7 +1,6 @@
 import { documentTypography } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
-import { micromark } from "micromark";
-import { gfm, gfmHtml } from "micromark-extension-gfm";
+import { markdownTemplate } from "./markdown-view.ts";
 import { RenderTaskImages } from "./task-description-images.ts";
 import { taskImageId, taskImageIds } from "./task-image-markdown.ts";
 import type { Task } from "./tasks-contract.ts";
@@ -14,13 +13,7 @@ export const taskDescriptionView = (
 ) => {
   if (!task.description.trim()) return h.empty;
 
-  const template = document.createElement("template");
-  template.innerHTML = micromark(task.description, {
-    allowDangerousHtml: false,
-    allowDangerousProtocol: false,
-    extensions: [gfm()],
-    htmlExtensions: [gfmHtml()],
-  });
+  const template = markdownTemplate(task.description);
 
   const confirmedImages = taskImageIds(confirmed?.description ?? "", task.id);
   let hasImages = false;
@@ -36,20 +29,8 @@ export const taskDescriptionView = (
     image.loading = "lazy";
     hasImages = true;
   }
-  // Micromark emits an empty destination for blocked URLs.
-  for (const link of template.content.querySelectorAll('a[href=""]'))
-    link.removeAttribute("href");
-
-  for (const [tag, className] of Object.entries(documentTypography.heading)) {
-    for (const heading of template.content.querySelectorAll(tag))
-      heading.className = className;
-  }
-  for (const quote of template.content.querySelectorAll("blockquote"))
-    quote.className = documentTypography.quote;
   for (const block of template.content.querySelectorAll("pre"))
-    block.className = `task-description-code ${documentTypography.codeBlock}`;
-  for (const code of template.content.querySelectorAll("code:not(pre code)"))
-    code.className = documentTypography.inlineCode;
+    block.className = `task-description-code ${block.className}`;
 
   return h.div(
     [

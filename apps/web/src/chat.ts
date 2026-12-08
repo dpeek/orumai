@@ -47,7 +47,9 @@ import {
   ProjectChatId,
   ProjectChatState,
   projectChatActionApi,
+  projectChatAssistantId,
 } from "./project-chat-contract.ts";
+import { markdownTemplate } from "./markdown-view.ts";
 import { profileInitials } from "./people.ts";
 import {
   screenHeader,
@@ -778,6 +780,32 @@ const loadFeedback = (error: string | null, h: HtmlBuilder<Message>) =>
       )
     : h.empty;
 
+const plainMessage = (body: string, h: HtmlBuilder<Message>) =>
+  h.p([h.Class("chat-message-text")], [body]);
+
+const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
+
+const assistantReply = (body: string, h: HtmlBuilder<Message>) => {
+  const template = markdownTemplate(body);
+  // Keep the original spacing when Markdown only produces plain paragraphs.
+  if (
+    !template.content.querySelector(":not(p)") &&
+    normalizeWhitespace(template.content.textContent) ===
+      normalizeWhitespace(body)
+  )
+    return plainMessage(body, h);
+
+  for (const image of template.content.querySelectorAll("img"))
+    image.replaceWith(image.alt);
+  return h.div(
+    [
+      h.Class("chat-message-text chat-markdown"),
+      h.InnerHTML(template.innerHTML),
+    ],
+    [],
+  );
+};
+
 const chatMessages = (
   id: string,
   accountId: string,
@@ -848,7 +876,9 @@ const chatMessages = (
                 content: h.div(
                   [],
                   [
-                    h.p([h.Class("chat-message-text")], [body]),
+                    authorId === projectChatAssistantId
+                      ? assistantReply(body, h)
+                      : plainMessage(body, h),
                     revision ? revisionLabel(revision, h) : h.empty,
                   ],
                 ),
@@ -910,13 +940,7 @@ const projectTurn = (model: Model, h: HtmlBuilder<Message>) => {
         ],
       ),
       turn.reply && (turn.status === "active" || turn.status === "stopping")
-        ? h.div(
-            [],
-            [
-              h.strong([], ["Oru"]),
-              h.p([h.Class("chat-message-text")], [turn.reply]),
-            ],
-          )
+        ? h.div([], [h.strong([], ["Oru"]), assistantReply(turn.reply, h)])
         : h.empty,
     ],
   );

@@ -2,8 +2,9 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { instanceOwnerId } from "../auth-contract.ts";
 import type { ChatHistory, PostChatMessage } from "../chat-contract.ts";
 import {
-  runnerRepositoryName,
+  projectChatAssistantId,
   projectChatLeaseMs,
+  runnerRepositoryName,
   type ProjectChatAction,
   type ProjectChatBatch,
   type ProjectChatBatchResult,
@@ -152,13 +153,19 @@ export const readProjectHistory = async (
       SELECT sequence, ?2 AS authorId, NULL AS authorName, body, sent_at AS sentAt,
         NULL AS branch, NULL AS "commit" FROM project_chat_turns WHERE project_id = ?1 AND body <> ''
       UNION ALL
-      SELECT sequence + 1, 'oru', 'Oru', reply, replied_at, branch, commit_sha
+      SELECT sequence + 1, ?5, 'Oru', reply, replied_at, branch, commit_sha
       FROM project_chat_turns WHERE project_id = ?1 AND status = 'completed' AND body <> ''
     ) SELECT *, NULL AS authorEmail FROM messages
     WHERE EXISTS (${projectOwnership}) AND ${ascending ? "sequence > ?3" : "(?3 IS NULL OR sequence < ?3)"}
     ORDER BY sequence ${ascending ? "ASC" : "DESC"} LIMIT ?4`,
       )
-      .bind(id, account, cursor === null ? null : Number(cursor), pageSize + 1),
+      .bind(
+        id,
+        account,
+        cursor === null ? null : Number(cursor),
+        pageSize + 1,
+        projectChatAssistantId,
+      ),
     db
       .prepare(
         `SELECT sequence, status, activity, reply FROM project_chat_turns

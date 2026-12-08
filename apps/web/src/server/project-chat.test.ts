@@ -240,7 +240,13 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   expect(await history()).toMatchObject({
     messages: [
       { sequence: 1, body: "Where is the entry point?" },
-      { sequence: 2, authorName: "Oru", body: "src/beacon.ts", revision },
+      {
+        sequence: 2,
+        authorId: "oru",
+        authorName: "Oru",
+        body: "src/beacon.ts",
+        revision,
+      },
     ],
     project: { turn: null },
   });
