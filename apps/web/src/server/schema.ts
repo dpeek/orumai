@@ -98,3 +98,7 @@ export {
   chatChannelMembers,
   chatConversationMembers,
 } from "./chat-tables.ts";
+export {
+  projectChatSessions,
+  projectChatTurns,
+} from "./project-chat-tables.ts";

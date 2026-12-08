@@ -9,6 +9,10 @@ import {
   type Candidate,
   type ProjectTarget,
 } from "./task-runner/project-runner.ts";
+import {
+  projectChatDirectory,
+  projectChatWorker,
+} from "./task-runner/project-chat.ts";
 import { productionDeployer } from "./task-runner/production.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { withTaskQueue } from "./task-runner/queue.ts";
@@ -125,7 +129,8 @@ async function run(options: RunnerMode, shutdown: AbortController) {
     if (!next.length) console.log("No eligible project tasks.");
     return;
   }
-  if (!targets.length) throw new Error("No runnable projects were found.");
+  if (!targets.length && options.mode !== "watch")
+    throw new Error("No runnable projects were found.");
   if (!Bun.which("codex"))
     throw new Error("Install the Codex CLI on the runner.");
 
@@ -204,7 +209,8 @@ async function run(options: RunnerMode, shutdown: AbortController) {
     const runner = runners.get(target.directory);
     return runner ? [{ ...target, runner }] : [];
   });
-  if (!activeTargets.length) throw new Error("No project runners could start.");
+  if (!activeTargets.length && options.mode === "once")
+    throw new Error("No project runners could start.");
   const once = options.mode === "once";
   const implementationFinished = new AbortController();
   const runOnce = async () => {
@@ -235,6 +241,14 @@ async function run(options: RunnerMode, shutdown: AbortController) {
     },
     failed: (error: unknown) => reportFailure(target.project.name, error),
   }));
+  if (!once) {
+    const directory = projectChatDirectory(runnerStateDirectory);
+    workers.push(
+      projectChatWorker(connection, targets, directory, (error) =>
+        reportFailure("Project chat", error),
+      ),
+    );
+  }
   const implementations = (
     once
       ? runOnce()

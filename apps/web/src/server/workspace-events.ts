@@ -4,10 +4,11 @@ import type {
 } from "@cloudflare/workers-types";
 import { taskRunnerScope } from "@orumai/core/cli-auth";
 import { changedChatChannel, isChatChannelChange } from "../chat-contract.ts";
+import { projectChatQueued } from "../project-chat-contract.ts";
 import { inboxChanged } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import {
-  isTaskQueueChange,
+  isRunnerWake,
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
 import { ownerId } from "./auth.ts";
@@ -135,9 +136,10 @@ export const publishWorkspaceChange = async (
     const session = socket.deserializeAttachment() as SocketSession | null;
     const index = browserSessions.length;
     if (session && "runnerTokenId" in session) {
-      if (accountId !== ownerId || !isTaskQueueChange(change)) return [];
+      if (accountId !== ownerId || !isRunnerWake(change)) return [];
       runnerIds.add(session.runnerTokenId);
     } else if (session?.accountId) {
+      if (change === projectChatQueued) return [];
       if (change === inboxChanged) {
         if (accountId && session.accountId !== accountId) return [];
         if (

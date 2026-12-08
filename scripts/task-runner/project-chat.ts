@@ -1,0 +1,178 @@
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { Schema } from "effect";
+import {
+  ProjectChatBatchResult,
+  ProjectChatClaim,
+  projectChatClaimApi,
+  projectChatEventsApi,
+  projectChatLeaseMs,
+  type ProjectChatBatch,
+} from "../../apps/web/src/project-chat-contract.ts";
+import { githubRepository } from "./git.ts";
+import { runProjectChatCodex } from "./project-chat-codex.ts";
+import { projectChatCheckout } from "./project-chat-repository.ts";
+import type { ProjectTarget } from "./project-runner.ts";
+import type { QueueConnection } from "./queue.ts";
+
+export function projectChatWorker(
+  { origin, token, signal }: QueueConnection,
+  targets: readonly Pick<ProjectTarget, "project" | "remote" | "repository">[],
+  root: string,
+  failed: (error: unknown) => void,
+) {
+  const post = async (path: string, body: object, timeout: AbortSignal) => {
+    const response = await fetch(new URL(path, origin), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.any([timeout, AbortSignal.timeout(4_000)]),
+    });
+    if (!response.ok)
+      throw new Error(`Project chat request failed (${response.status}).`);
+    return response.status === 204
+      ? null
+      : ((await response.json()) as unknown);
+  };
+
+  async function run(claim: typeof ProjectChatClaim.Type) {
+    const stopped = new AbortController();
+    const job = new AbortController();
+    const work = AbortSignal.any([
+      signal,
+      job.signal,
+      AbortSignal.timeout(10 * 60_000),
+    ]);
+    let reply = "";
+    let activity: typeof ProjectChatBatch.Type.activity =
+      "Preparing repository";
+    let revision = claim.revision;
+    let outcome: typeof ProjectChatBatch.Type.outcome = "running";
+
+    const checkpoint = () => ({
+      projectId: claim.project.id,
+      leaseId: claim.leaseId,
+      sequence: claim.sequence,
+      activity,
+      reply,
+      revision,
+      outcome,
+    });
+
+    const send = async (batch: ReturnType<typeof checkpoint>) =>
+      Schema.decodeUnknownSync(ProjectChatBatchResult)(
+        await post(projectChatEventsApi, batch, signal),
+      );
+
+    const heartbeatDone = new AbortController();
+    const pump = (async () => {
+      let lastSentAt = Date.now();
+      let last = JSON.stringify(checkpoint());
+      while (
+        !work.aborted &&
+        !heartbeatDone.signal.aborted &&
+        !stopped.signal.aborted
+      ) {
+        const batch = checkpoint();
+        const serialized = JSON.stringify(batch);
+        if (serialized !== last || Date.now() - lastSentAt >= 2_000) {
+          try {
+            const result = await send(batch);
+            last = serialized;
+            lastSentAt = Date.now();
+            if (result === "stop") stopped.abort();
+            if (result === "closed") job.abort();
+          } catch (error) {
+            if (Date.now() - lastSentAt >= projectChatLeaseMs - 5_000) {
+              job.abort();
+              throw error;
+            }
+          }
+        }
+        await setTimeout(400, undefined, {
+          signal: heartbeatDone.signal,
+        }).catch(() => undefined);
+      }
+    })().catch(failed);
+
+    try {
+      const repository = githubRepository(claim.project.repositoryUrl);
+      const target = targets.find(
+        (candidate) =>
+          candidate.project.id === claim.project.id &&
+          candidate.repository === repository,
+      );
+      const remote = target?.remote ?? claim.project.repositoryUrl;
+      const workspace = await projectChatCheckout(
+        root,
+        claim,
+        remote,
+        AbortSignal.any([work, stopped.signal]),
+      );
+      revision = workspace.revision;
+      // Refresh claims pin a new checkout without injecting a prompt into its thread.
+      const answer =
+        claim.body === ""
+          ? ""
+          : await runProjectChatCodex(workspace, claim, {
+              signal: work,
+              stop: stopped.signal,
+              progress: (status, partial) => {
+                activity = status;
+                if (partial !== undefined) reply = partial;
+              },
+            });
+      if (answer !== null && !stopped.signal.aborted && !work.aborted) {
+        outcome = "completed";
+        reply = answer;
+      } else {
+        outcome = stopped.signal.aborted ? "stopped" : "interrupted";
+      }
+    } catch (error) {
+      outcome = stopped.signal.aborted ? "stopped" : "interrupted";
+      if (!work.aborted && !stopped.signal.aborted) failed(error);
+    } finally {
+      heartbeatDone.abort();
+      await pump;
+    }
+    // Snapshots are idempotent. Retry a response lost after the final write.
+    for (let attempt = 0; !signal.aborted && !job.signal.aborted; attempt++) {
+      try {
+        await send(checkpoint());
+        break;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        await setTimeout(400, undefined, { signal });
+      }
+    }
+  }
+
+  const active = new Set<string>();
+  return {
+    failed,
+    async start() {
+      const result = await post(
+        projectChatClaimApi,
+        { skip: [...active] },
+        signal,
+      );
+      if (result === null) return;
+      const claim = Schema.decodeUnknownSync(ProjectChatClaim)(result);
+      if (active.has(claim.project.id))
+        throw new Error("Project chat is already active locally.");
+      active.add(claim.project.id);
+      return {
+        done: run(claim).finally(() => {
+          active.delete(claim.project.id);
+        }),
+      };
+    },
+  };
+}
+
+export const projectChatDirectory = (stateDirectory: string) =>
+  join(stateDirectory, "project-chat");

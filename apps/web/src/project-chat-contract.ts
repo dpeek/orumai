@@ -1,0 +1,81 @@
+import { Schema } from "effect";
+import { ItemId } from "./items-contract.ts";
+import { Project } from "./task-projects-contract.ts";
+
+export const ProjectChatId = ItemId;
+export const projectChatActionApi = (id: string) =>
+  `/api/chat/projects/${id}/action` as const;
+export const projectChatClaimApi = "/api/chat/runner/claim";
+export const projectChatEventsApi = "/api/chat/runner/events";
+export const projectChatQueued = "project-chat-queued";
+export const projectChatLeaseMs = 25_000;
+export const projectChatReplyLimit = 32_000;
+
+export const runnerRepositoryName = (url: string) =>
+  /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/iu
+    .exec(url)?.[1]
+    ?.toLowerCase();
+
+export const ProjectChatRevision = Schema.Struct({
+  branch: Schema.String,
+  commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u)),
+});
+export const ProjectChatStatus = Schema.Literals([
+  "queued",
+  "active",
+  "stopping",
+  "interrupted",
+  "cancelled",
+  "stopped",
+  "completed",
+]);
+export const ProjectChatActivity = Schema.Literals([
+  "Preparing repository",
+  "Thinking",
+  "Reading repository",
+  "Writing reply",
+]);
+export const ProjectChatState = Schema.Struct({
+  revision: Schema.NullOr(ProjectChatRevision),
+  turn: Schema.NullOr(
+    Schema.Struct({
+      sequence: Schema.Int,
+      status: ProjectChatStatus,
+      activity: Schema.NullOr(ProjectChatActivity),
+      reply: Schema.String,
+    }),
+  ),
+});
+export const ProjectChatAction = Schema.Struct({
+  action: Schema.Literals(["cancel", "stop", "retry", "refresh"]),
+  sequence: Schema.NullOr(Schema.Int),
+});
+export const ProjectChatClaimInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectChatId),
+  skip: Schema.optionalKey(
+    Schema.Array(ProjectChatId).check(Schema.isMaxLength(8)),
+  ),
+});
+export const ProjectChatClaim = Schema.Struct({
+  project: Project,
+  sessionId: ItemId,
+  leaseId: ItemId,
+  sequence: Schema.Int,
+  body: Schema.String,
+  previousSequence: Schema.NullOr(Schema.Int),
+  revision: Schema.NullOr(ProjectChatRevision),
+});
+export const ProjectChatBatch = Schema.Struct({
+  projectId: ProjectChatId,
+  leaseId: ItemId,
+  sequence: Schema.Int,
+  reply: Schema.String.check(Schema.isMaxLength(projectChatReplyLimit)),
+  activity: ProjectChatActivity,
+  revision: Schema.NullOr(ProjectChatRevision),
+  outcome: Schema.Literals(["running", "completed", "interrupted", "stopped"]),
+});
+export const ProjectChatBatchResult = Schema.Literals([
+  "continue",
+  "stop",
+  "closed",
+]);

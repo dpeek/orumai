@@ -204,3 +204,20 @@
     border-inline-end: 0;
   }
 }
+
+.chat-project-turn {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.chat-project-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.chat-revision {
+  white-space: nowrap;
+}

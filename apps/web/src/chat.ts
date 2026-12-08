@@ -42,6 +42,12 @@ import {
   chatPath,
   newChatDirectMessage,
 } from "./chat-contract.ts";
+import {
+  ProjectChatAction,
+  ProjectChatId,
+  ProjectChatState,
+  projectChatActionApi,
+} from "./project-chat-contract.ts";
 import { profileInitials } from "./people.ts";
 import {
   screenHeader,
@@ -59,6 +65,8 @@ export const Model = Schema.Struct({
   directMessages: Schema.NullOr(ChatDirectMessages),
   recipient: Schema.NullOr(ChatDirectRecipient),
   messages: Schema.Array(ChatMessage),
+  project: Schema.NullOr(ProjectChatState),
+  projectAction: Schema.NullOr(Schema.String),
   ready: Schema.Boolean,
   hasOlder: Schema.Boolean,
   unavailable: Schema.Boolean,
@@ -86,6 +94,8 @@ export const initial: Model = {
   directMessages: null,
   recipient: null,
   messages: [],
+  project: null,
+  projectAction: null,
   ready: false,
   hasOlder: false,
   unavailable: false,
@@ -121,6 +131,8 @@ export const Message = defineMessageUnion({
   LoadedOlder: { request: Schema.String, history: HistoryResult },
   EditedDraft: { value: Schema.String },
   Submitted: {},
+  RequestedProjectAction: { action: ProjectChatAction.fields.action },
+  FinishedProjectAction: { request: Schema.String, ok: Schema.Boolean },
   GotSendTooltipMessage: { message: Tooltip.Message },
   GotCreateMenuMessage: {
     location: CreateMenuLocation,
@@ -133,7 +145,7 @@ export const Message = defineMessageUnion({
     id: ChatSelection,
     request: Schema.String,
     result: Schema.Union([
-      Schema.Literals(["sent", "denied", "failed"]),
+      Schema.Literals(["sent", "denied", "failed", "busy"]),
       FirstDirectMessageResult,
     ]),
   },
@@ -186,7 +198,8 @@ const load = Command.define("LoadChat", {
           if (page === "denied") return page;
           messages.push(...page.messages);
           const last = page.messages.at(-1);
-          if (!page.hasMore || !last) return { messages, hasMore: false };
+          if (!page.hasMore || !last)
+            return { ...page, messages, hasMore: false };
           cursor = last.sequence;
         }
       };
@@ -252,9 +265,11 @@ const send = Command.define("SendChatMessage", {
               await response.json(),
             )
           : "sent"
-        : response.status === 401 || response.status === 404
-          ? "denied"
-          : "failed";
+        : response.status === 409 && Schema.is(ProjectChatId)(id)
+          ? "busy"
+          : response.status === 401 || response.status === 404
+            ? "denied"
+            : "failed";
       return Message.Sent({ id, request, result });
     }).pipe(
       Effect.orElseSucceed(() =>
@@ -262,6 +277,35 @@ const send = Command.define("SendChatMessage", {
       ),
     ),
 });
+
+const runProjectAction = Command.define("RunProjectChatAction", {
+  args: { id: ProjectChatId, request: Schema.String, input: ProjectChatAction },
+  messages: [Message.FinishedProjectAction],
+  execute: ({ id, request, input }) =>
+    Effect.tryPromise(async (signal) => {
+      const response = await fetch(projectChatActionApi(id), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-effect-auth-csrf": "1",
+        },
+        body: JSON.stringify(input),
+        signal,
+      });
+      return Message.FinishedProjectAction({ request, ok: response.ok });
+    }).pipe(
+      Effect.orElseSucceed(() =>
+        Message.FinishedProjectAction({ request, ok: false }),
+      ),
+    ),
+});
+
+const projectBusy = (model: Model) =>
+  model.projectAction !== null ||
+  model.project?.turn?.status === "queued" ||
+  model.project?.turn?.status === "active" ||
+  model.project?.turn?.status === "stopping" ||
+  model.project?.turn?.status === "interrupted";
 
 const scroll = Command.define("ScrollChatHistory", {
   args: { id: ChatConversationId, previous: Schema.NullOr(Schema.Int) },
@@ -470,6 +514,7 @@ export const update = (
             ...loaded,
             ready: true,
             unavailable: false,
+            project: history.project ?? null,
             messages: [...model.messages, ...history.messages],
             hasOlder: model.ready ? model.hasOlder : history.hasMore,
           }
@@ -553,6 +598,7 @@ export const update = (
         !model.id ||
         !model.ready ||
         model.sending ||
+        projectBusy(model) ||
         !body ||
         body.length > chatMessageLimit
       )
@@ -565,6 +611,33 @@ export const update = (
         ],
       };
     },
+    RequestedProjectAction: ({ action }) => {
+      if (
+        !Schema.is(ProjectChatId)(model.id) ||
+        model.projectAction ||
+        model.sending
+      )
+        return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: { ...model, projectAction: request, sendError: null },
+        commands: [
+          runProjectAction({
+            id: model.id,
+            request,
+            input: { action, sequence: model.project?.turn?.sequence ?? null },
+          }),
+        ],
+      };
+    },
+    FinishedProjectAction: ({ request, ok }) =>
+      model.projectAction === request
+        ? refresh({
+            ...model,
+            projectAction: null,
+            sendError: ok ? null : "Could not update the reply. Try again.",
+          })
+        : { model },
     Sent: ({ id, request, result }) => {
       if (model.id !== id || model.draftId !== request) return { model };
       if (typeof result === "object")
@@ -584,6 +657,13 @@ export const update = (
               },
             }
           : refresh(forgetConversation({ ...model, request: null }));
+      if (result === "busy")
+        return refresh({
+          ...model,
+          sending: false,
+          sendError:
+            "Resolve the current reply before sending another message.",
+        });
       if (result === "failed")
         return {
           model: {
@@ -623,12 +703,25 @@ const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
       ...[
         {
           label: "Channels",
-          destinations: model.channels?.map(({ id, name }) => ({
-            href: chatConversationPath(id),
-            label: name,
-            icon: outlineIcon(h, hashIconPaths),
-            current: id === model.id,
-          })),
+          destinations: model.channels
+            ?.filter(({ role }) => role !== "project")
+            .map(({ id, name }) => ({
+              href: chatConversationPath(id),
+              label: name,
+              icon: outlineIcon(h, hashIconPaths),
+              current: id === model.id,
+            })),
+        },
+        {
+          label: "Projects",
+          destinations: model.channels
+            ?.filter(({ role }) => role === "project")
+            .map(({ id, name }) => ({
+              href: chatConversationPath(id),
+              label: name,
+              icon: outlineIcon(h, hashIconPaths),
+              current: id === model.id,
+            })),
         },
         {
           label: "Direct messages",
@@ -702,6 +795,7 @@ const chatMessages = (
           authorName,
           authorPhoto,
           body,
+          revision,
           sentAt,
           sequence,
         },
@@ -751,7 +845,13 @@ const chatMessages = (
                   [h.Datetime(date.toISOString())],
                   [timestamp.format(date)],
                 ),
-                content: h.p([h.Class("chat-message-text")], [body]),
+                content: h.div(
+                  [],
+                  [
+                    h.p([h.Class("chat-message-text")], [body]),
+                    revision ? revisionLabel(revision, h) : h.empty,
+                  ],
+                ),
               },
               h,
             ),
@@ -759,6 +859,66 @@ const chatMessages = (
         );
       },
     ),
+  );
+};
+
+const revisionLabel = (
+  { branch, commit }: NonNullable<Model["project"]>["revision"] & {},
+  h: HtmlBuilder<Message>,
+) =>
+  h.small(
+    [h.Class("chat-revision")],
+    [branch, " · ", h.code([h.Title(commit)], [commit.slice(0, 12)])],
+  );
+
+const projectTurn = (model: Model, h: HtmlBuilder<Message>) => {
+  const turn = model.project?.turn;
+  if (!turn || turn.status === "completed") return h.empty;
+  const labels = {
+    queued: "Waiting for runner",
+    active: turn.activity ?? "Thinking",
+    stopping: "Stopping…",
+    interrupted: "Interrupted",
+    cancelled: "Cancelled",
+    stopped: "Stopped",
+  } as const;
+  const action = (
+    label: string,
+    action: typeof ProjectChatAction.Type.action,
+  ) =>
+    button(
+      {
+        size: "sm",
+        variant: "outline",
+        disabled: model.projectAction !== null,
+        onClick: Message.RequestedProjectAction({ action }),
+        children: [label],
+      },
+      h,
+    );
+  return h.div(
+    [h.Class("chat-project-turn")],
+    [
+      h.div(
+        [h.Class("chat-project-status")],
+        [
+          h.span([h.Role("status")], [labels[turn.status]]),
+          turn.status === "queued" ? action("Cancel", "cancel") : h.empty,
+          turn.status === "active" ? action("Stop", "stop") : h.empty,
+          turn.status === "interrupted" ? action("Retry", "retry") : h.empty,
+          turn.status === "interrupted" ? action("Dismiss", "cancel") : h.empty,
+        ],
+      ),
+      turn.reply && (turn.status === "active" || turn.status === "stopping")
+        ? h.div(
+            [],
+            [
+              h.strong([], ["Oru"]),
+              h.p([h.Class("chat-message-text")], [turn.reply]),
+            ],
+          )
+        : h.empty,
+    ],
   );
 };
 
@@ -795,6 +955,7 @@ const chatHistory = (
             h,
           )
         : chatMessages(id, accountId, model.messages, h),
+      projectTurn(model, h),
     ],
   );
 
@@ -818,7 +979,7 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
             h.Rows(model.draft.split("\n", 6).length),
             h.Maxlength(chatMessageLimit),
             h.Value(model.draft),
-            h.Readonly(model.sending),
+            h.Readonly(model.sending || projectBusy(model)),
             h.OnInput((value) => Message.EditedDraft({ value })),
             h.OnKeyDownPreventDefault((key, modifiers) =>
               key === "Enter" &&
@@ -837,7 +998,8 @@ const composer = (model: Model, h: HtmlBuilder<Message>) =>
               placement: "top-end",
               toParentMessage: toSendTooltipMessage,
               renderTrigger: (attributes) => {
-                const disabled = model.sending || !model.draft.trim();
+                const disabled =
+                  model.sending || projectBusy(model) || !model.draft.trim();
                 return button(
                   {
                     size: "icon-sm",
@@ -947,7 +1109,9 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
         ? model.recipient
         : model.directMessages?.find(({ id }) => id === model.id)?.peer;
     const title = channel
-      ? `#${channel.name}`
+      ? channel.role === "project"
+        ? channel.name
+        : `#${channel.name}`
       : peer
         ? peerLabel(peer)
         : model.id === newChatDirectMessage
@@ -987,7 +1151,30 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
                       h,
                     ),
                   ]
-                : [],
+                : channel?.role === "project"
+                  ? [
+                      ...(model.project?.revision
+                        ? [revisionLabel(model.project.revision, h)]
+                        : []),
+                      button(
+                        {
+                          size: "sm",
+                          variant: "ghost",
+                          disabled:
+                            !model.ready ||
+                            model.sending ||
+                            (projectBusy(model) &&
+                              model.project?.turn?.status !== "interrupted") ||
+                            model.projectAction !== null,
+                          onClick: Message.RequestedProjectAction({
+                            action: "refresh",
+                          }),
+                          children: ["Refresh repository"],
+                        },
+                        h,
+                      ),
+                    ]
+                  : [],
             endControls: [
               h.div(
                 [h.Class("chat-mobile-create")],

@@ -1,3 +1,4 @@
+import { taskRunnerScope } from "@orumai/core/cli-auth";
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema as AuthSchema } from "@yielded/auth";
 import { ByteSize, Effect, Layer, Schema } from "effect";
@@ -31,6 +32,26 @@ import {
   chatMessagesApi,
   chatPeopleSearchLimit,
 } from "../chat-contract.ts";
+import {
+  ProjectChatAction,
+  ProjectChatBatch,
+  ProjectChatClaimInput,
+  ProjectChatId,
+  projectChatActionApi,
+  projectChatClaimApi,
+  projectChatEventsApi,
+} from "../project-chat-contract.ts";
+import {
+  canReadProjectChat,
+  changeProjectChat,
+  claimProjectChat,
+  listProjectChannels,
+  nextProjectChat,
+  postProjectMessage,
+  readProjectHistory,
+  updateProjectChat,
+} from "./project-chat-store.ts";
+import { requireCliScope } from "./cli-tokens.ts";
 import { PersonId } from "../people-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { AppAuth, type authHttp } from "./auth.ts";
@@ -53,12 +74,14 @@ export const canReadConversation = async (
   conversationId: string,
   accountId: string,
 ) =>
-  (await db
-    .prepare(
-      "SELECT 1 FROM chat_conversation_members WHERE conversation_id = ? AND account_id = ?",
-    )
-    .bind(conversationId, accountId)
-    .first()) !== null;
+  Schema.is(ProjectChatId)(conversationId)
+    ? canReadProjectChat(db, conversationId, accountId)
+    : (await db
+        .prepare(
+          "SELECT 1 FROM chat_conversation_members WHERE conversation_id = ? AND account_id = ?",
+        )
+        .bind(conversationId, accountId)
+        .first()) !== null;
 
 const pageSize = 50;
 const channelNotFound = () => jsonError(404, "Channel not found.");
@@ -142,6 +165,7 @@ export const chatRoutes = (
   }: { DB: D1Database; PROFILE_PHOTOS: WorkerEnv["PROFILE_PHOTOS"] },
   notifyConversation: (conversationId: string) => void,
   notifyMemberships: (accountId: string) => void,
+  notifyProject?: (id: string, wakeRunner: boolean) => void,
 ) => {
   const handle = <E, R>(
     effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
@@ -153,9 +177,10 @@ export const chatRoutes = (
           typeof failure === "object" && failure !== null && "_tag" in failure
             ? failure._tag
             : null;
-        if (tag === "AuthenticationRequired")
+        if (tag === "AuthenticationRequired" || tag === "InvalidCliToken")
           return jsonError(401, "Sign in required.");
-        if (tag === "HookDenied") return jsonError(403, "Request not allowed.");
+        if (tag === "HookDenied" || tag === "InsufficientCliScope")
+          return jsonError(403, "Request not allowed.");
         return jsonError(503, "Chat is unavailable. Try again.");
       }),
       Effect.withTracerEnabled(false),
@@ -177,9 +202,15 @@ export const chatRoutes = (
         .bind(accountId)
         .all<(typeof ChatChannels.Type)[number]>(),
     );
-    return yield* HttpServerResponse.schemaJson(ChatChannels)(results, {
-      headers: privateHeaders,
-    });
+    const projects = yield* Effect.tryPromise(() =>
+      listProjectChannels(db, accountId),
+    );
+    return yield* HttpServerResponse.schemaJson(ChatChannels)(
+      [...results, ...projects],
+      {
+        headers: privateHeaders,
+      },
+    );
   });
 
   const listDirectMessages = Effect.gen(function* () {
@@ -496,6 +527,25 @@ export const chatRoutes = (
     )
       return yield* jsonError(400, "Invalid message cursor.");
     const ascending = after !== undefined;
+    if (Schema.is(ProjectChatId)(conversationId)) {
+      const history = yield* Effect.tryPromise(async () =>
+        (await canReadProjectChat(db, conversationId, accountId))
+          ? readProjectHistory(
+              db,
+              conversationId,
+              accountId,
+              (after ?? before ?? null) as string | null,
+              ascending,
+              pageSize,
+            )
+          : null,
+      );
+      return history
+        ? yield* HttpServerResponse.schemaJson(ChatHistory)(history, {
+            headers: privateHeaders,
+          })
+        : yield* conversationNotFound();
+    }
     // The left join distinguishes an empty page from a missing membership.
     const { results } = yield* Effect.tryPromise(() =>
       db
@@ -572,6 +622,24 @@ export const chatRoutes = (
     const input = yield* readBody(PostChatMessage, 32);
     if (input._tag === "None")
       return yield* jsonError(400, "Enter a valid message.");
+    if (Schema.is(ProjectChatId)(conversationId)) {
+      const result = yield* Effect.tryPromise(async () =>
+        (await canReadProjectChat(db, conversationId, accountId))
+          ? postProjectMessage(db, conversationId, accountId, input.value)
+          : null,
+      );
+      if (!result) return yield* conversationNotFound();
+      if (result === "busy")
+        return yield* jsonError(
+          409,
+          "Resolve the current reply before sending another message.",
+        );
+      if (result === "queued") notifyProject?.(conversationId, true);
+      return HttpServerResponse.empty({
+        status: result === "queued" ? 201 : 204,
+        headers: privateHeaders,
+      });
+    }
     const { results } = yield* Effect.tryPromise(() =>
       writeMessage(db, { conversationId }, accountId, input.value).all(),
     );
@@ -588,7 +656,73 @@ export const chatRoutes = (
     });
   });
 
+  const projectAction = Effect.gen(function* () {
+    const { conversationId, accountId } = yield* conversationParams;
+    if (
+      !Schema.is(ProjectChatId)(conversationId) ||
+      !(yield* Effect.tryPromise(() =>
+        canReadProjectChat(db, conversationId, accountId),
+      ))
+    )
+      return yield* conversationNotFound();
+    const input = yield* readBody(ProjectChatAction);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Invalid chat action.");
+    const changed = yield* Effect.tryPromise(() =>
+      changeProjectChat(db, conversationId, accountId, input.value),
+    );
+    if (!changed)
+      return yield* jsonError(409, "This reply has already changed.");
+    notifyProject?.(conversationId, input.value.action !== "cancel");
+    return noContent();
+  });
+
+  const runnerClaim = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const input = yield* readBody(ProjectChatClaimInput);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Invalid project ID.");
+    const projectId =
+      input.value.projectId ??
+      (yield* Effect.tryPromise(() =>
+        nextProjectChat(db, token.ownerId, input.value.skip ?? []),
+      ));
+    if (!projectId) return noContent();
+    const claim = yield* Effect.tryPromise(async () =>
+      (await canReadProjectChat(db, projectId, token.ownerId))
+        ? claimProjectChat(db, projectId, token.ownerId, token.id)
+        : null,
+    );
+    if (!claim) return noContent();
+    notifyProject?.(projectId, false);
+    return yield* HttpServerResponse.json(claim, { headers: privateHeaders });
+  });
+
+  const runnerEvents = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const input = yield* readBody(ProjectChatBatch, 256);
+    if (input._tag === "None")
+      return yield* jsonError(400, "Invalid reply update.");
+    const { projectId } = input.value;
+    const update = yield* Effect.tryPromise(async () =>
+      (await canReadProjectChat(db, projectId, token.ownerId))
+        ? updateProjectChat(db, token.ownerId, token.id, input.value)
+        : { result: "closed", changed: false },
+    );
+    if (update.changed) notifyProject?.(projectId, false);
+    return yield* HttpServerResponse.json(update.result, {
+      headers: privateHeaders,
+    });
+  });
+
   return Layer.mergeAll(
+    HttpRouter.add(
+      "POST",
+      projectChatActionApi(":conversationId"),
+      handle(http.protect(projectAction)),
+    ),
+    HttpRouter.add("POST", projectChatClaimApi, handle(runnerClaim)),
+    HttpRouter.add("POST", projectChatEventsApi, handle(runnerEvents)),
     HttpRouter.add("GET", chatChannelsApi, handle(list)),
     HttpRouter.add("POST", chatChannelsApi, handle(http.protect(create))),
     HttpRouter.add("GET", chatDirectMessagesApi, handle(listDirectMessages)),

@@ -1,0 +1,302 @@
+import { expect, it, vi } from "@effect/vitest";
+import { taskRunnerScopes } from "@orumai/core/cli-auth";
+import { Database } from "bun:sqlite";
+import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import {
+  chatChannelChanged,
+  chatChannelsApi,
+  chatMembersApi,
+  chatMessagesApi,
+} from "../chat-contract.ts";
+import {
+  invitationsPath,
+  redeemInvitationPath,
+} from "../account-invitation-contract.ts";
+import {
+  projectChatActionApi,
+  projectChatClaimApi,
+  projectChatEventsApi,
+  projectChatQueued,
+} from "../project-chat-contract.ts";
+import {
+  taskRunnerEventsPath,
+  workspaceEventsPath,
+  type WorkspaceChange,
+} from "../workspace-change-contract.ts";
+import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
+import { password, setupWorker } from "./worker-test-fixture.ts";
+
+it("keeps project messages private and fences concurrent, expired, and repeated runner updates", async () => {
+  using db = new Database(":memory:");
+  const makeSocket = (headers: Headers) => ({
+    readyState: WebSocket.OPEN as number,
+    deserializeAttachment: () => socketSession(headers),
+    send: vi.fn(),
+    close: vi.fn(),
+  });
+  const sockets: ReturnType<typeof makeSocket>[] = [];
+  const {
+    env,
+    origin,
+    call,
+    request,
+    signIn,
+    cookies,
+    messages,
+    awaitDeliveries,
+  } = await setupWorker(db, {
+    INBOX_UPDATES: {
+      getByName: () => ({
+        fetch: async (_url: string, init: RequestInit) => {
+          sockets.push(makeSocket(new Headers(init.headers)));
+          return new Response(null, { status: 204 });
+        },
+        publish: (change: WorkspaceChange, accountId: string) =>
+          publishWorkspaceChange(env.DB, sockets, change, accountId),
+      }),
+    } as unknown as WorkerEnv["INBOX_UPDATES"],
+  });
+  const owner = cookies(await signIn(password));
+  const email = "colleague@example.net";
+  expect((await call(invitationsPath, { email }, owner)).status).toBe(201);
+  const invitation = new URL(messages.at(-1)!.text.match(/https:\/\/\S+/u)![0]);
+  const newPassword = "project chat fixture passphrase";
+  vi.stubGlobal("fetch", async () => new Response(""));
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: invitation.hash.slice(1),
+          newPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const colleague = cookies(await signIn(newPassword, email));
+  const projectId = crypto.randomUUID();
+  const ineligible = crypto.randomUUID();
+  db.run(
+    `INSERT INTO task_projects VALUES
+    (?, 'owner', 'Lantern', 'https://github.com/example/lantern', 'main', 1),
+    (?, 'owner', 'Other', 'https://example.net/repo', 'main', 2)`,
+    [projectId, ineligible],
+  );
+  const issueToken = () => {
+    const token =
+      "one_" +
+      Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString(
+        "base64url",
+      );
+    db.run(
+      `INSERT INTO cli_tokens (id, owner_id, label, digest, created_at, scopes)
+      VALUES (?, 'owner', 'Fixture', ?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        Bun.CryptoHasher.hash("sha256", token, "hex"),
+        Date.now(),
+        JSON.stringify(taskRunnerScopes),
+      ],
+    );
+    return token;
+  };
+  const token = issueToken();
+  const otherRunner = issueToken();
+  const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
+  async function connect(path: string, headers: Record<string, string>) {
+    expect(
+      (
+        await request(path, {
+          headers: { ...headers, upgrade: "websocket", origin },
+        })
+      ).status,
+    ).toBe(204);
+    return sockets.at(-1)!;
+  }
+  const ownerSocket = await connect(workspaceEventsPath, { cookie: owner });
+  const colleagueSocket = await connect(workspaceEventsPath, {
+    cookie: colleague,
+  });
+  const runnerSocket = await connect(taskRunnerEventsPath, bearer(token));
+  const runner = (path: string, body: object, credential = token) =>
+    request(path, {
+      method: "POST",
+      headers: { ...bearer(credential), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const history = (suffix = "") =>
+    call(chatMessagesApi(projectId) + suffix, undefined, owner).then(
+      (response) => response.json(),
+    );
+  const action = (action: string, sequence: number | null) =>
+    call(projectChatActionApi(projectId), { action, sequence }, owner);
+  const post = (body: string, requestId = crypto.randomUUID()) =>
+    call(chatMessagesApi(projectId), { requestId, body }, owner);
+  const claim = () => runner(projectChatClaimApi, { projectId });
+
+  expect(await (await call(chatChannelsApi, undefined, owner)).json()).toEqual([
+    { id: projectId, name: "Lantern", role: "project" },
+  ]);
+  expect(
+    await (await call(chatChannelsApi, undefined, colleague)).json(),
+  ).toEqual([]);
+  expect(
+    (await call(chatMessagesApi(projectId), undefined, colleague)).status,
+  ).toBe(404);
+  expect(
+    (
+      await call(
+        chatMessagesApi(projectId),
+        { requestId: crypto.randomUUID(), body: "No access" },
+        colleague,
+      )
+    ).status,
+  ).toBe(404);
+  expect((await call(chatMembersApi(projectId), undefined, owner)).status).toBe(
+    404,
+  );
+  expect(
+    (
+      await call(
+        projectChatActionApi(projectId),
+        { action: "refresh", sequence: null },
+        colleague,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (await runner(projectChatClaimApi, { projectId }, "invalid")).status,
+  ).toBe(401);
+  expect((await claim()).status).toBe(204);
+
+  const requestId = crypto.randomUUID();
+  expect((await post("Where is the entry point?", requestId)).status).toBe(201);
+  expect((await post("Duplicate", requestId)).status).toBe(204);
+  expect((await post("Overlapping")).status).toBe(409);
+  expect(await history()).toMatchObject({
+    messages: [{ sequence: 1, body: "Where is the entry point?" }],
+    project: { turn: { status: "queued" } },
+  });
+  await awaitDeliveries();
+  expect(ownerSocket.send).toHaveBeenCalledWith(chatChannelChanged(projectId));
+  expect(colleagueSocket.send).not.toHaveBeenCalled();
+  expect(runnerSocket.send).toHaveBeenCalledWith(projectChatQueued);
+  expect(runnerSocket.send).not.toHaveBeenCalledWith(
+    chatChannelChanged(projectId),
+  );
+
+  const claims = await Promise.all([runner(projectChatClaimApi, {}), claim()]);
+  expect(claims.map(({ status }) => status).sort()).toEqual([200, 204]);
+  const first = await claims.find(({ status }) => status === 200)!.json();
+  const { leaseId, sessionId } = first;
+  const revision = { branch: "main", commit: "a".repeat(40) };
+  const batch = {
+    projectId,
+    sequence: 1,
+    leaseId,
+    reply: "src",
+    activity: "Writing reply",
+    outcome: "running",
+    revision,
+  };
+  expect(
+    await (await runner(projectChatEventsApi, batch, otherRunner)).json(),
+  ).toBe("closed");
+  expect(await (await runner(projectChatEventsApi, batch)).json()).toBe(
+    "continue",
+  );
+  expect(await history("?after=1")).toMatchObject({
+    messages: [],
+    project: { revision, turn: { status: "active", reply: "src" } },
+  });
+
+  db.run("UPDATE project_chat_turns SET lease_until = 0");
+  expect(await history()).toMatchObject({
+    project: { turn: { status: "interrupted" } },
+  });
+  expect((await action("retry", 1)).status).toBe(204);
+  const retry = await (await claim()).json();
+  expect(retry).toMatchObject({
+    sessionId,
+    sequence: 1,
+    revision,
+    body: "Where is the entry point?",
+  });
+  expect(retry.leaseId).not.toBe(leaseId);
+  expect(
+    await (
+      await runner(projectChatEventsApi, { ...batch, outcome: "completed" })
+    ).json(),
+  ).toBe("closed");
+  const finish = {
+    ...batch,
+    leaseId: retry.leaseId,
+    outcome: "completed",
+    reply: "src/beacon.ts",
+  };
+  await runner(projectChatEventsApi, finish);
+  await runner(projectChatEventsApi, finish);
+  expect(await history()).toMatchObject({
+    messages: [
+      { sequence: 1, body: "Where is the entry point?" },
+      { sequence: 2, authorName: "Oru", body: "src/beacon.ts", revision },
+    ],
+    project: { turn: null },
+  });
+
+  expect((await post("What does it export?")).status).toBe(201);
+  const followup = await (await claim()).json();
+  expect(followup).toMatchObject({
+    sessionId,
+    previousSequence: 1,
+    sequence: 3,
+    revision,
+  });
+  expect((await action("stop", 3)).status).toBe(204);
+  const stopped = { ...batch, leaseId: followup.leaseId, sequence: 3 };
+  expect(await (await runner(projectChatEventsApi, stopped)).json()).toBe(
+    "stop",
+  );
+  await runner(projectChatEventsApi, { ...stopped, outcome: "stopped" });
+  expect((await post("Never inspect this")).status).toBe(201);
+  expect((await action("cancel", 5)).status).toBe(204);
+  expect((await claim()).status).toBe(204);
+
+  db.run("UPDATE task_projects SET base_branch = 'next' WHERE id = ?", [
+    projectId,
+  ]);
+  expect((await action("refresh", null)).status).toBe(204);
+  expect(await history()).toMatchObject({
+    messages: [
+      { sequence: 1 },
+      { sequence: 2 },
+      { sequence: 3 },
+      { sequence: 5 },
+    ],
+    project: { turn: { status: "queued" }, revision: null },
+  });
+  const refreshed = await (await claim()).json();
+  expect(refreshed).toMatchObject({
+    previousSequence: null,
+    revision: null,
+    project: { baseBranch: "next" },
+  });
+  expect(refreshed.sessionId).not.toBe(sessionId);
+  expect(refreshed.body).toBe("");
+  const newRevision = { branch: "next", commit: "b".repeat(40) };
+  await runner(projectChatEventsApi, {
+    ...batch,
+    sequence: refreshed.sequence,
+    leaseId: refreshed.leaseId,
+    outcome: "completed",
+    revision: newRevision,
+    reply: "",
+  });
+  expect((await post("Inspect the new branch")).status).toBe(201);
+  expect(await (await claim()).json()).toMatchObject({
+    sessionId: refreshed.sessionId,
+    previousSequence: null,
+    revision: newRevision,
+  });
+}, 20_000);

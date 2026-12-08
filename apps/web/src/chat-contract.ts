@@ -1,5 +1,10 @@
 import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
+import {
+  ProjectChatId,
+  ProjectChatRevision,
+  ProjectChatState,
+} from "./project-chat-contract.ts";
 import { PersonId } from "./people-contract.ts";
 
 export const chatPath = `${workspacePath}/chat`;
@@ -24,10 +29,10 @@ export const chatCandidatesApi = (id: string) =>
 export const chatAuthorPhotoApi = (id: string, authorId: string, key: string) =>
   `${chatConversationApi(id)}/authors/${authorId}/photo/${key}` as const;
 
-export const ChatConversationId = Schema.String.check(
+export const ChatChannelId = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{32}$/u),
 );
-export const ChatChannelId = ChatConversationId;
+export const ChatConversationId = Schema.Union([ChatChannelId, ProjectChatId]);
 export const ChatSelection = Schema.NullOr(
   Schema.Union([ChatConversationId, Schema.Literal(newChatDirectMessage)]),
 );
@@ -46,7 +51,16 @@ export const ChatChannel = Schema.Struct({
   name: Schema.String,
   role: ChatChannelRole,
 });
-export const ChatChannels = Schema.Array(ChatChannel);
+export const ChatChannels = Schema.Array(
+  Schema.Union([
+    ChatChannel,
+    Schema.Struct({
+      id: ProjectChatId,
+      name: Schema.String,
+      role: Schema.Literal("project"),
+    }),
+  ]),
+);
 export const chatChannelNameLimit = 100;
 export const ChatChannelName = Schema.Trim.pipe(
   Schema.check(Schema.isMinLength(1), Schema.isMaxLength(chatChannelNameLimit)),
@@ -87,11 +101,13 @@ export const ChatMessage = Schema.Struct({
   authorName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   authorPhoto: Schema.optionalKey(Schema.NullOr(PersonId)),
   body: Schema.String,
+  revision: Schema.optionalKey(ProjectChatRevision),
   sentAt: Schema.Int,
 });
 export const ChatHistory = Schema.Struct({
   messages: Schema.Array(ChatMessage),
   hasMore: Schema.Boolean,
+  project: Schema.optionalKey(ProjectChatState),
 });
 
 export const chatMessageLimit = 4000;
@@ -118,7 +134,7 @@ export const isChatChannelChange = (
 ): value is ReturnType<typeof chatChannelChanged> =>
   typeof value === "string" &&
   value.startsWith("chat-channel:") &&
-  Schema.is(ChatChannelId)(value.slice("chat-channel:".length));
+  Schema.is(ChatConversationId)(value.slice("chat-channel:".length));
 export const changedChatChannel = (
   change: ReturnType<typeof chatChannelChanged>,
 ) => change.slice("chat-channel:".length);

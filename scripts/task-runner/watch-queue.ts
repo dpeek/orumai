@@ -1,5 +1,5 @@
 import {
-  isTaskQueueChange,
+  isRunnerWake,
   taskRunnerEventsPath,
 } from "../../apps/web/src/workspace-change-contract.ts";
 
@@ -91,7 +91,7 @@ export async function watchTaskQueue({
       wake();
     };
     connection.onmessage = ({ data }) => {
-      if (isTaskQueueChange(data)) wake();
+      if (isRunnerWake(data)) wake();
     };
     connection.onclose = () => {
       if (signal.aborted) return;
