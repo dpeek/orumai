@@ -2515,6 +2515,17 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   border-radius: 50%;
 }
 
+.calendar-nav-actions {
+  display: flex;
+  align-items: center;
+}
+
+.calendar-nav-status {
+  margin: 0 0 0.25rem;
+  padding-inline-start: 2rem;
+  font-size: 0.75rem;
+}
+
 .calendar-import-preview,
 .calendar-form-content,
 .calendar-delete-content {

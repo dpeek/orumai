@@ -4,6 +4,7 @@ import type { Database } from "bun:sqlite";
 import { ConfigProvider, Effect } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { invitationsPath } from "../account-invitation-contract.ts";
+import calendarFeedWorker from "./calendar-feed-worker.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import { ensureDefaultMailbox, mailDatabase } from "./mailbox.ts";
 import { ensureOwner } from "./provision-owner.ts";
@@ -62,6 +63,7 @@ export const setupWorker = async (
   >();
   const { receivingAddresses = [], ...bindings } = inbox ?? {};
   const env = {
+    CALENDAR_FEEDS: calendarFeedWorker,
     INBOX_MESSAGES: { list: async () => ({ objects: [], truncated: false }) },
     SENT_MESSAGES: { list: async () => ({ objects: [], truncated: false }) },
     VAULT_FILES: {

@@ -1,32 +1,8 @@
-import { resolve4, resolve6 } from "node:dns/promises";
 import { decodeHTMLAttribute } from "entities";
-import ipaddr from "ipaddr.js";
 
 import { iconHostname } from "../../website-icon-host.ts";
+import { resolvesPublicly } from "../public-address.ts";
 import type { RasterizeSvg } from "./website-icon-svg.ts";
-
-const isPublicAddress = (value: string) => {
-  if (!ipaddr.isValid(value)) return false;
-  const address = ipaddr.parse(value);
-  return (
-    address.range() === "unicast" &&
-    (address.kind() === "ipv4" || (address.toByteArray()[0]! & 0xe0) === 0x20)
-  );
-};
-
-const addressRecords = (error: NodeJS.ErrnoException): string[] => {
-  if (error.code === "ENODATA" || error.code === "ENOTFOUND") return [];
-  throw error;
-};
-
-const resolvesPublicly = async (host: string) => {
-  const records = await Promise.all([
-    resolve4(host).catch(addressRecords),
-    resolve6(host).catch(addressRecords),
-  ]);
-  const addresses = records.flat();
-  return addresses.length > 0 && addresses.every(isPublicAddress);
-};
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 const maxRedirects = 2;

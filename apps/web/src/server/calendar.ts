@@ -12,6 +12,7 @@ import {
   CalendarId,
   CalendarColor,
   CalendarPreferencesWrite,
+  CalendarSubscriptionWrite,
   defaultCalendarColor,
   CalendarSummary,
   defaultCalendarId,
@@ -42,7 +43,12 @@ import {
   writeCalendarEvent,
   type CalendarEventRow,
 } from "./calendar-ical.ts";
-import { calendarEventDeletion } from "./calendar-tables.ts";
+import { calendarEventDeletion, calendarRowChunks } from "./calendar-tables.ts";
+import { calendarFeedUrl } from "./calendar-feed-url.ts";
+import {
+  refreshCalendarSubscription,
+  type CalendarFeedEnv,
+} from "./calendar-subscriptions.ts";
 import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 import { livePushSession } from "./push-store.ts";
 
@@ -79,6 +85,12 @@ const preferencesBody = HttpServerRequest.schemaBodyJson(
   Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(2)),
   Effect.option,
 );
+const subscriptionBody = HttpServerRequest.schemaBodyJson(
+  CalendarSubscriptionWrite,
+).pipe(
+  Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(32)),
+  Effect.option,
+);
 const editBody = HttpServerRequest.schemaBodyJson(CalendarWrite).pipe(
   Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(64)),
   Effect.option,
@@ -94,8 +106,39 @@ const nextSeriesRemindAt = (ics: string, enabled: boolean) => {
 };
 
 type CalendarSummary = typeof CalendarSummary.Type;
+type CalendarSummaryRow = Pick<CalendarSummary, "id" | "name" | "color"> & {
+  read_only: number;
+  feed_updated_at: number | null;
+  feed_failures: number;
+};
+const summaryFields = `id, name, color, feed_url IS NOT NULL AS read_only,
+  feed_updated_at, feed_failures`;
+const calendarSummary = ({
+  id,
+  name,
+  color,
+  read_only,
+  feed_updated_at,
+  feed_failures,
+}: CalendarSummaryRow): CalendarSummary => ({
+  id,
+  name,
+  color,
+  ...(read_only
+    ? {
+        subscription: {
+          lastUpdatedAt: feed_updated_at,
+          refreshFailed: feed_failures > 0,
+        },
+      }
+    : {}),
+});
 const isCalendarId = Schema.is(CalendarId);
 const isCalendarColor = Schema.is(CalendarColor);
+const calendarName = (value: string) => {
+  const name = value.trim().normalize("NFC");
+  return name && !/[\u0000-\u001f\u007f]/u.test(name) ? name : null;
+};
 
 export const ensureDefaultCalendar = (db: D1Database, account: string) =>
   db
@@ -113,12 +156,13 @@ export const ensureDefaultCalendar = (db: D1Database, account: string) =>
 
 const getCalendar = async (db: D1Database, account: string, id: string) => {
   if (id === defaultCalendarId) await ensureDefaultCalendar(db, account);
-  return db
+  const row = await db
     .prepare(
-      "SELECT id, name, color FROM calendars WHERE account_id = ? AND id = ?",
+      `SELECT ${summaryFields} FROM calendars WHERE account_id = ? AND id = ?`,
     )
     .bind(account, id)
-    .first<CalendarSummary>();
+    .first<CalendarSummaryRow>();
+  return row && calendarSummary(row);
 };
 
 const loadRows = (db: D1Database, account: string, calendarId: string) =>
@@ -130,20 +174,36 @@ const loadRows = (db: D1Database, account: string, calendarId: string) =>
     .bind(account, calendarId)
     .all<CalendarEventRow>();
 
-export const writableCalendars = async (db: D1Database, account: string) => {
-  const { results } = await db
+const calendarSummariesQuery = (
+  db: D1Database,
+  account: string,
+  writable: boolean,
+) =>
+  db
     .prepare(
-      "SELECT id, name, color FROM calendars WHERE account_id = ? ORDER BY id <> ?, name_key, id",
+      `SELECT ${summaryFields} FROM calendars WHERE account_id = ?
+       ${writable ? "AND feed_url IS NULL" : ""} ORDER BY id <> ?, name_key, id`,
     )
-    .bind(account, defaultCalendarId)
-    .all<CalendarSummary>();
-  if (!results.some(({ id }) => id === defaultCalendarId))
-    results.unshift({
+    .bind(account, defaultCalendarId);
+
+const calendarSummaries = (rows: CalendarSummaryRow[]) => {
+  const summaries = rows.map(calendarSummary);
+  if (!summaries.some(({ id }) => id === defaultCalendarId))
+    summaries.unshift({
       id: defaultCalendarId,
       name: defaultCalendarName,
       color: defaultCalendarColor,
     });
-  return results;
+  return summaries;
+};
+
+export const writableCalendars = async (db: D1Database, account: string) => {
+  const { results } = await calendarSummariesQuery(
+    db,
+    account,
+    true,
+  ).all<CalendarSummaryRow>();
+  return calendarSummaries(results);
 };
 
 export const loadCalendarOccurrences = async (
@@ -152,30 +212,34 @@ export const loadCalendarOccurrences = async (
   range: ReturnType<typeof calendarRange>,
   calendarId: string | null = null,
 ) => {
-  const [rows, calendars] = await Promise.all([
-    // Bounds are UTC dates (or calendar dates for floating and all-day
-    // events). Allow an extra day for viewing from a different time zone.
-    db
-      .prepare(
-        `SELECT id, calendar_id, revision, ics, remind_at, series_reminder FROM calendar_events
-       WHERE account_id = ? AND deleted = 0
+  const [rows, sources] = await db.batch<CalendarSummaryRow | CalendarEventRow>(
+    [
+      // Bounds are UTC dates (or calendar dates for floating and all-day
+      // events). Allow an extra day for viewing from a different time zone.
+      db
+        .prepare(
+          `SELECT e.id, calendar_id, revision, ics, remind_at, series_reminder,
+           c.feed_url IS NOT NULL AS read_only FROM calendar_events e
+       JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id
+       WHERE e.account_id = ? AND deleted = 0
          AND (? IS NULL OR calendar_id = ?)
          AND (first_day IS NULL OR first_day <= ?)
          AND (last_day IS NULL OR last_day >= ?)`,
-      )
-      .bind(
-        account,
-        calendarId,
-        calendarId,
-        calendarDays(range.end, 1),
-        calendarDays(range.start, -1),
-      )
-      .all<CalendarEventRow>(),
-    writableCalendars(db, account),
-  ]);
+        )
+        .bind(
+          account,
+          calendarId,
+          calendarId,
+          calendarDays(range.end, 1),
+          calendarDays(range.start, -1),
+        ),
+      calendarSummariesQuery(db, account, false),
+    ],
+  );
   const events: CalendarOccurrence[] = [];
   let incomplete = false;
-  for (const row of rows.results) {
+  for (const row of rows?.results ?? []) {
+    if (!("ics" in row)) continue;
     try {
       const result = calendarOccurrences(row, range);
       events.push(...result.events);
@@ -184,6 +248,11 @@ export const loadCalendarOccurrences = async (
       incomplete = true;
     }
   }
+  const calendars = calendarSummaries(
+    sources?.results.filter(
+      (row): row is CalendarSummaryRow => "name" in row,
+    ) ?? [],
+  );
   return { calendars, events, incomplete };
 };
 
@@ -216,26 +285,6 @@ export const listCalendarWeek = async (
   };
 };
 
-const chunksFor = (rows: readonly object[]) => {
-  const chunks: string[] = [];
-  const encoder = new TextEncoder();
-  let entries: string[] = [];
-  let bytes = 0;
-  for (const row of rows) {
-    const json = JSON.stringify(row);
-    const length = encoder.encode(json).byteLength + 1;
-    if (entries.length && bytes + length > 96 * 1024) {
-      chunks.push(`[${entries.join(",")}]`);
-      entries = [];
-      bytes = 0;
-    }
-    entries.push(json);
-    bytes += length;
-  }
-  if (entries.length) chunks.push(`[${entries.join(",")}]`);
-  return chunks;
-};
-
 export const importCalendar = async (
   db: D1Database,
   account: string,
@@ -251,7 +300,7 @@ export const importCalendar = async (
       revision: crypto.randomUUID(),
     }));
     const result = await db.batch(
-      chunksFor(rows).map((chunk) =>
+      calendarRowChunks(rows).map((chunk) =>
         db
           .prepare(
             `INSERT INTO calendar_events (account_id, calendar_id, uid, ics, id, revision, first_day, last_day)
@@ -308,12 +357,13 @@ const json = (value: unknown) =>
 const noContent = () =>
   HttpServerResponse.empty({ status: 204, headers: privateHeaders });
 const missing = () => jsonError(404, "Calendar not found.");
+const readOnly = () => jsonError(409, "This calendar is read-only.");
 const stale = () =>
   jsonError(409, "This event changed. Refresh the calendar and try again.");
 
 export const calendarRoutes = (
   http: ReturnType<typeof authHttp>,
-  env: PushEnv,
+  env: PushEnv & CalendarFeedEnv,
 ) => {
   const db = env.DB;
   const session = Effect.gen(function* () {
@@ -355,6 +405,7 @@ export const calendarRoutes = (
             getCalendar(db, account.subjectId, calendarId),
           );
           if (!calendar) return yield* missing();
+          if (calendar.subscription) return yield* readOnly();
           let parsed: ReturnType<typeof readCalendarImport>;
           try {
             parsed = readCalendarImport(body.value.ics);
@@ -381,9 +432,8 @@ export const calendarRoutes = (
           if (!isCalendarId(id) || (create && id === defaultCalendarId))
             return yield* missing();
           const body = yield* preferencesBody;
-          const name =
-            body._tag === "Some" ? body.value.name.trim().normalize("NFC") : "";
-          if (!name || /[\u0000-\u001f\u007f]/u.test(name))
+          const name = body._tag === "Some" && calendarName(body.value.name);
+          if (!name)
             return yield* jsonError(
               400,
               "Enter a calendar name up to 80 characters.",
@@ -411,7 +461,7 @@ export const calendarRoutes = (
               : db
                   .prepare(
                     `UPDATE OR IGNORE calendars SET name = ?, name_key = ?, color = COALESCE(?, color)
-                     WHERE account_id = ? AND id = ? RETURNING id, name, color`,
+                     WHERE account_id = ? AND id = ? AND feed_url IS NULL RETURNING id, name, color`,
                   )
                   .bind(name, nameKey, normalizedColor ?? null, subjectId, id)
             ).first<CalendarSummary>(),
@@ -420,6 +470,7 @@ export const calendarRoutes = (
           const existing = yield* Effect.tryPromise(() =>
             getCalendar(db, subjectId, id),
           );
+          if (existing?.subscription) return yield* readOnly();
           if (
             create &&
             existing?.name === name &&
@@ -437,6 +488,94 @@ export const calendarRoutes = (
     );
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "POST",
+      `${calendarApi}/subscriptions/:id`,
+      handle(
+        http.protect(
+          Effect.gen(function* () {
+            const { subjectId } = yield* session;
+            const { id } = yield* HttpRouter.params;
+            if (!id || !uuid.test(id)) return yield* missing();
+            const body = yield* subscriptionBody;
+            const name = body._tag === "Some" && calendarName(body.value.name);
+            if (!name)
+              return yield* jsonError(
+                400,
+                "Enter a calendar name up to 80 characters.",
+              );
+            const url = body._tag === "Some" && calendarFeedUrl(body.value.url);
+            if (!url)
+              return yield* jsonError(
+                400,
+                "Enter a public HTTPS or webcal:// calendar URL.",
+              );
+            yield* Effect.tryPromise(() =>
+              ensureDefaultCalendar(db, subjectId),
+            );
+            const sameFeed = yield* Effect.tryPromise(async () => {
+              const result = await db
+                .prepare(
+                  `INSERT INTO calendars (account_id, id, name, name_key, feed_url, feed_next_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT DO NOTHING`,
+                )
+                .bind(subjectId, id, name, name.toLowerCase(), url.href)
+                .run();
+              return (
+                result.meta.changes > 0 ||
+                Boolean(
+                  await db
+                    .prepare(
+                      "SELECT 1 FROM calendars WHERE account_id = ? AND id = ? AND name = ? AND feed_url = ?",
+                    )
+                    .bind(subjectId, id, name, url.href)
+                    .first(),
+                )
+              );
+            });
+            if (!sameFeed)
+              return yield* jsonError(
+                409,
+                "That calendar name or ID is already in use.",
+              );
+            yield* Effect.tryPromise(() =>
+              refreshCalendarSubscription(env, {
+                account_id: subjectId,
+                id,
+              }),
+            );
+            const calendar = yield* Effect.tryPromise(() =>
+              getCalendar(db, subjectId, id),
+            );
+            return calendar?.subscription
+              ? yield* json(calendar)
+              : yield* missing();
+          }),
+        ),
+      ),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      `${calendarApi}/subscriptions/:id`,
+      handle(
+        http.protect(
+          Effect.gen(function* () {
+            const { subjectId } = yield* session;
+            const { id } = yield* HttpRouter.params;
+            if (!id || !uuid.test(id)) return yield* missing();
+            const result = yield* Effect.tryPromise(() =>
+              db
+                .prepare(
+                  "DELETE FROM calendars WHERE account_id = ? AND id = ? AND feed_url IS NOT NULL",
+                )
+                .bind(subjectId, id)
+                .run(),
+            );
+            return result.meta.changes ? noContent() : yield* missing();
+          }),
+        ),
+      ),
+    ),
     HttpRouter.add(
       "POST",
       `${calendarApi}/calendars/:id`,
@@ -558,7 +697,10 @@ export const calendarRoutes = (
                 : yield* Effect.tryPromise(() =>
                     db
                       .prepare(
-                        "SELECT uid, ics, revision, calendar_id, series_reminder FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
+                        `SELECT e.uid, e.ics, e.revision, e.calendar_id, e.series_reminder,
+                           c.feed_url IS NOT NULL AS read_only FROM calendar_events e
+                         JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id
+                         WHERE e.account_id = ? AND e.id = ? AND e.deleted = 0`,
                       )
                       .bind(account.subjectId, id)
                       .first<{
@@ -567,8 +709,10 @@ export const calendarRoutes = (
                         revision: string;
                         calendar_id: string;
                         series_reminder: number;
+                        read_only: number;
                       }>(),
                   );
+            if (row?.read_only) return yield* readOnly();
             if (revision !== null && row?.revision !== revision)
               return yield* stale();
             const calendarId =
@@ -585,6 +729,7 @@ export const calendarRoutes = (
               getCalendar(db, account.subjectId, calendarId),
             );
             if (!calendar) return yield* missing();
+            if (calendar.subscription) return yield* readOnly();
             const uid = row?.uid ?? `${id}@oneapp`;
             let next: ReturnType<typeof writeCalendarEvent>;
             try {
@@ -701,16 +846,20 @@ export const calendarRoutes = (
             const row = yield* Effect.tryPromise(() =>
               db
                 .prepare(
-                  "SELECT ics, revision, series_reminder FROM calendar_events WHERE account_id = ? AND id = ? AND deleted = 0",
+                  `SELECT e.ics, e.revision, e.series_reminder, c.feed_url IS NOT NULL AS read_only
+                   FROM calendar_events e JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id
+                   WHERE e.account_id = ? AND e.id = ? AND e.deleted = 0`,
                 )
                 .bind(account.subjectId, id)
                 .first<{
                   ics: string;
                   revision: string;
                   series_reminder: number;
+                  read_only: number;
                 }>(),
             );
             if (!row) return noContent();
+            if (row.read_only) return yield* readOnly();
             if (row.revision !== revision) return yield* stale();
             const next = deleteCalendarEvent(row.ics, input.value.occurrence);
             if (!next) return yield* jsonError(409, "This event is read-only.");

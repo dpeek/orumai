@@ -10,6 +10,7 @@ export const defaultCalendarId = "default";
 export const defaultCalendarName = "Personal";
 export const defaultCalendarColor = "#4b43ad";
 export const calendarNameLimit = 80;
+export const calendarFeedUrlLimit = 4096;
 export const calendarExportName = (name: string) =>
   (name
     .replace(/[\\/:*?"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "_")
@@ -70,6 +71,16 @@ export const CalendarSummary = Schema.Struct({
   id: CalendarId,
   name: Schema.String,
   color: CalendarColor,
+  subscription: Schema.optionalKey(
+    Schema.Struct({
+      lastUpdatedAt: Schema.NullOr(Schema.Number),
+      refreshFailed: Schema.Boolean,
+    }),
+  ),
+});
+export const CalendarSubscriptionWrite = Schema.Struct({
+  name: Schema.String.check(Schema.isMaxLength(calendarNameLimit)),
+  url: Schema.String.check(Schema.isMaxLength(calendarFeedUrlLimit)),
 });
 export const CalendarPreferencesWrite = Schema.Struct({
   name: Schema.String.check(Schema.isMaxLength(calendarNameLimit)),

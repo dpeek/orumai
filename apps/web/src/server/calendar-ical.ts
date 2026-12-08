@@ -200,8 +200,10 @@ type ImportedEvent = { uid: string; ics: string } & ReturnType<
   typeof eventDays
 >;
 
-export const readCalendarImport = (ics: string) => {
-  const calendar = parseCalendar(ics);
+const readCalendarPublication = (
+  calendar: ICAL.Component,
+  seriesLimit: number,
+) => {
   if (
     calendar.hasProperty("method") &&
     textProperty(calendar, "method").toUpperCase() !== "PUBLISH"
@@ -234,7 +236,7 @@ export const readCalendarImport = (ics: string) => {
     if (group) group.push(member);
     else groups.set(uid, [member]);
   }
-  if (groups.size > 2000)
+  if (groups.size > seriesLimit)
     throw new Error("Choose an export with at most 2,000 events and series.");
 
   const events: ImportedEvent[] = [];
@@ -276,6 +278,115 @@ export const readCalendarImport = (ics: string) => {
     );
   const total = groups.size + invalid;
   return { events, total, warnings: warnings.slice(0, 50) };
+};
+
+export const readCalendarImport = (ics: string) =>
+  readCalendarPublication(parseCalendar(ics), 2000);
+
+const feedEventProperties = new Set([
+  "uid",
+  "summary",
+  "description",
+  "location",
+  "dtstamp",
+  "dtstart",
+  "dtend",
+  "duration",
+  "status",
+  "rrule",
+  "rdate",
+  "exdate",
+  "exrule",
+  "recurrence-id",
+]);
+
+const validateFeedSyntax = (ics: string) => {
+  const stack: string[] = [];
+  let components = 0;
+  for (const line of ics
+    .trim()
+    .replace(/\r?\n[ \t]/gu, "")
+    .split(/\r?\n/u)) {
+    const boundary = /^(BEGIN|END):([A-Z0-9-]+)$/iu.exec(line);
+    if (boundary?.[1]?.toUpperCase() === "BEGIN") {
+      const name = boundary[2]!.toUpperCase();
+      if (
+        (stack.length === 0 && (components !== 0 || name !== "VCALENDAR")) ||
+        stack.length >= 8 ||
+        ++components > 4000
+      )
+        throw new Error("Invalid calendar structure.");
+      stack.push(name);
+    } else if (boundary) {
+      if (stack.pop() !== boundary[2]!.toUpperCase())
+        throw new Error("Invalid calendar structure.");
+    } else if (!stack.length || /^(?:BEGIN|END)[;:]/iu.test(line)) {
+      throw new Error("Invalid calendar structure.");
+    } else if (stack.at(-1) === "VEVENT") {
+      // The parser can discard trailing characters and normalize bad dates.
+      const date =
+        /^(DTSTART|DTEND|RECURRENCE-ID|RDATE|EXDATE)(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(
+          line,
+        );
+      if (date) {
+        for (const value of date[2]!.split(",")) {
+          if (!/^\d{8}(?:T\d{6}Z?)?$/u.test(value))
+            throw new Error("Invalid calendar date.");
+          if (value.length === 8) Temporal.PlainDate.from(value);
+          else Temporal.PlainDateTime.from(value.replace(/Z$/u, ""));
+        }
+      }
+    }
+  }
+  if (!components || stack.length) throw new Error("Incomplete calendar.");
+};
+
+export const readCalendarFeed = (ics: string) => {
+  validateFeedSyntax(ics);
+  const calendar = parseCalendar(ics);
+  if (textProperty(calendar, "version") !== "2.0")
+    throw new Error("Expected an iCalendar 2.0 publication.");
+
+  const refresh = calendar.getAllProperties("refresh-interval");
+  let minimumInterval = 0;
+  if (refresh.length) {
+    const value = refresh[0]!.getFirstValue();
+    const duration = String(value);
+    if (
+      refresh.length > 1 ||
+      !/^\+?P(?:\d+W|(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$/u.test(
+        duration,
+      )
+    )
+      throw new Error("Invalid calendar refresh interval.");
+    minimumInterval = ICAL.Duration.fromString(duration).toSeconds() * 1000;
+    if (!Number.isSafeInteger(minimumInterval) || minimumInterval <= 0)
+      throw new Error("Invalid calendar refresh interval.");
+  }
+
+  for (const event of calendar.getAllSubcomponents("vevent")) {
+    for (const name of [
+      "uid",
+      "dtstart",
+      "dtend",
+      "duration",
+      "recurrence-id",
+    ]) {
+      if (event.getAllProperties(name).length > 1)
+        throw new Error("Duplicate calendar event property.");
+    }
+    for (const component of [...event.getAllSubcomponents()])
+      event.removeSubcomponent(component);
+    for (const property of [...event.getAllProperties()]) {
+      if (!feedEventProperties.has(property.name))
+        event.removeProperty(property);
+      else property.removeParameter("altrep");
+    }
+  }
+  const { events, total, warnings } = readCalendarPublication(calendar, 500);
+  if (warnings.length || events.length !== total)
+    throw new Error("Could not read the complete calendar publication.");
+  return { events, minimumInterval };
 };
 
 export const combineCalendarEvents = (
@@ -1110,6 +1221,7 @@ export type CalendarEventRow = {
   ics: string;
   remind_at: number | null;
   series_reminder?: number;
+  read_only?: number;
 };
 
 export const calendarRange = (
@@ -1186,7 +1298,8 @@ export const calendarOccurrences = (
     return start < to && (end > from || (start === end && start >= from));
   };
   const event = new ICAL.Event(master, { exceptions: [] });
-  const repeat = recurring && editable(master) ? repeatFor(event) : null;
+  const canEdit = !row.read_only && editable(master);
+  const repeat = recurring && canEdit ? repeatFor(event) : null;
   const seriesDraft = repeat
     ? draftFor(
         event,
@@ -1216,7 +1329,7 @@ export const calendarOccurrences = (
       end,
       recurring,
       draft:
-        editable(master) && editable(item.component)
+        canEdit && editable(item.component)
           ? draftFor(
               item,
               fields,

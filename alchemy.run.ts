@@ -87,6 +87,22 @@ const removeWinterpeekNullMx = Alchemy.Action(
   }),
 );
 
+// Feed URLs can contain private paths. Cloudflare records outbound URLs in
+// fetch spans, so downloads run behind a service binding without tracing.
+const CalendarFeeds = Cloudflare.Worker("CalendarFeeds", {
+  main: "./apps/web/src/server/calendar-feed-worker.ts",
+  compatibility: {
+    date: "2026-11-01",
+    flags: ["global_fetch_strictly_public"],
+  },
+  workersDev: { enabled: false, previewsEnabled: false },
+  observability: {
+    enabled: false,
+    logs: { enabled: false, invocationLogs: false },
+    traces: { enabled: false },
+  },
+});
+
 export const Web = Cloudflare.Worker(
   "Web",
   Effect.gen(function* () {
@@ -218,6 +234,7 @@ export const Web = Cloudflare.Worker(
       crons: snapshot ? [] : ["* * * * *"],
       env: {
         DB: Database,
+        ...(dev ? {} : { CALENDAR_FEEDS: CalendarFeeds }),
         RELEASE_SHA: Config.String("ORUMAI_RELEASE_SHA").pipe(
           Config.withDefault(""),
         ),

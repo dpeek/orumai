@@ -1,5 +1,6 @@
 import { deliverCalendarPush } from "./calendar-push.ts";
 import { calendarRoutes } from "./calendar.ts";
+import { refreshDueCalendarSubscriptions } from "./calendar-subscriptions.ts";
 import { mailImportRoutes } from "./mail-import-api.ts";
 import { pushRoutes } from "./push-api.ts";
 import { deliverMailPush, type PushEnv } from "./push-delivery.ts";
@@ -286,6 +287,9 @@ export default {
       ),
       deliverCalendarPush(env).catch(() =>
         console.warn("Could not process calendar push outbox"),
+      ),
+      refreshDueCalendarSubscriptions(env).catch(() =>
+        console.warn("Could not refresh calendar subscriptions"),
       ),
     ]);
     // Retry push and recover recent arrivals every minute; retain the existing

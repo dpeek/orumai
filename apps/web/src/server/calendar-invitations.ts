@@ -152,7 +152,7 @@ export const saveCalendarInvitation = async (
       .prepare(
         `INSERT INTO calendar_invitations (account_id, organizer, uid, event_id, sequence, dtstamp)
        SELECT ?1, ?4, ?5, ?6, ?7, ?8 WHERE ${readable}
-         AND EXISTS (SELECT 1 FROM calendars WHERE account_id = ?1 AND id = ?3)
+         AND EXISTS (SELECT 1 FROM calendars WHERE account_id = ?1 AND id = ?3 AND feed_url IS NULL)
        ON CONFLICT (account_id, organizer, uid) DO NOTHING`,
       )
       .bind(
@@ -194,7 +194,7 @@ export const saveCalendarInvitation = async (
        FROM calendar_invitations i
        ${receiptEvent}
        WHERE i.account_id = ?1 AND i.organizer = ?4 AND i.uid = ?5 AND ${readable}
-         AND EXISTS (SELECT 1 FROM calendars WHERE account_id = ?1 AND id = ?3)`,
+         AND EXISTS (SELECT 1 FROM calendars WHERE account_id = ?1 AND id = ?3 AND feed_url IS NULL)`,
       )
       .bind(account, messageId, calendarId, organizer, uid),
   ];

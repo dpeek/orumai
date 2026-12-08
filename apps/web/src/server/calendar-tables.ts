@@ -21,10 +21,17 @@ export const calendars = sqliteTable(
     name: text().notNull(),
     nameKey: text("name_key").notNull(),
     color: text().notNull().default(defaultCalendarColor),
+    feedUrl: text("feed_url"),
+    feedUpdatedAt: integer("feed_updated_at"),
+    feedNextAt: integer("feed_next_at"),
+    feedInterval: integer("feed_interval"),
+    feedFailures: integer("feed_failures").notNull().default(0),
+    feedLease: text("feed_lease"),
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.id] }),
     uniqueIndex("calendar_name").on(table.accountId, table.nameKey),
+    index("calendar_feed_due").on(table.feedNextAt),
   ],
 );
 
@@ -133,3 +140,23 @@ export const calendarPushOutbox = sqliteTable(
     index("calendar_push_expiry").on(table.expiresAt),
   ],
 );
+
+export const calendarRowChunks = (rows: readonly object[]) => {
+  const chunks: string[] = [];
+  const encoder = new TextEncoder();
+  let entries: string[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const json = JSON.stringify(row);
+    const length = encoder.encode(json).byteLength + 1;
+    if (entries.length && bytes + length > 96 * 1024) {
+      chunks.push(`[${entries.join(",")}]`);
+      entries = [];
+      bytes = 0;
+    }
+    entries.push(json);
+    bytes += length;
+  }
+  if (entries.length) chunks.push(`[${entries.join(",")}]`);
+  return chunks;
+};

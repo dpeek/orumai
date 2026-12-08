@@ -38,6 +38,7 @@ import {
   CalendarEventTarget,
   CalendarOccurrenceKey,
   calendarListPath,
+  calendarFeedUrlLimit,
   calendarNameLimit,
   CalendarSummary,
   defaultCalendarId,
@@ -80,7 +81,7 @@ const MenuTarget = Schema.Struct({
 type MenuTarget = typeof MenuTarget.Type;
 const menuId = ({ calendarId, surface }: MenuTarget) =>
   `calendar-actions-${surface}-${calendarId}`;
-type CalendarAction = "edit" | "import" | "export";
+type CalendarAction = "edit" | "import" | "export" | "unsubscribe";
 const menu = DropdownMenu.create<CalendarAction>();
 
 const ImportState = Schema.Struct({
@@ -103,6 +104,14 @@ const CalendarEditor = Schema.Struct({
   name: Schema.String,
   picker: ColorPicker.Model,
 });
+const SubscriptionForm = Schema.Union([
+  Schema.TaggedStruct("Subscribe", {
+    id: CalendarId,
+    name: Schema.String,
+    url: Schema.String,
+  }),
+  Schema.TaggedStruct("Unsubscribe", { id: CalendarId }),
+]);
 const RequestState = Schema.Struct({
   id: Schema.String,
   kind: Schema.Literals([
@@ -142,6 +151,7 @@ export const Model = Schema.Struct({
   folderSheet: Sheet.Model,
   menus: Schema.Record(Schema.String, DropdownMenu.Model),
   calendarEditor: Schema.NullOr(CalendarEditor),
+  subscriptionForm: Schema.NullOr(SubscriptionForm),
   request: Schema.NullOr(RequestState),
   selected: Schema.NullOr(SelectedEvent),
   editor: Schema.NullOr(Editor),
@@ -169,6 +179,7 @@ const formDialogId = "calendar-form-dialog";
 const deleteDialogId = "calendar-delete-event";
 const calendarTodayId = "calendar-today";
 const newCalendarId = "calendar-new-calendar";
+const subscribeId = "calendar-subscribe";
 const calendarDrawerId = "calendar-drawer";
 const editEventId = (series: boolean) =>
   series ? "calendar-edit-series" : "calendar-edit-occurrence";
@@ -207,6 +218,7 @@ export const initial = (): Model => {
     folderSheet: Sheet.init({ id: "calendar-folders" }),
     menus: {},
     calendarEditor: null,
+    subscriptionForm: null,
     request: null,
     selected: null,
     editor: null,
@@ -241,6 +253,13 @@ export const Message = defineMessageUnion({
   GotFolderSheetMessage: { message: Sheet.Message },
   GotMenuMessage: { target: MenuTarget, message: DropdownMenu.Message },
   NewCalendar: { surface: Surface },
+  NewSubscription: { surface: Surface },
+  ChangedSubscription: {
+    field: Schema.Literals(["name", "url"]),
+    value: Schema.String,
+  },
+  SavedSubscription: {},
+  SubscriptionRemoved: { request: Schema.String, calendarId: CalendarId },
   DownloadStarted: {},
   ChangedName: { name: Schema.String },
   GotColorPicker: { message: ColorPicker.Message },
@@ -296,7 +315,7 @@ export const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   SessionExpired: {},
-  OpenCalendar: { id: CalendarId },
+  OpenCalendar: { id: Schema.NullOr(CalendarId) },
 });
 export type OutMessage = typeof OutMessage.Type;
 
@@ -513,6 +532,39 @@ const SaveCalendar = Command.define("SaveCalendar", {
     }),
 });
 
+const SaveSubscription = Command.define("SaveCalendarSubscription", {
+  args: { request: Schema.String, form: SubscriptionForm },
+  messages: [
+    Message.CalendarSaved,
+    Message.SubscriptionRemoved,
+    Message.SessionExpired,
+    Message.Failed,
+  ],
+  execute: ({ request: id, form }) =>
+    run(id, async (signal) => {
+      const path = `${calendarApi}/subscriptions/${form.id}`;
+      if (form._tag === "Unsubscribe") {
+        await request(signal, path, {
+          method: "DELETE",
+          headers: { "x-effect-auth-csrf": "1" },
+        });
+        return Message.SubscriptionRemoved({
+          request: id,
+          calendarId: form.id,
+        });
+      }
+      const response = await request(
+        signal,
+        path,
+        jsonRequest("POST", { name: form.name, url: form.url }),
+      );
+      const calendar = Schema.decodeUnknownSync(CalendarSummary)(
+        await response.json(),
+      );
+      return Message.CalendarSaved({ request: id, calendar });
+    }),
+});
+
 const DownloadCalendar = Command.define("DownloadCalendar", {
   args: { id: CalendarId },
   messages: [Message.DownloadStarted],
@@ -669,6 +721,7 @@ const closedForms = {
   importing: null,
   preview: null,
   calendarEditor: null,
+  subscriptionForm: null,
 } as const;
 
 const closedPanel = {
@@ -766,7 +819,10 @@ const newEventEditor = (
   },
 ): typeof Editor.Type => ({
   id: crypto.randomUUID(),
-  calendarId: calendarId ?? defaultCalendarId,
+  calendarId:
+    calendarId && !calendarFor(model, calendarId)?.subscription
+      ? calendarId
+      : defaultCalendarId,
   revision: null,
   repeat: null,
   scope: "event",
@@ -939,11 +995,14 @@ const foldMenu = Update.foldChildAt({
       if (busy(model) || !calendar) return { model };
       if (value === "export")
         return { model, commands: [DownloadCalendar({ id: calendar.id })] };
+      if (calendar.subscription && value !== "unsubscribe") return { model };
       return openForm(
         model,
         value === "edit"
           ? { calendarEditor: calendarEditorFor(calendar) }
-          : { importing: calendar.id },
+          : value === "unsubscribe"
+            ? { subscriptionForm: { _tag: "Unsubscribe", id: calendar.id } }
+            : { importing: calendar.id },
         target.surface === "sheet"
           ? calendarDrawerId
           : DropdownMenu.buttonId(menuId(target)),
@@ -1064,7 +1123,17 @@ export const update = (
         busy(model) ? { model } : foldDatePicker(model, surface, message),
       JumpedToToday: () =>
         busy(model) ? { model } : navigateDate(model, today().toString()),
-      UpdatedCurrentTime: ({ now }) => ({ model: { ...model, now } }),
+      UpdatedCurrentTime: ({ now }) => {
+        const next = { ...model, now };
+        return !model.request &&
+          !model.formDialog.isOpen &&
+          !hasGlobalEventEditor(model) &&
+          !model.deleteDialog.isOpen &&
+          Math.floor(now / 60_000) !== Math.floor(model.now / 60_000) &&
+          model.calendars.some((calendar) => calendar.subscription)
+          ? load(next)
+          : { model: next };
+      },
       Retried: () =>
         busy(model)
           ? { model }
@@ -1079,7 +1148,7 @@ export const update = (
             message._tag === "CompletedCloseDialog" &&
             !model.folderSheet.isOpen &&
             !model.formDialog.isOpen &&
-            (model.calendarEditor || model.importing)
+            (model.calendarEditor || model.importing || model.subscriptionForm)
               ? showFormDialog(model)
               : { model },
         ]),
@@ -1092,6 +1161,41 @@ export const update = (
               { calendarEditor: calendarEditorFor() },
               surface === "sheet" ? calendarDrawerId : newCalendarId,
             ),
+      NewSubscription: ({ surface }) =>
+        busy(model)
+          ? { model }
+          : openForm(
+              model,
+              {
+                subscriptionForm: {
+                  _tag: "Subscribe",
+                  id: crypto.randomUUID(),
+                  name: "",
+                  url: "",
+                },
+              },
+              surface === "sheet" ? calendarDrawerId : subscribeId,
+            ),
+      ChangedSubscription: ({ field, value }) =>
+        model.subscriptionForm?._tag !== "Subscribe" || busy(model)
+          ? { model }
+          : {
+              model: {
+                ...model,
+                subscriptionForm: { ...model.subscriptionForm, [field]: value },
+              },
+            },
+      SavedSubscription: () => {
+        if (!model.subscriptionForm || busy(model)) return { model };
+        const id = crypto.randomUUID();
+        return {
+          model: { ...model, error: null, request: { id, kind: "calendar" } },
+          commands: [
+            FocusFormControl({ id: calendarSubmitId }),
+            SaveSubscription({ request: id, form: model.subscriptionForm }),
+          ],
+        };
+      },
       DownloadStarted: () => ({ model }),
       ChangedName: ({ name }) =>
         !model.calendarEditor || busy(model)
@@ -1144,7 +1248,8 @@ export const update = (
               commands: [FocusEvent({ anchorId })],
             },
       NewEvent: ({ day, minute }) =>
-        busy(model)
+        busy(model) ||
+        (model.visible && calendarFor(model, model.visible)?.subscription)
           ? { model }
           : openForm(
               model,
@@ -1366,6 +1471,18 @@ export const update = (
               (!target.occurrence || item.occurrence === target.occurrence),
           );
         const eventUnavailable = Boolean(target && !(event && focusedDate));
+        const selected = model.selected;
+        const refreshed =
+          selected &&
+          !target &&
+          calendarFor(model, selected.event.calendarId)?.subscription
+            ? (week.events.find(
+                ({ id, occurrence, start }) =>
+                  id === selected.event.id &&
+                  occurrence === selected.event.occurrence &&
+                  start === selected.event.start,
+              ) ?? null)
+            : undefined;
         return {
           model: {
             ...model,
@@ -1374,6 +1491,9 @@ export const update = (
             request: null,
             eventUnavailable,
             ...(eventUnavailable ? { selected: null } : {}),
+            ...(refreshed !== undefined && selected
+              ? { selected: refreshed && { ...selected, event: refreshed } }
+              : {}),
             ...(event && focusedDate
               ? {
                   date: focusedDate,
@@ -1429,7 +1549,8 @@ export const update = (
       },
       CalendarSaved: ({ request, calendar }) => {
         if (request !== model.request?.id) return { model };
-        const created = model.calendarEditor?.create === true;
+        const subscribed = model.subscriptionForm?._tag === "Subscribe";
+        const created = subscribed || model.calendarEditor?.create === true;
         const calendars = created
           ? [...model.calendars, calendar]
           : model.calendars.map((entry) =>
@@ -1437,9 +1558,35 @@ export const update = (
             );
         return afterMutation(
           { ...model, calendars },
-          created ? "Calendar created." : "Calendar updated.",
+          subscribed
+            ? "Subscribed to calendar."
+            : created
+              ? "Calendar created."
+              : "Calendar updated.",
           created ? calendar.id : null,
         );
+      },
+      SubscriptionRemoved: ({ request, calendarId }) => {
+        if (request !== model.request?.id) return { model };
+        const wasVisible = model.visible === calendarId;
+        const result = afterMutation(
+          {
+            ...model,
+            visible: wasVisible ? null : model.visible,
+            calendars: model.calendars.filter(({ id }) => id !== calendarId),
+            week: model.week && {
+              ...model.week,
+              events: model.week.events.filter(
+                (event) => event.calendarId !== calendarId,
+              ),
+            },
+          },
+          "Calendar unsubscribed.",
+          null,
+        );
+        return wasVisible
+          ? { ...result, outMessage: OutMessage.OpenCalendar({ id: null }) }
+          : result;
       },
       Failed: ({ request, error }) => {
         if (request !== model.request?.id) return { model };
@@ -1472,7 +1619,7 @@ const localDate = (iso: string, timeZone: string) =>
 
 type H = HtmlBuilder<Message>;
 
-const blankCalendar = {
+const blankCalendar: typeof CalendarSummary.Type = {
   id: defaultCalendarId,
   name: defaultCalendarName,
   color: defaultCalendarColor,
@@ -1486,10 +1633,12 @@ const calendarName = (model: Model, id: string) =>
   calendarFor(model, id)?.name ?? "Calendar";
 
 const calendarOptions = (model: Model) =>
-  calendarChoices(model).map((calendar) => ({
-    value: calendar.id,
-    label: calendar.name,
-  }));
+  calendarChoices(model)
+    .filter(({ subscription }) => !subscription)
+    .map((calendar) => ({
+      value: calendar.id,
+      label: calendar.name,
+    }));
 
 const allCalendars = "All calendars";
 
@@ -1510,6 +1659,40 @@ const newCalendarButton = (model: Model, surface: typeof Surface.Type, h: H) =>
     },
     h,
   );
+
+const subscribeButton = (model: Model, surface: typeof Surface.Type, h: H) =>
+  button(
+    {
+      variant: "ghost",
+      size: "sm",
+      dialogId: formDialogId,
+      disabled: workspaceBusy(model),
+      attributes: surface === "sidebar" ? [h.Id(subscribeId)] : [],
+      onClick: Message.NewSubscription({ surface }),
+      children: ["Subscribe by URL"],
+    },
+    h,
+  );
+
+const subscriptionStatus = (
+  subscription: NonNullable<typeof CalendarSummary.Type.subscription>,
+) =>
+  [
+    ...(subscription.refreshFailed ? ["Refresh failed"] : []),
+    subscription.lastUpdatedAt === null
+      ? subscription.refreshFailed
+        ? "Awaiting first update"
+        : "Waiting for feed"
+      : `Updated ${new Date(subscription.lastUpdatedAt).toLocaleString(
+          undefined,
+          {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          },
+        )}`,
+  ].join(" · ");
 
 const calendarNavigation = (
   model: Model,
@@ -1552,43 +1735,69 @@ const calendarNavigation = (
       ...calendarChoices(model).map((calendar) => {
         const target = { calendarId: calendar.id, surface };
         return h.li(
-          [h.Key(calendar.id), h.Class(sidebarClassNames.rowWithAction)],
+          [h.Key(calendar.id)],
           [
-            navigationLink(calendar.id, calendar.name, calendar.color),
-            menu.view(
-              {
-                model: menuModel(model, target),
-                label: `Actions for ${calendar.name}`,
-                trigger: ellipsisIcon(h),
-                disabled: workspaceBusy(model),
-                toParentMessage: (message) =>
-                  Message.GotMenuMessage({ target, message }),
-                items: [
+            h.div(
+              [h.Class(sidebarClassNames.rowWithAction)],
+              [
+                navigationLink(calendar.id, calendar.name, calendar.color),
+                menu.view(
                   {
-                    action: "edit",
-                    label: "Edit",
-                    icon: outlineIcon(h, [
-                      "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                    ]),
+                    model: menuModel(model, target),
+                    label: `Actions for ${calendar.name}`,
+                    trigger: ellipsisIcon(h),
+                    disabled: workspaceBusy(model),
+                    toParentMessage: (message) =>
+                      Message.GotMenuMessage({ target, message }),
+                    items: [
+                      ...(calendar.subscription
+                        ? []
+                        : [
+                            {
+                              action: "edit" as const,
+                              label: "Edit",
+                              icon: outlineIcon(h, [
+                                "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
+                              ]),
+                            },
+                            {
+                              action: "import" as const,
+                              label: "Import",
+                              icon: outlineIcon(h, [
+                                "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
+                              ]),
+                            },
+                          ]),
+                      {
+                        action: "export",
+                        label: "Export",
+                        icon: outlineIcon(h, [
+                          "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
+                        ]),
+                      },
+                      ...(calendar.subscription
+                        ? [
+                            {
+                              action: "unsubscribe" as const,
+                              label: "Unsubscribe",
+                              icon: outlineIcon(h, ["M5 12h14"]),
+                            },
+                          ]
+                        : []),
+                    ],
                   },
-                  {
-                    action: "import",
-                    label: "Import",
-                    icon: outlineIcon(h, [
-                      "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
-                    ]),
-                  },
-                  {
-                    action: "export",
-                    label: "Export",
-                    icon: outlineIcon(h, [
-                      "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
-                    ]),
-                  },
-                ],
-              },
-              h,
+                  h,
+                ),
+              ],
             ),
+            ...(calendar.subscription
+              ? [
+                  h.p(
+                    [h.Class("calendar-muted calendar-nav-status")],
+                    [subscriptionStatus(calendar.subscription)],
+                  ),
+                ]
+              : []),
           ],
         );
       }),
@@ -1615,7 +1824,13 @@ const calendarNavigation = (
             {
               label: "Calendars",
               content: calendars,
-              action: newCalendarButton(model, surface, h),
+              action: h.div(
+                [h.Class("calendar-nav-actions")],
+                [
+                  subscribeButton(model, surface, h),
+                  newCalendarButton(model, surface, h),
+                ],
+              ),
             },
             h,
           )
@@ -1626,6 +1841,111 @@ const calendarNavigation = (
 
 const formError = (model: Model, h: H) =>
   alert({ message: model.error, severity: "error", announcement: "alert" }, h);
+
+const subscriptionContent = (
+  model: Model,
+  form: typeof SubscriptionForm.Type,
+  initialFocus: ReadonlyArray<ChildAttribute>,
+  h: H,
+) => {
+  const subscribing = form._tag === "Subscribe";
+  const disabled = busy(model);
+  return h.div(
+    [h.Class("calendar-form-content")],
+    [
+      formError(model, h),
+      h.form(
+        [h.OnSubmit(Message.SavedSubscription())],
+        [
+          ...(subscribing
+            ? [
+                field(
+                  "Calendar name",
+                  input(
+                    [
+                      ...initialFocus,
+                      h.Type("text"),
+                      h.Value(form.name),
+                      h.Required(true),
+                      h.Maxlength(calendarNameLimit),
+                      h.Disabled(disabled),
+                      h.OnInput((value) =>
+                        Message.ChangedSubscription({ field: "name", value }),
+                      ),
+                    ],
+                    h,
+                  ),
+                  h,
+                ),
+                field(
+                  "Feed URL",
+                  input(
+                    [
+                      h.Type("url"),
+                      h.Value(form.url),
+                      h.Required(true),
+                      h.Maxlength(calendarFeedUrlLimit),
+                      h.Disabled(disabled),
+                      h.OnInput((value) =>
+                        Message.ChangedSubscription({ field: "url", value }),
+                      ),
+                    ],
+                    h,
+                  ),
+                  h,
+                ),
+                h.p(
+                  [h.Class("calendar-muted")],
+                  ["Use a public HTTPS or webcal:// iCalendar URL."],
+                ),
+              ]
+            : [
+                h.p(
+                  [],
+                  [
+                    `Remove ${calendarName(model, form.id)} and its events from your calendars?`,
+                  ],
+                ),
+              ]),
+          Dialog.footer(
+            [
+              button(
+                {
+                  variant: "outline",
+                  disabled,
+                  attributes: subscribing ? [] : initialFocus,
+                  onClick: requestFormClose,
+                  children: ["Cancel"],
+                },
+                h,
+              ),
+              button(
+                {
+                  type: "submit",
+                  variant: subscribing ? "primary" : "destructive",
+                  disabled,
+                  focusableWhenDisabled: true,
+                  attributes: [h.Id(calendarSubmitId), h.AriaBusy(disabled)],
+                  children: [
+                    subscribing
+                      ? disabled
+                        ? "Subscribing…"
+                        : "Subscribe"
+                      : disabled
+                        ? "Unsubscribing…"
+                        : "Unsubscribe",
+                  ],
+                },
+                h,
+              ),
+            ],
+            h,
+          ),
+        ],
+      ),
+    ],
+  );
+};
 
 const calendarEditorContent = (
   model: Model,
@@ -1981,7 +2301,15 @@ const detailsView = (
     [
       h.h2([h.Id(eventDetailsTitleId)], [event.title]),
       h.p([h.Class("calendar-muted")], [when]),
-      h.p([h.Class("calendar-muted")], [calendarName(model, event.calendarId)]),
+      h.p(
+        [h.Class("calendar-muted")],
+        [
+          calendarName(model, event.calendarId),
+          ...(calendarFor(model, event.calendarId)?.subscription
+            ? [" · Read-only"]
+            : []),
+        ],
+      ),
       ...(event.recurring
         ? [h.p([h.Class("calendar-muted")], ["Recurring event"])]
         : []),
@@ -2255,16 +2583,20 @@ const importContent = (
 };
 
 const formDialogView = (model: Model, h: H) => {
-  const { calendarEditor, editor, importing } = model;
-  const title = calendarEditor
-    ? calendarEditor.create
-      ? "New calendar"
-      : "Edit calendar"
-    : importing
-      ? `Import into ${calendarName(model, importing)}`
-      : editor
-        ? eventEditorTitle(editor)
-        : "Calendar";
+  const { calendarEditor, editor, importing, subscriptionForm } = model;
+  const title = subscriptionForm
+    ? subscriptionForm._tag === "Subscribe"
+      ? "Subscribe by URL"
+      : "Unsubscribe from calendar"
+    : calendarEditor
+      ? calendarEditor.create
+        ? "New calendar"
+        : "Edit calendar"
+      : importing
+        ? `Import into ${calendarName(model, importing)}`
+        : editor
+          ? eventEditorTitle(editor)
+          : "Calendar";
   return Dialog.view(
     {
       model: model.formDialog,
@@ -2272,16 +2604,18 @@ const formDialogView = (model: Model, h: H) => {
       showCloseButton: !busy(model),
       toParentMessage: toFormDialogMessage,
       content: (initialFocus) =>
-        calendarEditor
-          ? calendarEditorContent(model, initialFocus, h)
-          : importing
-            ? importContent(model, initialFocus, h)
-            : editor
-              ? h.div(
-                  [h.Class("calendar-form-content")],
-                  eventEditorContent(model, h, initialFocus),
-                )
-              : h.empty,
+        subscriptionForm
+          ? subscriptionContent(model, subscriptionForm, initialFocus, h)
+          : calendarEditor
+            ? calendarEditorContent(model, initialFocus, h)
+            : importing
+              ? importContent(model, initialFocus, h)
+              : editor
+                ? h.div(
+                    [h.Class("calendar-form-content")],
+                    eventEditorContent(model, h, initialFocus),
+                  )
+                : h.empty,
     },
     h,
   );
@@ -2374,6 +2708,8 @@ const schedule = (
     ),
   );
   const disabled = workspaceBusy(model);
+  const canCreate =
+    !model.visible || !calendarFor(model, model.visible)?.subscription;
 
   const eventButton = (
     day: string,
@@ -2530,7 +2866,7 @@ const schedule = (
                     h.Role("group"),
                   ],
                   [
-                    ...slots.map((minute, index) => {
+                    ...(canCreate ? slots : []).map((minute, index) => {
                       const slot = { day, minute };
                       return h.button(
                         [
@@ -2655,7 +2991,11 @@ export const view = Submodel.defineView(function calendarView(
     ) ?? [];
   const missing =
     model.week !== null && model.visible !== null && !selectedCalendar;
-  const hasForm = model.importing || model.calendarEditor || model.editor;
+  const hasForm =
+    model.importing ||
+    model.calendarEditor ||
+    model.editor ||
+    model.subscriptionForm;
   const error = hasForm ? null : model.error;
   const deleteError = !hasForm && !model.selected ? model.deleteError : null;
   const period = h.span(
@@ -2722,6 +3062,16 @@ export const view = Submodel.defineView(function calendarView(
         h,
       ),
       ...(missing ? [h.p([h.Role("alert")], ["Calendar not found."])] : []),
+      ...(selectedCalendar?.subscription
+        ? [
+            h.p(
+              [h.Class("calendar-muted"), h.Role("status")],
+              [
+                `Read-only · ${subscriptionStatus(selectedCalendar.subscription)}`,
+              ],
+            ),
+          ]
+        : []),
       ...(!model.week && model.request?.kind === "load"
         ? [h.p([h.Role("status")], ["Loading calendar…"])]
         : []),
@@ -2796,7 +3146,10 @@ export const view = Submodel.defineView(function calendarView(
         {
           model: model.folderSheet,
           title: "Calendars",
-          headerActions: [newCalendarButton(model, "sheet", h)],
+          headerActions: [
+            subscribeButton(model, "sheet", h),
+            newCalendarButton(model, "sheet", h),
+          ],
           content: calendarNavigation(model, "sheet", h),
           toParentMessage: toFolderSheet,
         },

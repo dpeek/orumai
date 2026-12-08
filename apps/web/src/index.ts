@@ -530,6 +530,7 @@ const hasUnsavedChanges = (model: Model) => {
       )) ||
     model.calendar.editor !== null ||
     model.calendar.calendarEditor !== null ||
+    model.calendar.subscriptionForm !== null ||
     model.calendar.preview !== null ||
     model.people.dialog.isOpen ||
     model.people.directory.edit !== null ||
