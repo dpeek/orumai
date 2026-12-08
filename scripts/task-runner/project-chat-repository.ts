@@ -90,6 +90,7 @@ export async function projectChatCheckout(
     checkout: await realpath(checkout),
     revision: { branch, commit: sha } satisfies Revision,
     repository: githubRepository(repositoryUrl),
+    projectId: claim.project.id,
   };
 }
 
