@@ -522,11 +522,13 @@ export async function watchDeployments(options: {
     if (implementationDone && !waiting) {
       if (failed)
         throw new Error(
-          options.review
-            ? "Review branch publishing failed. Check the runner logs."
-            : options.projectDeployment
-              ? "A project deployment failed. Check the runner logs."
-              : "A production deployment failed. Check the runner logs.",
+          options.review && options.release
+            ? "A project publication failed. Check the runner logs."
+            : options.review
+              ? "Review branch publishing failed. Check the runner logs."
+              : options.projectDeployment
+                ? "A project deployment failed. Check the runner logs."
+                : "A production deployment failed. Check the runner logs.",
         );
       return;
     }

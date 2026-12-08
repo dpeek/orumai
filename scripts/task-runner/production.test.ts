@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi } from "vitest";
-import { productionDeployer, rejectedWorkerUpload } from "./production.ts";
+import {
+  deployProduction,
+  rejectedWorkerUpload,
+} from "../production-release.ts";
+import { productionDeployer } from "./production.ts";
 
 const reconciliation = {
   oldDoClassNameByLogicalId: { INDEX: "Index" },
@@ -101,6 +105,7 @@ it.each([
     command(["git", "add", "."]);
     command(["git", "commit", "--quiet", "-m", "Candidate"]);
     const sha = command(["git", "rev-parse", "HEAD"]);
+    command(["git", "remote", "add", "origin", source]);
     const oldSha = "b".repeat(40);
     const stop = new AbortController();
     let reads = 0;
@@ -120,41 +125,37 @@ it.each([
               : "baseline",
       });
     });
-    const options = {
-      directory: root,
-      remote: source,
+    const resultFile = join(run, "release.json");
+    const logFile = join(run, "deploy.log");
+    vi.stubEnv("ORUMAI_DEPLOY_RESULT", resultFile);
+    vi.stubEnv("ORUMAI_DEPLOY_LOG", logFile);
+    const release = deployProduction({
+      checkout: source,
       source,
-      signal: AbortSignal.timeout(10_000),
-    };
-    const runner = await productionDeployer({
-      ...options,
-      signal: AbortSignal.any([stop.signal, options.signal]),
+      baseBranch: "main",
+      verified: true,
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]),
     });
-    await runner.observe(sha, run);
-    await runner.close();
-    // Read the persisted receipt as a restarted runner would.
-    const observer = await productionDeployer(options);
-    const result = await observer.observe(sha, run);
     if (scenario === "success") {
-      expect(result).toMatchObject({
-        conclusion: "success",
+      await expect(release).resolves.toBe("deployed");
+      expect(await Bun.file(resultFile).json()).toEqual({
+        status: "success",
         versionId: "deployed",
       });
     } else if (scenario === "runner interrupted") {
-      expect(result).toMatchObject({
-        conclusion: "failure",
-        diagnostic: expect.stringContaining("Alchemy was interrupted."),
-      });
-      expect(result?.retrySafe).toBeUndefined();
+      await expect(release).rejects.toThrow();
+      expect(await Bun.file(resultFile).exists()).toBe(false);
     } else {
+      await expect(release).rejects.toThrow("Alchemy exited with code 1.");
+      const result = await Bun.file(resultFile).json();
       expect(result).toMatchObject({
-        conclusion: "failure",
+        status: "failure",
         retrySafe: false,
         diagnostic: expect.stringContaining(
           "startup exceeded its CPU time limit",
         ),
       });
-      expect(result?.diagnostic).not.toContain("sensitive-fixture-value");
+      expect(result.diagnostic).not.toContain("sensitive-fixture-value");
     }
     expect((await readFile(attempts, "utf8")).trim().split("\n")).toEqual(
       scenario === "success" || scenario === "second rejection"
@@ -221,7 +222,7 @@ it("deploys the confirmed project branch through its script and resumes from the
       directory: root,
       remote: source,
       source,
-      scripted: { baseBranch: "integration" },
+      baseBranch: "integration",
       signal: AbortSignal.timeout(10_000),
     };
     const runner = await productionDeployer(options);

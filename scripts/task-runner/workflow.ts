@@ -7,6 +7,7 @@ import {
   projectScriptArgs,
   projectScripts,
   requireDeployScript,
+  scriptsFromManifest,
 } from "./project-scripts.ts";
 import type { PublishQueue } from "./publish-queue.ts";
 import type { WorkflowResult } from "./workflow-client.ts";
@@ -424,6 +425,15 @@ export function createWorkflow(options: {
     if (sha === upstream)
       return failure(
         `HEAD matches ${baseBranch}. Commit the task changes before publishing.`,
+      );
+    if (
+      options.scriptedDeployment &&
+      !scriptsFromManifest(
+        JSON.parse(await git(["show", `${upstream}:package.json`])),
+      ).deploy
+    )
+      return failure(
+        `origin/${baseBranch} removed orumai:deploy. Restart the task so it can publish for review.`,
       );
     // Time spent waiting for a production release is outside the verification
     // budget, including when the preceding release needs a repair.

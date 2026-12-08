@@ -1,5 +1,6 @@
 import { taskPath } from "../apps/web/src/tasks-contract.ts";
 import { join } from "node:path";
+import { orumaiDeployment } from "./production-release.ts";
 import {
   lockRunner,
   openProjectRunner,
@@ -80,9 +81,13 @@ async function run(options: RunnerMode, shutdown: AbortController) {
       directory: runnerStateDirectory,
       remote: orumaiRemote,
       signal,
+      baseBranch: "main",
+      ...(await orumaiDeployment(source, signal)),
     });
     const { sha, versionId } = await production.deployMain();
-    console.log(`Production is serving ${sha} (Worker version ${versionId}).`);
+    console.log(
+      `Production is serving ${sha}${versionId ? ` (Worker version ${versionId})` : ""}.`,
+    );
     return;
   }
 
@@ -143,13 +148,19 @@ async function run(options: RunnerMode, shutdown: AbortController) {
       );
     },
   };
+  const watchedLegacyReviews = new Set<string>();
   const repositoryQueues = new Map<
     string,
     { publishQueue: PublishQueue; releaseQueue: PublishQueue }
   >();
   const bunCache = await resolveBunCache(source, signal);
-  const privateDirectories = targets.map(({ directory }) =>
-    join(directory, "deployments"),
+  const privateDirectories = targets.flatMap(
+    ({ directory, repositoryDirectory, orumaiRelease }) => [
+      join(directory, "deployments"),
+      ...(orumaiRelease
+        ? []
+        : [join(repositoryDirectory, "review", "deployments")]),
+    ],
   );
 
   for (const target of targets) {
@@ -169,6 +180,8 @@ async function run(options: RunnerMode, shutdown: AbortController) {
         releaseQueue: new PublishQueue(),
       };
       repositoryQueues.set(repository, queues);
+      const watchLegacyReview =
+        !target.orumaiRelease && !watchedLegacyReviews.has(repository);
       runners.set(
         directory,
         await openProjectRunner(target, {
@@ -177,8 +190,10 @@ async function run(options: RunnerMode, shutdown: AbortController) {
           source,
           bunCache,
           privateDirectories,
+          watchLegacyReview,
         }),
       );
+      if (watchLegacyReview) watchedLegacyReviews.add(repository);
     } catch (error) {
       reportFailure(`Skipping ${target.project.name}`, error);
       runners.set(directory, undefined);

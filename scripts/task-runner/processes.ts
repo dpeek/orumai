@@ -43,9 +43,13 @@ export async function stopProcessGroup(child: ReturnType<typeof Bun.spawn>) {
     return;
   }
 
+  await stopUnixProcessGroup(child.pid);
+}
+
+export async function stopUnixProcessGroup(pid: number) {
   const signalGroup = (signal: NodeJS.Signals | 0) => {
     try {
-      process.kill(-child.pid, signal);
+      process.kill(-pid, signal);
       return true;
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
@@ -54,7 +58,7 @@ export async function stopProcessGroup(child: ReturnType<typeof Bun.spawn>) {
       if (
         code === "EPERM" &&
         process.platform === "darwin" &&
-        hasNoLiveDarwinGroupMembers(child.pid)
+        hasNoLiveDarwinGroupMembers(pid)
       )
         return false;
       throw error;
@@ -68,7 +72,7 @@ export async function stopProcessGroup(child: ReturnType<typeof Bun.spawn>) {
       await setTimeout(150);
     }
   }
-  throw new Error(`Process group ${child.pid} did not exit.`);
+  throw new Error(`Process group ${pid} did not exit.`);
 }
 
 export async function waitForProcessGroup(

@@ -27,7 +27,6 @@ const ProjectSettings = Schema.fromJsonString(
     ItemId,
     Schema.Struct({
       checkout: Schema.optionalKey(Schema.NonEmptyString),
-      deploy: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 );
@@ -49,7 +48,6 @@ export async function loadProjectSettings() {
     Object.entries(settings).map(([id, setting]) => [
       id,
       {
-        deploy: setting.deploy ?? false,
         checkout: setting.checkout
           ? resolve(dirname(path), setting.checkout)
           : undefined,

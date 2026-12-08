@@ -1,11 +1,12 @@
 import { mkdir, open, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { orumaiDeployment, productionEnvFile } from "../production-release.ts";
 import type { Project } from "../../apps/web/src/task-projects-contract.ts";
 import { cloudflareBuilds } from "./cloudflare.ts";
 import { waitForDirectDeployments, watchDeployments } from "./deployments.ts";
 import { githubRepository } from "./git.ts";
-import { productionDeployer, productionEnvFile } from "./production.ts";
+import { productionDeployer } from "./production.ts";
 import type { PublishQueue } from "./publish-queue.ts";
 import {
   withTaskQueue,
@@ -13,7 +14,6 @@ import {
   type TaskQueue,
 } from "./queue.ts";
 import { gitOrigin, recoverDeployment, runNext } from "./run.ts";
-import { resolveBrowser } from "./settings.ts";
 import { remoteBranchMatches } from "./workflow.ts";
 
 export const runnerStateDirectory = join(
@@ -55,7 +55,7 @@ export async function resolveProjectTarget(
     orumaiRemote,
     signal,
   }: { source: string; orumaiRemote: string; signal: AbortSignal },
-  settings?: { checkout?: string; deploy?: boolean },
+  settings?: { checkout?: string },
 ) {
   const repository = githubRepository(project.repositoryUrl);
   const orumaiRepository = githubRepository(orumaiRemote);
@@ -74,7 +74,6 @@ export async function resolveProjectTarget(
     );
   const orumaiRelease =
     repository === orumaiRepository && baseBranch === "main";
-  const scripted = Boolean(settings?.deploy && !orumaiRelease);
   const repositoryDirectory = orumaiRelease
     ? runnerStateDirectory
     : join(runnerStateDirectory, "projects", encodeURIComponent(repository));
@@ -84,7 +83,8 @@ export async function resolveProjectTarget(
         runnerStateDirectory,
         "projects",
         encodeURIComponent(repository),
-        ...(scripted ? ["deploy", encodeURIComponent(baseBranch)] : ["review"]),
+        "deploy",
+        encodeURIComponent(baseBranch),
       );
   return {
     project,
@@ -93,7 +93,6 @@ export async function resolveProjectTarget(
     remote,
     checkout: checkout ?? source,
     orumaiRelease,
-    scripted,
     repositoryDirectory,
     directory,
   };
@@ -110,6 +109,7 @@ export async function openProjectRunner(
     publishQueue,
     releaseQueue,
     privateDirectories,
+    watchLegacyReview,
     ...connection
   }: QueueConnection & {
     source: string;
@@ -117,39 +117,29 @@ export async function openProjectRunner(
     publishQueue: PublishQueue;
     releaseQueue: PublishQueue;
     privateDirectories: readonly string[];
+    watchLegacyReview: boolean;
   },
 ) {
-  const { directory, remote, repository, orumaiRelease, scripted, baseBranch } =
-    target;
+  const { directory, remote, repository, orumaiRelease, baseBranch } = target;
   const shutdown = new AbortController();
   const signal = AbortSignal.any([connection.signal, shutdown.signal]);
   const { origin } = connection;
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const browser = orumaiRelease ? await resolveBrowser() : undefined;
-  const production =
-    orumaiRelease || scripted
-      ? await productionDeployer({
-          source,
-          directory,
-          remote,
-          signal,
-          releaseQueue,
-          ...(scripted ? { scripted: { baseBranch } } : {}),
-        })
-      : undefined;
-  const productionRun = production && {
-    browser,
-    scripted,
-    waitForDeployment: (signal: AbortSignal) =>
-      waitForDirectDeployments(directory, origin, repository, signal),
-  };
+  const production = await productionDeployer({
+    source: target.checkout,
+    directory,
+    remote,
+    signal,
+    baseBranch,
+    releaseQueue,
+    ...(orumaiRelease ? await orumaiDeployment(source, signal) : {}),
+  });
   const withQueue = <A>(
     project: Project | null,
     use: (queue: TaskQueue) => Promise<A>,
   ) => withTaskQueue({ ...connection, signal }, project, use);
   const privatePaths = [
     ...new Set([
-      ...(production?.privatePaths ?? []),
       productionEnvFile(source),
       join(source, ".env"),
       join(source, ".alchemy"),
@@ -158,6 +148,18 @@ export async function openProjectRunner(
     ]),
   ];
   let legacyBuilds: Awaited<ReturnType<typeof cloudflareBuilds>> | undefined;
+  const review = (branch: string, sha: string) =>
+    remoteBranchMatches(
+      target.checkout,
+      remote,
+      branch,
+      sha,
+      AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    );
+  const complete = (id: string, revision: string) =>
+    withQueue(null, (queue) => queue.complete(id, revision));
+  const report: TaskQueue["report"] = (id, runId, update) =>
+    withQueue(null, (queue) => queue.report(id, runId, update));
 
   return {
     signal,
@@ -181,7 +183,9 @@ export async function openProjectRunner(
             signal,
             bunCache,
             publishQueue,
-            production: productionRun,
+            legacyOrumaiSession: orumaiRelease,
+            waitForDeployment: (signal) =>
+              waitForDirectDeployments(directory, origin, repository, signal),
             claimed,
             remote: projectTarget.remote,
             baseBranch: projectTarget.baseBranch,
@@ -193,62 +197,73 @@ export async function openProjectRunner(
           candidate,
         ),
       ),
-    watch: (implementationFinished?: AbortSignal) =>
-      watchDeployments({
-        directory,
+    watch: async (implementationFinished?: AbortSignal) => {
+      const watcher = {
         origin,
         repository,
         signal,
         implementationFinished,
-        projectDeployment: scripted,
-        checks: orumaiRelease
-          ? () => {
-              let check:
-                | ReturnType<
-                    Awaited<ReturnType<typeof cloudflareBuilds>>["checks"]
-                  >
-                | undefined;
-              return async (sha) => {
-                legacyBuilds ??= await cloudflareBuilds(source, signal);
-                check ??= legacyBuilds.checks(signal);
-                return check.deployed(sha);
-              };
-            }
-          : undefined,
-        release: production?.observe,
-        recover:
-          production && orumaiRelease
-            ? (deployment, run, failure, recoverySignal) =>
-                withQueue(null, (queue) =>
-                  recoverDeployment(queue, deployment, run, failure, {
-                    source,
-                    directory,
-                    bunCache,
-                    signal: recoverySignal,
-                    publishQueue,
-                    deployPrivatePaths: privatePaths,
-                  }),
-                )
-            : undefined,
-        review: production
-          ? undefined
-          : (branch, sha) =>
-              remoteBranchMatches(
-                target.checkout,
-                remote,
-                branch,
-                sha,
-                AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-              ),
-        complete: (id, revision) =>
-          withQueue(null, (queue) => queue.complete(id, revision)),
-        report: (id, runId, update) =>
-          withQueue(null, (queue) => queue.report(id, runId, update)),
-      }),
+        review,
+        complete,
+        report,
+      };
+      const results = await Promise.allSettled(
+        [
+          watchDeployments({
+            ...watcher,
+            directory,
+            projectDeployment: !orumaiRelease,
+            checks: orumaiRelease
+              ? () => {
+                  let check:
+                    | ReturnType<
+                        Awaited<ReturnType<typeof cloudflareBuilds>>["checks"]
+                      >
+                    | undefined;
+                  return async (sha) => {
+                    legacyBuilds ??= await cloudflareBuilds(source, signal);
+                    check ??= legacyBuilds.checks(signal);
+                    return check.deployed(sha);
+                  };
+                }
+              : undefined,
+            release: production.observe,
+            recover: orumaiRelease
+              ? (deployment, run, failure, recoverySignal) =>
+                  withQueue(null, (queue) =>
+                    recoverDeployment(queue, deployment, run, failure, {
+                      source,
+                      directory,
+                      bunCache,
+                      signal: recoverySignal,
+                      publishQueue,
+                      deployPrivatePaths: privatePaths,
+                    }),
+                  )
+              : undefined,
+          }),
+          ...(watchLegacyReview
+            ? [
+                watchDeployments({
+                  ...watcher,
+                  directory: join(target.repositoryDirectory, "review"),
+                }),
+              ]
+            : []),
+        ].map((result) =>
+          result.catch((error: unknown) => {
+            if (!implementationFinished) shutdown.abort();
+            throw error;
+          }),
+        ),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    },
     stop: () => shutdown.abort(),
     async close() {
       shutdown.abort();
-      await production?.close();
+      await production.close();
     },
   };
 }

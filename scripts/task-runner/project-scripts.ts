@@ -4,13 +4,15 @@ import { join } from "node:path";
 const setup = "orumai:setup";
 const verify = "orumai:verify";
 const deploy = "orumai:deploy";
-type Script = typeof setup | typeof verify | typeof deploy;
+const session = "orumai:session";
+type Script = typeof setup | typeof verify | typeof deploy | typeof session;
 
 const Manifest = Schema.Struct({
   scripts: Schema.Struct({
     [setup]: Schema.optionalKey(Schema.NonEmptyString),
     [verify]: Schema.NonEmptyString,
     [deploy]: Schema.optionalKey(Schema.NonEmptyString),
+    [session]: Schema.optionalKey(Schema.NonEmptyString),
   }),
 });
 
@@ -20,6 +22,10 @@ export async function projectScripts(repo: string) {
     .catch(() => {
       throw new Error("The project needs a readable package.json.");
     });
+  return scriptsFromManifest(manifest);
+}
+
+export function scriptsFromManifest(manifest: unknown) {
   if (!Schema.is(Manifest)(manifest))
     throw new Error(
       "Define orumai:verify and, optionally, orumai:setup in package.json.",
@@ -28,6 +34,7 @@ export async function projectScripts(repo: string) {
     setup: manifest.scripts[setup] ? setup : undefined,
     verify,
     deploy: manifest.scripts[deploy] ? deploy : undefined,
+    session: manifest.scripts[session] ? session : undefined,
   } as const;
 }
 

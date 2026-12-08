@@ -32,15 +32,14 @@ The root launcher starts the local Worker and Vite, applies the migrations to an
 
 Open `http://localhost:18373/app/tasks` and sign in with `OWNER_EMAIL` and `OWNER_PASSWORD` from `.alchemy/clean_clone.env`. The Tasks page should show **No tasks yet**.
 
-With the runner's browser, skip its external Chrome version check, which the sandbox blocks. Wait for the sign-in form to appear in `snapshot -i`, then use its references to `fill` the fields and `click` **Sign in**. Read the login values inside a helper process that passes the commands via `batch --bail` on stdin and suppresses the batch output.
+With the runner's browser, wait for the sign-in form to appear in `snapshot -i`, then use its references to `fill` the fields and `click` **Sign in**. Read the values from `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process that passes the commands via `batch --bail` on stdin and suppresses the batch output.
 
 ```sh
-export AGENT_BROWSER_NO_VERSION_CHECK=1
-"$ORUMAI_BROWSER" open http://localhost:18373/app/tasks
+"$ORUMAI_BROWSER" open "$ORUMAI_SESSION_URL/app/tasks"
 "$ORUMAI_BROWSER" snapshot -i
 ```
 
-Close the browser session with `"$ORUMAI_BROWSER" close` if you used it. Stop a foreground dev server with Ctrl+C. For automation, keep the supervisor that launched the dev server alive and have it send `SIGINT` to the dev process group even if the browser check fails. The sandbox can reject signals sent from a separate tool invocation. Wait for Alchemy to stop its children, then confirm `lsof -nP -iTCP:18373 -sTCP:LISTEN` reports no listener on the chosen port.
+The runner closes the managed browser and dev server when the task ends. For a dev server you launched locally, stop it with Ctrl+C. An automation that starts its own dev server should keep its supervisor alive, send `SIGINT` to the process group, and wait for Alchemy to stop its children.
 
 ## Saved Links Sync pilot
 
@@ -332,7 +331,7 @@ Use a private, Git-ignored `.env.production` with permissions `600`. `.env.examp
 oru runner --deploy-main
 ```
 
-Use this command for manually published changes or to retry the current `origin/main`. It verifies and deploys a fresh checkout of the remote commit and uses the same runner lock as automated releases. The deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
+Use this command for manually published changes or to retry the current `origin/main`. It verifies a fresh checkout of the remote commit, invokes `orumai:deploy`, and uses the same runner lock as automated releases. Orumai’s deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
 
 Use the same authentication wrapper for Alchemy maintenance commands:
 
@@ -539,22 +538,21 @@ The runner discovers the workspace's GitHub projects at startup. It uses each pr
 
 Projects define a required `orumai:verify` script and an optional `orumai:setup` script in `package.json`. Setup runs in the agent checkout and again in the clean verification checkout. Verification runs the project checks and must exit successfully before the runner can publish the commit.
 
-The Orumai `main` workflow deploys to production. Other project runs default to publishing a new `codex/` branch and show **Published for review** with a branch link in Task Activity. The task stays open for review.
+The runner reads `package.json` from the project's published base-branch checkout when it starts each task. If that manifest defines `orumai:deploy`, the runner pushes the verified commit to the base branch and deploys it. Projects without the script publish a new `codex/` branch and show **Published for review** with a branch link in Task Activity. Review and merge the script through the project's normal workflow to enable deployment on subsequent tasks.
 
-Optional per-project settings live in `$XDG_CONFIG_HOME/orumai-task-runner/projects.json` or `~/.config/orumai-task-runner/projects.json`. Set `ORUMAI_RUNNER_PROJECTS_FILE` to choose another path. Each key is an Orumai project ID. Set `checkout` to use a local checkout's Git remote and transport. Relative paths are resolved from the settings file's folder. Set `deploy` to opt a project with an `orumai:deploy` script into pushing to its base branch and deploying the confirmed commit.
+Optional per-project settings live in `$XDG_CONFIG_HOME/orumai-task-runner/projects.json` or `~/.config/orumai-task-runner/projects.json`. Set `ORUMAI_RUNNER_PROJECTS_FILE` to choose another path. Each key is an Orumai project ID. Set `checkout` to use a local checkout's Git remote and transport. Relative paths are resolved from the settings file's folder.
 
-For example, to keep Pigment's SSH remote and deploy its opted-in tasks:
+To keep Pigment's SSH remote, point its project setting at your Pigment checkout.
 
 ```json
 {
   "6d3c6247-ca4e-4175-bfbc-a4e7f5ca7ed6": {
-    "checkout": "/path/to/pigment",
-    "deploy": true
+    "checkout": "/path/to/pigment"
   }
 }
 ```
 
-The runner runs setup and deployment in a fresh release checkout and completes the task when deployment exits successfully. Configure the deployment CLI's credentials on the runner host. Pigment uses Cloudflare's `cf` CLI, which requires Node.js.
+The runner runs `orumai:setup` if present and `orumai:deploy` in a fresh checkout of the confirmed release commit. A deploy script should wait for its own success checks before exiting. Orumai's script deploys with Alchemy and confirms the live SHA and Worker version. Pigment's script uses Cloudflare's `cf` CLI, which requires Node.js. Configure each deployment CLI's credentials on the runner host.
 
 ```sh
 oru runner --dry-run
@@ -571,8 +569,29 @@ Install Chrome Headless Shell for your platform from [Chrome for Testing](https:
 
 The Codex sandbox allows writes to the runner account's Bun package cache, resolved with `bun pm cache`. Runner commands can reach localhost, the npm registry at `registry.npmjs.org`, and Node.js downloads at `nodejs.org`. Agents can use `bun add` and leave the updated manifest and lockfile for the runner's frozen-lockfile check.
 
-For Orumai production tasks, the runner starts a fresh development server on a free localhost port and opens an isolated headless browser. Agents get the dev URL in `ORUMAI_DEV_URL`, the generated local sign-in file in `ORUMAI_DEV_ENV_FILE`, and the browser CLI in `ORUMAI_BROWSER`. The runner stops the browser and dev process group when the agent exits, including on failure. The server log is saved as `dev.log` alongside the run log. Agents working in other projects start local services when the repository calls for them.
+### Project sessions
+
+Add an optional `orumai:session` script to the project’s published base branch for services the implementation agent needs. The runner runs it in the task sandbox after `orumai:setup`, with a private writable path in `ORUMAI_SESSION_DIR`. Keep the script and its children alive during implementation, write diagnostics to stderr, and print one line of JSON to stdout when service checks pass.
+
+```json
+{
+  "type": "ready",
+  "version": 1,
+  "env": { "ORUMAI_SESSION_URL": "http://127.0.0.1:43210" },
+  "browser": {
+    "engine": "chrome",
+    "url": "http://127.0.0.1:43210",
+    "webgpu": true
+  }
+}
+```
+
+The runner passes `ORUMAI_SESSION_*` exports to the agent and keeps the script’s stderr in `session.log`. Put temporary credentials in a local file and export its path. Leave `browser` out for sessions without a browser. A browser request can also include CSS `readySelector` and `errorSelector` checks. Sessions may bind their own loopback port and should keep their processes in the runner’s process group. The runner closes stdin and stops the group when the task ends, including on startup failure or cancellation.
+
+The runner starts a separate Agent Browser session on the host for each browser request. The agent uses `"$ORUMAI_BROWSER"` through a private command socket for page inspection, interactions, and screenshots. The runner closes the browser. Use `skills list` and `skills get core` to read the command guide.
+
+Orumai requests Chrome Headless Shell and exports its local sign-in fixture as `ORUMAI_SESSION_ENV_FILE`. Pigment requests full Chrome with WebGPU and checks that the editor canvas renders. Set `ORUMAI_CHROME` on the runner host to choose a full Chrome executable.
 
 Run logs live under `$XDG_STATE_HOME/orumai-task-runner` or `~/.local/state/orumai-task-runner`. `run.jsonl` records the push SHA and deployment result. `deploy.log` records the release build and Alchemy output. The runner completes the task through MCP after Alchemy succeeds and the public health endpoint serves the expected SHA and Worker version, provided the task still has the claimed revision. Pending releases survive restarts. If the runner was interrupted during an Alchemy apply, it reports the live SHA when available and leaves the task open for investigation. Use `--deploy-main` to reconcile and retry the latest main commit with the runner stopped. Failed implementation runs retain their checkout. To retry implementation, review the log and move the task back to **Not started**.
 
-If a runner-managed deployment fails, the runner resumes the original Codex session once with a diagnostic. The task remains in deployment and keeps its checkout during recovery. The repair can publish ahead of other candidates after verification. Other agents can keep implementing, rebasing and verifying while their pushes wait. A retry of the same SHA is available for eligible failures before Alchemy applies changes. The runner also retries once automatically when Cloudflare rejects a Worker upload for exceeding the startup CPU limit, Alchemy reports a Worker-only update with no migrations or successful changes, and both the production version and remote main still match their pre-upload values. If the outcome of an apply is uncertain, the resumed session can diagnose the issue for manual reconciliation. If recovery is interrupted, the journal still tracks a repair push that was already prepared. The runner records the outcome in Activity and keeps the checkout when recovery fails.
+If an Orumai production deployment fails, the runner resumes the original Codex session once with a diagnostic. The task remains in deployment and keeps its checkout during recovery. The repair can publish ahead of other candidates after verification. Other agents can keep implementing, rebasing and verifying while their pushes wait. A retry of the same SHA is available for eligible failures before Alchemy applies changes. Orumai's deploy script also retries once automatically when Cloudflare rejects a Worker upload for exceeding the startup CPU limit, Alchemy reports a Worker-only update with no migrations or successful changes, and both the production version and remote main still match their pre-upload values. If the outcome of an apply is uncertain, the resumed session can diagnose the issue for manual reconciliation. If recovery is interrupted, the journal still tracks a repair push that was already prepared. The runner records the outcome in Activity and keeps the checkout when recovery fails.
