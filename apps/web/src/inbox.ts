@@ -1230,8 +1230,7 @@ const changeArchive = (
 };
 
 const canArchiveIn = (model: Model, mailboxId: string | undefined) =>
-  !model.readOnly ||
-  (mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId));
+  mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId);
 
 const conversationArchiveTarget = (model: Model) => {
   if (model.folder === "sent" || model.folder === "trash") return undefined;

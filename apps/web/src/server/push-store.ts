@@ -1,5 +1,9 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import { defaultMailboxId, type MailDatabase } from "./mailbox.ts";
+import {
+  defaultMailboxId,
+  mailboxAccess,
+  type MailDatabase,
+} from "./mailbox.ts";
 
 export const pushLifetimeMs = 24 * 60 * 60 * 1000;
 // Check the device session both when enqueueing and immediately before sending.
@@ -13,6 +17,7 @@ export const livePushSession = `EXISTS (
 
 // The caller joins the target mailbox b to the subscription's account.
 export const mailPushBinding = `p.mailbox_id IN (b.id, '${defaultMailboxId}')
+  AND ${mailboxAccess("b.id", "p.account_id")}
   AND EXISTS (SELECT 1 FROM mailboxes bound
     WHERE bound.id = p.mailbox_id AND bound.owner_account_id = p.account_id)`;
 

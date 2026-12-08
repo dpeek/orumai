@@ -26,10 +26,11 @@ import { readReplyTarget } from "./mail-reply-target.ts";
 import { hiddenMail } from "./mail-trash.ts";
 import {
   mailboxIdentities,
-  mailboxSendAddress,
+  canAccessMailbox,
   mailboxSql,
   type scopeMailStore,
 } from "./mailbox.ts";
+import { webMailSenders } from "./mail-web-senders.ts";
 import { result, runTool, standardSchema, toolFailure } from "./mcp-tool.ts";
 import type { SentReply } from "./sent-mail.ts";
 
@@ -146,14 +147,12 @@ export const registerMailSendTools = (
                 : (JSON.parse(row.outcome) as MailDelivery),
             );
 
-      const existing = await previous();
-      if (existing) return replay(existing);
-
-      const identities = await mailboxIdentities(DB, await mailboxIds());
-      const allowedFrom = mailboxSendAddress(
-        store.INBOX_EMAIL_FROM,
-        identities,
-      );
+      const configured = store.INBOX_EMAIL_FROM;
+      const configuredSender = async () =>
+        (await webMailSenders(store, ownerId)).find(
+          ({ address }) => address === configured,
+        );
+      const allowedFrom = (await configuredSender())?.address;
       if (requestedFrom !== null && requestedFrom !== allowedFrom)
         return toolFailure(
           "This mailbox cannot send from the requested address.",
@@ -165,11 +164,19 @@ export const registerMailSendTools = (
       const deliveryStore = isReply
         ? await ownedMailStore(args.messageId)
         : store;
+      const existing = await previous();
+      if (existing) {
+        if (isReply && !(await readReplyTarget(deliveryStore, args.messageId)))
+          return toolFailure("Mail message not found.");
+        return replay(existing);
+      }
+
       let draft: typeof InboxDraft.Type;
       let reply: SentReply | undefined;
       let completeThrough: string | undefined;
       if (isReply) {
         const { messageId, mode } = args;
+        const identities = await mailboxIdentities(DB, await mailboxIds());
         const target = (await hiddenMail(deliveryStore.DB, messageId))
           ? null
           : await readReplyTarget(
@@ -219,21 +226,30 @@ export const registerMailSendTools = (
         const allowed = await sender.limit
           .limit({ key: ownerId })
           .catch(() => null);
-        const delivery =
-          allowed === null
-            ? rejectedDelivery(503, "Could not check the sending limit.")
-            : allowed.success
-              ? await Effect.runPromise(
-                  sendDraft(
-                    sender.binding,
-                    deliveryStore,
-                    defer,
-                    { ...draft, ...body, from: sender.from },
-                    reply,
-                    completeThrough,
-                  ),
-                ).catch(() => uncertainDelivery)
-              : rejectedDelivery(429, sendRateLimitMessage);
+        let delivery: MailDelivery;
+        if (allowed === null)
+          delivery = rejectedDelivery(
+            503,
+            "Could not check the sending limit.",
+          );
+        else if (!allowed.success)
+          delivery = rejectedDelivery(429, sendRateLimitMessage);
+        else if (
+          !(await configuredSender()) ||
+          !(await canAccessMailbox(deliveryStore.DB))
+        )
+          delivery = rejectedDelivery(403, "Mailbox access changed.");
+        else
+          delivery = await Effect.runPromise(
+            sendDraft(
+              sender.binding,
+              deliveryStore,
+              defer,
+              { ...draft, ...body, from: sender.from },
+              reply,
+              completeThrough,
+            ),
+          ).catch(() => uncertainDelivery);
         if (delivery.status !== "uncertain")
           await DB.prepare(
             `UPDATE mail_send_requests SET outcome = ? WHERE mailbox_id = ${mailbox} AND request_id = ?`,

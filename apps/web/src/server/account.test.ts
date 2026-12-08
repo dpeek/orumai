@@ -298,6 +298,7 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
     INSERT INTO mailboxes (id, owner_account_id, name)
     VALUES ('work', 'owner', 'Work'), ('unassigned', 'owner', 'Unassigned');
     INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES ('work@dpeek.com', 'work');
+    INSERT INTO mailbox_grants VALUES ('owner', 'work', 1, 0, 1), ('owner', 'unassigned', 1, 0, 1);
   `);
   for (const { accountId } of [first, second])
     expect(
@@ -1246,6 +1247,25 @@ it("authorizes exact owner mailboxes and files each web send in the selected mai
   expect((await sendAs(undefined, originalId)).status).toBe(409);
 
   expect((await toggle(alias, true)).status).toBe(200);
+  expect(
+    (
+      await request(mailboxAssignmentsApiPath("owner"), {
+        method: "PUT",
+        headers: {
+          origin: "https://oneapp.example",
+          cookie: session,
+          "x-effect-auth-csrf": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          mailboxId: aliasMailbox,
+          canRead: true,
+          canManage: true,
+          canSendAs: true,
+        }),
+      })
+    ).status,
+  ).toBe(200);
   expect((await toggle(inactive, true)).status).toBe(200);
   expect(await (await get(inboxSendersPath)).json()).toEqual({
     senders: [main, alias],
@@ -6468,6 +6488,11 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
   expect(
     (await get(mailboxUrl(conversationsApiPath, "restricted"))).status,
   ).toBe(403);
+  expect(
+    sqlite
+      .query("SELECT * FROM mailbox_grants WHERE mailbox_id = ?")
+      .all(dispatch.id),
+  ).toEqual([]);
   const socketHeaders = {
     upgrade: "websocket",
     origin: env.APP_ORIGIN,
@@ -6486,8 +6511,7 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
         headers: socketHeaders,
       })
     ).status,
-  ).toBe(204);
-  expect(inbox).toHaveBeenLastCalledWith(dispatch.id);
+  ).toBe(403);
 
   const receive = async (to: string) => {
     const from = "sender@example.net";
@@ -6538,6 +6562,27 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
     vi.unstubAllGlobals();
   }
   expect(inbox).toHaveBeenCalledWith("personal");
+  expect((await get(mailboxUrl(allMailApiPath, dispatch.id))).status).toBe(403);
+  const deliveredWithoutReaders = put.mock.calls.find(([key]) =>
+    key.startsWith(`mailboxes/${dispatch.id}/`),
+  )![0];
+  const deliveredId = deliveredWithoutReaders.split("/").at(-1)!;
+  expect((await get(inboxMessageApi(deliveredId))).status).toBe(404);
+  expect(
+    (
+      await call(
+        mailboxAssignmentsApiPath("owner"),
+        {
+          mailboxId: dispatch.id,
+          canRead: true,
+          canManage: true,
+          canSendAs: false,
+        },
+        session,
+      )
+    ).status,
+  ).toBe(200);
+  expect((await get(inboxMessageApi(deliveredId))).status).toBe(200);
   const unified = await (await get(conversationsApiPath)).json();
   expect(unified).toMatchObject({ address, sender: address });
   expect(

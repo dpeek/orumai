@@ -209,7 +209,7 @@ export const registerMailTools = (
     const ids = await readableIds();
     if (ids.length === 0) return null;
     const indexed = await indexedMessageMailbox(env.DB, ids, messageId);
-    return indexed && scopeMailStore(env, indexed.mailboxId, readerAccount);
+    return indexed && scopeMailStore(env, indexed.mailboxId, accountId);
   };
   const url = (id: string) => new URL(mailMessageLink(id), env.APP_ORIGIN).href;
   const messageSummary = ({
@@ -289,7 +289,7 @@ export const registerMailTools = (
             nextCursor: null,
             indexCoverage: "complete",
           });
-        const DB = mailDatabase(env.DB, primary, readerAccount);
+        const DB = mailDatabase(env.DB, primary, accountId);
         const contacts = filterByContact
           ? await resolveContactFilters(
               DB,

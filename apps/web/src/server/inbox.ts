@@ -3,6 +3,7 @@ import {
   mailboxSql,
   mailScopeSql,
   type MailDatabase,
+  canAccessMailbox,
 } from "./mailbox.ts";
 import type { R2Object, R2Bucket, R2Objects } from "@cloudflare/workers-types";
 import { ByteSize, Effect, Layer, Schema } from "effect";
@@ -625,6 +626,8 @@ const deliverMail = Effect.fnUntraced(function* (
   const current = yield* Effect.tryPromise(sending.loadSenders);
   const selected = resolve(current);
   if (!selected) return yield* senderUnavailable(env, current);
+  if (reply && !(yield* Effect.tryPromise(() => canAccessMailbox(env.DB))))
+    return yield* notFound();
   if (sharedReply) {
     if (!original) return yield* notFound();
     if (
@@ -1100,6 +1103,8 @@ export const inboxRoutes = (
           ),
         );
       }
+      if (!(yield* Effect.tryPromise(() => canAccessMailbox(env.DB, "manage"))))
+        return yield* jsonError(403, "Request not allowed");
       yield* Effect.tryPromise(() => trashMail(env.DB, id));
       yield* Effect.sync(() => defer(notifyInbox(env)));
       return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
@@ -1310,6 +1315,8 @@ export const inboxRoutes = (
   const recover = Effect.gen(function* () {
     const { id } = yield* HttpRouter.params;
     if (!isMailMessageId(id)) return yield* notFound();
+    if (!(yield* Effect.tryPromise(() => canAccessMailbox(env.DB, "manage"))))
+      return yield* jsonError(403, "Request not allowed");
     const restored = yield* Effect.tryPromise(() => restoreMail(env.DB, id));
     if (!restored) return yield* notFound();
     defer(notifyInbox(env));
@@ -1318,6 +1325,8 @@ export const inboxRoutes = (
   const recoverBatch = Effect.gen(function* () {
     const { batchId } = yield* HttpRouter.params;
     if (!Schema.is(TrashBatchId)(batchId)) return yield* notFound();
+    if (!(yield* Effect.tryPromise(() => canAccessMailbox(env.DB, "manage"))))
+      return yield* jsonError(403, "Request not allowed");
     const restored = yield* Effect.tryPromise(() =>
       restoreTrashBatch(env.DB, batchId),
     );
@@ -1337,6 +1346,7 @@ export const inboxRoutes = (
               Promise.allSettled(
                 stores.map(async (store) => {
                   try {
+                    if (!(await canAccessMailbox(store.DB, "manage"))) return;
                     await emptyMailTrash(store);
                   } finally {
                     defer(notifyInbox(store));
@@ -1538,6 +1548,8 @@ export const inboxRoutes = (
     );
     if (rule._tag === "None")
       return yield* jsonError(400, "Invalid sender priority");
+    if (!(yield* Effect.tryPromise(() => canAccessMailbox(env.DB, "manage"))))
+      return yield* jsonError(403, "Request not allowed");
     yield* Effect.tryPromise(() => setSenderRule(env.DB, rule.value, ids));
     yield* Effect.sync(() => defer(notifyInbox(env)));
     return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
@@ -1558,6 +1570,8 @@ export const inboxRoutes = (
     );
     if (body._tag === "None")
       return yield* jsonError(400, "Invalid sender appearance");
+    if (!(yield* Effect.tryPromise(() => canAccessMailbox(env.DB, "manage"))))
+      return yield* jsonError(403, "Request not allowed");
     yield* Effect.tryPromise(() =>
       setSenderAppearance(env.DB, body.value, ids),
     );
@@ -1698,6 +1712,12 @@ export const inboxRoutes = (
           Effect.gen(function* () {
             const { id } = yield* HttpRouter.params;
             if (!isMailMessageId(id)) return yield* notFound();
+            if (
+              !(yield* Effect.tryPromise(() =>
+                canAccessMailbox(env.DB, "manage"),
+              ))
+            )
+              return yield* jsonError(403, "Request not allowed");
             const deleted = yield* Effect.tryPromise(() =>
               trashConversation(env.DB, id),
             );

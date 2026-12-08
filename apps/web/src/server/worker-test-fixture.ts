@@ -163,12 +163,16 @@ export const setupWorker = async (
   }
   for (const [index, address] of receivingAddresses.entries()) {
     const id = index === 0 ? "personal" : `test-receiving-${index}`;
-    if (index !== 0)
+    if (index !== 0) {
       sqlite
         .query(
           "INSERT INTO mailboxes (id, owner_account_id, name) VALUES (?, 'owner', ?)",
         )
         .run(id, address);
+      sqlite
+        .query("INSERT INTO mailbox_grants VALUES ('owner', ?, 1, 0, 1)")
+        .run(id);
+    }
     sqlite
       .query(
         "INSERT INTO mail_inbound_routes (address, mailbox_id) VALUES (?, ?)",

@@ -36,6 +36,7 @@ import {
   senderRuleApiPath,
   trashApiPath,
 } from "../inbox-contract.ts";
+import { emailChangePath } from "../account-contract.ts";
 import { defaultCalendarId } from "../calendar-contract.ts";
 import {
   mailboxAssignmentsApiPath,
@@ -302,7 +303,7 @@ it("reads only currently assigned mail through MCP with each reader's Inbox and 
   expect(await matches(firstToken, { view: "archive" })).toEqual([archived]);
   expect(await matches(firstToken, { view: "sent" })).toEqual([reply]);
   expect(await matches(ownerToken, { view: "inbox" })).toEqual([]);
-  expect(await matches(ownerToken, { view: "noise" })).toContain(hidden);
+  expect(await matches(ownerToken, { view: "noise" })).not.toContain(hidden);
   await failure(
     "search_mail",
     { view: "noise" },
@@ -496,6 +497,11 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
   const shared = await makeMailbox("shared");
   const extra = await makeMailbox("extra");
   const unassigned = await makeMailbox("unassigned");
+  for (const mailbox of [shared, extra, unassigned])
+    sqlite
+      .query("INSERT INTO mailbox_grants VALUES ('owner', ?, 1, 0, 1)")
+      .run(mailbox);
+
   const meeting = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -1325,6 +1331,60 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
     senderIdentities: [],
   });
   expect((await api(first.cookie, inboxApiPath)).status).toBe(403);
+  const ownerAccount = { accountId: "owner", cookie: owner };
+  expect((await socketFor(owner, shared)).status).toBe(204);
+  const ownerSharedSocket = lastSocket(shared);
+  expect(
+    (await changeGrant(ownerAccount, shared, "PUT", true, false)).status,
+  ).toBe(200);
+  expect((await archive(owner, sharedId, true)).status).toBe(403);
+  expect((await mcpArchive(ownerGrant, sharedId, true)).result).toMatchObject({
+    isError: true,
+  });
+  const unreadBefore = await count(owner);
+  expect((await changeGrant(ownerAccount, shared, "DELETE")).status).toBe(204);
+  await awaitDeliveries();
+  expect(ownerSocket.send).toHaveBeenCalledWith(mailboxAccessChanged);
+  ownerSocket.send.mockClear();
+  secondSocket.send.mockClear();
+  await publish(shared);
+  await publishWorkspaceChange(
+    env.DB,
+    [ownerSocket],
+    inboxChanged,
+    "owner",
+    shared,
+  );
+  expect(ownerSocket.send).not.toHaveBeenCalled();
+  expect(ownerSharedSocket.close).toHaveBeenCalledWith(1008, "Session ended");
+  expect(secondSocket.send).toHaveBeenCalledWith(inboxChanged);
+  expect((await socketFor(owner, shared)).status).toBe(403);
+  expect(await count(owner)).toBeLessThan(unreadBefore);
+  expect(await search(owner)).not.toContain("Fixture Shared");
+  expect(await subjects(owner, conversationsApiPath)).not.toContain(
+    "Fixture Shared",
+  );
+  expect(await subjects(owner, allMailApiPath)).not.toContain("Fixture Shared");
+  for (const path of entryPaths(sharedId))
+    expect((await api(owner, path)).status).toBe(404);
+  expect((await add(owner)).status).toBe(403);
+  expect(
+    (await useTool(ownerGrant, "get_mail_thread", { messageId: sharedId }))
+      .result,
+  ).toMatchObject({ isError: true });
+  expect(
+    (
+      await useTool(ownerGrant, "set_mail_read", {
+        messageId: sharedId,
+        read: true,
+      })
+    ).result,
+  ).toMatchObject({ isError: true });
+  expect((await api(second.cookie, inboxOriginalApi(sharedId))).status).toBe(
+    200,
+  );
+  expect(await search(second.cookie)).toContain("Fixture Shared");
+  expect((await changeGrant(ownerAccount, shared)).status).toBe(200);
   expect(await subjects(owner, allMailApiPath)).toEqual([
     "Fixture Shared",
     "Fixture Extra",
@@ -1442,6 +1502,10 @@ it("composes from current assigned senders and files copies for the selected mai
   expect((await toggle(inactive, true)).status).toBe(200);
   expect((await toggle(personal, true)).status).toBe(200);
 
+  sqlite
+    .query("INSERT INTO mailbox_grants VALUES ('owner', ?, 1, 0, 1)")
+    .run(aliasBox);
+
   const assignmentPath = mailboxAssignmentsApiPath(first.accountId);
   const grant = (
     mailboxId: string,
@@ -1457,9 +1521,19 @@ it("composes from current assigned senders and files copies for the selected mai
       canManage: false,
     });
   expect((await read(owner, assignmentPath)).mailboxes).toEqual([
-    { id: aliasBox, address: alias, sendAvailable: true },
-    { id: inactiveBox, address: inactive, sendAvailable: false },
-    { id: mainBox, address: main, sendAvailable: true },
+    {
+      id: aliasBox,
+      address: alias,
+      sendAvailable: true,
+      signInProtected: false,
+    },
+    {
+      id: inactiveBox,
+      address: inactive,
+      sendAvailable: false,
+      signInProtected: false,
+    },
+    { id: mainBox, address: main, sendAvailable: true, signInProtected: false },
   ]);
   expect((await grant(inactiveBox, true, true)).status).toBe(409);
   expect((await grant("personal", true, true)).status).toBe(409);
@@ -1594,6 +1668,7 @@ it("composes from current assigned senders and files copies for the selected mai
     id: aliasBox,
     address: alias,
     sendAvailable: false,
+    signInProtected: false,
   });
   await assertStale([main]);
   expect((await toggle(alias, true)).status).toBe(200);
@@ -1608,6 +1683,7 @@ it("composes from current assigned senders and files copies for the selected mai
     id: aliasBox,
     address: alias,
     sendAvailable: false,
+    signInProtected: false,
   });
   await assertStale([main]);
   changeIdentity.run(aliasBox, alias);
@@ -1748,6 +1824,16 @@ it("composes from current assigned senders and files copies for the selected mai
       ).toContainEqual(expect.objectContaining({ id: replyId }));
     }
   }
+  expect(
+    (
+      await api(owner, mailboxAssignmentsApiPath("owner"), "PUT", {
+        mailboxId: aliasBox,
+        canRead: true,
+        canSendAs: true,
+        canManage: true,
+      })
+    ).status,
+  ).toBe(200);
   const ownerReply = await api(owner, inboxSendPath, "POST", {
     ...draft,
     replyToId: original,
@@ -1755,6 +1841,19 @@ it("composes from current assigned senders and files copies for the selected mai
   expect(ownerReply.status).toBe(204);
   expect(ownerReply.headers.get(sentMailboxHeader)).toBe(aliasBox);
   expect(ownerReply.headers.get(replyCompletionHeader)).toBe("done");
+  expect(
+    (
+      await api(owner, mailboxAssignmentsApiPath("owner"), "DELETE", {
+        mailboxId: aliasBox,
+      })
+    ).status,
+  ).toBe(204);
+  expect(
+    (await api(owner, inboxSendPath, "POST", { ...draft, from: alias })).status,
+  ).toBe(409);
+  expect(await read(owner, inboxSendersPath)).toMatchObject({
+    senders: expect.not.arrayContaining([alias]),
+  });
   expect(send).toHaveBeenLastCalledWith({
     ...draft,
     from: alias,
@@ -1787,3 +1886,226 @@ const rawOriginal = (key: string, address: string, messageId?: string) => {
     arrayBuffer: () => new Response(raw).arrayBuffer(),
   };
 };
+
+it("backfills routed owner permissions and clears existing reader access to the sign-in mailbox", async () => {
+  using sqlite = new Database(":memory:");
+  await setupWorker(sqlite);
+  sqlite.exec(`
+    UPDATE oneapp_auth_identifiers SET value = 'sign-in@orumai.app'
+      WHERE subject_id = 'owner' AND namespace = 'email';
+    INSERT INTO accounts (id, active, security_revision) VALUES ('reader', 1, '1');
+    INSERT INTO mailboxes VALUES ('sign-in', 'owner', 'Sign-in'), ('team', 'owner', 'Team');
+    INSERT INTO mail_inbound_routes VALUES ('sign-in@orumai.app', 'sign-in'), ('team@orumai.app', 'team');
+    INSERT INTO mailbox_addresses (address, mailbox_id, can_send) VALUES ('sign-in@orumai.app', 'personal', 1);
+    INSERT INTO mailbox_grants VALUES ('reader', 'sign-in', 1, 1, 1), ('reader', 'team', 1, 0, 0);
+  `);
+  const root = new URL("../../drizzle/", import.meta.url);
+  const migration = [
+    ...new Bun.Glob("*_owner_mailbox_assignments/migration.sql").scanSync(
+      root.pathname,
+    ),
+  ][0]!;
+  sqlite.exec(await Bun.file(new URL(migration, root)).text());
+  expect(
+    sqlite
+      .query(
+        `
+    SELECT account_id, mailbox_id, can_read, can_send_as, can_manage
+    FROM mailbox_grants ORDER BY account_id, mailbox_id
+  `,
+      )
+      .values(),
+  ).toEqual([
+    ["owner", "sign-in", 1, 1, 1],
+    ["owner", "team", 1, 0, 1],
+    ["reader", "sign-in", 0, 1, 1],
+    ["reader", "team", 1, 0, 0],
+  ]);
+});
+
+it("keeps the exact hosted sign-in mailbox and the change code private across address changes", async () => {
+  using sqlite = new Database(":memory:");
+  const originals = new Map<string, string>();
+  const original = (key: string) => {
+    const text = originals.get(key);
+    if (text === undefined) return null;
+    const response = new Response(text);
+    return {
+      key,
+      size: text.length,
+      uploaded: new Date(),
+      body: response.body,
+      arrayBuffer: () => response.arrayBuffer(),
+    };
+  };
+  const fixture = await setupWorker(sqlite, {
+    APP_ORIGIN: "http://localhost:1337",
+    INBOX_MESSAGES: {
+      async put(key: string, raw: string) {
+        originals.set(key, raw);
+        return original(key);
+      },
+      async get(key: string) {
+        return original(key);
+      },
+      async head(key: string) {
+        return original(key);
+      },
+      async list() {
+        return { objects: [], truncated: false };
+      },
+    } as unknown as WorkerEnv["INBOX_MESSAGES"],
+  });
+  const { call, request, cookies, signIn, messages, origin, env } = fixture;
+  let owner = cookies(await signIn(password));
+  const reader = await signInReader(
+    fixture,
+    owner,
+    "sign-in-mail-reader@example.test",
+  );
+  const api = (path: string, method: string, body: object) =>
+    request(path, {
+      method,
+      headers: {
+        cookie: owner,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const create = async (name: string) => {
+    const response = await call(
+      mailboxesApiPath,
+      { name, domain: "orumai.app" },
+      owner,
+    );
+    expect(response.status).toBe(201);
+    return (await response.json()) as { id: string; address: string };
+  };
+  const hosted = await create("hosted-owner");
+  const other = await create("hosted-owner+other");
+  const ownerPath = mailboxAssignmentsApiPath("owner");
+  const readerPath = mailboxAssignmentsApiPath(reader.accountId);
+  const grant = (mailboxId: string, canRead = true) => ({
+    mailboxId,
+    canRead,
+    canSendAs: false,
+    canManage: false,
+  });
+  const scopedAll = (id: string, cookie: string) =>
+    call(mailboxUrl(allMailApiPath, id), undefined, cookie);
+  expect((await scopedAll(hosted.id, owner)).status).toBe(403);
+  expect((await api(readerPath, "POST", grant(hosted.id))).status).toBe(200);
+  expect((await api(readerPath, "POST", grant(other.id))).status).toBe(200);
+  const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
+  await indexMail(mailDatabase(env.DB, hosted.id), {
+    id,
+    folder: "inbox",
+    from: "a@example.net",
+    to: hosted.address,
+    timestamp: Date.now(),
+    subject: "Mail delivered to the hosted address",
+    messageIds: [],
+  });
+  expect(
+    (await call(conversationApi(id), undefined, reader.cookie)).status,
+  ).toBe(200);
+
+  const outboundBefore = messages.length;
+  const pending = await call(
+    emailChangePath,
+    { email: hosted.address, currentPassword: password },
+    owner,
+  );
+  expect(pending.status).toBe(200);
+  const change = await pending.json();
+  expect(change).toMatchObject({
+    email: hosted.address,
+    deliveredToPersonal: true,
+  });
+  expect(messages).toHaveLength(outboundBefore);
+  const [codeId, originalCode] = [...originals][0]!;
+  expect(codeId).not.toContain("/");
+  const code = originalCode.match(/\b\d{6}\b/)?.[0];
+  expect(code).toHaveLength(6);
+  expect(
+    (await call(inboxOriginalApi(codeId), undefined, reader.cookie)).status,
+  ).toBe(404);
+  expect((await call(inboxOriginalApi(codeId), undefined, owner)).status).toBe(
+    200,
+  );
+  expect((await scopedAll(hosted.id, reader.cookie)).status).toBe(200);
+  expect(
+    (await call(`${emailChangePath}/confirm`, { id: change.id, code }, owner))
+      .status,
+  ).toBe(200);
+
+  expect((await scopedAll(hosted.id, owner)).status).toBe(401);
+  owner = cookies(await signIn(password, hosted.address));
+  expect(owner).toBeTruthy();
+  expect(
+    sqlite
+      .query("SELECT * FROM mailbox_grants WHERE account_id = 'owner'")
+      .all(),
+  ).toEqual([]);
+  expect(await (await call(ownerPath, undefined, owner)).json()).toMatchObject({
+    mailboxes: expect.arrayContaining([
+      expect.objectContaining({ id: hosted.id, signInProtected: true }),
+      expect.objectContaining({ id: other.id, signInProtected: false }),
+    ]),
+    grants: [grant(hosted.id)],
+  });
+  expect((await scopedAll(hosted.id, owner)).status).toBe(200);
+  expect((await call(conversationApi(id), undefined, owner)).status).toBe(200);
+  expect((await scopedAll(hosted.id, reader.cookie)).status).toBe(403);
+  expect((await scopedAll(other.id, reader.cookie)).status).toBe(200);
+  expect(
+    (await api(ownerPath, "DELETE", { mailboxId: hosted.id })).status,
+  ).toBe(409);
+  expect((await api(ownerPath, "PUT", grant(hosted.id, false))).status).toBe(
+    409,
+  );
+  expect((await api(readerPath, "PUT", grant(hosted.id))).status).toBe(409);
+  expect(
+    (await api(readerPath, "DELETE", { mailboxId: hosted.id })).status,
+  ).toBe(204);
+  expect((await api(readerPath, "POST", grant(hosted.id))).status).toBe(409);
+  expect(
+    (await api(ownerPath, "PUT", { ...grant(hosted.id), canManage: true }))
+      .status,
+  ).toBe(200);
+  expect((await api(ownerPath, "PUT", grant(hosted.id))).status).toBe(200);
+
+  const external = "new-external-owner@example.test";
+  const next = await call(
+    emailChangePath,
+    { email: external, currentPassword: password },
+    owner,
+  );
+  expect(next.status).toBe(200);
+  const nextChange = await next.json();
+  expect(nextChange.deliveredToPersonal).toBeUndefined();
+  expect(messages.at(-1)).toMatchObject({ to: external });
+  const externalCode = messages.at(-1)?.text.match(/\b\d{6}\b/)?.[0];
+  expect(
+    (
+      await call(
+        `${emailChangePath}/confirm`,
+        { id: nextChange.id, code: externalCode },
+        owner,
+      )
+    ).status,
+  ).toBe(200);
+  owner = cookies(await signIn(password, external));
+  expect(owner).toBeTruthy();
+  expect(
+    (await api(ownerPath, "DELETE", { mailboxId: hosted.id })).status,
+  ).toBe(204);
+  expect((await api(readerPath, "POST", grant(hosted.id))).status).toBe(200);
+  expect((await scopedAll(hosted.id, owner)).status).toBe(403);
+  expect((await scopedAll(hosted.id, reader.cookie)).status).toBe(200);
+  expect(
+    (await call(inboxOriginalApi(codeId), undefined, reader.cookie)).status,
+  ).toBe(404);
+}, 20_000);

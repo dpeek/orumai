@@ -1,3 +1,4 @@
+import type { D1Database } from "@cloudflare/workers-types";
 import { randomInt } from "node:crypto";
 import { appName } from "@orumai/core";
 import {
@@ -17,12 +18,14 @@ import {
   StartEmailChange,
 } from "../account-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import {
   commitEmailChange,
   discardEmailChange,
   saveEmailChange,
 } from "./email-change-store.ts";
+
+import { resolveMailRecipient } from "./mailbox.ts";
 
 const codeDigest = (
   secret: Redacted.Redacted<string>,
@@ -79,6 +82,13 @@ export const emailChangeRoutes = (
   secret: Redacted.Redacted<string>,
   deliveryEnabled: boolean,
   limit: (input: { key: string }) => Promise<{ success: boolean }>,
+  db: D1Database,
+  sendPrivateConfirmation: (message: {
+    to: string;
+    subject: string;
+    text: string;
+  }) => Promise<void>,
+  notifyMailboxAccess: (accountId: string) => void,
 ) =>
   Layer.mergeAll(
     HttpRouter.add(
@@ -89,8 +99,6 @@ export const emailChangeRoutes = (
           Effect.gen(function* () {
             const auth = yield* AppAuth;
             const session = yield* auth.requireSession;
-            if (!deliveryEnabled)
-              return yield* jsonError(503, "Email sending is unavailable");
             const input = yield* HttpServerRequest.schemaBodyJson(
               StartEmailChange,
             ).pipe(
@@ -122,6 +130,12 @@ export const emailChangeRoutes = (
                 "Could not verify your current password",
               );
 
+            const hosted =
+              session.subjectId === ownerId &&
+              (yield* Effect.tryPromise(() => resolveMailRecipient(db, email)));
+            if (!hosted && !deliveryEnabled)
+              return yield* jsonError(503, "Email sending is unavailable");
+
             const id = crypto.randomUUID();
             const code = String(randomInt(1_000_000)).padStart(6, "0");
             const digest = yield* codeDigest(secret, id, code);
@@ -132,16 +146,27 @@ export const emailChangeRoutes = (
               );
 
             const delivery = yield* EmailDelivery.EmailDelivery;
-            const sent = yield* delivery
-              .send({
-                to: email,
-                subject: `Your ${appName} email change code`,
-                text: Redacted.make(
-                  `Your ${appName} verification code is ${code}. It expires in 5 minutes. If you did not request it, ignore this email.`,
-                ),
-              })
-              .pipe(Effect.result);
-            if (sent._tag === "Failure") {
+            const message = {
+              to: email,
+              subject: `Your ${appName} email change code`,
+              text: `Your ${appName} verification code is ${code}. It expires in 5 minutes. If you did not request it, ignore this email.`,
+            };
+            // Keep the code in Personal even if the destination is currently
+            // shared or this email change expires.
+            const sent = hosted
+              ? yield* Effect.tryPromise(() =>
+                  sendPrivateConfirmation(message),
+                ).pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                )
+              : yield* delivery
+                  .send({ ...message, text: Redacted.make(message.text) })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+            if (!sent) {
               yield* discardEmailChange(session.subjectId, id);
               return yield* jsonError(
                 503,
@@ -149,7 +174,11 @@ export const emailChangeRoutes = (
               );
             }
             return yield* HttpServerResponse.schemaJson(PendingEmailChange)(
-              { id, email },
+              {
+                id,
+                email,
+                ...(hosted ? { deliveredToPersonal: true as const } : {}),
+              },
               { headers: privateHeaders },
             );
           }),
@@ -185,6 +214,11 @@ export const emailChangeRoutes = (
                 503,
                 "Could not start email change. Try again shortly.",
               ),
+            UnknownError: () =>
+              jsonError(
+                503,
+                "Could not start email change. Try again shortly.",
+              ),
           }),
         ),
     ),
@@ -196,8 +230,6 @@ export const emailChangeRoutes = (
           Effect.gen(function* () {
             const auth = yield* AppAuth;
             const session = yield* auth.requireSession;
-            if (!deliveryEnabled)
-              return yield* jsonError(503, "Email sending is unavailable");
             const input = yield* HttpServerRequest.schemaBodyJson(
               ConfirmEmailChange,
             ).pipe(
@@ -222,6 +254,9 @@ export const emailChangeRoutes = (
                 400,
                 "Code is incorrect, expired, or no longer active",
               );
+
+            if (session.subjectId === ownerId)
+              for (const accountId of updated) notifyMailboxAccess(accountId);
 
             const request = yield* Auth.AuthRequest;
             yield* request.credentialCommandSink([

@@ -19,7 +19,10 @@ import {
   readableMailboxes,
 } from "./mailbox.ts";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
-import type { ForwardableEmailMessage } from "@cloudflare/workers-types";
+import type {
+  ForwardableEmailMessage,
+  ReadableStream as CloudflareReadableStream,
+} from "@cloudflare/workers-types";
 import { isWorkspacePath } from "@orumai/core";
 import { cliLoginPath, taskRunnerScope } from "@orumai/core/cli-auth";
 import { EmailDelivery } from "@yielded/auth";
@@ -179,6 +182,58 @@ const batchMailbox = async (
 
 declare const FixedLengthStream: typeof import("@cloudflare/workers-types").FixedLengthStream;
 
+class IncomingIndexError extends Error {}
+
+const storeIncomingMail = async (
+  env: Pick<WorkerEnv, "DB" | "INBOX_MESSAGES">,
+  mailboxId: string,
+  message: { from: string; to: string; headers: Pick<Headers, "get"> },
+  raw: string | CloudflareReadableStream,
+) => {
+  const db = mailDatabase(env.DB, mailboxId);
+  const bucket = mailboxBucket(env.INBOX_MESSAGES, mailboxId);
+  const id = inboxMessageKey();
+  const subject = inboxSubject(message.headers.get("subject"));
+  const stored = await bucket.put(id, raw, {
+    httpMetadata: { contentType: "message/rfc822" },
+    customMetadata: {
+      envelopeFrom: message.from,
+      envelopeTo: message.to,
+      subject,
+      initialUnread: "1",
+      notifyIncoming: "1",
+    },
+  });
+  const bodyText = await readStoredMailText(bucket, "inbox", id).catch(
+    () => undefined,
+  );
+  await indexMail(
+    db,
+    {
+      id,
+      folder: "inbox",
+      timestamp: stored.uploaded.getTime(),
+      subject,
+      from: message.from,
+      to: message.to,
+      envelopeRecipient: message.to,
+      unread: true,
+      notifyIncoming: true,
+      listMail: isMailingList(message.headers.get("list-id")),
+      people: mailPeople(
+        (name) => message.headers.get(name),
+        message.from,
+        message.to,
+      ),
+      messageIds: conversationMessageIds((name) => message.headers.get(name)),
+      ...(bodyText === undefined ? {} : { bodyText }),
+    },
+    { reopensArchive: true },
+  ).catch((cause) => {
+    throw new IncomingIndexError("Could not index mail", { cause });
+  });
+};
+
 export default {
   async email(
     message: Pick<
@@ -194,47 +249,13 @@ export default {
       return;
     }
 
-    const db = mailDatabase(env.DB, mailboxId);
-    const bucket = mailboxBucket(env.INBOX_MESSAGES, mailboxId);
     const raw = message.raw.pipeThrough(new FixedLengthStream(message.rawSize));
-    const id = inboxMessageKey();
-    const subject = inboxSubject(message.headers.get("subject"));
-    const stored = await bucket.put(id, raw, {
-      httpMetadata: { contentType: "message/rfc822" },
-      customMetadata: {
-        envelopeFrom: message.from,
-        envelopeTo: message.to,
-        subject,
-        initialUnread: "1",
-        notifyIncoming: "1",
-      },
+    await storeIncomingMail(env, mailboxId, message, raw).catch((error) => {
+      if (error instanceof IncomingIndexError)
+        console.warn("Could not index incoming email");
+      else throw error;
     });
-    const bodyText = await readStoredMailText(bucket, "inbox", id).catch(
-      () => undefined,
-    );
-    await indexMail(
-      db,
-      {
-        id,
-        folder: "inbox",
-        timestamp: stored.uploaded.getTime(),
-        subject,
-        from: message.from,
-        to: message.to,
-        envelopeRecipient: message.to,
-        unread: true,
-        notifyIncoming: true,
-        listMail: isMailingList(message.headers.get("list-id")),
-        people: mailPeople(
-          (name) => message.headers.get(name),
-          message.from,
-          message.to,
-        ),
-        messageIds: conversationMessageIds((name) => message.headers.get(name)),
-        ...(bodyText === undefined ? {} : { bodyText }),
-      },
-      { reopensArchive: true },
-    ).catch(() => console.warn("Could not index incoming email"));
+    const db = mailDatabase(env.DB, mailboxId);
     const notify = Promise.all([
       notifyInbox({ ...env, DB: db }),
       deliverMailPush(env).catch(() =>
@@ -756,7 +777,7 @@ export default {
       }
       const mailboxes = await browserMailboxes(accountId);
       if (path === readableMailboxesPath && request.method === "GET") {
-        const senders = isOwner ? [] : await loadSenders();
+        const senders = await loadSenders();
         const manageableMailboxIds = mailboxes
           .filter(({ canManage }) => canManage === 1)
           .map(({ id }) => id);
@@ -766,7 +787,7 @@ export default {
             ...(manageableMailboxIds.length > 0
               ? { manageableMailboxIds }
               : {}),
-            ...(isOwner ? {} : webSenderCapabilities(senders, true)),
+            ...webSenderCapabilities(senders, !isOwner),
           }),
           { headers: privateHeaders },
         );
@@ -793,7 +814,7 @@ export default {
         )?.address ??
         identities.find(({ canReceive }) => canReceive === 1)?.address;
       const storeFor = (id: string) => ({
-        ...scopeMailStore(env, id, isOwner ? undefined : accountId),
+        ...scopeMailStore(env, id, accountId),
         accountId,
         INBOX_EMAIL_FROM: isOwner ? senders[0]?.address : undefined,
         receivingAddress,
@@ -871,6 +892,35 @@ export default {
             secret,
             emailTransport !== disabledEmail,
             (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
+            env.DB,
+            async ({ to, subject, text }) => {
+              await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
+              const from = env.EMAIL_FROM ?? "account@orumai.app";
+              const headers = new Headers({
+                from,
+                to,
+                subject,
+                "content-type": "text/plain; charset=utf-8",
+              });
+              const raw =
+                [...headers]
+                  .map(([name, value]) => `${name}: ${value}`)
+                  .join("\r\n") + `\r\n\r\n${text}\r\n`;
+              await storeIncomingMail(
+                env,
+                defaultMailboxId,
+                { from, to, headers },
+                raw,
+              );
+              defer(
+                notifyInbox({
+                  ...env,
+                  DB: mailDatabase(env.DB, defaultMailboxId),
+                }),
+              );
+            },
+            (accountId) =>
+              defer(publishChange(accountId, mailboxAccessChanged)),
           ),
           passwordRecoveryRoutes(http, emailTransport !== disabledEmail),
           linksRoutes(http, env.DB),

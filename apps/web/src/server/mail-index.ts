@@ -2,7 +2,8 @@ import {
   mailDatabase,
   mailboxSql,
   mailScopeSql,
-  sharedMailboxGrant,
+  mailboxAccess,
+  scopedMailboxAccess,
   type MailDatabase,
 } from "./mailbox.ts";
 import type { R2Bucket, R2Object } from "@cloudflare/workers-types";
@@ -290,6 +291,7 @@ export const inboxUnread = async (
       `
     SELECT count(*) AS unreadCount FROM mail_index_messages m
     WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND ${inboxUnreadMessages(db)}
+      AND ${scopedMailboxAccess(db, "m.mailbox_id")}
   `,
     )
     .first<{ unreadCount: number }>();
@@ -301,7 +303,7 @@ export const inboxMessageUnread = async (db: MailDatabase, id: string) => {
     .prepare(
       `
     SELECT ${unreadSql(db, "m")} AS unread FROM mail_index_messages m
-    WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND folder = 'inbox' AND deleted = 0
+    WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND folder = 'inbox' AND deleted = 0 AND ${scopedMailboxAccess(db)}
   `,
     )
     .bind(id)
@@ -314,7 +316,7 @@ const updateInboxUnread = (db: MailDatabase, id: string, unread: boolean) =>
     .prepare(
       `
     UPDATE mail_index_messages SET unread = ?2
-    WHERE mailbox_id = ${mailboxSql(db)} AND id = ?1 AND folder = 'inbox' AND deleted = 0 AND unread <> ?2
+    WHERE mailbox_id = ${mailboxSql(db)} AND id = ?1 AND folder = 'inbox' AND deleted = 0 AND ${scopedMailboxAccess(db)} AND unread <> ?2
     RETURNING id
   `,
     )
@@ -341,7 +343,7 @@ const updateReaderUnread = (
       `INSERT INTO mail_reader_status (account_id, mailbox_id, message_id, unread, revision)
      SELECT ?3, m.mailbox_id, m.id, ?2, 1 FROM mail_index_messages m
      WHERE m.mailbox_id = ${mailboxSql(db)} AND m.id = ?1 AND m.folder = 'inbox' AND m.deleted = 0
-       AND ${sharedMailboxGrant("m.mailbox_id", "?3")} AND ${unreadSql(db, "m")} <> ?2
+       AND ${mailboxAccess("m.mailbox_id", "?3")} AND ${unreadSql(db, "m")} <> ?2
      ON CONFLICT (mailbox_id, message_id, account_id)
      DO UPDATE SET unread = excluded.unread, revision = mail_reader_status.revision + 1
      RETURNING message_id`,
@@ -363,13 +365,13 @@ export const setInboxUnreadStatus = async (
       WHERE mailbox_id = ${scope} AND thread_id = (
         SELECT thread_id FROM mail_index_messages WHERE mailbox_id = ${scope} AND id = ?1
       ) AND folder = 'inbox' AND deleted = 0
-      ${db.readerAccount ? `AND ${sharedMailboxGrant("m.mailbox_id", readerSql(db.readerAccount))}` : ""}
+      AND ${scopedMailboxAccess(db, "m.mailbox_id")}
       ORDER BY timestamp DESC, id DESC
     )
     SELECT unread, (SELECT id FROM incoming LIMIT 1) AS latestIncomingId,
       (SELECT json_group_array(id) FROM incoming WHERE unread = 1) AS unreadIncomingIds,
       (SELECT count(*) FROM mail_index_messages m WHERE mailbox_id IN ${view}
-        AND ${inboxUnreadMessages(db)}) AS unreadCount,
+        AND ${inboxUnreadMessages(db)} AND ${scopedMailboxAccess(db, "m.mailbox_id")}) AS unreadCount,
       ${inboxVersionSql(db, view)} AS version
     FROM incoming WHERE id = ?1`,
     )
@@ -415,9 +417,7 @@ export const setThreadArchived = async (
   `;
   const anchor = requireLatest ? id : localIdentity(anchorId);
   const state = Number(archived);
-  const canArchive = db.readerAccount
-    ? sharedMailboxGrant(mailbox, readerSql(db.readerAccount), "manage")
-    : "1";
+  const canArchive = scopedMailboxAccess(db, mailbox, "manage");
   const update = db
     .prepare(
       `
@@ -546,6 +546,7 @@ export const searchIndexedMailSubjects = async (
       `SELECT m.id, m.subject, m.timestamp
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
+         AND ${scopedMailboxAccess(db, "m.mailbox_id")}
          AND ${matchesSubject("m")}
          AND NOT EXISTS (
            SELECT 1 FROM mail_index_messages newer
@@ -638,6 +639,7 @@ export const searchIndexedMail = async (
         ORDER BY member.timestamp DESC, member.id DESC LIMIT 1
       )
       WHERE m.mailbox_id IN ${scope} AND m.deleted = 0
+        AND ${scopedMailboxAccess(db, "m.mailbox_id")}
         AND (?5 IS NULL OR (m.timestamp, m.id) < (?5, ?6))
         AND ${matchesMessage("m")}
         AND NOT EXISTS (
@@ -804,15 +806,13 @@ export const unreadInboxConversations = async (
   limit: number,
   ids?: readonly string[],
 ) => {
-  const visible = db.readerAccount
-    ? sharedMailboxGrant("m.mailbox_id", readerSql(db.readerAccount))
-    : conversationPriority("'signal'");
+  const visible = db.readerAccount ? "1" : conversationPriority("'signal'");
   const { results } = await db
     .prepare(
       `SELECT m.id, m.subject, m.timestamp AS updatedAt
        FROM mail_index_messages m
        WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0
-         AND ${incomingConversation("0")} AND ${visible}
+         AND ${incomingConversation("0")} AND ${visible} AND ${scopedMailboxAccess(db, "m.mailbox_id")}
          AND ${latestConversationMessage(true)}
          AND EXISTS (SELECT 1 ${unreadConversationMembers(db)})
        ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`,
@@ -1113,7 +1113,7 @@ export const setSenderRule = (
   return priority === "automatic"
     ? db
         .prepare(
-          `DELETE FROM mail_sender_rules WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ?`,
+          `DELETE FROM mail_sender_rules WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ? AND ${scopedMailboxAccess(db, "mail_sender_rules.mailbox_id", "manage")}`,
         )
         .bind(sender)
         .run()
@@ -1121,7 +1121,8 @@ export const setSenderRule = (
         .prepare(
           `
         INSERT INTO mail_sender_rules (mailbox_id, address, priority)
-        SELECT id, ?, ? FROM mailboxes WHERE id IN ${mailScopeSql(db, ids)}
+        SELECT id, ?, ? FROM mailboxes b WHERE id IN ${mailScopeSql(db, ids)}
+          AND ${scopedMailboxAccess(db, "b.id", "manage")}
         ON CONFLICT(mailbox_id, address) DO UPDATE SET priority = excluded.priority
       `,
         )

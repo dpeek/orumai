@@ -61,7 +61,7 @@ const searchMail = async (
   const mailboxes = await readableMailboxes(db, account);
   return Promise.all(
     mailboxes.map(async ({ id: mailboxId }) => {
-      const mailbox = mailDatabase(db, mailboxId);
+      const mailbox = mailDatabase(db, mailboxId, account);
       // Check coverage first so a concurrent backfill cannot overstate it.
       const coverage = await mailIndexCoverage(mailbox);
       const rows = await searchIndexedMailSubjects(mailbox, words, searchLimit);

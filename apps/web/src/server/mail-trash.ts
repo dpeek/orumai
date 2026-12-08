@@ -1,4 +1,9 @@
-import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
+import {
+  mailboxSql,
+  mailScopeSql,
+  scopedMailboxAccess,
+  type MailDatabase,
+} from "./mailbox.ts";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { removeIndexedMail } from "./mail-index.ts";
 import type { DeletedMailCursor, MailFolder } from "../inbox-contract.ts";
@@ -50,7 +55,7 @@ export const visibleMail = async <T extends { id: string }>(
 export const trashMail = (db: MailDatabase, id: string, now = Date.now()) =>
   db
     .prepare(
-      `UPDATE mail_index_messages SET deleted = 1, deleted_at = ?, trash_batch = NULL WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 0`,
+      `UPDATE mail_index_messages SET deleted = 1, deleted_at = ?, trash_batch = NULL WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 0 AND ${scopedMailboxAccess(db, mailboxSql(db), "manage")}`,
     )
     .bind(now, id)
     .run();
@@ -62,7 +67,7 @@ export const restoreMail = async (
 ) => {
   const result = await db
     .prepare(
-      `UPDATE mail_index_messages SET deleted = 0, deleted_at = NULL, trash_batch = NULL WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 1 AND deleted_at > ? RETURNING id`,
+      `UPDATE mail_index_messages SET deleted = 0, deleted_at = NULL, trash_batch = NULL WHERE mailbox_id = ${mailboxSql(db)} AND id = ? AND deleted = 1 AND deleted_at > ? AND ${scopedMailboxAccess(db, mailboxSql(db), "manage")} RETURNING id`,
     )
     .bind(id, now - mailRetentionMs)
     .first();
@@ -75,7 +80,7 @@ export const trashConversation = async (db: MailDatabase, id: string) => {
   const { results } = await db
     .prepare(
       `UPDATE mail_index_messages SET deleted = 1, deleted_at = ?, trash_batch = ?
-       WHERE mailbox_id = ${mailbox} AND deleted = 0 AND thread_id = (
+       WHERE mailbox_id = ${mailbox} AND deleted = 0 AND ${scopedMailboxAccess(db, mailbox, "manage")} AND thread_id = (
          SELECT thread_id FROM mail_index_messages WHERE mailbox_id = ${mailbox} AND id = ?
        ) RETURNING id`,
     )
@@ -89,6 +94,7 @@ export const restoreTrashBatch = async (db: MailDatabase, batchId: string) => {
     .prepare(
       `UPDATE mail_index_messages SET deleted = 0, deleted_at = NULL, trash_batch = NULL
        WHERE mailbox_id = ${mailboxSql(db)} AND trash_batch = ? AND deleted = 1 AND deleted_at > ?
+         AND ${scopedMailboxAccess(db, mailboxSql(db), "manage")}
        RETURNING id`,
     )
     .bind(batchId, Date.now() - mailRetentionMs)
@@ -180,7 +186,8 @@ export const emptyMailTrash = async (env: Store) => {
   // have no deleted_at. Restore only operates on rows that are still in Trash.
   await env.DB.prepare(
     `UPDATE mail_index_messages SET deleted = 2
-     WHERE mailbox_id = ${mailbox} AND deleted = 1 AND deleted_at IS NOT NULL`,
+     WHERE mailbox_id = ${mailbox} AND deleted = 1 AND deleted_at IS NOT NULL
+       AND ${scopedMailboxAccess(env.DB, mailbox, "manage")}`,
   ).run();
   for (;;) {
     const { results } = await env.DB.prepare(

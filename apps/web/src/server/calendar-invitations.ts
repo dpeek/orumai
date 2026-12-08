@@ -8,13 +8,8 @@ import {
   savedInvitationEvent,
   type readCalendarMessage,
 } from "./calendar-ical.ts";
-import { ownerId } from "./auth.ts";
 import { calendarEventDeletion } from "./calendar-tables.ts";
-import {
-  mailboxSql,
-  sharedMailboxGrant,
-  type MailDatabase,
-} from "./mailbox.ts";
+import { mailboxSql, mailboxAccess, type MailDatabase } from "./mailbox.ts";
 
 type CalendarMessage = ReturnType<typeof readCalendarMessage>;
 type Invitation = Extract<CalendarMessage, { method: "REQUEST" }>;
@@ -96,8 +91,7 @@ const readableMessage = (db: MailDatabase) => {
   return `EXISTS (
     SELECT 1 FROM mailboxes b JOIN accounts a ON a.id = ?1 AND a.active = 1
     WHERE b.id = ${mailbox}
-      AND CASE WHEN ?1 = '${ownerId}' THEN b.owner_account_id = ?1
-               ELSE ${sharedMailboxGrant("b.id", "?1")} END
+      AND ${mailboxAccess("b.id", "?1")}
   ) AND NOT EXISTS (
     SELECT 1 FROM mail_index_messages WHERE mailbox_id = ${mailbox} AND id = ?2 AND deleted <> 0
   )`;

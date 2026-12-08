@@ -104,6 +104,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
       "INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('work', 'owner', 'Work'), ('private', ?, 'Private')",
     )
     .run(accountId);
+  sqlite.exec("INSERT INTO mailbox_grants VALUES ('owner', 'work', 1, 0, 0)");
   sqlite.exec(`INSERT INTO mail_index_scans (mailbox_id, folder, scanned_at, ready)
     VALUES ('personal', 'inbox:list-mail', 1, 1), ('personal', 'sent:people', 1, 1), ('work', 'sent:people', 1, 1)`);
   const addMail = sqlite.query(`INSERT INTO mail_index_messages

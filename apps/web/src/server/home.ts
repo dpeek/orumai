@@ -9,7 +9,6 @@ import {
   type HomeSource,
 } from "../home-contract.ts";
 import type { Mailbox } from "../mail-settings-contract.ts";
-import { ownerId } from "./auth.ts";
 import { recentDocuments } from "./files-store.ts";
 import { unreadInboxConversations } from "./mail-index.ts";
 import { mailDatabase } from "./mailbox.ts";
@@ -55,7 +54,7 @@ export const readHome = async (
       const primary = ids[0];
       if (!primary) return [];
       return unreadInboxConversations(
-        mailDatabase(db, primary, account === ownerId ? undefined : account),
+        mailDatabase(db, primary, account),
         homeItemLimit,
         ids,
       );

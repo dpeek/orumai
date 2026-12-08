@@ -390,6 +390,32 @@ it.each(["logout", "password-change", "expired", "read", "deleted"])(
   },
 );
 
+it("suppresses queued and future mail pushes when the owner revokes their grant", async () => {
+  using sqlite = new Database(":memory:");
+  const store = await setup(sqlite);
+  sqlite.exec(`
+    INSERT INTO mailboxes VALUES ('work', 'owner', 'Work');
+    INSERT INTO mail_inbound_routes VALUES ('work@orumai.app', 'work');
+    INSERT INTO mailbox_grants VALUES ('owner', 'work', 1, 0, 0);
+  `);
+  const work = mailDatabase(store.env.DB, "work");
+  await indexMail(work, mail);
+  expect(store.queued()).toHaveLength(1);
+
+  sqlite.exec(
+    "DELETE FROM mailbox_grants WHERE account_id = 'owner' AND mailbox_id = 'work'",
+  );
+  await indexMail(work, {
+    ...mail,
+    id: "0-0000000000001-00000000-0000-4000-8000-000000000002.eml",
+  });
+  expect(store.queued()).toHaveLength(1);
+  const send = vi.fn(async () => new Response(null, { status: 201 }));
+  await deliverMailPush(store.env, send, now + 1000);
+  expect(send).not.toHaveBeenCalled();
+  expect(store.queued()[0]?.completed_at).toBe(now + 1000);
+});
+
 it("replays an import without overwriting an edit or restoring a deleted event", async () => {
   using sqlite = new Database(":memory:");
   const store = await setup(sqlite);

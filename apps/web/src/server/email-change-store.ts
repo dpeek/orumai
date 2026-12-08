@@ -1,5 +1,6 @@
 import { D1Client } from "@effect/sql-d1/D1Client";
 import { Effect } from "effect";
+import { ownerId } from "./auth.ts";
 
 type Session = {
   readonly subjectId: string;
@@ -62,7 +63,7 @@ export const commitEmailChange = Effect.fnUntraced(function* (
 
   // D1 runs the batch in one transaction. The unique revision links the
   // subsequent writes to this exact successful address update.
-  const [, updated] = yield* sql.batch([
+  const [, updated, restricted] = yield* sql.batch([
     sql`
       UPDATE account_email_changes SET failed_attempts = failed_attempts + 1
       WHERE ${change} AND digest <> ${input.digest}
@@ -93,6 +94,14 @@ export const commitEmailChange = Effect.fnUntraced(function* (
         )
       RETURNING value AS email
     `,
+    sql<{ accountId: string }>`
+      UPDATE mailbox_grants SET can_read = 0
+      WHERE ${session.subjectId} = ${ownerId} AND account_id <> ${ownerId} AND can_read = 1
+        AND mailbox_id IN (
+          SELECT mailbox_id FROM mail_inbound_routes WHERE address = lower(trim((${switched})))
+        )
+      RETURNING account_id AS accountId
+    `,
     sql`
       UPDATE oneapp_auth_emailCredentials SET identifier_value = (${switched})
       WHERE subject_id = ${session.subjectId} AND identifier_namespace = 'email'
@@ -107,5 +116,5 @@ export const commitEmailChange = Effect.fnUntraced(function* (
         AND id = ${input.id} AND EXISTS (${switched})
     `,
   ]);
-  return updated[0]?.email;
+  return updated.length ? restricted.map(({ accountId }) => accountId) : null;
 });

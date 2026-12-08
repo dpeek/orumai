@@ -1,4 +1,9 @@
-import { mailboxSql, mailScopeSql, type MailDatabase } from "./mailbox.ts";
+import {
+  mailboxSql,
+  mailScopeSql,
+  scopedMailboxAccess,
+  type MailDatabase,
+} from "./mailbox.ts";
 import type {
   MailPeople,
   MailPerson,
@@ -73,14 +78,15 @@ export const setSenderAppearance = (
   mode === "auto"
     ? db
         .prepare(
-          `DELETE FROM mail_sender_avatars WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ?`,
+          `DELETE FROM mail_sender_avatars WHERE mailbox_id IN ${mailScopeSql(db, ids)} AND address = ? AND ${scopedMailboxAccess(db, "mail_sender_avatars.mailbox_id", "manage")}`,
         )
         .bind(normalizePersonEmail(address))
         .run()
     : db
         .prepare(
           `INSERT INTO mail_sender_avatars (mailbox_id, address, kind)
-           SELECT id, ?, ? FROM mailboxes WHERE id IN ${mailScopeSql(db, ids)} ON CONFLICT(mailbox_id, address) DO UPDATE SET kind = excluded.kind`,
+           SELECT id, ?, ? FROM mailboxes b WHERE id IN ${mailScopeSql(db, ids)}
+             AND ${scopedMailboxAccess(db, "b.id", "manage")} ON CONFLICT(mailbox_id, address) DO UPDATE SET kind = excluded.kind`,
         )
         .bind(normalizePersonEmail(address), mode)
         .run();

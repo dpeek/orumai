@@ -11,13 +11,7 @@ import {
 import { mailDomains } from "../mail-settings-contract.ts";
 import { indexMail, setThreadArchived } from "./mail-index.ts";
 import { searchableMailText } from "./mail-body-index.ts";
-import { ownerId } from "./auth.ts";
-import {
-  defaultMailboxId,
-  findMailbox,
-  mailboxReaders,
-  type MailDatabase,
-} from "./mailbox.ts";
+import { mailboxReaders, type MailDatabase } from "./mailbox.ts";
 import { workspaceSocketName } from "./workspace-events.ts";
 import { describeSent, saveSent, type SentReply } from "./sent-mail.ts";
 
@@ -61,22 +55,18 @@ export const notifyInbox = async ({
       );
       return;
     }
-    const ids = [DB.mailboxId];
-    if (
-      DB.mailboxId !== defaultMailboxId &&
-      (await findMailbox(DB, DB.mailboxId, ownerId))
-    )
-      ids.push(defaultMailboxId);
     const readers = await mailboxReaders(DB);
     await Promise.all([
-      ...ids.map((id) => INBOX_UPDATES.getByName(id).publish()),
-      ...readers.map((account) =>
-        INBOX_UPDATES.getByName(workspaceSocketName(account)).publish(
-          inboxChanged,
-          account,
-          DB.mailboxId,
+      INBOX_UPDATES.getByName(DB.mailboxId).publish(),
+      ...readers
+        .filter((account) => workspaceSocketName(account) !== DB.mailboxId)
+        .map((account) =>
+          INBOX_UPDATES.getByName(workspaceSocketName(account)).publish(
+            inboxChanged,
+            account,
+            DB.mailboxId,
+          ),
         ),
-      ),
     ]);
   } catch {
     console.warn("Could not notify Inbox subscribers");
@@ -192,9 +182,9 @@ export const sendDraft = Effect.fnUntraced(function* (
       completion =
         result === "stale"
           ? "new-mail"
-          : result === "missing"
-            ? "failed"
-            : "done";
+          : result === "changed" || result === "unchanged"
+            ? "done"
+            : "failed";
     }
     if (saved) defer(notifyInbox(env));
     if (

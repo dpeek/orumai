@@ -66,6 +66,7 @@ export const AssignableMailbox = Schema.Struct({
   id: MailboxId,
   address: PersonEmail,
   sendAvailable: Schema.Boolean,
+  signInProtected: Schema.Boolean,
 });
 export const MailboxGrant = Schema.Struct({
   mailboxId: MailboxId,

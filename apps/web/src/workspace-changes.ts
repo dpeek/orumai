@@ -139,12 +139,8 @@ export const changes = (isOwner: boolean) =>
             }
           });
           const refresh = () => {
-            if (isOwner) {
-              checkMail();
-              checkDeployment();
-            } else {
-              checkMailAccess();
-            }
+            checkMailAccess();
+            if (isOwner) checkDeployment();
             changed(tagsChanged);
             changed(chatMembershipsChanged);
           };
@@ -167,16 +163,16 @@ export const changes = (isOwner: boolean) =>
                 delay = 1000;
                 if (watchMail) checkMail();
                 if (watchWorkspace) {
+                  checkMailAccess();
                   if (isOwner) checkDeployment();
-                  else checkMailAccess();
                   changed(tagsChanged);
                   changed(chatHistoryInvalidated);
                 }
               };
               socket.onmessage = ({ data }) => {
                 if (
-                  !isOwner &&
-                  (data === inboxChanged || data === mailboxAccessChanged)
+                  data === mailboxAccessChanged ||
+                  (!isOwner && data === inboxChanged)
                 )
                   checkMailAccess();
                 else if (data === inboxChanged) {
@@ -216,17 +212,12 @@ export const changes = (isOwner: boolean) =>
           window.addEventListener("focus", resumed);
           const poll = window.setInterval(() => {
             if (document.visibilityState === "visible") {
-              if (isOwner) checkMail();
-              else checkMailAccess();
+              checkMailAccess();
               changed(chatMembershipsChanged);
             }
           }, 30_000);
-          if (isOwner) {
-            checkMail();
-            checkDeployment();
-          } else {
-            checkMailAccess();
-          }
+          checkMailAccess();
+          if (isOwner) checkDeployment();
           const stopWorkspace = connect(
             isOwner ? defaultMailboxId : null,
             isOwner && (mailboxId === null || mailboxId === defaultMailboxId),

@@ -20,7 +20,6 @@ import { deleteSavedLink, insertSavedLink, listSavedLinks } from "./links.ts";
 import {
   defaultMailboxId,
   indexedMessageMailbox,
-  ownedMailboxIds,
   readableMailboxes,
   requireMailbox,
   scopeMailStore,
@@ -194,13 +193,14 @@ const createServer = async (
     registerMailTools(server, env, ownerId, canReadContacts);
   const isOwner = actor.kind === "owner" && ownerId === appOwnerId;
   if (isOwner) {
-    const mailboxIds = () => ownedMailboxIds(db, ownerId);
+    const mailboxIds = async () =>
+      (await readableMailboxes(db, ownerId)).map(({ id }) => id);
     const ownedMailStore = async (messageId?: string) => {
       const { id } = await requireMailbox(db, defaultMailboxId, ownerId);
       const indexed =
         messageId &&
         (await indexedMessageMailbox(db, await mailboxIds(), messageId));
-      return scopeMailStore(env, indexed ? indexed.mailboxId : id);
+      return scopeMailStore(env, indexed ? indexed.mailboxId : id, ownerId);
     };
     if (scopes.includes(SendMail))
       registerMailSendTools(

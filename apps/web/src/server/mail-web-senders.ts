@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import type { InboxSenders } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import { ownerId } from "./auth.ts";
+import { mailboxAccess, signInMailbox } from "./mailbox.ts";
 import {
   activeSenderAddress,
   type MailSenderBindings,
@@ -10,7 +11,8 @@ import {
 // An exact receiving route makes a mailbox assignable. Older sending
 // identities may still belong to Personal even when their route does not.
 export const assignableMailboxesSql = `
-  SELECT b.id, r.address, coalesce(a.can_send = 1 AND identity.owner_account_id = ?1, 0) AS canSend
+  SELECT b.id, r.address, coalesce(a.can_send = 1 AND identity.owner_account_id = ?1, 0) AS canSend,
+    ${signInMailbox("b.id")} AS signInProtected
   FROM mail_inbound_routes r
   JOIN mailboxes b ON b.id = r.mailbox_id
   LEFT JOIN mailbox_addresses a ON a.address = r.address
@@ -40,27 +42,20 @@ export const webMailSenders = async (
   accountId: string,
 ) => {
   if (!env.INBOX_SEND || !env.INBOX_SEND_LIMIT) return [];
-  const query =
-    accountId === ownerId
-      ? env.DB.prepare(
-          `SELECT a.address, b.id AS mailboxId
+  const { results } = await env.DB.prepare(
+    `SELECT a.address, b.id AS mailboxId
      FROM mailbox_addresses a
      JOIN mailboxes identity ON identity.id = a.mailbox_id
      LEFT JOIN mail_inbound_routes r ON r.address = a.address
      JOIN mailboxes b ON b.id = coalesce(r.mailbox_id, a.mailbox_id)
-     WHERE a.can_send = 1 AND identity.owner_account_id = ?1
-       AND b.owner_account_id = ?1 AND (r.address IS NOT NULL OR a.address = ?2)
-     ORDER BY (a.address = ?2) DESC, a.address`,
-        ).bind(ownerId, env.INBOX_EMAIL_FROM ?? "")
-      : env.DB.prepare(
-          `SELECT m.address, m.id AS mailboxId
-       FROM (${assignableMailboxesSql}) m
-       JOIN mailbox_grants g ON g.mailbox_id = m.id
-       JOIN accounts a ON a.id = g.account_id
-       WHERE g.account_id = ?2 AND a.active = 1 AND g.can_read = 1
-         AND g.can_send_as = 1 AND m.canSend = 1
-       ORDER BY (m.address = ?3) DESC, m.address`,
-        ).bind(ownerId, accountId, env.INBOX_EMAIL_FROM ?? "");
-  const { results } = await query.all<WebMailSender>();
+     LEFT JOIN mailbox_grants g ON g.mailbox_id = b.id AND g.account_id = ?2
+     WHERE a.can_send = 1 AND identity.owner_account_id = ?1 AND b.owner_account_id = ?1
+       AND ${mailboxAccess("b.id", "?2")}
+       AND ((r.address IS NOT NULL AND g.can_send_as = 1)
+         OR (b.id = '${defaultMailboxId}' AND ?2 = ?1 AND (r.address IS NOT NULL OR a.address = ?3)))
+     ORDER BY (a.address = ?3) DESC, a.address`,
+  )
+    .bind(ownerId, accountId, env.INBOX_EMAIL_FROM ?? "")
+    .all<WebMailSender>();
   return results.filter(({ address }) => activeWebSender(address, env));
 };

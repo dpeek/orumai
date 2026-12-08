@@ -39,6 +39,7 @@ export const StartEmailChange = Schema.Struct({
 export const PendingEmailChange = Schema.Struct({
   id: Schema.String.check(Schema.isUUID()),
   email: AuthSchema.Email,
+  deliveredToPersonal: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const ConfirmEmailChange = Schema.Struct({

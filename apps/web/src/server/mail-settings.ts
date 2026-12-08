@@ -27,6 +27,7 @@ import {
   ensureDefaultMailbox,
   mailDatabase,
   mailboxReaders,
+  signInMailbox,
 } from "./mailbox.ts";
 
 const ownedMailboxes = (db: D1Database, accountId: string) =>
@@ -176,6 +177,7 @@ export const mailSettingsRoutes = (
     });
     if (!created?.results.length)
       return yield* jsonError(409, "That address already has a mailbox.");
+    notifyMailboxAccess(subjectId);
     const { results } = yield* Effect.tryPromise(() =>
       ownedMailboxes(db, subjectId),
     );
@@ -207,47 +209,52 @@ export const mailSettingsRoutes = (
   const readAssignments = Effect.gen(function* () {
     const accountId = yield* accountFor;
     if (!accountId) return yield* jsonError(404, "Account not found.");
-    const [mailboxes, grants] = yield* Effect.tryPromise(async () => {
+    const { results } = yield* Effect.tryPromise(async () => {
       await bootstrap();
-      return Promise.all([
-        db
-          .prepare(`${assignableMailboxesSql} ORDER BY r.address`)
-          .bind(ownerId)
-          .all<{ id: string; address: string; canSend: number }>(),
-        db
-          .prepare(
-            `SELECT g.mailbox_id AS mailboxId, g.can_read AS canRead,
-             g.can_send_as AS canSendAs, g.can_manage AS canManage
-           FROM mailbox_grants g WHERE g.account_id = ?`,
-          )
-          .bind(accountId)
-          .all<{
-            mailboxId: string;
-            canRead: number;
-            canSendAs: number;
-            canManage: number;
-          }>(),
-      ]);
+      return db
+        .prepare(
+          `SELECT m.*, g.mailbox_id AS mailboxId, g.can_read AS canRead,
+          g.can_send_as AS canSendAs, g.can_manage AS canManage
+         FROM (${assignableMailboxesSql}) m
+         LEFT JOIN mailbox_grants g ON g.mailbox_id = m.id AND g.account_id = ?2
+         ORDER BY m.address`,
+        )
+        .bind(ownerId, accountId)
+        .all<{
+          id: typeof MailboxGrant.Type.mailboxId;
+          address: string;
+          canSend: number;
+          signInProtected: number;
+          mailboxId: string | null;
+          canRead: number | null;
+          canSendAs: number | null;
+          canManage: number | null;
+        }>();
     });
-    const assignable = mailboxes.results.map(({ id, address, canSend }) => ({
-      id,
-      address,
-      sendAvailable: canSend === 1 && activeWebSender(address, env),
-    }));
-    const availability = new Map(
-      assignable.map(({ id, sendAvailable }) => [id, sendAvailable]),
+    const owner = accountId === ownerId;
+    const mailboxes = results.map(
+      ({ id, address, canSend, signInProtected }) => ({
+        id,
+        address,
+        signInProtected: signInProtected === 1,
+        sendAvailable: canSend === 1 && activeWebSender(address, env),
+      }),
     );
     return yield* HttpServerResponse.schemaJson(MailboxAssignments)(
       {
-        mailboxes: assignable,
-        grants: grants.results
-          .filter(({ mailboxId }) => availability.has(mailboxId))
-          .map(({ mailboxId, canRead, canSendAs, canManage }) => ({
-            mailboxId,
-            canRead: canRead === 1,
-            canSendAs: canSendAs === 1 && availability.get(mailboxId) === true,
-            canManage: canManage === 1,
-          })),
+        mailboxes,
+        grants: results.flatMap((row, index) => {
+          const mailbox = mailboxes[index]!;
+          if (!row.mailboxId && !(owner && mailbox.signInProtected)) return [];
+          return [
+            {
+              mailboxId: mailbox.id,
+              canRead: mailbox.signInProtected ? owner : row.canRead === 1,
+              canSendAs: row.canSendAs === 1 && mailbox.sendAvailable,
+              canManage: row.canManage === 1,
+            },
+          ];
+        }),
       },
       { headers: privateHeaders },
     );
@@ -257,25 +264,32 @@ export const mailSettingsRoutes = (
     Effect.gen(function* () {
       const accountId = yield* accountFor;
       if (!accountId) return yield* jsonError(404, "Account not found.");
-      if (accountId === ownerId)
-        return yield* jsonError(
-          409,
-          "The owner has access through mailbox ownership.",
-        );
       if (method === "DELETE") {
         const body = yield* HttpServerRequest.schemaBodyJson(
           Schema.Struct({ mailboxId: MailboxGrant.fields.mailboxId }),
         ).pipe(Effect.option);
         if (body._tag === "None")
           return yield* jsonError(400, "Choose a mailbox.");
-        yield* Effect.tryPromise(() =>
-          db
-            .prepare(
-              "DELETE FROM mailbox_grants WHERE account_id = ? AND mailbox_id = ?",
-            )
-            .bind(accountId, body.value.mailboxId)
-            .run(),
+        const { mailboxId } = body.value;
+        const protectedOwner = `?1 = '${ownerId}' AND ${signInMailbox("?2")}`;
+        const [, guard] = yield* Effect.tryPromise(() =>
+          db.batch<{ locked: number }>([
+            db
+              .prepare(
+                `DELETE FROM mailbox_grants WHERE account_id = ?1 AND mailbox_id = ?2
+                 AND NOT (${protectedOwner})`,
+              )
+              .bind(accountId, mailboxId),
+            db
+              .prepare(`SELECT (${protectedOwner}) AS locked`)
+              .bind(accountId, mailboxId),
+          ]),
         );
+        if (guard?.results[0]?.locked)
+          return yield* jsonError(
+            409,
+            "The owner's sign-in mailbox always has Read access.",
+          );
         notifyMailboxAccess(accountId);
         return HttpServerResponse.empty({
           status: 204,
@@ -288,15 +302,24 @@ export const mailSettingsRoutes = (
       if (body._tag === "None")
         return yield* jsonError(400, "Choose a mailbox and permissions.");
       const { mailboxId, canRead, canSendAs, canManage } = body.value;
-      const eligible = `SELECT id FROM (${assignableMailboxesSql})
-        WHERE id = ?4 AND (?6 = 0 OR (canSend = 1 AND address = ?2))`;
-      const sql =
-        method === "POST"
-          ? `INSERT INTO mailbox_grants (account_id, mailbox_id, can_read, can_send_as, can_manage)
-           SELECT ?3, id, ?5, ?6, ?7 FROM (${eligible})
-           WHERE true ON CONFLICT (account_id, mailbox_id) DO NOTHING RETURNING mailbox_id`
-          : `UPDATE mailbox_grants SET can_read = ?5, can_send_as = ?6, can_manage = ?7
-           WHERE account_id = ?3 AND mailbox_id IN (${eligible}) RETURNING mailbox_id`;
+      const eligible = `SELECT id, signInProtected FROM (${assignableMailboxesSql})
+        WHERE id = ?4 AND (?6 = 0 OR (canSend = 1 AND address = ?2))
+          AND (signInProtected = 0 OR ?5 = (?3 = ?1))`;
+      const sql = `INSERT INTO mailbox_grants (account_id, mailbox_id, can_read, can_send_as, can_manage)
+        SELECT ?3, id, ?5, ?6, ?7 FROM (${eligible})
+        WHERE ${
+          method === "POST"
+            ? "true"
+            : `(signInProtected = 1 AND ?3 = ?1) OR EXISTS (
+          SELECT 1 FROM mailbox_grants g WHERE g.account_id = ?3 AND g.mailbox_id = ?4
+        )`
+        }
+        ON CONFLICT (account_id, mailbox_id) DO ${
+          method === "POST"
+            ? "NOTHING"
+            : "UPDATE SET can_read = excluded.can_read, can_send_as = excluded.can_send_as, can_manage = excluded.can_manage"
+        }
+        RETURNING mailbox_id`;
       const saved = yield* Effect.tryPromise(async () => {
         await bootstrap();
         const route = canSendAs

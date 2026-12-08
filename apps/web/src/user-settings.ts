@@ -659,19 +659,16 @@ const assignmentsView = (
   const busy = model.assignmentRequest !== null;
   const rows =
     assignments?.mailboxes.flatMap((mailbox) => {
-      const grant = owner
-        ? {
-            mailboxId: mailbox.id,
-            canRead: true,
-            canSendAs: mailbox.sendAvailable,
-            canManage: true,
-          }
-        : assignments.grants.find(({ mailboxId }) => mailboxId === mailbox.id);
+      const grant = assignments.grants.find(
+        ({ mailboxId }) => mailboxId === mailbox.id,
+      );
       return grant ? [{ mailbox, grant }] : [];
     }) ?? [];
   const available =
     assignments?.mailboxes.filter(
-      ({ id }) => !assignments.grants.some(({ mailboxId }) => mailboxId === id),
+      ({ id, signInProtected }) =>
+        !signInProtected &&
+        !assignments.grants.some(({ mailboxId }) => mailboxId === id),
     ) ?? [];
 
   return h.section(
@@ -703,9 +700,6 @@ const assignmentsView = (
             ]
           : [spinner("Loading mailbox assignments…", h)]
         : [
-            ...(owner
-              ? [h.p([], ["The owner has access through mailbox ownership."])]
-              : []),
             ...(rows.length
               ? [
                   h.div(
@@ -732,17 +726,10 @@ const assignmentsView = (
                                   ...permissions.map(([, label]) =>
                                     h.th([h.Scope("col")], [label]),
                                   ),
-                                  ...(owner
-                                    ? []
-                                    : [
-                                        h.th(
-                                          [
-                                            h.Scope("col"),
-                                            h.AriaLabel("Actions"),
-                                          ],
-                                          [],
-                                        ),
-                                      ]),
+                                  h.th(
+                                    [h.Scope("col"), h.AriaLabel("Actions")],
+                                    [],
+                                  ),
                                 ],
                               ),
                             ],
@@ -753,59 +740,70 @@ const assignmentsView = (
                               h.tr(
                                 [h.Key(mailbox.id)],
                                 [
-                                  h.th([h.Scope("row")], [mailbox.address]),
+                                  h.th(
+                                    [h.Scope("row")],
+                                    [
+                                      mailbox.address,
+                                      ...(mailbox.signInProtected
+                                        ? [
+                                            h.div(
+                                              [],
+                                              [
+                                                "Only the owner can read the sign-in mailbox.",
+                                              ],
+                                            ),
+                                          ]
+                                        : []),
+                                    ],
+                                  ),
                                   ...permissions.map(([permission, label]) =>
                                     h.td(
                                       [],
                                       [
-                                        owner
-                                          ? grant[permission]
-                                            ? "Yes"
-                                            : "Unavailable"
-                                          : checkbox(
-                                              {
-                                                id: `mailbox-${mailbox.id}-${permission}`,
-                                                label: `${label} for ${mailbox.address}`,
-                                                checked: grant[permission],
-                                                disabled:
-                                                  busy ||
-                                                  (permission === "canSendAs" &&
-                                                    !mailbox.sendAvailable),
-                                                onToggle: (checked) =>
-                                                  Message.EditedGrant({
-                                                    grant: {
-                                                      ...grant,
-                                                      [permission]: checked,
-                                                    },
-                                                  }),
-                                              },
-                                              h,
-                                            ),
+                                        checkbox(
+                                          {
+                                            id: `mailbox-${mailbox.id}-${permission}`,
+                                            label: `${label} for ${mailbox.address}`,
+                                            checked: grant[permission],
+                                            disabled:
+                                              busy ||
+                                              (permission === "canRead" &&
+                                                mailbox.signInProtected) ||
+                                              (permission === "canSendAs" &&
+                                                !mailbox.sendAvailable),
+                                            onToggle: (checked) =>
+                                              Message.EditedGrant({
+                                                grant: {
+                                                  ...grant,
+                                                  [permission]: checked,
+                                                },
+                                              }),
+                                          },
+                                          h,
+                                        ),
                                       ],
                                     ),
                                   ),
-                                  ...(owner
-                                    ? []
-                                    : [
-                                        h.td(
-                                          [],
-                                          [
-                                            button(
-                                              {
-                                                variant: "ghost",
-                                                size: "sm",
-                                                ariaLabel: `Revoke ${mailbox.address}`,
-                                                disabled: busy,
-                                                onClick: Message.RevokedGrant({
-                                                  mailboxId: mailbox.id,
-                                                }),
-                                                children: ["Revoke"],
-                                              },
-                                              h,
-                                            ),
-                                          ],
-                                        ),
-                                      ]),
+                                  h.td(
+                                    [],
+                                    [
+                                      button(
+                                        {
+                                          variant: "ghost",
+                                          size: "sm",
+                                          ariaLabel: `Revoke ${mailbox.address}`,
+                                          disabled:
+                                            busy ||
+                                            (owner && mailbox.signInProtected),
+                                          onClick: Message.RevokedGrant({
+                                            mailboxId: mailbox.id,
+                                          }),
+                                          children: ["Revoke"],
+                                        },
+                                        h,
+                                      ),
+                                    ],
+                                  ),
                                 ],
                               ),
                             ),
@@ -816,7 +814,7 @@ const assignmentsView = (
                   ),
                 ]
               : [h.p([], ["No mailboxes assigned."])]),
-            ...(!owner && available.length
+            ...(available.length
               ? [
                   h.form(
                     [

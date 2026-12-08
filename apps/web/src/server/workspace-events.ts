@@ -13,7 +13,7 @@ import {
 import { ownerId } from "./auth.ts";
 import { canReadConversation } from "./chat.ts";
 import { hasCliScope } from "./cli-tokens.ts";
-import { sharedMailboxGrant } from "./mailbox.ts";
+import { mailboxAccess } from "./mailbox.ts";
 
 export const workspaceSocketName = (accountId: string) =>
   accountId === ownerId ? defaultMailboxId : `workspace:${accountId}`;
@@ -69,8 +69,7 @@ const activeBrowserSessions = async (
       AND (json_extract(requested.value, '$.mailboxId') IS NULL OR EXISTS (
         SELECT 1 FROM mailboxes b
         WHERE b.id = json_extract(requested.value, '$.mailboxId') AND (
-          CASE WHEN a.id = '${ownerId}' THEN b.owner_account_id = a.id
-               ELSE ${sharedMailboxGrant("b.id", "a.id")} END
+          ${mailboxAccess("b.id", "a.id")}
         )
       ))
   `,
@@ -144,7 +143,11 @@ export const publishWorkspaceChange = async (
         if (
           sourceMailbox &&
           session.mailboxId &&
-          session.mailboxId !== sourceMailbox
+          session.mailboxId !== sourceMailbox &&
+          !(
+            session.accountId === ownerId &&
+            session.mailboxId === defaultMailboxId
+          )
         )
           return [];
         const mailboxId = sourceMailbox ?? session.mailboxId;
@@ -183,7 +186,7 @@ export const publishWorkspaceChange = async (
         !sourceMailbox ||
         !session ||
         "runnerTokenId" in session ||
-        session.mailboxId
+        session.mailboxId === sourceMailbox
       )
         socket.close(1008, "Session ended");
     } catch {

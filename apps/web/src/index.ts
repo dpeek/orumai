@@ -1385,18 +1385,20 @@ const loadPage = (
   previousPage?: Page,
 ): Update.Return<Model, Message> => {
   if (!model.account) return { model };
+  const mailboxId = selectedMailbox();
+  if (
+    model.page === "mail" &&
+    model.sharedMailboxes &&
+    mailboxId !== null &&
+    !model.sharedMailboxes.some(({ id }) => id === mailboxId)
+  )
+    return { model, commands: [Navigate({ href: mailPath, mode: "replace" })] };
   if (!isOwner(model)) {
     let redirect: string | null = null;
-    const mailboxId = selectedMailbox();
     if (model.page === "mail") {
       if (model.sharedMailboxes === null) return { model };
       if (!canReadMail(model)) redirect = tasksPath;
-      else if (
-        model.mailRoute?.folder === "trash" ||
-        (mailboxId !== null &&
-          !model.sharedMailboxes.some(({ id }) => id === mailboxId))
-      )
-        redirect = mailPath;
+      else if (model.mailRoute?.folder === "trash") redirect = mailPath;
     } else if (!AppNavigation.pilotPages.has(model.page)) {
       redirect = tasksPath;
     } else if (
@@ -1459,10 +1461,6 @@ const loadPage = (
   const mail = model.mailRoute;
   if (mail)
     return Update.combine(model, [
-      (next) =>
-        previousPage === "mail" || !isOwner(next)
-          ? { model: next }
-          : foldMailSettings(next, MailSettings.Message.RequestedMailboxes()),
       (next) =>
         foldInbox(
           next,
@@ -1837,15 +1835,11 @@ const update = (
       senders,
       senderIdentities,
     }) => {
-      if (
-        !model.account ||
-        isOwner(model) ||
-        generation !== model.notifications.generation
-      )
+      if (!model.account || generation !== model.notifications.generation)
         return { model };
       const refreshed = Inbox.Message.RefreshedComposeSenders({
         senders: senders ?? [],
-        senderIdentities,
+        ...(senderIdentities ? { senderIdentities } : {}),
       });
       if (
         model.sharedMailboxes &&
@@ -1859,7 +1853,7 @@ const update = (
         ...model,
         sharedMailboxes: mailboxes,
         inbox: {
-          ...Inbox.init(true),
+          ...Inbox.init(!isOwner(model)),
           compose: model.inbox.compose,
           manageableMailboxIds,
         },
@@ -2960,13 +2954,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: Inbox.view,
                   model: model.inbox,
                   viewInputs: {
-                    mailboxes: isOwner(model)
-                      ? model.mailSettings.mailboxes
-                      : model.sharedMailboxes,
-                    mailboxesError:
-                      isOwner(model) && model.mailSettings.mailboxes === null
-                        ? model.mailSettings.error
-                        : "",
+                    mailboxes: model.sharedMailboxes,
+                    mailboxesError: "",
                   },
                   toParentMessage: toInboxMessage,
                 }),

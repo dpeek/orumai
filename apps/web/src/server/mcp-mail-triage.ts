@@ -2,14 +2,9 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { InboxMessageId, mailMessageLink } from "../inbox-contract.ts";
-import { ownerId } from "./auth.ts";
 import { notifyInbox } from "./mail-delivery.ts";
 import { setInboxUnread, setThreadArchived } from "./mail-index.ts";
-import {
-  mailDatabase,
-  sharedMailboxGrant,
-  type MailDatabase,
-} from "./mailbox.ts";
+import { mailDatabase, mailboxAccess, type MailDatabase } from "./mailbox.ts";
 import { result, runTool, standardSchema, toolFailure } from "./mcp-tool.ts";
 
 const ReadInput = Schema.Struct({
@@ -69,10 +64,6 @@ export const registerMailArchiveTool = (
   accountId: string,
   defer: (work: Promise<unknown>) => void,
 ) => {
-  const readerAccount = accountId === ownerId ? undefined : accountId;
-  const readable = readerAccount
-    ? sharedMailboxGrant("b.id", "?2")
-    : "b.owner_account_id = ?2";
   server.registerTool(
     "set_mail_archived",
     {
@@ -89,7 +80,7 @@ export const registerMailArchiveTool = (
       runTool("Could not change the mail archive state.", async () => {
         const { results } = await DB.prepare(
           `SELECT b.id FROM mailboxes b
-           WHERE ${readable} AND EXISTS (
+           WHERE ${mailboxAccess("b.id", "?2")} AND EXISTS (
              SELECT 1 FROM mail_index_messages m
              WHERE m.mailbox_id = b.id AND m.id = ?1
                AND m.folder = 'inbox' AND m.deleted = 0
@@ -105,7 +96,7 @@ export const registerMailArchiveTool = (
             "Ambiguous mail message ID. It matches more than one readable mailbox.",
           );
         const update = await setThreadArchived(
-          mailDatabase(DB, mailbox.id, readerAccount),
+          mailDatabase(DB, mailbox.id, accountId),
           latestIncomingId,
           archived,
           { requireLatest: true },

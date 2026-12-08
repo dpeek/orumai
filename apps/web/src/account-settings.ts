@@ -23,6 +23,8 @@ import {
   themePreferencePath,
 } from "./account-contract.ts";
 import type { Account } from "./auth-contract.ts";
+import { allMailPath } from "./inbox-contract.ts";
+import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { Notification } from "./notifications.ts";
 
 const DialogKind = Schema.Literals(["email", "password"]);
@@ -510,9 +512,22 @@ export const view = <Parent>(
           [
             h.p(
               [h.Role("status")],
-              [
-                `Enter the code sent to ${model.emailChange.email}. It expires in 5 minutes.`,
-              ],
+              model.emailChange.deliveredToPersonal
+                ? [
+                    "Enter the code delivered to your ",
+                    h.a(
+                      [
+                        h.Href(mailboxUrl(allMailPath, defaultMailboxId)),
+                        h.Target("_blank"),
+                        h.Rel("noreferrer"),
+                      ],
+                      ["Personal mailbox"],
+                    ),
+                    ". It expires in 5 minutes.",
+                  ]
+                : [
+                    `Enter the code sent to ${model.emailChange.email}. It expires in 5 minutes.`,
+                  ],
             ),
             codeField("email-change-code", initialFocus),
             Dialog.footer(
