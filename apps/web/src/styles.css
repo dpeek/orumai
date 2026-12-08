@@ -789,6 +789,14 @@ orumai-vault-reader {
   justify-items: start;
 }
 
+.workspace-sidebar-header [data-screen-switcher] {
+  /* Align the title with sidebar rows by accounting for the button padding and border. */
+  margin-inline-start: calc(
+    var(--workspace-list-inset) + var(--list-row-padding-inline) -
+      var(--workspace-header-inset, 1rem) - 0.625rem - 1px
+  );
+}
+
 .workspace:has(.workspace-sidebar-header)
   .workspace-screen-header
   [data-slot="toolbar-start"] {
