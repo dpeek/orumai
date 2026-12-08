@@ -58,6 +58,7 @@ import { calendarListPath } from "./calendar-contract.ts";
 import * as Chat from "./chat.ts";
 import {
   changedChatChannel,
+  chatHistoryInvalidated,
   chatMembershipsChanged,
   isChatChannelChange,
 } from "./chat-contract.ts";
@@ -1221,6 +1222,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     generation,
                     deployment: change,
                   });
+                if (change === chatHistoryInvalidated)
+                  return toChatMessage(Chat.Message.HistoryInvalidated());
                 if (
                   change === chatMembershipsChanged ||
                   isChatChannelChange(change)

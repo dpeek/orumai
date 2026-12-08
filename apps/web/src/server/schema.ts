@@ -33,6 +33,9 @@ export {
 } from "./mail-tables.ts";
 
 export {
+  accountDeletions,
+  accountDeletionObjects,
+  accountObjectWrites,
   accountEmailChanges,
   accountInvitations,
   accounts,

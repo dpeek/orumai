@@ -1,3 +1,4 @@
+import { withAccountObjectWrite } from "./account-object-writes.ts";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import {
   type TaskAttachment,
@@ -129,10 +130,12 @@ export const createTaskAttachment = async (
   // Abandoned reservations give the collector an object key even when a put
   // succeeds but its response is lost. The conditional put lets a retry
   // finalize the existing object without overwriting it.
-  await bucket.put(key, bytes, {
-    onlyIf: { etagDoesNotMatch: "*" },
-    httpMetadata: { contentType: metadata.mediaType },
-  });
+  await withAccountObjectWrite(db, account, "file", key, () =>
+    bucket.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType: metadata.mediaType },
+    }),
+  );
   try {
     const saved = await db
       .prepare(
@@ -259,14 +262,13 @@ export const stageTaskScreenshot = async (
   if (reservation.state === "pending") {
     // A conditional put recovers a lost response without replacing the blob.
     // A separate object ID keeps a delayed collector away from a new upload.
-    await bucket.put(
-      taskAttachmentObjectKey(account, taskId, reservedObjectId),
-      bytes,
-      {
+    const key = taskAttachmentObjectKey(account, taskId, reservedObjectId);
+    await withAccountObjectWrite(db, account, "file", key, () =>
+      bucket.put(key, bytes, {
         onlyIf: { etagDoesNotMatch: "*" },
         httpMetadata: { contentType: mediaType },
         sha256,
-      },
+      }),
     );
     const finalized = await db
       .prepare(
@@ -287,7 +289,8 @@ export const stageTaskScreenshot = async (
         await db
           .prepare(
             `INSERT INTO deleted_task_attachments (account_id, task_id, id, delete_after)
-           VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+           SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
+           ON CONFLICT DO NOTHING`,
           )
           .bind(account, taskId, reservedObjectId, expiresAt)
           .run();

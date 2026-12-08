@@ -1,3 +1,4 @@
+import { withAccountObjectWrite } from "../account-object-writes.ts";
 import type { WorkerEnv } from "../../../../../alchemy.run.ts";
 import {
   attachmentHeaderLength,
@@ -60,8 +61,9 @@ export const reserveAttachment = async (
       .bind(...scope, item, now),
     db
       .prepare(
-        `INSERT INTO personal_vault_attachments (id, item_id, name, wrapped_key, size, item_key, revision_at, expires_at, create_digest)
-       SELECT ?, i.id, ?, ?, ?, i.wrapped_key, max(v.revision_at + 1, i.revision_at + 1, ?), ?, ?
+        `INSERT INTO personal_vault_attachments (id, item_id, name, wrapped_key, size, item_key, revision_at, expires_at, create_digest, owner_id)
+       SELECT ?, i.id, ?, ?, ?, i.wrapped_key, max(v.revision_at + 1, i.revision_at + 1, ?), ?, ?,
+         (SELECT owner_id FROM personal_vaults WHERE id = i.vault_id)
        FROM ${current}
        WHERE i.deleted_at IS NULL AND i.revision_at = ? AND
          (SELECT coalesce(sum(a.size), 0) FROM personal_vault_attachments a
@@ -117,12 +119,13 @@ export const readAttachment = (
 ) =>
   db
     .prepare(
-      `SELECT ${columns("a")} FROM (${authorization.query}) v
+      `SELECT ${columns("a")}, (SELECT owner_id FROM personal_vaults WHERE id = v.id) AS ownerId
+     FROM (${authorization.query}) v
      JOIN personal_vault_logins i ON i.vault_id = v.id AND i.id = ?
      JOIN personal_vault_attachments a ON a.item_id = i.id AND a.id = ?`,
     )
     .bind(...authorization.parameters(Date.now()), item, id)
-    .first<Attachment>();
+    .first<Attachment & { ownerId: string }>();
 
 export const readEncryptedUpload = async (request: Request, size: number) => {
   const type = request.headers.get("content-type") ?? "";
@@ -199,11 +202,18 @@ export const saveAttachmentBytes = async (
       : "stale";
   }
   if (!(await readAttachment(db, authorization, item, id))) return "not_found";
-  const stored = await bucket.put(id, bytes, {
-    onlyIf: { etagDoesNotMatch: "*" },
-    httpMetadata: { contentType: "application/octet-stream" },
-    customMetadata: { sha256: hash },
-  });
+  const stored = await withAccountObjectWrite(
+    db,
+    attachment.ownerId,
+    "vault",
+    id,
+    () =>
+      bucket.put(id, bytes, {
+        onlyIf: { etagDoesNotMatch: "*" },
+        httpMetadata: { contentType: "application/octet-stream" },
+        customMetadata: { sha256: hash },
+      }),
+  );
   if (!stored && (await bucket.head(id))?.customMetadata?.sha256 !== hash)
     return "stale";
 

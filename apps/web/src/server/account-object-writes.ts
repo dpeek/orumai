@@ -1,0 +1,32 @@
+import type { D1Database } from "@cloudflare/workers-types";
+
+export type AccountObjectBucket = "vault" | "photo" | "file";
+
+// Reserve a key before crossing from D1 to R2. Deletion removes the account
+// atomically and waits for outstanding puts before sweeping its objects.
+export const withAccountObjectWrite = async <A>(
+  db: D1Database,
+  account: string,
+  bucket: AccountObjectBucket,
+  key: string,
+  write: () => Promise<A>,
+): Promise<A> => {
+  const id = crypto.randomUUID();
+  const lease = await db
+    .prepare(
+      `INSERT INTO account_object_writes (id, account_id, bucket, key, expires_at)
+     SELECT ?1, id, ?3, ?4, ?5 FROM accounts WHERE id = ?2 AND active = 1
+     RETURNING id`,
+    )
+    .bind(id, account, bucket, key, Date.now() + 5 * 60_000)
+    .first();
+  if (!lease) throw new Error("Account unavailable");
+  try {
+    return await write();
+  } finally {
+    await db
+      .prepare("DELETE FROM account_object_writes WHERE id = ?")
+      .bind(id)
+      .run();
+  }
+};

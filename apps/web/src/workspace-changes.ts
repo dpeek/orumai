@@ -2,6 +2,7 @@ import { selectedMailbox, selectedMailboxUrl } from "./mailbox-client.ts";
 import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
 import {
+  chatHistoryInvalidated,
   chatMembershipsChanged,
   isChatChannelChange,
 } from "./chat-contract.ts";
@@ -169,7 +170,7 @@ export const changes = (isOwner: boolean) =>
                   if (isOwner) checkDeployment();
                   else checkMailAccess();
                   changed(tagsChanged);
-                  changed(chatMembershipsChanged);
+                  changed(chatHistoryInvalidated);
                 }
               };
               socket.onmessage = ({ data }) => {
@@ -189,6 +190,7 @@ export const changes = (isOwner: boolean) =>
                   data === filesChanged ||
                   data === tagsChanged ||
                   data === chatMembershipsChanged ||
+                  data === chatHistoryInvalidated ||
                   isChatChannelChange(data)
                 )
                   changed(data);

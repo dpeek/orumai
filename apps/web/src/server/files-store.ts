@@ -1,3 +1,4 @@
+import { withAccountObjectWrite } from "./account-object-writes.ts";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import {
   fileImageKey,
@@ -165,9 +166,9 @@ export const createFile = async (
   const revision = crypto.randomUUID();
   const key = fileObjectKey(account, id);
   const size = bytes.byteLength;
-  const stored = await bucket.put(key, bytes, {
-    onlyIf: { etagDoesNotMatch: "*" },
-  });
+  const stored = await withAccountObjectWrite(db, account, "file", key, () =>
+    bucket.put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } }),
+  );
   if (!stored) throw new Error("Could not reserve an upload key.");
   try {
     await db.batch([
@@ -290,10 +291,12 @@ const reserveObject = async (
     .bind(key, account, id, kind, now + objectLifetime)
     .run();
   if (!reserved.meta.changes) return false;
-  const stored = await bucket.put(key, bytes, {
-    onlyIf: { etagDoesNotMatch: "*" },
-    httpMetadata: { contentType: mediaType },
-  });
+  const stored = await withAccountObjectWrite(db, account, "file", key, () =>
+    bucket.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType: mediaType },
+    }),
+  );
   if (!stored) throw new Error("Could not reserve a document object.");
   return true;
 };

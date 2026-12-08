@@ -57,7 +57,9 @@ export class SavedLinks extends AccountSyncObject {
 
   project() {
     // Keep D1 reads and acknowledgements ordered across overlapping Worker requests.
-    const delivery = this.delivery.then(() => this.deliver());
+    const delivery = this.delivery.then(() =>
+      this.withActiveAccount(() => this.deliver()),
+    );
     this.delivery = delivery.catch(() => {});
     return delivery;
   }

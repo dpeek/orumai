@@ -115,7 +115,7 @@ const writeMessage = (
       `
     INSERT INTO chat_messages (conversation_id, sequence, author_id, request_id, body, sent_at)
     SELECT member.conversation_id,
-      1 + COALESCE((SELECT MAX(sequence) FROM chat_messages WHERE conversation_id = member.conversation_id), 0),
+      1 + (SELECT last_sequence FROM chat_conversations WHERE id = member.conversation_id),
       member.account_id, ?3, ?4, ?5
     FROM chat_conversation_members member
     WHERE member.conversation_id = ${

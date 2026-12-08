@@ -65,6 +65,6 @@ export class TasksReplica extends AccountSyncObject {
   });
 
   project() {
-    return this.deliverVersion();
+    return this.withActiveAccount(this.deliverVersion);
   }
 }

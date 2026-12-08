@@ -104,6 +104,7 @@ export const initial: Model = {
 export const Message = defineMessageUnion({
   Opened: { id: ChatSelection },
   Changed: { id: Schema.NullOr(ChatConversationId) },
+  HistoryInvalidated: {},
   Loaded: {
     request: Schema.String,
     channels: ChatChannels,
@@ -430,6 +431,14 @@ export const update = (
     },
     Changed: ({ id }) =>
       id === null || id === model.id ? refresh(model) : { model },
+    HistoryInvalidated: () =>
+      refresh({
+        ...model,
+        request: null,
+        ready: false,
+        messages: [],
+        hasOlder: false,
+      }),
     Loaded: ({ request, channels, directMessages, history }) => {
       if (model.request !== request) return { model };
       const loaded = {

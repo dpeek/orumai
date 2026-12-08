@@ -11,6 +11,7 @@ export const resendInvitationPath = (id: string) =>
 export const withdrawInvitationPath = (id: string) =>
   `${invitationsPath}/${id}` as const;
 export const usersPath = `${accountPath}/users`;
+export const deleteAccountPath = `${accountPath}/delete-user`;
 export const disablePilotPath = `${accountPath}/disable-pilot`;
 
 export const InvitationId = Schema.String.check(Schema.isUUID(4));
@@ -27,6 +28,7 @@ export const PlatformUsers = Schema.Array(
     email: Schema.NullOr(Schema.String),
     active: Schema.Boolean,
     canDisable: Schema.Boolean,
+    deleting: Schema.optionalKey(Schema.Boolean),
     profile: Schema.NullOr(PersonSummary),
   }),
 );
@@ -53,6 +55,9 @@ export const InvitationSecret = Schema.String.check(
 export const RedeemInvitation = Schema.Struct({
   secret: Schema.RedactedFromValue(InvitationSecret),
   newPassword: InitialPassword,
+});
+export const DeleteAccount = Schema.Struct({
+  accountId: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
 });
 export const DisablePilot = Schema.Struct({
   accountId: InvitationId,

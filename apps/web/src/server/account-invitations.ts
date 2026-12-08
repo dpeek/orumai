@@ -13,6 +13,8 @@ import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import {
   acceptInvitationPage,
   CreateAccount,
+  DeleteAccount,
+  deleteAccountPath,
   DisablePilot,
   disablePilotPath,
   InviteAccount,
@@ -34,6 +36,7 @@ import {
   requireOwnerSession,
   type authHttp,
 } from "./auth.ts";
+import { deleteAccount } from "./account-deletion.ts";
 import { digest } from "./digest.ts";
 import { newPasswordRejectionMessage } from "./password-policy.ts";
 import { workspaceSocketName } from "./workspace-events.ts";
@@ -111,7 +114,7 @@ export const restoreInvitationVerification = (
 
 export const accountInvitationRoutes = (
   http: ReturnType<typeof authHttp>,
-  env: Pick<WorkerEnv, "APP_ORIGIN" | "DB" | "INBOX_UPDATES">,
+  env: WorkerEnv,
   emailEnabled: boolean,
 ) => {
   const db: D1Database = env.DB;
@@ -150,13 +153,17 @@ export const accountInvitationRoutes = (
       db
         .prepare(
           `
-        SELECT a.id, a.active, ${canDisableAccount} AS canDisable,
+        SELECT * FROM (
+        SELECT a.id AS id, a.active, ${canDisableAccount} AS canDisable,
           (SELECT value FROM oneapp_auth_identifiers
             WHERE subject_id = a.id AND namespace = 'email' AND active = 1
             ORDER BY value LIMIT 1) AS email,
-          p.id AS profileId, p.name, p.photo
+          p.id AS profileId, p.name, p.photo, 0 AS deleting
         FROM accounts a LEFT JOIN people p ON p.account_id = a.id
-        ORDER BY a.id = ?1 DESC, email IS NULL, email, a.id
+        UNION ALL
+        SELECT account_id, 0, 0, email, NULL, NULL, NULL, 1
+        FROM account_deletions
+        ) ORDER BY id = ?1 DESC, email IS NULL, email, id
       `,
         )
         .bind(ownerId)
@@ -165,6 +172,7 @@ export const accountInvitationRoutes = (
           email: string | null;
           active: number;
           canDisable: number;
+          deleting: number;
           profileId: string | null;
           name: string | null;
           photo: string | null;
@@ -172,11 +180,21 @@ export const accountInvitationRoutes = (
     );
     return yield* HttpServerResponse.schemaJson(PlatformUsers)(
       results.map(
-        ({ id, email, active, canDisable, profileId, name, photo }) => ({
+        ({
+          id,
+          email,
+          active,
+          canDisable,
+          deleting,
+          profileId,
+          name,
+          photo,
+        }) => ({
           id,
           email,
           active: active === 1,
           canDisable: canDisable === 1 && isInvitationId(id),
+          ...(deleting === 1 ? { deleting: true } : {}),
           profile: profileId
             ? { id: profileId, name: name ?? "", photo, self: id === ownerId }
             : null,
@@ -544,7 +562,26 @@ export const accountInvitationRoutes = (
     return noContent();
   });
 
+  const removeUser = Effect.gen(function* () {
+    yield* requireOwnerSession;
+    const body = yield* readBody(DeleteAccount);
+    if (body._tag === "None")
+      return yield* jsonError(400, "Enter a valid account ID.");
+    if (body.value.accountId === ownerId)
+      return yield* jsonError(403, "The instance owner cannot be deleted.");
+    yield* Effect.tryPromise(() => deleteAccount(env, body.value.accountId));
+    return noContent();
+  });
+
   return Layer.mergeAll(
+    HttpRouter.add(
+      "POST",
+      deleteAccountPath,
+      handle(
+        http.protect(removeUser),
+        "Could not finish deleting the account. Try again to resume cleanup.",
+      ),
+    ),
     HttpRouter.add(
       "GET",
       usersPath,

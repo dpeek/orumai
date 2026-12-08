@@ -110,6 +110,7 @@ export const FirstDirectMessageResult = Schema.Struct({
   id: ChatConversationId,
 });
 
+export const chatHistoryInvalidated = "chat-history-invalidated";
 export const chatMembershipsChanged = "chat-memberships-changed";
 export const chatChannelChanged = (id: string) => `chat-channel:${id}` as const;
 export const isChatChannelChange = (

@@ -68,6 +68,36 @@ export abstract class AccountSyncObject extends DurableObject<{
 }> {
   protected readonly accountId = this.ctx.id.name;
   protected abstract readonly source: Promise<Cloudflare.Handlers>;
+  private readonly pending = new Set<Promise<unknown>>();
+  private erasing = false;
+
+  protected async withActiveAccount<A>(work: () => Promise<A>) {
+    if (this.erasing) return;
+    const pending = (async () => {
+      const account = await this.env.DB.prepare(
+        "SELECT 1 FROM accounts WHERE id = ? AND active = 1",
+      )
+        .bind(this.accountId)
+        .first();
+      if (account && !this.erasing) return work();
+    })();
+    this.pending.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.pending.delete(pending);
+    }
+  }
+
+  async eraseAccount() {
+    this.erasing = true;
+    await Promise.allSettled(this.pending);
+    await this.source;
+    for (const socket of this.ctx.getWebSockets())
+      if (socket.readyState === WebSocket.OPEN)
+        socket.close(1008, "Session ended");
+    await this.ctx.storage.deleteAll();
+  }
 
   protected openSource<S extends Source.Spec>(
     namespace: string,
@@ -89,39 +119,49 @@ export abstract class AccountSyncObject extends DurableObject<{
   }
 
   async fetch(request: CloudflareRequest): Promise<CloudflareResponse> {
-    const source = await this.source;
-    return Effect.runPromise(
-      source
-        .fetch(request as unknown as Request)
-        .pipe(
-          Effect.catchTag("ProtocolError", (error) =>
-            Effect.succeed(Cloudflare.errorResponse(error)),
+    const response = await this.withActiveAccount(async () => {
+      const source = await this.source;
+      return Effect.runPromise(
+        source
+          .fetch(request as unknown as Request)
+          .pipe(
+            Effect.catchTag("ProtocolError", (error) =>
+              Effect.succeed(Cloudflare.errorResponse(error)),
+            ),
           ),
-        ),
-    ) as unknown as Promise<CloudflareResponse>;
+      );
+    });
+    return (response ??
+      new Response(null, { status: 403 })) as unknown as CloudflareResponse;
   }
 
   async webSocketMessage(
     socket: CloudflareWebSocket,
     message: string | ArrayBuffer,
   ) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketMessage(socket as unknown as WebSocket, message),
-    );
+    await this.withActiveAccount(async () => {
+      const source = await this.source;
+      await Effect.runPromise(
+        source.webSocketMessage(socket as unknown as WebSocket, message),
+      );
+    });
   }
 
   async webSocketClose(socket: CloudflareWebSocket) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketClose(socket as unknown as WebSocket),
-    );
+    await this.withActiveAccount(async () => {
+      const source = await this.source;
+      await Effect.runPromise(
+        source.webSocketClose(socket as unknown as WebSocket),
+      );
+    });
   }
 
   async webSocketError(socket: CloudflareWebSocket) {
-    const source = await this.source;
-    await Effect.runPromise(
-      source.webSocketError(socket as unknown as WebSocket),
-    );
+    await this.withActiveAccount(async () => {
+      const source = await this.source;
+      await Effect.runPromise(
+        source.webSocketError(socket as unknown as WebSocket),
+      );
+    });
   }
 }

@@ -36,6 +36,42 @@ export const accounts = sqliteTable("accounts", {
   theme: text({ enum: ThemePreference.literals }).notNull().default("system"),
 });
 
+// Kept until storage, replicas, and notifications have been processed.
+export const accountDeletions = sqliteTable("account_deletions", {
+  accountId: text("account_id").primaryKey().notNull(),
+  email: text(),
+  chatRecipients: text("chat_recipients").notNull(),
+  mailboxes: text().notNull(),
+  mailboxSockets: text("mailbox_sockets").notNull(),
+});
+
+export const accountDeletionObjects = sqliteTable(
+  "account_deletion_objects",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accountDeletions.accountId, { onDelete: "cascade" }),
+    bucket: text({ enum: ["vault", "photo", "file"] }).notNull(),
+    key: text().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.bucket, table.key] }),
+  ],
+);
+
+// Object writes span D1 and R2. Keep their keys visible to concurrent deletion.
+export const accountObjectWrites = sqliteTable(
+  "account_object_writes",
+  {
+    id: text().primaryKey().notNull(),
+    accountId: text("account_id").notNull(),
+    bucket: text({ enum: ["vault", "photo", "file"] }).notNull(),
+    key: text().notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (table) => [index("account_object_writes_account").on(table.accountId)],
+);
+
 export const accountInvitations = sqliteTable(
   "account_invitations",
   {
@@ -199,7 +235,9 @@ const PersistenceLive = Persistence.layer.pipe(
               registration._tag === "Owner" ? ownerId : registration.accountId,
             active: true,
             securityRevision:
-              registration._tag === "Invited" ? registration.redemptionId : "1",
+              registration._tag === "Invited"
+                ? `invited:${registration.redemptionId}`
+                : "1",
           }),
       },
     }),

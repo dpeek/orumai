@@ -71,6 +71,6 @@ export class FilesIndexReplica extends AccountSyncObject {
   });
 
   project() {
-    return this.deliverVersion();
+    return this.withActiveAccount(this.deliverVersion);
   }
 }

@@ -1,3 +1,4 @@
+import { withAccountObjectWrite } from "./account-object-writes.ts";
 import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
@@ -115,17 +116,30 @@ const saveWithPhoto = async <A>(
   draft: string | null | undefined,
   save: (photo: string | null) => Promise<A | null>,
   defer: (work: Promise<unknown>) => void,
+  accountId?: string,
 ) => {
   const bytes = draft ? readPhotoBytes(draft) : null;
   if (draft && !bytes) return { status: "photo" } as const;
   const uploaded = bytes ? crypto.randomUUID() : null;
   const photo = draft === undefined ? previous : uploaded;
-  try {
+  const uploadAndSave = async () => {
     if (bytes && uploaded)
       await env.PROFILE_PHOTOS.put(uploaded, bytes, {
         httpMetadata: { contentType: "image/jpeg" },
       });
-    const saved = await save(photo);
+    return save(photo);
+  };
+  try {
+    const saved =
+      uploaded && accountId
+        ? await withAccountObjectWrite(
+            env.DB,
+            accountId,
+            "photo",
+            uploaded,
+            uploadAndSave,
+          )
+        : await uploadAndSave();
     if (saved === null) {
       if (uploaded) defer(removePhotoIfUnused(env, id, uploaded));
       return { status: "stale" } as const;
@@ -443,6 +457,7 @@ export const peopleRoutes = (
                     photo,
                   ),
                 defer,
+                subjectId,
               );
             });
             if (result.status === "stale") return yield* staleProfile();

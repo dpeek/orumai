@@ -104,6 +104,7 @@ export const personalVaultAttachments = sqliteTable(
     itemId: text("item_id")
       .notNull()
       .references(() => personalVaultItems.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id"),
     name: text().notNull(),
     wrappedKey: text("wrapped_key").notNull(),
     size: integer().notNull(),
@@ -126,5 +127,6 @@ export const personalVaultAttachmentCleanup = sqliteTable(
   {
     id: text().primaryKey(),
     deleteAfter: integer("delete_after").notNull(),
+    ownerId: text("owner_id"),
   },
 );

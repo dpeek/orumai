@@ -11,12 +11,13 @@ import {
   spinner,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Submodel, Update } from "foldkit";
+import { Command, Navigation, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
 import {
+  deleteAccountPath,
   disablePilotPath,
   PlatformUsers,
   usersPath,
@@ -29,7 +30,7 @@ import {
   MailboxGrant,
 } from "./mail-settings-contract.ts";
 import { profileAvatar } from "./people.ts";
-import { userSettingsPath } from "./settings-route.ts";
+import { settingsSectionPath, userSettingsPath } from "./settings-route.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -44,10 +45,15 @@ const listId = "platform-users";
 const rowLinkId = (id: string) => `platform-user-${encodeURIComponent(id)}`;
 const createFormId = "create-platform-user-form";
 
+const AccountAction = Schema.Literals(["disable", "delete"]);
+
 export const Model = Schema.Struct({
   users: Schema.NullOr(PlatformUsers),
   request: Schema.NullOr(Schema.String),
-  disablingId: Schema.NullOr(Schema.String),
+  action: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, kind: AccountAction }),
+  ),
+  deleteStatus: Schema.NullOr(Schema.String),
   selectedId: Schema.NullOr(Schema.String),
   layout: WorkspaceLayout,
   assignments: Schema.NullOr(MailboxAssignments),
@@ -69,7 +75,8 @@ type Model = typeof Model.Type;
 export const initial: Model = {
   users: null,
   request: null,
-  disablingId: null,
+  action: null,
+  deleteStatus: null,
   selectedId: null,
   layout: { wide: false, split: false },
   assignments: null,
@@ -80,7 +87,7 @@ export const initial: Model = {
   error: null,
   loadError: null,
   status: null,
-  dialog: Dialog.init({ id: "disable-platform-account" }),
+  dialog: Dialog.init({ id: "manage-platform-account" }),
   createDialog: Dialog.init({ id: "create-platform-user" }),
   createRequest: null,
   createError: null,
@@ -126,8 +133,8 @@ export const Message = defineMessageUnion({
     createRequest: Schema.String,
     error: Schema.NullOr(Schema.String),
   },
-  RequestedDisable: { id: Schema.String },
-  ConfirmedDisable: {},
+  RequestedAction: { id: Schema.String, kind: AccountAction },
+  ConfirmedAction: {},
   GotDialogMessage: { message: Dialog.Message },
   Loaded: {
     request: Schema.String,
@@ -137,6 +144,7 @@ export const Message = defineMessageUnion({
   Finished: {
     request: Schema.String,
     accountId: Schema.String,
+    kind: AccountAction,
     error: Schema.NullOr(Schema.String),
   },
   Mounted: {},
@@ -217,13 +225,19 @@ const load = Command.define("LoadPlatformUsers", {
     ),
 });
 
-const disable = Command.define("DisablePilotAccount", {
-  args: { request: Schema.String, accountId: Schema.String },
+const changeAccount = Command.define("ChangePlatformAccountAccess", {
+  args: {
+    request: Schema.String,
+    accountId: Schema.String,
+    kind: AccountAction,
+  },
   messages: [Message.Finished],
-  execute: ({ request, accountId }) =>
+  execute: ({ request, accountId, kind }) =>
     adminRequest(
-      disablePilotPath,
-      "Could not disable the account. Try again.",
+      kind === "delete" ? deleteAccountPath : disablePilotPath,
+      kind === "delete"
+        ? "Could not finish deleting the account. Try again to resume cleanup."
+        : "Could not disable the account. Try again.",
       async () => null,
       {
         method: "POST",
@@ -231,8 +245,10 @@ const disable = Command.define("DisablePilotAccount", {
       },
     ).pipe(
       Effect.match({
-        onSuccess: () => Message.Finished({ request, accountId, error: null }),
-        onFailure: (error) => Message.Finished({ request, accountId, error }),
+        onSuccess: () =>
+          Message.Finished({ request, accountId, kind, error: null }),
+        onFailure: (error) =>
+          Message.Finished({ request, accountId, kind, error }),
       }),
     ),
 });
@@ -355,6 +371,13 @@ const FocusDetail = Command.define("FocusPlatformUserDetail", {
   ),
 });
 
+const ReturnToUsers = Command.define("ReturnToPlatformUsers", {
+  messages: [Message.Focused],
+  execute: Navigation.replaceUrl(settingsSectionPath("users")).pipe(
+    Effect.as(Message.Focused()),
+  ),
+});
+
 const reload = (model: Model): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
@@ -383,7 +406,7 @@ export const update = (
           const next = {
             ...closed.model,
             selectedId: id,
-            disablingId: null,
+            action: null,
             assignments: null,
             assignmentRequest: null,
             assignmentError: null,
@@ -403,7 +426,10 @@ export const update = (
           };
         },
         (next) =>
-          id !== model.selectedId && id !== null && selectedUser(next)
+          id !== model.selectedId &&
+          id !== null &&
+          selectedUser(next) &&
+          !selectedUser(next)?.deleting
             ? requestAssignments(next, id)
             : { model: next },
         (next) =>
@@ -488,7 +514,7 @@ export const update = (
     },
     RequestedCreate: () =>
       foldCreateDialog(
-        { ...model, createError: null, createStatus: null },
+        { ...model, createError: null, createStatus: null, deleteStatus: null },
         Dialog.Message.RequestedOpen(),
       ),
     SubmittedCreate: () => {
@@ -512,23 +538,39 @@ export const update = (
         reload,
       ]);
     },
-    RequestedDisable: ({ id }) =>
-      model.request ||
-      model.disablingId ||
-      id !== model.selectedId ||
-      !model.users?.some((user) => user.id === id && user.canDisable)
-        ? { model }
-        : foldDialog(
-            { ...model, disablingId: id, error: null, status: null },
-            Dialog.Message.RequestedOpen(),
-          ),
-    ConfirmedDisable: () => {
-      if (model.request || !model.dialog.isOpen || !model.disablingId)
+    RequestedAction: ({ id, kind }) => {
+      const user = selectedUser(model);
+      if (
+        model.request ||
+        model.action ||
+        user?.id !== id ||
+        (kind === "delete" ? id === instanceOwnerId : !user.canDisable)
+      )
+        return { model };
+      return foldDialog(
+        {
+          ...model,
+          action: { id, kind },
+          error: null,
+          status: null,
+          deleteStatus: null,
+        },
+        Dialog.Message.RequestedOpen(),
+      );
+    },
+    ConfirmedAction: () => {
+      if (model.request || !model.dialog.isOpen || !model.action)
         return { model };
       const request = crypto.randomUUID();
       return {
         model: { ...model, request },
-        commands: [disable({ request, accountId: model.disablingId })],
+        commands: [
+          changeAccount({
+            request,
+            accountId: model.action.id,
+            kind: model.action.kind,
+          }),
+        ],
       };
     },
     GotDialogMessage: ({ message }) => {
@@ -537,7 +579,7 @@ export const update = (
           return model.request ? { model } : foldDialog(model, message);
         case "CompletedCloseDialog":
           return {
-            model: { ...model, disablingId: null },
+            model: { ...model, action: null },
             ...(model.status || model.error
               ? { commands: [FocusDetail()] }
               : {}),
@@ -546,7 +588,7 @@ export const update = (
           return foldDialog(model, message);
         case "FailedShowDialog":
         case "FailedAcquireResources":
-          return foldDialog({ ...model, disablingId: null }, message);
+          return foldDialog({ ...model, action: null }, message);
         default:
           return foldDialog(model, message);
       }
@@ -555,21 +597,31 @@ export const update = (
       const next = { ...model, users, request: null, loadError: error };
       const selected = selectedUser(next);
       return selected &&
+        !selected.deleting &&
         !model.assignments &&
         !model.assignmentRequest &&
         !model.assignmentError
         ? requestAssignments(next, selected.id)
         : { model: next };
     },
-    Finished: ({ accountId, error }) => {
+    Finished: ({ accountId, kind, error }) => {
       const stillSelected = accountId === model.selectedId;
+      const deleted = kind === "delete" && !error;
       return Update.combine(
         {
           ...model,
+          users:
+            deleted && model.users
+              ? model.users.filter(({ id }) => id !== accountId)
+              : model.users,
           request: null,
-          disablingId: model.dialog.isOpen ? model.disablingId : null,
+          action: model.dialog.isOpen ? model.action : null,
+          deleteStatus: deleted ? "Account deleted." : model.deleteStatus,
           error: stillSelected ? error : null,
-          status: stillSelected && !error ? "Account disabled." : null,
+          status:
+            stillSelected && !error && kind === "disable"
+              ? "Account disabled."
+              : null,
         },
         [
           (next) =>
@@ -577,6 +629,12 @@ export const update = (
               ? foldDialog(next, Dialog.Message.RequestedClose())
               : { model: next },
           reload,
+          (next) => ({
+            model: next,
+            ...(deleted && stillSelected
+              ? { commands: [ReturnToUsers()] }
+              : {}),
+          }),
         ],
       );
     },
@@ -800,7 +858,11 @@ const assignmentsView = (
 };
 
 const userStatus = (user: (typeof PlatformUsers.Type)[number]) => {
-  const status = user.active ? "Active" : "Disabled";
+  const status = user.deleting
+    ? "Deletion in progress"
+    : user.active
+      ? "Active"
+      : "Disabled";
   return user.id === instanceOwnerId ? `Owner · ${status}` : status;
 };
 
@@ -956,7 +1018,7 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
         [
           alert(
             {
-              message: model.createStatus,
+              message: model.deleteStatus ?? model.createStatus,
               severity: "success",
               announcement: "status",
             },
@@ -1010,7 +1072,15 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
 
 export const detailView = Submodel.defineView<Model, Message>((model, h) => {
   const selected = selectedUser(model);
-  const disabling = model.users?.find(({ id }) => id === model.disablingId);
+  const target = model.users?.find(({ id }) => id === model.action?.id);
+  const deleting = model.action?.kind === "delete";
+  const identity =
+    target?.email ?? target?.profile?.name ?? target?.id ?? "This user";
+  const actionLabel = deleting
+    ? target?.deleting
+      ? "Retry deletion"
+      : "Delete account"
+    : "Disable account";
   const busy = model.request !== null;
   return h.article(
     [
@@ -1047,10 +1117,32 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
                                 variant: "outline",
                                 disabled: busy,
                                 ariaLabel: `Disable account for ${selected.email ?? "this user"}`,
-                                onClick: Message.RequestedDisable({
+                                onClick: Message.RequestedAction({
                                   id: selected.id,
+                                  kind: "disable",
                                 }),
                                 children: ["Disable account"],
+                              },
+                              h,
+                            ),
+                          ]
+                        : []),
+                      ...(selected.id !== instanceOwnerId
+                        ? [
+                            button(
+                              {
+                                size: "sm",
+                                variant: "destructive",
+                                disabled: busy,
+                                onClick: Message.RequestedAction({
+                                  id: selected.id,
+                                  kind: "delete",
+                                }),
+                                children: [
+                                  selected.deleting
+                                    ? "Retry deletion"
+                                    : "Delete account",
+                                ],
                               },
                               h,
                             ),
@@ -1076,7 +1168,9 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
                   ),
                 ],
               ),
-              assignmentsView(model, selected.id, h),
+              ...(selected.deleting
+                ? []
+                : [assignmentsView(model, selected.id, h)]),
             ]
           : model.users
             ? [h.p([], ["Account not found."])]
@@ -1087,12 +1181,14 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
       Dialog.view(
         {
           model: model.dialog,
-          title: "Disable account?",
-          alertDescription: `${disabling?.email ?? "This user"} will lose access. Their sessions and connected credentials will be revoked.`,
+          title: deleting ? "Permanently delete account?" : "Disable account?",
+          alertDescription: deleting
+            ? `Permanently delete ${identity} and their data? Their direct conversations will be deleted for both participants, and their messages will be removed from shared channels.`
+            : `${identity} will lose access. Their sessions and connected credentials will be revoked.`,
           toParentMessage: toDialogMessage,
           content: (initialFocus) =>
             h.form(
-              [h.OnSubmit(Message.ConfirmedDisable())],
+              [h.OnSubmit(Message.ConfirmedAction())],
               [
                 Dialog.footer(
                   [
@@ -1114,7 +1210,13 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
                         variant: "destructive",
                         disabled: busy,
                         focusableWhenDisabled: true,
-                        children: [busy ? "Disabling…" : "Disable account"],
+                        children: [
+                          busy
+                            ? deleting
+                              ? "Deleting…"
+                              : "Disabling…"
+                            : actionLabel,
+                        ],
                       },
                       h,
                     ),

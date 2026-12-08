@@ -39,6 +39,7 @@ export const chatConversations = sqliteTable(
   "chat_conversations",
   {
     id: text().primaryKey().notNull(),
+    lastSequence: integer("last_sequence").notNull().default(0),
     channelId: text("channel_id")
       .unique()
       .references(() => chatChannels.id, { onDelete: "cascade" }),
