@@ -61,8 +61,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     .fn<() => Promise<void>>()
     .mockRejectedValueOnce(new Error("Interrupted replica cleanup"))
     .mockResolvedValue(undefined);
-  const eraseFiles = vi.fn(async () => {});
-  const eraseTasks = vi.fn(async () => {});
+  const eraseFiles = vi
+    .fn<(_name: string) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  const eraseTasks = vi
+    .fn<(_name: string) => Promise<void>>()
+    .mockResolvedValue(undefined);
   const disconnected = vi.fn();
   const published = vi.fn();
   const connected: NonNullable<ReturnType<typeof socketSession>>[] = [];
@@ -91,8 +95,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   Object.assign(fixture.env, {
     VAULT_FILES: makeBucket(vaultKeys),
     SAVED_LINKS: { getByName: () => ({ eraseAccount: eraseLinks }) },
-    FILES_INDEX: { getByName: () => ({ eraseAccount: eraseFiles }) },
-    TASKS_REPLICA: { getByName: () => ({ eraseAccount: eraseTasks }) },
+    FILES_INDEX: {
+      getByName: (name: string) => ({ eraseAccount: () => eraseFiles(name) }),
+    },
+    TASKS_REPLICA: {
+      getByName: (name: string) => ({ eraseAccount: () => eraseTasks(name) }),
+    },
   });
   const { call, signIn, cookies } = fixture;
   const owner = cookies(await signIn(password));
@@ -325,8 +333,8 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   );
   expect((await removeMember()).status).toBe(204);
   expect(eraseLinks).toHaveBeenCalledTimes(2);
-  expect(eraseFiles).toHaveBeenCalledOnce();
-  expect(eraseTasks).toHaveBeenCalledOnce();
+  expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
+  expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect([...fileKeys]).toEqual([`${peer.id}/keep`]);
   expect([...photoKeys]).toEqual([peerPhoto]);
   expect([...vaultKeys]).toEqual(["other-vault"]);

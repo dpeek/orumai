@@ -42,11 +42,14 @@ const definition = (db: D1Database, accountId: string) =>
   });
 
 export class TasksReplica extends AccountSyncObject {
-  // Start the version source without opening the old collection snapshot.
-  protected readonly source = this.openSource("tasks-version", definition);
+  protected readonly kind = "tasks";
+  protected openCurrentSource() {
+    return this.openSource(definition);
+  }
+
   private readonly deliverVersion = versionedReplicaDelivery({
     contract: TaskVersionSource,
-    source: this.source,
+    source: () => this.source,
     accountId: this.accountId!,
     actorId: "tasks-projection",
     readVersion: () => taskVersion(this.env.DB, this.accountId!),

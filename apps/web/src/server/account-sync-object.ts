@@ -14,6 +14,12 @@ import { Cloudflare } from "@yielded/sync-platform-cloudflare";
 import type { Server } from "@yielded/sync/server";
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, Schema, Scope } from "effect";
+import {
+  replicaAccountId,
+  replicaFormats,
+  type ReplicaKind,
+  replicaObjectName,
+} from "../replica-formats.ts";
 import { isActiveSocketSession } from "./workspace-events.ts";
 
 export const AccountSyncPrincipal = Schema.TaggedUnion({
@@ -23,6 +29,7 @@ export const AccountSyncPrincipal = Schema.TaggedUnion({
     securityRevision: Schema.String,
   },
   Projection: { accountId: Schema.String },
+  ReleaseProbe: { accountId: Schema.String },
 });
 
 export const authorizeAccountSync = (
@@ -45,6 +52,11 @@ export const authorizeAccountSync = (
     });
     if (address.id !== accountId || principal.accountId !== accountId)
       return yield* denied;
+    if (principal._tag === "ReleaseProbe") {
+      if (operation._tag !== "snapshot" && operation._tag !== "subscribe")
+        return yield* denied;
+      return;
+    }
     if (principal._tag === "Projection") {
       if (operation._tag === "subscribe" || operation._tag === "message")
         return yield* denied;
@@ -66,13 +78,26 @@ export const authorizeAccountSync = (
 export abstract class AccountSyncObject extends DurableObject<{
   DB: D1Database;
 }> {
-  protected readonly accountId = this.ctx.id.name;
-  protected abstract readonly source: Promise<Cloudflare.Handlers>;
+  protected readonly accountId = replicaAccountId(this.ctx.id.name);
+  protected abstract readonly kind: ReplicaKind;
+  protected abstract openCurrentSource(): Promise<Cloudflare.Handlers>;
+  private handlers?: Promise<Cloudflare.Handlers>;
   private readonly pending = new Set<Promise<unknown>>();
   private erasing = false;
 
+  private get retired() {
+    return (
+      !this.accountId ||
+      this.ctx.id.name !== replicaObjectName(this.kind, this.accountId)
+    );
+  }
+
+  protected get source() {
+    return (this.handlers ??= this.openCurrentSource());
+  }
+
   protected async withActiveAccount<A>(work: () => Promise<A>) {
-    if (this.erasing) return;
+    if (this.erasing || this.retired) return;
     const pending = (async () => {
       const account = await this.env.DB.prepare(
         "SELECT 1 FROM accounts WHERE id = ? AND active = 1",
@@ -92,7 +117,6 @@ export abstract class AccountSyncObject extends DurableObject<{
   async eraseAccount() {
     this.erasing = true;
     await Promise.allSettled(this.pending);
-    await this.source;
     for (const socket of this.ctx.getWebSockets())
       if (socket.readyState === WebSocket.OPEN)
         socket.close(1008, "Session ended");
@@ -100,12 +124,13 @@ export abstract class AccountSyncObject extends DurableObject<{
   }
 
   protected openSource<S extends Source.Spec>(
-    namespace: string,
     definition: (db: D1Database, accountId: string) => Server.Definition<S>,
   ) {
     return this.ctx.blockConcurrencyWhile(() => {
       if (!this.accountId) throw new Error("Replica requires an account name");
-      const storage = alchemyStorage({ storage: { namespace } }).pipe(
+      const storage = alchemyStorage({
+        storage: { namespace: replicaFormats[this.kind].namespace },
+      }).pipe(
         Layer.provide(
           Layer.succeed(DurableObjectState, fromDurableObjectState(this.ctx)),
         ),
@@ -139,6 +164,10 @@ export abstract class AccountSyncObject extends DurableObject<{
     socket: CloudflareWebSocket,
     message: string | ArrayBuffer,
   ) {
+    if (this.retired) {
+      socket.close(1012, "Replica rebuilt; reconnect for a snapshot");
+      return;
+    }
     await this.withActiveAccount(async () => {
       const source = await this.source;
       await Effect.runPromise(

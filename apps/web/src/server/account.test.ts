@@ -173,6 +173,7 @@ import { mailPeople } from "./mail-people.ts";
 import worker from "./worker.ts";
 import { retryTasksReplicas } from "./tasks-sync-delivery.ts";
 import { taskIndex } from "./tasks-store.ts";
+import { replicaAccountId, replicaObjectName } from "../replica-formats.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import {
   email,
@@ -3359,8 +3360,10 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
   const projections: (typeof TaskSnapshot.Type)[] = [];
   const { call, request, signIn, cookies } = await setup(sqlite, {
     TASKS_REPLICA: {
-      getByName: (accountId: string) => ({
+      getByName: (name: string) => ({
         project: async () => {
+          const accountId = replicaAccountId(name)!;
+          expect(name).toBe(replicaObjectName("tasks", accountId));
           projections.push(await taskIndex(testD1Database(sqlite), accountId));
         },
       }),
@@ -6641,9 +6644,11 @@ it("publishes committed task changes and lets the browser recover a missed signa
   const { call, env, request, origin, session, connect, useTool } =
     await setupMcp(sqlite, {
       TASKS_REPLICA: {
-        getByName: (accountId: string) => ({
+        getByName: (name: string) => ({
           project: async () => {
             if (drop) return;
+            const accountId = replicaAccountId(name)!;
+            expect(name).toBe(replicaObjectName("tasks", accountId));
             const row = sqlite
               .query<{ version: number }, [string]>(
                 `UPDATE task_changes SET projected_version = version

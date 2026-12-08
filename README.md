@@ -333,6 +333,15 @@ oru runner --deploy-main
 
 Use this command for manually published changes or to retry the current `origin/main`. It verifies a fresh checkout of the remote commit, invokes `orumai:deploy`, and uses the same runner lock as automated releases. Orumai’s deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
 
+When changing a replica contract or its D1 projection, review the affected
+replicas before updating `scripts/replica-formats.review.json` with
+`bun scripts/replica-release.ts --review`. Compatible changes keep the current
+format. For an incompatible projection, increase its `storageVersion` and
+`cacheVersion` in `apps/web/src/replica-formats.ts`. The new Durable Object
+name starts with fresh SQLite storage and seeds from D1. Production release
+checks the candidate against the live replica formats before applying and
+requires Tasks and Files WebSocket snapshots after the new SHA goes live.
+
 Use the same authentication wrapper for Alchemy maintenance commands:
 
 ```sh

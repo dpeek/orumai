@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ImageMediaType } from "./image-upload.ts";
 import { createReplicaCache, requestResult } from "./replica-cache.ts";
+import { replicaFormats } from "./replica-formats.ts";
 import { taskImageIds } from "./task-image-markdown.ts";
 import { TaskSnapshot } from "./tasks-contract.ts";
 
@@ -50,7 +51,7 @@ const reconcileTaskImages = async (
 
 export const tasksCache = createReplicaCache({
   databaseName: "orumai-tasks",
-  cacheVersion: 1,
+  cacheVersion: replicaFormats.tasks.cacheVersion,
   schema: TaskSnapshot,
   versionOf: (snapshot) => snapshot.version,
   // The snapshot and image reconciliation share a transaction across tabs.

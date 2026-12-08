@@ -3,6 +3,8 @@ import { Effect } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { browserCacheStore, requestResult } from "./replica-cache.ts";
+import { filesIndexCache } from "./files-index-cache.ts";
+import { tasksCache } from "./tasks-cache.ts";
 
 const accounts = ["owner", "pilot"];
 const stores = {
@@ -80,6 +82,18 @@ it("retains only the confirmed account and clears every partition at sign-out", 
   await Effect.runPromise(clearReplicaCaches());
   for (const name of Object.keys(stores))
     expect(await cachedKeys(name)).toEqual([]);
+});
+
+it("accepts a rebuilt Tasks and Files snapshot at the previous D1 version", async () => {
+  expect(await tasksCache.read("owner")).toBeNull();
+  expect(await filesIndexCache.read("owner")).toBeNull();
+  const signal = new AbortController().signal;
+  const tasks = { version: 1, tasks: [], tags: [] };
+  const files = { version: 1, files: [], tags: [] };
+  await tasksCache.write("owner", tasks, signal);
+  await filesIndexCache.write("owner", files, signal);
+  expect(await tasksCache.read("owner")).toEqual(tasks);
+  expect(await filesIndexCache.read("owner")).toEqual(files);
 });
 
 it("still clears the other stores when opening the Files index rejects cleanup", async () => {

@@ -29,7 +29,7 @@ export const versionedReplicaDelivery = <S extends VersionedSource>({
   unavailable,
 }: {
   contract: Source.Definition<S>;
-  source: Promise<Pick<Cloudflare.Handlers, "fetch">>;
+  source: () => Promise<Pick<Cloudflare.Handlers, "fetch">>;
   accountId: string;
   actorId: string;
   readVersion: () => Promise<number>;
@@ -47,7 +47,7 @@ export const versionedReplicaDelivery = <S extends VersionedSource>({
   let watermark: Watermark | undefined;
 
   const deliver = async () => {
-    const { fetch } = await source;
+    const { fetch } = await source();
     const version = await readVersion();
     if (version <= (watermark?.version ?? 0)) return;
 

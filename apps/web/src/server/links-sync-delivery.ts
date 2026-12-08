@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { replicaObjectName } from "../replica-formats.ts";
 
 type LinksBindings = Pick<WorkerEnv, "DB" | "SAVED_LINKS">;
 
@@ -9,7 +10,9 @@ export const deliverSavedLinks = async (
 ) => {
   if (!env.SAVED_LINKS) return;
   try {
-    await env.SAVED_LINKS.getByName(accountId).project();
+    await env.SAVED_LINKS.getByName(
+      replicaObjectName("links", accountId),
+    ).project();
   } catch {
     // D1 retains changes through failed deliveries. The scheduled worker retries them.
     console.warn("Could not deliver saved link changes");

@@ -48,7 +48,11 @@ const definition = (db: D1Database, accountId: string) =>
   });
 
 export class SavedLinks extends AccountSyncObject {
-  protected readonly source = this.openSource("saved-links-v1", definition);
+  protected readonly kind = "links";
+  protected openCurrentSource() {
+    return this.openSource(definition);
+  }
+
   private delivery: Promise<void> = Promise.resolve();
   private watermark?: {
     sequence: number;

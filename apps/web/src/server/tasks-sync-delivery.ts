@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { replicaObjectName } from "../replica-formats.ts";
 
 type TasksBindings = Pick<WorkerEnv, "DB" | "TASKS_REPLICA">;
 
@@ -8,7 +9,9 @@ export const deliverTasksReplica = async (
   accountId: string,
 ) => {
   try {
-    await env.TASKS_REPLICA?.getByName(accountId).project();
+    await env.TASKS_REPLICA?.getByName(
+      replicaObjectName("tasks", accountId),
+    ).project();
   } catch {
     console.warn("Could not deliver Tasks replica changes");
   }

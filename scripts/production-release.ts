@@ -1,9 +1,24 @@
 import { defaultServerUrl } from "@orumai/core";
 import { Schema } from "effect";
-import { access, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { parseEnv } from "node:util";
+import { replicaFormats } from "../apps/web/src/replica-formats.ts";
+import {
+  ReplicaFormats,
+  replicaRebuilds,
+  verifyLiveReplicaSockets,
+  verifyReplicaReview,
+} from "./replica-release.ts";
 import { GitSha } from "./task-runner/git.ts";
 import { commandEnv, gitEnv } from "./task-runner/workflow.ts";
 
@@ -11,6 +26,7 @@ const Health = Schema.Struct({
   ok: Schema.Literal(true),
   sha: Schema.optionalKey(GitSha),
   versionId: Schema.optionalKey(Schema.String),
+  replicaFormats: Schema.optionalKey(ReplicaFormats),
 });
 const startupRejection =
   /^ERROR: \[Web\] fail — ScriptStartupError: Error: Script startup exceeded CPU time limit\.(?: \([^()]*\))?$/m;
@@ -205,6 +221,28 @@ export async function deployProduction(options: {
     const baseline = await readProductionHealth(signal, 2_000).catch(
       () => undefined,
     );
+    // The runner can resume old published commits that predate replica reviews.
+    const checksReplicas = await Bun.file(
+      join(checkout, "apps/web/src/replica-formats.ts"),
+    ).exists();
+    let replicaProbeSecret: string | undefined;
+    if (checksReplicas) {
+      await verifyReplicaReview(checkout);
+      if (!baseline)
+        throw new Error(
+          "Could not read the live release before checking replica formats.",
+        );
+      const rebuilds = replicaRebuilds(replicaFormats, baseline.replicaFormats);
+      if (rebuilds.length)
+        console.log(`Rebuild replicas from D1: ${rebuilds.join(", ")}`);
+      replicaProbeSecret = parseEnv(
+        await readFile(envFile, "utf8"),
+      ).AUTH_SECRET;
+      if (!replicaProbeSecret)
+        throw new Error(
+          "Set AUTH_SECRET in the production deploy configuration for the replica check.",
+        );
+    }
     if ((await readBase()) !== sha)
       throw new Error(
         `origin/${baseBranch} moved away from ${sha} before deployment.`,
@@ -316,6 +354,22 @@ export async function deployProduction(options: {
     applied = true;
     diagnostic = undefined;
     const versionId = await waitForHealth(sha, signal);
+    if (replicaProbeSecret) {
+      try {
+        await verifyLiveReplicaSockets(
+          defaultServerUrl,
+          sha,
+          replicaProbeSecret,
+          signal,
+        );
+        console.log(
+          "Production Tasks and Files WebSockets delivered snapshots.",
+        );
+      } catch (error) {
+        diagnostic = `Production is serving ${sha}. ${error instanceof Error ? error.message : "Replica verification failed."}`;
+        throw error;
+      }
+    }
     await saveResult({ status: "success", versionId });
     console.log(`Production is serving ${sha} (Worker version ${versionId}).`);
     return versionId;

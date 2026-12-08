@@ -115,6 +115,12 @@ import {
   retryTasksReplicas,
 } from "./tasks-sync-delivery.ts";
 import { FilesIndexSource, filesSyncPath } from "../files-sync-contract.ts";
+import { replicaFormats, replicaObjectName } from "../replica-formats.ts";
+import {
+  replicaProbePath,
+  verifyReplicaProbe,
+} from "../replica-release-proof.ts";
+import { probeReplica } from "./replica-release-probe.ts";
 import { filesChanged } from "../files-contract.ts";
 import { tagsChanged } from "../items-contract.ts";
 import { notifySavedLinks } from "./links-outbox.ts";
@@ -574,17 +580,43 @@ export default {
     };
     if (path.startsWith(`${linksSyncPath}/`))
       return serveReplica(SavedLinksSource, (id) =>
-        env.SAVED_LINKS?.getByName(id),
+        env.SAVED_LINKS?.getByName(replicaObjectName("links", id)),
       );
     if (path.startsWith(`${filesSyncPath}/`))
       return serveReplica(FilesIndexSource, (id) =>
-        env.FILES_INDEX?.getByName(id),
+        env.FILES_INDEX?.getByName(replicaObjectName("files", id)),
       );
 
     if (path.startsWith(`${TaskVersionSource.path}/`))
       return serveReplica(TaskVersionSource, (id) =>
-        env.TASKS_REPLICA?.getByName(id),
+        env.TASKS_REPLICA?.getByName(replicaObjectName("tasks", id)),
       );
+
+    if (path === replicaProbePath) {
+      if (
+        request.method !== "POST" ||
+        !env.RELEASE_SHA ||
+        !(await verifyReplicaProbe(request, env.AUTH_SECRET, env.RELEASE_SHA))
+      )
+        return new Response(null, { status: 404, headers: privateHeaders });
+      const health = await Promise.all([
+        probeReplica(
+          TaskVersionSource,
+          env.TASKS_REPLICA?.getByName(replicaObjectName("tasks", ownerId)),
+          ownerId,
+        ),
+        probeReplica(
+          FilesIndexSource,
+          env.FILES_INDEX?.getByName(replicaObjectName("files", ownerId)),
+          ownerId,
+        ),
+      ]);
+      const [tasks, files] = health;
+      return Response.json(
+        { tasks, files },
+        { status: health.every(Boolean) ? 200 : 503, headers: privateHeaders },
+      );
+    }
 
     const browserMailbox = async (id: string, accountId: string) => {
       if (!Schema.is(MailboxId)(id)) return null;
@@ -871,6 +903,7 @@ export default {
               ok: true,
               sha: env.RELEASE_SHA || undefined,
               versionId: env.VERSION_METADATA?.id,
+              replicaFormats,
             },
             { headers: privateHeaders },
           ),

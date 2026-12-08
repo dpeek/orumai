@@ -3,7 +3,8 @@ import { ProtocolError } from "@yielded/sync";
 import { Cloudflare } from "@yielded/sync-platform-cloudflare";
 import { Server } from "@yielded/sync/server";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Layer, Schema } from "effect";
+import { replicaFormats, replicaObjectName } from "../replica-formats.ts";
 import { TaskVersion, TaskVersionSource } from "../tasks-sync-contract.ts";
 import { versionedReplicaDelivery } from "./versioned-replica-delivery.ts";
 
@@ -37,6 +38,47 @@ const storage = (db: Database): Cloudflare.ObjectState["storage"] => {
 
 const unavailable = () =>
   ProtocolError.make({ reason: "Unavailable", message: "Fixture unavailable" });
+
+it.effect(
+  "opens fresh storage alongside incompatible Tasks and Files replicas",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const [kind, namespace] of [
+          ["tasks", "tasks"],
+          ["files", "files-index-v1"],
+        ] as const) {
+          using legacy = new Database(":memory:");
+          using rebuilt = new Database(":memory:");
+          yield* Layer.build(
+            Cloudflare.layer(storage(legacy), { storage: { namespace } }),
+          );
+          const options = {
+            storage: { namespace: replicaFormats[kind].namespace },
+          };
+          const rejected = yield* Effect.exit(
+            Layer.build(Cloudflare.layer(storage(legacy), options)),
+          );
+          expect(Exit.isFailure(rejected)).toBe(true);
+
+          const objects = new Map([
+            [replicaObjectName(kind, "owner", 0), legacy],
+            [replicaObjectName(kind, "owner", 1), rebuilt],
+          ]);
+          yield* Layer.build(
+            Cloudflare.layer(
+              storage(objects.get(replicaObjectName(kind, "owner"))!),
+              options,
+            ),
+          );
+          const readNamespace = (database: Database) =>
+            database.query("SELECT namespace FROM sync_metadata").get();
+          expect(readNamespace(legacy)).toEqual({ namespace });
+          expect(readNamespace(rebuilt)).toEqual(options.storage);
+        }
+      }),
+    ),
+);
 
 const fixture = (initialVersion: number) =>
   Effect.gen(function* () {
@@ -85,7 +127,7 @@ const fixture = (initialVersion: number) =>
     let loseReply = false;
     const project = versionedReplicaDelivery({
       contract: TaskVersionSource,
-      source: Promise.resolve(source),
+      source: () => Promise.resolve(source),
       accountId: "owner",
       actorId: "tasks-projection",
       readVersion,

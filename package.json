@@ -20,7 +20,7 @@
     "tasks:runner": "bun --no-env-file apps/cli/src/index.ts runner",
     "orumai:setup": "bun --no-env-file install --frozen-lockfile",
     "orumai:session": "bun --no-env-file scripts/session.ts",
-    "orumai:verify": "bun --no-env-file check && bun --no-env-file run test && bun --no-env-file run build",
+    "orumai:verify": "bun --no-env-file scripts/replica-release.ts && bun --no-env-file check && bun --no-env-file run test && bun --no-env-file run build",
     "orumai:deploy": "bun --no-env-file scripts/production-release.ts",
     "pilot:account": "bun --no-env-file scripts/pilot-account.ts",
     "push:keys": "bun apps/web/push-keys.ts",

@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { replicaObjectName } from "../replica-formats.ts";
 
 type FilesBindings = Pick<WorkerEnv, "DB" | "FILES_INDEX">;
 
@@ -8,7 +9,9 @@ export const deliverFilesIndex = async (
   accountId: string,
 ) => {
   try {
-    await env.FILES_INDEX?.getByName(accountId).project();
+    await env.FILES_INDEX?.getByName(
+      replicaObjectName("files", accountId),
+    ).project();
   } catch {
     console.warn("Could not deliver Files index changes");
   }
