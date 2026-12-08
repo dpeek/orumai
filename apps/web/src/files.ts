@@ -1,4 +1,10 @@
-import { Dialog, ItemActionMenu, MultiCombobox, Popover } from "@orumai/ui";
+import {
+  Dialog,
+  ItemActionMenu,
+  MultiCombobox,
+  Popover,
+  Sheet,
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -12,10 +18,11 @@ import {
   fileNameApi,
   DocumentMarkdown,
   DocumentTitle,
+  FileCategory,
+  FileDeletion,
   FileDocument,
   FileDocumentCreate,
   FileDocumentUpdate,
-  FileDeletion,
   FileIndex,
   FileName,
   FileRename,
@@ -138,9 +145,10 @@ export const Model = Schema.Struct({
   index: Schema.NullOr(FileIndex),
   layout: WorkspaceLayout,
   selectedId: Schema.NullOr(ItemId),
+  category: FileCategory,
   tagFilter: Schema.NullOr(ItemId),
-  search: Schema.String,
   actions: ItemActionMenu.Model,
+  categorySheet: Sheet.Model,
   filterPopover: Popover.Model,
   tagOptionsOpen: Schema.Boolean,
   tagPicker: Schema.NullOr(TagPicker),
@@ -178,9 +186,10 @@ export const initial: Model = {
   index: null,
   layout: { wide: false, split: false },
   selectedId: null,
+  category: "all",
   tagFilter: null,
-  search: "",
   actions: closedActions,
+  categorySheet: Sheet.init({ id: "file-categories" }),
   ...closedFilterMenu,
   tagPicker: null,
   creation: null,
@@ -214,11 +223,14 @@ export const isListVisible = (model: Model) =>
 export const Message = defineMessageUnion({
   Left: {},
   DocumentCacheUpdated: {},
-  Opened: { id: Schema.NullOr(ItemId), refresh: Schema.Boolean },
+  Opened: {
+    id: Schema.NullOr(ItemId),
+    category: FileCategory,
+    refresh: Schema.Boolean,
+  },
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
   Retried: {},
-  Filtered: { value: Schema.String },
   ReplicaChanged: { accountId: Schema.String, index: FileIndex },
   ReplicaUnavailable: { accountId: Schema.String },
   ReplicaDenied: { accountId: Schema.String },
@@ -235,6 +247,7 @@ export const Message = defineMessageUnion({
   Unmounted: {},
   ActivatedFileAction: {},
   PickedFile: { selected: Schema.Boolean },
+  GotCategorySheetMessage: { message: Sheet.Message },
   GotFilterPopoverMessage: { message: Popover.Message },
   OpenedTagFilterOptions: { focusOptions: Schema.Boolean },
   ClosedTagFilterOptions: {},
@@ -304,7 +317,7 @@ export const Message = defineMessageUnion({
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
-  OpenFile: { id: ItemId },
+  OpenFile: { id: ItemId, category: FileCategory },
   OpenList: { mode: Schema.Literals(["push", "replace"]) },
   UploadFailed: { error: Schema.String },
   SessionExpired: {},
@@ -722,13 +735,71 @@ const RemoveCachedImagePreview = Command.define("RemoveCachedImagePreview", {
 export const selectedFile = (model: Model) =>
   model.index?.files.find(({ id }) => id === model.selectedId) ?? null;
 
+export const fileType = (file: StoredFile) => {
+  if (file.authored) return "document";
+  const type = file.previewType ?? file.mediaType;
+  if (type === "application/pdf") return "pdf";
+  if (type.startsWith("image/")) return "image";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("video/")) return "video";
+  if (
+    type === "text/markdown" ||
+    type === "text/x-markdown" ||
+    type === "application/rtf" ||
+    type === "application/msword" ||
+    type === "application/vnd.ms-excel" ||
+    type === "application/vnd.ms-powerpoint" ||
+    type.startsWith("application/vnd.openxmlformats-officedocument.") ||
+    type.startsWith("application/vnd.oasis.opendocument.")
+  )
+    return "document";
+  if (type.startsWith("text/")) return "text";
+  if (
+    /^application\/(?:zip|gzip|x-7z-compressed|x-rar-compressed|vnd\.rar|x-tar)$/u.test(
+      type,
+    )
+  )
+    return "archive";
+  return "other";
+};
+
+export const matchesFileCategory = (
+  file: StoredFile,
+  category: FileCategory,
+) => {
+  if (category === "all") return true;
+  const type = fileType(file);
+  return category === "image"
+    ? type === "image"
+    : type === "document" || type === "pdf" || type === "text";
+};
+
 export const matchesFileFilter = (
   file: StoredFile,
-  tagFilter: Model["tagFilter"],
-) => tagFilter === null || file.tagIds.includes(tagFilter);
+  { category, tagFilter }: Pick<Model, "category" | "tagFilter">,
+) =>
+  matchesFileCategory(file, category) &&
+  (tagFilter === null || file.tagIds.includes(tagFilter));
 
-export const matchesFileSearch = (file: StoredFile, search: string) =>
-  file.name.toLowerCase().includes(search.trim().toLowerCase());
+const openFile = (file: StoredFile, category: FileCategory) =>
+  OutMessage.OpenFile({
+    id: file.id,
+    category: matchesFileCategory(file, category) ? category : "all",
+  });
+
+export const toCategorySheetMessage = (message: typeof Sheet.Message.Type) =>
+  Message.GotCategorySheetMessage({ message });
+
+export const closeCategorySheet = () =>
+  toCategorySheetMessage(Sheet.Message.RequestedClose());
+
+const foldCategorySheet = Update.foldChild({
+  update: Sheet.update,
+  read: (model: Model) => Option.some(model.categorySheet),
+  write: (model, categorySheet) => ({ ...model, categorySheet }),
+  toParentMessage: toCategorySheetMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
 
 export const toActionMenuMessage = (message: ItemActionMenu.Message) =>
   Message.GotActionMenu({ message });
@@ -744,7 +815,7 @@ const foldActionMenu = Update.foldChild({
       const file = model.index?.files.find(({ id }) => id === key);
       if (
         !file ||
-        !matchesFileFilter(file, model.tagFilter) ||
+        !matchesFileFilter(file, model) ||
         (file.authored && action === "download")
       )
         return { model };
@@ -1066,11 +1137,12 @@ const transition = (
           documentLoadFailed: null,
         },
       }),
-      Opened: ({ id, refresh }) => {
+      Opened: ({ id, category, refresh }) => {
         const current =
-          refresh || id !== model.selectedId
+          refresh || id !== model.selectedId || category !== model.category
             ? {
                 ...model,
+                category,
                 ...closedFilterMenu,
                 actions: closedActions,
                 rename: null,
@@ -1102,9 +1174,8 @@ const transition = (
           ? { ...result, commands: [FocusFileHeader(), ...result.commands] }
           : result;
       },
-      Filtered: ({ value }) => ({
-        model: { ...model, search: value, actions: closedActions },
-      }),
+      GotCategorySheetMessage: ({ message }) =>
+        foldCategorySheet(model, message),
       ReplicaChanged: ({ index }) => {
         if (model.index && index.version <= model.index.version)
           return { model };
@@ -1348,7 +1419,7 @@ const transition = (
             tagFilter: null,
           },
           commands: cacheConfirmedDocument(model, document),
-          outMessage: OutMessage.OpenFile({ id: file.id }),
+          outMessage: openFile(file, model.category),
         };
       },
       ToggledRawMarkdown: ({ id }) => {
@@ -1596,7 +1667,7 @@ const transition = (
             },
             file,
           ),
-          outMessage: OutMessage.OpenFile({ id: file.id }),
+          outMessage: openFile(file, model.category),
         };
       },
       OpenedRename: () => {
@@ -1785,15 +1856,13 @@ export const update = (model: Model, message: Message) => {
     (selected?.id !== request.id || selected.revision !== request.revision)
       ? { ...transitioned, model: { ...transitioned.model, request: null } }
       : transitioned;
-  const { actions, index, tagFilter } = transitionResult.model;
+  const { actions, index } = transitionResult.model;
   const key = actions.row?.key;
   const withActions =
     key &&
     !index?.files.some(
       (file) =>
-        file.id === key &&
-        matchesFileFilter(file, tagFilter) &&
-        matchesFileSearch(file, transitionResult.model.search),
+        file.id === key && matchesFileFilter(file, transitionResult.model),
     )
       ? {
           ...transitionResult,

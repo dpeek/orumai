@@ -97,8 +97,8 @@ import * as Files from "./files.ts";
 import {
   FileIndex,
   filesChanged,
+  fileListPath,
   filePath,
-  filesPath,
 } from "./files-contract.ts";
 import {
   createView as documentCreateView,
@@ -851,7 +851,12 @@ const foldFilesFeature = Update.foldChild({
         return model.page === "files"
           ? {
               model,
-              commands: [Navigate({ href: filesPath, mode: out.mode })],
+              commands: [
+                Navigate({
+                  href: fileListPath(model.files.category),
+                  mode: out.mode,
+                }),
+              ],
             }
           : { model };
       return Update.combine(model, [
@@ -862,7 +867,15 @@ const foldFilesFeature = Update.foldChild({
           }),
         (current) => ({
           model: current,
-          commands: [Navigate({ href: filePath(out.id), mode: "push" })],
+          commands: [
+            Navigate({
+              href: filePath(
+                out.id,
+                current.page === "files" ? out.category : "all",
+              ),
+              mode: "push",
+            }),
+          ],
         }),
       ]);
     },
@@ -1004,6 +1017,10 @@ const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
   if (model.page === "calendar")
     return foldCalendar(model, Calendar.closeFolderSheet());
   if (model.page === "tasks") return foldTasks(model, Tasks.closeFolderSheet());
+  if (model.page === "files")
+    return model.files.categorySheet.isOpen
+      ? foldFiles(model, Files.closeCategorySheet())
+      : { model };
   return model.page === "contacts"
     ? foldPeople(model, People.closeFolderSheet())
     : foldInbox(model, Inbox.closeFolderSheet());
@@ -1184,6 +1201,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           model.people.directory.folderSheet.isOpen ||
           model.calendar.folderSheet.isOpen ||
           model.tasks.folderSheet.isOpen ||
+          model.files.categorySheet.isOpen ||
           model.settingsSheet.isOpen,
       }),
       dependenciesToStream: ({ open }) =>
@@ -1350,7 +1368,10 @@ const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
             : { model: next },
       ]);
     case "documents":
-      return foldFiles(model, Files.Message.Opened({ id, refresh: true }));
+      return foldFiles(
+        model,
+        Files.Message.Opened({ id, category: "all", refresh: true }),
+      );
     case "mail":
       return isOwner(model) || included
         ? foldInbox(
@@ -1459,7 +1480,7 @@ const loadPage = (
     return foldFiles(
       model,
       Files.Message.Opened({
-        id: model.fileRoute.id,
+        ...model.fileRoute,
         refresh: previousPage !== "files",
       }),
     );

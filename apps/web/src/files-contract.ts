@@ -6,7 +6,12 @@ import { ItemId, ItemTagIds, Tag } from "./items-contract.ts";
 export const filesPath = `${workspacePath}/files`;
 export const filesApi = "/api/files";
 export const filesChanged = "files.changed";
-export const filePath = (id: string) => `${filesPath}/${id}`;
+export const FileCategory = Schema.Literals(["all", "image", "document"]);
+export type FileCategory = typeof FileCategory.Type;
+export const fileListPath = (category: FileCategory) =>
+  category === "all" ? filesPath : `${filesPath}/${category}s`;
+export const filePath = (id: string, category: FileCategory = "all") =>
+  `${fileListPath(category)}/${id}`;
 export const fileApi = (id: string) => `${filesApi}/${id}` as const;
 export const fileNameApi = (id: string) => `${fileApi(id)}/name` as const;
 export const fileDocumentsApi = `${filesApi}/documents`;
@@ -19,15 +24,22 @@ export const fileImageApi = (id: string, imageId: string) =>
 export const fileContentApi = (id: string, action: "preview" | "download") =>
   `${fileApi(id)}/${action}` as const;
 
-export const FileRoute = Schema.Struct({ id: Schema.NullOr(ItemId) });
+export const FileRoute = Schema.Struct({
+  id: Schema.NullOr(ItemId),
+  category: FileCategory,
+});
 export const fileRouteFor = (
   pathname: string,
 ): typeof FileRoute.Type | null => {
   const path = pathname.replace(/\/$/u, "");
-  if (path === filesPath) return { id: null };
-  if (!path.startsWith(`${filesPath}/`)) return null;
-  const id = path.slice(filesPath.length + 1);
-  return Schema.is(ItemId)(id) ? { id } : null;
+  for (const category of FileCategory.literals) {
+    const list = fileListPath(category);
+    if (path === list) return { id: null, category };
+    const id = path.slice(list.length + 1);
+    if (path.startsWith(`${list}/`) && Schema.is(ItemId)(id))
+      return { id, category };
+  }
+  return null;
 };
 
 export const fileUploadLimit = 16 * 1024 * 1024;

@@ -9,6 +9,7 @@ vi.mock("@orumai/ui", async () => {
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   return {
     Dialog,
+    Sheet: Dialog,
     Popover,
     ItemActionMenu: {
       ...menu,
@@ -50,6 +51,38 @@ const open = () =>
     1,
     [original],
   ).model;
+
+it("combines category and tag filters using stored file metadata", () => {
+  const tag = crypto.randomUUID();
+  const upload = { ...original, authored: false, tagIds: [tag] };
+  const files: StoredFile[] = [
+    original,
+    {
+      ...upload,
+      mediaType: "application/octet-stream",
+      previewType: "image/png",
+    },
+    { ...upload, mediaType: "image/svg+xml" },
+    { ...upload, mediaType: "application/pdf" },
+    { ...upload, mediaType: "text/plain" },
+    { ...upload, mediaType: "application/msword" },
+    { ...upload, mediaType: "application/zip" },
+  ];
+  const images = { category: "image", tagFilter: tag } as const;
+  const documents = { category: "document", tagFilter: null } as const;
+  expect(files.filter((file) => Files.matchesFileFilter(file, images))).toEqual(
+    files.slice(1, 3),
+  );
+  expect(
+    files.filter((file) => Files.matchesFileFilter(file, documents)),
+  ).toEqual([original, ...files.slice(3, 6)]);
+  expect(
+    files.filter((file) =>
+      Files.matchesFileFilter(file, { ...documents, tagFilter: tag }),
+    ),
+  ).toEqual(files.slice(3, 6));
+  expect(Files.fileType(upload)).toBe("document");
+});
 
 it("ignores late cache and HTTP results after a revision changes or a file is deleted", () => {
   const first = open();

@@ -38,7 +38,7 @@ it("parses canonical workspace direct links with feature selections", () => {
   });
   expect(route(`/app/files/${item}`)).toMatchObject({
     page: "files",
-    fileRoute: { id: item },
+    fileRoute: { id: item, category: "all" },
   });
   expect(route("/app/contacts/companies")).toMatchObject({
     page: "contacts",
@@ -69,6 +69,16 @@ it("parses canonical workspace direct links with feature selections", () => {
       settingsSection: "users",
       settingsUserId: id,
     });
+  }
+});
+
+it("keeps the Files category on list and detail routes", () => {
+  expect(route("/app/files").fileRoute).toEqual({ id: null, category: "all" });
+  for (const category of ["image", "document"] as const) {
+    const list = `/app/files/${category}s`;
+    expect(route(`${list}/`).fileRoute).toEqual({ id: null, category });
+    expect(route(`${list}/${item}`).fileRoute).toEqual({ id: item, category });
+    expect(routeFor(`${list}/invalid`)).toBeNull();
   }
 });
 

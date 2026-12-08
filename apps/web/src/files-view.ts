@@ -11,6 +11,7 @@ import {
   itemGroup,
   navigationLinks,
   outlineIcon,
+  Sheet,
   textarea,
   trashIconPaths,
   visuallyHiddenStatus,
@@ -31,14 +32,15 @@ import {
   documentMarkdownLimit,
   documentTitleLimit,
   fileContentApi,
+  FileCategory,
   fileImagesApi,
+  fileListPath,
   fileNameLimit,
   filePreviewRevisionHeader,
   FileIndex,
   ImagePreviewType,
   filePath,
   FileRename,
-  filesPath,
   fileUploadLimit,
   StoredFile,
 } from "./files-contract.ts";
@@ -48,10 +50,11 @@ import {
   fileActionMenu,
   fileActionsId,
   fileDeleteDialogId,
+  fileType,
   filterOptionsId,
   isListVisible,
+  matchesFileCategory,
   matchesFileFilter,
-  matchesFileSearch,
   Message,
   Session,
   sessionSignal,
@@ -60,6 +63,7 @@ import {
   tagPickerId,
   writingCreation,
   toActionMenuMessage,
+  toCategorySheetMessage,
   toFilterPopoverMessage,
   toDeleteDialogMessage,
   type Model,
@@ -78,8 +82,6 @@ import {
   workspaceLayoutButton,
   workspaceListSkeleton,
 } from "./workspace.ts";
-
-const allFilesLabel = "All files";
 
 const FocusDetail = Mount.define("FocusFileDetail", {
   messages: [Message.FocusUpdated],
@@ -210,13 +212,7 @@ const fileTypes = {
   },
   pdf: { label: "PDF", paths: [...fileIconPaths, "M9 17l2-5 4 5H9"] },
   text: { label: "Text file", paths: [...fileIconPaths, "M9 12h6m-6 4h6"] },
-  document: {
-    label: "Markdown document",
-    paths: [
-      ...fileIconPaths,
-      "M8.5 16v-4l2 2 2-2v4m3-4v4m-1.5-1.5 1.5 1.5 1.5-1.5",
-    ],
-  },
+  document: { label: "Document", paths: fileIconPaths },
   audio: {
     label: "Audio",
     paths: [
@@ -228,22 +224,27 @@ const fileTypes = {
   other: { label: "File", paths: fileIconPaths },
 };
 
-const fileType = (file: StoredFile) => {
-  if (file.authored) return "document";
-  const type = file.previewType ?? file.mediaType;
-  if (type === "application/pdf") return "pdf";
-  if (type.startsWith("image/")) return "image";
-  if (type.startsWith("audio/")) return "audio";
-  if (type.startsWith("video/")) return "video";
-  if (type.startsWith("text/")) return "text";
-  if (
-    /^application\/(?:zip|gzip|x-7z-compressed|x-rar-compressed|vnd\.rar|x-tar)$/u.test(
-      type,
-    )
-  )
-    return "archive";
-  return "other";
+const fileCategories = {
+  all: { label: "All files", paths: filesIconPaths, empty: "No files yet" },
+  image: { ...fileTypes.image, empty: "No images yet" },
+  document: { ...fileTypes.document, empty: "No documents yet" },
 };
+
+const fileNavigationLabel = "Files navigation";
+const fileNavigation = (category: FileCategory, h: HtmlBuilder<Message>) =>
+  navigationLinks(
+    {
+      label: fileNavigationLabel,
+      variant: "sidebar",
+      destinations: FileCategory.literals.map((id) => ({
+        href: fileListPath(id),
+        label: fileCategories[id].label,
+        icon: outlineIcon(h, fileCategories[id].paths),
+        current: category === id,
+      })),
+    },
+    h,
+  );
 
 const downloadLink = (file: StoredFile, h: HtmlBuilder<Message>) =>
   h.a(
@@ -911,7 +912,7 @@ const fileRow = (
   const type = fileType(file);
   const { label, paths } = fileTypes[type];
   const metadata = [
-    ...(type === "document" || type === "image"
+    ...(file.authored || type === "image"
       ? []
       : [h.span([], [fileSize(file.size)])]),
     ...file.tagIds.flatMap((id) => {
@@ -940,7 +941,7 @@ const fileRow = (
   return item(
     {
       key: file.id,
-      href: filePath(file.id),
+      href: filePath(file.id, model.category),
       title: file.name,
       media: h.span(
         [
@@ -985,22 +986,23 @@ const fileList = (
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
 ) => {
-  const files = (model.index?.files ?? []).filter(
-    (file) =>
-      matchesFileFilter(file, model.tagFilter) &&
-      matchesFileSearch(file, model.search),
+  const files = (model.index?.files ?? []).filter((file) =>
+    matchesFileFilter(file, model),
   );
   const tagMap = new Map(tags.map((tag) => [tag.id, tag.name]));
-  const hasFiles = !!model.index?.files.length;
-  const searching = model.search.trim().length > 0;
+  const tagHidesCategory =
+    model.tagFilter !== null &&
+    files.length === 0 &&
+    model.index?.files.some((file) =>
+      matchesFileCategory(file, model.category),
+    );
+  const category = fileCategories[model.category];
   const emptyTitle =
     !model.index || files.length
       ? null
-      : hasFiles
-        ? searching
-          ? "No files match your search"
-          : "No files match this tag"
-        : "No files yet";
+      : tagHidesCategory
+        ? "No files match this tag"
+        : category.empty;
   return h.section(
     [
       h.Class("workspace-list file-list"),
@@ -1024,23 +1026,19 @@ const fileList = (
                 empty(
                   {
                     title: emptyTitle,
-                    icon: outlineIcon(h, filesIconPaths),
-                    ...(!hasFiles
+                    icon: outlineIcon(h, category.paths),
+                    ...(model.category === "all" && !tagHidesCategory
                       ? {
                           description: `Files can be up to ${fileUploadLimit / 1024 ** 2} MiB each.`,
                         }
                       : {}),
-                    action: hasFiles
+                    action: tagHidesCategory
                       ? button(
                           {
                             variant: "outline",
                             size: "sm",
-                            onClick: searching
-                              ? Message.Filtered({ value: "" })
-                              : Message.ClearedTagFilter(),
-                            children: [
-                              searching ? "Clear search" : "Clear filter",
-                            ],
+                            onClick: Message.ClearedTagFilter(),
+                            children: ["Clear filter"],
                           },
                           h,
                         )
@@ -1147,6 +1145,8 @@ export const view = Submodel.defineView(function filesView(
   const tags = sortedTags(model);
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
+  const { category, categorySheet } = model;
+  const { label } = fileCategories[category];
   const operation = model.request?.operation._tag;
   const loadStatus =
     operation === "Load"
@@ -1165,30 +1165,39 @@ export const view = Submodel.defineView(function filesView(
       header: screenHeader(
         {
           screenSwitcher,
-          title: listVisible ? allFilesLabel : undefined,
-          navigation: !listVisible
-            ? [
-                screenHeaderBack(
-                  { href: filesPath, label: "Back to all files" },
+          title: listVisible ? label : undefined,
+          navigation: [
+            ...(!listVisible
+              ? [
+                  screenHeaderBack(
+                    {
+                      href: fileListPath(category),
+                      label: `Back to ${category === "all" ? "all files" : label}`,
+                    },
+                    h,
+                  ),
+                ]
+              : []),
+            h.div(
+              [h.Class("workspace-drawer-trigger")],
+              [
+                button(
+                  {
+                    variant: "ghost",
+                    size: "icon-sm",
+                    ariaLabel: fileNavigationLabel,
+                    dialogId: categorySheet.id,
+                    onClick: toCategorySheetMessage(
+                      Sheet.Message.RequestedOpen(),
+                    ),
+                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                  },
                   h,
                 ),
-              ]
-            : [],
-          viewControls: listVisible
-            ? [
-                input<Message>(
-                  [
-                    h.Type("search"),
-                    h.AriaLabel("Search filenames"),
-                    h.Placeholder("Search filenames"),
-                    h.Value(model.search),
-                    h.OnInput((value) => Message.Filtered({ value })),
-                  ],
-                  h,
-                ),
-                fileFilters(model, tags, h),
-              ]
-            : undefined,
+              ],
+            ),
+          ],
+          viewControls: listVisible ? [fileFilters(model, tags, h)] : undefined,
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : detailActions),
@@ -1209,24 +1218,19 @@ export const view = Submodel.defineView(function filesView(
         : h.empty,
       sidebar: {
         switcher: screenSwitcher,
-        content: navigationLinks(
-          {
-            label: "Files navigation",
-            variant: "sidebar",
-            destinations: [
-              {
-                href: filesPath,
-                label: allFilesLabel,
-                icon: outlineIcon(h, filesIconPaths),
-                current: true,
-              },
-            ],
-          },
-          h,
-        ),
+        content: fileNavigation(category, h),
       },
       hasSelection: model.selectedId !== null,
-      sheet: deleteFileDialog(model, h),
+      sheet: Sheet.sheet(
+        {
+          model: categorySheet,
+          title: fileNavigationLabel,
+          content: fileNavigation(category, h),
+          toParentMessage: toCategorySheetMessage,
+        },
+        h,
+      ),
+      dialog: deleteFileDialog(model, h),
       list: fileList(model, tags, h),
       ...(model.selectedId ? { detail: fileDetail(model, tags, h) } : {}),
     },
