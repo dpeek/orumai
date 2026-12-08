@@ -202,7 +202,10 @@ const Message = defineMessageUnion({
   BrowserSessionChanged: {},
   SessionDenied: {},
   ClearedReplicaCaches: {},
-  LoadedAccount: { account: Schema.NullOr(Account) },
+  LoadedAccount: {
+    account: Schema.NullOr(Account),
+    searchReturn: Schema.optionalKey(Search.MailReturn),
+  },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
@@ -888,15 +891,25 @@ const Navigate = Command.define("Navigate", {
   args: {
     href: Schema.String,
     mode: Schema.Literals(["push", "replace", "load"]),
+    searchReturn: Schema.optionalKey(Search.MailReturn),
   },
   messages: [Message.NavigationFinished],
-  execute: ({ href, mode }) => {
+  execute: ({ href, mode, searchReturn }) => {
     const navigate = {
       push: Navigation.pushUrl,
       replace: Navigation.replaceUrl,
       load: Navigation.load,
     }[mode];
-    return navigate(href).pipe(Effect.as(Message.NavigationFinished()));
+    const rememberSearch = searchReturn
+      ? Effect.try(() => {
+          // Mailbox changes load a new document. Keep the tagged search on its history entry.
+          history.replaceState({ ...history.state, searchReturn }, "");
+        }).pipe(Effect.ignore)
+      : Effect.void;
+    return rememberSearch.pipe(
+      Effect.andThen(navigate(href)),
+      Effect.as(Message.NavigationFinished()),
+    );
   },
 });
 
@@ -978,7 +991,17 @@ const LoadAccount = Command.define("LoadAccount", {
   messages: [Message.LoadedAccount, Message.SessionCheckFailed],
   execute: () =>
     checkBrowserSession.pipe(
-      Effect.map((account) => Message.LoadedAccount({ account })),
+      Effect.flatMap((account) =>
+        Effect.try(Search.takeMailReturn).pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.map((searchReturn) =>
+            Message.LoadedAccount({
+              account,
+              ...(searchReturn && { searchReturn }),
+            }),
+          ),
+        ),
+      ),
       Effect.catch(() => Effect.succeed(Message.SessionCheckFailed())),
     ),
 });
@@ -1607,9 +1630,11 @@ const update = (
     RequestedUrl: ({ request }) => {
       const href =
         request._tag === "Internal" ? Url.toString(request.url) : request.href;
+      const route =
+        request._tag === "Internal" ? routeForUrl(request.url) : null;
       if (
         request._tag === "Internal" &&
-        routeForUrl(request.url) &&
+        route &&
         mailboxFromSearch(Option.getOrElse(request.url.search, () => "")) ===
           selectedMailbox()
       ) {
@@ -1627,7 +1652,20 @@ const update = (
           ],
         };
       }
-      return { model, commands: [Navigate({ href, mode: "load" })] };
+      const searchReturn =
+        model.page === "search" && route?.page === "mail"
+          ? Search.mailReturn(model.search)
+          : undefined;
+      return {
+        model,
+        commands: [
+          Navigate({
+            href,
+            mode: "load",
+            ...(searchReturn && { searchReturn }),
+          }),
+        ],
+      };
     },
     ChangedUrl: ({ url }) => {
       const route = routeForUrl(url) ?? homeRoute;
@@ -1734,7 +1772,7 @@ const update = (
       return { model: reset.model, commands: [ClearReplicaCaches({})] };
     },
     ClearedReplicaCaches: () => ({ model }),
-    LoadedAccount: ({ account }) => {
+    LoadedAccount: ({ account, searchReturn }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
       const next: Model = {
         page: model.page,
@@ -1760,7 +1798,10 @@ const update = (
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
-        search: Search.init(account?.id),
+        search: Search.init(
+          account?.id,
+          model.page === "search" ? searchReturn : undefined,
+        ),
         home: Home.initial,
         homeSelection: model.homeSelection,
         people: People.init(),

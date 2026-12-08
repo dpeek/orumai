@@ -1,9 +1,10 @@
 import { expect, it } from "@effect/vitest";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { vi } from "vitest";
 import { FileIndex, type StoredFile } from "./files-contract.ts";
 import {
   applyFileIndexChange,
+  filesAccountHeader,
   fileIndexChange,
 } from "./files-sync-contract.ts";
 import * as Search from "./search.ts";
@@ -605,4 +606,187 @@ it("finishes a tagged All query locally when the final replica arrives", () => {
   expect(Search.resultsFor(deleted.model)).toEqual([]);
   expect(deleted.model.request).toBeNull();
   expect(deleted.model.failed).toBe(false);
+});
+
+it("runs Mail immediately without tags and restores the tagged All results after opening a message", async () => {
+  const tag = { id: crypto.randomUUID(), name: "Planning" };
+  const task = { ...taskFixture("Backlog planning"), tagIds: [tag.id] };
+  const untagged = taskFixture("Backlog review");
+  const snapshot = { version: 1, tasks: [task, untagged], tags: [tag] };
+  const warm = Search.receiveTaskSnapshot(
+    Search.receiveFileIndex(
+      Search.init("owner"),
+      { version: 1, files: [], tags: [tag] },
+      false,
+    ).model,
+    snapshot,
+    false,
+  ).model;
+  const filtered = {
+    ...warm,
+    filters: { ...warm.filters, query: "Backlog", tagIds: [tag.id] },
+  };
+  expect(Search.resultsFor(filtered).map(({ id }) => id)).toEqual([task.id]);
+
+  const mail = Search.update(
+    filtered,
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  expect(mail.model.filters.tagIds).toEqual([]);
+  expect(mail.commands?.map(({ name }) => name)).toEqual(["LoadSearchResults"]);
+  const message = {
+    id: "0-0000000000001-00000000-0000-4000-8000-000000000001",
+    kind: "mail",
+    mailboxId: "personal",
+    title: "Backlog briefing",
+    timestamp: 2,
+  };
+  const fetchSearch = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json({ results: [message], mailIncomplete: false }),
+  );
+  vi.stubGlobal("fetch", fetchSearch);
+  try {
+    const loaded = await Effect.runPromise(mail.commands![0]!.effect);
+    expect(fetchSearch).toHaveBeenCalledWith(
+      "/api/search?q=Backlog&type=mail",
+      expect.objectContaining({ headers: { [filesAccountHeader]: "owner" } }),
+    );
+    const result = Search.update(mail.model, loaded).model;
+    expect(Search.resultsFor(result)).toEqual([message]);
+    const historyEntry = Search.mailReturn(result);
+    expect(Search.init("owner", historyEntry)).toMatchObject({
+      filters: { type: "mail", query: "Backlog", tagIds: [] },
+      savedTagIds: [tag.id],
+    });
+    expect(Search.init("pilot", historyEntry)).toEqual(Search.init("pilot"));
+    const left = Search.update(result, Search.Message.Left()).model;
+    const reopened = Search.update(left, Search.Message.Opened());
+    expect(reopened.commands?.map(({ name }) => name)).toEqual([
+      "LoadSearchResults",
+    ]);
+    const all = Search.update(
+      reopened.model,
+      Search.Message.SelectedType({ type: "all" }),
+    );
+    expect(all.commands?.map(({ name }) => name)).toEqual(["LoadSearchTags"]);
+    const restored = Search.update(
+      all.model,
+      Search.Message.LoadedTags({
+        request: all.model.tagsRequest!,
+        tags: [tag],
+      }),
+    );
+    expect(restored.model.filters.tagIds).toEqual([tag.id]);
+    expect(Search.resultsFor(restored.model).map(({ id }) => id)).toEqual([
+      task.id,
+    ]);
+    expect(restored.commands).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ignores a saved tag removed during Mail and keeps an empty query idle", () => {
+  const tag = { id: crypto.randomUUID(), name: "Temporary" };
+  const task = { ...taskFixture("Backlog"), tagIds: [tag.id] };
+  const warm = Search.receiveTaskSnapshot(
+    Search.init("owner"),
+    { version: 1, tasks: [task], tags: [tag] },
+    false,
+  ).model;
+  const mail = Search.update(
+    { ...warm, filters: { ...warm.filters, tagIds: [tag.id] } },
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  expect(mail.model.request).toBeNull();
+  expect(mail.commands).toEqual([]);
+  const tasks = Search.update(
+    mail.model,
+    Search.Message.SelectedType({ type: "tasks" }),
+  );
+  const restored = Search.update(
+    tasks.model,
+    Search.Message.LoadedTags({
+      request: tasks.model.tagsRequest!,
+      tags: [],
+    }),
+  );
+  expect(restored.model.filters.tagIds).toEqual([]);
+  expect(Search.resultsFor(restored.model)).toEqual([]);
+  expect(restored.commands).toEqual([]);
+});
+
+it("keeps only the current search and account when switching types rapidly", () => {
+  const tag = { id: crypto.randomUUID(), name: "Planning" };
+  const owner = Search.init("owner");
+  const tagged = {
+    ...owner,
+    filters: { ...owner.filters, query: "Backlog", tagIds: [tag.id] },
+  };
+  const mail = Search.update(
+    tagged,
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  const tasks = Search.update(
+    mail.model,
+    Search.Message.SelectedType({ type: "tasks" }),
+  );
+  const lateTags = Search.Message.LoadedTags({
+    request: tasks.model.tagsRequest!,
+    tags: [tag],
+  });
+  const backToMail = Search.update(
+    tasks.model,
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  expect(Search.update(backToMail.model, lateTags).model).toBe(
+    backToMail.model,
+  );
+  const files = Search.update(
+    backToMail.model,
+    Search.Message.SelectedType({ type: "files" }),
+  );
+  const restored = Search.update(
+    files.model,
+    Search.Message.LoadedTags({
+      request: files.model.tagsRequest!,
+      tags: [tag],
+    }),
+  );
+  expect(restored.commands?.map(({ name }) => name)).toEqual([
+    "DebounceSearch",
+  ]);
+  expect(restored.model.filters.tagIds).toEqual([tag.id]);
+
+  const current = Search.update(
+    restored.model,
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  expect(
+    Search.update(
+      current.model,
+      Search.Message.Debounced({
+        request: restored.model.request!,
+      }),
+    ).commands,
+  ).toBeUndefined();
+  const lateMail = Search.Message.Loaded({
+    request: mail.model.request!,
+    response: null,
+  });
+  expect(Search.update(current.model, lateMail).model).toBe(current.model);
+
+  const pilot = Search.init("pilot");
+  expect(Search.update(pilot, lateTags).model).toBe(pilot);
+  expect(Search.update(pilot, lateMail).model).toBe(pilot);
+  const noMailbox = Search.update(
+    {
+      ...pilot,
+      mailAvailable: false,
+      filters: { ...pilot.filters, query: "Backlog" },
+    },
+    Search.Message.SelectedType({ type: "mail" }),
+  );
+  expect(noMailbox.commands).toEqual([]);
+  expect(noMailbox.model.savedTagIds).toEqual([]);
 });

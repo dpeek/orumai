@@ -47,12 +47,29 @@ const tagPicker = MultiCombobox.init("search-tag-options");
 const TagCatalog = Schema.Array(Tag);
 const RequestId = Schema.NullOr(Schema.String);
 
+export const MailReturn = Schema.Struct({
+  accountId: Schema.String,
+  query: SearchFilters.fields.query,
+  tagIds: SearchFilters.fields.tagIds,
+});
+const SearchHistory = Schema.Struct({ searchReturn: MailReturn });
+
+export const takeMailReturn = () => {
+  const entry = Schema.decodeUnknownOption(SearchHistory)(history.state);
+  if (Option.isNone(entry)) return undefined;
+  const state = { ...history.state };
+  delete state.searchReturn;
+  history.replaceState(state, "");
+  return entry.value.searchReturn;
+};
+
 export const Model = Schema.Struct({
   accountId: Schema.String,
   mailAvailable: Schema.Boolean,
   filesIndex: Schema.NullOr(FileIndex),
   taskSnapshot: Schema.NullOr(TaskSnapshot),
   filters: SearchFilters,
+  savedTagIds: SearchFilters.fields.tagIds,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
   failed: Schema.Boolean,
@@ -63,21 +80,38 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-export const init = (accountId = ""): Model => ({
-  accountId,
-  // Until mailbox access is known, HTTP can check it for a cold search.
-  mailAvailable: true,
-  filesIndex: null,
-  taskSnapshot: null,
-  filters: { query: "", type: "all", tagIds: [] },
-  serverResponse: null,
-  request: null,
-  failed: false,
-  tags: null,
-  tagsRequest: null,
-  tagPopover,
-  tagPicker,
-});
+export const init = (accountId = "", saved?: typeof MailReturn.Type): Model => {
+  const resume = accountId && saved?.accountId === accountId ? saved : null;
+  return {
+    accountId,
+    // Until mailbox access is known, HTTP can check it for a cold search.
+    mailAvailable: true,
+    filesIndex: null,
+    taskSnapshot: null,
+    filters: {
+      query: resume?.query ?? "",
+      type: resume ? "mail" : "all",
+      tagIds: [],
+    },
+    savedTagIds: resume?.tagIds ?? [],
+    serverResponse: null,
+    request: null,
+    failed: false,
+    tags: null,
+    tagsRequest: null,
+    tagPopover,
+    tagPicker,
+  };
+};
+
+export const mailReturn = (model: Model): typeof MailReturn.Type | undefined =>
+  model.filters.type === "mail" && model.savedTagIds.length
+    ? {
+        accountId: model.accountId,
+        query: model.filters.query,
+        tagIds: model.savedTagIds,
+      }
+    : undefined;
 
 export const Message = defineMessageUnion({
   Opened: {},
@@ -136,7 +170,8 @@ const Load = Command.define("LoadSearchResults", {
       });
       if (excludeFiles) params.set(searchExcludeFilesParam, "1");
       if (excludeTasks) params.set(searchExcludeTasksParam, "1");
-      for (const id of filters.tagIds) params.append("tag", id);
+      if (filters.type !== "mail")
+        for (const id of filters.tagIds) params.append("tag", id);
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
         cache: "no-store",
@@ -181,6 +216,9 @@ const LoadTags = Command.define("LoadSearchTags", {
 const requested = ({ query, tagIds }: SearchFilters) =>
   Boolean(query.trim() || tagIds.length);
 
+const restoringTags = (model: Model) =>
+  model.filters.type !== "mail" && model.savedTagIds.length > 0;
+
 const localFileIndex = (model: Model) =>
   model.filters.type === "all" || model.filters.type === "files"
     ? model.filesIndex
@@ -202,15 +240,15 @@ const remoteKinds = (model: Model): SearchResult["kind"][] => {
   if ((type === "all" || type === "tasks") && !model.taskSnapshot)
     kinds.push("task");
   if (
-    (type === "all" || type === "mail") &&
     model.mailAvailable &&
-    !tagIds.length
+    (type === "mail" || (type === "all" && !tagIds.length))
   )
     kinds.push("mail");
   return kinds;
 };
 
 export const resultsFor = (model: Model) => {
+  if (restoringTags(model)) return [];
   const { filters } = model;
   const index = localFileIndex(model);
   const snapshot = localTaskSnapshot(model);
@@ -250,7 +288,9 @@ const requestResults = (
   debounce = false,
 ): Update.Return<Model, Message> => {
   const request =
-    requested(model.filters) && remoteKinds(model).length
+    !restoringTags(model) &&
+    requested(model.filters) &&
+    remoteKinds(model).length
       ? crypto.randomUUID()
       : null;
   return {
@@ -262,7 +302,7 @@ const requestResults = (
 };
 
 const runSearch = (model: Model, debounce = false) => {
-  const tags = localTags(model);
+  const tags = restoringTags(model) ? null : localTags(model);
   return requestResults(
     {
       ...model,
@@ -286,6 +326,7 @@ const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
 };
 
 const reconcileIndex = (model: Model): Update.Return<Model, Message> => {
+  if (restoringTags(model)) return { model };
   const tags = localTags(model);
   if (!tags) return { model };
   const filters = availableTags(model.filters, tags);
@@ -296,12 +337,42 @@ const reconcileIndex = (model: Model): Update.Return<Model, Message> => {
 };
 
 const requestTags = (model: Model) => {
-  if (localTags(model)) return { model };
+  if (
+    model.filters.type === "mail" ||
+    (restoringTags(model) ? model.tagsRequest !== null : localTags(model))
+  )
+    return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, tagsRequest: request },
     commands: [LoadTags({ request, accountId: model.accountId })],
   };
+};
+
+const selectType = (
+  model: Model,
+  type: SearchFilters["type"],
+): Update.Return<Model, Message> => {
+  if (type === model.filters.type) return { model };
+  if (type === "mail")
+    return runSearch({
+      ...model,
+      filters: { ...model.filters, type, tagIds: [] },
+      savedTagIds: model.savedTagIds.length
+        ? model.savedTagIds
+        : model.filters.tagIds,
+      tagsRequest: null,
+      tagPopover,
+      tagPicker,
+    });
+  const next: Model = { ...model, filters: { ...model.filters, type } };
+  return Update.combine(next, [
+    (next) => runSearch(next, type === "files"),
+    (next) =>
+      restoringTags(next) || next.tagsRequest || next.tags === null
+        ? requestTags(next)
+        : { model: next },
+  ]);
 };
 
 export const receiveTaskSnapshot = (
@@ -328,7 +399,10 @@ export const receiveFileIndex = (
 
 const foldPopover = Update.foldChild({
   update: Popover.update,
-  read: (model: Model) => Option.some(model.tagPopover),
+  read: (model: Model) =>
+    model.filters.type === "mail"
+      ? Option.none()
+      : Option.some(model.tagPopover),
   write: (model, tagPopover) => ({ ...model, tagPopover }),
   toParentMessage: (message) => Message.GotTagPopover({ message }),
   foldOutMessage: (out) => (model) => ({
@@ -339,7 +413,9 @@ const foldPopover = Update.foldChild({
 const foldTagPicker = Update.foldChild({
   update: MultiCombobox.update,
   read: (model: Model) =>
-    model.tagPopover.isOpen ? Option.some(model.tagPicker) : Option.none(),
+    model.tagPopover.isOpen && !restoringTags(model)
+      ? Option.some(model.tagPicker)
+      : Option.none(),
   write: (model, tagPicker) => ({ ...model, tagPicker }),
   toParentMessage: (message) => Message.GotTagPicker({ message }),
   foldOutMessage: (out) => (model) =>
@@ -373,14 +449,7 @@ export const update = (
     FocusedInput: () => ({ model }),
     Typed: ({ query }) =>
       runSearch({ ...model, filters: { ...model.filters, query } }, true),
-    SelectedType: ({ type }) =>
-      Update.combine({ ...model, filters: { ...model.filters, type } }, [
-        (next) => runSearch(next, type === "files"),
-        (next) =>
-          next.tagsRequest || next.tags === null
-            ? requestTags(next)
-            : { model: next },
-      ]),
+    SelectedType: ({ type }) => selectType(model, type),
     ClearedTags: () =>
       runSearch({ ...model, filters: { ...model.filters, tagIds: [] } }),
     RetriedSearch: () => requestResults(model),
@@ -405,6 +474,16 @@ export const update = (
     LoadedTags: ({ request, tags }) => {
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
+      if (restoringTags(model)) {
+        const filters = availableTags(
+          { ...model.filters, tagIds: model.savedTagIds },
+          tags ?? [],
+        );
+        return requestResults(
+          { ...next, filters, savedTagIds: [] },
+          filters.type === "files",
+        );
+      }
       if (!tags || !model.filters.tagIds.length) return { model: next };
       const filters = availableTags(model.filters, tags);
       return filters === model.filters
@@ -459,7 +538,7 @@ const tagsFilter = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { tagIds } = model.filters;
-  const tags = localTags(model) ?? model.tags;
+  const tags = restoringTags(model) ? null : (localTags(model) ?? model.tags);
   const tagQuery = tagNameKey(model.tagPicker.inputValue);
   const label = tagIds.length ? `Tags: ${tagIds.length} selected` : "Tags: Any";
   const failed = tags === null && model.tagsRequest === null;
@@ -540,12 +619,14 @@ const searchResults = <ParentMessage>(
   const failure = model.failed
     ? `${resultKinds.format(remaining.map((kind) => labels[kind]))} results are unavailable.`
     : null;
-  const status = !requested(model.filters)
-    ? "Enter a search term or select tags."
-    : model.request
-      ? "Searching…"
-      : model.filters.type === "mail" && model.filters.tagIds.length
-        ? "Clear the tag filter to search Mail."
+  const status = restoringTags(model)
+    ? "Loading tags…"
+    : !requested(model.filters)
+      ? model.filters.type === "mail"
+        ? "Enter a search term."
+        : "Enter a search term or select tags."
+      : model.request
+        ? "Searching…"
         : !results.length &&
             !model.failed &&
             (model.serverResponse || !remaining.length)
@@ -662,7 +743,9 @@ export const view = <ParentMessage>(
               },
               h,
             ),
-            tagsFilter(model, toParent, h),
+            ...(model.filters.type === "mail"
+              ? []
+              : [tagsFilter(model, toParent, h)]),
           ],
         },
         h,
