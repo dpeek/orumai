@@ -255,6 +255,9 @@ orumai-vault-reader {
   --workspace-sidebar-width: clamp(13.5rem, 17vw, 16rem);
   --workspace-list-width: clamp(17rem, 29vw, 30rem);
   --workspace-list-inset: 0.5rem;
+  --workspace-header-inset: 1rem;
+  --workspace-header-row: 2.25rem;
+  --workspace-sidebar-group-gap: 0.75rem;
   display: grid;
   grid-template:
     "header items detail" auto
@@ -366,7 +369,7 @@ orumai-vault-reader {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: var(--workspace-sidebar-group-gap);
   padding: var(--workspace-list-inset);
   border-inline-end: 1px solid var(--layout-border);
   background: var(--surface);
@@ -383,11 +386,10 @@ orumai-vault-reader {
 }
 
 .vault-filters {
-  --vault-group-gap: 1.25rem;
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--vault-group-gap);
+  gap: var(--workspace-sidebar-group-gap, 0.75rem);
 }
 
 .vault-filters svg {
@@ -407,7 +409,7 @@ orumai-vault-reader {
 
 .vault-item-filters:not([hidden]) {
   display: grid;
-  gap: var(--vault-group-gap);
+  gap: var(--workspace-sidebar-group-gap, 0.75rem);
 }
 
 .workspace-list {
@@ -768,24 +770,64 @@ orumai-vault-reader {
 .workspace-screen-header,
 .workspace-sidebar-header {
   min-inline-size: 0;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem var(--workspace-header-inset, 1rem);
 }
 
 @media (width > 64rem) {
   .workspace-sidebar-header {
     grid-area: sidebar-header;
-    display: flex;
-    align-items: center;
+    display: grid;
     border-inline-end: 1px solid var(--layout-border);
   }
+}
+
+.workspace-sidebar-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-rows: var(--workspace-header-row);
+  align-content: start;
+  align-items: center;
+  justify-items: start;
+}
+
+.workspace:has(.workspace-sidebar-header)
+  .workspace-screen-header
+  [data-slot="toolbar-start"] {
+  min-block-size: var(--workspace-header-row);
+}
+
+.workspace-switcher-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.workspace-switcher-label svg {
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+}
+
+.workspace-switcher-panel {
+  min-inline-size: 10rem;
+  padding: 0.25rem;
+}
+
+.workspace-sidebar-groups {
+  display: grid;
+  align-content: start;
+  gap: var(--workspace-sidebar-group-gap, 0.75rem);
+}
+
+nav > ul + .workspace-sidebar-groups {
+  margin-block-start: var(--workspace-sidebar-group-gap, 0.75rem);
 }
 
 .workspace-screen-header [data-slot="toolbar-start"] > :not(h1) {
   flex: none;
 }
 
-.workspace-screen-header h1,
-.workspace-sidebar-title {
+.workspace-screen-header h1 {
   flex: 1 1 auto;
   min-inline-size: 0;
   margin: 0;
@@ -795,6 +837,14 @@ orumai-vault-reader {
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+[data-slot="toolbar-start"]:has([data-screen-switcher])
+  [data-workspace-screen-title] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  clip-path: inset(50%);
 }
 
 .workspace-header-progress {
@@ -812,8 +862,8 @@ orumai-vault-reader {
 }
 
 @media (max-width: 40rem) {
-  .workspace-screen-header {
-    padding-inline: 0.75rem;
+  .workspace {
+    --workspace-header-inset: 0.75rem;
   }
 }
 
@@ -833,6 +883,12 @@ orumai-vault-reader {
 }
 
 @media (pointer: coarse) {
+  .workspace {
+    --workspace-header-row: 2.75rem;
+  }
+
+  .workspace-sidebar-header [data-slot="button"],
+  [data-slot="sidebar-group-header"] [data-slot="button"],
   .workspace-screen-header [data-slot="toolbar"] [data-slot="button"] {
     min-block-size: 2.75rem;
     min-inline-size: 2.75rem;
@@ -2418,7 +2474,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   margin-inline: 0.875rem;
 }
 
-.calendar-nav-header,
 .calendar-actions {
   display: flex;
   align-items: center;
@@ -2426,50 +2481,16 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   gap: 0.5rem;
 }
 
-.calendar-nav-header {
-  justify-content: space-between;
-}
-
-.calendar-nav-header {
-  margin-block-end: 0.5rem;
-}
-
-.calendar-nav-header h2,
 .calendar p,
 .calendar-event-popover :is(h2, p) {
   margin: 0;
 }
 
-.calendar-nav-header h2 {
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.calendar-nav-row {
-  display: grid;
-  align-items: center;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.25rem;
-}
-
-.calendar-nav-destination,
 .calendar-colour-field {
+  display: flex;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
-}
-
-.calendar-nav-destination {
-  display: grid;
-  grid-template-columns: 1rem minmax(0, 1fr);
-}
-
-.calendar-colour-field {
-  display: flex;
-}
-
-.calendar-nav-destination > :is(svg, .calendar-nav-swatch) {
-  justify-self: center;
 }
 
 .calendar-nav-swatch {
@@ -2478,12 +2499,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 50%;
-}
-
-.calendar-nav-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .calendar-import-preview,
@@ -2537,10 +2552,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   max-height: 12rem;
   overflow: auto;
   padding-inline-start: 1.25rem;
-}
-
-.calendar-picker {
-  margin-block-end: 1rem;
 }
 
 [data-calendar-toolbar] > [data-slot="toolbar"] {

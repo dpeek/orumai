@@ -1,5 +1,6 @@
 import {
   alert,
+  buildingIconPaths,
   button,
   editIconPaths,
   empty,
@@ -8,6 +9,7 @@ import {
   itemGroup,
   navigationLinks,
   outlineIcon,
+  peopleIconPaths,
   Sheet,
   spinner,
   trashIconPaths,
@@ -16,7 +18,6 @@ import { Effect } from "effect";
 import { Submodel } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
-import { contactsIconPaths } from "./navigation.ts";
 import {
   contactsListPath,
   contactPath,
@@ -41,6 +42,7 @@ import {
   toContactActionMessage,
 } from "./people.ts";
 import {
+  type ScreenSwitcherInputs,
   screenHeader,
   screenHeaderBack,
   isWorkspaceSplit,
@@ -65,6 +67,10 @@ const directoryNavigation = (
       destinations: (["person", "company"] as const).map((kind) => ({
         href: contactsListPath(kind),
         label: sectionLabels[kind],
+        icon: outlineIcon(
+          h,
+          kind === "person" ? peopleIconPaths : buildingIconPaths,
+        ),
         current: kind === section,
       })),
     },
@@ -218,7 +224,7 @@ const listView = (
                   empty(
                     {
                       title: `No ${labelLower} yet.`,
-                      icon: outlineIcon(h, contactsIconPaths),
+                      icon: outlineIcon(h, peopleIconPaths),
                     },
                     h,
                   ),
@@ -342,8 +348,8 @@ const detailView = (
 export const view = Submodel.defineView<
   Directory,
   DirectoryMessage,
-  { section: ContactKind }
->((directory, { section }, h) => {
+  ScreenSwitcherInputs & { section: ContactKind }
+>((directory, { section, screenSwitcher }, h) => {
   const { selected, folderSheet, layout } = directory;
   const split = isWorkspaceSplit(directory.layout);
   const listVisible = isDirectoryListVisible(directory);
@@ -364,6 +370,7 @@ export const view = Submodel.defineView<
       attributes: [h.Key("people-workspace"), h.OnMount(WatchWorkspaceWidth())],
       header: screenHeader(
         {
+          screenSwitcher,
           title:
             !listVisible && person
               ? displayName(person)
@@ -423,7 +430,7 @@ export const view = Submodel.defineView<
           )
         : h.empty,
       sidebar: {
-        title: "Contacts",
+        switcher: screenSwitcher,
         content: directoryNavigation(currentSection, h),
       },
       list: listView(directory, currentSection, listVisible ? feedback : [], h),

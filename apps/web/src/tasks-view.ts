@@ -10,6 +10,8 @@ import {
   linkIconPaths,
   MultiCombobox,
   navigationLinks,
+  sidebarGroup,
+  userCheckIconPaths,
   outlineIcon,
   Sheet,
   skeleton,
@@ -83,6 +85,7 @@ import {
 } from "./tasks.ts";
 import { filterChoice, filterMenu } from "./filter-menu.ts";
 import {
+  type ScreenSwitcherInputs,
   screenHeader,
   screenHeaderBack,
   isWorkspaceSplit,
@@ -1059,16 +1062,6 @@ export const detailView = Submodel.defineView<Model, Message, ViewInputs>(
       : h.empty,
 );
 
-const taskNavigationHeading = (
-  title: string,
-  action: Html,
-  h: HtmlBuilder<Message>,
-) =>
-  h.div(
-    [h.Class("task-navigation-section-header")],
-    [h.h2([h.Class("task-navigation-heading")], [title]), action],
-  );
-
 const taskNavigation = (
   model: Model,
   surface: Views.Surface,
@@ -1081,26 +1074,44 @@ const taskNavigation = (
       destinations: TaskList.literals.map((list) => ({
         href: taskListPath(list),
         label: taskListLabels[list],
+        icon: outlineIcon(
+          h,
+          list === "mine" ? userCheckIconPaths : taskIconPaths,
+        ),
         current:
           model.viewId === null &&
           model.projectId === null &&
           list === model.list,
       })),
       additionalContent: h.div(
-        [],
+        [h.Class("workspace-sidebar-groups")],
         [
-          taskNavigationHeading(
-            "Saved views",
-            createTaskViewButton(model.savedViews, surface, h),
+          sidebarGroup(
+            {
+              label: "Saved views",
+              action: createTaskViewButton(model.savedViews, surface, h),
+              content: savedTaskViewItems(
+                model.savedViews,
+                model.viewId,
+                surface,
+                h,
+              ),
+            },
             h,
           ),
-          savedTaskViewItems(model.savedViews, model.viewId, surface, h),
-          taskNavigationHeading(
-            "Projects",
-            createProjectButton(model.projects, h),
+          sidebarGroup(
+            {
+              label: "Projects",
+              action: createProjectButton(model.projects, h),
+              content: projectNavigation(
+                model.projects,
+                model.projectId,
+                surface,
+                h,
+              ),
+            },
             h,
           ),
-          projectNavigation(model.projects, model.projectId, surface, h),
         ],
       ),
     },
@@ -1139,9 +1150,10 @@ const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
 
 export const view = Submodel.defineView(function tasksView(
   model: Model,
-  viewInputs: ViewInputs,
+  viewInputs: ViewInputs & ScreenSwitcherInputs,
   h: HtmlBuilder<Message>,
 ) {
+  const { screenSwitcher } = viewInputs;
   const tags = sortedTags(model);
   const { selectedId, folderSheet, list, savedViews } = model;
   const split = isWorkspaceSplit(model.layout);
@@ -1168,6 +1180,7 @@ export const view = Submodel.defineView(function tasksView(
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
+          screenSwitcher,
           title: listVisible ? label : undefined,
           navigation: [
             ...(!listVisible
@@ -1197,7 +1210,7 @@ export const view = Submodel.defineView(function tasksView(
               ],
             ),
           ],
-          controls:
+          viewControls:
             listVisible &&
             (model.viewId === null || selectedView(model)) &&
             (model.projectId === null || selectedProject(model))
@@ -1206,7 +1219,7 @@ export const view = Submodel.defineView(function tasksView(
                   taskSort(model, h),
                   ...taskViewSaveActions(model, h),
                 ]
-              : [],
+              : undefined,
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : [deleteAction]),
@@ -1246,7 +1259,7 @@ export const view = Submodel.defineView(function tasksView(
           )
         : h.empty,
       sidebar: {
-        title: "Tasks",
+        switcher: screenSwitcher,
         content: taskNavigation(model, "sidebar", h),
       },
       list: taskList(model, tags, viewInputs, h),

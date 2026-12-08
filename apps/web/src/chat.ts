@@ -12,6 +12,7 @@ import {
   kbd,
   message,
   navigationLinks,
+  sidebarGroup,
   outlineIcon,
   plusIcon,
   spinnerIcon,
@@ -42,7 +43,11 @@ import {
   newChatDirectMessage,
 } from "./chat-contract.ts";
 import { profileInitials } from "./people.ts";
-import { screenHeader } from "./workspace.ts";
+import {
+  screenHeader,
+  workspaceSidebarHeader,
+  type ScreenSwitcherInputs,
+} from "./workspace.ts";
 
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
 const CreateMenuLocation = Schema.Literals(["sidebar", "detail"]);
@@ -605,7 +610,7 @@ const peerLabel = (peer: { name: string | null; email: string | null }) =>
 
 const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
   h.div(
-    [h.Class("chat-conversations")],
+    [h.Class("chat-conversations workspace-sidebar-groups")],
     [
       model.id === null ? loadFeedback(model.loadError, h) : h.empty,
       (model.channels === null || model.directMessages === null) &&
@@ -636,21 +641,21 @@ const conversationsView = (model: Model, h: HtmlBuilder<Message>) =>
         },
       ].map(({ label, destinations }) =>
         destinations
-          ? h.section(
-              [h.Class("chat-conversation-list"), h.Key(label)],
+          ? h.div(
+              [h.Key(label), h.Class("chat-conversation-list")],
               [
-                h.h2([], [label]),
-                destinations.length
-                  ? navigationLinks(
-                      {
-                        label,
-                        variant: "sidebar",
-                        truncateLabels: true,
-                        destinations,
-                      },
-                      h,
-                    )
-                  : h.empty,
+                sidebarGroup(
+                  {
+                    label,
+                    content: destinations.length
+                      ? navigationLinks(
+                          { label, variant: "sidebar", destinations },
+                          h,
+                        )
+                      : h.empty,
+                  },
+                  h,
+                ),
               ],
             )
           : h.empty,
@@ -932,8 +937,10 @@ const createConversationMenu = (
     h,
   );
 
-export const view = Submodel.defineView<Model, Message, { accountId: string }>(
-  (model, { accountId }, h) => {
+type ViewInputs = ScreenSwitcherInputs & { accountId: string };
+
+export const view = Submodel.defineView<Model, Message, ViewInputs>(
+  (model, { accountId, screenSwitcher }, h) => {
     const channel = model.channels?.find(({ id }) => id === model.id);
     const peer =
       model.id === newChatDirectMessage
@@ -952,20 +959,16 @@ export const view = Submodel.defineView<Model, Message, { accountId: string }>(
         h.DataAttribute("conversation-open", String(model.id !== null)),
       ],
       [
-        screenHeader(
-          {
-            title: "Chat",
-            className: "chat-title",
-            endControls: [createConversationMenu(model, "sidebar", h)],
-          },
-          h,
-        ),
+        workspaceSidebarHeader(screenSwitcher, h, [
+          createConversationMenu(model, "sidebar", h),
+        ]),
         conversationsView(model, h),
         screenHeader(
           {
             pane: "detail",
             title,
             className: "chat-channel-title",
+            screenSwitcher,
             controls:
               channel?.role === "owner"
                 ? [

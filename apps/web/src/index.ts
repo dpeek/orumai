@@ -18,6 +18,7 @@ import {
   mailIconPaths,
   nativeSelect,
   outlineIcon,
+  peopleIconPaths,
   plusIcon,
   Sheet,
   spinner,
@@ -132,6 +133,7 @@ import {
   isWorkspaceSplit,
   screenHeader,
   screenHeaderBack,
+  type ScreenSwitcherSlot,
   workspace,
   workspaceDrawerMedia,
   workspaceLayoutButton,
@@ -898,7 +900,7 @@ const creationItems = [
   {
     value: "contact",
     label: "Contact",
-    iconPaths: AppNavigation.contactsIconPaths,
+    iconPaths: peopleIconPaths,
   },
   {
     value: "upload",
@@ -1010,6 +1012,11 @@ const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
 const closeNavigationOverflow = (model: Model) =>
   model.navigation.overflow.isOpen
     ? foldNavigation(model, AppNavigation.closeOverflow())
+    : { model };
+
+const closeScreenSwitcher = (model: Model) =>
+  model.navigation.switcher.isOpen
+    ? foldNavigation(model, AppNavigation.closeSwitcher())
     : { model };
 
 const isEditable = (target: EventTarget | null) =>
@@ -1587,6 +1594,7 @@ const update = (
       ) {
         const from = Update.combine(model, [
           closeNavigationOverflow,
+          closeScreenSwitcher,
           closeFolderSheet,
         ]);
         if (href === window.location.href) return from;
@@ -1615,6 +1623,7 @@ const update = (
             ? foldTasks(next, Tasks.Message.LeftTaskView())
             : { model: next },
         closeNavigationOverflow,
+        closeScreenSwitcher,
         closeFolderSheet,
         (next) =>
           (next.page === "files" || showsHomeSource(next, "documents")) &&
@@ -2650,7 +2659,11 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
   ];
 };
 
-const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
+const settingsView = (
+  model: Model,
+  screenSwitcher: ScreenSwitcherSlot,
+  h: HtmlBuilder<Message>,
+) => {
   const owner = isOwner(model);
   const requestedSection = model.settingsSection ?? "account";
   const section = canAccessSettings(requestedSection, owner)
@@ -2718,6 +2731,7 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
+          screenSwitcher,
           title:
             (!usersListVisible && user?.email) || settingsSectionLabel(section),
           navigation: [
@@ -2804,7 +2818,7 @@ const settingsView = (model: Model, h: HtmlBuilder<Message>) => {
         h,
       ),
       detailHeader: split ? screenHeader({ pane: "detail" }, h) : h.empty,
-      sidebar: { title: "Settings", content: navigation },
+      sidebar: { switcher: screenSwitcher, content: navigation },
       hasSelection: Boolean(users?.selectedId),
       list: users
         ? h.submodel({
@@ -2901,6 +2915,22 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   }[model.page];
   const menu = model.creationMenu;
   const editor = creationEditor(model);
+  const compactSwitcher =
+    model.page === "chat"
+      ? model.navigation.mobile && model.chat.id !== null
+      : model.navigation.drawer;
+  const screenSwitcher: ScreenSwitcherSlot = (placement) =>
+    (placement === "compact") === compactSwitcher
+      ? AppNavigation.screenSwitcherView(
+          model.page,
+          model.navigation.switcher,
+          isOwner(model),
+          canReadMail(model),
+          (message) =>
+            toNavigationMessage(AppNavigation.toSwitcherMessage(message)),
+          h,
+        )
+      : h.empty;
   return {
     title: `${title} · ${appName}`,
     body: h.div(
@@ -2945,6 +2975,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   model: model.links,
                   viewInputs: {
                     disabled: model.pending,
+                    screenSwitcher,
                   },
                   toParentMessage: toLinksMessage,
                 }),
@@ -2954,6 +2985,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: Inbox.view,
                   model: model.inbox,
                   viewInputs: {
+                    screenSwitcher,
                     mailboxes: model.sharedMailboxes,
                     mailboxesError: "",
                   },
@@ -2964,6 +2996,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   slotId: "calendar",
                   view: Calendar.view,
                   model: model.calendar,
+                  viewInputs: { screenSwitcher },
                   toParentMessage: toCalendarMessage,
                 }),
               chat: () =>
@@ -2971,7 +3004,10 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   slotId: "chat",
                   view: Chat.view,
                   model: model.chat,
-                  viewInputs: { accountId: model.account?.id ?? "" },
+                  viewInputs: {
+                    accountId: model.account?.id ?? "",
+                    screenSwitcher,
+                  },
                   toParentMessage: toChatMessage,
                 }),
               tasks: () =>
@@ -2980,6 +3016,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: tasksView,
                   model: model.tasks,
                   viewInputs: {
+                    screenSwitcher,
                     owner: model.people.self,
                     ownerEmail: model.account?.email ?? "",
                   },
@@ -2990,6 +3027,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   slotId: "files",
                   view: filesView,
                   model: model.files,
+                  viewInputs: { screenSwitcher },
                   toParentMessage: toFilesMessage,
                 }),
               vault: () =>
@@ -2997,7 +3035,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   slotId: "vault-setup",
                   view: VaultSetup.view,
                   model: model.vaultSetup,
-                  viewInputs: { autoLock: model.vaultAutoLock },
+                  viewInputs: { autoLock: model.vaultAutoLock, screenSwitcher },
                   toParentMessage: toVaultSetupMessage,
                 }),
               contacts: () =>
@@ -3006,11 +3044,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   view: PeopleDirectory.view,
                   model: model.people.directory,
                   viewInputs: {
+                    screenSwitcher,
                     section: model.peopleRoute?.section ?? "person",
                   },
                   toParentMessage: toPeopleMessage,
                 }),
-              settings: () => settingsView(model, h),
+              settings: () => settingsView(model, screenSwitcher, h),
             }[model.page](),
             error,
           ],

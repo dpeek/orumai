@@ -4,6 +4,7 @@ import {
   DropdownMenu,
   outlineIcon,
   plusIcon,
+  Popover,
   Sheet,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
@@ -11,6 +12,7 @@ import { Command, Port, Runtime, Subscription, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
+import { screenSwitcherView, updateScreenSwitcher } from "./navigation.ts";
 import {
   ItemType,
   itemTypes,
@@ -19,6 +21,7 @@ import {
 import { vaultItemPaths } from "./vault-item-icon.ts";
 import {
   screenHeader,
+  type ScreenSwitcherSlot,
   workspaceDrawerMedia,
   WorkspaceLayout,
   workspaceLayoutButton,
@@ -40,12 +43,16 @@ const Model = Schema.Struct({
   state: HeaderState,
   menu: DropdownMenu.Model,
   filters: Sheet.Model,
+  switcher: Popover.Model,
+  drawer: Schema.Boolean,
 });
 type Model = typeof Model.Type;
 const Message = defineMessageUnion({
   Changed: { state: HeaderState },
   Menu: { message: DropdownMenu.Message },
   Filters: { message: Sheet.Message },
+  Switcher: { message: Popover.Message },
+  ChangedViewport: { drawer: Schema.Boolean },
   Back: {},
   ToggledSplitView: {},
   Completed: {},
@@ -56,6 +63,7 @@ const ports = {
   inbound: {
     header: Port.inbound(HeaderState),
     closeFilters: Port.inbound(Schema.Null),
+    viewport: Port.inbound(Schema.Boolean),
   },
   outbound: {
     newItem: Port.outbound(ItemType),
@@ -67,12 +75,17 @@ const toMenu = (message: typeof DropdownMenu.Message.Type) =>
   Message.Menu({ message });
 const toFilters = (message: typeof Sheet.Message.Type) =>
   Message.Filters({ message });
+const toSwitcher = (message: typeof Popover.Message.Type) =>
+  Message.Switcher({ message });
 const subscriptions = Subscription.make<Model, Message>()(() => ({
   header: Port.subscriptionEntry(ports.inbound.header, (state) =>
     Message.Changed({ state }),
   ),
   closeFilters: Port.subscriptionEntry(ports.inbound.closeFilters, () =>
     toFilters(Sheet.Message.RequestedClose()),
+  ),
+  viewport: Port.subscriptionEntry(ports.inbound.viewport, (drawer) =>
+    Message.ChangedViewport({ drawer }),
   ),
 }));
 
@@ -120,6 +133,13 @@ const foldFilters = Update.foldChild({
   toParentMessage: toFilters,
   foldOutMessage: () => (model) => ({ model }),
 });
+const foldSwitcher = Update.foldChild({
+  update: updateScreenSwitcher,
+  read: (model: Model) => Option.some(model.switcher),
+  write: (model, switcher) => ({ ...model, switcher }),
+  toParentMessage: toSwitcher,
+  foldOutMessage: () => (model) => ({ model }),
+});
 const update = (
   model: Model,
   message: Message,
@@ -128,6 +148,9 @@ const update = (
     Changed: ({ state }) => ({ model: { ...model, state } }),
     Menu: ({ message }) => foldMenu(model, message),
     Filters: ({ message }) => foldFilters(model, message),
+    Switcher: ({ message }) => foldSwitcher(model, message),
+    ChangedViewport: ({ drawer }) =>
+      foldSwitcher({ ...model, drawer }, Popover.Message.RequestedClose()),
     Back: () => ({ model, commands: [Back({})] }),
     ToggledSplitView: () => ({ model, commands: [ToggleSplitView({})] }),
     Completed: () => ({ model }),
@@ -153,7 +176,14 @@ export const mountVaultWorkspaceHeader = (
         () => Effect.sync(() => sidebar.append(navigation)),
       ).pipe(Effect.as(Message.Completed())),
   });
-  const view = ({ state, menu, filters }: Model, h: HtmlBuilder<Message>) => {
+  const view = (
+    { state, menu, filters, switcher, drawer }: Model,
+    h: HtmlBuilder<Message>,
+  ) => {
+    const screenSwitcher: ScreenSwitcherSlot = (placement) =>
+      (placement === "compact") === drawer
+        ? screenSwitcherView("vault", switcher, true, true, toSwitcher, h)
+        : h.empty;
     const split = state.layout?.wide && state.layout.split;
     const back = state.showBack
       ? button(
@@ -171,9 +201,12 @@ export const mountVaultWorkspaceHeader = (
     return h.div(
       [h.Class("vault-header-mount")],
       [
+        workspaceSidebarHeader(screenSwitcher, h),
         screenHeader(
           {
             title: state.title,
+            titleIsScreenName: state.title === "Vault",
+            screenSwitcher,
             navigation: [
               ...(split ? [] : [back]),
               ...(state.showFilters
@@ -238,7 +271,6 @@ export const mountVaultWorkspaceHeader = (
         split
           ? screenHeader({ pane: "detail", endControls: [back] }, h)
           : h.empty,
-        workspaceSidebarHeader("Vault", h),
         Sheet.sheet(
           {
             model: filters,
@@ -270,6 +302,8 @@ export const mountVaultWorkspaceHeader = (
           },
           menu: DropdownMenu.init({ id: "vault-new-item" }),
           filters: Sheet.init({ id: "vault-filters" }),
+          switcher: Popover.init({ id: "vault-screen-switcher" }),
+          drawer: matchMedia(workspaceDrawerMedia).matches,
         },
       }),
       view,
@@ -283,6 +317,7 @@ export const mountVaultWorkspaceHeader = (
   const splitMedia = matchMedia(workspaceSplitMedia);
   const closeFilters = () => handle.ports.closeFilters.send(null);
   const updateViewport = (event: MediaQueryListEvent) => {
+    handle.ports.viewport.send(event.matches);
     if (!event.matches) closeFilters();
   };
   const updateWidth = ({ matches }: MediaQueryListEvent) =>

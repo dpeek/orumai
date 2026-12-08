@@ -34,7 +34,12 @@ import {
 } from "./links-sync-contract.ts";
 import { Notification } from "./notifications.ts";
 import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
-import { screenHeader, workspace, workspaceListSkeleton } from "./workspace.ts";
+import {
+  type ScreenSwitcherInputs,
+  screenHeader,
+  workspace,
+  workspaceListSkeleton,
+} from "./workspace.ts";
 
 export const creationUrlId = "create-link-url";
 const creationErrorId = `${creationUrlId}-error`;
@@ -763,10 +768,10 @@ const savedLinksList = (
   );
 };
 
-type ViewInputs = { disabled: boolean };
+type ViewInputs = ScreenSwitcherInputs & { disabled: boolean };
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { disabled }, h) =>
+  (model, { disabled, screenSwitcher }, h) =>
     workspace(
       {
         className: "links-workspace",
@@ -774,6 +779,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
         attributes: [h.OnUnmount(Message.UnmountedLinks())],
         header: screenHeader(
           {
+            screenSwitcher,
             title: allLinksLabel,
             feedback: [
               h.p(
@@ -785,7 +791,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
           h,
         ),
         sidebar: {
-          title: "Links",
+          switcher: screenSwitcher,
           content: navigationLinks(
             {
               label: "Links navigation",

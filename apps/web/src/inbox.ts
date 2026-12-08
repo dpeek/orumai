@@ -125,6 +125,7 @@ import {
 } from "./people-contract.ts";
 import { mailAvatar } from "./mail-avatar.ts";
 import {
+  type ScreenSwitcherInputs,
   isWorkspaceSplit,
   readWorkspaceLayout,
   SaveWorkspaceSplitView,
@@ -4447,12 +4448,14 @@ const folderNavigation = (
                   {
                     href: mailPath,
                     label: "All mailboxes",
+                    icon: mailIcon(h, mailboxIcons.all),
                     current: selectedMailbox() === null,
                   },
                   ...(model.readOnly
                     ? mailboxes.map(({ id, name }) => ({
                         href: mailboxUrl(mailPath, id),
                         label: name,
+                        icon: mailIcon(h, mailboxIcons.inbox),
                         current: selectedMailbox() === id,
                       }))
                     : []),
@@ -4484,7 +4487,7 @@ const folderNavigation = (
     ],
   );
 
-type ViewInputs = {
+type ViewInputs = ScreenSwitcherInputs & {
   mailboxes: readonly Mailbox[] | null;
   mailboxesError: string;
 };
@@ -4510,7 +4513,7 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) =>
 
 const inboxView = (
   snapshot: Model,
-  { mailboxes, mailboxesError }: ViewInputs,
+  { mailboxes, mailboxesError, screenSwitcher }: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
   const model = readerModel(snapshot);
@@ -4548,6 +4551,7 @@ const inboxView = (
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
+          screenSwitcher,
           title: mailbox
             ? `${mailbox.name} · ${mailboxLabels[model.folder]}`
             : mailboxLabels[model.folder],
@@ -4640,7 +4644,7 @@ const inboxView = (
           )
         : h.empty,
       sidebar: {
-        title: "Mail",
+        switcher: screenSwitcher,
         content: folderNavigation(model, mailboxes, h),
       },
       list:

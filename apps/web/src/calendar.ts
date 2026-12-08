@@ -18,6 +18,8 @@ import {
   Popover,
   Sheet,
   sidebarClassNames,
+  sidebarGroup,
+  sidebarLabel,
   sidebarItemClassName,
   textarea,
 } from "@orumai/ui";
@@ -63,7 +65,12 @@ import {
   slotMinutes,
 } from "./calendar-timeline.ts";
 import { settingsSectionPath } from "./settings-route.ts";
-import { screenHeader, workspace, workspaceDrawerMedia } from "./workspace.ts";
+import {
+  type ScreenSwitcherInputs,
+  screenHeader,
+  workspace,
+  workspaceDrawerMedia,
+} from "./workspace.ts";
 
 const Surface = Schema.Literals(["sidebar", "sheet"]);
 const MenuTarget = Schema.Struct({
@@ -1519,28 +1526,76 @@ const calendarNavigation = (
         ...(current ? [h.AriaCurrent("page")] : []),
       ],
       [
-        h.span(
-          [h.Class("calendar-nav-destination")],
-          [
-            color
+        sidebarLabel(
+          {
+            label,
+            icon: color
               ? h.span(
                   [
                     h.Class("calendar-nav-swatch"),
                     h.Style({ backgroundColor: color }),
-                    h.AriaHidden(true),
                   ],
                   [],
                 )
               : outlineIcon(h, calendarIconPaths),
-            h.span([h.Class("calendar-nav-label"), h.Title(label)], [label]),
-          ],
+          },
+          h,
         ),
       ],
     );
   };
 
+  const calendars = h.ul(
+    [h.Class(sidebarClassNames.list), h.Role("list")],
+    [
+      h.li([h.Key("all")], [navigationLink(null, allCalendars)]),
+      ...calendarChoices(model).map((calendar) => {
+        const target = { calendarId: calendar.id, surface };
+        return h.li(
+          [h.Key(calendar.id), h.Class(sidebarClassNames.rowWithAction)],
+          [
+            navigationLink(calendar.id, calendar.name, calendar.color),
+            menu.view(
+              {
+                model: menuModel(model, target),
+                label: `Actions for ${calendar.name}`,
+                trigger: ellipsisIcon(h),
+                disabled: workspaceBusy(model),
+                toParentMessage: (message) =>
+                  Message.GotMenuMessage({ target, message }),
+                items: [
+                  {
+                    action: "edit",
+                    label: "Edit",
+                    icon: outlineIcon(h, [
+                      "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
+                    ]),
+                  },
+                  {
+                    action: "import",
+                    label: "Import",
+                    icon: outlineIcon(h, [
+                      "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
+                    ]),
+                  },
+                  {
+                    action: "export",
+                    label: "Export",
+                    icon: outlineIcon(h, [
+                      "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
+                    ]),
+                  },
+                ],
+              },
+              h,
+            ),
+          ],
+        );
+      }),
+    ],
+  );
   return h.nav(
-    [h.AriaLabel("Calendar navigation")],
+    [h.AriaLabel("Calendar navigation"), h.Class("workspace-sidebar-groups")],
     [
       CalendarPicker.view(
         {
@@ -1555,63 +1610,16 @@ const calendarNavigation = (
         },
         h,
       ),
-      ...(surface === "sidebar"
-        ? [
-            h.div(
-              [h.Class("calendar-nav-header")],
-              [h.h2([], ["Calendars"]), newCalendarButton(model, surface, h)],
-            ),
-          ]
-        : []),
-      h.ul(
-        [h.Class(sidebarClassNames.list)],
-        [
-          h.li([h.Key("all")], [navigationLink(null, allCalendars)]),
-          ...calendarChoices(model).map((calendar) => {
-            const target = { calendarId: calendar.id, surface };
-            return h.li(
-              [h.Key(calendar.id), h.Class("calendar-nav-row")],
-              [
-                navigationLink(calendar.id, calendar.name, calendar.color),
-                menu.view(
-                  {
-                    model: menuModel(model, target),
-                    label: `Actions for ${calendar.name}`,
-                    trigger: ellipsisIcon(h),
-                    disabled: workspaceBusy(model),
-                    toParentMessage: (message) =>
-                      Message.GotMenuMessage({ target, message }),
-                    items: [
-                      {
-                        action: "edit",
-                        label: "Edit",
-                        icon: outlineIcon(h, [
-                          "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                        ]),
-                      },
-                      {
-                        action: "import",
-                        label: "Import",
-                        icon: outlineIcon(h, [
-                          "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
-                        ]),
-                      },
-                      {
-                        action: "export",
-                        label: "Export",
-                        icon: outlineIcon(h, [
-                          "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
-                        ]),
-                      },
-                    ],
-                  },
-                  h,
-                ),
-              ],
-            );
-          }),
-        ],
-      ),
+      surface === "sidebar"
+        ? sidebarGroup(
+            {
+              label: "Calendars",
+              content: calendars,
+              action: newCalendarButton(model, surface, h),
+            },
+            h,
+          )
+        : calendars,
     ],
   );
 };
@@ -2625,7 +2633,11 @@ const schedule = (
   );
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
+export const view = Submodel.defineView(function calendarView(
+  model: Model,
+  { screenSwitcher }: ScreenSwitcherInputs,
+  h: H,
+) {
   const current = calendarTimelinePoint(model.now, model.zone);
   const start = model.view === "day" ? model.date : weekStart(model.date);
   const days =
@@ -2694,7 +2706,11 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
           ]
         : []),
       alert(
-        { message: model.notice, severity: "success", announcement: "status" },
+        {
+          message: model.notice,
+          severity: "success",
+          announcement: "status",
+        },
         h,
       ),
       alert(
@@ -2730,6 +2746,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
       className: "workspace-stacked calendar-workspace",
       header: screenHeader(
         {
+          screenSwitcher,
           title:
             model.visible === null
               ? allCalendars
@@ -2770,7 +2787,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         h,
       ),
       sidebar: {
-        title: "Calendar",
+        switcher: screenSwitcher,
         content: calendarNavigation(model, "sidebar", h),
       },
       list,

@@ -11,6 +11,7 @@ import {
   messageCircleIconPaths,
   navigationLinks,
   outlineIcon,
+  peopleIconPaths,
   plusIcon,
   Popover,
   taskIconPaths,
@@ -32,12 +33,8 @@ import { contactsPath } from "./people-contract.ts";
 import { searchPath } from "./search-contract.ts";
 import { settingsPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
+import { workspaceDrawerMedia } from "./workspace.ts";
 import { Page } from "./workspace-route.ts";
-
-export const contactsIconPaths = [
-  "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87",
-  "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm3-3.87a4 4 0 0 1 0 7.75",
-] as const;
 
 const mainDestinations = [
   {
@@ -86,7 +83,7 @@ const mainDestinations = [
     page: "contacts",
     href: contactsPath,
     label: "Contacts",
-    paths: contactsIconPaths,
+    paths: peopleIconPaths,
   },
 ] as const;
 
@@ -148,6 +145,22 @@ export const pilotPages = new Set<Page>([
   "files",
   "settings",
 ]);
+const canAccessDestination = (
+  page: Page,
+  isOwner: boolean,
+  canReadMail: boolean,
+) => isOwner || pilotPages.has(page) || (page === "mail" && canReadMail);
+
+export const screenSwitcherDestinations = (
+  currentPage: Page,
+  isOwner: boolean,
+  canReadMail: boolean,
+) =>
+  desktopDestinations.filter(
+    ({ page }) =>
+      page !== currentPage && canAccessDestination(page, isOwner, canReadMail),
+  );
+
 const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
 export const canCreate = (
   action: string,
@@ -165,13 +178,16 @@ export const creationShortcut = "C";
 
 export const Model = Schema.Struct({
   mobile: Schema.Boolean,
+  drawer: Schema.Boolean,
   tooltips: Schema.Record(TooltipTarget, Tooltip.Model),
   overflow: Popover.Model,
+  switcher: Popover.Model,
 });
 type Model = typeof Model.Type;
 
 export const init = (): Model => ({
   mobile: matchMedia(mobileNavMedia).matches,
+  drawer: matchMedia(workspaceDrawerMedia).matches,
   tooltips: {
     search: Tooltip.init({ id: "nav-search" }),
     home: Tooltip.init({ id: "nav-home" }),
@@ -187,12 +203,14 @@ export const init = (): Model => ({
     create: Tooltip.init({ id: "nav-create" }),
   },
   overflow: Popover.init({ id: "nav-more" }),
+  switcher: Popover.init({ id: "screen-switcher" }),
 });
 
 export const Message = defineMessageUnion({
-  ChangedLayout: { mobile: Schema.Boolean },
+  ChangedLayout: { mobile: Schema.Boolean, drawer: Schema.Boolean },
   GotTooltipMessage: { target: TooltipTarget, message: Tooltip.Message },
   GotOverflowMessage: { message: Popover.Message },
+  GotSwitcherMessage: { message: Popover.Message },
 });
 type Message = typeof Message.Type;
 
@@ -225,34 +243,116 @@ const foldOverflow = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
+export const toSwitcherMessage = (message: typeof Popover.Message.Type) =>
+  Message.GotSwitcherMessage({ message });
+
+export const closeSwitcher = () =>
+  toSwitcherMessage(Popover.Message.RequestedClose());
+
+export const updateScreenSwitcher = (
+  model: typeof Popover.Model.Type,
+  message: typeof Popover.Message.Type,
+) =>
+  Popover.update(
+    model,
+    // A backdrop press can blur the focused link before its click fires.
+    message._tag === "BlurredPanel"
+      ? Popover.Message.RequestedClose()
+      : message,
+  );
+
+const foldSwitcher = Update.foldChild({
+  update: updateScreenSwitcher,
+  read: (model: Model) => Option.some(model.switcher),
+  write: (model, switcher) => ({ ...model, switcher }),
+  toParentMessage: toSwitcherMessage,
+  foldOutMessage: () => (model) => ({ model }),
+});
+
 export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match(message, {
-    ChangedLayout: ({ mobile }) => {
-      if (model.mobile === mobile) return { model };
-      const next = { ...model, mobile };
-      return mobile
-        ? { model: next }
-        : foldOverflow(next, Popover.Message.RequestedClose());
+    ChangedLayout: ({ mobile, drawer }) => {
+      if (model.mobile === mobile && model.drawer === drawer) return { model };
+      return Update.combine<Model, Message>({ ...model, mobile, drawer }, [
+        (next) =>
+          !mobile && next.overflow.isOpen
+            ? foldOverflow(next, Popover.Message.RequestedClose())
+            : { model: next },
+        (next) =>
+          next.switcher.isOpen
+            ? foldSwitcher(next, Popover.Message.RequestedClose())
+            : { model: next },
+      ]);
     },
     GotTooltipMessage: ({ target, message }) =>
       foldTooltip(model, target, message),
     GotOverflowMessage: ({ message }) => foldOverflow(model, message),
+    GotSwitcherMessage: ({ message }) => foldSwitcher(model, message),
   });
 
 const WatchNavigationLayout = Mount.defineStream("WatchNavigationLayout", {
   messages: [Message.ChangedLayout],
   execute: () => {
-    const media = matchMedia(mobileNavMedia);
-    return Stream.fromEventListener<MediaQueryListEvent>(media, "change").pipe(
-      Stream.map(({ matches }) => matches),
-      Stream.prepend([media.matches]),
-      Stream.map((mobile) => Message.ChangedLayout({ mobile })),
-    );
+    const mobile = matchMedia(mobileNavMedia);
+    const drawer = matchMedia(workspaceDrawerMedia);
+    const layout = () =>
+      Message.ChangedLayout({ mobile: mobile.matches, drawer: drawer.matches });
+    return Stream.merge(
+      Stream.fromEventListener<MediaQueryListEvent>(mobile, "change"),
+      Stream.fromEventListener<MediaQueryListEvent>(drawer, "change"),
+    ).pipe(Stream.map(layout), Stream.prepend([layout()]));
   },
 });
+
+export const screenSwitcherView = <ParentMessage>(
+  page: Page,
+  model: typeof Popover.Model.Type,
+  isOwner: boolean,
+  canReadMail: boolean,
+  toParentMessage: (message: typeof Popover.Message.Type) => ParentMessage,
+  h: HtmlBuilder<ParentMessage>,
+) => {
+  const current = desktopDestinations.find(
+    (destination) => destination.page === page,
+  )!;
+  return Popover.view(
+    {
+      model,
+      label: "Switch screen",
+      triggerLabel: `${current.label}, switch screen`,
+      trigger: h.span(
+        [h.Class("workspace-switcher-label")],
+        [current.label, outlineIcon(h, ["m6 9 6 6 6-6"])],
+      ),
+      triggerButton: { variant: "ghost", size: "sm" },
+      triggerAttributes: [h.DataAttribute("screen-switcher", "")],
+      panelClassName: "workspace-switcher-panel",
+      placement: "bottom-start",
+      focusSelector: '[data-slot="navigation-link"]',
+      content: navigationLinks(
+        {
+          label: "Screens",
+          variant: "sidebar",
+          destinations: screenSwitcherDestinations(
+            page,
+            isOwner,
+            canReadMail,
+          ).map(({ href, label, paths }) => ({
+            href,
+            label,
+            icon: outlineIcon(h, paths),
+          })),
+        },
+        h,
+      ),
+      toParentMessage,
+    },
+    h,
+  );
+};
 
 const overflowNavigation = <ParentMessage>(
   page: Page,
@@ -315,10 +415,7 @@ export const navigationView = <ParentMessage>(
   const [search, ...links] = (
     model.mobile ? mobileDestinations : desktopDestinations
   )
-    .filter(
-      ({ page }) =>
-        isOwner || pilotPages.has(page) || (page === "mail" && canReadMail),
-    )
+    .filter(({ page }) => canAccessDestination(page, isOwner, canReadMail))
     .map((destination) => {
       const count = destination.page === "mail" ? unreadCount : 0;
       const link = Tooltip.tooltip(

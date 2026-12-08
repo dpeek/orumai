@@ -36,6 +36,16 @@ export const taskIconPaths = [
   "m3 16 2 2 4-4m2 3h10",
 ] as const;
 
+export const peopleIconPaths = [
+  "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87",
+  "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm3-3.87a4 4 0 0 1 0 7.75",
+] as const;
+
+export const buildingIconPaths = [
+  "M3 21h18M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16",
+  "M9 7h.01M15 7h.01M9 11h.01M15 11h.01M9 15h.01M15 15h.01M10 21v-3h4v3",
+] as const;
+
 export const cloudIconPaths = [
   "M6 18a4 4 0 1 1 .7-7.94A6 6 0 0 1 18.46 11H19a3.5 3.5 0 0 1 0 7Z",
 ] as const;

@@ -14,6 +14,9 @@ import * as Mount from "foldkit/mount";
 
 export const creationDialogId = "workspace-create-dialog";
 
+export type ScreenSwitcherSlot = (placement: "sidebar" | "compact") => Html;
+export type ScreenSwitcherInputs = { screenSwitcher: ScreenSwitcherSlot };
+
 export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
   h.ul(
     [h.Class("workspace-list-skeleton"), h.AriaHidden(true)],
@@ -28,10 +31,12 @@ export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
 export const screenHeader = <Message>(
   props: {
     title?: string;
+    titleIsScreenName?: boolean;
     pane?: "detail";
     className?: string;
     attributes?: readonly Attribute<Message>[];
     navigation?: readonly Html[];
+    screenSwitcher?: ScreenSwitcherSlot;
     controls?: readonly Html[];
     viewControls?: readonly Html[];
     endControls?: readonly Html[];
@@ -42,7 +47,15 @@ export const screenHeader = <Message>(
   h: HtmlBuilder<Message>,
 ) => {
   const title = props.title
-    ? h.h1([h.Title(props.title)], [props.title])
+    ? h.h1(
+        [
+          h.Title(props.title),
+          ...(props.titleIsScreenName
+            ? [h.DataAttribute("workspace-screen-title", "")]
+            : []),
+        ],
+        [props.title],
+      )
     : h.empty;
   return h.header(
     [
@@ -66,6 +79,7 @@ export const screenHeader = <Message>(
         {
           start: [
             ...(props.navigation ?? []),
+            props.screenSwitcher?.("compact") ?? h.empty,
             title,
             ...(props.controls ?? []),
           ],
@@ -99,13 +113,13 @@ export const screenHeaderBack = <Message>(
   );
 
 export const workspaceSidebarHeader = <Message>(
-  title: string,
+  switcher: ScreenSwitcherSlot,
   h: HtmlBuilder<Message>,
   actions: readonly Html[] = [],
 ): Html =>
   h.div(
     [h.Class("workspace-sidebar-header")],
-    [h.span([h.Class("workspace-sidebar-title")], [title]), ...actions],
+    [switcher("sidebar"), ...actions],
   );
 
 export const workspace = <Message>(
@@ -115,7 +129,11 @@ export const workspace = <Message>(
     layout?: "stacked" | "split";
     header: Html;
     detailHeader?: Html;
-    sidebar?: { title: string; content: Html; actions?: readonly Html[] };
+    sidebar?: {
+      switcher: ScreenSwitcherSlot;
+      content: Html;
+      actions?: readonly Html[];
+    };
     list: Html;
     detail?: Html;
     hasSelection: boolean;
@@ -133,17 +151,19 @@ export const workspace = <Message>(
       ...(props.attributes ?? []),
     ],
     [
-      props.header,
-      props.detailHeader ?? h.empty,
       ...(props.sidebar
         ? [
             workspaceSidebarHeader(
-              props.sidebar.title,
+              props.sidebar.switcher,
               h,
               props.sidebar.actions,
             ),
-            h.div([h.Class("workspace-sidebar")], [props.sidebar.content]),
           ]
+        : []),
+      props.header,
+      props.detailHeader ?? h.empty,
+      ...(props.sidebar
+        ? [h.div([h.Class("workspace-sidebar")], [props.sidebar.content])]
         : []),
       props.list,
       ...(props.detail ? [props.detail] : []),

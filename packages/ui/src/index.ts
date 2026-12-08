@@ -36,6 +36,7 @@ export {
 export { createFileInput, fileInput } from "./file-input.ts";
 export {
   backIcon,
+  buildingIconPaths,
   calendarIconPaths,
   chatIconPaths,
   circleCheckIconPaths,
@@ -55,6 +56,7 @@ export {
   messageCircleIconPaths,
   noiseIconPath,
   outlineIcon,
+  peopleIconPaths,
   plusIcon,
   signalHighIconPaths,
   signalLowIconPaths,
@@ -81,6 +83,8 @@ export { createNativeSelect, nativeSelect } from "./native-select.ts";
 export {
   navigationLinks,
   sidebarClassNames,
+  sidebarGroup,
+  sidebarLabel,
   sidebarItemClassName,
   unreadBadge,
 } from "./navigation.ts";

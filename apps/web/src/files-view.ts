@@ -69,6 +69,7 @@ import { markdownEditor } from "./markdown-editor-contract.ts";
 import { changed, uploading } from "./file-document-edits.ts";
 import { tagProperty } from "./tag-picker-view.ts";
 import {
+  type ScreenSwitcherInputs,
   screenHeader,
   screenHeaderBack,
   isWorkspaceSplit,
@@ -1138,7 +1139,11 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) =>
   ),
 );
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
+export const view = Submodel.defineView(function filesView(
+  model: Model,
+  { screenSwitcher }: ScreenSwitcherInputs,
+  h: HtmlBuilder<Message>,
+) {
   const tags = sortedTags(model);
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
@@ -1159,6 +1164,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
+          screenSwitcher,
           title: listVisible ? allFilesLabel : undefined,
           navigation: !listVisible
             ? [
@@ -1168,7 +1174,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
                 ),
               ]
             : [],
-          controls: listVisible
+          viewControls: listVisible
             ? [
                 input<Message>(
                   [
@@ -1182,7 +1188,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
                 ),
                 fileFilters(model, tags, h),
               ]
-            : [],
+            : undefined,
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : detailActions),
@@ -1202,7 +1208,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         ? screenHeader({ pane: "detail", endControls: detailActions }, h)
         : h.empty,
       sidebar: {
-        title: "Files",
+        switcher: screenSwitcher,
         content: navigationLinks(
           {
             label: "Files navigation",

@@ -212,7 +212,15 @@ const filterOption = (
   button.dataset.slot = "navigation-link";
   const content = create("span");
   content.className = sidebarClassNames.label;
-  content.append(icon, label);
+  const leading = create("span");
+  leading.className = sidebarClassNames.icon;
+  leading.setAttribute("aria-hidden", "true");
+  leading.append(icon);
+  const text = create("span");
+  text.className = sidebarClassNames.text;
+  text.textContent = label;
+  text.title = label;
+  content.append(leading, text);
   button.append(content);
   button.value = value;
   const option = create("li");

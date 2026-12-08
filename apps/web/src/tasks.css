@@ -950,28 +950,6 @@
   }
 }
 
-.task-navigation-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 0.75rem 0 0.25rem;
-  padding-inline-start: var(--list-row-padding-inline);
-}
-
-.task-navigation-heading {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-@media (pointer: coarse) {
-  .task-navigation-section-header > button {
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
-  }
-}
-
 .task-project-form {
   display: grid;
   gap: 0.75rem;
@@ -983,38 +961,9 @@
   font-size: 0.8125rem;
 }
 
-.task-saved-view {
-  position: relative;
-}
-
-.task-saved-view > a {
-  padding-inline-end: 2.25rem;
-  min-block-size: 2rem;
-}
-
-.task-saved-view-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-saved-view-more {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: 0;
-  translate: 0 -50%;
-}
-
 @media (hover: hover) and (pointer: fine) {
   .task-saved-view:not(:hover, :focus-within):not(:has([aria-expanded="true"]))
     .task-saved-view-more {
     opacity: 0;
-  }
-}
-
-@media (pointer: coarse) {
-  .task-saved-view > a {
-    padding-inline-end: 3rem;
-    min-block-size: 2.75rem;
   }
 }

@@ -36,15 +36,17 @@ const styles = stylex.create({
   },
   sidebarLink: {
     justifyContent: "space-between",
+    minInlineSize: 0,
     boxSizing: "border-box",
     minBlockSize: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
     paddingBlock: listRows.paddingBlock,
     paddingInline: listRows.paddingInline,
     lineHeight: "1.25rem",
     fontWeight: 400,
+    color: controls.foreground,
+    outline: { ":focus-visible": `2px solid ${controls.focus}` },
   },
   sidebarSelected: {
-    color: controls.foreground,
     backgroundColor: {
       default: controls.selected,
       "@media (hover: hover)": { ":hover": controls.selected },
@@ -57,7 +59,41 @@ const styles = stylex.create({
     fontFamily: "inherit",
     textAlign: "start",
     cursor: "pointer",
-    outline: { ":focus-visible": `2px solid ${controls.focus}` },
+  },
+  sidebarLabel: {
+    display: "flex",
+    alignItems: "center",
+    minInlineSize: 0,
+    gap: "0.5rem",
+  },
+  sidebarIcon: {
+    display: "grid",
+    placeItems: "center",
+    flex: "none",
+    inlineSize: "1rem",
+    blockSize: "1rem",
+  },
+  groupHeader: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "0.5rem",
+    minBlockSize: "1.75rem",
+    marginBlockEnd: listRows.gap,
+    paddingInlineStart: listRows.paddingInline,
+  },
+  groupLabel: {
+    margin: 0,
+    color: controls.mutedForeground,
+    fontSize: "0.75rem",
+    fontWeight: 500,
+    lineHeight: "1rem",
+  },
+  rowWithAction: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr) auto",
+    alignItems: "center",
+    gap: listRows.gap,
   },
   iconLabel: { display: "inline-flex", alignItems: "center", gap: "0.5rem" },
   truncatableIconLabel: {
@@ -107,8 +143,60 @@ type Destination = Readonly<{
 
 export const sidebarClassNames = {
   list: stylex.props(styles.menuReset, styles.menu).className ?? "",
-  label: stylex.props(styles.iconLabel).className ?? "",
+  label: stylex.props(styles.sidebarLabel).className ?? "",
+  text: stylex.props(styles.truncatedLabel).className ?? "",
+  icon: stylex.props(styles.sidebarIcon).className ?? "",
+  groupHeader: stylex.props(styles.groupHeader).className ?? "",
+  groupLabel: stylex.props(styles.groupLabel).className ?? "",
+  rowWithAction: stylex.props(styles.rowWithAction).className ?? "",
 };
+
+export const sidebarLabel = <Message>(
+  props: { label: string; icon?: Html },
+  h: HtmlBuilder<Message>,
+) =>
+  h.span(
+    [h.Class(sidebarClassNames.label)],
+    [
+      ...(props.icon
+        ? [
+            h.span(
+              [h.Class(sidebarClassNames.icon), h.AriaHidden(true)],
+              [props.icon],
+            ),
+          ]
+        : []),
+      h.span(
+        [h.Class(sidebarClassNames.text), h.Title(props.label)],
+        [props.label],
+      ),
+    ],
+  );
+
+export const sidebarGroup = <Message>(
+  props: { label: string; content: Html; action?: Html; className?: string },
+  h: HtmlBuilder<Message>,
+) =>
+  h.section(
+    [
+      h.AriaLabel(props.label),
+      h.DataAttribute("slot", "sidebar-group"),
+      ...(props.className ? [h.Class(props.className)] : []),
+    ],
+    [
+      h.div(
+        [
+          h.Class(sidebarClassNames.groupHeader),
+          h.DataAttribute("slot", "sidebar-group-header"),
+        ],
+        [
+          h.h2([h.Class(sidebarClassNames.groupLabel)], [props.label]),
+          props.action ?? h.empty,
+        ],
+      ),
+      props.content,
+    ],
+  );
 
 export const sidebarItemClassName = (current: boolean, asButton = false) =>
   stylex.props(
@@ -163,6 +251,7 @@ export const navigationLinks = <Message>(
     [
       h.ul(
         [
+          h.Role("list"),
           h.Class(
             sidebar
               ? sidebarClassNames.list
@@ -198,12 +287,14 @@ export const navigationLinks = <Message>(
                   ),
                 ],
                 [
-                  icon
-                    ? h.span(
-                        [h.Class(labelClassName ?? "")],
-                        [icon, renderLabel(label)],
-                      )
-                    : renderLabel(label),
+                  sidebar
+                    ? sidebarLabel({ label, icon }, h)
+                    : icon
+                      ? h.span(
+                          [h.Class(labelClassName ?? "")],
+                          [icon, renderLabel(label)],
+                        )
+                      : renderLabel(label),
                   ...(unread ? [unreadBadge(h, unread)] : []),
                 ],
               ),

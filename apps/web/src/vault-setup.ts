@@ -12,7 +12,11 @@ import {
 } from "./vault-setup-contract.ts";
 import { createVaultSetup } from "./vault-crypto.ts";
 import type { VaultAutoLock } from "./vault-session.ts";
-import { screenHeader, workspace } from "./workspace.ts";
+import {
+  type ScreenSwitcherInputs,
+  screenHeader,
+  workspace,
+} from "./workspace.ts";
 
 const formId = "vault-setup";
 const passwordId = "vault-master-password";
@@ -227,8 +231,8 @@ const passwordField = (
 export const view = Submodel.defineView<
   Model,
   Message,
-  { autoLock: VaultAutoLock }
->((model, { autoLock }, h) => {
+  ScreenSwitcherInputs & { autoLock: VaultAutoLock }
+>((model, { autoLock, screenSwitcher }, h) => {
   const error = model.error && !model.error.field ? model.error.message : null;
   if (model.status?.initialized)
     return vaultReader.withMessage(h)([
@@ -296,8 +300,11 @@ export const view = Submodel.defineView<
       className: "vault-workspace",
       layout: "stacked",
       attributes: [h.AriaBusy(model.pending)],
-      header: screenHeader({ title: "Vault" }, h),
-      sidebar: { title: "Vault", content: h.empty },
+      header: screenHeader(
+        { title: "Vault", titleIsScreenName: true, screenSwitcher },
+        h,
+      ),
+      sidebar: { switcher: screenSwitcher, content: h.empty },
       list: h.div(
         [h.Class("workspace-list")],
         [

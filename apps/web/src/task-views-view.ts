@@ -11,6 +11,7 @@ import {
   plusIcon,
   sidebarClassNames,
   sidebarItemClassName,
+  sidebarLabel,
   trashIconPaths,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
@@ -43,7 +44,7 @@ export const taskNavigationRow = <Action extends string>(
   h.li(
     [
       h.Key(id),
-      h.Class("task-saved-view"),
+      h.Class(`task-saved-view ${sidebarClassNames.rowWithAction}`),
       ...ItemActionMenu.rowAttributes(id, toMenu, h),
     ],
     [
@@ -56,7 +57,7 @@ export const taskNavigationRow = <Action extends string>(
           h.Title(name),
           ...(current ? [h.AriaCurrent("true")] : []),
         ],
-        [h.span([h.Class("task-saved-view-name")], [name])],
+        [sidebarLabel({ label: name }, h)],
       ),
       h.div(
         [h.Class("task-saved-view-more")],
