@@ -16,6 +16,7 @@ import { defineMessageUnion } from "foldkit/message";
 import { settingsSectionPath, teamSettingsPath } from "./settings-route.ts";
 import {
   acceptTeamInvitationApi,
+  AddTeamMember,
   CreateTeam,
   RenameTeam,
   teamApi,
@@ -25,6 +26,7 @@ import {
   teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
+  teamMembersApi,
   teamNameLimit,
   teamsApi,
 } from "./teams-contract.ts";
@@ -33,6 +35,7 @@ const Action = defineMessageUnion({
   Create: { name: Schema.String },
   Rename: { teamId: TeamId, name: Schema.String },
   Invite: { teamId: TeamId, email: Schema.String },
+  Add: { teamId: TeamId, email: Schema.String },
   Accept: { invitationId: TeamId },
   Remove: { teamId: TeamId, accountId: Schema.String },
 });
@@ -41,6 +44,10 @@ type Action = typeof Action.Type;
 const ViewData = Schema.Union([TeamList, TeamDetail]);
 const Resource = Schema.NullOr(TeamId);
 const Member = TeamDetail.fields.members.value;
+const MemberEmailError = Schema.Struct({
+  error: Schema.String,
+  suggestAccountInvitation: Schema.Boolean,
+});
 
 export const Model = Schema.Struct({
   teamId: Resource,
@@ -48,7 +55,7 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(TeamId),
   value: Schema.String,
   error: Schema.NullOr(Schema.String),
-  inviteEmailError: Schema.NullOr(Schema.String),
+  memberEmailError: Schema.NullOr(MemberEmailError),
   rename: Schema.NullOr(
     Schema.Struct({
       value: Schema.String,
@@ -67,7 +74,7 @@ export const initial: Model = {
   request: null,
   value: "",
   error: null,
-  inviteEmailError: null,
+  memberEmailError: null,
   rename: null,
   status: null,
   removing: null,
@@ -79,6 +86,7 @@ export const Message = defineMessageUnion({
   Left: {},
   Changed: { value: Schema.String },
   Submitted: {},
+  SubmittedAdd: {},
   RequestedRename: {},
   ChangedName: { value: Schema.String },
   SubmittedName: {},
@@ -91,10 +99,10 @@ export const Message = defineMessageUnion({
   Saved: { request: TeamId, action: Action },
   Failed: { request: TeamId, error: Schema.String, loading: Schema.Boolean },
   RenameFailed: { request: TeamId, error: Schema.String },
-  InviteRecipientUnavailable: {
+  MemberEmailFailed: {
     request: TeamId,
     email: Schema.String,
-    error: Schema.String,
+    ...MemberEmailError.fields,
   },
   Focused: {},
 });
@@ -147,7 +155,7 @@ const save = Command.define("SaveTeamSettings", {
     Message.Saved,
     Message.Failed,
     Message.RenameFailed,
-    Message.InviteRecipientUnavailable,
+    Message.MemberEmailFailed,
   ],
   execute: ({ request, action }) => {
     const failure = (error: string) =>
@@ -165,6 +173,7 @@ const save = Command.define("SaveTeamSettings", {
           "POST",
           { email },
         ],
+        Add: ({ teamId, email }) => [teamMembersApi(teamId), "POST", { email }],
         Accept: ({ invitationId }) => [
           acceptTeamInvitationApi(invitationId),
           "POST",
@@ -187,15 +196,16 @@ const save = Command.define("SaveTeamSettings", {
       const { error, code } = Schema.decodeUnknownSync(responseError)(
         await response.json(),
       );
-      if (
+      const suggestAccountInvitation =
         action._tag === "Invite" &&
         response.status === 404 &&
-        code === teamInviteRecipientUnavailable
-      )
-        return Message.InviteRecipientUnavailable({
+        code === teamInviteRecipientUnavailable;
+      if (action._tag === "Add" || suggestAccountInvitation)
+        return Message.MemberEmailFailed({
           request,
           email: action.email,
           error,
+          suggestAccountInvitation,
         });
       return failure(error);
     }).pipe(Effect.orElseSucceed(() => failure(failed)));
@@ -243,8 +253,10 @@ const submit = (
       ...model,
       request,
       error: null,
-      inviteEmailError:
-        action._tag === "Invite" ? null : model.inviteEmailError,
+      memberEmailError:
+        action._tag === "Invite" || action._tag === "Add"
+          ? null
+          : model.memberEmailError,
       status: null,
     },
     commands: [save({ request, action })],
@@ -255,6 +267,7 @@ const statusFor = {
   Create: "Team created.",
   Rename: "Team renamed.",
   Invite: "Invitation sent.",
+  Add: "Member added.",
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
 } satisfies Record<Action["_tag"], string>;
@@ -278,7 +291,7 @@ export const update = (
         ...model,
         value,
         error: null,
-        inviteEmailError: null,
+        memberEmailError: null,
         status: null,
       },
     }),
@@ -296,6 +309,31 @@ export const update = (
       if (Option.isNone(value))
         return { model: { ...model, error: "Enter a team name." } };
       return submit(model, Action.Create(value.value));
+    },
+    SubmittedAdd: () => {
+      if (model.request || model.removing || detail?.role !== "owner")
+        return { model };
+      if (
+        Option.isNone(
+          Schema.decodeUnknownOption(AddTeamMember)({ email: model.value }),
+        )
+      )
+        return {
+          model: {
+            ...model,
+            error: null,
+            status: null,
+            memberEmailError: {
+              error: "Enter a valid email address.",
+              suggestAccountInvitation: false,
+            },
+          },
+          commands: [focusInvite()],
+        };
+      return submit(
+        model,
+        Action.Add({ teamId: detail.id, email: model.value }),
+      );
     },
     RequestedRename: () =>
       model.request || model.removing || detail?.role !== "owner"
@@ -415,10 +453,11 @@ export const update = (
         rename: model.rename && { ...model.rename, error },
       },
     }),
-    InviteRecipientUnavailable: ({ email, error }) => ({
+    MemberEmailFailed: ({ email, error, suggestAccountInvitation }) => ({
       model: {
         ...model,
-        inviteEmailError: model.value === email ? error : null,
+        memberEmailError:
+          model.value === email ? { error, suggestAccountInvitation } : null,
         request: null,
       },
     }),
@@ -438,7 +477,9 @@ export const update = (
         ...model,
         request: null,
         value:
-          action._tag === "Create" || action._tag === "Invite"
+          action._tag === "Create" ||
+          action._tag === "Invite" ||
+          action._tag === "Add"
             ? ""
             : model.value,
         status: statusFor[action._tag],
@@ -455,62 +496,90 @@ export const update = (
   });
 };
 
-const inviteEmailErrorId = "team-invite-email-error";
+const memberEmailErrorId = "team-member-email-error";
 
 const form = (
   model: Model,
   h: HtmlBuilder<Message>,
-  invite?: { canInviteAccounts: boolean },
+  membership?: { canInviteAccounts: boolean },
 ) => {
-  const error = invite ? model.inviteEmailError : null;
+  const emailError = membership ? model.memberEmailError : null;
+  const submitButton = button(
+    {
+      type: "submit",
+      disabled: model.request !== null,
+      focusableWhenDisabled: true,
+      children: [membership ? "Send invitation" : "Create team"],
+    },
+    h,
+  );
   return h.form(
-    [h.Class("settings-team-form"), h.OnSubmit(Message.Submitted())],
+    [
+      h.Class(
+        membership
+          ? "settings-team-form settings-team-member-form"
+          : "settings-team-form",
+      ),
+      h.OnSubmit(Message.Submitted()),
+    ],
     [
       field(
-        invite ? "Sign-in email" : "Team name",
+        membership ? "Sign-in email" : "Team name",
         input(
           [
-            h.Id(invite ? "team-invite-email" : "team-name"),
-            h.Type(invite ? "email" : "text"),
+            h.Id(membership ? "team-invite-email" : "team-name"),
+            h.Type(membership ? "email" : "text"),
             h.Autocomplete("off"),
-            h.Maxlength(invite ? 320 : teamNameLimit),
+            h.Maxlength(membership ? 320 : teamNameLimit),
             h.Required(true),
             h.Readonly(model.request !== null),
             h.Value(model.value),
             h.OnInput((value) => Message.Changed({ value })),
-            ...(error
-              ? [h.AriaInvalid(true), h.AriaDescribedBy(inviteEmailErrorId)]
+            ...(emailError
+              ? [h.AriaInvalid(true), h.AriaDescribedBy(memberEmailErrorId)]
               : []),
           ],
           h,
         ),
         h,
       ),
-      button(
-        {
-          type: "submit",
-          disabled: model.request !== null,
-          focusableWhenDisabled: true,
-          children: [invite ? "Send invitation" : "Create team"],
-        },
-        h,
-      ),
-      invite
+      membership
+        ? h.div(
+            [h.Class("settings-team-actions")],
+            [
+              submitButton,
+              button(
+                {
+                  variant: "outline",
+                  disabled: model.request !== null,
+                  focusableWhenDisabled: true,
+                  onClick: Message.SubmittedAdd(),
+                  children: ["Add member"],
+                },
+                h,
+              ),
+            ],
+          )
+        : submitButton,
+      membership && emailError
         ? alert(
             {
               message:
-                error && !invite.canInviteAccounts
-                  ? `${error} Ask the instance owner to send an account invitation.`
-                  : error,
+                emailError.suggestAccountInvitation &&
+                !membership.canInviteAccounts
+                  ? `${emailError.error} Ask the instance owner to send an account invitation.`
+                  : emailError.error,
               severity: "error",
               announcement: "alert",
-              messageId: inviteEmailErrorId,
-              action: invite.canInviteAccounts
-                ? h.a(
-                    [h.Href(settingsSectionPath("invitations"))],
-                    ["Open Settings → Invitations"],
-                  )
-                : undefined,
+              messageId: memberEmailErrorId,
+              action:
+                emailError.suggestAccountInvitation &&
+                membership.canInviteAccounts
+                  ? h.a(
+                      [h.Href(settingsSectionPath("invitations"))],
+                      ["Open Settings → Invitations"],
+                    )
+                  : undefined,
             },
             h,
           )
@@ -674,7 +743,7 @@ const renameForm = (
         h,
       ),
       h.div(
-        [h.Class("settings-team-name-actions")],
+        [h.Class("settings-team-actions")],
         [
           button(
             {
@@ -745,7 +814,7 @@ const teamDetailView = (
         h.section(
           [h.Class("settings-section")],
           [
-            h.h2([], ["Invite a member"]),
+            h.h2([], ["Add or invite a member"]),
             form(model, h, { canInviteAccounts }),
           ],
         ),

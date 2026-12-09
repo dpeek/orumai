@@ -2340,10 +2340,16 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   grid-column: 1 / -1;
 }
 
-.settings-team-name-actions {
+.settings-team-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+@media (max-width: 40rem) {
+  .settings-team-member-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .settings-invitation-sections {

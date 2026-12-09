@@ -29,7 +29,7 @@ export const teamMemberships = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     invitationId: text("invitation_id").notNull().unique(),
-    // A row starts as an invitation and becomes a membership on acceptance.
+    // Pending invitations have no acceptance timestamp. Direct adds start active.
     acceptedAt: integer("accepted_at"),
   },
   (table) => [

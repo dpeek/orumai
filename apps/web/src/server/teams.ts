@@ -3,6 +3,7 @@ import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   acceptTeamInvitationApi,
+  AddTeamMember,
   CreateTeam,
   InviteTeamMember,
   RenameTeam,
@@ -13,6 +14,7 @@ import {
   teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
+  teamMembersApi,
   teamsApi,
 } from "../teams-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
@@ -35,6 +37,8 @@ const sessionAccount = Effect.gen(function* () {
 const teamNotFound = () => jsonError(404, "Team not found.");
 const ownerRequired = () =>
   jsonError(403, "Only the team owner can manage members.");
+const recipientUnavailable =
+  "No active Orumai account uses that sign-in email.";
 const noContent = () =>
   HttpServerResponse.empty({ status: 204, headers: privateHeaders });
 
@@ -204,17 +208,8 @@ export const teamRoutes = (
     return noContent();
   });
 
-  const invite = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
-    const { teamId } = yield* HttpRouter.params;
-    if (!Schema.is(TeamId)(teamId)) return yield* teamNotFound();
-    const team = yield* findTeam(teamId, accountId);
-    if (!team) return yield* teamNotFound();
-    if (team.role !== "owner") return yield* ownerRequired();
-    const body = yield* readBody(InviteTeamMember);
-    if (body._tag === "None")
-      return yield* jsonError(400, "Enter a valid email address.");
-    const recipient = yield* Effect.tryPromise(() =>
+  const findRecipient = (email: string) =>
+    Effect.tryPromise(() =>
       db
         .prepare(
           `
@@ -222,51 +217,74 @@ export const teamRoutes = (
         WHERE i.namespace = 'email' AND i.value = ? AND i.active = 1 AND a.active = 1
       `,
         )
-        .bind(body.value.email)
+        .bind(email)
         .first<{ id: string }>(),
     );
-    if (!recipient)
-      return yield* HttpServerResponse.json(
-        {
-          error: "No active Orumai account uses that sign-in email.",
-          code: teamInviteRecipientUnavailable,
-        },
-        { status: 404, headers: privateHeaders },
-      );
-    if (recipient.id === accountId)
-      return yield* jsonError(409, "You already own this team.");
 
-    // Match the sign-in address again at insertion in case it changed during the request.
-    const { results } = yield* Effect.tryPromise(() =>
-      db
-        .prepare(
-          `
-        INSERT INTO team_memberships (team_id, account_id, invitation_id)
-        SELECT t.id, a.id, ?3 FROM teams t
-        JOIN accounts a ON a.id = ?4 AND a.active = 1
-        JOIN oneapp_auth_identifiers i ON i.subject_id = a.id
-        WHERE t.id = ?1 AND t.owner_id = ?2
-          AND i.namespace = 'email' AND i.value = ?5 AND i.active = 1
-        ON CONFLICT (team_id, account_id) DO NOTHING
-        RETURNING invitation_id
-      `,
-        )
-        .bind(
-          teamId,
-          accountId,
-          crypto.randomUUID(),
-          recipient.id,
-          body.value.email,
-        )
-        .all(),
-    );
-    if (!results.length)
+  const saveMembership = (direct: boolean) =>
+    Effect.gen(function* () {
+      const accountId = yield* sessionAccount;
+      const { teamId } = yield* HttpRouter.params;
+      if (!Schema.is(TeamId)(teamId)) return yield* teamNotFound();
+      const team = yield* findTeam(teamId, accountId);
+      if (!team) return yield* teamNotFound();
+      if (team.role !== "owner") return yield* ownerRequired();
+      const body = yield* readBody(direct ? AddTeamMember : InviteTeamMember);
+      if (body._tag === "None")
+        return yield* jsonError(400, "Enter a valid email address.");
+      const { email } = body.value;
+      const recipient = yield* findRecipient(email);
+      if (!recipient) {
+        if (direct) return yield* jsonError(404, recipientUnavailable);
+        return yield* HttpServerResponse.json(
+          { error: recipientUnavailable, code: teamInviteRecipientUnavailable },
+          { status: 404, headers: privateHeaders },
+        );
+      }
+      if (recipient.id === accountId)
+        return yield* jsonError(409, "You already own this team.");
+
+      // Recheck the recipient at write time. Only a direct add can activate a pending row.
+      const { results } = yield* Effect.tryPromise(() =>
+        db
+          .prepare(
+            `
+          INSERT INTO team_memberships (team_id, account_id, invitation_id, accepted_at)
+          SELECT t.id, a.id, ?3, ?6 FROM teams t
+          JOIN accounts a ON a.id = ?4 AND a.active = 1
+          JOIN oneapp_auth_identifiers i ON i.subject_id = a.id
+          WHERE t.id = ?1 AND t.owner_id = ?2
+            AND i.namespace = 'email' AND i.value = ?5 AND i.active = 1
+          ON CONFLICT (team_id, account_id) DO UPDATE SET accepted_at = excluded.accepted_at
+          WHERE excluded.accepted_at IS NOT NULL AND team_memberships.accepted_at IS NULL
+          RETURNING account_id
+        `,
+          )
+          .bind(
+            teamId,
+            accountId,
+            crypto.randomUUID(),
+            recipient.id,
+            email,
+            direct ? Date.now() : null,
+          )
+          .all(),
+      );
+      if (results.length)
+        return HttpServerResponse.empty({
+          status: 201,
+          headers: privateHeaders,
+        });
+      if (direct) {
+        if ((yield* findRecipient(email))?.id !== recipient.id)
+          return yield* jsonError(404, recipientUnavailable);
+        return yield* jsonError(409, "This account is already a member.");
+      }
       return yield* jsonError(
         409,
         "This account is already a member, has a pending invitation, or no longer uses that email.",
       );
-    return HttpServerResponse.empty({ status: 201, headers: privateHeaders });
-  });
+    });
 
   const accept = Effect.gen(function* () {
     const accountId = yield* sessionAccount;
@@ -322,7 +340,12 @@ export const teamRoutes = (
     HttpRouter.add(
       "POST",
       teamInvitationsApi(":teamId"),
-      handle(http.protect(invite)),
+      handle(http.protect(saveMembership(false))),
+    ),
+    HttpRouter.add(
+      "POST",
+      teamMembersApi(":teamId"),
+      handle(http.protect(saveMembership(true))),
     ),
     HttpRouter.add(
       "POST",

@@ -29,6 +29,7 @@ import {
   teamInviteRecipientUnavailable,
   TeamList,
   teamMemberApi,
+  teamMembersApi,
   teamsApi,
 } from "../teams-contract.ts";
 import {
@@ -38,10 +39,119 @@ import {
 import { publishWorkspaceChange, socketSession } from "./workspace-events.ts";
 import {
   email,
+  invitePilot,
   password,
   pilotPassword,
+  screenPilotPasswords,
   setupWorker,
 } from "./worker-test-fixture.ts";
+
+it("lets only the team owner add an active account and atomically activates pending invitations", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupWorker(sqlite);
+  const { call, signIn, cookies, messages } = fixture;
+  const admin = cookies(await signIn(password));
+  const ownerEmail = "team-owner@example.net";
+  const memberEmail = "direct-member@example.net";
+  const inviteeEmail = "invitee@example.net";
+  screenPilotPasswords();
+  try {
+    for (const email of [ownerEmail, memberEmail, inviteeEmail])
+      expect(
+        (await call(usersPath, { email, newPassword: pilotPassword }, admin))
+          .status,
+      ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const owner = cookies(await signIn(pilotPassword, ownerEmail));
+  const member = cookies(await signIn(pilotPassword, memberEmail));
+  const invitee = cookies(await signIn(pilotPassword, inviteeEmail));
+  const inactiveEmail = "inactive@example.net";
+  await invitePilot({ ...fixture, session: admin }, inactiveEmail);
+
+  expect((await call(teamsApi, { name: "Direct access" }, owner)).status).toBe(
+    201,
+  );
+  const list = async (session: string): Promise<typeof TeamList.Type> => {
+    const response = await call(teamsApi, undefined, session);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const [team] = (await list(owner)).teams;
+  const path = teamMembersApi(team!.id);
+  const add = (email: string, cookie?: string, origin?: string) =>
+    call(path, { email }, cookie, origin);
+  const detail = async (session: string): Promise<typeof TeamDetail.Type> => {
+    const response = await call(teamApi(team!.id), undefined, session);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+
+  expect((await add(memberEmail)).status).toBe(401);
+  expect((await add(memberEmail, admin)).status).toBe(404);
+  expect((await add(memberEmail, owner, "https://other.example")).status).toBe(
+    403,
+  );
+  expect((await add("invalid", owner)).status).toBe(400);
+  for (const address of ["direct-member+alias@example.net", inactiveEmail]) {
+    const unavailable = await add(address, owner);
+    expect(unavailable.status).toBe(404);
+    expect(await unavailable.json()).toEqual({
+      error: "No active Orumai account uses that sign-in email.",
+    });
+  }
+  const self = await add(ownerEmail.toUpperCase(), owner);
+  expect(self.status).toBe(409);
+  expect(await self.json()).toEqual({ error: "You already own this team." });
+
+  const concurrentAdd = async (email: string) => {
+    const responses = await Promise.all([
+      add(`  ${email.toUpperCase()}  `, owner),
+      add(email, owner),
+    ]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+    const duplicate = responses.find(({ status }) => status === 409);
+    expect(await duplicate?.json()).toEqual({
+      error: "This account is already a member.",
+    });
+  };
+
+  await concurrentAdd(memberEmail);
+  const membership = { ...team!, role: "member" };
+  expect(await list(member)).toEqual({ teams: [membership], invitations: [] });
+  expect(await detail(member)).toEqual({
+    ...membership,
+    members: [],
+    invitations: [],
+  });
+  expect((await add(inviteeEmail, member)).status).toBe(403);
+  expect(await list(invitee)).toEqual({ teams: [], invitations: [] });
+  expect((await detail(owner)).invitations).toEqual([]);
+
+  expect(
+    (await call(teamInvitationsApi(team!.id), { email: inviteeEmail }, owner))
+      .status,
+  ).toBe(201);
+  expect(await list(invitee)).toMatchObject({
+    teams: [],
+    invitations: [{ name: team!.name }],
+  });
+  expect((await detail(owner)).invitations).toMatchObject([
+    { email: inviteeEmail },
+  ]);
+  await concurrentAdd(inviteeEmail);
+  expect(await list(invitee)).toEqual({ teams: [membership], invitations: [] });
+  expect(await detail(owner)).toMatchObject({
+    members: [
+      { email: ownerEmail, role: "owner" },
+      { email: memberEmail, role: "member" },
+      { email: inviteeEmail, role: "member" },
+    ],
+    invitations: [],
+  });
+  expect(messages).toHaveLength(1);
+}, 15_000);
 
 it("lets a regular team owner rename a team without changing its memberships or invitations", async () => {
   using sqlite = new Database(":memory:");
