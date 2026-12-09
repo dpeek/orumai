@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isWorkspacePath } from "@orumai/core";
 import { defineConfig } from "vite";
 import { stylexOptions } from "../../scripts/stylex-options.ts";
+import { calendarPath, isLegacyCalendarPath } from "./src/calendar-contract.ts";
 import { connectionPages } from "./src/connection-routes.ts";
 
 const pdfPackage = JSON.parse(
@@ -47,6 +48,14 @@ export default defineConfig({
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
           const pathname = request.url?.split("?")[0];
+          if (
+            pathname &&
+            isLegacyCalendarPath(pathname) &&
+            (request.method === "GET" || request.method === "HEAD")
+          ) {
+            response.writeHead(308, { Location: calendarPath }).end();
+            return;
+          }
           if (
             pathname &&
             (isWorkspacePath(pathname) ||

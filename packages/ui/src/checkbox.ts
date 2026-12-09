@@ -31,6 +31,18 @@ const styles = stylex.create({
     backgroundColor: controls.primary,
     color: controls.onPrimary,
   },
+  accentRow: { alignItems: "center", flex: 1, minWidth: 0 },
+  accentControl: {
+    borderColor: `color-mix(in srgb, var(--checkbox-accent) 65%, ${controls.foreground})`,
+    outlineStyle: { default: "none", ":focus-visible": "solid" },
+    outlineWidth: 2,
+    outlineOffset: 2,
+    outlineColor: controls.focus,
+  },
+  accentChecked: {
+    backgroundColor: "var(--checkbox-accent)",
+    color: "var(--checkbox-on-accent)",
+  },
   indicator: { display: "grid", placeItems: "center" },
   label: {
     fontSize: "0.875rem",
@@ -38,6 +50,14 @@ const styles = stylex.create({
     lineHeight: "1rem",
     userSelect: "none",
     cursor: "pointer",
+  },
+  accentLabel: {
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    paddingBlock: "0.5rem",
+    "@media (pointer: coarse)": { paddingBlock: "0.875rem" },
   },
   disabled: { opacity: 0.5, cursor: "default" },
 });
@@ -48,12 +68,14 @@ export const checkbox = <Message>(
     label,
     checked,
     disabled = false,
+    accent,
     onToggle,
   }: {
     id: string;
     label: string;
     checked: boolean;
     disabled?: boolean;
+    accent?: { background: string; foreground: string };
     onToggle: (checked: boolean) => Message;
   },
   h: HtmlBuilder<Message>,
@@ -68,7 +90,18 @@ export const checkbox = <Message>(
         h.div(
           [
             h.DataAttribute("slot", "checkbox-field"),
-            h.Class(stylex.props(styles.row).className ?? ""),
+            h.Class(
+              stylex.props(styles.row, accent && styles.accentRow).className ??
+                "",
+            ),
+            ...(accent
+              ? [
+                  h.Style({
+                    "--checkbox-accent": accent.background,
+                    "--checkbox-on-accent": accent.foreground,
+                  }),
+                ]
+              : []),
           ],
           [
             h.button(
@@ -81,6 +114,8 @@ export const checkbox = <Message>(
                   stylex.props(
                     styles.control,
                     checked && styles.checked,
+                    accent && styles.accentControl,
+                    accent && checked && styles.accentChecked,
                     disabled && styles.disabled,
                   ).className ?? "",
                 ),
@@ -102,9 +137,13 @@ export const checkbox = <Message>(
                 h.Id(Checkbox.labelId(id)),
                 h.For(id),
                 h.DataAttribute("slot", "checkbox-label"),
+                ...(accent ? [h.Title(label)] : []),
                 h.Class(
-                  stylex.props(styles.label, disabled && styles.disabled)
-                    .className ?? "",
+                  stylex.props(
+                    styles.label,
+                    accent && styles.accentLabel,
+                    disabled && styles.disabled,
+                  ).className ?? "",
                 ),
               ],
               [label],

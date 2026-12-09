@@ -6,8 +6,6 @@ const calendarPath = "/app/calendar";
 // Keep the event and occurrence formats in sync with calendar-contract.ts.
 const calendarEventPath =
   /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}(?:\/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z?)?)?$/u;
-const calendarListPath =
-  /^\/app\/calendar(?:\/(?:default|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}))?$/u;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -43,7 +41,7 @@ self.addEventListener("fetch", (event) => {
     return;
   const pathname = url.pathname.replace(/\/$/u, "");
   const isCalendar =
-    calendarListPath.test(pathname) || calendarEventPath.test(pathname);
+    pathname === calendarPath || calendarEventPath.test(pathname);
   const match = (path) => caches.match(path, { cacheName: offlineCache });
   if (event.request.mode === "navigate") {
     event.respondWith(

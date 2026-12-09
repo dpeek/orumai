@@ -24,9 +24,9 @@ it("parses canonical workspace direct links with feature selections", () => {
   expect(route("/app/chat").chatRoute).toEqual({ id: null });
   expect(route(`/app/chat/${channel}`).chatRoute).toEqual({ id: channel });
   expect(route("/app/vault").page).toBe("vault");
-  expect(route("/app/calendar/default")).toMatchObject({
+  expect(route("/app/calendar")).toMatchObject({
     page: "calendar",
-    calendarRoute: { id: "default" },
+    calendarRoute: {},
   });
   expect(route("/app/tasks/all")).toMatchObject({
     page: "tasks",
@@ -117,7 +117,7 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
     [`/app#tasks/${item}`, `/app#documents/${item}`],
     [`/app#mail/${received}`, "/app"],
     ["/app/chat", `/app/chat/${channel}`],
-    ["/app/calendar", "/app/calendar/default"],
+    ["/app/calendar", `/app/calendar/event/${item}`],
     ["/app/tasks", "/app/tasks/all"],
     ["/app/tasks", `/app/tasks/${item}`],
     ["/app/files", `/app/files/${item}`],
@@ -152,6 +152,8 @@ it("leaves recovery, connection, and retired root links outside workspace routin
     "/connect/bitwarden",
     `/app/mail/all/${received}#message`,
     "/app/chat/invalid",
+    "/app/calendar/default",
+    `/app/calendar/${item}`,
     "/app/settings/unknown",
     "/app/settings/teams/invalid",
     "/app/settings/users/owner/extra",

@@ -61,7 +61,6 @@ import {
   readCalendarAccess,
 } from "./calendar-cache.ts";
 import { calendarReplica } from "./calendar-replica.ts";
-import { calendarListPath } from "./calendar-contract.ts";
 import * as Chat from "./chat.ts";
 import {
   changedChatChannel,
@@ -716,20 +715,13 @@ const foldCalendarFeature = Update.foldChild({
   toParentMessage: toCalendarMessage,
   foldOutMessage:
     (out: Calendar.OutMessage): Update.Step<Model, Message> =>
-    (model) => {
-      if (out._tag === "OfflineAccessExpired")
-        return update(model, Message.OfflineCalendarExpired());
-      if (out._tag === "SessionExpired")
-        return update(model, Message.SessionDenied());
-      return model.page === "calendar"
-        ? {
-            model,
-            commands: [
-              Navigate({ href: calendarListPath(out.id), mode: "push" }),
-            ],
-          }
-        : { model };
-    },
+    (model) =>
+      update(
+        model,
+        out._tag === "OfflineAccessExpired"
+          ? Message.OfflineCalendarExpired()
+          : Message.SessionDenied(),
+      ),
 });
 
 const foldTaskViewOutcome = (
@@ -1987,7 +1979,7 @@ const update = (
         ...reset.model,
         offlineUntil: until,
         calendar: {
-          ...reset.model.calendar,
+          ...Calendar.initial(accountId),
           offlineAccount: accountId,
           date: model.calendar.date,
         },
@@ -2122,9 +2114,12 @@ const update = (
             draft: restored?.profile ?? null,
           },
         },
-        calendar: model.calendar.offlineAccount
-          ? { ...Calendar.initial(), date: model.calendar.date }
-          : Calendar.initial(),
+        calendar: {
+          ...Calendar.initial(account?.id),
+          ...(model.calendar.offlineAccount
+            ? { date: model.calendar.date }
+            : {}),
+        },
         calendarRoute: model.calendarRoute,
         chat: Chat.initial,
         chatRoute: model.chatRoute,

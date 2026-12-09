@@ -213,7 +213,7 @@ it("lists only the authorized account's calendar occurrences with an explicit re
     ).toMatchObject({
       calendars: regularCalendars,
       events: [event],
-      url: `${origin}/app/calendar/${event.calendarId}`,
+      url: `${origin}/app/calendar`,
       nextOffset: null,
       incomplete: false,
     });
@@ -273,7 +273,7 @@ it("lists only the authorized account's calendar occurrences with an explicit re
     (await list({ calendarId: team })).result?.structuredContent,
   ).toMatchObject({
     events: [events[1], events[3]],
-    url: `${origin}/app/calendar/${team}`,
+    url: `${origin}/app/calendar`,
     incomplete: false,
   });
   expect((await list({ limit: 2 })).result?.structuredContent).toMatchObject({

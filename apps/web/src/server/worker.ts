@@ -1,3 +1,4 @@
+import { calendarPath, isLegacyCalendarPath } from "../calendar-contract.ts";
 import { deliverCalendarPush } from "./calendar-push.ts";
 import { calendarRoutes } from "./calendar.ts";
 import { refreshDueCalendarSubscriptions } from "./calendar-subscriptions.ts";
@@ -336,6 +337,11 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      isLegacyCalendarPath(path)
+    )
+      return Response.redirect(new URL(calendarPath, url), 308);
     const defer = (work: Promise<unknown>) => {
       if (context) context.waitUntil(work);
       else void work;

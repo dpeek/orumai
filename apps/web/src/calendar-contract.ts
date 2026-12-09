@@ -33,35 +33,33 @@ export const CalendarEventTarget = Schema.Struct({
   occurrence: Schema.optionalKey(CalendarOccurrenceKey),
 });
 export const CalendarRoute = Schema.Struct({
-  id: Schema.NullOr(CalendarId),
   eventId: Schema.optionalKey(CalendarEventId),
   occurrence: Schema.optionalKey(CalendarOccurrenceKey),
 });
-const isCalendarId = Schema.is(CalendarId);
 export const calendarEventPath = (id: string, occurrence?: string) =>
   `${calendarPath}/event/${id}${occurrence ? `/${occurrence}` : ""}`;
-export const calendarListPath = (id: string | null) =>
-  id === null ? calendarPath : `${calendarPath}/${id}`;
+export const isLegacyCalendarPath = (pathname: string) => {
+  const prefix = `${calendarPath}/`;
+  const path = pathname.replace(/\/$/u, "");
+  return (
+    path.startsWith(prefix) && Schema.is(CalendarId)(path.slice(prefix.length))
+  );
+};
 
 export const calendarRouteFor = (
   pathname: string,
 ): typeof CalendarRoute.Type | null => {
   const path = pathname.replace(/\/$/u, "");
-  if (path === calendarPath) return { id: null };
-  if (!path.startsWith(`${calendarPath}/`)) return null;
-  const id = path.slice(calendarPath.length + 1);
-  if (id.startsWith("event/")) {
-    const [eventId, occurrence, ...rest] = id.slice("event/".length).split("/");
-    if (rest.length) return null;
-    const target = {
-      eventId,
-      ...(occurrence !== undefined ? { occurrence } : {}),
-    };
-    return Schema.is(CalendarEventTarget)(target)
-      ? { id: null, ...target }
-      : null;
-  }
-  return isCalendarId(id) ? { id } : null;
+  if (path === calendarPath) return {};
+  const prefix = `${calendarPath}/event/`;
+  if (!path.startsWith(prefix)) return null;
+  const [eventId, occurrence, ...rest] = path.slice(prefix.length).split("/");
+  if (rest.length) return null;
+  const target = {
+    eventId,
+    ...(occurrence !== undefined ? { occurrence } : {}),
+  };
+  return Schema.is(CalendarEventTarget)(target) ? target : null;
 };
 
 export const CalendarColor = Schema.String.check(

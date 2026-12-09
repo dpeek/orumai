@@ -2521,17 +2521,11 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   min-width: 0;
 }
 
-.calendar-nav-swatch {
-  width: 0.625rem;
-  height: 0.625rem;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-}
-
-.calendar-nav-actions {
+.calendar-nav-row {
   display: flex;
   align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0.5rem;
 }
 
 .calendar-nav-status {
@@ -2598,13 +2592,33 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   column-gap: 0.375rem;
 }
 
+[data-calendar-toolbar] h1 {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 [data-calendar-toolbar="inline"] > [data-slot="toolbar"] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 28%) minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 28%) minmax(
+      max-content,
+      1fr
+    );
 }
 
 [data-calendar-toolbar="stacked"] > [data-slot="toolbar"] {
   grid-template-columns: minmax(0, 1fr) auto;
   row-gap: 0.5rem;
+}
+
+[data-calendar-toolbar="stacked"] [data-slot="toolbar-start"] {
+  flex-wrap: wrap;
+}
+
+[data-calendar-toolbar="stacked"] [data-slot="toolbar-end"] {
+  align-self: end;
 }
 
 [data-calendar-toolbar] [data-slot="toolbar-controls"] {

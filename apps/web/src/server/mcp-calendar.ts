@@ -5,7 +5,7 @@ import {
   CalendarId,
   CalendarOccurrence,
   CalendarSummary,
-  calendarListPath,
+  calendarPath,
 } from "../calendar-contract.ts";
 import { calendarDate, calendarTimeZone } from "../calendar-time.ts";
 import { calendarRange } from "./calendar-ical.ts";
@@ -117,7 +117,7 @@ export const registerCalendarTools = (
           events: sorted
             .slice(offset, offset + limit)
             .map(({ event }) => Struct.pick(event, eventFields)),
-          url: new URL(calendarListPath(calendarId), origin).href,
+          url: new URL(calendarPath, origin).href,
           nextOffset: sorted.length > offset + limit ? offset + limit : null,
           incomplete,
         });

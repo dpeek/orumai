@@ -48,7 +48,6 @@ it("keeps the series reminder across occurrence edits and resolves links to the 
   const repeat = { frequency: "daily", until: "2030-07-24" };
   const key = "2030-07-23T09:00:00Z";
   expect(calendarRouteFor(calendarEventPath(id, key))).toEqual({
-    id: null,
     eventId: id,
     occurrence: key,
   });
