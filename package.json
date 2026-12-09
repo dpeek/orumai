@@ -41,9 +41,9 @@
     "@alchemy.run/sql": "2.0.0-beta.85",
     "@cloudflare/workers-auth": "0.18.1",
     "@distilled.cloud/cloudflare": "1.0.0-rc.18",
-    "@effect/platform-bun": "~4.1.0",
-    "@effect/platform-node": "~4.1.0",
-    "@effect/vitest": "~4.1.0",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/vitest": "4.2.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@orumai/core": "workspace:*",
     "@types/bun": "1.4.4",
@@ -51,12 +51,18 @@
     "alchemy": "2.0.0-beta.85",
     "cf": "1.0.0-beta.12",
     "drizzle-kit": "1.0.0-rc.5",
-    "effect": "~4.1.0",
+    "effect": "4.2.1",
     "imapflow": "^2.12.2",
     "vitest": "^5.1.0"
   },
   "patchedDependencies": {
     "@yielded/sync-platform-alchemy-cf@0.1.0-beta.5": "patches/@yielded%2Fsync-platform-alchemy-cf@0.1.0-beta.5.patch",
     "@yielded/sync@0.1.0-beta.5": "patches/@yielded%2Fsync@0.1.0-beta.5.patch"
+  },
+  "overrides": {
+    "@effect/platform-browser": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node-shared": "4.2.1",
+    "@effect/sql-sqlite-do": "4.2.1"
   }
 }

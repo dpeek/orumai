@@ -15,6 +15,6 @@
     "./mail-import": "./src/mail-import.ts"
   },
   "dependencies": {
-    "effect": "~4.1.0"
+    "effect": "4.2.1"
   }
 }

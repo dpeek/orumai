@@ -12,7 +12,7 @@
   "dependencies": {
     "@orumai/core": "workspace:*",
     "@orumai/ui": "workspace:*",
-    "effect": "~4.1.0",
+    "effect": "4.2.1",
     "foldkit": "0.170.0"
   }
 }

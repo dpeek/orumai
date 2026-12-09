@@ -11,8 +11,8 @@
     "build": "bun build ./src/index.ts --compile --no-compile-autoload-dotenv --outfile ./dist/oru"
   },
   "dependencies": {
-    "@effect/platform-bun": "~4.1.0",
+    "@effect/platform-bun": "4.2.1",
     "@orumai/core": "workspace:*",
-    "effect": "~4.1.0"
+    "effect": "4.2.1"
   }
 }

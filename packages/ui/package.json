@@ -8,11 +8,11 @@
     "./theme.css": "./src/theme.css"
   },
   "dependencies": {
-    "@effect/platform-browser": "~4.1.0",
+    "@effect/platform-browser": "4.2.1",
     "@foldkit/ui": "0.170.0",
     "@orumai/core": "workspace:*",
     "@stylexjs/stylex": "0.19.2",
-    "effect": "~4.1.0",
+    "effect": "4.2.1",
     "foldkit": "0.170.0"
   }
 }

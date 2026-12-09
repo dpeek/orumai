@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@cf-wasm/photon": "0.4.0",
-    "@effect/sql-d1": "~4.1.0",
+    "@effect/sql-d1": "4.2.1",
     "@floating-ui/dom": "1.8.0",
     "@js-temporal/polyfill": "0.5.1",
     "@lexical/code-core": "0.45.0",
@@ -43,7 +43,7 @@
     "@yielded/sync-platform-alchemy-cf": "0.1.0-beta.5",
     "@yielded/sync-platform-cloudflare": "0.1.0-beta.5",
     "drizzle-orm": "1.0.0-rc.5",
-    "effect": "~4.1.0",
+    "effect": "4.2.1",
     "entities": "^9.0.0",
     "fflate": "0.8.3",
     "foldkit": "0.170.0",
