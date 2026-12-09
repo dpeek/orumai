@@ -137,6 +137,7 @@ const styles = stylex.create({
     backgroundColor: controls.surface,
     boxShadow: "0 1px 3px rgb(0 0 0 / 12%)",
   },
+  pillBadgeGap: { gap: "0.375rem" },
   badge: {
     flexShrink: 0,
     display: "inline-grid",
@@ -358,7 +359,7 @@ export const navigationLinks = <Message>(
                     sidebar
                       ? sidebarItemClassName(current === true)
                       : pills
-                        ? buttonClassName(viewSwitchButton)
+                        ? `${buttonClassName(viewSwitchButton)} ${stylex.props(Boolean(unread) && styles.pillBadgeGap).className ?? ""}`.trim()
                         : (stylex.props(
                             styles.link,
                             styles.rowHover,

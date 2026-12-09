@@ -57,7 +57,7 @@ import {
   workspaceEventsPath,
 } from "../workspace-change-contract.ts";
 import { notifyInbox } from "./mail-delivery.ts";
-import { indexMail } from "./mail-index.ts";
+import { indexMail, setSenderRule } from "./mail-index.ts";
 import { mailDatabase } from "./mailbox.ts";
 import { setupMcp } from "./mcp-test-fixture.ts";
 import {
@@ -636,8 +636,10 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
     (await read(cookie, `${searchApi}?q=fixture&type=mail`)).results.map(
       ({ title }: { title: string }) => title,
     );
+  const unread = (cookie: string, mailbox: string | null = null) =>
+    read(cookie, mailboxUrl(inboxUnreadPath, mailbox));
   const count = async (cookie: string, mailbox: string | null = null) =>
-    (await read(cookie, mailboxUrl(inboxUnreadPath, mailbox))).unreadCount;
+    (await unread(cookie, mailbox)).unreadCount;
   const changeGrant = (
     reader: typeof first,
     mailboxId: string,
@@ -723,7 +725,8 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
     "Fixture Extra",
   ]);
   expect(await search(second.cookie)).toEqual(["Fixture Shared"]);
-  expect(await count(first.cookie)).toBe(2);
+  expect(await unread(first.cookie)).toMatchObject({ unreadCount: 2 });
+  expect(await unread(first.cookie)).not.toHaveProperty("unreadByPriority");
   expect(await count(first.cookie, extra)).toBe(1);
   expect(await count(second.cookie)).toBe(1);
   for (const [reader, mailbox, id] of [
@@ -856,7 +859,28 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
   );
   expect(await count(first.cookie)).toBe(1);
   expect(await count(second.cookie)).toBe(1);
-  expect(await count(owner)).toBe(4);
+  await setSenderRule(mailDatabase(env.DB, shared), {
+    address: "sender@example.test",
+    priority: "signal",
+  });
+  expect(await unread(owner)).toMatchObject({
+    unreadCount: 4,
+    unreadByPriority: { signal: 1, noise: 3 },
+  });
+  expect(await unread(owner, shared)).toMatchObject({
+    unreadCount: 1,
+    unreadByPriority: { signal: 1, noise: 0 },
+  });
+  expect(await unread(owner, extra)).toMatchObject({
+    unreadCount: 1,
+    unreadByPriority: { signal: 0, noise: 1 },
+  });
+  expect(await count(first.cookie, shared)).toBe(0);
+  expect(await count(second.cookie, shared)).toBe(1);
+  await setSenderRule(mailDatabase(env.DB, shared), {
+    address: "sender@example.test",
+    priority: "automatic",
+  });
 
   expect((await archive(second.cookie, sharedId, true)).status).toBe(403);
   expect((await archive(first.cookie, extraId, true)).status).toBe(403);

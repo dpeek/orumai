@@ -269,6 +269,13 @@ const unreadSql = (db: MailDatabase, alias: "m" | "member") =>
 const inboxUnreadMessages = (db: MailDatabase) =>
   `m.folder = 'inbox' AND m.deleted = 0 AND ${unreadSql(db, "m")} = 1 AND m.archived = 0`;
 
+const latestIncomingIdSql = (conversation: string) => `
+  SELECT incoming.id FROM mail_index_messages incoming
+  WHERE incoming.mailbox_id = ${conversation}.mailbox_id AND incoming.thread_id = ${conversation}.thread_id
+    AND incoming.folder = 'inbox' AND incoming.deleted = 0
+  ORDER BY incoming.timestamp DESC, incoming.id DESC LIMIT 1
+`;
+
 const unreadConversationMembers = (
   db: MailDatabase,
 ) => `FROM mail_index_messages member
@@ -282,20 +289,51 @@ export const inboxVersionSql = (db: MailDatabase, scope: string) =>
          WHERE account_id = ${readerSql(db.readerAccount)} AND mailbox_id IN ${scope}), 0)`
     : "");
 
+const unreadSummarySql = (db: MailDatabase, scope: string) => {
+  const eligible = `FROM mail_index_messages m
+    WHERE m.mailbox_id IN ${scope} AND ${inboxUnreadMessages(db)}
+      AND ${scopedMailboxAccess(db, "m.mailbox_id")}`;
+  const version = inboxVersionSql(db, scope);
+  if (db.readerAccount)
+    return `SELECT count(*) AS unreadCount, NULL AS signal, ${version} AS version ${eligible}`;
+  return `
+    SELECT coalesce(sum(threads.unreadCount), 0) AS unreadCount,
+      coalesce(sum(threads.unreadCount) FILTER (WHERE ${classifiedPriority("m")} = 'signal'), 0) AS signal,
+      ${version} AS version
+    FROM (
+      SELECT m.mailbox_id, m.thread_id, count(*) AS unreadCount
+      ${eligible}
+      GROUP BY m.mailbox_id, m.thread_id
+    ) threads
+    JOIN mail_index_messages m ON m.mailbox_id = threads.mailbox_id
+      AND m.id = (${latestIncomingIdSql("threads")})
+  `;
+};
+
+type UnreadSummaryRow = {
+  unreadCount: number;
+  signal: number | null;
+  version: number;
+};
+
+const unreadSummary = ({ unreadCount, signal, version }: UnreadSummaryRow) => ({
+  unreadCount,
+  version,
+  ...(signal === null
+    ? {}
+    : { unreadByPriority: { signal, noise: unreadCount - signal } }),
+});
+
 export const inboxUnread = async (
   db: MailDatabase,
   ids?: readonly string[],
 ) => {
   const row = await db
-    .prepare(
-      `
-    SELECT count(*) AS unreadCount FROM mail_index_messages m
-    WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND ${inboxUnreadMessages(db)}
-      AND ${scopedMailboxAccess(db, "m.mailbox_id")}
-  `,
-    )
-    .first<{ unreadCount: number }>();
-  return { unreadCount: row?.unreadCount ?? 0 };
+    .prepare(unreadSummarySql(db, mailScopeSql(db, ids)))
+    .first<UnreadSummaryRow>();
+  return unreadSummary(
+    row ?? { unreadCount: 0, signal: db.readerAccount ? null : 0, version: 0 },
+  );
 };
 
 export const inboxMessageUnread = async (db: MailDatabase, id: string) => {
@@ -367,23 +405,21 @@ export const setInboxUnreadStatus = async (
       ) AND folder = 'inbox' AND deleted = 0
       AND ${scopedMailboxAccess(db, "m.mailbox_id")}
       ORDER BY timestamp DESC, id DESC
-    )
+    ), summary AS (${unreadSummarySql(db, view)})
     SELECT unread, (SELECT id FROM incoming LIMIT 1) AS latestIncomingId,
       (SELECT json_group_array(id) FROM incoming WHERE unread = 1) AS unreadIncomingIds,
-      (SELECT count(*) FROM mail_index_messages m WHERE mailbox_id IN ${view}
-        AND ${inboxUnreadMessages(db)} AND ${scopedMailboxAccess(db, "m.mailbox_id")}) AS unreadCount,
-      ${inboxVersionSql(db, view)} AS version
-    FROM incoming WHERE id = ?1`,
+      summary.*
+    FROM incoming CROSS JOIN summary WHERE id = ?1`,
     )
     .bind(id);
   // Read the counts and the version in the same transaction as the write.
-  const [updated, snapshot] = await db.batch<{
-    unread: number;
-    latestIncomingId: string;
-    unreadIncomingIds: string;
-    unreadCount: number;
-    version: number;
-  }>([
+  const [updated, snapshot] = await db.batch<
+    UnreadSummaryRow & {
+      unread: number;
+      latestIncomingId: string;
+      unreadIncomingIds: string;
+    }
+  >([
     db.readerAccount
       ? updateReaderUnread(db, db.readerAccount, id, unread)
       : updateInboxUnread(db, id, unread),
@@ -392,7 +428,8 @@ export const setInboxUnreadStatus = async (
   const row = snapshot?.results[0];
   if (!row) return null;
   return {
-    ...row,
+    ...unreadSummary(row),
+    latestIncomingId: row.latestIncomingId,
     unread: row.unread === 1,
     unreadIncomingIds: JSON.parse(row.unreadIncomingIds) as string[],
     changed: Boolean(updated?.results.length),
@@ -633,11 +670,7 @@ export const searchIndexedMail = async (
       JOIN mail_body_text body ON body.mailbox_id = m.mailbox_id AND body.message_id = m.id`
           : ""
       }
-      LEFT JOIN mail_index_messages incoming ON incoming.mailbox_id = m.mailbox_id AND incoming.id = (
-        SELECT member.id FROM mail_index_messages member
-        WHERE ${inThread("member")} AND member.folder = 'inbox'
-        ORDER BY member.timestamp DESC, member.id DESC LIMIT 1
-      )
+      LEFT JOIN mail_index_messages incoming ON incoming.mailbox_id = m.mailbox_id AND incoming.id = (${latestIncomingIdSql("m")})
       WHERE m.mailbox_id IN ${scope} AND m.deleted = 0
         AND ${scopedMailboxAccess(db, "m.mailbox_id")}
         AND (?5 IS NULL OR (m.timestamp, m.id) < (?5, ?6))
@@ -752,12 +785,7 @@ export const listIndexedFolder = async (
 export const readIndexedMailMessage = async (db: MailDatabase, id: string) => {
   const row = await db
     .prepare(
-      `SELECT ${indexedMessageFields(db)}, (
-         SELECT incoming.id FROM mail_index_messages incoming
-         WHERE incoming.mailbox_id = m.mailbox_id AND incoming.thread_id = m.thread_id
-           AND incoming.folder = 'inbox' AND incoming.deleted = 0
-         ORDER BY incoming.timestamp DESC, incoming.id DESC LIMIT 1
-       ) AS latestIncomingId
+      `SELECT ${indexedMessageFields(db)}, (${latestIncomingIdSql("m")}) AS latestIncomingId
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.id = ? AND m.deleted = 0`,
     )
@@ -789,10 +817,12 @@ export const readIndexedThreadPage = async (
   return results.map(presentMessage);
 };
 
-const latestConversationMessage = (incomingOnly: boolean) => `NOT EXISTS (
+const latestConversationMessage = (incomingOnly: boolean) =>
+  incomingOnly
+    ? `m.id = (${latestIncomingIdSql("m")})`
+    : `NOT EXISTS (
   SELECT 1 FROM mail_index_messages newer
   WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id AND newer.deleted = 0
-    ${incomingOnly ? "AND newer.folder = 'inbox'" : ""}
     AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
 )`;
 
@@ -863,11 +893,7 @@ export const listConversations = async (
     FROM mail_index_messages m
     ${
       all
-        ? `LEFT JOIN mail_index_messages incoming ON incoming.mailbox_id = m.mailbox_id AND incoming.id = (
-      SELECT member.id FROM mail_index_messages member
-      WHERE member.mailbox_id = m.mailbox_id AND member.thread_id = m.thread_id AND member.folder = 'inbox' AND member.deleted = 0
-      ORDER BY member.timestamp DESC, member.id DESC LIMIT 1
-    )`
+        ? `LEFT JOIN mail_index_messages incoming ON incoming.mailbox_id = m.mailbox_id AND incoming.id = (${latestIncomingIdSql("m")})`
         : ""
     }
     WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0 ${all ? "" : `AND ${incomingConversation("?4")}`}

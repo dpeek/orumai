@@ -1018,7 +1018,12 @@ it("lets only the owner send plain-text mail from the configured Inbox address",
   ).toMatchObject({ address: from, sender: from });
   expect(
     await (await call(inboxUnreadPath, undefined, session)).json(),
-  ).toEqual({ unreadCount: 0, sender: from, senders: [from] });
+  ).toMatchObject({
+    unreadCount: 0,
+    unreadByPriority: { signal: 0, noise: 0 },
+    sender: from,
+    senders: [from],
+  });
   expect((await call(inboxSendPath, draft)).status).toBe(401);
   expect((await call(sentApiPath)).status).toBe(401);
   expect(
@@ -1706,6 +1711,7 @@ it("classifies the latest incoming message and applies exact sender overrides be
       members: [],
     },
     listMail: true,
+    unread: true,
   };
   await indexMail(db, { ...existing, id: newsletter.key });
   sqlite.exec(
@@ -1717,6 +1723,7 @@ it("classifies the latest incoming message and applies exact sender overrides be
       id: mailId(i),
       from: "team@example.net",
       subject: `Mail ${i}`,
+      unread: i === 1,
       people: undefined,
       timestamp: 1000 + i,
       messageIds: [],
@@ -1759,6 +1766,12 @@ it("classifies the latest incoming message and applies exact sender overrides be
       }
     ).conversations;
   };
+  const expectUnread = async (signal: number, noise: number) =>
+    expect(await get(inboxUnreadPath)).toMatchObject({
+      unreadCount: signal + noise,
+      unreadByPriority: { signal, noise },
+    });
+  await expectUnread(1, 1);
   expect(await get(noiseApiPath)).toMatchObject({
     messages: [{ id: newsletter.key }],
     cursor: null,
@@ -1775,6 +1788,12 @@ it("classifies the latest incoming message and applies exact sender overrides be
   });
   const { cursor, messages } = await get(conversationsApiPath);
   expect(messages).toHaveLength(20);
+  expect(
+    messages.every(
+      ({ unreadCount }: { unreadCount: number }) => unreadCount === 0,
+    ),
+  ).toBe(true);
+  await expectUnread(2, 0);
   expect(
     await get(`${conversationsApiPath}?${new URLSearchParams({ cursor })}`),
   ).toMatchObject({
@@ -1817,13 +1836,15 @@ it("classifies the latest incoming message and applies exact sender overrides be
     listMail: false,
   });
   expect(await get(noiseApiPath)).toMatchObject({
-    messages: [{ id: mailId(22), messageCount: 2 }],
+    messages: [{ id: mailId(22), messageCount: 2, unreadCount: 2 }],
   });
   expect(await matches("inbox")).toEqual([]);
   expect(await matches("noise")).toMatchObject([
     { matchingMessageId: mailId(22) },
   ]);
+  await expectUnread(1, 2);
   expect((await rule("signal", true, "UNKNOWN@EXAMPLE.NET")).status).toBe(204);
+  await expectUnread(3, 0);
   expect(await get(conversationsApiPath)).toMatchObject({
     messages: [{ id: mailId(22), messageCount: 2 }, ...messages.slice(0, 19)],
   });
@@ -2049,7 +2070,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   expect(await get(inboxMessageApi(latest.key))).toMatchObject({
     unread: true,
   });
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 2 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 2,
+    unreadByPriority: { signal: 2, noise: 0 },
+  });
   const { version } = await get(inboxVersionPath);
   const versionCheck = `${inboxVersionPath}?since=${version}`;
   const unchanged = await call(versionCheck, undefined, session);
@@ -2080,6 +2104,7 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
     latestIncomingId: latest.key,
     unreadIncomingIds: [],
     unreadCount: 1,
+    unreadByPriority: { signal: 1, noise: 0 },
     changed: true,
     version: version + 1,
   });
@@ -2092,7 +2117,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   });
   expect(publish).toHaveBeenCalledOnce();
   expect((await get(versionCheck)).version).toBeGreaterThan(version);
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 1 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 1,
+    unreadByPriority: { signal: 1, noise: 0 },
+  });
   const readThread = await get(conversationApi(root.key));
   expect(
     readThread.messages.every(({ unread }: { unread: boolean }) => !unread),
@@ -2106,7 +2134,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
     changed: true,
     version: version + 2,
   });
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 2 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 2,
+    unreadByPriority: { signal: 2, noise: 0 },
+  });
   const removed = await request(inboxMessageApi(latest.key), {
     method: "DELETE",
     headers: {
@@ -2116,7 +2147,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
     },
   });
   expect(removed.status).toBe(204);
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 1 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 1,
+    unreadByPriority: { signal: 1, noise: 0 },
+  });
   expect((await mark(latest.key, true, approved)).status).toBe(404);
   expect(publish).toHaveBeenCalledTimes(3);
   expect(await get(conversationsApiPath)).toMatchObject({
@@ -2153,7 +2187,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   expect((await mark(bridge.key, true, approved)).status).toBe(200);
   expect((await archive(bridge.key, true)).status).toBe(204);
   expect((await archive(bridge.key, true)).status).toBe(204);
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 1 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 1,
+    unreadByPriority: { signal: 1, noise: 0 },
+  });
   expect(await get(conversationsApiPath)).toMatchObject({
     messages: [{ id: separate.key }],
   });
@@ -2181,7 +2218,10 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
   });
   expect((await archive(latest.key, false)).status).toBe(204);
   expect(await get(archiveApiPath)).toMatchObject({ messages: [] });
-  expect(await get(inboxUnreadPath)).toEqual({ unreadCount: 2 });
+  expect(await get(inboxUnreadPath)).toMatchObject({
+    unreadCount: 2,
+    unreadByPriority: { signal: 2, noise: 0 },
+  });
 
   expect((await archive(bridge.key, true)).status).toBe(204);
   const member = {

@@ -98,15 +98,16 @@ it("applies scoped MCP mail triage and publishes only changed mailbox states", a
     useTool(triage, "set_mail_archived", { latestIncomingId: id, archived });
   const url = origin + mailMessageLink(original);
   const unreadCount = async () =>
-    (await call(inboxUnreadPath, undefined, session)).json();
-  expect(await unreadCount()).toEqual({ unreadCount: 1 });
+    (await (await call(inboxUnreadPath, undefined, session)).json())
+      .unreadCount;
+  expect(await unreadCount()).toBe(1);
   for (const value of [true, true, false]) {
     expect((await readState(value)).result?.structuredContent).toEqual({
       messageId: original,
       read: value,
       url,
     });
-    expect(await unreadCount()).toEqual({ unreadCount: value ? 0 : 1 });
+    expect(await unreadCount()).toBe(value ? 0 : 1);
   }
   for (const value of [true, true, false]) {
     expect((await archive(original, value)).result?.structuredContent).toEqual({
@@ -114,7 +115,7 @@ it("applies scoped MCP mail triage and publishes only changed mailbox states", a
       archived: value,
       url,
     });
-    expect(await unreadCount()).toEqual({ unreadCount: value ? 0 : 1 });
+    expect(await unreadCount()).toBe(value ? 0 : 1);
   }
   expect(publish).toHaveBeenCalledTimes(4);
   expect(getByName.mock.calls).toEqual(
@@ -137,7 +138,7 @@ it("applies scoped MCP mail triage and publishes only changed mailbox states", a
   };
   expect((await archive(original, true)).result).toMatchObject(conflict);
   expect((await archive(original, false)).result).toMatchObject(conflict);
-  expect(await unreadCount()).toEqual({ unreadCount: 2 });
+  expect(await unreadCount()).toBe(2);
   expect((await archive(latest, true)).result?.structuredContent).toMatchObject(
     {
       latestIncomingId: latest,
@@ -145,7 +146,7 @@ it("applies scoped MCP mail triage and publishes only changed mailbox states", a
     },
   );
   expect((await archive(original, true)).result).toMatchObject(conflict);
-  expect(await unreadCount()).toEqual({ unreadCount: 0 });
+  expect(await unreadCount()).toBe(0);
   expect(publish).toHaveBeenCalledTimes(5);
 
   sqlite.run("DELETE FROM mail_conversations WHERE mailbox_id = 'personal'");

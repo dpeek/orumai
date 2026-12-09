@@ -87,6 +87,7 @@ import {
   InboxReadStatus,
   InboxSenders,
   InboxUnread,
+  InboxUnreadSummary,
   inboxUnreadPath,
   isInboxView,
   type InvitationEventDetails,
@@ -237,7 +238,7 @@ export const Model = Schema.Struct({
   sender: Schema.NullOr(Schema.String),
   senders: Schema.Array(Schema.String),
   senderIdentities: InboxSenders.fields.senderIdentities,
-  unreadCount: Schema.Number,
+  unreadSummary: InboxUnreadSummary,
   unreadRequest: Schema.NullOr(Schema.String),
   unreadRefreshQueued: Schema.Boolean,
   liveVersion: Schema.Number,
@@ -319,7 +320,7 @@ export const initial: Model = {
   listError: null,
   sender: null,
   senders: [],
-  unreadCount: 0,
+  unreadSummary: { unreadCount: 0, version: -1 },
   unreadRequest: null,
   unreadRefreshQueued: false,
   liveVersion: -1,
@@ -1442,7 +1443,10 @@ const visibleList = (model: Model): Model["list"] => {
 };
 
 export const visibleUnreadCount = (model: Model) => {
-  let count = model.unreadCount;
+  let count = model.unreadSummary.unreadCount;
+  // The three owner badges use the same confirmed snapshot. Readers have only
+  // the aggregate badge and retain its optimistic read-state projection.
+  if (!model.readOnly) return count;
   for (const { unread, previousUnread, countsInInbox } of Object.values(
     model.readRequests,
   ))
@@ -1522,6 +1526,14 @@ const setUnread = (
   };
 };
 
+const applyUnreadSummary = (
+  model: Model,
+  { unreadCount, unreadByPriority, version }: typeof InboxUnreadSummary.Type,
+) =>
+  !model.readOnly && version < model.unreadSummary.version
+    ? model.unreadSummary
+    : { unreadCount, version, ...(unreadByPriority && { unreadByPriority }) };
+
 const finishUnread = (
   model: Model,
   request: string,
@@ -1531,7 +1543,7 @@ const finishUnread = (
   const next = {
     ...model,
     ...(status && {
-      unreadCount: status.unreadCount,
+      unreadSummary: applyUnreadSummary(model, status),
       ...(model.readOnly
         ? {}
         : {
@@ -1558,7 +1570,7 @@ const reconcileReadStatus = (
   id: string,
   status: ReadStatus,
 ): Model => {
-  const { latestIncomingId, unreadIncomingIds, unreadCount } = status;
+  const { latestIncomingId, unreadIncomingIds } = status;
   const unreadIds = new Set(unreadIncomingIds);
   const { list, thread, entry } = model;
   const summary = thread?.summary;
@@ -1584,7 +1596,7 @@ const reconcileReadStatus = (
   }
   return {
     ...model,
-    unreadCount,
+    unreadSummary: applyUnreadSummary(model, status),
     readRequests,
     list: list && messages ? { ...list, messages } : list,
     thread:
@@ -2005,7 +2017,7 @@ const transition = (model: Model, message: Message): Result =>
               sender: model.sender,
               senders: model.senders,
               senderIdentities: model.senderIdentities,
-              unreadCount: model.unreadCount,
+              unreadSummary: model.unreadSummary,
               unreadRequest: model.unreadRequest,
               unreadRefreshQueued: model.unreadRefreshQueued,
               readRequests: model.readRequests,
@@ -2275,7 +2287,9 @@ const transition = (model: Model, message: Message): Result =>
     RetriedEntry: () => loadEntry(model),
     RetriedThread: () => refreshThread(model),
     UpdatedProfiles: () =>
-      withThread(model.folder !== "sent" ? refreshList(model) : { model }),
+      withUnread(
+        withThread(model.folder !== "sent" ? refreshList(model) : { model }),
+      ),
     ActivatedNotification: ({ action }) => {
       if (action._tag !== "RestoreMail") return { model };
       if (model.recovery.request)
@@ -2361,7 +2375,11 @@ const transition = (model: Model, message: Message): Result =>
             }
           : model.thread;
       return dismissNotification(
-        withThread(refreshList({ ...model, thread, senderRuleRequest: null })),
+        withUnread(
+          withThread(
+            refreshList({ ...model, thread, senderRuleRequest: null }),
+          ),
+        ),
         priorityKey(change.address),
       );
     },
@@ -2369,7 +2387,7 @@ const transition = (model: Model, message: Message): Result =>
       const change = model.senderRuleRequest;
       if (change?.request !== request) return { model };
       return notify(
-        { model: { ...model, senderRuleRequest: null } },
+        withUnread({ model: { ...model, senderRuleRequest: null } }),
         {
           key: priorityKey(change.address),
           variant: "Error",
@@ -2680,8 +2698,8 @@ const transition = (model: Model, message: Message): Result =>
       const next = finishReadStatus(model, id);
       // Opening an unread message marks it read automatically; keep that failure in context.
       if (!change.userInitiated)
-        return completeRead({ ...next, readFailed: id });
-      return notify(completeRead(next), {
+        return withUnread(completeRead({ ...next, readFailed: id }));
+      return notify(withUnread(completeRead(next)), {
         key: readKey(id),
         variant: "Error",
         title: `Could not mark email ${change.unread ? "unread" : "read"}. Try again.`,
@@ -3132,16 +3150,20 @@ const messageItem = (
   );
 };
 
-const inboxPrioritySwitch = (selected: MailboxView, h: HtmlBuilder<Message>) =>
+const inboxPrioritySwitch = (model: Model, h: HtmlBuilder<Message>) =>
   navigationLinks(
     {
       label: "Inbox priority",
       variant: "pills",
-      destinations: (["inbox", "noise"] as const).map((folder) => ({
-        href: selectedMailboxUrl(folderPath(folder)),
-        label: folder === "inbox" ? "Signal" : "Noise",
-        current: folder === selected,
-      })),
+      destinations: (["signal", "noise"] as const).map((priority) => {
+        const folder = priority === "signal" ? "inbox" : "noise";
+        return {
+          href: selectedMailboxUrl(folderPath(folder)),
+          label: priority === "signal" ? "Signal" : "Noise",
+          current: folder === model.folder,
+          unread: model.unreadSummary.unreadByPriority?.[priority] ?? 0,
+        };
+      }),
     },
     h,
   );
@@ -4479,7 +4501,7 @@ const folderNavigation = (
               current:
                 folder === model.folder ||
                 (folder === "inbox" && isInboxView(model.folder)),
-              unread: folder === "inbox" ? model.unreadCount : 0,
+              unread: folder === "inbox" ? visibleUnreadCount(model) : 0,
             })),
         },
         h,
@@ -4503,7 +4525,6 @@ const readerModel = (snapshot: Model): Model => {
       pending && entry && "receivedAt" in entry
         ? { ...entry, unread: pending.unread }
         : entry,
-    unreadCount: visibleUnreadCount(snapshot),
   };
 };
 
@@ -4624,7 +4645,7 @@ const inboxView = (
             ...(showPrioritySwitch ? [] : listIndicator),
           ],
           viewControls: showPrioritySwitch
-            ? [inboxPrioritySwitch(model.folder, h), ...listIndicator]
+            ? [inboxPrioritySwitch(model, h), ...listIndicator]
             : undefined,
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),

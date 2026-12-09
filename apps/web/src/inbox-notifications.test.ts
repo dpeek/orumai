@@ -631,7 +631,17 @@ const priorityAction = Inbox.Message.GotConversationMenuMessage({
 const confirmedRead = (
   request: string,
   unread: boolean,
-  { id = first, unreadCount = Number(unread), version = 1 } = {},
+  {
+    id = first,
+    unreadCount = Number(unread),
+    unreadByPriority,
+    version = 1,
+  }: {
+    id?: string;
+    unreadCount?: number;
+    unreadByPriority?: { signal: number; noise: number };
+    version?: number;
+  } = {},
 ) =>
   Inbox.Message.UpdatedReadStatus({
     request,
@@ -639,6 +649,7 @@ const confirmedRead = (
     status: {
       unread,
       unreadCount,
+      unreadByPriority: unreadByPriority ?? { signal: unreadCount, noise: 0 },
       version,
       changed: true,
       latestIncomingId: id,
@@ -765,7 +776,11 @@ it("inserts a newly unread conversation in place and only catches up for other v
     {
       ...state,
       liveVersion: 41,
-      unreadCount: 7,
+      unreadSummary: {
+        unreadCount: 7,
+        unreadByPriority: { signal: 2, noise: 5 },
+        version: 41,
+      },
       list: { address: null, cursor: "next", messages: [] },
       filters: {
         ...state.filters,
@@ -775,7 +790,8 @@ it("inserts a newly unread conversation in place and only catches up for other v
     },
     menuAction("toggleUnread"),
   ).model;
-  expect(Inbox.visibleUnreadCount(pending)).toBe(8);
+  expect(Inbox.visibleUnreadCount(pending)).toBe(7);
+  expect(Inbox.visibleUnreadCount({ ...pending, readOnly: true })).toBe(8);
   const request = pending.readRequests[first]!.request;
   const live = (version: number) =>
     Inbox.Message.LiveChanged({ version, refreshView: true });
@@ -793,6 +809,10 @@ it("inserts a newly unread conversation in place and only catches up for other v
   expect(saved.model.thread?.messages[0]?.unread).toBe(true);
   expect(saved.model.entry).toMatchObject({ unread: true });
   expect(Inbox.visibleUnreadCount(saved.model)).toBe(11);
+  expect(saved.model.unreadSummary.unreadByPriority).toEqual({
+    signal: 11,
+    noise: 0,
+  });
   expect(Inbox.update(saved.model, live(42)).model).toBe(saved.model);
   expect(
     Inbox.update(
@@ -804,6 +824,70 @@ it("inserts a newly unread conversation in place and only catches up for other v
   expect(caughtUp.model.listRequest).not.toBeNull();
   expect(caughtUp.model.threadRequest).not.toBeNull();
   expect(caughtUp.model.unreadRequest).not.toBeNull();
+});
+
+it("keeps the newest unread split through delayed read responses and failed writes", () => {
+  const initialSummary = {
+    unreadCount: 3,
+    unreadByPriority: { signal: 1, noise: 2 },
+    version: 10,
+  };
+  const state = Inbox.update(
+    { ...reader(), unreadSummary: initialSummary },
+    Inbox.Message.RefreshedUnread(),
+  ).model;
+  const pending = Inbox.update(state, menuAction("toggleUnread")).model;
+  const request = pending.readRequests[first]!.request;
+  const newerSummary = {
+    unreadCount: 4,
+    unreadByPriority: { signal: 0, noise: 4 },
+    version: 12,
+  };
+  const newer = Inbox.update(
+    pending,
+    Inbox.Message.LoadedUnread({
+      request: pending.unreadRequest!,
+      ...newerSummary,
+    }),
+  ).model;
+  const stale = Inbox.update(
+    newer,
+    confirmedRead(request, true, { unreadCount: 4, version: 11 }),
+  ).model;
+  expect(stale.unreadSummary).toEqual(newerSummary);
+
+  const retry = Inbox.update(stale, menuAction("toggleUnread")).model;
+  const failed = Inbox.update(
+    retry,
+    Inbox.Message.ReadStatusFailed({
+      id: first,
+      request: retry.readRequests[first]!.request,
+    }),
+  );
+  expect(notification(failed.outMessage).variant).toBe("Error");
+  expect(failed.model.unreadSummary).toEqual(newerSummary);
+  const refreshed = Inbox.update(
+    failed.model,
+    Inbox.Message.LoadedUnread({
+      request: failed.model.unreadRequest!,
+      ...initialSummary,
+    }),
+  ).model;
+  expect(refreshed.unreadSummary).toEqual(newerSummary);
+  const retried = Inbox.update(refreshed, menuAction("toggleUnread")).model;
+  const saved = Inbox.update(
+    retried,
+    confirmedRead(retried.readRequests[first]!.request, false, {
+      unreadCount: 3,
+      unreadByPriority: { signal: 0, noise: 3 },
+      version: 13,
+    }),
+  ).model;
+  expect(saved.unreadSummary).toEqual({
+    unreadCount: 3,
+    unreadByPriority: { signal: 0, noise: 3 },
+    version: 13,
+  });
 });
 
 it("silently clears an explicit read failure when reopening successfully marks the message read", () => {

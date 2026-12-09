@@ -147,8 +147,15 @@ export const inboxInvitationRequest = (path: string) => {
   );
 };
 export const inboxReplyApi = (id: string) => `${inboxMessageApi(id)}/reply`;
-export const InboxUnread = Schema.Struct({
+export const InboxUnreadSummary = Schema.Struct({
   unreadCount: Schema.Number,
+  unreadByPriority: Schema.optionalKey(
+    Schema.Struct({ signal: Schema.Number, noise: Schema.Number }),
+  ),
+  version: Schema.Number,
+});
+export const InboxUnread = Schema.Struct({
+  ...InboxUnreadSummary.fields,
   sender: Schema.optionalKey(Schema.String),
   senders: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -192,8 +199,7 @@ export const InboxReadStatus = Schema.Struct({
   unread: Schema.Boolean,
   latestIncomingId: InboxMessageId,
   unreadIncomingIds: Schema.Array(InboxMessageId),
-  unreadCount: Schema.Number,
-  version: Schema.Number,
+  ...InboxUnreadSummary.fields,
   changed: Schema.Boolean,
 });
 
