@@ -62,6 +62,7 @@ import {
   minutesInDay,
   slotMinutes,
 } from "./calendar-timeline.ts";
+import { Notification } from "./notifications.ts";
 import { settingsSectionPath } from "./settings-route.ts";
 import {
   type ScreenSwitcherInputs,
@@ -332,6 +333,7 @@ export const Message = defineMessageUnion({
 });
 type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
+  Notify: { notification: Notification },
   SessionExpired: {},
   OfflineAccessExpired: {},
 });
@@ -877,7 +879,7 @@ const newEventEditor = (
   },
 });
 
-const afterMutation = (model: Model, notice: string) =>
+const afterMutation = (model: Model, notice: string | null) =>
   Update.combine(
     {
       ...model,
@@ -1614,13 +1616,21 @@ export const update = (
           : model.calendars.map((entry) =>
               entry.id === calendar.id ? calendar : entry,
             );
+        const next = { ...model, calendars };
+        if (subscribed)
+          return {
+            ...afterMutation(next, null),
+            outMessage: OutMessage.Notify({
+              notification: {
+                key: `calendar-subscription-${calendar.id}`,
+                variant: "Success",
+                title: "Subscribed to calendar.",
+              },
+            }),
+          };
         return afterMutation(
-          { ...model, calendars },
-          subscribed
-            ? "Subscribed to calendar."
-            : created
-              ? "Calendar created."
-              : "Calendar updated.",
+          next,
+          created ? "Calendar created." : "Calendar updated.",
         );
       },
       SubscriptionRemoved: ({ request, calendarId }) => {
@@ -1750,24 +1760,15 @@ const checkboxAccent = (color: string) => {
 };
 
 const subscriptionStatus = (
-  subscription: NonNullable<typeof CalendarSummary.Type.subscription>,
-) =>
-  [
-    ...(subscription.refreshFailed ? ["Refresh failed"] : []),
-    subscription.lastUpdatedAt === null
-      ? subscription.refreshFailed
-        ? "Awaiting first update"
-        : "Waiting for feed"
-      : `Updated ${new Date(subscription.lastUpdatedAt).toLocaleString(
-          undefined,
-          {
-            month: "short",
-            day: "numeric",
-            hour: "numeric",
-            minute: "2-digit",
-          },
-        )}`,
-  ].join(" · ");
+  subscription: typeof CalendarSummary.Type.subscription,
+) => {
+  if (!subscription) return null;
+  if (subscription.refreshFailed)
+    return subscription.lastUpdatedAt === null
+      ? "Refresh failed · Awaiting first update"
+      : "Refresh failed";
+  return subscription.lastUpdatedAt === null ? "Waiting for feed" : null;
+};
 
 const calendarNavigation = (
   model: Model,
@@ -1778,6 +1779,7 @@ const calendarNavigation = (
     [h.Class(sidebarClassNames.list), h.Role("list")],
     calendarChoices(model).map((calendar) => {
       const target = { calendarId: calendar.id, surface };
+      const status = subscriptionStatus(calendar.subscription);
       return h.li(
         [h.Key(calendar.id)],
         [
@@ -1848,13 +1850,8 @@ const calendarNavigation = (
                   ),
             ],
           ),
-          ...(calendar.subscription
-            ? [
-                h.p(
-                  [h.Class("calendar-muted calendar-nav-status")],
-                  [subscriptionStatus(calendar.subscription)],
-                ),
-              ]
+          ...(status
+            ? [h.p([h.Class("calendar-muted calendar-nav-status")], [status])]
             : []),
         ],
       );

@@ -715,13 +715,15 @@ const foldCalendarFeature = Update.foldChild({
   toParentMessage: toCalendarMessage,
   foldOutMessage:
     (out: Calendar.OutMessage): Update.Step<Model, Message> =>
-    (model) =>
-      update(
+    (model) => {
+      if (out._tag === "Notify") return applyNotification(model, out);
+      return update(
         model,
         out._tag === "OfflineAccessExpired"
           ? Message.OfflineCalendarExpired()
           : Message.SessionDenied(),
-      ),
+      );
+    },
 });
 
 const foldTaskViewOutcome = (
