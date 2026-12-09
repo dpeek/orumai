@@ -14,6 +14,8 @@
   --primary: light-dark(#262626, #e8e8e8);
   --primary-hover: light-dark(#414141, #ccc);
   --on-primary: light-dark(#fff, #1b1b1b);
+  --checkbox-fill: #fff;
+  --checkbox-mark: #000;
   --destructive: light-dark(#ab3723, #ffa693);
   --destructive-hover: light-dark(#922b1a, #ffbbaa);
   --on-destructive: light-dark(#fff, #36150e);

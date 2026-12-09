@@ -34,7 +34,7 @@ import { searchPath } from "./search-contract.ts";
 import { settingsPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
 import { workspaceDrawerMedia } from "./workspace.ts";
-import { Page } from "./workspace-route.ts";
+import type { Page } from "./workspace-route.ts";
 
 const mainDestinations = [
   {
@@ -145,6 +145,7 @@ export const pilotPages = new Set<Page>([
   "files",
   "contacts",
   "settings",
+  "components",
 ]);
 const canAccessDestination = (
   page: Page,
@@ -179,7 +180,10 @@ const overflowDestinations = mobileDestinations.filter(
   ({ page }) => !primaryPages.has(page),
 );
 const mobileNavMedia = "(max-width: 40rem)";
-const TooltipTarget = Schema.Literals([...Page.literals, "create"]);
+const TooltipTarget = Schema.Literals([
+  ...desktopDestinations.map(({ page }) => page),
+  "create",
+]);
 type TooltipTarget = typeof TooltipTarget.Type;
 
 export const creationShortcut = "C";

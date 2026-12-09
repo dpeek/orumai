@@ -2,6 +2,7 @@
 @import "./tasks.css";
 @import "./filter-menu.css";
 @import "./chat.css";
+@import "./component-gallery.css";
 
 :root {
   color-scheme: light dark;

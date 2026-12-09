@@ -1755,8 +1755,10 @@ const checkboxAccent = (color: string) => {
   };
   const luminance =
     0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
-  // Choose the stronger WCAG contrast against the checked fill.
-  return { background: color, foreground: luminance > 0.179 ? "#000" : "#fff" };
+  return {
+    background: color,
+    foreground: luminance <= 0.179 ? "#fff" : "#000",
+  };
 };
 
 const subscriptionStatus = (

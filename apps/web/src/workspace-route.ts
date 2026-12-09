@@ -29,6 +29,7 @@ export const Page = Schema.Literals([
   "vault",
   "contacts",
   "settings",
+  "components",
 ]);
 export type Page = typeof Page.Type;
 
@@ -46,6 +47,8 @@ export const WorkspaceRoute = Schema.Struct({
   peopleRoute: Schema.NullOr(ContactsRoute),
 });
 type WorkspaceRoute = typeof WorkspaceRoute.Type;
+
+const componentsPath = `${workspacePath}/components`;
 
 export const homeRoute: WorkspaceRoute = {
   page: "home",
@@ -90,6 +93,7 @@ export const workspaceRouteFor = (
   if (path === searchPath) return { ...homeRoute, page: "search" };
   if (path === vaultPath) return { ...homeRoute, page: "vault" };
   if (path === linksPage) return { ...homeRoute, page: "links" };
+  if (path === componentsPath) return { ...homeRoute, page: "components" };
   if (path === workspacePath)
     return { ...homeRoute, homeSelection: homeSelectionFor(fragment) };
   return null;

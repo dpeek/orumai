@@ -8,6 +8,8 @@ export const controls = stylex.defineVars({
   primary: "var(--primary)",
   primaryHover: "var(--primary-hover)",
   onPrimary: "var(--on-primary)",
+  checkboxFill: "var(--checkbox-fill)",
+  checkboxMark: "var(--checkbox-mark)",
   destructive: "var(--destructive)",
   destructiveHover: "var(--destructive-hover)",
   onDestructive: "var(--on-destructive)",

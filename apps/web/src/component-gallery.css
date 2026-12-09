@@ -1,0 +1,61 @@
+.component-gallery {
+  box-sizing: border-box;
+  min-block-size: 100dvh;
+  padding: clamp(1rem, 4vw, 3rem);
+  background: var(--surface);
+  color: var(--text);
+}
+
+body:has(.component-gallery) {
+  margin: 0;
+}
+
+.component-gallery-content {
+  display: grid;
+  gap: 2.5rem;
+  max-inline-size: 56rem;
+  margin-inline: auto;
+}
+
+.component-gallery header > a {
+  margin-block-end: 0.75rem;
+  text-decoration: none;
+}
+
+.component-gallery :is(h1, h2) {
+  margin: 0;
+  line-height: 1.2;
+}
+
+.component-gallery h1 {
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
+}
+
+.component-gallery h2 {
+  font-size: 1.25rem;
+}
+
+.component-gallery-previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+}
+
+.component-gallery-preview {
+  display: grid;
+  gap: 0.875rem;
+  min-inline-size: 0;
+  padding: 1rem;
+  border-radius: var(--control-radius);
+  background: var(--card);
+  color: var(--text);
+}
+
+.component-gallery-preview[data-preview-theme="light"] {
+  color-scheme: light;
+}
+
+.component-gallery-preview[data-preview-theme="dark"] {
+  color-scheme: dark;
+}

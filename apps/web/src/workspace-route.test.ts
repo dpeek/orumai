@@ -21,6 +21,8 @@ const route = (href: string) => {
 it("parses canonical workspace direct links with feature selections", () => {
   expect(route("/app/").page).toBe("home");
   expect(route("/app/links").page).toBe("links");
+  expect(route("/app/components").page).toBe("components");
+  expect(route("/app/components/?review=checkbox").page).toBe("components");
   expect(route("/app/chat").chatRoute).toEqual({ id: null });
   expect(route(`/app/chat/${channel}`).chatRoute).toEqual({ id: channel });
   expect(route("/app/vault").page).toBe("vault");
