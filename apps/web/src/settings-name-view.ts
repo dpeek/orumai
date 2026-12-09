@@ -1,4 +1,4 @@
-import { alert, button, field, input } from "@orumai/ui";
+import { alert, asyncSaveInput, button, field } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
 import {
   type Draft,
@@ -22,10 +22,12 @@ export const view = <Parent>(
   emit: (message: Message) => Parent,
 ) => {
   const { id, draft, name } = options;
-  const value = draft?.value ?? name;
+  const value = options.readOnly ? name : (draft?.value ?? name);
   const team = target._tag === "Team";
   const validation =
-    !options.disabled && draft ? validationMessage(target, value) : null;
+    !options.disabled && !options.readOnly && draft
+      ? validationMessage(target, value)
+      : null;
   const recovery = draft?.recovery;
   const saving = Boolean(draft?.flight);
   const action = (label: string, message: Message, disabled = false) =>
@@ -40,31 +42,40 @@ export const view = <Parent>(
       h,
     );
 
-  const control = input(
-    [
-      h.Id(id),
-      h.Autocomplete(team ? "off" : "name"),
-      h.Value(value),
-      h.Disabled(Boolean(options.disabled)),
-      h.Readonly(Boolean(options.readOnly)),
-      h.OnInput((value) => emit(Message.Edited({ value }))),
-      h.OnBlur(emit(Message.Flush())),
-      ...(validation
-        ? [h.AriaInvalid(true), h.AriaDescribedBy(`${id}-validation`)]
-        : []),
-    ],
+  const validationId = `${id}-validation`;
+  const recoveryId = `${id}-recovery`;
+  const descriptions = [
+    ...(validation ? [validationId] : []),
+    ...(recovery ? [recoveryId] : []),
+  ];
+  const control = asyncSaveInput(
+    {
+      saving,
+      attributes: [
+        h.Id(id),
+        h.Autocomplete(team ? "off" : "name"),
+        h.Value(value),
+        h.Disabled(Boolean(options.disabled)),
+        h.Readonly(Boolean(options.readOnly)),
+        h.OnInput((value) => emit(Message.Edited({ value }))),
+        h.OnBlur(emit(Message.Blurred())),
+        ...(validation ? [h.AriaInvalid(true)] : []),
+        ...(descriptions.length
+          ? [h.AriaDescribedBy(descriptions.join(" "))]
+          : []),
+      ],
+    },
     h,
   );
 
   return h.div(
     [h.Class("settings-name-editor")],
     [
-      options.label ? field(options.label, control, h) : control,
-      h.p([h.Role("status")], [saving ? "Saving…" : ""]),
+      options.label ? field(options.label, control, h, id) : control,
       alert(
         {
           message: validation,
-          messageId: `${id}-validation`,
+          messageId: validationId,
           severity: "error",
           announcement: "alert",
         },
@@ -75,6 +86,7 @@ export const view = <Parent>(
             alert(
               {
                 message: `This record changed while you were editing. Current saved name: ${draft.base.name || "(empty)"}`,
+                messageId: recoveryId,
                 severity: "warning",
                 announcement: "alert",
               },
@@ -96,6 +108,7 @@ export const view = <Parent>(
       alert(
         {
           message: recovery?._tag === "Failed" ? recovery.error : null,
+          ...(recovery?._tag === "Failed" ? { messageId: recoveryId } : {}),
           severity: "error",
           announcement: "alert",
           action:
@@ -103,7 +116,7 @@ export const view = <Parent>(
               ? action(
                   "Retry save",
                   Message.Retry(),
-                  Boolean(validation || options.blocked),
+                  Boolean(validation || options.blocked || options.readOnly),
                 )
               : undefined,
         },

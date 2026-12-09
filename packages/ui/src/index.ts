@@ -29,6 +29,7 @@ export {
   field,
   fieldClassNames,
   input,
+  asyncSaveInput,
   inputClassName,
   inputGroupControlClassName,
   textarea,

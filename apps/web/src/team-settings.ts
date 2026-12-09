@@ -283,16 +283,22 @@ const editName = (
 ): Result => {
   const { data } = model;
   const detail = data && "members" in data && data.id === teamId ? data : null;
-  if (message._tag === "Edited" && detail?.role !== "owner") return { model };
+  if (
+    (message._tag === "Edited" || message._tag === "Blurred") &&
+    detail?.role !== "owner"
+  )
+    return { model };
 
+  const readOnly = detail?.role === "member";
   const { draft, commands, snapshot, signedOut } = Name.update(
     model.names[teamId] ?? null,
     message,
     Name.team(teamId),
     detail,
+    readOnly,
   );
   const names = { ...model.names };
-  if (draft) names[teamId] = draft;
+  if (draft) names[teamId] = readOnly ? Name.accessRemoved(draft) : draft;
   else delete names[teamId];
 
   let next = { ...model, names };
@@ -340,13 +346,10 @@ export const update = (model: Model, message: Message): Result => {
   const detail = model.data && "members" in model.data ? model.data : null;
   return Message.match<Result>(message, {
     Left: () => {
-      const edited = model.teamId
-        ? editName(model, model.teamId, Name.Message.Flush())
-        : { model };
       const closed = foldDialog(model, Dialog.Message.Unmounted());
       return {
-        model: { ...initial, names: edited.model.names },
-        commands: [...(edited.commands ?? []), ...(closed.commands ?? [])],
+        model: { ...initial, names: model.names },
+        commands: closed.commands ?? [],
       };
     },
     Requested: ({ teamId }) =>
@@ -749,7 +752,6 @@ const teamDetailView = (
   h.section(
     [h.Class("settings-section")],
     [
-      h.h2([], [data.name]),
       h.p(
         [],
         [
@@ -758,9 +760,7 @@ const teamDetailView = (
             : "You’re a member of this team.",
         ],
       ),
-      data.role === "owner" || model.names[data.id]
-        ? nameEditor(model, data.id, data.name, data.role !== "owner", h)
-        : h.empty,
+      nameEditor(model, data.id, data.name, data.role !== "owner", h),
     ],
   ),
   ...(data.role === "owner"
@@ -886,7 +886,15 @@ export const view = Submodel.defineView<
               ),
             ]
           : model.teamId && model.names[model.teamId]
-            ? [nameEditor(model, model.teamId, "", true, h)]
+            ? [
+                nameEditor(
+                  model,
+                  model.teamId,
+                  model.names[model.teamId]?.value ?? "",
+                  true,
+                  h,
+                ),
+              ]
             : []),
     ],
   ),

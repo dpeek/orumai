@@ -940,9 +940,7 @@ const editSelfName = (
 };
 
 const finishPictureSave = (model: Model) =>
-  model.selfEditor.draft?.timer === null
-    ? editSelfName(model, Name.Message.Flush())
-    : { model };
+  editSelfName(model, Name.Message.Resumed());
 
 const startSelfSave = (
   model: Model,
@@ -1007,18 +1005,16 @@ export const update = (
           commands: [LoadSelf({ request })],
         };
       },
-      LeftSelfEditor: () =>
-        editSelfName(
-          {
-            ...model,
-            selfEditor: {
-              ...model.selfEditor,
-              menu: initialSelfEditor.menu,
-              error: null,
-            },
+      LeftSelfEditor: () => ({
+        model: {
+          ...model,
+          selfEditor: {
+            ...model.selfEditor,
+            menu: initialSelfEditor.menu,
+            error: null,
           },
-          Name.Message.Flush(),
-        ),
+        },
+      }),
       GotNameMessage: ({ message }) => editSelfName(model, message),
       RequestedSelfPicturePicker: () => ({
         model,

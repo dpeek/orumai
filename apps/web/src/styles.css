@@ -2310,14 +2310,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   min-inline-size: 0;
 }
 
-.settings-name-editor > p {
-  margin: 0;
-}
-
-.settings-name-editor > p:empty {
-  position: absolute;
-}
-
 .account-email-address {
   min-inline-size: 0;
   overflow-wrap: anywhere;

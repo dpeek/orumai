@@ -45,7 +45,7 @@ const Recovery = Schema.Union([
 export const Draft = Schema.Struct({
   value: Schema.String,
   base: NameVersion,
-  timer: Schema.NullOr(Schema.String),
+  queued: Schema.NullOr(Schema.String),
   flight: Schema.NullOr(
     Schema.Struct({
       request: Schema.String,
@@ -66,20 +66,14 @@ const Outcome = Schema.Union([
 
 export const Message = defineMessageUnion({
   Edited: { value: Schema.String },
-  Debounced: { timer: Schema.String },
-  Flush: {},
+  Blurred: {},
+  Resumed: {},
   Retry: {},
   ApplyEdit: {},
   UseSavedValue: {},
   Finished: { request: Schema.String, outcome: Outcome },
 });
 export type Message = typeof Message.Type;
-
-const debounce = Command.define("DebounceSettingsName", {
-  args: { timer: Schema.String },
-  messages: [Message.Debounced],
-  execute: (args) => Effect.sleep(500).pipe(Effect.as(Message.Debounced(args))),
-});
 
 const failure = "Could not save the name. Try again.";
 const removed = "You no longer have access to change this name.";
@@ -172,7 +166,7 @@ const sessionEnded = "Your session ended. Retry to save your edit.";
 const failed = (draft: Draft, error: string, attempted: string): Draft => ({
   ...draft,
   flight: null,
-  timer: null,
+  queued: null,
   recovery: { _tag: "Failed", error, attempted },
 });
 
@@ -198,6 +192,7 @@ export const hasUnsavedChanges = (draft: Draft | null, target: Target) => {
   return Boolean(
     draft.flight ||
     draft.recovery ||
+    (draft.queued !== null && draft.queued !== draft.base.name) ||
     name._tag === "None" ||
     name.value !== draft.base.name,
   );
@@ -238,57 +233,65 @@ export const update = (
   saved: NameVersion | null,
   blocked = false,
 ): Result => {
-  const flush = (draft: Draft): Result => {
-    const name = validated(target, draft.value);
-    if (
-      blocked ||
-      draft.timer ||
-      draft.flight ||
-      draft.recovery ||
-      name._tag === "None"
-    )
-      return { draft };
-    return name.value === draft.base.name
-      ? { draft: null }
-      : start(draft, target, name.value, false);
+  const saveQueued = (draft: Draft): Result => {
+    if (draft.flight || draft.recovery) return { draft };
+    const { queued, base } = draft;
+    const next = { ...draft, queued: null };
+    if (queued !== null && queued !== base.name)
+      return blocked ? { draft } : start(next, target, queued, false);
+    const value = validated(target, draft.value);
+    return {
+      draft: value._tag === "Some" && value.value === base.name ? null : next,
+    };
   };
 
   if (message._tag === "Edited") {
     const base = draft?.base ?? saved;
     if (!base) return { draft };
-    const value = message.value;
-    const timer =
-      draft?.recovery || validated(target, value)._tag === "None"
-        ? null
-        : crypto.randomUUID();
     return {
       draft: {
         base,
         flight: draft?.flight ?? null,
         recovery: draft?.recovery ?? null,
-        value,
-        timer,
+        value: message.value,
+        queued: draft?.queued ?? null,
       },
-      ...(timer ? { commands: [debounce({ timer })] } : {}),
     };
   }
   if (!draft) return { draft };
 
   switch (message._tag) {
-    case "Flush":
-      return flush({ ...draft, timer: null });
-    case "Debounced":
-      return draft.timer === message.timer
-        ? flush({ ...draft, timer: null })
+    case "Blurred": {
+      const name = validated(target, draft.value);
+      return name._tag === "Some" && (!draft.recovery || draft.flight)
+        ? saveQueued({ ...draft, queued: name.value })
         : { draft };
-    case "Retry":
-      return !blocked && !draft.flight && draft.recovery?._tag === "Failed"
-        ? start(draft, target, draft.recovery.attempted, true)
+    }
+    case "Resumed":
+      return saveQueued(draft);
+    case "Retry": {
+      const name = validated(target, draft.value);
+      return !blocked &&
+        !draft.flight &&
+        draft.recovery?._tag === "Failed" &&
+        name._tag === "Some"
+        ? start(
+            { ...draft, queued: name.value },
+            target,
+            draft.recovery.attempted,
+            true,
+          )
         : { draft };
-    case "ApplyEdit":
-      return !draft.flight && draft.recovery?._tag === "Conflict"
-        ? flush({ ...draft, recovery: null })
+    }
+    case "ApplyEdit": {
+      const name = validated(target, draft.value);
+      return !blocked &&
+        !draft.flight &&
+        draft.recovery?._tag === "Conflict" &&
+        name._tag === "Some"
+        ? saveQueued({ ...draft, queued: name.value, recovery: null })
         : { draft };
+    }
     case "UseSavedValue":
       return !draft.flight && draft.recovery?._tag === "Conflict"
         ? { draft: null }
@@ -307,17 +310,16 @@ export const update = (
       const { snapshot } = outcome;
       const { name, revision } = snapshot;
       const base = { name, revision };
-      const latest = validated(target, draft.value);
       // A retry reads first so an already committed write can be acknowledged.
-      // Any newer draft then uses the confirmed revision.
+      // A queued edit then uses the confirmed revision.
       if (
         outcome._tag === "Saved" ||
-        (latest._tag === "Some" && latest.value === name) ||
+        draft.queued === name ||
         name === flight.name ||
         (flight.checking && revision === draft.base.revision)
       )
         return {
-          ...flush({ ...draft, base, flight: null, recovery: null }),
+          ...saveQueued({ ...draft, base, flight: null, recovery: null }),
           snapshot,
         };
       if (revision === draft.base.revision) return fail(failure);
@@ -326,7 +328,7 @@ export const update = (
           ...draft,
           base,
           flight: null,
-          timer: null,
+          queued: null,
           recovery: { _tag: "Conflict" },
         },
         snapshot,

@@ -6,6 +6,7 @@ import type {
   HtmlBuilder,
   TextareaAttribute,
 } from "foldkit/html";
+import { spinnerIcon } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -24,7 +25,8 @@ const styles = stylex.create({
     minInlineSize: 0,
     minBlockSize: "2.25rem",
     paddingBlock: "0.375rem",
-    paddingInline: "0.625rem",
+    paddingInlineStart: "0.625rem",
+    paddingInlineEnd: "0.625rem",
     borderColor: {
       default: controls.border,
       ":focus-visible": controls.focus,
@@ -44,6 +46,24 @@ const styles = stylex.create({
       ':focus-visible[aria-invalid="true"]': `0 0 0 1px color-mix(in srgb, ${controls.destructive} 35%, transparent)`,
     },
     "::placeholder": { color: controls.mutedForeground },
+  },
+  asyncSave: { display: "block", position: "relative", minInlineSize: 0 },
+  asyncSaveControl: { paddingInlineEnd: "2.25rem" },
+  asyncSaveIndicator: {
+    position: "absolute",
+    insetBlock: 0,
+    insetInlineEnd: "0.625rem",
+    display: "grid",
+    alignItems: "center",
+    pointerEvents: "none",
+  },
+  asyncSaveStatus: {
+    position: "absolute",
+    inlineSize: 1,
+    blockSize: 1,
+    overflow: "hidden",
+    clipPath: "inset(50%)",
+    whiteSpace: "nowrap",
   },
   textarea: { minBlockSize: "4rem", resize: "vertical" },
   grouped: {
@@ -116,20 +136,20 @@ export const field = <Message>(
   label: string,
   control: Html,
   h: HtmlBuilder<Message>,
-): Html =>
-  h.label(
-    [h.DataAttribute("slot", "field"), h.Class(fieldClassNames.root)],
-    [
-      h.span(
-        [
-          h.DataAttribute("slot", "field-label"),
-          h.Class(fieldClassNames.label),
-        ],
-        [label],
-      ),
-      control,
-    ],
-  );
+  controlId?: string,
+): Html => {
+  const root = [
+    h.DataAttribute("slot", "field"),
+    h.Class(fieldClassNames.root),
+  ];
+  const caption = [
+    h.DataAttribute("slot", "field-label"),
+    h.Class(fieldClassNames.label),
+  ];
+  return controlId
+    ? h.div(root, [h.label([...caption, h.For(controlId)], [label]), control])
+    : h.label(root, [h.span(caption, [label]), control]);
+};
 
 export const inputClassName = stylex.props(styles.control).className ?? "";
 
@@ -142,6 +162,43 @@ export const input = <Message>(
     h.DataAttribute("slot", "input"),
     h.Class(inputClassName),
   ]);
+
+export const asyncSaveInput = <Message>(
+  options: {
+    attributes: ReadonlyArray<Attribute<Message> | ChildAttribute>;
+    saving: boolean;
+  },
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.span(
+    [
+      h.DataAttribute("slot", "async-save-input"),
+      h.Class(stylex.props(styles.asyncSave).className ?? ""),
+    ],
+    [
+      h.input([
+        ...options.attributes,
+        h.DataAttribute("slot", "input"),
+        h.Class(
+          stylex.props(styles.control, styles.asyncSaveControl).className ?? "",
+        ),
+      ]),
+      h.span(
+        [
+          h.DataAttribute("slot", "async-save-indicator"),
+          h.Class(stylex.props(styles.asyncSaveIndicator).className ?? ""),
+        ],
+        options.saving ? [spinnerIcon(h, 16)] : [],
+      ),
+      h.span(
+        [
+          h.Role("status"),
+          h.Class(stylex.props(styles.asyncSaveStatus).className ?? ""),
+        ],
+        options.saving ? ["Saving…"] : [],
+      ),
+    ],
+  );
 
 export const textarea = <Message>(
   attributes: ReadonlyArray<TextareaAttribute<Message>>,
