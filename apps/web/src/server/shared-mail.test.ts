@@ -605,6 +605,7 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
     timestamp: number,
     kind:
       "request" | "update" | "inline-cancel" | "attached-cancel" = "request",
+    calendarPart?: string[],
   ) => {
     const id = `0-0000000000001-${crypto.randomUUID()}.eml`;
     const prefix = mailbox === "personal" ? "" : `mailboxes/${mailbox}/`;
@@ -627,41 +628,42 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
         "Content-Type: text/plain",
         "",
         "Shared fixture body",
-        ...(kind === "update"
-          ? [
-              "--test",
-              "Content-Type: text/calendar; method=REQUEST",
-              "",
-              ...meeting.map((line) =>
-                line === "DTSTAMP:20310101T000000Z"
-                  ? "SEQUENCE:1\r\nDTSTAMP:20310102T000000Z"
-                  : line.replace("20310110", "20310111"),
-              ),
-            ]
-          : kind === "inline-cancel"
+        ...(calendarPart ??
+          (kind === "update"
             ? [
                 "--test",
-                "Content-Type: text/calendar; method=CANCEL",
+                "Content-Type: text/calendar; method=REQUEST",
                 "",
-                ...cancellation,
+                ...meeting.map((line) =>
+                  line === "DTSTAMP:20310101T000000Z"
+                    ? "SEQUENCE:1\r\nDTSTAMP:20310102T000000Z"
+                    : line.replace("20310110", "20310111"),
+                ),
               ]
-            : kind === "attached-cancel"
-              ? icsPart("cancellation", cancellation)
-              : [
+            : kind === "inline-cancel"
+              ? [
                   "--test",
-                  'Content-Type: text/plain; name="fixture.txt"',
-                  'Content-Disposition: attachment; filename="fixture.txt"',
+                  "Content-Type: text/calendar; method=CANCEL",
                   "",
-                  "Fixture attachment",
-                ]),
-        ...(mailbox === shared && kind === "request"
+                  ...cancellation,
+                ]
+              : kind === "attached-cancel"
+                ? icsPart("cancellation", cancellation)
+                : [
+                    "--test",
+                    'Content-Type: text/plain; name="fixture.txt"',
+                    'Content-Disposition: attachment; filename="fixture.txt"',
+                    "",
+                    "Fixture attachment",
+                  ])),
+        ...(mailbox === shared && kind === "request" && !calendarPart
           ? [
               ...icsPart("invite", meeting),
               ...icsPart(
-                "recurring",
+                "detached",
                 meeting.map((line) =>
                   line === "END:VEVENT"
-                    ? "RRULE:FREQ=WEEKLY\r\nEND:VEVENT"
+                    ? "RECURRENCE-ID;VALUE=DATE:20310110\r\nEND:VEVENT"
                     : line,
                 ),
               ),
@@ -1570,6 +1572,113 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
   expect(
     (await api(second.cookie, `${attachment(sharedId)}?trash=1`)).status,
   ).toBe(404);
+
+  expect((await changeGrant(first, shared, "PUT", true, false)).status).toBe(
+    200,
+  );
+  const series = meeting.flatMap((line) => {
+    if (line === "UID:reader-meeting") return ["UID:reader-series"];
+    if (line === "SUMMARY:Team offsite") return ["SUMMARY:Weekly offsite"];
+    if (line === "END:VEVENT")
+      return [
+        "ATTENDEE:mailto:inbox@example.test",
+        "RRULE:FREQ=WEEKLY",
+        "EXDATE;VALUE=DATE:20310110",
+        line,
+      ];
+    return [line];
+  });
+  const inline = await seed(shared, "Inline series", 9, "request", [
+    "--test",
+    "Content-Type: text/calendar; method=REQUEST",
+    "",
+    ...series,
+  ]);
+  const attached = await seed(
+    shared,
+    "Attached series",
+    8,
+    "request",
+    icsPart("series", series),
+  );
+  const readSeries = (cookie: string, id: string) =>
+    read(cookie, mailboxUrl(inboxMessageApi(id), shared));
+  const addSeries = (
+    cookie: string,
+    id: string,
+    calendarId = defaultCalendarId,
+  ) => add(cookie, inboxInvitationApi(id, 0), calendarId);
+  for (const id of [inline, attached]) {
+    expect(await readSeries(first.cookie, id)).toMatchObject({
+      invitations: [
+        {
+          part: 0,
+          title: "Weekly offsite",
+          recurring: true,
+          allDay: true,
+          start: "2031-01-17",
+          end: "2031-01-18",
+          status: { state: "available" },
+        },
+      ],
+      invitationCalendars: [{ id: defaultCalendarId, name: "Personal" }],
+    });
+  }
+  expect((await addSeries(first.cookie, inline, ownerCalendar)).status).toBe(
+    404,
+  );
+  const revokeDuringSave = vi
+    .spyOn(env.DB, "batch")
+    .mockImplementationOnce(async (statements: Parameters<typeof batch>[0]) => {
+      sqlite
+        .query(
+          "UPDATE mailbox_grants SET can_read = 0 WHERE account_id = ? AND mailbox_id = ?",
+        )
+        .run(first.accountId, shared);
+      return batch(statements);
+    });
+  try {
+    expect((await addSeries(first.cookie, inline)).status).toBe(404);
+    expect(revokeDuringSave).toHaveBeenCalledOnce();
+    expect(
+      sqlite
+        .query("SELECT event_id FROM calendar_invitations WHERE recurring = 1")
+        .all(),
+    ).toEqual([]);
+    expect((await addSeries(first.cookie, attached)).status).toBe(403);
+  } finally {
+    revokeDuringSave.mockRestore();
+    expect((await changeGrant(first, shared, "PUT", true, false)).status).toBe(
+      200,
+    );
+  }
+  const seriesIds = [];
+  for (const [reader, id] of [
+    [first, inline],
+    [second, attached],
+  ] as const) {
+    const response = await addSeries(reader.cookie, id);
+    expect(response.status).toBe(200);
+    const status = await response.json();
+    expect(status).toMatchObject({ state: "saved" });
+    seriesIds.push(status.eventId);
+    const otherPart = id === inline ? attached : inline;
+    expect(await (await addSeries(reader.cookie, otherPart)).json()).toEqual(
+      status,
+    );
+    expect(await readSeries(reader.cookie, otherPart)).toMatchObject({
+      invitations: [{ status }],
+    });
+    expect(
+      sqlite
+        .query(
+          "SELECT account_id, calendar_id FROM calendar_events WHERE id = ?",
+        )
+        .get(status.eventId),
+    ).toEqual({ account_id: reader.accountId, calendar_id: defaultCalendarId });
+  }
+  expect(new Set(seriesIds).size).toBe(2);
+  expect(send).not.toHaveBeenCalled();
   await awaitDeliveries();
 }, 20_000);
 

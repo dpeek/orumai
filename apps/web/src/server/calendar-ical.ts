@@ -300,6 +300,13 @@ const feedEventProperties = new Set([
   "recurrence-id",
 ]);
 
+const validateIcalDate = (value: string) => {
+  if (!/^\d{8}(?:T\d{6}Z?)?$/u.test(value))
+    throw new Error("Invalid calendar date.");
+  if (value.length === 8) Temporal.PlainDate.from(value);
+  else Temporal.PlainDateTime.from(value.replace(/Z$/u, ""));
+};
+
 const validateFeedSyntax = (ics: string) => {
   const stack: string[] = [];
   let components = 0;
@@ -328,14 +335,8 @@ const validateFeedSyntax = (ics: string) => {
         /^(DTSTART|DTEND|RECURRENCE-ID|RDATE|EXDATE)(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(
           line,
         );
-      if (date) {
-        for (const value of date[2]!.split(",")) {
-          if (!/^\d{8}(?:T\d{6}Z?)?$/u.test(value))
-            throw new Error("Invalid calendar date.");
-          if (value.length === 8) Temporal.PlainDate.from(value);
-          else Temporal.PlainDateTime.from(value.replace(/Z$/u, ""));
-        }
-      }
+      if (date)
+        for (const value of date[2]!.split(",")) validateIcalDate(value);
     }
   }
   if (!components || stack.length) throw new Error("Incomplete calendar.");
@@ -456,26 +457,30 @@ const eventFields = (event: ICAL.Event, master = event) => {
 
 export const calendarInvitationLimit = 64 * 1024;
 
-const invitationEventDetails = (item: ICAL.Event) => {
-  const { startDate, endDate } = item;
+const invitationEventDetails = (
+  item: ICAL.Event,
+  startDate = item.startDate,
+  endDate = item.endDate,
+) => {
   const allDay = startDate.isDate;
+  const zone = item.startDate.zone;
   const savedZone = textProperty(item.component, calendarTimeZoneProperty);
   const timeZone = allDay
     ? null
-    : savedZone || (startDate.zone === floating ? null : startDate.zone.tzid);
+    : savedZone || (zone === floating ? null : zone.tzid);
   // Calendar edits store timed events in UTC with a separate display zone.
-  const display = (time: ICAL.Time) =>
-    savedZone && !allDay
-      ? instantFor(time, savedZone)
-          .toZonedDateTimeISO(savedZone)
+  const display = (time: ICAL.Time) => {
+    const displayZone =
+      savedZone || (!zone.component && time.zone !== zone ? timeZone : null);
+    return displayZone && !allDay
+      ? instantFor(time, displayZone)
+          .toZonedDateTimeISO(displayZone)
           .toPlainDateTime()
           .toString({ smallestUnit: "second" })
-      : (allDay || time.zone === startDate.zone
-          ? time
-          : time.convertToZone(startDate.zone)
-        )
+      : (allDay || time.zone === zone ? time : time.convertToZone(zone))
           .toString()
           .replace(/Z$/u, "");
+  };
   return {
     ...eventFields(item),
     allDay,
@@ -518,6 +523,39 @@ const validateInvitationSyntax = (ics: string) => {
     )
       throw new Error("Invalid event date.");
     if (components.at(-1) !== "VEVENT") continue;
+    const recurrenceDates =
+      /^(?:RDATE|EXDATE)(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(line);
+    if (recurrenceDates)
+      for (const date of recurrenceDates[1]!.split(","))
+        validateIcalDate(date.toUpperCase());
+    const rule = /^RRULE(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(line);
+    if (rule) {
+      const seen = new Set<string>();
+      for (const part of rule[1]!.toUpperCase().split(";")) {
+        const [name, value] = part.split("=");
+        if (
+          !name ||
+          !value ||
+          part !== `${name}=${value}` ||
+          seen.has(name) ||
+          !/^(?:FREQ|UNTIL|COUNT|INTERVAL|BYDAY|BYMONTHDAY|BYYEARDAY|BYWEEKNO|BYMONTH|BYSETPOS|WKST)$/u.test(
+            name,
+          )
+        )
+          throw new Error("Unsupported recurrence rule.");
+        if (name === "UNTIL") validateIcalDate(value);
+        if (
+          /^(?:COUNT|INTERVAL)$/u.test(name) &&
+          (!/^\d+$/u.test(value) ||
+            !Number.isSafeInteger(Number(value)) ||
+            Number(value) < 1)
+        )
+          throw new Error("Invalid recurrence rule.");
+        seen.add(name);
+      }
+      if (seen.has("COUNT") && seen.has("UNTIL"))
+        throw new Error("Invalid recurrence rule.");
+    }
     const version = /^(SEQUENCE|DTSTAMP)(?:;(?:[^":]|"[^"]*")*)?:(.*)$/iu.exec(
       line,
     );
@@ -546,19 +584,41 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
       .getAllSubcomponents()
       .some(({ name }) => name !== "vevent" && name !== "vtimezone")
   )
-    throw new Error("Expected a one-time meeting scheduling message.");
+    throw new Error("Expected one meeting scheduling message.");
 
   const { master, recurring } = seriesFor(source);
+  const statuses = master.getAllProperties("status");
   if (
-    recurring ||
     master.hasProperty("exrule") ||
     (method === "CANCEL"
-      ? !cancelled(master) ||
-        master.getAllProperties("status").length !== 1 ||
+      ? recurring ||
+        !cancelled(master) ||
+        statuses.length !== 1 ||
         master.getAllSubcomponents().length !== 0
       : cancelled(master))
   )
-    throw new Error("Expected a one-time meeting scheduling message.");
+    throw new Error("Unsupported meeting scheduling message.");
+  if (
+    recurring &&
+    (textProperty(source, "version") !== "2.0" ||
+      !master.hasProperty("summary") ||
+      !master
+        .getAllProperties("attendee")
+        .some((attendee) => attendee.getFirstValue()) ||
+      statuses.length > 1 ||
+      (statuses.length === 1 &&
+        !["TENTATIVE", "CONFIRMED"].includes(
+          textProperty(master, "status").toUpperCase(),
+        )) ||
+      master
+        .getAllSubcomponents()
+        .some(
+          (component) =>
+            component.name !== "valarm" ||
+            component.getAllSubcomponents().length > 0,
+        ))
+  )
+    throw new Error("Invalid recurring meeting request.");
   const uid = textProperty(master, "uid");
   const organizerProperty = master.getFirstProperty("organizer");
   const address = textProperty(master, "organizer");
@@ -606,6 +666,7 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
           dtstamp: calendarInstant(rawStamp.slice(0, -1), "UTC").toString(),
         }
       : null;
+  if (recurring && !version) throw new Error("Missing invitation version.");
 
   const identity = { organizer, uid };
   const organizerDetails = {
@@ -642,6 +703,9 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
   }
   if (event.hasProperty("duration") && event.hasProperty("dtend"))
     throw new Error("Invalid event duration.");
+  for (const key of recurringProperties)
+    for (const property of master.getAllProperties(key))
+      event.addProperty(new ICAL.Property(property.toJSON()));
   const used = timeZonesUsed([event]);
   for (const zone of source.getAllSubcomponents("vtimezone")) {
     if (used.has(textProperty(zone, "tzid")))
@@ -661,7 +725,27 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
 
   validateSeries(calendar);
   const item = new ICAL.Event(event, { exceptions: [] });
-  const details = invitationEventDetails(item);
+  for (const key of ["rdate", "exdate"]) {
+    for (const property of event.getAllProperties(key)) {
+      for (const date of property.getValues() as ICAL.Time[]) {
+        if (
+          date.isDate !== item.startDate.isDate ||
+          (!date.isDate &&
+            (date.zone === floating) !== (item.startDate.zone === floating))
+        )
+          throw new Error("Recurrence dates do not match the event start.");
+      }
+    }
+  }
+  const first = recurring ? firstOccurrenceStart(item) : item.startDate;
+  if (!first) throw new Error("The invitation has no occurrences.");
+  const details = recurring
+    ? invitationEventDetails(
+        item,
+        first,
+        ICAL.Time.fromString(recurrenceEnd(item, "UTC")(first), null),
+      )
+    : invitationEventDetails(item);
   const { title, location, description, allDay, start, end } = details;
   if (title.length > 250 || location.length > 500 || description.length > 8000)
     throw new Error("Event details are too long.");
@@ -676,21 +760,26 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
     method: "REQUEST" as const,
     identity,
     version,
-    details: { ...details, ...organizerDetails },
+    recurring,
+    details: {
+      ...details,
+      ...organizerDetails,
+      ...(recurring ? { recurring: true as const } : {}),
+    },
     localCopy: (id: string, reminder = false, floatingZone = "UTC") => {
       event.updatePropertyWithValue("uid", `${id}@oneapp`);
       event.updatePropertyWithValue("dtstamp", utcTime(Temporal.Now.instant()));
       const reminderEndsAt =
-        reminder && !allDay
+        reminder && !recurring && !allDay
           ? instantFor(item.startDate, floatingZone).epochMilliseconds
           : null;
       const reminderTimes = setCalendarReminder(item, reminderEndsAt);
       event.removeProperty(calendarReminderPausedProperty);
-      if (reminder && allDay)
+      if (reminder && !recurring && allDay)
         event.addPropertyWithValue(calendarReminderPausedProperty, "TRUE");
       return {
         ics: serialized(calendar),
-        ...eventDays(item, false),
+        ...eventDays(item, recurring),
         ...reminderTimes,
       };
     },
@@ -700,7 +789,7 @@ export const readCalendarMessage = (ics: string, mimeMethod?: string) => {
 export const readCalendarInvitation = (ics: string) => {
   const message = readCalendarMessage(ics, "REQUEST");
   if (message.method !== "REQUEST")
-    throw new Error("Expected a one-time meeting request.");
+    throw new Error("Expected a meeting request.");
   return message;
 };
 
@@ -716,7 +805,9 @@ export const calendarEventStartDay = (
   const event = new ICAL.Event(master, { exceptions: [] });
   const start =
     occurrence === undefined
-      ? event.startDate
+      ? recurring
+        ? firstOccurrenceStart(event, exceptions, timeZone)
+        : event.startDate
       : recurring
         ? occurrenceStart(event, exceptions, occurrence)
         : null;
@@ -875,6 +966,33 @@ const recurrenceOverrides = (exceptions: readonly ICAL.Component[]) =>
       return [occurrenceKey(item.recurrenceId), item];
     }),
   );
+
+const firstOccurrenceStart = (
+  event: ICAL.Event,
+  exceptions: readonly ICAL.Component[] = [],
+  timeZone = "UTC",
+) => {
+  const overrides = recurrenceOverrides(exceptions);
+  const excluded = new Set(recurrenceExclusions(event).map(occurrenceKey));
+  for (const key of overrides.keys()) excluded.add(key);
+  let first = excluded.has(occurrenceKey(event.startDate))
+    ? null
+    : event.startDate;
+  const earlier = (time: ICAL.Time) =>
+    !first || keyFor(time, timeZone) < keyFor(first, timeZone);
+  for (const item of overrides.values())
+    if (!cancelled(item.component) && earlier(item.startDate))
+      first = item.startDate;
+  const iterator = event.iterator();
+  for (let count = 0; count < recurrenceExpansionLimit; count++) {
+    const time = iterator.next();
+    if (!time) break;
+    if (excluded.has(occurrenceKey(time))) continue;
+    if (earlier(time)) first = time;
+    break;
+  }
+  return first;
+};
 
 const occurrenceStart = (
   event: ICAL.Event,

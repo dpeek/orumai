@@ -1,0 +1,1 @@
+ALTER TABLE `calendar_invitations` ADD `recurring` integer DEFAULT 0 NOT NULL;

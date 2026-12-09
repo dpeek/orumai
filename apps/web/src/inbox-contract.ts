@@ -492,7 +492,11 @@ const calendarMessageFields = {
 };
 
 export const MailInvitation = Schema.Union([
-  Schema.Struct({ ...calendarMessageFields, ...InvitationEventDetails.fields }),
+  Schema.Struct({
+    ...calendarMessageFields,
+    ...InvitationEventDetails.fields,
+    recurring: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({
     ...calendarMessageFields,
     kind: Schema.Literal("cancellation"),

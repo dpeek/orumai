@@ -120,6 +120,7 @@ export const calendarInvitations = sqliteTable(
     eventId: text("event_id").notNull(),
     sequence: integer(),
     dtstamp: text(),
+    recurring: integer().notNull().default(0),
   },
   (table) => [
     primaryKey({ columns: [table.accountId, table.organizer, table.uid] }),

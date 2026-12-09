@@ -146,6 +146,156 @@ it("keeps the series reminder across occurrence edits and resolves links to the 
   ).toEqual({ series_reminder: 0, series_remind_at: null });
 });
 
+it("links to a single saved series after a move and protects it from organizer updates", async () => {
+  using sqlite = new Database(":memory:");
+  const { env, call, request, origin, signIn, cookies } =
+    await setupWorker(sqlite);
+  const session = cookies(await signIn(password));
+  const travel = crypto.randomUUID();
+  const subscription = crypto.randomUUID();
+  for (const [id, name] of [
+    [travel, "Travel"],
+    [subscription, "Feed"],
+  ])
+    expect(
+      (await call(`${calendarApi}/calendars/${id}`, { name }, session)).status,
+    ).toBe(200);
+  sqlite
+    .query("UPDATE calendars SET feed_url = ? WHERE id = ?")
+    .run("https://example.test/feed.ics", subscription);
+
+  const message = (method: string, sequence: number, ...properties: string[]) =>
+    [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      `METHOD:${method}`,
+      "BEGIN:VEVENT",
+      "UID:weekly-studio",
+      "ORGANIZER:mailto:studio@example.test",
+      "ATTENDEE:mailto:reader@example.test",
+      "DTSTAMP:20300101T000000Z",
+      `SEQUENCE:${sequence}`,
+      "DTSTART:20300107T090000Z",
+      "DTEND:20300107T093000Z",
+      "SUMMARY:Studio review",
+      ...properties,
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+  const invitation = readCalendarInvitation(
+    message("REQUEST", 3, "RRULE:FREQ=WEEKLY", "EXDATE:20300107T090000Z"),
+  );
+  const db = mailDatabase(env.DB, "personal");
+  const save = (calendar: string, id = "copy-a") =>
+    saveCalendarInvitation(db, "owner", calendar, id, invitation);
+  expect(await save(subscription)).toBeNull();
+  const batch = env.DB.batch.bind(env.DB);
+  const makeReadOnly = sqlite.query(
+    "UPDATE calendars SET feed_url = ? WHERE id = ?",
+  );
+  const changedDestination = vi
+    .spyOn(env.DB, "batch")
+    .mockImplementationOnce(async (statements: Parameters<typeof batch>[0]) => {
+      makeReadOnly.run("https://example.test/feed.ics", travel);
+      return batch(statements);
+    });
+  try {
+    expect(await save(travel)).toBeNull();
+    expect(changedDestination).toHaveBeenCalledOnce();
+    expect(
+      sqlite.query("SELECT event_id FROM calendar_invitations").all(),
+    ).toEqual([]);
+  } finally {
+    changedDestination.mockRestore();
+    makeReadOnly.run(null, travel);
+  }
+  const [saved, duplicate] = await Promise.all([
+    save(defaultCalendarId),
+    save(travel, "copy-b"),
+  ]);
+  expect(duplicate).toEqual(saved);
+  if (saved?.state !== "saved") throw new Error("Missing saved event");
+  const { eventId } = saved;
+  expect(sqlite.query("SELECT id FROM calendar_events").all()).toEqual([
+    { id: eventId },
+  ]);
+  expect(
+    sqlite
+      .query("SELECT sequence, dtstamp, recurring FROM calendar_invitations")
+      .all(),
+  ).toEqual([{ sequence: 3, dtstamp: "2030-01-01T00:00:00Z", recurring: 1 }]);
+
+  const week = async (start: string, target = "") => {
+    const response = await call(
+      `${calendarApi}?start=${start}&timeZone=UTC${target}`,
+      undefined,
+      session,
+    );
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(CalendarWeek)(await response.json());
+  };
+  const linked = () => week("2030-01-07", `&eventId=${eventId}`);
+  const firstWeek = await linked();
+  expect(firstWeek.focusedDate).toBe("2030-01-14");
+  const [first] = firstWeek.events;
+  if (!first?.series) throw new Error("Missing recurring event");
+  const destination = first.calendarId === travel ? defaultCalendarId : travel;
+  const write = (method: string, body?: object, revision?: string) =>
+    request(`${calendarApi}/events/${eventId}`, {
+      method,
+      headers: {
+        cookie: session,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        ...(revision ? { "if-match": revision } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  expect(
+    (
+      await write("PUT", {
+        calendarId: destination,
+        revision: first.revision,
+        draft: { ...first.series.draft, title: "Moved studio review" },
+        repeat: first.series.repeat,
+      })
+    ).status,
+  ).toBe(204);
+  const [moved] = (await linked()).events;
+  expect(moved).toMatchObject({
+    id: eventId,
+    calendarId: destination,
+    recurring: true,
+  });
+  expect((await week("2030-01-21")).events).toMatchObject([
+    { id: eventId, calendarId: destination, start: "2030-01-21T09:00:00Z" },
+  ]);
+
+  const followups = [
+    readCalendarInvitation(message("REQUEST", 4, "RRULE:FREQ=MONTHLY")),
+    readCalendarInvitation(message("REQUEST", 5)),
+    readCalendarMessage(message("CANCEL", 6, "STATUS:CANCELLED")),
+  ];
+  expect(await invitationStatuses(db, "owner", followups)).toEqual(
+    followups.map(() => saved),
+  );
+  for (const followup of followups)
+    expect(
+      await applyCalendarInvitation(
+        db,
+        "owner",
+        "copy-b",
+        followup,
+        moved!.revision,
+      ),
+    ).toEqual({ applied: false, status: saved });
+  expect(await save(destination)).toEqual(saved);
+  expect((await linked()).events[0]).toEqual(moved);
+  expect((await write("DELETE", undefined, moved!.revision)).status).toBe(204);
+  expect(await save(destination)).toEqual({ state: "removed" });
+});
+
 it("deduplicates invitation saves across calendars and follows edits, moves and deletions", async () => {
   using sqlite = new Database(":memory:");
   const { env, call, request, origin, signIn, cookies } =

@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { defaultCalendarId } from "../calendar-contract.ts";
 import {
   calendarOccurrences,
+  calendarEventStartDay,
   calendarRange,
   combineCalendarEvents,
   readCalendarInvitation,
@@ -134,7 +135,7 @@ it("uses only a valid organizer version and keeps its timestamp out of the local
     expect(() => readCalendarInvitation(invalid)).toThrow();
 });
 
-it("supports all-day dates and rejects malformed, cancelled and recurring requests", () => {
+it("supports all-day dates and rejects malformed, cancelled and detached requests", () => {
   const lines = [
     "ORGANIZER:mailto:casey@example.test",
     "DTSTART;VALUE=DATE:20261005",
@@ -156,8 +157,6 @@ it("supports all-day dates and rejects malformed, cancelled and recurring reques
     make(...lines).replace("END:VEVENT", "END:VTODO"),
     make(...lines, "DTEND:20261006T100000Z"),
     make(...lines, "STATUS:CANCELLED"),
-    make(...lines, "RRULE:FREQ=DAILY"),
-    make(...lines, "RDATE;VALUE=DATE:20261006"),
     make(...lines, "RECURRENCE-ID;VALUE=DATE:20261005"),
     make(...lines).replace("METHOD:REQUEST", "METHOD:CANCEL"),
     make(...lines).replace("UID:offsite", "UID:"),
@@ -169,6 +168,131 @@ it("supports all-day dates and rejects malformed, cancelled and recurring reques
   ]) {
     expect(() => readCalendarInvitation(invalid)).toThrow();
   }
+});
+
+it("saves one weekly series through a clock change with recurrence dates and local event details", () => {
+  const request = calendar(
+    "METHOD:REQUEST",
+    ...event(
+      "weekly",
+      "ORGANIZER:mailto:STUDIO@example.test",
+      "ATTENDEE;RSVP=TRUE:mailto:reader@example.test",
+      "SEQUENCE:4",
+      "DTSTART;TZID=Australia/Sydney:20260928T090000",
+      "DTEND;TZID=Australia/Sydney:20260928T093000",
+      "RRULE:FREQ=WEEKLY;COUNT=4",
+      "EXDATE;TZID=Australia/Sydney:20260928T090000,20261012T090000",
+      "RDATE;TZID=Australia/Sydney:20261013T090000",
+      "SUMMARY:Studio review",
+      "LOCATION:Studio",
+      "DESCRIPTION:Bring the draft",
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "TRIGGER:-PT15M",
+      "DESCRIPTION:Organizer alarm",
+      "END:VALARM",
+    ),
+  );
+  const invitation = readCalendarInvitation(request);
+  expect(invitation.identity.organizer).toBe("mailto:studio@example.test");
+  expect(invitation.version).toEqual({
+    sequence: 4,
+    dtstamp: "2026-01-01T00:00:00Z",
+  });
+  expect(invitation.details).toMatchObject({
+    recurring: true,
+    title: "Studio review",
+    start: "2026-10-05T09:00:00",
+    end: "2026-10-05T09:30:00",
+    timeZone: "Australia/Sydney",
+    location: "Studio",
+    description: "Bring the draft",
+  });
+  const copy = invitation.localCopy("local");
+  expect(copy).toMatchObject({
+    firstDay: null,
+    lastDay: null,
+    remindAt: null,
+    reminderEndsAt: null,
+  });
+  expect(copy.ics).toContain("UID:local@oneapp");
+  expect(copy.ics).not.toMatch(/METHOD|ORGANIZER|ATTENDEE|SEQUENCE|VALARM/u);
+  expect(calendarEventStartDay(copy.ics, "Australia/Sydney")).toBe(
+    "2026-10-05",
+  );
+  expect(expand(copy.ics, "2026-09-28").events).toEqual([]);
+  expect(expand(copy.ics, "2026-10-05").events).toMatchObject([
+    {
+      recurring: true,
+      start: "2026-10-04T22:00:00Z",
+      end: "2026-10-04T22:30:00Z",
+    },
+  ]);
+  expect(expand(copy.ics, "2026-10-12").events).toMatchObject([
+    { recurring: true, start: "2026-10-12T22:00:00Z" },
+  ]);
+  expect(expand(copy.ics, "2026-10-19").events).toMatchObject([
+    { recurring: true, start: "2026-10-18T22:00:00Z" },
+  ]);
+  const acrossClockChange = readCalendarInvitation(
+    request.replace("20260928T090000,20261012T090000", "20261012T090000"),
+  ).localCopy("another");
+  expect(expand(acrossClockChange.ics, "2026-09-28").events).toMatchObject([
+    { start: "2026-09-27T23:00:00Z" },
+  ]);
+  expect(expand(acrossClockChange.ics, "2026-10-05").events).toMatchObject([
+    { start: "2026-10-04T22:00:00Z" },
+  ]);
+  for (const bad of [
+    request.replace("RRULE:FREQ=WEEKLY", "RRULE:FREQ=HOURLY"),
+    request.replace("COUNT=4", "COUNT=4;RSCALE=HEBREW"),
+    request.replace("20261012T090000", "20260230T090000"),
+    request.replace(
+      "RDATE;TZID=Australia/Sydney:20261013T090000",
+      "RDATE;VALUE=PERIOD:20261013T090000Z/PT30M",
+    ),
+    request.replace("DTSTAMP:20260101T000000Z\r\n", ""),
+    request.replace("ATTENDEE;RSVP=TRUE:mailto:reader@example.test\r\n", ""),
+    request.replace(
+      "END:VCALENDAR",
+      [
+        ...event(
+          "weekly",
+          "RECURRENCE-ID;TZID=Australia/Sydney:20261005T090000",
+        ),
+        "END:VCALENDAR",
+      ].join("\r\n"),
+    ),
+  ])
+    expect(() => readCalendarInvitation(bad)).toThrow();
+});
+
+it("shows the first included all-day dates of an RDATE series", () => {
+  const invitation = readCalendarInvitation(
+    calendar(
+      "METHOD:REQUEST",
+      ...event(
+        "offsite",
+        "ORGANIZER:mailto:casey@example.test",
+        "ATTENDEE:mailto:reader@example.test",
+        "DTSTART;VALUE=DATE:20261006",
+        "DTEND;VALUE=DATE:20261008",
+        "RDATE;VALUE=DATE:20261001,20261013",
+        "EXDATE;VALUE=DATE:20261006",
+        "SUMMARY:Offsite",
+      ),
+    ),
+  );
+  expect(invitation.details).toMatchObject({
+    start: "2026-10-01",
+    end: "2026-10-03",
+    allDay: true,
+    recurring: true,
+    timeZone: null,
+  });
+  expect(
+    expand(invitation.localCopy("local").ics, "2026-10-12").events,
+  ).toMatchObject([{ start: "2026-10-13", end: "2026-10-15", allDay: true }]);
 });
 
 it("recognizes only versioned whole-meeting cancellations", () => {
@@ -497,6 +621,29 @@ it("expands using a time zone embedded in the calendar and preserves it on expor
     { start: "2026-11-24T03:30:00Z" },
   ]);
   expect(combineCalendarEvents([file])).toContain("TZID:Custom/Site");
+
+  const request = source
+    .replace("BEGIN:VTIMEZONE", "METHOD:REQUEST\r\nBEGIN:VTIMEZONE")
+    .replace(
+      "END:VEVENT",
+      [
+        "ORGANIZER:mailto:studio@example.test",
+        "ATTENDEE:mailto:reader@example.test",
+        "RRULE:FREQ=WEEKLY",
+        "END:VEVENT",
+      ].join("\r\n"),
+    );
+  const invitation = readCalendarInvitation(request);
+  expect(invitation.details).toMatchObject({
+    recurring: true,
+    start: "2026-11-24T09:00:00",
+    timeZone: "Custom/Site",
+  });
+  const copy = invitation.localCopy("custom").ics;
+  expect(copy).toContain("TZID:Custom/Site");
+  expect(expand(copy, "2026-11-30").events).toMatchObject([
+    { recurring: true, start: "2026-12-01T03:30:00Z" },
+  ]);
 });
 
 it("reports unsupported entries and rejects scheduling messages", () => {

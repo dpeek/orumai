@@ -21,6 +21,7 @@ type Receipt = {
   calendar_name: string | null;
   sequence: number | null;
   dtstamp: string | null;
+  recurring: number | null;
 };
 
 const orderingUnknown = (row: Receipt) =>
@@ -28,7 +29,8 @@ const orderingUnknown = (row: Receipt) =>
 
 const reviewUpdate = (row: Receipt, invitation: Invitation) => {
   const { version } = invitation;
-  if (!version || row.ics === null) return null;
+  if (row.recurring || invitation.recurring || !version || row.ics === null)
+    return null;
   if (
     row.sequence !== null &&
     row.dtstamp !== null &&
@@ -47,7 +49,7 @@ const status = (
   if (row.event_id === null || row.revision === null)
     return { state: "removed" };
   if (invitation.method === "CANCEL") {
-    const saved = row.ics && savedInvitationEvent(row.ics);
+    const saved = !row.recurring && row.ics && savedInvitationEvent(row.ics);
     if (saved && row.calendar_name !== null)
       return {
         state: "cancellation",
@@ -81,7 +83,7 @@ const status = (
 };
 
 const receiptFields =
-  "i.event_id AS receipt_id, e.id AS event_id, e.revision, e.ics, i.sequence, i.dtstamp, c.name AS calendar_name";
+  "i.event_id AS receipt_id, e.id AS event_id, e.revision, e.ics, i.sequence, i.dtstamp, i.recurring, c.name AS calendar_name";
 const receiptEvent = `LEFT JOIN calendar_events e
     ON e.id = i.event_id AND e.account_id = i.account_id AND e.deleted = 0
     LEFT JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id`;
@@ -150,8 +152,8 @@ export const saveCalendarInvitation = async (
       : []),
     db
       .prepare(
-        `INSERT INTO calendar_invitations (account_id, organizer, uid, event_id, sequence, dtstamp)
-       SELECT ?1, ?4, ?5, ?6, ?7, ?8 WHERE ${readable}
+        `INSERT INTO calendar_invitations (account_id, organizer, uid, event_id, sequence, dtstamp, recurring)
+       SELECT ?1, ?4, ?5, ?6, ?7, ?8, ?9 WHERE ${readable}
          AND EXISTS (SELECT 1 FROM calendars WHERE account_id = ?1 AND id = ?3 AND feed_url IS NULL)
        ON CONFLICT (account_id, organizer, uid) DO NOTHING`,
       )
@@ -164,6 +166,7 @@ export const saveCalendarInvitation = async (
         id,
         version?.sequence ?? null,
         version?.dtstamp ?? null,
+        Number(invitation.recurring),
       ),
     // Only the winning receipt inserts an event. A failed insert rolls back
     // the receipt in the same D1 transaction.
@@ -237,7 +240,7 @@ export const applyCalendarInvitation = async (
     AND EXISTS (
       SELECT 1 FROM calendar_invitations i
       WHERE i.account_id = ?1 AND i.organizer = ?3 AND i.uid = ?4
-        AND i.event_id = ?5 AND i.sequence IS ?7 AND i.dtstamp IS ?8
+        AND i.event_id = ?5 AND i.sequence IS ?7 AND i.dtstamp IS ?8 AND i.recurring = 0
     )`;
   const args = [
     ...keys,

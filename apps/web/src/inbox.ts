@@ -3562,7 +3562,14 @@ const invitationCard = (
           `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
         ],
       ),
-      h.p([], [invitationWhen(invitation)]),
+      h.p(
+        [],
+        [
+          invitation.recurring
+            ? `Repeats · First occurrence ${invitationWhen(invitation)}`
+            : invitationWhen(invitation),
+        ],
+      ),
       ...(control?.notice ? [h.p([h.Role("status")], [control.notice])] : []),
       ...(status.state === "saved" || status.state === "update"
         ? [
