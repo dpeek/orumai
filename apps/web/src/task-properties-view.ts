@@ -2,7 +2,7 @@ import { Temporal } from "@js-temporal/polyfill";
 import {
   avatar,
   calendarIconPaths,
-  CalendarPicker,
+  calendarPicker,
   circleCheckIconPaths,
   circleDashedIconPaths,
   circleDotDashedIconPaths,
@@ -25,7 +25,6 @@ import { selfProfileAvatar } from "./people.ts";
 import type { SelfProfile } from "./people-contract.ts";
 import {
   calendarChoice,
-  calendarDate,
   clearChoice,
   dueChoices,
   pickerId,
@@ -276,14 +275,20 @@ export const taskProperty = (
   const content =
     !picker || !open
       ? h.empty
-      : picker.calendar
-        ? CalendarPicker.view(
+      : picker.calendarOpen
+        ? calendarPicker(
             {
-              model: picker.calendar,
-              selectedDate: task.dueOn ? calendarDate(task.dueOn) : null,
-              weekStart: null,
-              toParentMessage: (message) =>
-                Message.GotPropertyCalendar({ target, message }),
+              id: `${id}-calendar`,
+              selectedDate: task.dueOn,
+              today: picker.today,
+              visibleWeekStart: null,
+              onPick: (date) => Message.PickedPropertyDate({ target, date }),
+              ...(picker.calendarFocusing
+                ? {
+                    onInitialFocus: () =>
+                      Message.FocusedPropertyCalendar({ target }),
+                  }
+                : {}),
             },
             h,
           )

@@ -3,7 +3,9 @@ import {
   alert,
   button,
   buttonGroup,
-  CalendarPicker,
+  calendarPicker,
+  calendarPickerView,
+  CalendarPickerView,
   checkbox,
   ColorPicker,
   Dialog,
@@ -22,7 +24,6 @@ import {
 } from "@orumai/ui";
 import { Clock, Effect, Option, Queue, Schema, Stream } from "effect";
 import { Command, Mount, Submodel, Update } from "foldkit";
-import { defaultEnglishLocale } from "foldkit/calendar";
 import { focus } from "foldkit/dom";
 import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
@@ -158,10 +159,8 @@ export const Model = Schema.Struct({
   now: Schema.Int,
   view: ScheduleView,
   stackedToolbar: Schema.Boolean,
-  datePickers: Schema.Struct({
-    sidebar: CalendarPicker.Model,
-    sheet: CalendarPicker.Model,
-  }),
+  sheetPickerView: CalendarPickerView,
+  sidebarSelectionRevision: Schema.Int,
   slotFocus: Schema.NullOr(Slot),
   zone: Schema.String,
   week: Schema.NullOr(CalendarWeek),
@@ -202,25 +201,14 @@ const editEventId = (series: boolean) =>
   series ? "calendar-edit-series" : "calendar-edit-occurrence";
 
 const today = () => Temporal.Now.plainDateISO();
-const pickerDate = ({
-  year,
-  month,
-  day,
-}: Temporal.PlainDate): CalendarPicker.CalendarDate => ({ year, month, day });
 const weekStart = (date: string) => calendarWeekStart(calendarDate(date));
 export const initial = (accountId: string | null = null): Model => {
   const now = Temporal.Now.instant();
   const zone = Temporal.Now.timeZoneId();
-  const date = now.toZonedDateTimeISO(zone).toPlainDate();
-  const picker = (surface: typeof Surface.Type) =>
-    CalendarPicker.init({
-      id: `calendar-date-${surface}`,
-      today: pickerDate(date),
-      locale: { ...defaultEnglishLocale, firstDayOfWeek: "Monday" },
-    });
+  const date = now.toZonedDateTimeISO(zone).toPlainDate().toString();
   return {
     accountId,
-    date: date.toString(),
+    date,
     offlineAccount: null,
     coverage: null,
     now: now.epochMilliseconds,
@@ -229,7 +217,8 @@ export const initial = (accountId: string | null = null): Model => {
       : "week",
     stackedToolbar:
       globalThis.matchMedia?.(stackedToolbarMedia).matches ?? false,
-    datePickers: { sidebar: picker("sidebar"), sheet: picker("sheet") },
+    sheetPickerView: calendarPickerView(date),
+    sidebarSelectionRevision: 0,
     slotFocus: null,
     zone,
     week: null,
@@ -266,7 +255,8 @@ export const Message = defineMessageUnion({
   ChangedView: { view: ScheduleView },
   ChangedToolbarLayout: { stacked: Schema.Boolean },
   SelectedDate: { date: Schema.String },
-  GotDatePicker: { surface: Surface, message: CalendarPicker.Message },
+  SelectedSheetDate: { date: Schema.String },
+  BrowsedSheetPicker: { view: CalendarPickerView },
   JumpedToToday: {},
   UpdatedCurrentTime: { now: Schema.Int },
   Retried: {},
@@ -803,16 +793,10 @@ const load = (
   };
 };
 
-const focusDatePickers = (model: Model, date: string) => {
-  const focus = (picker: typeof CalendarPicker.Model.Type) =>
-    CalendarPicker.dropToDays(
-      CalendarPicker.focusDate(picker, pickerDate(calendarDate(date))),
-    );
-  return {
-    sidebar: focus(model.datePickers.sidebar),
-    sheet: focus(model.datePickers.sheet),
-  };
-};
+const focusDatePickers = (model: Model, date: string) => ({
+  sheetPickerView: calendarPickerView(date),
+  sidebarSelectionRevision: model.sidebarSelectionRevision + 1,
+});
 
 const eventAnchorId = (event: CalendarOccurrence, day: string) =>
   `calendar-event-${day}-${event.id}-${event.occurrence}`;
@@ -822,7 +806,7 @@ const navigateDate = (model: Model, date: string) => {
     ...model,
     ...closedPanel,
     date,
-    datePickers: focusDatePickers(model, date),
+    ...focusDatePickers(model, date),
     slotFocus: null,
     notice: null,
   };
@@ -1078,31 +1062,6 @@ const updateFolderSheet = (
   return Update.combine(model, [...menuSteps, foldFolderSheet(message)]);
 };
 
-const foldDatePicker = Update.foldChildAt({
-  update: CalendarPicker.update,
-  readAt: (model: Model, surface: typeof Surface.Type) =>
-    Option.some(model.datePickers[surface]),
-  writeAt: (model, surface, picker) => ({
-    ...model,
-    datePickers: { ...model.datePickers, [surface]: picker },
-  }),
-  toParentMessage: (surface, message) =>
-    Message.GotDatePicker({ surface, message }),
-  foldOutMessage:
-    (surface) =>
-    (out): Update.Step<Model, Message> =>
-    (model) => {
-      if (out._tag !== "SelectedDate") return { model };
-      const date = Temporal.PlainDate.from(out.date).toString();
-      return surface === "sheet"
-        ? Update.combine(model, [
-            (model) => navigateDate(model, date),
-            (model) => updateFolderSheet(model, Sheet.Message.RequestedClose()),
-          ])
-        : navigateDate(model, date);
-    },
-});
-
 const beginImport = (model: Model, ics: string | null) => {
   if (!model.importing) return { model };
   const id = crypto.randomUUID();
@@ -1203,8 +1162,18 @@ export const update = (
       }),
       SelectedDate: ({ date }) =>
         busy(model) ? { model } : navigateDate(model, date),
-      GotDatePicker: ({ surface, message }) =>
-        busy(model) ? { model } : foldDatePicker(model, surface, message),
+      SelectedSheetDate: ({ date }) =>
+        busy(model) || !model.folderSheet.isOpen
+          ? { model }
+          : Update.combine(model, [
+              (model) => navigateDate(model, date),
+              (model) =>
+                updateFolderSheet(model, Sheet.Message.RequestedClose()),
+            ]),
+      BrowsedSheetPicker: ({ view }) =>
+        busy(model) || !model.folderSheet.isOpen
+          ? { model }
+          : { model: { ...model, sheetPickerView: view } },
       JumpedToToday: () =>
         busy(model) ? { model } : navigateDate(model, today().toString()),
       UpdatedCurrentTime: ({ now }) => {
@@ -1560,7 +1529,7 @@ export const update = (
             ...(event && focusedDate
               ? {
                   date: focusedDate,
-                  datePickers: focusDatePickers(model, focusedDate),
+                  ...focusDatePickers(model, focusedDate),
                   slotFocus: null,
                   selected: {
                     anchorId: calendarIsVisible(model, event.calendarId)
@@ -1777,6 +1746,8 @@ const calendarNavigation = (
   surface: MenuTarget["surface"],
   h: H,
 ) => {
+  const inSheet = surface === "sheet";
+  const visibleWeekStart = model.view === "week" ? weekStart(model.date) : null;
   const calendars = h.ul(
     [h.Class(sidebarClassNames.list), h.Role("list")],
     calendarChoices(model).map((calendar) => {
@@ -1863,16 +1834,26 @@ const calendarNavigation = (
   return h.nav(
     [h.AriaLabel("Calendar navigation"), h.Class("workspace-sidebar-groups")],
     [
-      CalendarPicker.view(
+      calendarPicker(
         {
-          model: model.datePickers[surface],
-          selectedDate: pickerDate(calendarDate(model.date)),
-          weekStart:
-            model.view === "week"
-              ? pickerDate(calendarDate(weekStart(model.date)))
-              : null,
-          toParentMessage: (message) =>
-            Message.GotDatePicker({ surface, message }),
+          id: `calendar-date-${surface}`,
+          selectedDate: model.date,
+          today: calendarTimelinePoint(model.now, model.zone).day,
+          visibleWeekStart,
+          disabled: busy(model),
+          selectionRevision: inSheet
+            ? undefined
+            : model.sidebarSelectionRevision,
+          navigation: inSheet
+            ? {
+                view: model.sheetPickerView,
+                onBrowse: (view) => Message.BrowsedSheetPicker({ view }),
+              }
+            : undefined,
+          onPick: (date) =>
+            inSheet
+              ? Message.SelectedSheetDate({ date })
+              : Message.SelectedDate({ date }),
         },
         h,
       ),

@@ -1,9 +1,17 @@
 import { workspacePath } from "@orumai/core";
-import { backIcon, buttonClassName, checkbox } from "@orumai/ui";
+import {
+  backIcon,
+  buttonClassName,
+  calendarPicker,
+  calendarPickerView,
+  CalendarPickerView,
+  checkbox,
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { Submodel } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
 
 const examples = [
   { id: "unchecked", label: "Starts unchecked", disabled: false },
@@ -18,9 +26,14 @@ const previewThemes = [
   { theme: "light", label: "Light theme" },
   { theme: "dark", label: "Dark theme" },
 ] as const;
+type PreviewTheme = (typeof previewThemes)[number]["theme"];
+const calendarExampleToday = "2026-12-09";
+const calendarExampleDate = "2026-12-10";
 
 export const Model = Schema.Struct({
   checked: Schema.Record(ExampleId, Schema.Boolean),
+  selectedDate: Schema.String,
+  calendarView: CalendarPickerView,
 });
 type Model = typeof Model.Type;
 
@@ -32,54 +45,107 @@ export const initial: Model = {
     "disabled-checked": true,
     accent: true,
   },
+  selectedDate: calendarExampleDate,
+  calendarView: calendarPickerView(calendarExampleDate),
 };
 
 export const Message = defineMessageUnion({
   ToggledCheckbox: { id: ExampleId, checked: Schema.Boolean },
+  PickedDate: { date: Schema.String },
+  BrowsedCalendar: { view: CalendarPickerView },
 });
 type Message = typeof Message.Type;
 
-export const update = (model: Model, { id, checked }: Message): Model => ({
-  ...model,
-  checked: { ...model.checked, [id]: checked },
-});
+export const update = (model: Model, message: Message): Model =>
+  Message.match(message, {
+    PickedDate: ({ date }) => ({
+      ...model,
+      selectedDate: date,
+      calendarView: calendarPickerView(date),
+    }),
+    BrowsedCalendar: ({ view }) => ({
+      ...model,
+      calendarView: view,
+    }),
+    ToggledCheckbox: ({ id, checked }) => ({
+      ...model,
+      checked: { ...model.checked, [id]: checked },
+    }),
+  });
 
-const checkboxComparison = (model: Model, h: HtmlBuilder<Message>) =>
+const previews = (
+  h: HtmlBuilder<Message>,
+  content: (theme: PreviewTheme) => Html[],
+) =>
+  h.div(
+    [h.Class("component-gallery-previews")],
+    previewThemes.map(({ theme, label }) =>
+      h.section(
+        [
+          h.Key(theme),
+          h.Class("component-gallery-preview"),
+          h.DataAttribute("preview-theme", theme),
+          h.AriaLabel(label),
+        ],
+        content(theme),
+      ),
+    ),
+  );
+
+const checkboxPreview = (model: Model, h: HtmlBuilder<Message>) =>
   h.section(
     [h.AriaLabelledBy("component-gallery-checkbox")],
     [
       h.h2([h.Id("component-gallery-checkbox")], ["Checkbox"]),
-      h.div(
-        [h.Class("component-gallery-previews")],
-        previewThemes.map(({ theme, label }) =>
-          h.section(
-            [
-              h.Key(theme),
-              h.Class("component-gallery-preview"),
-              h.DataAttribute("preview-theme", theme),
-              h.AriaLabel(label),
-            ],
-            examples.map(({ id, label, disabled }) =>
-              checkbox(
-                {
-                  id: `gallery-${theme}-${id}`,
-                  label,
-                  checked: model.checked[id],
-                  disabled,
-                  ...(id === "accent"
-                    ? { accent: { background: "#8ddbb1" } }
-                    : {}),
-                  onToggle: (checked) =>
-                    Message.ToggledCheckbox({ id, checked }),
-                },
-                h,
-              ),
-            ),
+      previews(h, (theme) =>
+        examples.map(({ id, label, disabled }) =>
+          checkbox(
+            {
+              id: `gallery-${theme}-${id}`,
+              label,
+              checked: model.checked[id],
+              disabled,
+              ...(id === "accent" ? { accent: { background: "#8ddbb1" } } : {}),
+              onToggle: (checked) => Message.ToggledCheckbox({ id, checked }),
+            },
+            h,
           ),
         ),
       ),
     ],
   );
+
+const calendarPreview = (model: Model, h: HtmlBuilder<Message>) => {
+  const visibleWeekStart = calendarWeekStart(calendarDate(model.selectedDate));
+
+  return h.section(
+    [h.AriaLabelledBy("component-gallery-calendar")],
+    [
+      h.h2([h.Id("component-gallery-calendar")], ["Calendar picker"]),
+      previews(h, (theme) => [
+        h.div(
+          [h.Class("component-gallery-calendar")],
+          [
+            calendarPicker(
+              {
+                id: `gallery-calendar-${theme}`,
+                selectedDate: model.selectedDate,
+                today: calendarExampleToday,
+                visibleWeekStart,
+                navigation: {
+                  view: model.calendarView,
+                  onBrowse: (view) => Message.BrowsedCalendar({ view }),
+                },
+                onPick: (date) => Message.PickedDate({ date }),
+              },
+              h,
+            ),
+          ],
+        ),
+      ]),
+    ],
+  );
+};
 
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
@@ -101,7 +167,8 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
               h.h1([], ["Components"]),
             ],
           ),
-          checkboxComparison(model, h),
+          checkboxPreview(model, h),
+          calendarPreview(model, h),
         ],
       ),
     ],

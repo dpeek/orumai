@@ -1,7 +1,6 @@
 import { Temporal } from "@js-temporal/polyfill";
-import { CalendarPicker, MultiCombobox, Popover } from "@orumai/ui";
+import { MultiCombobox, Popover } from "@orumai/ui";
 import { Schema } from "effect";
-import { defaultEnglishLocale } from "foldkit/calendar";
 import { ItemId } from "./items-contract.ts";
 
 export const Property = Schema.Literals([
@@ -35,7 +34,7 @@ export const Picker = Schema.Struct({
   ...PickerTarget.fields,
   popover: Popover.Model,
   search: MultiCombobox.Model,
-  calendar: Schema.NullOr(CalendarPicker.Model),
+  calendarOpen: Schema.Boolean,
   today: Schema.String,
   calendarFocusing: Schema.Boolean,
 });
@@ -47,23 +46,11 @@ export const initPicker = (target: PickerTarget): Picker => {
     ...target,
     popover: Popover.init({ id }),
     search: MultiCombobox.init(`${id}-search`),
-    calendar: null,
+    calendarOpen: false,
     calendarFocusing: false,
     today: Temporal.Now.plainDateISO().toString(),
   };
 };
-
-export const calendarDate = (value: string): CalendarPicker.CalendarDate => {
-  const { year, month, day } = Temporal.PlainDate.from(value);
-  return { year, month, day };
-};
-export const taskCalendar = (picker: Picker, dueOn: string | null) =>
-  CalendarPicker.init({
-    id: `${pickerId(picker)}-calendar`,
-    today: calendarDate(picker.today),
-    initialViewDate: calendarDate(dueOn ?? picker.today),
-    locale: { ...defaultEnglishLocale, firstDayOfWeek: "Monday" },
-  });
 
 export const calendarChoice = "calendar";
 export const clearChoice = "clear";

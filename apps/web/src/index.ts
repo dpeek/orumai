@@ -20,13 +20,14 @@ import {
   outlineIcon,
   peopleIconPaths,
   plusIcon,
+  registerCalendarPicker,
+  registerCheckbox,
   Sheet,
   sidebarGroup,
   spinner,
   taskIconPaths,
   uploadIconPaths,
 } from "@orumai/ui";
-import { registerEffectCheckbox } from "@orumai/ui/effect-checkbox";
 import { Effect, Option, Schedule, Schema, Stream } from "effect";
 import {
   Command,
@@ -3752,7 +3753,8 @@ const showPageNotFound = () => {
 if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
-  registerEffectCheckbox();
+  registerCalendarPicker();
+  registerCheckbox();
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);
   if (window.isSecureContext && "serviceWorker" in navigator)

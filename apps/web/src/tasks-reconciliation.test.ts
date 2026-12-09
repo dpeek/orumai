@@ -5,14 +5,12 @@ import { type Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Calendar, Combobox, Dialog, Listbox, Popover, Tooltip } =
-    await import(
-      import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-    );
+  const { Combobox, Dialog, Listbox, Popover, Tooltip } = await import(
+    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
+  );
   const menu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   return {
-    CalendarPicker: Calendar,
     Dialog,
     DropdownMenu: { SingleSelect: Listbox },
     ItemActionMenu: {

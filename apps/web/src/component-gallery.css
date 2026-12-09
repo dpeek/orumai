@@ -59,3 +59,8 @@ body:has(.component-gallery) {
 .component-gallery-preview[data-preview-theme="dark"] {
   color-scheme: dark;
 }
+
+.component-gallery-calendar {
+  inline-size: 100%;
+  max-inline-size: 17rem;
+}

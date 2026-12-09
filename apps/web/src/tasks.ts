@@ -1,5 +1,4 @@
 import {
-  CalendarPicker,
   Dialog,
   DropdownMenu,
   MultiCombobox,
@@ -7,7 +6,6 @@ import {
   Sheet,
   Tooltip,
 } from "@orumai/ui";
-import { Temporal } from "@js-temporal/polyfill";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -27,7 +25,6 @@ import {
   Picker,
   pickerId,
   PickerTarget,
-  taskCalendar,
 } from "./task-properties.ts";
 import * as Attachments from "./task-attachments.ts";
 import { InlineImageUploads } from "./markdown-editor-contract.ts";
@@ -305,9 +302,9 @@ export const Message = defineMessageUnion({
   DiscardedEdit: { id: ItemId },
   GotPropertyPopover: { target: PickerTarget, message: Popover.Message },
   GotPropertySearch: { target: PickerTarget, message: MultiCombobox.Message },
-  GotPropertyCalendar: {
+  PickedPropertyDate: {
     target: PickerTarget,
-    message: CalendarPicker.Message,
+    date: Schema.String,
   },
   FocusedPropertyCalendar: { target: PickerTarget },
   RequestedDelete: {},
@@ -614,17 +611,6 @@ const FocusRetryTarget = Command.define("FocusTaskRetryTarget", {
         : ".tasks-workspace.workspace-stacked > .workspace-header",
       { preventScroll: true },
     ).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
-});
-
-const FocusPropertyCalendar = Command.define("FocusTaskPropertyCalendar", {
-  args: { target: PickerTarget, selector: Schema.String },
-  messages: [Message.FocusedPropertyCalendar],
-  execute: ({ target, selector }) =>
-    Render.afterCommit.pipe(
-      Effect.andThen(focus(selector, { preventScroll: true })),
-      Effect.ignore,
-      Effect.as(Message.FocusedPropertyCalendar({ target })),
-    ),
 });
 
 const DebounceText = Command.define("DebounceTaskText", {
@@ -950,22 +936,11 @@ const chooseProperty = (
     };
   }
   if (field === "dueOn" && value === calendarChoice) {
-    const calendar = taskCalendar(picker, current.dueOn);
     return {
       model: {
         ...model,
-        picker: { ...picker, calendar, calendarFocusing: true },
+        picker: { ...picker, calendarOpen: true, calendarFocusing: true },
       },
-      commands: [
-        FocusPropertyCalendar({
-          target: {
-            id: picker.id,
-            field: picker.field,
-            surface: picker.surface,
-          },
-          selector: `#${calendar.id}-grid`,
-        }),
-      ],
     };
   }
   let patch: Edits.Patch;
@@ -1750,29 +1725,15 @@ const transition = (
             ? { ...model, picker: { ...model.picker, calendarFocusing: false } }
             : model,
       }),
-      GotPropertyCalendar: ({ target, message }) => {
+      PickedPropertyDate: ({ target, date }) => {
         const picker = model.picker;
         if (
-          !picker?.calendar ||
+          !picker?.calendarOpen ||
           !picker.popover.isOpen ||
           pickerId(picker) !== pickerId(target)
         )
           return { model };
-        const result = CalendarPicker.update(picker.calendar, message);
-        if (result.outMessage?._tag === "SelectedDate") {
-          return chooseProperty(
-            model,
-            picker,
-            Temporal.PlainDate.from(result.outMessage.date).toString(),
-            true,
-          );
-        }
-        return {
-          model: { ...model, picker: { ...picker, calendar: result.model } },
-          commands: Command.mapMessages(result.commands ?? [], (message) =>
-            Message.GotPropertyCalendar({ target, message }),
-          ),
-        };
+        return chooseProperty(model, picker, date, true);
       },
       RequestedDelete: () => {
         const task = selectedTask(model);
