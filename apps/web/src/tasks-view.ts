@@ -1089,7 +1089,7 @@ const taskNavigation = (
         [
           sidebarGroup(
             {
-              label: "Saved views",
+              label: "Views",
               action: createTaskViewButton(model.savedViews, surface, h),
               content: savedTaskViewItems(
                 model.savedViews,

@@ -57,6 +57,13 @@ export const hashIconPaths = [
   "M10 3l-2 18",
   "M16 3l-2 18",
 ] as const;
+export const listFilterIconPaths = ["M3 6h18", "M7 12h10", "M10 18h4"] as const;
+export const squareChartGanttIconPaths = [
+  "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+  "M9 8h7",
+  "M8 12h6",
+  "M11 16h5",
+] as const;
 export const messageCircleIconPaths = [
   "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719",
 ] as const;

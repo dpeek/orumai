@@ -10,6 +10,7 @@ import {
   outlineIcon,
   plusIcon,
   sidebarClassNames,
+  squareChartGanttIconPaths,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
 import { chatConversationPath } from "./chat-contract.ts";
@@ -89,7 +90,10 @@ export const projectNavigation = <Message>(
           id,
           name,
           href: projectPath(id),
-          icon: inChat ? outlineIcon(h, hashIconPaths) : undefined,
+          icon: outlineIcon(
+            h,
+            inChat ? hashIconPaths : squareChartGanttIconPaths,
+          ),
           current: id === selectedId,
           menu: model.menus[surface],
           items,
