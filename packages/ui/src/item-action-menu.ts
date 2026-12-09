@@ -132,7 +132,7 @@ export const create = <Action extends string>() => {
         label: string;
         items: readonly DropdownMenu.Item<Action>[];
         alwaysShowTrigger?: boolean;
-        compactTrigger?: boolean;
+        triggerSize?: "icon" | "icon-xs";
         disabled?: boolean;
         toParentMessage: (message: Message) => ParentMessage;
       },
@@ -169,7 +169,7 @@ export const create = <Action extends string>() => {
               model: row.menu,
               label,
               trigger: ellipsisIcon(h),
-              triggerSize: props.compactTrigger ? undefined : "icon",
+              triggerSize: props.triggerSize ?? "icon",
               triggerClassName: props.alwaysShowTrigger
                 ? undefined
                 : stylex.props(styles.trigger).className,

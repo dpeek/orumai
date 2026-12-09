@@ -84,7 +84,7 @@ export const create = <Action extends string>() => {
         label: string;
         trigger: Html;
         triggerVariant?: "primary" | "ghost";
-        triggerSize?: "icon";
+        triggerSize?: "icon" | "icon-xs";
         triggerClassName?: string;
         placement?: "top-start" | "bottom-start" | "bottom-end";
         disabled?: boolean;

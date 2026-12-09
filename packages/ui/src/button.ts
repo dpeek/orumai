@@ -135,6 +135,19 @@ const styles = stylex.create({
     paddingBlock: 0,
     paddingInline: 0,
   },
+  "icon-xs": {
+    inlineSize: {
+      default: "1.5rem",
+      "@media (any-pointer: coarse)": "2.75rem",
+    },
+    minBlockSize: {
+      default: "1.5rem",
+      "@media (any-pointer: coarse)": "2.75rem",
+    },
+    flexShrink: 0,
+    paddingBlock: 0,
+    paddingInline: 0,
+  },
 });
 
 type ButtonProps<Message> = Readonly<{
@@ -143,7 +156,7 @@ type ButtonProps<Message> = Readonly<{
   dialogId?: string;
   variant?:
     "primary" | "destructive" | "outline" | "ghost" | "quiet" | "subtle";
-  size?: "sm" | "icon" | "icon-sm";
+  size?: "sm" | "icon" | "icon-sm" | "icon-xs";
   type?: "button" | "submit";
   disabled?: boolean;
   /** Keeps a disabled action in the tab order while it reports progress. */

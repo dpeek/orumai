@@ -19,8 +19,7 @@ import {
   Sheet,
   sidebarClassNames,
   sidebarGroup,
-  sidebarLabel,
-  sidebarItemClassName,
+  sidebarRow,
   textarea,
 } from "@orumai/ui";
 import { Clock, Effect, Option, Queue, Schema, Stream } from "effect";
@@ -1684,7 +1683,7 @@ const newCalendarButton = (model: Model, surface: typeof Surface.Type, h: H) =>
     : button(
         {
           variant: "ghost",
-          size: "icon-sm",
+          size: "icon-xs",
           ariaLabel: "New calendar",
           dialogId: formDialogId,
           attributes: [
@@ -1693,7 +1692,7 @@ const newCalendarButton = (model: Model, surface: typeof Surface.Type, h: H) =>
           ],
           disabled: workspaceBusy(model),
           onClick: Message.NewCalendar({ surface }),
-          children: [plusIcon(h, "16")],
+          children: [plusIcon(h, "14")],
         },
         h,
       );
@@ -1739,55 +1738,50 @@ const calendarNavigation = (
   surface: MenuTarget["surface"],
   h: H,
 ) => {
-  const navigationLink = (id: string | null, label: string, color?: string) => {
-    const current = id === model.visible;
-    return h.a(
-      [
-        h.Href(calendarListPath(id)),
-        h.DataAttribute("slot", "navigation-link"),
-        h.Class(sidebarItemClassName(current)),
-        ...(current ? [h.AriaCurrent("page")] : []),
-      ],
-      [
-        sidebarLabel(
-          {
-            label,
-            icon: color
-              ? h.span(
-                  [
-                    h.Class("calendar-nav-swatch"),
-                    h.Style({ backgroundColor: color }),
-                  ],
-                  [],
-                )
-              : outlineIcon(h, calendarIconPaths),
-          },
-          h,
-        ),
-      ],
-    );
-  };
-
   const calendars = h.ul(
     [h.Class(sidebarClassNames.list), h.Role("list")],
     [
-      h.li([h.Key("all")], [navigationLink(null, allCalendars)]),
+      h.li(
+        [h.Key("all")],
+        [
+          sidebarRow(
+            {
+              href: calendarListPath(null),
+              label: allCalendars,
+              icon: outlineIcon(h, calendarIconPaths),
+              current: model.visible === null ? "page" : undefined,
+            },
+            h,
+          ),
+        ],
+      ),
       ...calendarChoices(model).map((calendar) => {
         const target = { calendarId: calendar.id, surface };
         return h.li(
           [h.Key(calendar.id)],
           [
-            h.div(
-              [h.Class(sidebarClassNames.rowWithAction)],
-              [
-                navigationLink(calendar.id, calendar.name, calendar.color),
-                model.offlineAccount
-                  ? h.empty
+            sidebarRow(
+              {
+                href: calendarListPath(calendar.id),
+                label: calendar.name,
+                current: model.visible === calendar.id ? "page" : undefined,
+                icon: h.span(
+                  [
+                    h.Class("calendar-nav-swatch"),
+                    h.Style({ backgroundColor: calendar.color }),
+                  ],
+                  [],
+                ),
+                keepActionVisible: surface === "sheet",
+                action: model.offlineAccount
+                  ? undefined
                   : menu.view(
                       {
                         model: menuModel(model, target),
                         label: `Actions for ${calendar.name}`,
                         trigger: ellipsisIcon(h),
+                        triggerSize: "icon-xs",
+                        placement: "bottom-end",
                         disabled: workspaceBusy(model),
                         toParentMessage: (message) =>
                           Message.GotMenuMessage({ target, message }),
@@ -1830,7 +1824,8 @@ const calendarNavigation = (
                       },
                       h,
                     ),
-              ],
+              },
+              h,
             ),
             ...(calendar.subscription
               ? [

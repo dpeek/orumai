@@ -30,13 +30,13 @@ export const createProjectButton = <Message>(
   button(
     {
       variant: "ghost",
-      size: "icon-sm",
+      size: "icon-xs",
       ariaLabel: "Add project",
       attributes: [h.Title("Add project")],
       disabled: model.projects === null || model.loadError,
       dialogId: model.dialog.id,
       onClick: toProjectMessage(Projects.Message.OpenedCreate()),
-      children: [plusIcon(h, "16")],
+      children: [plusIcon(h, "14")],
     },
     h,
   );
@@ -95,6 +95,7 @@ export const projectNavigation = <Message>(
           items,
           actions: Projects.menu,
           toMenu,
+          keepActionVisible: surface === "sheet",
         },
         h,
       ),

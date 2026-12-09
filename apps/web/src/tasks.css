@@ -960,10 +960,3 @@
   color: var(--alert-error);
   font-size: 0.8125rem;
 }
-
-@media (hover: hover) and (pointer: fine) {
-  .task-saved-view:not(:hover, :focus-within):not(:has([aria-expanded="true"]))
-    .task-saved-view-more {
-    opacity: 0;
-  }
-}

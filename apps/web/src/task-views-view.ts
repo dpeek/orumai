@@ -10,8 +10,7 @@ import {
   outlineIcon,
   plusIcon,
   sidebarClassNames,
-  sidebarItemClassName,
-  sidebarLabel,
+  sidebarRow,
   trashIconPaths,
 } from "@orumai/ui";
 import type { Html, HtmlBuilder } from "foldkit/html";
@@ -30,6 +29,7 @@ export const taskNavigationRow = <Action extends string, ParentMessage>(
     items,
     actions,
     toMenu,
+    keepActionVisible,
   }: {
     id: string;
     name: string;
@@ -40,43 +40,41 @@ export const taskNavigationRow = <Action extends string, ParentMessage>(
     items: readonly DropdownMenu.Item<Action>[];
     actions: ReturnType<typeof ItemActionMenu.create<Action>>;
     toMenu: (message: ItemActionMenu.Message) => ParentMessage;
+    keepActionVisible: boolean;
   },
   h: HtmlBuilder<ParentMessage>,
 ) =>
   h.li(
+    [h.Key(id), ...ItemActionMenu.rowAttributes(id, toMenu, h)],
     [
-      h.Key(id),
-      h.Class(`task-saved-view ${sidebarClassNames.rowWithAction}`),
-      ...ItemActionMenu.rowAttributes(id, toMenu, h),
-    ],
-    [
-      h.a(
-        [
-          ...ItemActionMenu.rowLinkAttributes(menu.id, id, items, toMenu, h),
-          h.Class(sidebarItemClassName(current)),
-          h.DataAttribute("slot", "navigation-link"),
-          h.Href(href),
-          h.Title(name),
-          ...(current ? [h.AriaCurrent("true")] : []),
-        ],
-        [sidebarLabel({ label: name, icon }, h)],
-      ),
-      h.div(
-        [h.Class("task-saved-view-more")],
-        [
-          actions.view(
+      sidebarRow(
+        {
+          href,
+          label: name,
+          icon,
+          current: current ? "true" : undefined,
+          linkAttributes: ItemActionMenu.rowLinkAttributes(
+            menu.id,
+            id,
+            items,
+            toMenu,
+            h,
+          ),
+          keepActionVisible,
+          action: actions.view(
             {
               model: menu,
               rowKey: id,
               label: `More options for ${name}`,
               items,
               alwaysShowTrigger: true,
-              compactTrigger: true,
+              triggerSize: "icon-xs",
               toParentMessage: toMenu,
             },
             h,
           ),
-        ],
+        },
+        h,
       ),
     ],
   );
@@ -89,7 +87,7 @@ export const createTaskViewButton = (
   button(
     {
       variant: "ghost",
-      size: "icon-sm",
+      size: "icon-xs",
       ariaLabel: "Add saved view",
       disabled: model.views === null || Views.isCreating(model),
       attributes: [
@@ -97,7 +95,7 @@ export const createTaskViewButton = (
         h.Title("Add saved view"),
       ],
       onClick: toViewMessage(Views.Message.Create()),
-      children: [plusIcon(h, "16")],
+      children: [plusIcon(h, "14")],
     },
     h,
   );
@@ -160,6 +158,7 @@ export const savedTaskViewItems = (
           items,
           actions: Views.menu,
           toMenu,
+          keepActionVisible: surface === "sheet",
         },
         h,
       );

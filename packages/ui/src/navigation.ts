@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { sidebarRowMarker } from "./navigation.stylex.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
 
@@ -29,6 +30,8 @@ const styles = stylex.create({
     fontSize: "0.875rem",
     fontWeight: 500,
     outlineOffset: { ":focus-visible": -2 },
+  },
+  rowHover: {
     backgroundColor: {
       default: "transparent",
       "@media (hover: hover)": { ":hover": controls.hover },
@@ -92,8 +95,26 @@ const styles = stylex.create({
   rowWithAction: {
     display: "grid",
     gridTemplateColumns: "minmax(0, 1fr) auto",
-    alignItems: "center",
     gap: listRows.gap,
+    borderRadius: controls.radius,
+    fontWeight: 400,
+  },
+  rowActionLink: {
+    fontWeight: "inherit",
+  },
+  rowAction: {
+    alignSelf: "center",
+    marginInlineEnd: "0.25rem",
+  },
+  revealRowAction: {
+    opacity: {
+      "@media (hover: hover) and (not (any-pointer: coarse))": {
+        [stylex.when.ancestor(
+          ':not(:hover, :focus-within, :has([aria-expanded="true"]))',
+          sidebarRowMarker,
+        )]: 0,
+      },
+    },
   },
   iconLabel: { display: "inline-flex", alignItems: "center", gap: "0.5rem" },
   truncatableIconLabel: {
@@ -148,7 +169,6 @@ export const sidebarClassNames = {
   icon: stylex.props(styles.sidebarIcon).className ?? "",
   groupHeader: stylex.props(styles.groupHeader).className ?? "",
   groupLabel: stylex.props(styles.groupLabel).className ?? "",
-  rowWithAction: stylex.props(styles.rowWithAction).className ?? "",
 };
 
 export const sidebarLabel = <Message>(
@@ -201,10 +221,70 @@ export const sidebarGroup = <Message>(
 export const sidebarItemClassName = (current: boolean, asButton = false) =>
   stylex.props(
     styles.link,
+    styles.rowHover,
     styles.sidebarLink,
     asButton && styles.sidebarButton,
     current && styles.sidebarSelected,
   ).className ?? "";
+
+export const sidebarRow = <Message>(
+  props: {
+    href: string;
+    label: string;
+    icon?: Html;
+    current?: "true" | "page";
+    linkAttributes?: ReadonlyArray<Attribute<Message>>;
+    action?: Html;
+    keepActionVisible?: boolean;
+  },
+  h: HtmlBuilder<Message>,
+): Html => {
+  const link = h.a(
+    [
+      ...(props.linkAttributes ?? []),
+      h.Href(props.href),
+      h.DataAttribute("slot", "navigation-link"),
+      ...(props.current ? [h.AriaCurrent(props.current)] : []),
+      h.Class(
+        props.action
+          ? (stylex.props(styles.link, styles.sidebarLink, styles.rowActionLink)
+              .className ?? "")
+          : sidebarItemClassName(props.current !== undefined),
+      ),
+    ],
+    [sidebarLabel(props, h)],
+  );
+
+  return props.action
+    ? h.div(
+        [
+          h.DataAttribute("slot", "sidebar-row"),
+          h.Class(
+            stylex.props(
+              sidebarRowMarker,
+              styles.rowWithAction,
+              styles.rowHover,
+              props.current !== undefined && styles.sidebarSelected,
+            ).className ?? "",
+          ),
+        ],
+        [
+          link,
+          h.div(
+            [
+              h.Class(
+                stylex.props(
+                  styles.rowAction,
+                  !props.keepActionVisible && styles.revealRowAction,
+                ).className ?? "",
+              ),
+            ],
+            [props.action],
+          ),
+        ],
+      )
+    : link;
+};
 
 export const unreadBadge = <Message>(
   h: HtmlBuilder<Message>,
@@ -281,6 +361,7 @@ export const navigationLinks = <Message>(
                         ? buttonClassName(viewSwitchButton)
                         : (stylex.props(
                             styles.link,
+                            styles.rowHover,
                             styles.tabLink,
                             current && styles.tabSelected,
                           ).className ?? ""),

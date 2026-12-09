@@ -86,6 +86,7 @@ export {
   sidebarGroup,
   sidebarLabel,
   sidebarItemClassName,
+  sidebarRow,
   unreadBadge,
 } from "./navigation.ts";
 export { orumaiLogo } from "./orumai-logo.ts";
