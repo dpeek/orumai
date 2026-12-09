@@ -7,6 +7,7 @@ import {
   ContactKind,
   DeleteContactInput,
   DeletedContact,
+  mailPeopleApiPath,
   peopleApiPath,
   PeopleList,
   Person,
@@ -26,9 +27,11 @@ import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import {
   deleteContact,
   listPeople,
+  lookupContact,
   managedPersonAddresses,
-  matchPeople,
-  readProfile,
+  matchMailPeople,
+  readContact,
+  readMailProfile,
   readSelfProfile,
   readSelfPhotoKey,
   restoreContact,
@@ -56,9 +59,9 @@ const queryByEmail = HttpServerRequest.schemaSearchParams(
     kind: Schema.optionalKey(ContactKind),
   }),
 );
-const requireOwner = Effect.gen(function* () {
+const requireAccount = Effect.gen(function* () {
   const auth = yield* AppAuth;
-  return (yield* auth.requireSession).subjectId === ownerId;
+  return (yield* auth.requireSession).subjectId;
 });
 const routeErrors = {
   AuthenticationRequired: () => jsonError(401, "Sign in required"),
@@ -73,7 +76,9 @@ const writeErrors = {
 };
 const isAssignmentConflict = (error: unknown) =>
   error instanceof Error &&
-  (error.message.includes("UNIQUE constraint failed: person_addresses.email") ||
+  (error.message.includes(
+    "UNIQUE constraint failed: person_addresses.owner_account_id, person_addresses.email",
+  ) ||
     error.message.includes("UNIQUE constraint failed: company_domains.domain"));
 
 const readPhotoBytes = (photo: string) => {
@@ -197,16 +202,30 @@ export const collectDeletedContacts = async (
 
 const savePerson = async (
   env: PeopleEnv,
+  accountId: string,
   id: string | null,
   input: typeof PersonDraft.Type,
   defer: (work: Promise<unknown>) => void,
+  mailProfile: boolean,
 ) => {
-  const managed = await managedPersonAddresses(env.DB);
-  const current = id ? await readProfile(env.DB, id, managed) : null;
-  if (id && !current) return { status: "missing" } as const;
+  const isOwner = accountId === ownerId;
+  const managed = isOwner ? await managedPersonAddresses(env.DB) : [];
+  const current = id
+    ? await (mailProfile
+        ? readMailProfile(env.DB, managed)
+        : readContact(env.DB, accountId, id))
+    : null;
+  if (id && current?.id !== id) return { status: "missing" } as const;
   if (input.revision !== current?.revision) return { status: "stale" } as const;
   const addresses = [...new Set(input.addresses?.map(normalizePersonEmail))];
   const kind = input.kind ?? current?.kind ?? "person";
+  if (
+    !isOwner &&
+    (kind === "company" ||
+      current?.kind === "company" ||
+      input.noiseChanges?.length)
+  )
+    return { status: "denied" } as const;
   const domains =
     kind === "company"
       ? [
@@ -252,11 +271,11 @@ const savePerson = async (
     : null;
   if (mailbox) await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
 
-  const owner = current?.id ?? crypto.randomUUID();
+  const personId = current?.id ?? crypto.randomUUID();
   try {
     const result = await saveWithPhoto(
       env,
-      owner,
+      personId,
       current?.photo ?? null,
       input.photo,
       async (photo) => {
@@ -268,7 +287,8 @@ const savePerson = async (
             : null;
         const revision = await writeProfile(
           env.DB,
-          owner,
+          accountId,
+          personId,
           current?.revision,
           input.name,
           addresses,
@@ -287,10 +307,12 @@ const savePerson = async (
               }
             : undefined,
           avatarStyle,
+          mailProfile,
         );
         return revision ? { revision, photo, avatarStyle } : null;
       },
       defer,
+      accountId,
     );
     if (result.status !== "ok") return result;
     const { revision, photo, avatarStyle } = result.saved;
@@ -298,7 +320,7 @@ const savePerson = async (
     return {
       status: "ok",
       profile: {
-        id: owner,
+        id: personId,
         name: input.name,
         ...(kind === "company"
           ? {
@@ -329,12 +351,18 @@ export const peopleRoutes = (
   defer: (work: Promise<unknown>) => void,
 ) => {
   const managed = () => managedPersonAddresses(env.DB);
-  const notifyContactChange = () =>
-    defer(notifyInbox({ ...env, DB: mailDatabase(env.DB, defaultMailboxId) }));
+  const notifyContactChange = (accountId: string) => {
+    if (accountId === ownerId)
+      defer(
+        notifyInbox({ ...env, DB: mailDatabase(env.DB, defaultMailboxId) }),
+      );
+  };
 
-  const save = (existing: boolean) =>
+  const save = (existing: boolean, mailProfile = false) =>
     Effect.gen(function* () {
-      if (!(yield* requireOwner)) return yield* jsonError(403, "Access denied");
+      const accountId = yield* requireAccount;
+      if (mailProfile && accountId !== ownerId)
+        return yield* jsonError(403, "Access denied");
       return yield* http.protect(
         Effect.gen(function* () {
           const { id } = yield* HttpRouter.params;
@@ -354,17 +382,26 @@ export const peopleRoutes = (
               "Enter a valid contact name, email addresses, domains, and image.",
             );
           const result = yield* Effect.tryPromise(() =>
-            savePerson(env, existing ? (id ?? null) : null, body.value, defer),
+            savePerson(
+              env,
+              accountId,
+              existing ? (id ?? null) : null,
+              body.value,
+              defer,
+              mailProfile,
+            ),
           );
           switch (result.status) {
             case "ok":
-              notifyContactChange();
+              notifyContactChange(accountId);
               return yield* HttpServerResponse.schemaJson(Person)(
                 result.profile,
                 { status: existing ? 200 : 201, headers: privateHeaders },
               );
             case "missing":
               return yield* notFound();
+            case "denied":
+              return yield* jsonError(403, "Access denied");
             case "stale":
               return yield* staleProfile();
             case "conflict":
@@ -397,6 +434,54 @@ export const peopleRoutes = (
         }),
       );
     }).pipe(Effect.catchTags(writeErrors));
+
+  const list = (forMail: boolean) =>
+    Effect.gen(function* () {
+      const accountId = yield* requireAccount;
+      const includeSelf = forMail && accountId === ownerId;
+      const query = yield* queryByEmail.pipe(Effect.option);
+      if (query._tag === "None")
+        return yield* jsonError(400, "Enter a valid email address.");
+      const { email, kind } = query.value;
+      if (email === undefined) {
+        const people = yield* Effect.tryPromise(async () => {
+          const contacts = await listPeople(env.DB, accountId);
+          if (!includeSelf || kind === "company") return contacts;
+          const self = await readMailProfile(env.DB, await managed(), {
+            create: true,
+          });
+          return self ? [...contacts, self] : contacts;
+        });
+        return yield* HttpServerResponse.schemaJson(PeopleList)(
+          {
+            people: kind
+              ? people.filter((person) => (person.kind ?? "person") === kind)
+              : people,
+          },
+          { headers: privateHeaders },
+        );
+      }
+      const person = yield* Effect.tryPromise(async () => {
+        if (!includeSelf) return lookupContact(env.DB, accountId, email);
+        const addresses = await managed();
+        const [match] = await matchMailPeople(env.DB, [email], addresses);
+        if (!match) return null;
+        return match.person.self
+          ? readMailProfile(env.DB, addresses)
+          : readContact(env.DB, accountId, match.person.id);
+      });
+      return yield* HttpServerResponse.schemaJson(PersonLookup)(
+        { person },
+        { headers: privateHeaders },
+      );
+    }).pipe(Effect.catchTags(routeErrors));
+
+  const findContact = Effect.gen(function* () {
+    const accountId = yield* requireAccount;
+    const { id } = yield* HttpRouter.params;
+    if (!isId(id)) return null;
+    return yield* Effect.tryPromise(() => readContact(env.DB, accountId, id));
+  });
 
   return Layer.mergeAll(
     HttpRouter.add(
@@ -463,7 +548,7 @@ export const peopleRoutes = (
             if (result.status === "stale") return yield* staleProfile();
             if (result.status === "photo")
               return yield* jsonError(400, "Choose a valid profile image.");
-            if (subjectId === ownerId) notifyContactChange();
+            notifyContactChange(subjectId);
             return yield* HttpServerResponse.schemaJson(SelfProfile)(
               result.saved,
               {
@@ -488,42 +573,18 @@ export const peopleRoutes = (
         return yield* profileImage(env, key, current);
       }).pipe(Effect.catchTags(routeErrors)),
     ),
+    HttpRouter.add("GET", peopleApiPath, list(false)),
+    HttpRouter.add("GET", mailPeopleApiPath, list(true)),
+    HttpRouter.add("PUT", `${mailPeopleApiPath}/:id`, save(true, true)),
     HttpRouter.add(
       "GET",
-      peopleApiPath,
+      `${peopleApiPath}/:id`,
       Effect.gen(function* () {
-        if (!(yield* requireOwner))
-          return yield* jsonError(403, "Access denied");
-        const query = yield* queryByEmail.pipe(Effect.option);
-        if (query._tag === "None")
-          return yield* jsonError(400, "Enter a valid email address.");
-        const { email } = query.value;
-        const addresses = yield* Effect.tryPromise(managed);
-        if (email === undefined) {
-          const people = yield* Effect.tryPromise(() =>
-            listPeople(env.DB, addresses),
-          );
-          return yield* HttpServerResponse.schemaJson(PeopleList)(
-            {
-              people: query.value.kind
-                ? people.filter(
-                    (person) => (person.kind ?? "person") === query.value.kind,
-                  )
-                : people,
-            },
-            { headers: privateHeaders },
-          );
-        }
-        const person = yield* Effect.tryPromise(async () => {
-          const [match] = await matchPeople(env.DB, [email], addresses);
-          return match ? readProfile(env.DB, match.person.id, addresses) : null;
+        const person = yield* findContact;
+        if (!person) return yield* notFound();
+        return yield* HttpServerResponse.schemaJson(Person)(person, {
+          headers: privateHeaders,
         });
-        return yield* HttpServerResponse.schemaJson(PersonLookup)(
-          { person },
-          {
-            headers: privateHeaders,
-          },
-        );
       }).pipe(Effect.catchTags(routeErrors)),
     ),
     HttpRouter.add("POST", peopleApiPath, save(false)),
@@ -532,8 +593,7 @@ export const peopleRoutes = (
       "DELETE",
       `${peopleApiPath}/:id`,
       Effect.gen(function* () {
-        if (!(yield* requireOwner))
-          return yield* jsonError(403, "Access denied");
+        const accountId = yield* requireAccount;
         return yield* http.protect(
           Effect.gen(function* () {
             const { id } = yield* HttpRouter.params;
@@ -551,23 +611,18 @@ export const peopleRoutes = (
             if (body._tag === "None")
               return yield* jsonError(400, "Reopen the contact and try again.");
             const result = yield* Effect.tryPromise(() =>
-              deleteContact(env.DB, id, body.value.revision),
+              deleteContact(env.DB, accountId, id, body.value.revision),
             );
             switch (result.status) {
               case "missing":
                 return yield* notFound();
-              case "protected":
-                return yield* jsonError(
-                  403,
-                  "Your own profile cannot be deleted.",
-                );
               case "stale":
                 return yield* jsonError(
                   409,
                   "This contact has changed. Review it and try again.",
                 );
               case "ok":
-                notifyContactChange();
+                notifyContactChange(accountId);
                 return yield* HttpServerResponse.schemaJson(DeletedContact)(
                   { receipt: result.receipt },
                   { headers: privateHeaders },
@@ -581,16 +636,15 @@ export const peopleRoutes = (
       "POST",
       restoreContactPath(":receipt"),
       Effect.gen(function* () {
-        if (!(yield* requireOwner))
-          return yield* jsonError(403, "Access denied");
+        const accountId = yield* requireAccount;
         return yield* http.protect(
           Effect.gen(function* () {
             const { receipt } = yield* HttpRouter.params;
             if (!isId(receipt)) return yield* notFound();
             const person = yield* Effect.tryPromise(async () => {
               try {
-                const id = await restoreContact(env.DB, receipt);
-                return id ? await readProfile(env.DB, id, []) : null;
+                const id = await restoreContact(env.DB, accountId, receipt);
+                return id ? await readContact(env.DB, accountId, id) : null;
               } catch (error) {
                 if (isAssignmentConflict(error)) return "conflict" as const;
                 throw error;
@@ -606,7 +660,7 @@ export const peopleRoutes = (
                 404,
                 "This contact is no longer available to restore.",
               );
-            notifyContactChange();
+            notifyContactChange(accountId);
             return yield* HttpServerResponse.schemaJson(Person)(person, {
               headers: privateHeaders,
             });
@@ -618,16 +672,10 @@ export const peopleRoutes = (
       "GET",
       `${peopleApiPath}/:id/photo/:key`,
       Effect.gen(function* () {
-        if (!(yield* requireOwner))
-          return yield* jsonError(403, "Access denied");
-        const { id, key } = yield* HttpRouter.params;
-        if (!isId(id) || !isId(key)) return yield* notFound();
-        const row = yield* Effect.tryPromise(async () =>
-          env.DB.prepare("SELECT photo FROM people WHERE id = ?")
-            .bind(id)
-            .first<{ photo: string | null }>(),
-        );
-        return yield* profileImage(env, key, row?.photo ?? null);
+        const person = yield* findContact;
+        const { key } = yield* HttpRouter.params;
+        if (!person || !isId(key)) return yield* notFound();
+        return yield* profileImage(env, key, person.photo);
       }).pipe(Effect.catchTags(routeErrors)),
     ),
   );

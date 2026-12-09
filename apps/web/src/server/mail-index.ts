@@ -21,6 +21,7 @@ import {
   type SenderRule,
 } from "../inbox-contract.ts";
 import { conversationPeople, conversationSubject } from "../inbox-display.ts";
+import { instanceOwnerId } from "../auth-contract.ts";
 import { normalizePersonEmail, PersonEmail } from "../people-contract.ts";
 import {
   applySenderAppearance,
@@ -64,6 +65,8 @@ const classifiedPriority = (alias: "m" | "incoming") =>
   `coalesce((${senderPriority(alias)}), CASE WHEN EXISTS (
     SELECT 1 FROM person_addresses a JOIN people p ON p.id = a.person_id
     WHERE a.email = ${indexedSender(alias)} AND p.kind = 'person'
+      AND a.owner_account_id = '${instanceOwnerId}'
+      AND (p.directory_owner_id = '${instanceOwnerId}' OR p.account_id = '${instanceOwnerId}')
   ) THEN 'signal' ELSE 'noise' END)`;
 const isPersonEmail = Schema.is(PersonEmail);
 const senderRule = (
@@ -866,10 +869,9 @@ export const listConversations = async (
 ) => {
   const all = view === "all";
   const incoming = all ? "incoming" : "m";
-  const contacts =
-    filters && !db.readerAccount
-      ? await resolveContactFilters(db, filters, mailboxAddresses)
-      : {};
+  const contacts = filters
+    ? await resolveContactFilters(db, filters, mailboxAddresses)
+    : {};
   if (hasEmptyContactFilter(contacts)) return { messages: [], cursor: null };
   const contact = contactFilterQuery(contacts);
   const status = filters?.status ?? "all";
@@ -897,6 +899,7 @@ export const listConversations = async (
         : ""
     }
     WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0 ${all ? "" : `AND ${incomingConversation("?4")}`}
+      AND ${scopedMailboxAccess(db, "m.mailbox_id")}
       ${classify ? `AND ${conversationPriority("?5")}` : ""}
       AND (?1 IS NULL OR (m.timestamp, m.id) < (?1, ?2))
       AND ${latestConversationMessage(!all)}

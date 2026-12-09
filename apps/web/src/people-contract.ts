@@ -5,6 +5,7 @@ import { CompanyAvatarStyle } from "./company-avatar-contract.ts";
 import { isCompanyDomain } from "./company-domains.ts";
 
 export const peopleApiPath = "/api/people";
+export const mailPeopleApiPath = "/api/mail/people";
 export const contactsPath = `${workspacePath}/contacts`;
 const companiesPath = `${contactsPath}/companies`;
 export const contactPath = (id: string) => `${contactsPath}/${id}`;
@@ -14,12 +15,15 @@ export const selfProfilePath = `${peopleApiPath}/me`;
 export const selfProfilePhotoPath = (key: string) =>
   `${selfProfilePath}/photo/${key}` as const;
 export const personApiPath = (id: string) => `${peopleApiPath}/${id}`;
+export const mailProfileApiPath = (id: string) => `${mailPeopleApiPath}/${id}`;
 export const restoreContactPath = (receipt: string) =>
   `${peopleApiPath}/deletions/${receipt}/restore` as const;
 export const personPhotoPath = (id: string, key: string) =>
   `${personApiPath(id)}/photo/${key}`;
 export const personLookupPath = (email: string) =>
   peopleApiPath + "?" + new URLSearchParams({ email });
+export const mailPersonLookupPath = (email: string) =>
+  mailPeopleApiPath + "?" + new URLSearchParams({ email });
 
 export const personNameLimit = 100;
 export const personAddressLimit = 20;

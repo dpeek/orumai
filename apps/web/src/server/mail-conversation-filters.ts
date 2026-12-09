@@ -1,8 +1,13 @@
 import { normalizeCompanyDomain } from "../company-domains.ts";
+import { instanceOwnerId } from "../auth-contract.ts";
 import type { MailFilters, MailPeople } from "../inbox-contract.ts";
 import { normalizePersonEmail } from "../people-contract.ts";
 import type { MailDatabase } from "./mailbox.ts";
-import { listPeople, managedPersonAddresses } from "./people-store.ts";
+import {
+  listPeople,
+  managedPersonAddresses,
+  readMailProfile,
+} from "./people-store.ts";
 
 export type ContactFilters = {
   people?: ReadonlySet<string>;
@@ -21,17 +26,28 @@ export const resolveContactFilters = async (
   mailboxAddresses: readonly string[],
 ): Promise<ContactFilters> => {
   if (!people.length && !companies.length) return {};
-  const contacts = await listPeople(
-    db,
-    people.length ? await managedPersonAddresses(db) : [],
-    [...people, ...companies],
-  );
+  const accountId = db.accountId ?? instanceOwnerId;
+  const owner = accountId === instanceOwnerId;
+  if (!owner && companies.length) return { people: new Set() };
+  const contacts = await listPeople(db, accountId, [...people, ...companies]);
+  if (
+    owner &&
+    people.some((id) => !contacts.some((contact) => contact.id === id))
+  ) {
+    const self = await readMailProfile(db, await managedPersonAddresses(db));
+    if (self && people.includes(self.id)) contacts.push(self);
+  }
   const selectedPeople = contacts.filter(
     (person) => person.kind !== "company" && people.includes(person.id),
   );
   const selectedCompanies = contacts.filter(
     (person) => person.kind === "company" && companies.includes(person.id),
   );
+  if (
+    selectedPeople.length !== new Set(people).size ||
+    selectedCompanies.length !== new Set(companies).size
+  )
+    return { people: new Set() };
   return {
     ...(people.length
       ? {

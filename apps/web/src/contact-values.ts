@@ -82,6 +82,7 @@ export const mountContactValues = async (
   fieldset: HTMLFieldSetElement,
   name: keyof typeof fields,
   values: readonly string[],
+  canSetNoise: boolean,
   signal: AbortSignal,
 ) => {
   const field = fields[name];
@@ -107,9 +108,10 @@ export const mountContactValues = async (
   const noiseInput = document.createElement("input");
   noiseInput.type = "hidden";
   noiseInput.name = "noiseChanges";
-  if (name === "addresses") {
+  if (canSetNoise) {
     fieldset.append(noiseInput);
-  } else {
+  }
+  if (name === "domains") {
     const help = document.createElement("p");
     help.id = `${prefix}-help`;
     help.className = "person-value-help";
@@ -160,7 +162,7 @@ export const mountContactValues = async (
       row.label.classList.toggle("person-value-label-hidden", row !== primary);
       labelButton(row.remove, `Remove ${label.toLowerCase()}`);
     });
-    if (name === "addresses") refreshNoise();
+    if (canSetNoise) refreshNoise();
   };
 
   const insertRow = (value = "", position = rows.length, showError = false) => {
@@ -186,7 +188,7 @@ export const mountContactValues = async (
     control.setAttribute("aria-describedby", error.id);
 
     const remove = iconButton("M6 6l12 12M18 6 6 18");
-    const noise = name === "addresses" ? iconButton(noiseIconPath) : null;
+    const noise = canSetNoise ? iconButton(noiseIconPath) : null;
     const actions = document.createElement("div");
     actions.className = "person-value-actions";
     if (noise) {
@@ -278,7 +280,7 @@ export const mountContactValues = async (
   for (const value of values.length ? values : [""]) insertRow(value);
   refresh();
   fieldset.dispatchEvent(new Event(contactValuesChanged, { bubbles: true }));
-  if (name === "addresses") {
+  if (canSetNoise) {
     try {
       const response = await fetch(noiseSendersApiPath, {
         cache: "no-store",

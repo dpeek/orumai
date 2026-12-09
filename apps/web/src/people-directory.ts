@@ -296,6 +296,7 @@ const detailView = (
   person: Person | undefined,
   directory: Directory,
   feedback: readonly Html[],
+  isOwner: boolean,
   h: HtmlBuilder<DirectoryMessage>,
 ) => {
   const { records, editRequest, editError } = directory;
@@ -304,7 +305,13 @@ const detailView = (
     ? [
         ...(editError ? [h.p([h.Role("alert")], [editError])] : []),
         edit
-          ? editForm(h, edit, editRequest !== null, displayName(person))
+          ? editForm(
+              h,
+              edit,
+              editRequest !== null,
+              displayName(person),
+              isOwner,
+            )
           : profileHeader(
               h,
               displayName(person),
@@ -348,8 +355,8 @@ const detailView = (
 export const view = Submodel.defineView<
   Directory,
   DirectoryMessage,
-  ScreenSwitcherInputs & { section: ContactKind }
->((directory, { section, screenSwitcher }, h) => {
+  ScreenSwitcherInputs & { section: ContactKind; isOwner: boolean }
+>((directory, { section, screenSwitcher, isOwner }, h) => {
   const { selected, folderSheet, layout } = directory;
   const split = isWorkspaceSplit(directory.layout);
   const listVisible = isDirectoryListVisible(directory);
@@ -441,6 +448,7 @@ export const view = Submodel.defineView<
               person,
               directory,
               listVisible ? [] : feedback,
+              isOwner,
               h,
             ),
           }

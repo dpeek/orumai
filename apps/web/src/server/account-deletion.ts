@@ -58,9 +58,10 @@ const beginDeletion = (db: D1Database, account: string) => {
         JOIN personal_vault_logins i ON i.id = a.item_id
         JOIN personal_vaults v ON v.id = i.vault_id WHERE v.owner_id = ?1
       UNION ALL SELECT ?1, 'vault', id FROM personal_vault_attachment_cleanup WHERE owner_id = ?1
-      UNION ALL SELECT ?1, 'photo', photo FROM people WHERE account_id = ?1 AND photo IS NOT NULL
-      UNION ALL SELECT ?1, 'photo', d.photo FROM contact_deletions d JOIN people p ON p.id = d.id
-        WHERE p.account_id = ?1 AND d.photo IS NOT NULL`),
+      UNION ALL SELECT ?1, 'photo', photo FROM people
+        WHERE (account_id = ?1 OR directory_owner_id = ?1) AND photo IS NOT NULL
+      UNION ALL SELECT ?1, 'photo', photo FROM contact_deletions
+        WHERE directory_owner_id = ?1 AND photo IS NOT NULL`),
     sql(`INSERT OR IGNORE INTO account_deletion_objects (account_id, bucket, key)
       SELECT ?1, 'file', key FROM file_objects WHERE account_id = ?1
       UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1`),
@@ -148,11 +149,8 @@ const beginDeletion = (db: D1Database, account: string) => {
       "links",
       "link_changes",
     ].map((table) => remove(table, "owner_id = ?1")),
-    remove(
-      "contact_deletions",
-      "id IN (SELECT id FROM people WHERE account_id = ?1)",
-    ),
-    remove("people", "account_id = ?1"),
+    remove("contact_deletions", "directory_owner_id = ?1"),
+    remove("people", "account_id = ?1 OR directory_owner_id = ?1"),
     remove("task_attachment_drafts", "account_id = ?1"),
     remove("task_views", "account_id = ?1"),
     remove("file_objects", "account_id = ?1"),

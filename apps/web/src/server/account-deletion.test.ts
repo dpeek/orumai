@@ -34,7 +34,16 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   const peerProfile = crypto.randomUUID();
   const memberPhoto = crypto.randomUUID();
   const peerPhoto = crypto.randomUUID();
-  const photoKeys = new Set([memberPhoto, peerPhoto]);
+  const contactPhoto = crypto.randomUUID();
+  const deletedContactPhoto = crypto.randomUUID();
+  const peerContactPhoto = crypto.randomUUID();
+  const photoKeys = new Set([
+    memberPhoto,
+    peerPhoto,
+    contactPhoto,
+    deletedContactPhoto,
+    peerContactPhoto,
+  ]);
   const vaultKeys = new Set([
     "vault-ready",
     "vault-pending",
@@ -150,6 +159,9 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       $private: privateChannel,
       $memberPhoto: memberPhoto,
       $peerPhoto: peerPhoto,
+      $contactPhoto: contactPhoto,
+      $deletedContactPhoto: deletedContactPhoto,
+      $peerContactPhoto: peerContactPhoto,
       $tokenDigest: tokenDigest,
       $memberProfile: memberProfile,
       $peerProfile: peerProfile,
@@ -159,7 +171,15 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO people (id, account_id, name, photo, revision) VALUES ($memberProfile, $member, 'Member', $memberPhoto, 'v'), ($peerProfile, $peer, 'Peer', $peerPhoto, 'v')",
     );
     seed(
-      "INSERT INTO person_addresses VALUES ('contact@example.net', $memberProfile)",
+      "INSERT INTO people (id, directory_owner_id, name, photo, revision) VALUES ('member-contact', $member, 'Contact', $contactPhoto, 'v'), ('peer-contact', $peer, 'Peer contact', $peerContactPhoto, 'v')",
+    );
+    seed(`INSERT INTO person_addresses (email, owner_account_id, person_id) VALUES
+      ('alias@example.net', $member, $memberProfile),
+      ('contact@example.net', $member, 'member-contact'),
+      ('contact@example.net', $peer, 'peer-contact')`);
+    seed(
+      `INSERT INTO contact_deletions (id, directory_owner_id, receipt, name, kind, revision, photo, addresses, domains, expires_at)
+       VALUES ('deleted-contact', $member, 'receipt', 'Deleted', 'person', 'v', $deletedContactPhoto, '[]', '[]', 100)`,
     );
     seed(
       "INSERT INTO chat_channels VALUES ($channel, $member, 'Shared'), ($private, $member, 'Private')",
@@ -336,7 +356,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect([...fileKeys]).toEqual([`${peer.id}/keep`]);
-  expect([...photoKeys]).toEqual([peerPhoto]);
+  expect([...photoKeys]).toEqual([peerPhoto, peerContactPhoto]);
   expect([...vaultKeys]).toEqual(["other-vault"]);
   expect([...inboxKeys]).toEqual(["mailboxes/shared-mail/message"]);
   expect([...sentKeys]).toEqual(["mailboxes/shared-mail/message"]);
@@ -367,9 +387,14 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   expect(sqlite.query("SELECT id FROM links").values()).toEqual([
     ["peer-link"],
   ]);
-  expect(sqlite.query("SELECT id FROM people").values()).toEqual([
+  expect(sqlite.query("SELECT id FROM people ORDER BY id").values()).toEqual([
     [peerProfile],
+    ["peer-contact"],
   ]);
+  expect(
+    sqlite.query("SELECT email, person_id FROM person_addresses").all(),
+  ).toEqual([{ email: "contact@example.net", person_id: "peer-contact" }]);
+  expect(sqlite.query("SELECT id FROM contact_deletions").all()).toEqual([]);
   for (const table of [
     "account_deletions",
     "account_deletion_objects",

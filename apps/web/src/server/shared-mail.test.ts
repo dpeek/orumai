@@ -53,6 +53,12 @@ import {
 } from "../mcp-access-contract.ts";
 import { searchApi } from "../search-contract.ts";
 import {
+  mailPeopleApiPath,
+  mailProfileApiPath,
+  peopleApiPath,
+  type Person,
+} from "../people-contract.ts";
+import {
   mailboxAccessChanged,
   workspaceEventsPath,
 } from "../workspace-change-contract.ts";
@@ -95,6 +101,77 @@ const signInReader = async (
   expect(cookie).toBeTruthy();
   return { accountId: String(accountId), cookie };
 };
+
+it("keeps the owner's managed addresses and Mail aliases selectable as a profile", async () => {
+  using sqlite = new Database(":memory:");
+  const address = "mail@example.test";
+  const alias = "personal-alias@example.test";
+  const { call, request, cookies, signIn, db, origin } = await setupWorker(
+    sqlite,
+    {
+      receivingAddresses: [address],
+    },
+  );
+  const owner = cookies(await signIn(password));
+  const { people } = await (
+    await call(mailPeopleApiPath, undefined, owner)
+  ).json();
+  const profile = people[0] as Person;
+  expect(profile).toMatchObject({ self: true, managedAddresses: [address] });
+  const edited = await request(mailProfileApiPath(profile.id), {
+    method: "PUT",
+    headers: {
+      cookie: owner,
+      origin,
+      "x-effect-auth-csrf": "1",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      revision: profile.revision,
+      name: "Mail owner",
+      addresses: [alias],
+    }),
+  });
+  expect(edited.status).toBe(200);
+  for (const [timestamp, to, subject] of [
+    [3, address.toUpperCase(), "Managed"],
+    [2, alias, "Alias"],
+    [1, `other-${alias}`, "Prefix only"],
+  ] as const) {
+    await indexMail(db, {
+      id: `0-0000000000001-${crypto.randomUUID()}.eml`,
+      folder: "inbox",
+      from: "sender@example.test",
+      to,
+      subject,
+      timestamp,
+      messageIds: [],
+    });
+  }
+  const params = new URLSearchParams({
+    filters: JSON.stringify({
+      status: "all",
+      people: [profile.id],
+      companies: [],
+    }),
+  });
+  const response = await call(`${allMailApiPath}?${params}`, undefined, owner);
+  expect(response.status).toBe(200);
+  const { messages } = await response.json();
+  expect(messages.map(({ subject }: { subject: string }) => subject)).toEqual([
+    "Managed",
+    "Alias",
+  ]);
+  for (const row of messages)
+    expect(row.profiles).toContainEqual(
+      expect.objectContaining({
+        person: expect.objectContaining({ id: profile.id, name: "Mail owner" }),
+      }),
+    );
+  expect(await (await call(peopleApiPath, undefined, owner)).json()).toEqual({
+    people: [],
+  });
+});
 
 it("reads only currently assigned mail through MCP with each reader's Inbox and unread state", async () => {
   using sqlite = new Database(":memory:");
@@ -664,6 +741,38 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
     api(cookie, mailboxUrl(conversationArchiveApi(id), mailboxId), "PATCH", {
       archived,
     });
+  const createContact = async (
+    cookie: string,
+    name: string,
+    address: string,
+  ) => {
+    const response = await call(
+      peopleApiPath,
+      { name, addresses: [address] },
+      cookie,
+    );
+    expect(response.status).toBe(201);
+    return (await response.json()) as Person;
+  };
+  const firstContact = await createContact(
+    first.cookie,
+    "First sender",
+    "SENDER@example.test",
+  );
+  const secondContact = await createContact(
+    second.cookie,
+    "Second sender",
+    "sender@example.test",
+  );
+  const filtered = (
+    ids: string[],
+    status = "all",
+    path = conversationsApiPath,
+  ) =>
+    `${path}?` +
+    new URLSearchParams({
+      filters: JSON.stringify({ people: ids, companies: [], status }),
+    });
 
   expect(await read(first.cookie, readableMailboxesPath)).toEqual({
     mailboxes: [],
@@ -717,6 +826,25 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
   expect(await subjects(second.cookie, conversationsApiPath)).toEqual([
     "Fixture Shared",
   ]);
+  expect(await read(first.cookie, mailPeopleApiPath)).toEqual({
+    people: [firstContact],
+  });
+  expect(await subjects(first.cookie, filtered([firstContact.id]))).toEqual([
+    "Fixture Shared",
+    "Fixture Extra",
+  ]);
+  expect(await subjects(second.cookie, filtered([secondContact.id]))).toEqual([
+    "Fixture Shared",
+  ]);
+  expect(await subjects(second.cookie, filtered([firstContact.id]))).toEqual(
+    [],
+  );
+  expect(
+    await subjects(first.cookie, filtered([firstContact.id, secondContact.id])),
+  ).toEqual([]);
+  expect(
+    await subjects(owner, filtered([firstContact.id], "all", allMailApiPath)),
+  ).toEqual([]);
   expect(
     await subjects(first.cookie, mailboxUrl(conversationsApiPath, extra)),
   ).toEqual(["Fixture Extra"]);
@@ -859,6 +987,12 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
   );
   expect(await count(first.cookie)).toBe(1);
   expect(await count(second.cookie)).toBe(1);
+  expect(
+    await subjects(first.cookie, filtered([firstContact.id], "read")),
+  ).toEqual(["Fixture Shared"]);
+  expect(
+    await subjects(second.cookie, filtered([secondContact.id], "read")),
+  ).toEqual([]);
   await setSenderRule(mailDatabase(env.DB, shared), {
     address: "sender@example.test",
     priority: "signal",
@@ -1289,6 +1423,13 @@ it("scopes shared mail, archive, unread state, and existing connections to each 
       .run(first.accountId, shared);
   }
   expect((await changeGrant(first, shared, "PUT", false)).status).toBe(200);
+  expect(await subjects(first.cookie, filtered([firstContact.id]))).toEqual([
+    "Fixture Extra",
+  ]);
+  expect(
+    (await api(first.cookie, mailboxUrl(filtered([firstContact.id]), shared)))
+      .status,
+  ).toBe(403);
   expect((await archive(first.cookie, sharedId, true, shared)).status).toBe(
     403,
   );

@@ -242,16 +242,26 @@ it("advances the mailbox version for committed mail and directory changes", asyn
   const person = crypto.randomUUID();
   const address = "alice@example.com";
   const revision = await advances(() =>
-    writeProfile(DB, person, undefined, "Alice", [address], null),
+    writeProfile(DB, "owner", person, undefined, "Alice", [address], null),
   );
   const updated = await advances(() =>
-    writeProfile(DB, person, revision!, "Alice", ["new@example.com"], null),
+    writeProfile(
+      DB,
+      "owner",
+      person,
+      revision!,
+      "Alice",
+      ["new@example.com"],
+      null,
+    ),
   );
   expect(updated).toBeTruthy();
-  const deletion = await advances(() => deleteContact(DB, person, updated!));
+  const deletion = await advances(() =>
+    deleteContact(DB, "owner", person, updated!),
+  );
   if (deletion.status !== "ok")
     throw new Error("Fixture contact could not be deleted");
-  await advances(() => restoreContact(DB, deletion.receipt));
+  await advances(() => restoreContact(DB, "owner", deletion.receipt));
   expect(version("other")).toBe(4);
 });
 
@@ -264,14 +274,13 @@ it("filters conversation members and unread state before paging in mailbox order
     domain?: string,
   ) => {
     const id = crypto.randomUUID();
-    sqlite.run("INSERT INTO people (id, kind, revision) VALUES (?, ?, ?)", [
-      id,
-      kind,
-      id,
-    ]);
+    sqlite.run(
+      "INSERT INTO people (id, kind, revision, directory_owner_id) VALUES (?, ?, ?, 'owner')",
+      [id, kind, id],
+    );
     if (email)
       sqlite.run(
-        "INSERT INTO person_addresses (email, person_id) VALUES (?, ?)",
+        "INSERT INTO person_addresses (email, person_id, owner_account_id) VALUES (?, ?, 'owner')",
         [email, id],
       );
     if (domain)
@@ -904,6 +913,7 @@ it("isolates identical imported messages, conversations, preferences and complet
   expect((await inboxUnread(work.DB)).unreadCount).toBe(2);
   await writeProfile(
     personal.DB,
+    "owner",
     crypto.randomUUID(),
     undefined,
     "Alice",

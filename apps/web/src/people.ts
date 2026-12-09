@@ -28,6 +28,9 @@ import {
 import { mountContactValues } from "./contact-values.ts";
 import {
   peopleApiPath,
+  mailPeopleApiPath,
+  mailPersonLookupPath,
+  mailProfileApiPath,
   ContactKind,
   PeopleList,
   ContactsRoute,
@@ -38,7 +41,6 @@ import {
   PersonDraft,
   PersonId,
   normalizePersonEmail,
-  personLookupPath,
   PersonLookup,
   personNameLimit,
   type PersonSummary,
@@ -321,7 +323,9 @@ const Load = Command.define("LoadPersonProfile", {
   execute: ({ request, address, linkSender }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(
-        linkSender ? `${peopleApiPath}?kind=person` : personLookupPath(address),
+        linkSender
+          ? `${mailPeopleApiPath}?kind=person`
+          : mailPersonLookupPath(address),
         { cache: "no-store", signal },
       );
       if (response.status === 401) return Message.SessionExpired({ request });
@@ -549,7 +553,11 @@ const saveDraft = async (
   signal: AbortSignal,
 ) => {
   const response = await fetch(
-    person ? personApiPath(person.id) : peopleApiPath,
+    person?.self
+      ? mailProfileApiPath(person.id)
+      : person
+        ? personApiPath(person.id)
+        : peopleApiPath,
     {
       method: person ? "PUT" : "POST",
       headers: {
@@ -1179,9 +1187,13 @@ export const update = (
         const editing = request === directory.editRequest;
         if (!editing && request !== model.saveRequest) return { model };
         if (editing && directory.editTarget?.id !== person.id) return { model };
-        const records = directory.records
-          ? [...directory.records.filter(({ id }) => id !== person.id), person]
-          : null;
+        const records =
+          directory.records && !person.self
+            ? [
+                ...directory.records.filter(({ id }) => id !== person.id),
+                person,
+              ]
+            : directory.records;
         const next: Model = {
           ...(editing ? model : resetEditor(model)),
           self: person.self ? person : model.self,
@@ -1189,7 +1201,7 @@ export const update = (
           directory: {
             ...directory,
             records,
-            listRequest: records ? null : directory.listRequest,
+            listRequest: records && !person.self ? null : directory.listRequest,
             ...(editing
               ? {
                   edit: null,
@@ -1588,12 +1600,13 @@ const MountContactValues = Mount.define("MountContactValues", {
   args: {
     name: Schema.Literals(["addresses", "domains"]),
     values: Schema.Array(Schema.String),
+    canSetNoise: Schema.optionalKey(Schema.Boolean),
   },
   messages: [Message.Mounted],
-  execute: ({ element, name, values }) =>
+  execute: ({ element, name, values, canSetNoise = false }) =>
     Effect.promise(async (signal) => {
       if (element instanceof HTMLFieldSetElement)
-        await mountContactValues(element, name, values, signal);
+        await mountContactValues(element, name, values, canSetNoise, signal);
       return Message.Mounted();
     }),
 });
@@ -1906,6 +1919,7 @@ const profileForm = (
     kind?: typeof ContactKind.Type;
     domains?: readonly string[];
     key?: string;
+    isOwner: boolean;
   },
 ) => {
   const kind = options.kind ?? person?.kind ?? "person";
@@ -1968,22 +1982,26 @@ const profileForm = (
         : photo
           ? [photo]
           : []),
-      nativeSelect(
-        {
-          label: "Contact type",
-          options: [
-            { value: "person", label: "Person" },
-            { value: "company", label: "Company" },
-          ],
-          value: kind,
-          disabled: pending || Boolean(person?.self),
-          onChange: (value) =>
-            Message.ChangedKind({
-              kind: value === "company" ? "company" : "person",
-            }),
-        },
-        h,
-      ),
+      ...(options.isOwner
+        ? [
+            nativeSelect(
+              {
+                label: "Contact type",
+                options: [
+                  { value: "person", label: "Person" },
+                  { value: "company", label: "Company" },
+                ],
+                value: kind,
+                disabled: pending || Boolean(person?.self),
+                onChange: (value) =>
+                  Message.ChangedKind({
+                    kind: value === "company" ? "company" : "person",
+                  }),
+              },
+              h,
+            ),
+          ]
+        : []),
       // Disabled controls are excluded from FormData while a save is pending.
       h.input([h.Type("hidden"), h.Name("kind"), h.Value(kind)]),
       field(
@@ -2008,7 +2026,11 @@ const profileForm = (
                 h.Class("person-value-fields"),
                 h.Inert(pending),
                 h.OnMount(
-                  MountContactValues({ name: "addresses", values: emails }),
+                  MountContactValues({
+                    name: "addresses",
+                    values: emails,
+                    canSetNoise: options.isOwner,
+                  }),
                 ),
               ],
               [],
@@ -2065,12 +2087,14 @@ export const editForm = (
   person: typeof Person.Type,
   pending: boolean,
   heading: string,
+  isOwner: boolean,
 ) =>
   profileForm(h, person, null, pending, {
     formId: editFormId,
     submit: Message.SubmittedEdit(),
     cancel: Message.CanceledEdit(),
     heading,
+    isOwner,
   });
 
 const linkSenderForm = (
@@ -2148,7 +2172,11 @@ const linkSenderForm = (
     ],
   );
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
+const personEditorView = (
+  model: Model,
+  { isOwner }: { isOwner: boolean },
+  h: HtmlBuilder<Message>,
+) => {
   const { person, address } = model;
   const heading = model.linkSender
     ? "Link sender to a person"
@@ -2201,6 +2229,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
                       suggestedName: model.suggestedName,
                       kind: model.kind,
                       domains: model.suggestedDomains,
+                      isOwner,
                     }),
                   ]
                 : [
@@ -2237,4 +2266,8 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
     },
     h,
   );
-});
+};
+
+export const view = Submodel.defineView<Model, Message, { isOwner: boolean }>(
+  personEditorView,
+);

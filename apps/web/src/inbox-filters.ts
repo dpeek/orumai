@@ -11,7 +11,7 @@ import {
   MailFilters,
   MailReadFilter,
 } from "./inbox-contract.ts";
-import { PeopleList, peopleApiPath, PersonId } from "./people-contract.ts";
+import { PeopleList, mailPeopleApiPath, PersonId } from "./people-contract.ts";
 import { displayName, primaryEmail } from "./people.ts";
 
 const ContactCategory = Schema.Literals(["people", "companies"]);
@@ -134,7 +134,7 @@ const LoadContacts = Command.define("LoadMailFilterContacts", {
   ],
   execute: ({ request }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(peopleApiPath, {
+      const response = await fetch(mailPeopleApiPath, {
         cache: "no-store",
         signal,
       });
@@ -235,7 +235,7 @@ const filtersView = (
     {
       popover: model.popover,
       category: model.category,
-      categories: readOnly ? categories.slice(0, 1) : categories,
+      categories: readOnly ? categories.slice(0, 2) : categories,
       count: mailFilterCount(model.selection),
       optionsId,
       onOpen: (category, focusOptions) =>

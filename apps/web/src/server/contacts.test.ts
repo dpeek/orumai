@@ -6,6 +6,15 @@ import {
   usersPath,
 } from "../account-invitation-contract.ts";
 import {
+  chatAuthorPhotoApi,
+  chatFirstDirectMessageApi,
+  chatMessagesApi,
+} from "../chat-contract.ts";
+import { teamApi } from "../teams-contract.ts";
+import {
+  mailPeopleApiPath,
+  mailPersonLookupPath,
+  mailProfileApiPath,
   peopleApiPath,
   personApiPath,
   personLookupPath,
@@ -17,6 +26,14 @@ import {
   type SelfProfile,
 } from "../people-contract.ts";
 import { collectDeletedContacts } from "./people.ts";
+import { testD1Database } from "./d1-test-adapter.ts";
+import {
+  listPeople,
+  lookupContact,
+  readMailProfile,
+  restoreContact,
+  searchPeople,
+} from "./people-store.ts";
 import {
   email,
   invitePilot,
@@ -26,7 +43,80 @@ import {
   setupWorker,
 } from "./worker-test-fixture.ts";
 
-it("shares private people profiles across aliases and keeps account addresses linked to the owner", async () => {
+it("migrates owner contacts, company domains, photos, profile aliases and Undo receipts in place", async () => {
+  using sqlite = new Database(":memory:");
+  const root = new URL("../../drizzle/", import.meta.url).pathname;
+  const files = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
+  const upgrade = files.find((file) => file.includes("_private_contacts/"))!;
+  for (const file of files.filter((file) => file < upgrade))
+    sqlite.exec(await Bun.file(root + file).text());
+  sqlite.exec(`
+    PRAGMA foreign_keys = ON;
+    INSERT INTO accounts (id, active, security_revision) VALUES ('owner', 1, '1'), ('member', 1, '1');
+    INSERT INTO people (id, account_id, name, kind, photo, avatar_style, revision) VALUES
+      ('owner-profile', 'owner', 'Owner', 'person', 'owner-photo', NULL, '1'),
+      ('member-profile', 'member', 'Member', 'person', 'member-photo', NULL, '2'),
+      ('contact', NULL, 'Contact', 'person', 'contact-photo', NULL, '3'),
+      ('company', NULL, 'Company', 'company', 'company-photo', 'fit', '4');
+    INSERT INTO person_addresses (email, person_id) VALUES
+      ('personal-alias@example.net', 'owner-profile'),
+      ('member-alias@example.net', 'member-profile'),
+      (' CONTACT@example.net ', 'contact'), ('work-alias@example.net', 'contact');
+    INSERT INTO company_domains (domain, company_id, position) VALUES
+      ('company.example', 'company', 0), ('other.example', 'company', 1);
+    INSERT INTO contact_deletions (id, receipt, revision, name, kind, photo, addresses, domains, expires_at)
+      VALUES ('deleted', 'receipt', '5', 'Deleted', 'person', 'saved-photo', '["deleted@example.net"]', '[]', 100);
+  `);
+  for (const file of files.filter((file) => file >= upgrade)) {
+    const sql = await Bun.file(root + file).text();
+    sqlite.transaction(() => sqlite.exec(sql))();
+  }
+  expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  const db = testD1Database(sqlite);
+  expect(await listPeople(db, "owner")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "contact",
+        photo: "contact-photo",
+        addresses: ["contact@example.net", "work-alias@example.net"],
+      }),
+      expect.objectContaining({
+        id: "company",
+        photo: "company-photo",
+        avatarStyle: "fit",
+        domains: ["company.example", "other.example"],
+      }),
+    ]),
+  );
+  expect(await listPeople(db, "owner")).toHaveLength(2);
+  expect(await listPeople(db, "member")).toEqual([]);
+  expect(
+    await searchPeople(db, "member", {
+      query: "CONTACT@example.net",
+      limit: 10,
+      offset: 0,
+    }),
+  ).toEqual([]);
+  expect(await readMailProfile(db, [])).toMatchObject({
+    id: "owner-profile",
+    photo: "owner-photo",
+    addresses: ["personal-alias@example.net"],
+  });
+  expect(
+    sqlite
+      .query(
+        "SELECT owner_account_id FROM person_addresses WHERE person_id = 'member-profile'",
+      )
+      .get(),
+  ).toEqual({ owner_account_id: "member" });
+  expect(await restoreContact(db, "member", "receipt", 50)).toBeNull();
+  expect(await restoreContact(db, "owner", "receipt", 50)).toBe("deleted");
+  expect(await lookupContact(db, "owner", "deleted@example.net")).toMatchObject(
+    { photo: "saved-photo" },
+  );
+});
+
+it("keeps owner aliases and managed addresses in Mail while preserving private contact aliases", async () => {
   using sqlite = new Database(":memory:");
   const mailbox = "mail@app.example.net";
   const photos = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -46,13 +136,16 @@ it("shares private people profiles across aliases and keeps account addresses li
     },
   );
   const session = cookies(await signIn(password));
-  const lookup = async (address: string): Promise<Person | null> => {
-    const response = await call(personLookupPath(address), undefined, session);
+  const lookup = async (
+    address: string,
+    path = personLookupPath,
+  ): Promise<Person | null> => {
+    const response = await call(path(address), undefined, session);
     expect(response.status).toBe(200);
     return (await response.json()).person;
   };
-  const save = (profile: Person, draft: object) =>
-    request(personApiPath(profile.id), {
+  const save = (profile: Person, draft: object, path = personApiPath) =>
+    request(path(profile.id), {
       method: "PUT",
       headers: {
         cookie: session,
@@ -72,10 +165,12 @@ it("shares private people profiles across aliases and keeps account addresses li
     expect(response.headers.get("cache-control")).toBe("no-store");
     return (await response.json()).people as Person[];
   };
-  const [self] = await list();
-  if (!self)
-    throw new Error("The directory did not include the account profile");
-  expect(await list()).toEqual([self]);
+  const mailLookup = (address: string) => lookup(address, mailPersonLookupPath);
+  const [self] = (
+    await (await call(mailPeopleApiPath, undefined, session)).json()
+  ).people as Person[];
+  if (!self) throw new Error("Mail did not include the account profile");
+  expect(await list()).toEqual([]);
   expect(
     await (await call(selfProfilePath, undefined, session)).json(),
   ).toEqual({
@@ -89,13 +184,14 @@ it("shares private people profiles across aliases and keeps account addresses li
     addresses: [],
     managedAddresses: [mailbox],
   });
-  expect(await lookup(mailbox.toUpperCase())).toEqual(self);
-  expect(await lookup(email)).toBeNull();
+  expect(await mailLookup(mailbox.toUpperCase())).toEqual(self);
+  expect(await mailLookup(email)).toBeNull();
+  expect(await lookup(mailbox)).toBeNull();
 
   sqlite
     .query("UPDATE oneapp_auth_identifiers SET verified_at = ? WHERE value = ?")
     .run(Date.now(), email);
-  expect(await lookup(email)).toMatchObject({
+  expect(await mailLookup(email)).toMatchObject({
     id: self.id,
     managedAddresses: [mailbox, email],
   });
@@ -103,12 +199,18 @@ it("shares private people profiles across aliases and keeps account addresses li
     (await call(peopleApiPath, { name: "", addresses: [mailbox] }, session))
       .status,
   ).toBe(409);
-  const updatedSelf = await save(self, {
+  const selfDraft = {
     name: "Owner",
     addresses: ["ALIAS@example.net"],
-  });
+  };
+  expect((await save(self, selfDraft)).status).toBe(404);
+  expect((await call(personApiPath(self.id), undefined, session)).status).toBe(
+    404,
+  );
+  const updatedSelf = await save(self, selfDraft, mailProfileApiPath);
   expect(updatedSelf.status).toBe(200);
-  expect(await lookup("alias@example.net")).toMatchObject({
+  expect(await lookup("alias@example.net")).toBeNull();
+  expect(await mailLookup("alias@example.net")).toMatchObject({
     id: self.id,
     name: "Owner",
     self: true,
@@ -124,17 +226,7 @@ it("shares private people profiles across aliases and keeps account addresses li
   expect(create.status).toBe(201);
   const person: Person = await create.json();
   expect(await lookup(addresses[1])).toEqual(person);
-  const directory = await list();
-  expect(directory).toHaveLength(2);
-  expect(directory).toEqual(
-    expect.arrayContaining([
-      person,
-      {
-        ...(await updatedSelf.json()),
-        managedAddresses: [mailbox, email],
-      },
-    ]),
-  );
+  expect(await list()).toEqual([person]);
   const renamedOwner = await request(selfProfilePath, {
     method: "PUT",
     headers: {
@@ -145,16 +237,17 @@ it("shares private people profiles across aliases and keeps account addresses li
     },
     body: JSON.stringify({
       name: "Owner profile",
-      revision: directory.find(({ id }) => id === self.id)!.revision,
+      revision: (await updatedSelf.json()).revision,
     }),
   });
   expect(renamedOwner.status).toBe(200);
-  expect(await lookup("alias@example.net")).toMatchObject({
+  expect(await mailLookup("alias@example.net")).toMatchObject({
     id: self.id,
     name: "Owner profile",
     addresses: ["alias@example.net"],
     managedAddresses: [mailbox, email],
   });
+  expect(await list()).toEqual([person]);
   expect(
     (await call(`${peopleApiPath}?email=`, undefined, session)).status,
   ).toBe(400);
@@ -187,6 +280,9 @@ it("lets invited accounts edit only their own identity and current photo", async
   using sqlite = new Database(":memory:");
   const photos = new Map<string, Uint8Array<ArrayBuffer>>();
   const fixture = await setupWorker(sqlite, {
+    INBOX_UPDATES: {
+      getByName: () => ({ publish: async () => undefined }),
+    } as unknown as WorkerEnv["INBOX_UPDATES"],
     PROFILE_PHOTOS: {
       put: async (key: string, bytes: Uint8Array<ArrayBuffer>) =>
         photos.set(key, bytes),
@@ -261,10 +357,10 @@ it("lets invited accounts edit only their own identity and current photo", async
     "INSERT INTO people (id, account_id, name, photo, revision) VALUES (?, ?, ?, ?, ?)",
     [original.id, second.id, original.name, original.photo, original.revision],
   );
-  sqlite.run("INSERT INTO person_addresses (email, person_id) VALUES (?, ?)", [
-    alias,
-    original.id,
-  ]);
+  sqlite.run(
+    "INSERT INTO person_addresses (email, person_id, owner_account_id) VALUES (?, ?, ?)",
+    [alias, original.id, second.id],
+  );
   expect(await read(second.cookie)).toEqual(original);
 
   const [fresh, concurrent] = await Promise.all([
@@ -309,8 +405,10 @@ it("lets invited accounts edit only their own identity and current photo", async
   ).toBe(409);
   expect(
     (await save(first.cookie, draft, personApiPath(original.id))).status,
-  ).toBe(403);
-  expect((await call(peopleApiPath, undefined, first.cookie)).status).toBe(403);
+  ).toBe(404);
+  expect(
+    await (await call(peopleApiPath, undefined, first.cookie)).json(),
+  ).toEqual({ people: [] });
   expect(
     (
       await call(
@@ -319,7 +417,7 @@ it("lets invited accounts edit only their own identity and current photo", async
         first.cookie,
       )
     ).status,
-  ).toBe(403);
+  ).toBe(404);
   expect((await photo(first.cookie, original.photo)).status).toBe(404);
   expect((await photo("", original.photo)).status).toBe(401);
   expect((await save(first.cookie, { ...draft, photo: "YQ==" })).status).toBe(
@@ -339,12 +437,81 @@ it("lets invited accounts edit only their own identity and current photo", async
   expect(await read(first.cookie)).toEqual(profile);
   expect(await read(second.cookie)).toEqual(original);
   expect(await read(owner)).toEqual(ownerProfile);
+  for (const cookie of [owner, first.cookie, second.cookie]) {
+    expect(await (await call(peopleApiPath, undefined, cookie)).json()).toEqual(
+      { people: [] },
+    );
+    expect(
+      (await call(personApiPath(profile.id), undefined, cookie)).status,
+    ).toBe(404);
+    expect(
+      await (await call(personLookupPath(alias), undefined, cookie)).json(),
+    ).toEqual({ person: null });
+  }
   const image = await photo(first.cookie, profile.photo!);
   expect(image.status).toBe(200);
   expect(image.headers.get("content-type")).toBe("image/jpeg");
   expect(image.headers.get("cache-control")).toBe("no-store");
   expect(new Uint8Array(await image.arrayBuffer())).toEqual(jpeg);
   expect((await photo(second.cookie, profile.photo!)).status).toBe(404);
+  const team = crypto.randomUUID();
+  sqlite.run("INSERT INTO teams (id, name, owner_id) VALUES (?, 'Team', ?)", [
+    team,
+    second.id,
+  ]);
+  sqlite.run("INSERT INTO team_memberships VALUES (?, ?, ?, 1)", [
+    team,
+    first.id,
+    crypto.randomUUID(),
+  ]);
+  expect(
+    await (await call(teamApi(team), undefined, second.cookie)).json(),
+  ).toMatchObject({
+    members: expect.arrayContaining([
+      {
+        accountId: first.id,
+        email: "first-profile@example.net",
+        role: "member",
+      },
+    ]),
+  });
+  const conversation = await call(
+    chatFirstDirectMessageApi,
+    {
+      recipientId: second.id,
+      email: "second-profile@example.net",
+      requestId: crypto.randomUUID(),
+      body: "From the updated account profile",
+    },
+    first.cookie,
+  );
+  expect(conversation.status).toBe(201);
+  const { id: chatId } = await conversation.json();
+  expect(
+    await (
+      await call(chatMessagesApi(chatId), undefined, second.cookie)
+    ).json(),
+  ).toMatchObject({
+    messages: [{ authorName: profile.name, authorPhoto: profile.photo }],
+  });
+  expect(
+    (
+      await call(
+        chatAuthorPhotoApi(chatId, first.id, profile.photo!),
+        undefined,
+        second.cookie,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await call(
+        chatAuthorPhotoApi(chatId, first.id, profile.photo!),
+        undefined,
+        owner,
+      )
+    ).status,
+  ).toBe(404);
   const users = await call(usersPath, undefined, owner);
   expect(await users.json()).toEqual(
     expect.arrayContaining([
@@ -397,8 +564,130 @@ it("lets invited accounts edit only their own identity and current photo", async
       .query("SELECT email FROM person_addresses WHERE person_id = ?")
       .all(original.id),
   ).toEqual([{ email: alias }]);
+
+  // A saved address can also belong to a teammate's identity profile.
+  const address = "second-profile@example.net";
+  const draftContact = {
+    name: "First address book",
+    addresses: [address.toUpperCase()],
+    photo: jpeg.toBase64(),
+  };
+  const created = await call(peopleApiPath, draftContact, first.cookie);
+  expect(created.status).toBe(201);
+  const contact: Person = await created.json();
+  expect(contact.addresses).toEqual([address]);
+  expect((await call(peopleApiPath, draftContact, first.cookie)).status).toBe(
+    409,
+  );
+  const other = await call(
+    peopleApiPath,
+    { name: "Second address book", addresses: [address] },
+    second.cookie,
+  );
+  expect(other.status).toBe(201);
+  const otherContact: Person = await other.json();
+  expect(otherContact.id).not.toBe(contact.id);
+  const detail = (id: string, cookie: string) =>
+    call(personApiPath(id), undefined, cookie);
+  const lookup = async (cookie: string) =>
+    (await (await call(personLookupPath(address), undefined, cookie)).json())
+      .person;
+  expect(await lookup(first.cookie)).toEqual(contact);
+  expect(await lookup(second.cookie)).toEqual(otherContact);
+  expect(await lookup(owner)).toBeNull();
+  for (const cookie of [second.cookie, owner]) {
+    expect((await detail(contact.id, cookie)).status).toBe(404);
+    expect(
+      (
+        await call(
+          personPhotoPath(contact.id, contact.photo!),
+          undefined,
+          cookie,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await save(
+          cookie,
+          { ...draftContact, revision: contact.revision },
+          personApiPath(contact.id),
+        )
+      ).status,
+    ).toBe(404);
+  }
+  expect((await detail(contact.id, first.cookie)).status).toBe(200);
+  expect(
+    (
+      await call(
+        personPhotoPath(contact.id, contact.photo!),
+        undefined,
+        first.cookie,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await call(
+        peopleApiPath,
+        { name: "Company", kind: "company" },
+        first.cookie,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await save(
+        first.cookie,
+        {
+          name: contact.name,
+          addresses: [address],
+          revision: contact.revision,
+          noiseChanges: [{ address, noise: true }],
+        },
+        personApiPath(contact.id),
+      )
+    ).status,
+  ).toBe(403);
+  const edited = await save(
+    first.cookie,
+    {
+      name: "First edited",
+      addresses: [address],
+      revision: contact.revision,
+    },
+    personApiPath(contact.id),
+  );
+  expect(edited.status).toBe(200);
+  const editedContact: Person = await edited.json();
+  const remove = (cookie: string) =>
+    request(personApiPath(contact.id), {
+      method: "DELETE",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      body: JSON.stringify({ revision: editedContact.revision }),
+    });
+  expect((await remove(second.cookie)).status).toBe(404);
+  const deleted = await remove(first.cookie);
+  expect(deleted.status).toBe(200);
+  const undo = restoreContactPath((await deleted.json()).receipt);
+  const restore = (cookie: string) => call(undo, {}, cookie);
+  expect(await lookup(first.cookie)).toBeNull();
+  expect((await restore(second.cookie)).status).toBe(404);
+  expect((await restore(owner)).status).toBe(404);
+  expect((await restore(first.cookie)).status).toBe(200);
+  expect(await lookup(first.cookie)).toEqual({
+    ...editedContact,
+    revision: expect.any(String),
+  });
+  expect(await lookup(second.cookie)).toEqual(otherContact);
+
   await finishWork();
-  expect([...photos.keys()]).toEqual([original.photo]);
+  expect([...photos.keys()]).toEqual([original.photo, contact.photo]);
 });
 
 it("deletes contacts immediately and restores their details with Undo", async () => {
@@ -435,8 +724,10 @@ it("deletes contacts immediately and restores their details with Undo", async ()
   const lookup = async (address: string): Promise<Person | null> =>
     (await (await call(personLookupPath(address), undefined, session)).json())
       .person;
-  const [self] = await list();
-  expect((await remove(self!)).status).toBe(403);
+  const self: Person = await (
+    await call(selfProfilePath, undefined, session)
+  ).json();
+  expect((await remove(self)).status).toBe(404);
 
   const domains = ["example.com.au", "example.com"];
   const address = "support@example.net";
@@ -480,7 +771,7 @@ it("deletes contacts immediately and restores their details with Undo", async ()
   ]);
   const restore = restoreContactPath(receipt);
   expect(await (await remove(company)).json()).toEqual({ receipt });
-  expect(await list()).toEqual([self]);
+  expect(await list()).toEqual([]);
   expect(await lookup(address)).toBeNull();
   expect(await lookup("orders@mailer.example.com.au")).toBeNull();
   expect(photos.has(company.photo!)).toBe(true);
@@ -657,7 +948,7 @@ it("accepts name-only companies and matches companies by configured domains", as
         domains: ["other.com"],
       })
     ).status,
-  ).toBe(400);
+  ).toBe(404);
   const edited = await save(company, { name: "Acme renamed", domains: [] });
   expect(edited.status).toBe(200);
   const editedCompany: Person = await edited.json();

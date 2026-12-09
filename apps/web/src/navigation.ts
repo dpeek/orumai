@@ -143,6 +143,7 @@ export const pilotPages = new Set<Page>([
   "links",
   "tasks",
   "files",
+  "contacts",
   "settings",
 ]);
 const canAccessDestination = (
@@ -161,7 +162,14 @@ export const screenSwitcherDestinations = (
       page !== currentPage && canAccessDestination(page, isOwner, canReadMail),
   );
 
-const pilotCreation = new Set(["task", "document", "link", "upload", "event"]);
+const pilotCreation = new Set([
+  "task",
+  "document",
+  "link",
+  "upload",
+  "event",
+  "contact",
+]);
 export const canCreate = (
   action: string,
   isOwner: boolean,

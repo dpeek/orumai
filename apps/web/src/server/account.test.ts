@@ -4965,11 +4965,13 @@ it("isolates both pilot workspaces and revokes a disabled account's connections"
     inboxApiPath,
     mailSettingsApiPath,
     mailboxesApiPath,
-    peopleApiPath,
     vaultSetupPath,
     latestTaskDeploymentPath,
   ])
     expect((await api(pilot, path)).status).toBe(403);
+  expect(await (await api(pilot, peopleApiPath)).json()).toEqual({
+    people: [],
+  });
   expect(
     (
       await api(pilot, mailboxSendingApiPath, "PUT", {

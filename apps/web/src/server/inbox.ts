@@ -146,7 +146,7 @@ import {
   storedMailTimestamp,
 } from "./raw-mail.ts";
 import { normalizePersonEmail } from "../people-contract.ts";
-import { managedPersonAddresses, matchPeople } from "./people-store.ts";
+import { managedPersonAddresses, matchMailPeople } from "./people-store.ts";
 import {
   describeStoredSent,
   isSentMessageId,
@@ -368,7 +368,7 @@ const loadConversation = async (env: InboxEnv, id: string) => {
 
 const profilesFor = async (env: InboxEnv, addresses: string[]) =>
   addresses.length && env.accountId === ownerId
-    ? matchPeople(env.DB, addresses, await managedPersonAddresses(env.DB))
+    ? matchMailPeople(env.DB, addresses, await managedPersonAddresses(env.DB))
     : [];
 
 const replyInfo = (
@@ -1507,9 +1507,9 @@ export const inboxRoutes = (
       const cursor = conversationCursor(query.value.cursor, view);
       if (!cursor) return yield* jsonError(400, "Invalid page cursor");
       const { filters } = query.value;
-      const requirePeople =
-        !env.DB.readerAccount &&
-        Boolean(filters?.people.length || filters?.companies.length);
+      const requirePeople = Boolean(
+        filters?.people.length || filters?.companies.length,
+      );
       const indexing = yield* Effect.tryPromise(() => syncView(requirePeople));
       const page = yield* Effect.tryPromise(() =>
         conversationPage(

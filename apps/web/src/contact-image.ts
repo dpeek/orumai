@@ -1,4 +1,8 @@
-import { personPhotoPath, type PersonSummary } from "./people-contract.ts";
+import {
+  personPhotoPath,
+  selfProfilePhotoPath,
+  type PersonSummary,
+} from "./people-contract.ts";
 import { companyAvatarPath } from "./company-avatar-contract.ts";
 
 export const contactImage = (contact: PersonSummary | null | undefined) => {
@@ -13,7 +17,9 @@ export const contactImage = (contact: PersonSummary | null | undefined) => {
         ? ("contain" as const)
         : ("cover" as const),
     src: contact?.photo
-      ? personPhotoPath(contact.id, contact.photo)
+      ? contact.self
+        ? selfProfilePhotoPath(contact.photo)
+        : personPhotoPath(contact.id, contact.photo)
       : domain
         ? companyAvatarPath(domain)
         : null,

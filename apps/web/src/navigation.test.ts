@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
-import { screenSwitcherDestinations } from "./navigation.ts";
+import { canCreate, screenSwitcherDestinations } from "./navigation.ts";
 import { workspaceRouteFor } from "./workspace-route.ts";
 
 vi.mock("@orumai/ui", async () => {
@@ -44,6 +44,7 @@ it("offers Mail to pilots only when they have delegated access", () => {
     "chat",
     "calendar",
     "files",
+    "contacts",
     "links",
     "settings",
   ]);
@@ -54,7 +55,9 @@ it("offers Mail to pilots only when they have delegated access", () => {
     "chat",
     "calendar",
     "files",
+    "contacts",
     "links",
     "settings",
   ]);
+  expect(canCreate("contact", false, false)).toBe(true);
 });

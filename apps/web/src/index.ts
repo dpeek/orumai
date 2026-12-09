@@ -3486,6 +3486,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   viewInputs: {
                     screenSwitcher,
                     section: model.peopleRoute?.section ?? "person",
+                    isOwner: isOwner(model),
                   },
                   toParentMessage: toPeopleMessage,
                 }),
@@ -3498,6 +3499,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           slotId: "person-editor",
           view: People.view,
           model: model.people,
+          viewInputs: { isOwner: isOwner(model) },
           toParentMessage: toPeopleMessage,
         }),
         h.submodel({

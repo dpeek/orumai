@@ -3,7 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { ContactKind, contactPath, PersonId } from "../people-contract.ts";
 import { pageFields, result, runTool, standardSchema } from "./mcp-tool.ts";
-import { managedPersonAddresses, searchPeople } from "./people-store.ts";
+import { ownerId } from "./auth.ts";
+import { searchPeople } from "./people-store.ts";
 
 const ContactSearch = Schema.Struct({
   ...pageFields,
@@ -41,8 +42,7 @@ export const registerContactTools = (
     },
     ({ limit = 50, offset = 0, query = "", kind }) =>
       runTool("Could not search contacts.", async () => {
-        const managed = await managedPersonAddresses(db);
-        const contacts = await searchPeople(db, managed, {
+        const contacts = await searchPeople(db, ownerId, {
           query: query.trim(),
           kind,
           limit: limit + 1,
