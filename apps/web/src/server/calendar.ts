@@ -17,7 +17,6 @@ import {
   CalendarPreferencesWrite,
   CalendarSubscriptionWrite,
   defaultCalendarColor,
-  CalendarSummary,
   defaultCalendarId,
   defaultCalendarName,
   CalendarWrite,
@@ -120,7 +119,6 @@ const nextSeriesRemindAt = (ics: string, enabled: boolean) => {
   return next === null ? null : next - calendarReminderMinutes * 60_000;
 };
 
-type CalendarSummary = typeof CalendarSummary.Type;
 const summaryFields = `id, name, color, feed_url IS NOT NULL AS read_only,
   feed_updated_at, feed_failures`;
 const isCalendarId = Schema.is(CalendarId);
@@ -439,7 +437,7 @@ export const calendarRoutes = (
               ? db
                   .prepare(
                     `INSERT INTO calendars (account_id, id, name, name_key, color)
-                     VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id, name, color`,
+                     VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING ${summaryFields}`,
                   )
                   .bind(
                     subjectId,
@@ -451,16 +449,16 @@ export const calendarRoutes = (
               : db
                   .prepare(
                     `UPDATE OR IGNORE calendars SET name = ?, name_key = ?, color = COALESCE(?, color)
-                     WHERE account_id = ? AND id = ? AND feed_url IS NULL RETURNING id, name, color`,
+                     WHERE account_id = ? AND id = ? RETURNING ${summaryFields}`,
                   )
                   .bind(name, nameKey, normalizedColor ?? null, subjectId, id)
-            ).first<CalendarSummary>(),
+            ).first<CalendarSummaryRow>(),
           );
-          if (result) return yield* json(result);
+          if (result) return yield* json(calendarSummary(result));
           const existing = yield* Effect.tryPromise(() =>
             getCalendar(db, subjectId, id),
           );
-          if (existing?.subscription) return yield* readOnly();
+          if (create && existing?.subscription) return yield* readOnly();
           if (
             create &&
             existing?.name === name &&

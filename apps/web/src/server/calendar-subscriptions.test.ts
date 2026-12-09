@@ -129,6 +129,7 @@ it("publishes complete feed revisions, preserves dates and series identity, and 
     useFeed,
     tick,
     week,
+    write,
   } = await setup(sqlite);
   const first = publication(
     [
@@ -209,9 +210,34 @@ it("publishes complete feed revisions, preserves dates and series identity, and 
   expect(failed.feed_next_at - Date.now()).toBeGreaterThan(
     6 * 24 * 60 * 60_000,
   );
+  const preferencesPath = `${calendarApi}/calendars/${id}`;
+  const attemptsBeforeEdit = feedFetch.mock.calls.length;
   expect(
-    (await week()).calendars.find((entry) => entry.id === id)?.subscription,
-  ).toEqual({ lastUpdatedAt: confirmed.feed_updated_at, refreshFailed: true });
+    (await write(preferencesPath, "PUT", { name: " personal " })).status,
+  ).toBe(409);
+  const edit = await write(preferencesPath, "PUT", {
+    name: "  Renamed feed  ",
+    color: "#AA3399",
+  });
+  expect(edit.status).toBe(200);
+  const edited = {
+    id,
+    name: "Renamed feed",
+    color: "#aa3399",
+    subscription: {
+      lastUpdatedAt: confirmed.feed_updated_at,
+      refreshFailed: true,
+    },
+  };
+  expect(await edit.json()).toEqual(edited);
+  expect(feedFetch).toHaveBeenCalledTimes(attemptsBeforeEdit);
+  expect(state()).toEqual(failed);
+  const afterEdit = await week();
+  expect(afterEdit.calendars.find((entry) => entry.id === id)).toEqual(edited);
+  expect(afterEdit.events).toEqual(initial.events);
+  expect(await writableCalendars(env.DB, "owner")).toMatchObject([
+    { id: "default" },
+  ]);
 
   const next = publication([
     series,
@@ -237,10 +263,13 @@ it("publishes complete feed revisions, preserves dates and series identity, and 
   await Promise.all([tick(), tick(), tick()]);
   expect(feedFetch).toHaveBeenCalledTimes(attempts + 1);
   const recovered = await week();
-  expect(
-    recovered.calendars.find((entry) => entry.id === id)?.subscription
-      ?.refreshFailed,
-  ).toBe(false);
+  expect(recovered.calendars.find((entry) => entry.id === id)).toEqual({
+    ...edited,
+    subscription: {
+      lastUpdatedAt: state().feed_updated_at,
+      refreshFailed: false,
+    },
+  });
   expect(state().feed_next_at - state().feed_updated_at).toBe(6 * 60 * 60_000);
   expect(recovered.events.map(({ title }) => title).sort()).toEqual([
     "Daily",
@@ -443,9 +472,15 @@ it("keeps subscriptions account-scoped, rejects direct writes, and cannot resurr
     ).status,
   ).toBe(409);
   expect(
-    (await write(`${calendarApi}/calendars/${id}`, "PUT", { name: "Changed" }))
-      .status,
-  ).toBe(409);
+    (
+      await write(
+        `${calendarApi}/calendars/${id}`,
+        "PUT",
+        { name: "Changed" },
+        pilot,
+      )
+    ).status,
+  ).toBe(404);
   expect(
     (await call(`${calendarApi}/import`, { ics, calendarId: id }, owner))
       .status,

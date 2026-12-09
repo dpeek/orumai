@@ -1046,7 +1046,7 @@ const foldMenu = Update.foldChildAt({
       if (!calendar) return { model };
       if (value === "export")
         return { model, commands: [DownloadCalendar({ id: calendar.id })] };
-      if (calendar.subscription && value !== "unsubscribe") return { model };
+      if (calendar.subscription && value === "import") return { model };
       return openForm(
         model,
         value === "edit"
@@ -1808,16 +1808,16 @@ const calendarNavigation = (
                       toParentMessage: (message) =>
                         Message.GotMenuMessage({ target, message }),
                       items: [
+                        {
+                          action: "edit",
+                          label: "Edit",
+                          icon: outlineIcon(h, [
+                            "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
+                          ]),
+                        },
                         ...(calendar.subscription
                           ? []
                           : [
-                              {
-                                action: "edit" as const,
-                                label: "Edit",
-                                icon: outlineIcon(h, [
-                                  "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                                ]),
-                              },
                               {
                                 action: "import" as const,
                                 label: "Import",
