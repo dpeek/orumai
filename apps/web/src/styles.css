@@ -2521,6 +2521,13 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   padding-inline: 0.5rem;
 }
 
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  .calendar-nav-row:not(:hover, :has(:focus-visible))
+    .calendar-nav-trigger:not([aria-expanded="true"]) {
+    opacity: 0;
+  }
+}
+
 .calendar-nav-status {
   margin: 0 0 0.25rem;
   padding-inline-start: 2rem;

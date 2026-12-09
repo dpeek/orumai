@@ -1807,6 +1807,7 @@ const calendarNavigation = (
                       label: `Actions for ${calendar.name}`,
                       trigger: ellipsisIcon(h),
                       triggerSize: "icon-xs",
+                      triggerClassName: "calendar-nav-trigger",
                       placement: "bottom-end",
                       disabled: workspaceBusy(model),
                       toParentMessage: (message) =>
