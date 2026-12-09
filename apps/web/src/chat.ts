@@ -629,7 +629,7 @@ const conversationsView = (
       projects,
       sidebarGroup(
         {
-          label: "Direct messages",
+          label: "Messages",
           className: "chat-conversation-list",
           action: createConversationButton(
             "Create direct message",
@@ -640,7 +640,7 @@ const conversationsView = (
           content: directMessages?.length
             ? navigationLinks(
                 {
-                  label: "Direct messages",
+                  label: "Messages",
                   variant: "sidebar",
                   destinations: directMessages,
                 },
