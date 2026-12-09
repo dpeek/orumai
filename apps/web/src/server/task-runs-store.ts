@@ -3,8 +3,10 @@ import {
   taskRunLeaseMs,
   type TaskDeployment,
   type TaskRunClaim,
+  type TaskRunLease,
   type TaskRunOutcome,
   type TaskRunUpdate,
+  type TaskRunUpdateReceipt,
 } from "../task-run-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed } from "./items-store.ts";
@@ -22,6 +24,21 @@ export const latestTaskDeployment = (db: D1Database, account: string) =>
     )
     .bind(account)
     .first<TaskDeployment>();
+
+export const activeTaskRunLeases = async (
+  db: D1Database,
+  account: string,
+  now: number,
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT task_id AS taskId, id AS runId, expires_at AS expiresAt
+       FROM task_runs WHERE account_id = ?1 AND expires_at > ?2`,
+    )
+    .bind(account, now)
+    .all<TaskRunLease>();
+  return results;
+};
 
 export const claimTaskRun = async (
   db: D1Database,
@@ -133,8 +150,8 @@ export const updateTaskRun = async (
   runId: string,
   update: TaskRunUpdate,
   now: number,
-) => {
-  if (kind !== "oru") return "stale";
+): Promise<typeof TaskRunUpdateReceipt.Type & { lease?: TaskRunLease }> => {
+  if (kind !== "oru") return { status: "stale" };
   const match = "account_id = ?1 AND task_id = ?2 AND id = ?3";
   const taskIsCompleted = `EXISTS (SELECT 1 FROM tasks
     WHERE account_id = ?1 AND item_id = ?2 AND status = 'completed')`;
@@ -145,34 +162,48 @@ export const updateTaskRun = async (
       update.phase === "heartbeat" ? [] : previousPhase[update.phase];
     const deployment =
       update.phase === "heartbeat" && phase === "deployment" ? update : null;
-    const [updated] = await db.batch([
+    const eligible = `${match} AND phase IN (?4, ?5, ?6, ?7)`;
+    const values = [
+      account,
+      taskId,
+      runId,
+      phase,
+      from ?? null,
+      alsoFrom ?? null,
+      thirdFrom ?? null,
+      update.phase === "checks" || update.phase === "deployment"
+        ? (update.summary ?? null)
+        : null,
+      deployment?.deploymentUrl ?? null,
+      deployment?.reason ?? null,
+    ];
+    // Compare the visible fields before writing the renewal in the same batch.
+    const [version, updated] = await db.batch<{ expiresAt: number }>([
+      incrementTaskVersion(
+        db,
+        `EXISTS (SELECT 1 FROM task_runs WHERE ${eligible}
+         AND (phase IS NOT ?4 OR summary IS NOT COALESCE(?8, summary)
+           OR deployment_url IS NOT COALESCE(?9, deployment_url)
+           OR reason IS NOT COALESCE(?10, reason)))`,
+      ).bind(...values),
       db
         .prepare(
-          `UPDATE task_runs SET phase = ?4, updated_at = MAX(updated_at, ?5),
-           expires_at = MAX(expires_at, ?6),
-           summary = COALESCE(?7, summary), deployment_url = COALESCE(?8, deployment_url),
-           reason = COALESCE(?9, reason)
-         WHERE ${match} AND phase IN (?4, ?10, ?11, ?12)`,
+          `UPDATE task_runs SET phase = ?4, updated_at = MAX(updated_at, ?11),
+           expires_at = MAX(expires_at, ?12),
+           summary = COALESCE(?8, summary), deployment_url = COALESCE(?9, deployment_url),
+           reason = COALESCE(?10, reason)
+         WHERE ${eligible} RETURNING expires_at AS expiresAt`,
         )
-        .bind(
-          account,
-          taskId,
-          runId,
-          phase,
-          now,
-          now + taskRunLeaseMs,
-          update.phase === "checks" || update.phase === "deployment"
-            ? (update.summary ?? null)
-            : null,
-          deployment?.deploymentUrl ?? null,
-          deployment?.reason ?? null,
-          from ?? null,
-          alsoFrom ?? null,
-          thirdFrom ?? null,
-        ),
-      incrementTaskVersion(db, "changes() = 1").bind(account),
+        .bind(...values, now, now + taskRunLeaseMs),
     ]);
-    return updated!.meta.changes === 1 ? "updated" : "stale";
+    const row = updated!.results[0];
+    if (!row) return { status: "stale" };
+    return version!.meta.changes === 1
+      ? { status: "updated" }
+      : {
+          status: "updated",
+          lease: { taskId, runId, expiresAt: row.expiresAt },
+        };
   }
 
   // Record the outcome even after an edit. Task changes require the claim revision.
@@ -240,6 +271,6 @@ export const updateTaskRun = async (
       .bind(account, taskId, runId, update.outcome),
   ]);
   const row = results.at(-1)!.results[0];
-  if (!row) return "stale";
-  return deployed && row.reason ? "completion-skipped" : "updated";
+  if (!row) return { status: "stale" };
+  return { status: deployed && row.reason ? "completion-skipped" : "updated" };
 };

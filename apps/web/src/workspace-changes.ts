@@ -18,8 +18,11 @@ import { tagsChanged } from "./items-contract.ts";
 import {
   latestTaskDeploymentPath,
   TaskDeployment,
+  type TaskRunLease,
+  TaskRunLeaseChanged,
 } from "./task-run-contract.ts";
 import { tasksChanged } from "./tasks-contract.ts";
+import { readTaskRunLeases } from "./tasks-replica.ts";
 import {
   mailboxAccessChanged,
   workspaceEventsPath,
@@ -28,6 +31,9 @@ import {
 
 const decodeDeployment = Schema.decodeUnknownSync(
   Schema.NullOr(TaskDeployment),
+);
+const decodeLeaseChange = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TaskRunLeaseChanged),
 );
 
 const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
@@ -54,13 +60,14 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 
 type InboxChange = { inboxVersion: number | null };
 type Update =
-  | WorkspaceChange
+  | Extract<WorkspaceChange, string>
   | TaskDeployment
+  | { taskRunLeases: readonly TaskRunLease[] }
   | InboxChange
   | typeof ReadableMailboxes.Type
   | "session-expired";
 
-export const changes = (isOwner: boolean) =>
+export const changes = (accountId: string, isOwner: boolean) =>
   Stream.callback<Update>(
     (queue) =>
       Effect.acquireRelease(
@@ -138,6 +145,13 @@ export const changes = (isOwner: boolean) =>
               changed(deployment);
             }
           });
+          const checkLeases = coalescedCheck(checks.signal, async () => {
+            const taskRunLeases = await readTaskRunLeases(
+              accountId,
+              checks.signal,
+            );
+            if (taskRunLeases.length) changed({ taskRunLeases });
+          });
           const refresh = () => {
             checkMailAccess();
             if (isOwner) checkDeployment();
@@ -164,6 +178,7 @@ export const changes = (isOwner: boolean) =>
                 if (watchMail) checkMail();
                 if (watchWorkspace) {
                   checkMailAccess();
+                  checkLeases();
                   if (isOwner) checkDeployment();
                   changed(tagsChanged);
                   changed(chatHistoryInvalidated);
@@ -180,6 +195,12 @@ export const changes = (isOwner: boolean) =>
                   else if (watchWorkspace) changed(inboxChanged);
                 }
                 if (!watchWorkspace) return;
+                if (typeof data === "string" && data.startsWith("{")) {
+                  const leaseChange = decodeLeaseChange(data);
+                  if (leaseChange._tag === "Some")
+                    changed({ taskRunLeases: [leaseChange.value.lease] });
+                  return;
+                }
                 if (isOwner && data === tasksChanged) checkDeployment();
                 if (
                   data === tasksChanged ||

@@ -120,7 +120,7 @@ import {
 } from "./task-projects-view.ts";
 import { tasksReplica } from "./tasks-replica.ts";
 import * as Tasks from "./tasks.ts";
-import { TaskDeployment } from "./task-run-contract.ts";
+import { TaskDeployment, TaskRunLeases } from "./task-run-contract.ts";
 import {
   taskListPath,
   taskViewPath,
@@ -302,6 +302,11 @@ const Message = defineMessageUnion({
   GotLinksMessage: { message: Links.Message },
   GotNotificationMessage: { message: Notifications.Message },
   DeployedTask: { generation: Schema.Int, deployment: TaskDeployment },
+  ReceivedTaskRunLeases: {
+    accountId: Schema.String,
+    generation: Schema.Int,
+    leases: TaskRunLeases,
+  },
   GotReloadDialogMessage: { message: Dialog.Message },
   ConfirmedReload: {},
   GotConnectedClientsMessage: { message: ConnectedClients.Message },
@@ -1389,16 +1394,20 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     },
   ),
   workspaceChanges: entry(
-    { generation: Schema.NullOr(Schema.Int), isOwner: Schema.Boolean },
+    {
+      accountId: Schema.NullOr(Schema.String),
+      generation: Schema.Int,
+      isOwner: Schema.Boolean,
+    },
     {
       modelToDependencies: (model) => ({
         isOwner: isOwner(model),
-        generation:
-          model.account !== null ? model.notifications.generation : null,
+        accountId: model.account?.id ?? null,
+        generation: model.notifications.generation,
       }),
-      dependenciesToStream: ({ generation, isOwner }) =>
-        generation !== null
-          ? workspaceChanges(isOwner).pipe(
+      dependenciesToStream: ({ accountId, generation, isOwner }) =>
+        accountId !== null
+          ? workspaceChanges(accountId, isOwner).pipe(
               Stream.map((change) => {
                 if (change === "session-expired")
                   return Message.SessionDenied();
@@ -1414,6 +1423,12 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                       refreshView: true,
                     }),
                   );
+                if (typeof change !== "string" && "taskRunLeases" in change)
+                  return Message.ReceivedTaskRunLeases({
+                    accountId,
+                    generation,
+                    leases: change.taskRunLeases,
+                  });
                 if (typeof change !== "string")
                   return Message.DeployedTask({
                     generation,
@@ -2424,6 +2439,11 @@ const update = (
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
     GotChatMessage: ({ message }) => foldChat(model, message),
     GotTasksMessage: ({ message }) => foldTasks(model, message),
+    ReceivedTaskRunLeases: ({ accountId, generation, leases }) =>
+      accountId === model.account?.id &&
+      generation === model.notifications.generation
+        ? foldTasks(model, Tasks.Message.RunLeasesRenewed({ leases }))
+        : { model },
     GotTasksReplicaMessage: ({ accountId, generation, attempt, change }) => {
       if (
         accountId !== model.account?.id ||

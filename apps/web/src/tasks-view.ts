@@ -72,6 +72,7 @@ import {
   selectedProject,
   toProjectMessage,
   selectedView,
+  taskRunActivity,
   taskSortMenu,
   toFilterPopoverMessage,
   toFilterTagsMessage,
@@ -236,18 +237,18 @@ const taskRow = (
   tags: readonly Tag[],
   viewInputs: ViewInputs,
   now: number,
-  runActivityTime: number,
   h: HtmlBuilder<Message>,
 ) => {
   const task = editedTask(model, saved);
+  const run = taskRunActivity(model, task);
   return h.tr(
     [h.Key(task.id), h.Class("task-row")],
     [
       h.td(
         [h.Class("task-activity-cell")],
-        task.latestRun
+        run
           ? [
-              runActivity(task.latestRun, runActivityTime, h, {
+              runActivity(run, model.runActivityTime, h, {
                 model,
                 taskId: task.id,
               }),
@@ -492,9 +493,7 @@ const taskList = (
   if (tasks.length) {
     const now = Date.now();
     results = taskTable(
-      tasks.map((task) =>
-        taskRow(task, model, tags, viewInputs, now, model.runActivityTime, h),
-      ),
+      tasks.map((task) => taskRow(task, model, tags, viewInputs, now, h)),
       label,
       false,
       h,
@@ -962,6 +961,7 @@ const taskDetail = (
 ) => {
   const saved = selectedTask(model);
   const task = saved && editedTask(model, saved);
+  const run = task && taskRunActivity(model, task);
   const busy = !model.index && !model.error;
   return h.section(
     [
@@ -992,8 +992,8 @@ const taskDetail = (
               [
                 ...taskDocument(model, task, tags, viewInputs, h),
                 taskMailSources(task.description, h),
-                ...(task.latestRun
-                  ? [latestRunDetails(task.latestRun, model.runActivityTime, h)]
+                ...(run
+                  ? [latestRunDetails(run, model.runActivityTime, h)]
                   : []),
               ],
             ),

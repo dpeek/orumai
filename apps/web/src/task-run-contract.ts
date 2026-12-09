@@ -4,6 +4,18 @@ import { ItemId } from "./items-contract.ts";
 export const taskRunHeartbeatMs = 20_000;
 export const taskRunLeaseMs = 90_000;
 export const latestTaskDeploymentPath = "/api/tasks/latest-deployment";
+export const taskRunLeasesPath = "/api/tasks/run-leases";
+export const TaskRunLease = Schema.Struct({
+  taskId: ItemId,
+  runId: ItemId,
+  expiresAt: Schema.Int,
+});
+export type TaskRunLease = typeof TaskRunLease.Type;
+export const TaskRunLeases = Schema.Array(TaskRunLease);
+export const TaskRunLeaseChanged = Schema.Struct({
+  kind: Schema.Literal("task-run-lease"),
+  lease: TaskRunLease,
+});
 export const TaskDeployment = Schema.Struct({
   id: ItemId,
   finishedAt: Schema.Int,

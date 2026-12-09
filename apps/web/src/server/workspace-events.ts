@@ -183,7 +183,10 @@ export const publishWorkspaceChange = async (
         ? runners.has(session.runnerTokenId)
         : !!session.accountId && browser.has(index));
     try {
-      if (active) socket.send(change);
+      if (active)
+        socket.send(
+          typeof change === "string" ? change : JSON.stringify(change),
+        );
       else if (
         !sourceMailbox ||
         !session ||

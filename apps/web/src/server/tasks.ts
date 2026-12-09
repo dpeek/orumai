@@ -18,7 +18,10 @@ import {
   taskAttachmentsApi,
   taskInlineImageHeader,
 } from "../task-attachment-contract.ts";
-import { latestTaskDeploymentPath } from "../task-run-contract.ts";
+import {
+  latestTaskDeploymentPath,
+  taskRunLeasesPath,
+} from "../task-run-contract.ts";
 import {
   taskApi,
   TaskAssignee,
@@ -43,7 +46,10 @@ import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import { createTag, removeTag, renameTag, tagCatalog } from "./items-store.ts";
-import { latestTaskDeployment } from "./task-runs-store.ts";
+import {
+  activeTaskRunLeases,
+  latestTaskDeployment,
+} from "./task-runs-store.ts";
 import {
   createTask,
   deleteTask,
@@ -334,6 +340,21 @@ export const tasksRoutes = (
           headers: privateHeaders,
         });
       }),
+    ),
+    HttpRouter.add(
+      "GET",
+      taskRunLeasesPath,
+      handle(
+        authenticated((account) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            const leases = yield* Effect.tryPromise(() =>
+              activeTaskRunLeases(db, account, now),
+            );
+            return yield* json(leases);
+          }),
+        ),
+      ),
     ),
     HttpRouter.add(
       "GET",

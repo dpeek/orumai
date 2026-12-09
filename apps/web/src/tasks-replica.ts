@@ -4,6 +4,7 @@ import { readSessionChange } from "./browser-session-change.ts";
 import type { Tag } from "./items-contract.ts";
 import { replicaStream } from "./replica-stream.ts";
 import { tasksCache } from "./tasks-cache.ts";
+import { TaskRunLeases, taskRunLeasesPath } from "./task-run-contract.ts";
 import {
   type Task,
   type TaskSnapshot,
@@ -23,6 +24,19 @@ const client = Client.make(
   { persistence: { mode: "volatile" }, snapshotRecovery: "on-gap" },
 );
 const decodePage = Schema.decodeUnknownSync(TaskPage);
+const decodeLeases = Schema.decodeUnknownSync(TaskRunLeases);
+
+export const readTaskRunLeases = async (
+  accountId: string,
+  signal: AbortSignal,
+) => {
+  const response = await fetch(taskRunLeasesPath, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    cache: "no-store",
+    headers: { [tasksAccountHeader]: accountId },
+  });
+  return response.ok ? decodeLeases(await response.json()) : [];
+};
 
 export const readTaskSnapshot = async (
   accountId: string,

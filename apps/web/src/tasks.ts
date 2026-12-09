@@ -33,6 +33,7 @@ import * as Attachments from "./task-attachments.ts";
 import { InlineImageUploads } from "./markdown-editor-contract.ts";
 
 import { omitTaskImageBlocks, taskImageIds } from "./task-image-markdown.ts";
+import { TaskRunLeases } from "./task-run-contract.ts";
 import {
   activeTaskStatuses,
   defaultTaskList,
@@ -174,6 +175,7 @@ export const Model = Schema.Struct({
     Schema.Struct({ id: Schema.String, operation: Operation }),
   ),
   runActivityTime: Schema.Number,
+  runLeaseExpiries: Schema.Record(Schema.String, Schema.Int),
   activityTooltips: Schema.Record(ItemId, Tooltip.Model),
   error: Schema.NullOr(
     Schema.Struct({
@@ -243,6 +245,7 @@ export const initial: Model = {
   sort: defaultTaskSort,
   request: null,
   runActivityTime: 0,
+  runLeaseExpiries: {},
   activityTooltips: {},
   error: null,
 };
@@ -268,6 +271,7 @@ export const Message = defineMessageUnion({
   ReplicaChanged: { index: TaskSnapshot },
   ReplicaUnavailable: {},
   RunExpired: { at: Schema.Number },
+  RunLeasesRenewed: { leases: TaskRunLeases },
   GotActivityTooltipMessage: { id: ItemId, message: Tooltip.Message },
   UnmountedActivityTooltip: { id: ItemId },
   OpenedCreate: { projectId: Schema.optionalKey(ItemId) },
@@ -1113,7 +1117,7 @@ const applyIndex = (model: Model, snapshot: Snapshot): Model => {
     index,
     edits,
     writeVersions: { tasks: tasks.versions, tags: tags.versions },
-    runActivityTime: Date.now(),
+    runActivityTime: Math.max(model.runActivityTime, Date.now()),
     error: model.error?.message === loadError ? null : model.error,
   };
   const availableTags = new Set(index.tags.map(({ id }) => id));
@@ -1135,10 +1139,39 @@ const applyIndex = (model: Model, snapshot: Snapshot): Model => {
   };
 };
 
+const runLeaseKey = (taskId: string, runId: string) => `${taskId}/${runId}`;
+
+export const taskRunActivity = (model: Model, task: Task) => {
+  const run = task.latestRun;
+  if (run === null || run.expiresAt === null || run.phase === "finished")
+    return run;
+  const expiresAt = model.runLeaseExpiries[runLeaseKey(task.id, run.id)];
+  return expiresAt !== undefined && expiresAt > run.expiresAt
+    ? { ...run, expiresAt }
+    : run;
+};
+
+const renewRunLeases = (
+  model: Model,
+  leases: typeof TaskRunLeases.Type,
+): Model => {
+  const now = Math.max(model.runActivityTime, Date.now());
+  const expiries = Object.fromEntries(
+    Object.entries(model.runLeaseExpiries).filter(([, expiry]) => expiry > now),
+  );
+  // Keep renewals that arrive ahead of the matching collection snapshot.
+  for (const { taskId, runId, expiresAt } of leases) {
+    const key = runLeaseKey(taskId, runId);
+    if (expiresAt > Math.max(now, expiries[key] ?? 0))
+      expiries[key] = expiresAt;
+  }
+  return { ...model, runActivityTime: now, runLeaseExpiries: expiries };
+};
+
 export const nextRunExpiry = (model: Model) => {
   let next: number | null = null;
-  for (const { latestRun } of model.index?.tasks ?? []) {
-    const expiresAt = latestRun?.expiresAt;
+  for (const task of model.index?.tasks ?? []) {
+    const expiresAt = taskRunActivity(model, task)?.expiresAt;
     if (expiresAt != null && expiresAt > model.runActivityTime)
       next = Math.min(next ?? expiresAt, expiresAt);
   }
@@ -1390,6 +1423,9 @@ const transition = (
           : foldAttachments(model, message),
       CompletedAssigneeAvatarImageMount: () => ({ model }),
       FocusUpdated: () => ({ model }),
+      RunLeasesRenewed: ({ leases }) => ({
+        model: renewRunLeases(model, leases),
+      }),
       RunExpired: ({ at }) => ({
         model: {
           ...model,

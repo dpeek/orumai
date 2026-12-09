@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { vi } from "vitest";
+import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import { type Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
@@ -141,4 +142,76 @@ it("distinguishes a cold failure from an empty confirmed snapshot", () => {
   expect(empty.index?.tasks).toEqual([]);
   expect(empty.error).toBeNull();
   expect(update(empty, Message.ReplicaUnavailable()).model).toEqual(empty);
+});
+
+it("uses the newest matching lease through snapshots and marks an expired run interrupted", () => {
+  const now = Date.now();
+  const run: TaskRun = {
+    id: crypto.randomUUID(),
+    phase: "implementation",
+    startedAt: now - 60_000,
+    updatedAt: now - 60_000,
+    expiresAt: now + 30_000,
+    finishedAt: null,
+    outcome: null,
+    summary: null,
+    reason: null,
+    deploymentUrl: null,
+  };
+  const running = { ...task, latestRun: run };
+  const newer = { ...run, id: crypto.randomUUID() };
+  const finished: TaskRun = {
+    ...newer,
+    phase: "finished",
+    expiresAt: null,
+    finishedAt: now,
+    outcome: "deployed",
+  };
+  const renew = (model: Tasks.Model, runId: string, expiresAt: number) =>
+    update(
+      model,
+      Message.RunLeasesRenewed({
+        leases: [{ taskId: task.id, runId, expiresAt }],
+      }),
+    ).model;
+  // The reconnect read can complete before the cached collection loads.
+  const renewedAt = now + 60_000;
+  const warm = renew(Tasks.init("owner"), run.id, renewedAt);
+  const resumed = receive(warm, 1, [running]);
+  expect(Tasks.nextRunExpiry(resumed)).toBe(renewedAt);
+  const delayed = renew(resumed, run.id, now + 45_000);
+  expect(Tasks.nextRunExpiry(delayed)).toBe(renewedAt);
+  expect(delayed.index?.version).toBe(1);
+  const sameRun = receive(delayed, 2, [
+    { ...running, latestRun: { ...run, phase: "deployment" } },
+  ]);
+  const active = Tasks.taskRunActivity(sameRun, sameRun.index!.tasks[0]!)!;
+  expect(active).toMatchObject({ phase: "deployment", expiresAt: renewedAt });
+  const stillActive = update(
+    sameRun,
+    Message.RunExpired({ at: renewedAt - 1 }),
+  ).model;
+  expect(isTaskRunInterrupted(active, stillActive.runActivityTime)).toBe(false);
+  const expired = update(
+    stillActive,
+    Message.RunExpired({ at: renewedAt }),
+  ).model;
+  expect(isTaskRunInterrupted(active, expired.runActivityTime)).toBe(true);
+  expect(Tasks.nextRunExpiry(expired)).toBeNull();
+
+  const superseded = renew(
+    receive(sameRun, 3, [{ ...task, latestRun: newer }]),
+    run.id,
+    now + 90_000,
+  );
+  expect(
+    Tasks.taskRunActivity(superseded, superseded.index!.tasks[0]!),
+  ).toEqual(newer);
+  const done = renew(
+    receive(superseded, 4, [{ ...task, latestRun: finished }]),
+    newer.id,
+    now + 95_000,
+  );
+  expect(Tasks.taskRunActivity(done, done.index!.tasks[0]!)).toEqual(finished);
+  expect(Tasks.nextRunExpiry(done)).toBeNull();
 });

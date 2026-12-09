@@ -183,7 +183,7 @@ export const registerTaskRunnerTools = (
     },
     ({ taskId, runId, update }) =>
       runTool("Could not update the task run.", async () => {
-        const status = await updateTaskRun(
+        const { status, lease } = await updateTaskRun(
           db,
           actor,
           taskId,
@@ -191,7 +191,11 @@ export const registerTaskRunnerTools = (
           update,
           Date.now(),
         );
-        if (status !== "stale") notifyItemChange(actor.accountId, tasksChanged);
+        if (status !== "stale")
+          notifyItemChange(
+            actor.accountId,
+            lease ? { kind: "task-run-lease", lease } : tasksChanged,
+          );
         return result({ status });
       }),
   );

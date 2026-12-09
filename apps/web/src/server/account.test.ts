@@ -70,7 +70,11 @@ import {
   taskAttachmentApi,
   taskAttachmentsApi,
 } from "../task-attachment-contract.ts";
-import { latestTaskDeploymentPath } from "../task-run-contract.ts";
+import {
+  latestTaskDeploymentPath,
+  taskRunLeasesPath,
+  type TaskRunLeaseChanged,
+} from "../task-run-contract.ts";
 import { Project, taskProjectsApi } from "../task-projects-contract.ts";
 import { mailboxAccessChanged } from "../workspace-change-contract.ts";
 import {
@@ -2374,11 +2378,20 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
   ).toBe(204);
   const browserClient = socket();
   const clients = [validClient, expiringClient, browserClient];
+  const leaseChange = {
+    kind: "task-run-lease",
+    lease: {
+      taskId: crypto.randomUUID(),
+      runId: crypto.randomUUID(),
+      expiresAt: 123,
+    },
+  } as const;
   for (const change of [
     inboxChanged,
     filesChanged,
     tasksChanged,
     tagsChanged,
+    leaseChange,
   ] as const)
     await publishWorkspaceChange(env.DB, clients, change, "owner");
   expect(browserClient.send.mock.calls).toEqual([
@@ -2386,6 +2399,7 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
     [filesChanged],
     [tasksChanged],
     [tagsChanged],
+    [JSON.stringify(leaseChange)],
   ]);
   expect(validClient.send.mock.calls).toEqual([[tasksChanged], [tagsChanged]]);
   expect(expiringClient.send.mock.calls).toEqual([
@@ -2412,7 +2426,7 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
   expect(expiringClient.close).toHaveBeenCalledWith(1008, "Session ended");
   expect(validClient.send).toHaveBeenCalledTimes(2);
   expect(expiringClient.send).toHaveBeenCalledTimes(2);
-  expect(browserClient.send).toHaveBeenCalledTimes(5);
+  expect(browserClient.send).toHaveBeenCalledTimes(6);
 });
 
 it("serves received attachments privately and previews only supported media", async () => {
@@ -3356,7 +3370,7 @@ it("unifies extension access and replaces only the specified legacy grants", asy
 
 it("lets a shared CLI credential access Links and manage opted-in tasks over MCP", async () => {
   using sqlite = new Database(":memory:");
-  const published: string[] = [];
+  const published: (string | typeof TaskRunLeaseChanged.Type)[] = [];
   const projections: (typeof TaskSnapshot.Type)[] = [];
   const { call, request, signIn, cookies } = await setup(sqlite, {
     TASKS_REPLICA: {
@@ -3370,7 +3384,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     } as unknown as WorkerEnv["TASKS_REPLICA"],
     INBOX_UPDATES: {
       getByName: () => ({
-        publish: async (change: string) => {
+        publish: async (change: (typeof published)[number]) => {
           published.push(change);
         },
       }),
@@ -3378,6 +3392,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
   });
   const cookie = cookies(await signIn(password));
   expect((await request(latestTaskDeploymentPath, {})).status).toBe(401);
+  expect((await request(taskRunLeasesPath, {})).status).toBe(401);
   const latestDeployment = async () => {
     const response = await request(latestTaskDeploymentPath, {
       headers: { cookie },
@@ -3807,16 +3822,31 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     expect(
       await queue.report(task.id, runId, { phase: "waiting-to-publish" }),
     ).toBe("updated");
+    const waiting = await read();
+    published.length = 0;
+    projections.length = 0;
     expect(
       await queue.report(task.id, runId, {
         phase: "heartbeat",
         activePhase: "waiting-to-publish",
       }),
     ).toBe("updated");
-    expect(await queue.get(task.id)).toMatchObject({
+    const renewed = await queue.get(task.id);
+    expect(renewed).toMatchObject({
       revision,
       latestRun: { id: runId, phase: "waiting-to-publish" },
     });
+    const lease = {
+      taskId: task.id,
+      runId,
+      expiresAt: renewed.latestRun!.expiresAt,
+    };
+    expect(await read()).toMatchObject({ version: waiting.version });
+    expect(published).toEqual([{ kind: "task-run-lease", lease }]);
+    expect(projections).toEqual([]);
+    const leaseRead = await request(taskRunLeasesPath, { headers: { cookie } });
+    expect(leaseRead.headers.get("cache-control")).toBe("no-store");
+    expect(await leaseRead.json()).toContainEqual(lease);
     expect(
       await queue.report(task.id, runId, { phase: "implementation" }),
     ).toBe("updated");
@@ -3904,6 +3934,9 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
       }),
     ).toBe("stale");
     const deploymentUrl = "https://example.com/build";
+    const deploying = await read();
+    published.length = 0;
+    projections.length = 0;
     expect(
       await queue.report(task.id, retry, {
         phase: "heartbeat",
@@ -3911,6 +3944,34 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
         deploymentUrl,
       }),
     ).toBe("updated");
+    expect((await read()).version).toBe(deploying.version + 1);
+    const reason = "Waiting for production";
+    const deploymentHeartbeat = {
+      phase: "heartbeat",
+      activePhase: "deployment",
+      deploymentUrl,
+      reason,
+    } as const;
+    expect(await queue.report(task.id, retry, deploymentHeartbeat)).toBe(
+      "updated",
+    );
+    expect((await read()).version).toBe(deploying.version + 2);
+    expect(await queue.report(task.id, retry, deploymentHeartbeat)).toBe(
+      "updated",
+    );
+    expect((await read()).version).toBe(deploying.version + 2);
+    expect(published).toEqual([
+      tasksChanged,
+      tasksChanged,
+      {
+        kind: "task-run-lease",
+        lease: { taskId: task.id, runId: retry, expiresAt: expect.any(Number) },
+      },
+    ]);
+    expect(projections).toHaveLength(2);
+    expect(await readWebTask(task.id)).toMatchObject({
+      latestRun: { deploymentUrl, reason },
+    });
     expect(
       await queue.report(task.id, retry, {
         phase: "finished",
@@ -3934,6 +3995,9 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
       finishedAt: deployed.latestRun?.finishedAt,
       title: "Fix a typo",
     });
+    expect(
+      await (await request(taskRunLeasesPath, { headers: { cookie } })).json(),
+    ).not.toContainEqual(expect.objectContaining({ taskId: task.id }));
 
     const claimAssigned = (
       task: Pick<Task, "id" | "revision">,
