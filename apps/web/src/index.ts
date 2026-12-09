@@ -98,6 +98,7 @@ import {
 } from "./settings-navigation.ts";
 import { isLegacyAdminPath, settingsSectionPath } from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
+import * as Name from "./settings-name.ts";
 import * as TeamSettings from "./team-settings.ts";
 import * as Files from "./files.ts";
 import {
@@ -175,6 +176,13 @@ const Model = Schema.Struct({
   settingsSheet: Sheet.Model,
   tagSettings: TagSettings.Model,
   teamSettings: TeamSettings.Model,
+  pausedNames: Schema.NullOr(
+    Schema.Struct({
+      accountId: Account.fields.id,
+      profile: Schema.NullOr(Name.Draft),
+      teams: TeamSettings.Model.fields.names,
+    }),
+  ),
   pushSettings: PushSettings.Model,
   mailSettings: MailSettings.Model,
   sharedMailboxes: Schema.NullOr(ReadableMailboxes.fields.mailboxes),
@@ -406,11 +414,10 @@ const toTeamSettingsMessage = (message: typeof TeamSettings.Message.Type) =>
 const foldTeamSettings = Update.foldChild({
   update: TeamSettings.update,
   read: (model: Model) =>
-    model.account && model.settingsSection === "teams"
-      ? Option.some(model.teamSettings)
-      : Option.none(),
+    model.account ? Option.some(model.teamSettings) : Option.none(),
   write: (model, teamSettings) => ({ ...model, teamSettings }),
   toParentMessage: toTeamSettingsMessage,
+  foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
 });
 
 const toChatMessage = (message: typeof Chat.Message.Type) =>
@@ -457,6 +464,8 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
     write: (model, people) => ({ ...model, people }),
     toParentMessage: toPeopleMessage,
     foldOutMessage: (out: People.OutMessage) => (model) => {
+      if (out._tag === "SelfSessionExpired")
+        return update(model, Message.SessionDenied());
       if (out._tag === "OpenDirectory")
         return model.peopleRoute?.id
           ? {
@@ -549,15 +558,27 @@ const ReloadApp = Command.define("ReloadApp", {
   messages: [Message.NavigationFinished],
   execute: () =>
     Effect.sync(() => {
+      window.removeEventListener("beforeunload", warnBeforeReload);
       window.location.reload();
       return Message.NavigationFinished();
     }),
 });
+const hasUnsavedNames = (model: Model) =>
+  model.pausedNames !== null ||
+  People.hasUnsavedName(model.people) ||
+  TeamSettings.hasUnsavedChanges(model.teamSettings);
+
+const warnBeforeReload = (event: BeforeUnloadEvent) => {
+  event.preventDefault();
+  event.returnValue = true;
+};
+
 const hasUnsavedChanges = (model: Model) => {
   const { compose, quickReply } = model.inbox;
   const tagAction = model.tagSettings.action;
   return (
     Tasks.hasUnsavedChanges(model.tasks) ||
+    hasUnsavedNames(model) ||
     Boolean(model.links.creation?.url) ||
     Boolean(quickReply.text || quickReply.html || quickReply.request) ||
     (compose.dialog.isOpen &&
@@ -1731,7 +1752,7 @@ const loadPage = (
       return foldConnectedClients(model, ConnectedClients.Message.Requested());
     case "teams":
       return foldTeamSettings(
-        { ...model, teamSettings: TeamSettings.initial },
+        model,
         TeamSettings.Message.Requested({ teamId: model.settingsTeamId }),
       );
     case "tags":
@@ -1781,6 +1802,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     settingsSheet: Sheet.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
     teamSettings: TeamSettings.initial,
+    pausedNames: null,
     pushSettings: PushSettings.initial,
     mailSettings: MailSettings.initial,
     sharedMailboxes: null,
@@ -2030,11 +2052,36 @@ const update = (
       if (!model.account && !model.calendar.offlineAccount) return { model };
       markBrowserSessionChanged();
       const reset = update(model, Message.LoadedAccount({ account: null }));
-      return { model: reset.model, commands: [ClearReplicaCaches({})] };
+      const { account, people, teamSettings } = model;
+      const draft = people.selfEditor.draft;
+      const pausedNames =
+        account && hasUnsavedNames(model)
+          ? {
+              accountId: account.id,
+              profile:
+                draft && People.hasUnsavedName(people)
+                  ? Name.pauseForSignIn(draft)
+                  : null,
+              teams: Object.fromEntries(
+                Object.entries(teamSettings.names)
+                  .filter(([id, draft]) =>
+                    Name.hasUnsavedChanges(draft, Name.team(id)),
+                  )
+                  .map(([id, draft]) => [id, Name.pauseForSignIn(draft)]),
+              ),
+            }
+          : null;
+      return {
+        model: { ...reset.model, pausedNames },
+        commands: [ClearReplicaCaches({})],
+      };
     },
     ClearedReplicaCaches: () => ({ model }),
     LoadedAccount: ({ account, searchReturn }) => {
       if (account?.id !== model.account?.id) forgetVaultKey();
+      const restored =
+        model.pausedNames?.accountId === account?.id ? model.pausedNames : null;
+      const people = People.init();
       const next: Model = {
         page: model.page,
         navigation: AppNavigation.init(),
@@ -2054,7 +2101,8 @@ const update = (
         settingsUserId: model.settingsUserId,
         settingsSheet: Sheet.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
-        teamSettings: TeamSettings.initial,
+        teamSettings: { ...TeamSettings.initial, names: restored?.teams ?? {} },
+        pausedNames: null,
         pushSettings: PushSettings.initial,
         mailSettings: MailSettings.initial,
         sharedMailboxes: null,
@@ -2067,7 +2115,13 @@ const update = (
         ),
         home: Home.initial,
         homeSelection: model.homeSelection,
-        people: People.init(),
+        people: {
+          ...people,
+          selfEditor: {
+            ...people.selfEditor,
+            draft: restored?.profile ?? null,
+          },
+        },
         calendar: model.calendar.offlineAccount
           ? { ...Calendar.initial(), date: model.calendar.date }
           : Calendar.initial(),
@@ -2708,7 +2762,7 @@ const update = (
         message._tag === "SessionExpired" &&
         ([
           selfRequest,
-          model.people.selfEditor.saving?.request,
+          model.people.selfEditor.saving,
           loadRequest,
           saveRequest,
           directory.listRequest,
@@ -2740,8 +2794,8 @@ const update = (
         (message._tag === "Saved" &&
           (message.request === saveRequest ||
             message.request === directory.editRequest)) ||
-        (message._tag === "SavedSelf" &&
-          message.request === model.people.selfEditor.saving?.request);
+        ((message._tag === "SavedSelf" || message._tag === "GotNameMessage") &&
+          result.model.people.self !== model.people.self);
       const restored =
         message._tag === "RestoredRecord" &&
         directory.restorations[message.request]?.id === message.person.id;
@@ -3650,6 +3704,11 @@ const updateWithTheme = (model: Model, message: Message) => {
   const theme = themeFor(result.model);
   // Project the preference before Foldkit renders the next workspace frame.
   if (theme !== themeFor(model)) AccountSettings.applyDocumentTheme(theme);
+  const unsaved = hasUnsavedNames(result.model);
+  if (unsaved !== hasUnsavedNames(model)) {
+    if (unsaved) window.addEventListener("beforeunload", warnBeforeReload);
+    else window.removeEventListener("beforeunload", warnBeforeReload);
+  }
   return result;
 };
 

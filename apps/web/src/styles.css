@@ -2303,17 +2303,19 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   block-size: 0.75rem;
 }
 
-.account-name-form {
-  display: flex;
-  flex-wrap: wrap;
+.settings-name-editor {
+  display: grid;
   gap: 0.5rem;
   inline-size: min(100%, 24rem);
+  min-inline-size: 0;
 }
 
-.account-name-form > input {
-  flex: 1 1 8rem;
-  max-inline-size: 19.375rem;
-  min-inline-size: 0;
+.settings-name-editor > p {
+  margin: 0;
+}
+
+.settings-name-editor > p:empty {
+  position: absolute;
 }
 
 .account-email-address {
@@ -2340,7 +2342,8 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   grid-column: 1 / -1;
 }
 
-.settings-team-actions {
+.settings-team-actions,
+.settings-name-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;

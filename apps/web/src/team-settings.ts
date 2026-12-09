@@ -13,12 +13,13 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import * as Name from "./settings-name.ts";
+import { view as nameView } from "./settings-name-view.ts";
 import { settingsSectionPath, teamSettingsPath } from "./settings-route.ts";
 import {
   acceptTeamInvitationApi,
   AddTeamMember,
   CreateTeam,
-  RenameTeam,
   teamApi,
   TeamDetail,
   TeamId,
@@ -33,7 +34,6 @@ import {
 
 const Action = defineMessageUnion({
   Create: { name: Schema.String },
-  Rename: { teamId: TeamId, name: Schema.String },
   Invite: { teamId: TeamId, email: Schema.String },
   Add: { teamId: TeamId, email: Schema.String },
   Accept: { invitationId: TeamId },
@@ -56,12 +56,8 @@ export const Model = Schema.Struct({
   value: Schema.String,
   error: Schema.NullOr(Schema.String),
   memberEmailError: Schema.NullOr(MemberEmailError),
-  rename: Schema.NullOr(
-    Schema.Struct({
-      value: Schema.String,
-      error: Schema.NullOr(Schema.String),
-    }),
-  ),
+  names: Schema.Record(Schema.String, Name.Draft),
+  refreshNames: Schema.Boolean,
   status: Schema.NullOr(Schema.String),
   removing: Schema.NullOr(Member),
   dialog: Dialog.Model,
@@ -75,7 +71,8 @@ export const initial: Model = {
   value: "",
   error: null,
   memberEmailError: null,
-  rename: null,
+  names: {},
+  refreshNames: false,
   status: null,
   removing: null,
   dialog: Dialog.init({ id: "remove-team-member" }),
@@ -87,18 +84,20 @@ export const Message = defineMessageUnion({
   Changed: { value: Schema.String },
   Submitted: {},
   SubmittedAdd: {},
-  RequestedRename: {},
-  ChangedName: { value: Schema.String },
-  SubmittedName: {},
-  CancelledRename: {},
+  GotNameMessage: { teamId: TeamId, message: Name.Message },
   Accepted: { invitationId: TeamId },
   RequestedRemove: { accountId: Schema.String },
   ConfirmedRemove: {},
   GotDialogMessage: { message: Dialog.Message },
   Loaded: { request: TeamId, data: ViewData },
   Saved: { request: TeamId, action: Action },
-  Failed: { request: TeamId, error: Schema.String, loading: Schema.Boolean },
-  RenameFailed: { request: TeamId, error: Schema.String },
+  Failed: {
+    request: TeamId,
+    error: Schema.String,
+    loading: Schema.Boolean,
+    accessRemoved: Schema.optionalKey(Schema.Boolean),
+  },
+  SignedOut: { request: TeamId },
   MemberEmailFailed: {
     request: TeamId,
     email: Schema.String,
@@ -107,6 +106,16 @@ export const Message = defineMessageUnion({
   Focused: {},
 });
 type Message = typeof Message.Type;
+export type OutMessage = { _tag: "SignedOut" };
+type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
+
+export const hasUnsavedChanges = (model: Model) =>
+  Object.entries(model.names).some(([id, draft]) =>
+    Name.hasUnsavedChanges(draft, Name.team(id)),
+  );
+
+const toNameMessage = (teamId: string) => (message: Name.Message) =>
+  Message.GotNameMessage({ teamId, message });
 
 const toDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotDialogMessage({ message });
@@ -125,17 +134,19 @@ const responseError = Schema.Struct({
 const failed = "Could not connect to Teams. Try again.";
 const load = Command.define("LoadTeams", {
   args: { request: TeamId, teamId: Resource },
-  messages: [Message.Loaded, Message.Failed],
+  messages: [Message.Loaded, Message.Failed, Message.SignedOut],
   execute: ({ request, teamId }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(teamId ? teamApi(teamId) : teamsApi, {
         signal,
       });
+      if (response.status === 401) return Message.SignedOut({ request });
       const body: unknown = await response.json();
       if (!response.ok)
         return Message.Failed({
           request,
           loading: true,
+          accessRemoved: response.status === 403 || response.status === 404,
           error: Schema.decodeUnknownSync(responseError)(body).error,
         });
       const data = teamId
@@ -154,20 +165,17 @@ const save = Command.define("SaveTeamSettings", {
   messages: [
     Message.Saved,
     Message.Failed,
-    Message.RenameFailed,
+    Message.SignedOut,
     Message.MemberEmailFailed,
   ],
   execute: ({ request, action }) => {
     const failure = (error: string) =>
-      action._tag === "Rename"
-        ? Message.RenameFailed({ request, error })
-        : Message.Failed({ request, loading: false, error });
+      Message.Failed({ request, loading: false, error });
     return Effect.tryPromise(async (signal) => {
       const [url, method, body] = Action.match<
         readonly [string, string, object?]
       >(action, {
         Create: ({ name }) => [teamsApi, "POST", { name }],
-        Rename: ({ teamId, name }) => [teamApi(teamId), "PATCH", { name }],
         Invite: ({ teamId, email }) => [
           teamInvitationsApi(teamId),
           "POST",
@@ -193,6 +201,7 @@ const save = Command.define("SaveTeamSettings", {
         signal,
       });
       if (response.ok) return Message.Saved({ request, action });
+      if (response.status === 401) return Message.SignedOut({ request });
       const { error, code } = Schema.decodeUnknownSync(responseError)(
         await response.json(),
       );
@@ -212,18 +221,6 @@ const save = Command.define("SaveTeamSettings", {
   },
 });
 
-const renameInputId = "team-rename-name";
-const editNameButtonId = "team-edit-name";
-const focusRename = Command.define("FocusTeamRename", {
-  args: { id: Schema.String },
-  messages: [Message.Focused],
-  execute: ({ id }) =>
-    focus(`#${id}`, { preventScroll: true }).pipe(
-      Effect.ignore,
-      Effect.as(Message.Focused()),
-    ),
-});
-
 const focusInvite = Command.define("FocusTeamInvite", {
   messages: [Message.Focused],
   execute: focus("#team-invite-email", { preventScroll: true }).pipe(
@@ -238,7 +235,7 @@ const reload = (
 ): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
-    model: { ...model, teamId, request, error: null },
+    model: { ...model, teamId, request, error: null, refreshNames: false },
     commands: [load({ request, teamId })],
   };
 };
@@ -265,25 +262,93 @@ const submit = (
 
 const statusFor = {
   Create: "Team created.",
-  Rename: "Team renamed.",
   Invite: "Invitation sent.",
   Add: "Member added.",
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
 } satisfies Record<Action["_tag"], string>;
 
-export const update = (
+const markAccessRemoved = (model: Model) => {
+  const id = model.teamId;
+  const draft = id ? model.names[id] : undefined;
+  return id && draft
+    ? { ...model.names, [id]: Name.accessRemoved(draft) }
+    : model.names;
+};
+
+const editName = (
   model: Model,
-  message: Message,
-): Update.Return<Model, Message> => {
+  teamId: string,
+  message: Name.Message,
+): Result => {
+  const { data } = model;
+  const detail = data && "members" in data && data.id === teamId ? data : null;
+  if (message._tag === "Edited" && detail?.role !== "owner") return { model };
+
+  const { draft, commands, snapshot, signedOut } = Name.update(
+    model.names[teamId] ?? null,
+    message,
+    Name.team(teamId),
+    detail,
+  );
+  const names = { ...model.names };
+  if (draft) names[teamId] = draft;
+  else delete names[teamId];
+
+  let next = { ...model, names };
+  if (snapshot && typeof snapshot.revision === "number") {
+    next = { ...next, refreshNames: model.request !== null };
+    if (detail)
+      next.data = {
+        ...detail,
+        name: snapshot.name,
+        revision: snapshot.revision,
+      };
+    else if (
+      data &&
+      "teams" in data &&
+      data.teams.some((team) => team.id === teamId)
+    ) {
+      next.data = {
+        ...data,
+        teams: data.teams.map((team) =>
+          team.id === teamId ? { ...team, name: snapshot.name } : team,
+        ),
+      };
+      if (!next.request) {
+        const refreshing = reload(next);
+        return {
+          model: refreshing.model,
+          commands: [
+            ...Command.mapMessages(commands ?? [], toNameMessage(teamId)),
+            ...(refreshing.commands ?? []),
+          ],
+        };
+      }
+    }
+  }
+  return {
+    model: next,
+    commands: Command.mapMessages(commands ?? [], toNameMessage(teamId)),
+    ...(signedOut ? { outMessage: { _tag: "SignedOut" } as const } : {}),
+  };
+};
+
+export const update = (model: Model, message: Message): Result => {
   if ("request" in message && message.request !== model.request)
     return { model };
   const detail = model.data && "members" in model.data ? model.data : null;
-  return Message.match<Update.Return<Model, Message>>(message, {
-    Left: () => ({
-      ...foldDialog(model, Dialog.Message.Unmounted()),
-      model: initial,
-    }),
+  return Message.match<Result>(message, {
+    Left: () => {
+      const edited = model.teamId
+        ? editName(model, model.teamId, Name.Message.Flush())
+        : { model };
+      const closed = foldDialog(model, Dialog.Message.Unmounted());
+      return {
+        model: { ...initial, names: edited.model.names },
+        commands: [...(edited.commands ?? []), ...(closed.commands ?? [])],
+      };
+    },
     Requested: ({ teamId }) =>
       model.request ? { model } : reload(model, teamId),
     Changed: ({ value }) => ({
@@ -335,52 +400,7 @@ export const update = (
         Action.Add({ teamId: detail.id, email: model.value }),
       );
     },
-    RequestedRename: () =>
-      model.request || model.removing || detail?.role !== "owner"
-        ? { model }
-        : {
-            model: {
-              ...model,
-              rename: { value: detail.name, error: null },
-              status: null,
-            },
-            commands: [focusRename({ id: renameInputId })],
-          },
-    ChangedName: ({ value }) =>
-      model.rename && !model.request
-        ? { model: { ...model, rename: { value, error: null } } }
-        : { model },
-    SubmittedName: () => {
-      if (
-        model.request ||
-        model.removing ||
-        !model.rename ||
-        detail?.role !== "owner"
-      )
-        return { model };
-      const name = Schema.decodeUnknownOption(RenameTeam)({
-        name: model.rename.value,
-      });
-      if (Option.isNone(name))
-        return {
-          model: {
-            ...model,
-            rename: { ...model.rename, error: "Enter a team name." },
-          },
-          commands: [focusRename({ id: renameInputId })],
-        };
-      return submit(
-        { ...model, rename: { ...model.rename, error: null } },
-        Action.Rename({ teamId: detail.id, ...name.value }),
-      );
-    },
-    CancelledRename: () =>
-      model.request
-        ? { model }
-        : {
-            model: { ...model, rename: null },
-            commands: [focusRename({ id: editNameButtonId })],
-          },
+    GotNameMessage: ({ teamId, message }) => editName(model, teamId, message),
     Accepted: ({ invitationId }) =>
       model.request ||
       !model.data ||
@@ -437,20 +457,28 @@ export const update = (
           return foldDialog(model, message);
       }
     },
-    Loaded: ({ data }) => ({ model: { ...model, data, request: null } }),
-    Failed: ({ error, loading }) => ({
+    Loaded: ({ data }) =>
+      model.refreshNames
+        ? reload({ ...model, request: null })
+        : {
+            model: {
+              ...model,
+              data,
+              request: null,
+              names:
+                "role" in data && data.role === "member"
+                  ? markAccessRemoved(model)
+                  : model.names,
+            },
+          },
+    SignedOut: () => ({ model, outMessage: { _tag: "SignedOut" } }),
+    Failed: ({ error, loading, accessRemoved }) => ({
       model: {
         ...model,
         data: loading ? null : model.data,
+        names: accessRemoved ? markAccessRemoved(model) : model.names,
         error,
         request: null,
-      },
-    }),
-    RenameFailed: ({ error }) => ({
-      model: {
-        ...model,
-        request: null,
-        rename: model.rename && { ...model.rename, error },
       },
     }),
     MemberEmailFailed: ({ email, error, suggestAccountInvitation }) => ({
@@ -462,17 +490,6 @@ export const update = (
       },
     }),
     Saved: ({ action }) => {
-      if (action._tag === "Rename" && detail)
-        return {
-          model: {
-            ...model,
-            data: { ...detail, name: action.name },
-            request: null,
-            rename: null,
-            status: statusFor.Rename,
-          },
-          commands: [focusRename({ id: editNameButtonId })],
-        };
       const next: Model = {
         ...model,
         request: null,
@@ -703,71 +720,25 @@ const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
     h,
   );
 
-const renameForm = (
-  draft: NonNullable<Model["rename"]>,
-  busy: boolean,
+const nameEditor = (
+  model: Model,
+  id: string,
+  name: string,
+  readOnly: boolean,
   h: HtmlBuilder<Message>,
-) => {
-  const errorId = "team-rename-error";
-  return h.form(
-    [
-      h.Class("settings-section"),
-      h.Novalidate(true),
-      h.OnSubmit(Message.SubmittedName()),
-    ],
-    [
-      field(
-        "Team name",
-        input(
-          [
-            h.Id(renameInputId),
-            h.Autocomplete("off"),
-            h.Maxlength(teamNameLimit),
-            h.Required(true),
-            h.Readonly(busy),
-            h.Value(draft.value),
-            h.OnInput((value) => Message.ChangedName({ value })),
-            ...(draft.error ? [h.AriaDescribedBy(errorId)] : []),
-          ],
-          h,
-        ),
-        h,
-      ),
-      alert(
-        {
-          message: draft.error,
-          severity: "error",
-          announcement: "alert",
-          messageId: errorId,
-        },
-        h,
-      ),
-      h.div(
-        [h.Class("settings-team-actions")],
-        [
-          button(
-            {
-              type: "submit",
-              disabled: busy,
-              focusableWhenDisabled: true,
-              children: ["Save name"],
-            },
-            h,
-          ),
-          button(
-            {
-              variant: "outline",
-              disabled: busy,
-              onClick: Message.CancelledRename(),
-              children: ["Cancel"],
-            },
-            h,
-          ),
-        ],
-      ),
-    ],
+) =>
+  nameView(
+    Name.team(id),
+    {
+      id: "team-rename-name",
+      label: "Team name",
+      name,
+      draft: model.names[id] ?? null,
+      readOnly,
+    },
+    h,
+    toNameMessage(id),
   );
-};
 
 const teamDetailView = (
   data: typeof TeamDetail.Type,
@@ -787,25 +758,8 @@ const teamDetailView = (
             : "You’re a member of this team.",
         ],
       ),
-      data.role === "owner"
-        ? model.rename
-          ? renameForm(model.rename, model.request !== null, h)
-          : h.div(
-              [],
-              [
-                button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    attributes: [h.Id(editNameButtonId)],
-                    disabled: model.request !== null,
-                    onClick: Message.RequestedRename(),
-                    children: ["Edit name"],
-                  },
-                  h,
-                ),
-              ],
-            )
+      data.role === "owner" || model.names[data.id]
+        ? nameEditor(model, data.id, data.name, data.role !== "owner", h)
         : h.empty,
     ],
   ),
@@ -931,7 +885,9 @@ export const view = Submodel.defineView<
                 [spinner("Loading teams", h)],
               ),
             ]
-          : []),
+          : model.teamId && model.names[model.teamId]
+            ? [nameEditor(model, model.teamId, "", true, h)]
+            : []),
     ],
   ),
 );

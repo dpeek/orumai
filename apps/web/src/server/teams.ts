@@ -15,6 +15,7 @@ import {
   TeamList,
   teamMemberApi,
   teamMembersApi,
+  TeamName,
   teamsApi,
 } from "../teams-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
@@ -121,7 +122,7 @@ export const teamRoutes = (
       db
         .prepare(
           `
-        SELECT t.name,
+        SELECT t.name, t.name_revision AS revision,
           CASE WHEN t.owner_id = ?2 THEN 'owner' ELSE 'member' END AS role
         FROM teams t
         WHERE t.id = ?1 AND (t.owner_id = ?2 OR EXISTS (
@@ -133,6 +134,7 @@ export const teamRoutes = (
         .bind(id, accountId)
         .first<{
           name: string;
+          revision: number;
           role: "owner" | "member";
         }>(),
     );
@@ -196,16 +198,26 @@ export const teamRoutes = (
     const body = yield* readBody(RenameTeam);
     if (body._tag === "None")
       return yield* jsonError(400, "Enter a team name.");
-    const { results } = yield* Effect.tryPromise(() =>
+    const { name, revision } = body.value;
+    const saved = yield* Effect.tryPromise(() =>
       db
         .prepare(
-          "UPDATE teams SET name = ? WHERE id = ? AND owner_id = ? RETURNING id",
+          `UPDATE teams SET name = ?1, name_revision = name_revision + 1
+          WHERE id = ?2 AND owner_id = ?3 AND name_revision = ?4
+          RETURNING name, name_revision AS revision`,
         )
-        .bind(body.value.name, teamId, accountId)
-        .all(),
+        .bind(name, teamId, accountId, revision)
+        .first<typeof TeamName.Type>(),
     );
-    if (!results.length) return yield* teamNotFound();
-    return noContent();
+    if (saved)
+      return yield* HttpServerResponse.schemaJson(TeamName)(saved, {
+        headers: privateHeaders,
+      });
+    const current = yield* findTeam(teamId, accountId);
+    if (!current) return yield* teamNotFound();
+    if (current.role !== "owner")
+      return yield* jsonError(403, "Only the team owner can rename this team.");
+    return yield* jsonError(409, "The team name changed since you opened it.");
   });
 
   const findRecipient = (email: string) =>

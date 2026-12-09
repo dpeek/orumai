@@ -52,6 +52,8 @@ import {
 
 import { contactImage } from "./contact-image.ts";
 import { Action, ContactUndo, Notification } from "./notifications.ts";
+import * as Name from "./settings-name.ts";
+import { view as nameView } from "./settings-name-view.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
 import {
   isWorkspaceSplit,
@@ -77,11 +79,9 @@ const pictureInputId = "account-picture-file";
 export const displayNameInputId = "account-display-name";
 const pictureMenu = DropdownMenu.create<"upload" | "delete">();
 const ProfileChange = Schema.Union([
-  Schema.TaggedStruct("Name", { name: Schema.String }),
   Schema.TaggedStruct("Upload", {}),
   Schema.TaggedStruct("Delete", {}),
 ]);
-const ProfileField = Schema.Literals(["name", "picture"]);
 const initialSelfEditor = {
   draft: null,
   menu: DropdownMenu.init({ id: pictureMenuId }),
@@ -93,14 +93,10 @@ export const Model = Schema.Struct({
   self: Schema.NullOr(SelfProfile),
   selfRequest: Schema.NullOr(Schema.String),
   selfEditor: Schema.Struct({
-    draft: Schema.NullOr(Schema.String),
+    draft: Schema.NullOr(Name.Draft),
     menu: DropdownMenu.Model,
-    saving: Schema.NullOr(
-      Schema.Struct({ request: Schema.String, field: ProfileField }),
-    ),
-    error: Schema.NullOr(
-      Schema.Struct({ field: ProfileField, message: Schema.String }),
-    ),
+    saving: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
   }),
   dialog: Dialog.Model,
   editorKey: Schema.String,
@@ -190,9 +186,7 @@ export const Message = defineMessageUnion({
   GotDialogMessage: { message: Dialog.Message },
   RequestedSelf: {},
   LeftSelfEditor: {},
-  EditedSelfName: { name: Schema.String },
-  DiscardedSelfName: {},
-  SubmittedSelfName: {},
+  GotNameMessage: { message: Name.Message },
   RequestedSelfPicturePicker: {},
   SelectedSelfPicture: {},
   GotSelfPictureMenu: { message: DropdownMenu.Message },
@@ -246,6 +240,7 @@ type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   OpenContact: { id: PersonId },
   OpenDirectory: { kind: ContactKind },
+  SelfSessionExpired: {},
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
 });
@@ -629,7 +624,7 @@ const saveSelf = Command.define("SaveAccountProfile", {
           }
         }
         const draft = Schema.decodeUnknownOption(SelfProfileDraft)({
-          name: change._tag === "Name" ? change.name : profile.name,
+          name: profile.name,
           revision: profile.revision,
           ...(photo === undefined ? {} : { photo }),
         });
@@ -899,21 +894,68 @@ const withDirectoryLayout = (
   };
 };
 
+export const hasUnsavedName = (model: Model) =>
+  Name.hasUnsavedChanges(model.selfEditor.draft, Name.account);
+
+const toNameMessage = (message: Name.Message) =>
+  Message.GotNameMessage({ message });
+
+const withSelfProfile = (model: Model, profile: SelfProfile): Model => ({
+  ...model,
+  self: profile,
+  selfRequest: null,
+  directory: {
+    ...model.directory,
+    records:
+      model.directory.records?.map((person) =>
+        person.id === profile.id ? { ...person, ...profile } : person,
+      ) ?? null,
+    listRequest: model.directory.records ? null : model.directory.listRequest,
+  },
+});
+
+const editSelfName = (
+  model: Model,
+  message: Name.Message,
+): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
+  const { selfEditor } = model;
+  const { draft, snapshot, commands, signedOut } = Name.update(
+    selfEditor.draft,
+    message,
+    Name.account,
+    model.self,
+    selfEditor.saving !== null,
+  );
+  const next =
+    snapshot && "photo" in snapshot ? withSelfProfile(model, snapshot) : model;
+  return {
+    model: {
+      ...next,
+      selfRequest: draft?.flight ? null : next.selfRequest,
+      selfEditor: { ...selfEditor, draft },
+    },
+    commands: Command.mapMessages(commands ?? [], toNameMessage),
+    ...(signedOut ? { outMessage: OutMessage.SelfSessionExpired() } : {}),
+  };
+};
+
+const finishPictureSave = (model: Model) =>
+  model.selfEditor.draft?.timer === null
+    ? editSelfName(model, Name.Message.Flush())
+    : { model };
+
 const startSelfSave = (
   model: Model,
   change: typeof ProfileChange.Type,
 ): Update.Return<Model, Message> => {
-  if (!model.self || model.selfEditor.saving) return { model };
+  if (!model.self || model.selfEditor.saving || model.selfEditor.draft?.flight)
+    return { model };
   const request = crypto.randomUUID();
-  const field = change._tag === "Name" ? "name" : "picture";
   return {
     model: {
       ...model,
-      selfEditor: {
-        ...model.selfEditor,
-        saving: { request, field } as const,
-        error: null,
-      },
+      selfRequest: null,
+      selfEditor: { ...model.selfEditor, saving: request, error: null },
     },
     commands: [saveSelf({ request, profile: model.self, change })],
   };
@@ -953,50 +995,31 @@ export const update = (
           ? { model }
           : foldFolderSheet(model, message),
       RequestedSelf: () => {
-        if (model.selfRequest || model.selfEditor.saving) return { model };
+        if (
+          model.selfRequest ||
+          model.selfEditor.saving ||
+          model.selfEditor.draft?.flight
+        )
+          return { model };
         const request = crypto.randomUUID();
         return {
           model: { ...model, selfRequest: request },
           commands: [LoadSelf({ request })],
         };
       },
-      LeftSelfEditor: () => ({
-        model: {
-          ...model,
-          selfEditor: { ...initialSelfEditor, saving: model.selfEditor.saving },
-        },
-      }),
-      EditedSelfName: ({ name }) => ({
-        model: {
-          ...model,
-          selfEditor: {
-            ...model.selfEditor,
-            draft: name,
-            error:
-              model.selfEditor.error?.field === "name"
-                ? null
-                : model.selfEditor.error,
+      LeftSelfEditor: () =>
+        editSelfName(
+          {
+            ...model,
+            selfEditor: {
+              ...model.selfEditor,
+              menu: initialSelfEditor.menu,
+              error: null,
+            },
           },
-        },
-      }),
-      DiscardedSelfName: () => ({
-        model: {
-          ...model,
-          selfEditor: {
-            ...model.selfEditor,
-            draft: null,
-            error:
-              model.selfEditor.error?.field === "name"
-                ? null
-                : model.selfEditor.error,
-          },
-        },
-      }),
-      SubmittedSelfName: () =>
-        model.selfEditor.draft !== null &&
-        model.selfEditor.draft !== model.self?.name
-          ? startSelfSave(model, { _tag: "Name", name: model.selfEditor.draft })
-          : { model },
+          Name.Message.Flush(),
+        ),
+      GotNameMessage: ({ message }) => editSelfName(model, message),
       RequestedSelfPicturePicker: () => ({
         model,
         commands: [openPicturePicker({})],
@@ -1008,32 +1031,29 @@ export const update = (
           ? { model: { ...model, selfRequest: null, self: profile } }
           : { model },
       SavedSelf: ({ request, profile }) => {
-        const { saving } = model.selfEditor;
-        if (request !== saving?.request) return { model };
-        return {
-          model: {
-            ...model,
-            self: profile,
-            selfRequest: null,
-            selfEditor: {
-              ...model.selfEditor,
-              saving: null,
-              draft: saving.field === "name" ? null : model.selfEditor.draft,
-            },
-            directory: {
-              ...directory,
-              records:
-                directory.records?.map((person) =>
-                  person.id === profile.id ? { ...person, ...profile } : person,
-                ) ?? null,
-              listRequest: directory.records ? null : directory.listRequest,
-            },
+        const { saving, draft } = model.selfEditor;
+        if (request !== saving) return { model };
+        const result = finishPictureSave({
+          ...withSelfProfile(model, profile),
+          selfEditor: {
+            ...model.selfEditor,
+            saving: null,
+            draft:
+              draft &&
+              !draft.recovery &&
+              draft.base.revision === model.self?.revision
+                ? {
+                    ...draft,
+                    base: { name: profile.name, revision: profile.revision },
+                  }
+                : draft,
           },
+        });
+        return {
+          model: result.model,
           commands: [
-            restoreSelfEditorFocus({
-              id:
-                saving.field === "name" ? displayNameInputId : pictureTriggerId,
-            }),
+            ...(result.commands ?? []),
+            restoreSelfEditorFocus({ id: pictureTriggerId }),
           ],
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(profile.id),
@@ -1201,17 +1221,11 @@ export const update = (
         };
       },
       Failed: ({ request, error }) => {
-        if (request === model.selfEditor.saving?.request)
-          return {
-            model: {
-              ...model,
-              selfEditor: {
-                ...model.selfEditor,
-                saving: null,
-                error: { field: model.selfEditor.saving.field, message: error },
-              },
-            },
-          };
+        if (request === model.selfEditor.saving)
+          return finishPictureSave({
+            ...model,
+            selfEditor: { ...model.selfEditor, saving: null, error },
+          });
         if (request === directory.editRequest) {
           const target = directory.editTarget;
           const visible =
@@ -1697,16 +1711,10 @@ export const selfEditorView = <Parent>(
     self,
     selfEditor: { draft, menu, saving, error },
   } = model;
-  const name = draft ?? self?.name ?? "";
-  const dirty = self !== null && name !== self.name;
-  const busy = saving !== null;
+  const busy = saving !== null || Boolean(draft?.flight);
   const avatar = selfProfileAvatar(h, self, address, {
     imageMounted: emit(Message.Mounted()),
   });
-  const fieldError = (field: typeof ProfileField.Type) =>
-    error?.field === field
-      ? [h.p([h.Class("account-hint"), h.Role("alert")], [error.message])]
-      : [];
   return {
     picture: [
       h.div(
@@ -1768,7 +1776,7 @@ export const selfEditorView = <Parent>(
           ]),
         ],
       ),
-      ...(saving?.field === "picture"
+      ...(saving
         ? [
             h.p(
               [h.Class("account-hint"), h.Role("status")],
@@ -1776,49 +1784,22 @@ export const selfEditorView = <Parent>(
             ),
           ]
         : []),
-      ...fieldError("picture"),
+      ...(error
+        ? [h.p([h.Class("account-hint"), h.Role("alert")], [error])]
+        : []),
     ],
     name: [
-      h.form(
-        [
-          h.Class("account-name-form"),
-          h.OnSubmit(emit(Message.SubmittedSelfName())),
-        ],
-        [
-          input(
-            [
-              h.Id(displayNameInputId),
-              h.Autocomplete("name"),
-              h.Value(name),
-              h.Maxlength(personNameLimit),
-              h.Disabled(!self),
-              h.Readonly(saving?.field === "name"),
-              h.OnInput((name) => emit(Message.EditedSelfName({ name }))),
-              h.OnKeyDownPreventDefault((key) =>
-                key === "Escape" &&
-                (dirty || error?.field === "name") &&
-                saving?.field !== "name"
-                  ? Option.some(emit(Message.DiscardedSelfName()))
-                  : Option.none(),
-              ),
-            ],
-            h,
-          ),
-          ...(dirty
-            ? [
-                button(
-                  {
-                    type: "submit",
-                    size: "sm",
-                    disabled: busy,
-                    focusableWhenDisabled: true,
-                    children: [saving?.field === "name" ? "Saving…" : "Save"],
-                  },
-                  h,
-                ),
-              ]
-            : []),
-        ],
+      nameView(
+        Name.account,
+        {
+          id: displayNameInputId,
+          draft,
+          name: self?.name ?? "",
+          disabled: !self,
+          blocked: saving !== null,
+        },
+        h,
+        (message) => emit(toNameMessage(message)),
       ),
       ...(!self && !model.selfRequest
         ? [
@@ -1833,7 +1814,6 @@ export const selfEditorView = <Parent>(
             ),
           ]
         : []),
-      ...fieldError("name"),
     ],
   };
 };

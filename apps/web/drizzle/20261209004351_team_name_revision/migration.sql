@@ -1,0 +1,1 @@
+ALTER TABLE `teams` ADD `name_revision` integer DEFAULT 0 NOT NULL;

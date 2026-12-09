@@ -122,6 +122,7 @@ it("lets only the team owner add an active account and atomically activates pend
   expect(await list(member)).toEqual({ teams: [membership], invitations: [] });
   expect(await detail(member)).toEqual({
     ...membership,
+    revision: 0,
     members: [],
     invitations: [],
   });
@@ -199,7 +200,12 @@ it("lets a regular team owner rename a team without changing its memberships or 
   const [pendingInvitation] = (await list(invitee.session)).invitations;
   expect(pendingInvitation).toMatchObject({ name: "Original" });
 
-  const rename = (name: string, cookie: string, requestOrigin = origin) =>
+  const rename = (
+    name: string,
+    cookie: string,
+    requestOrigin = origin,
+    revision = 0,
+  ) =>
     request(path, {
       method: "PATCH",
       headers: {
@@ -208,7 +214,7 @@ it("lets a regular team owner rename a team without changing its memberships or 
         "content-type": "application/json",
         "x-effect-auth-csrf": "1",
       },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, revision }),
     });
   for (const session of [invitee.session, admin]) {
     const detail = await call(path, undefined, session);
@@ -233,7 +239,17 @@ it("lets a regular team owner rename a team without changing its memberships or 
   }
   expect((await list(owner.session)).teams).toEqual([team]);
 
-  expect((await rename("  Renamed team  ", owner.session)).status).toBe(204);
+  const response = await rename("  Renamed team  ", owner.session);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ name: "Renamed team", revision: 1 });
+  expect((await rename("Stale name", owner.session)).status).toBe(409);
+  expect((await rename("Original", owner.session, origin, 1)).status).toBe(200);
+  expect((await rename("Stale after reverting", owner.session)).status).toBe(
+    409,
+  );
+  expect((await rename("Renamed team", owner.session, origin, 2)).status).toBe(
+    200,
+  );
   const renamedTeam = { ...team, name: "Renamed team" };
   const renamedMembership = { ...renamedTeam, role: "member" };
   expect((await list(owner.session)).teams).toEqual([renamedTeam]);
@@ -241,6 +257,7 @@ it("lets a regular team owner rename a team without changing its memberships or 
     await (await call(path, undefined, owner.session)).json(),
   ).toMatchObject({
     ...renamedTeam,
+    revision: 3,
     members: [
       { email: owner.email, role: "owner" },
       { email: member.email, role: "member" },

@@ -173,7 +173,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       ($direct, 1, $peer, 'r3', 'Remove both sides', 1), ($direct, 2, $member, 'r4', 'Remove', 2),
       ($unrelated, 1, 'owner', 'r5', 'Keep unrelated', 1)`);
     seed(
-      "INSERT INTO teams VALUES ('shared-team', 'Shared', $member), ('private-team', 'Private', $member)",
+      "INSERT INTO teams (id, name, owner_id) VALUES ('shared-team', 'Shared', $member), ('private-team', 'Private', $member)",
     );
     seed(
       "INSERT INTO team_memberships VALUES ('shared-team', $peer, 'accepted', 1), ('private-team', $peer, 'pending', NULL)",

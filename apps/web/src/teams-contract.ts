@@ -15,13 +15,20 @@ export const teamMemberApi = (teamId: string, accountId: string) =>
 
 export const TeamId = Schema.String.check(Schema.isUUID(4));
 export const teamNameLimit = 100;
-const TeamNameInput = Schema.Struct({
-  name: Schema.Trim.pipe(
-    Schema.check(Schema.isMinLength(1), Schema.isMaxLength(teamNameLimit)),
-  ),
+export const TeamNameInput = Schema.Trim.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(teamNameLimit),
+);
+const TeamNameRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const CreateTeam = Schema.Struct({ name: TeamNameInput });
+export const RenameTeam = Schema.Struct({
+  name: TeamNameInput,
+  revision: TeamNameRevision,
 });
-export const CreateTeam = TeamNameInput;
-export const RenameTeam = TeamNameInput;
+export const TeamName = Schema.Struct({
+  name: Schema.String,
+  revision: TeamNameRevision,
+});
 export const InviteTeamMember = InviteAccount;
 export const AddTeamMember = RequestPasswordReset;
 export const teamInviteRecipientUnavailable =
@@ -38,6 +45,7 @@ export const TeamList = Schema.Struct({
 });
 export const TeamDetail = Schema.Struct({
   ...Team.fields,
+  revision: TeamNameRevision,
   members: Schema.Array(
     Schema.Struct({
       accountId: Schema.String,

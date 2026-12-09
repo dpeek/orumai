@@ -99,7 +99,9 @@ export const PersonMatch = Schema.Struct({
 });
 export type PersonMatch = typeof PersonMatch.Type;
 
-const ProfileName = Schema.Trim.check(Schema.isMaxLength(personNameLimit));
+export const ProfileName = Schema.Trim.check(
+  Schema.isMaxLength(personNameLimit),
+);
 const ProfilePhoto = Schema.optionalKey(
   Schema.NullOr(
     Schema.String.check(

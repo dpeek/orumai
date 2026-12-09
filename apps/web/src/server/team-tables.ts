@@ -12,6 +12,7 @@ export const teams = sqliteTable(
   {
     id: text().primaryKey().notNull(),
     name: text().notNull(),
+    nameRevision: integer("name_revision").notNull().default(0),
     ownerId: text("owner_id")
       .notNull()
       .references(() => accounts.id),
