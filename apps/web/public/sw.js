@@ -1,9 +1,29 @@
-const offlineCache = "oneapp-offline-v1";
+const offlineVersion = "dev";
+const calendarShell = null;
+const shellAssets = [];
+const offlineCache = `oneapp-offline-${offlineVersion}`;
+const calendarPath = "/app/calendar";
+// Keep the event and occurrence formats in sync with calendar-contract.ts.
+const calendarEventPath =
+  /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}(?:\/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z?)?)?$/u;
+const calendarListPath =
+  /^\/app\/calendar(?:\/(?:default|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}))?$/u;
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(offlineCache)
-      .then((cache) => cache.addAll(["/offline.html"]))
+      .then((cache) =>
+        cache.addAll(
+          ["/offline.html", ...shellAssets].map(
+            (path) =>
+              new Request(new URL(path, self.location.origin).href, {
+                credentials: "omit",
+                cache: "reload",
+              }),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -18,28 +38,33 @@ self.addEventListener("activate", (event) => {
   );
 });
 self.addEventListener("fetch", (event) => {
-  if (
-    event.request.mode !== "navigate" ||
-    event.request.method !== "GET" ||
-    new URL(event.request.url).origin !== self.location.origin
-  )
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.origin !== self.location.origin)
     return;
-  // Never store the app, mail, attachments or authenticated API responses.
-  event.respondWith(
-    fetch(event.request).catch(
-      async () =>
-        (await caches.match("/offline.html")) ??
-        new Response("You’re offline. Connect and reload to open Orumai.", {
-          status: 503,
-          headers: { "content-type": "text/plain" },
-        }),
-    ),
-  );
+  const pathname = url.pathname.replace(/\/$/u, "");
+  const isCalendar =
+    calendarListPath.test(pathname) || calendarEventPath.test(pathname);
+  const match = (path) => caches.match(path, { cacheName: offlineCache });
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request).catch(
+        async () =>
+          (calendarShell && isCalendar
+            ? await match(calendarShell)
+            : undefined) ??
+          (await match("/offline.html")) ??
+          new Response("You’re offline. Connect and reload to open Orumai.", {
+            status: 503,
+            headers: { "content-type": "text/plain" },
+          }),
+      ),
+    );
+  } else if (!url.search && shellAssets.includes(url.pathname)) {
+    event.respondWith(
+      match(url.pathname).then((asset) => asset ?? fetch(event.request)),
+    );
+  }
 });
-const calendarPath = "/app/calendar";
-// Keep the event and occurrence formats in sync with calendar-contract.ts.
-const calendarEventPath =
-  /^\/app\/calendar\/event\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}(?:\/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z?)?)?$/u;
 const destination = (value, calendar) => {
   const origin = self.location.origin;
   try {

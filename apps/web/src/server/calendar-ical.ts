@@ -1392,3 +1392,73 @@ export const calendarOccurrences = (
   }
   return { events, incomplete: true };
 };
+
+// Rank the series by an actual occurrence at the checkpoint, including moved
+// instances whose recurrence ID is outside the upcoming window.
+export const calendarReplicaPriority = (
+  ics: string,
+  at: number,
+  timeZone: string,
+): { phase: 0 | 1; time: number } => {
+  const { master, exceptions, recurring } = seriesFor(
+    withTimeZones(parseCalendar(ics)),
+  );
+  const event = new ICAL.Event(master, { exceptions: [] });
+  if (cancelled(master)) return { phase: 1, time: 0 };
+  const millis = (date: ICAL.Time) =>
+    date.isDate
+      ? calendarDate(date.toString()).toZonedDateTime(timeZone)
+          .epochMilliseconds
+      : instantFor(date, timeZone).epochMilliseconds;
+  const endMillis = (end: string) =>
+    end.length === 10
+      ? calendarDate(end).toZonedDateTime(timeZone).epochMilliseconds
+      : Date.parse(end);
+  let upcoming = Infinity;
+  let latest = -Infinity;
+  const track = (start: ICAL.Time, end: number) => {
+    const time = millis(start);
+    if (time >= at || end > at)
+      upcoming = Math.min(upcoming, Math.max(at, time));
+    else latest = Math.max(latest, time);
+    return time >= at;
+  };
+  if (!recurring) {
+    track(event.startDate, millis(event.endDate));
+  } else {
+    const overrides = recurrenceOverrides(exceptions);
+    for (const item of overrides.values())
+      if (!cancelled(item.component))
+        track(item.startDate, millis(item.endDate));
+    const excluded = new Set(recurrenceExclusions(event).map(occurrenceKey));
+    const endOf = recurrenceEnd(event, timeZone);
+    const include = (time: ICAL.Time) => {
+      const key = occurrenceKey(time);
+      return !overrides.has(key) && !excluded.has(key);
+    };
+    const first = event.startDate;
+    if (include(first)) track(first, endMillis(endOf(first)));
+    const duration = millis(event.endDate) - millis(first);
+    const until = event.component.getFirstPropertyValue("rrule");
+    const anchor =
+      until instanceof ICAL.Recur && until.until
+        ? Math.min(at, millis(until.until))
+        : at;
+    const iterate = (iterator: ReturnType<ICAL.Event["iterator"]>) => {
+      let found = false;
+      for (let count = 0; count < recurrenceExpansionLimit; count++) {
+        const time = iterator.next();
+        if (!time) break;
+        if (!include(time)) continue;
+        found = true;
+        if (track(time, endMillis(endOf(time)))) break;
+      }
+      return found;
+    };
+    if (!iterate(recurrenceIterator(event, anchor - duration)))
+      iterate(event.iterator());
+  }
+  return upcoming < Infinity
+    ? { phase: 0, time: upcoming }
+    : { phase: 1, time: latest > -Infinity ? -latest : 0 };
+};

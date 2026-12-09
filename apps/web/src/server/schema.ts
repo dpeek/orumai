@@ -76,6 +76,8 @@ export {
   calendarInvitations,
   calendarMovedUids,
   calendarPushOutbox,
+  calendarReplicaClocks,
+  calendarReplicaChanges,
 } from "./calendar-tables.ts";
 export { items, itemTags, tags } from "./item-tables.ts";
 export {

@@ -29,6 +29,7 @@ import { defaultEnglishLocale } from "foldkit/calendar";
 import { focus } from "foldkit/dom";
 import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { CalendarCoverage, readCalendarWeek } from "./calendar-cache.ts";
 import {
   calendarApi,
   CalendarColor,
@@ -134,7 +135,10 @@ const SelectedEvent = Schema.Struct({
   event: CalendarOccurrence,
 });
 
+export const Coverage = Schema.Literals(CalendarCoverage);
 export const Model = Schema.Struct({
+  offlineAccount: Schema.NullOr(Schema.String),
+  coverage: Schema.NullOr(Coverage),
   date: Schema.String,
   now: Schema.Int,
   view: ScheduleView,
@@ -203,6 +207,8 @@ export const initial = (): Model => {
     });
   return {
     date: date.toString(),
+    offlineAccount: null,
+    coverage: null,
     now: now.epochMilliseconds,
     view: globalThis.matchMedia?.(workspaceDrawerMedia).matches
       ? "day"
@@ -297,6 +303,7 @@ export const Message = defineMessageUnion({
   Loaded: {
     request: Schema.String,
     week: CalendarWeek,
+    coverage: Schema.optionalKey(Coverage),
     target: Schema.optionalKey(CalendarEventTarget),
   },
   Previewed: { request: Schema.String, preview: ImportState },
@@ -310,11 +317,13 @@ export const Message = defineMessageUnion({
   CalendarSaved: { request: Schema.String, calendar: CalendarSummary },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
+  OfflineAccessExpired: { request: Schema.String },
   Focused: {},
 });
 type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   SessionExpired: {},
+  OfflineAccessExpired: {},
   OpenCalendar: { id: Schema.NullOr(CalendarId) },
 });
 export type OutMessage = typeof OutMessage.Type;
@@ -380,11 +389,32 @@ const LoadWeek = Command.define("LoadCalendarWeek", {
     id: Schema.String,
     start: Schema.String,
     zone: Schema.String,
+    offlineAccount: Schema.NullOr(Schema.String),
     target: Schema.optionalKey(CalendarEventTarget),
   },
-  messages: [Message.Loaded, Message.SessionExpired, Message.Failed],
-  execute: ({ id, start, zone, target }) =>
+  messages: [
+    Message.Loaded,
+    Message.SessionExpired,
+    Message.OfflineAccessExpired,
+    Message.Failed,
+  ],
+  execute: ({ id, start, zone, target, offlineAccount }) =>
     run(id, async (signal) => {
+      if (offlineAccount) {
+        const local = await readCalendarWeek(
+          offlineAccount,
+          start,
+          zone,
+          target,
+        );
+        return local
+          ? Message.Loaded({
+              request: id,
+              ...local,
+              ...(target ? { target } : {}),
+            })
+          : Message.OfflineAccessExpired({ request: id });
+      }
       const query = new URLSearchParams({ start, timeZone: zone });
       if (target) query.set("eventId", target.eventId);
       if (target?.occurrence) query.set("occurrence", target.occurrence);
@@ -756,6 +786,7 @@ const load = (
         id,
         start: weekStart(model.date),
         zone: model.zone,
+        offlineAccount: model.offlineAccount,
         ...(target ? { target } : {}),
       }),
     ],
@@ -1460,7 +1491,7 @@ export const update = (
         !model.preview || busy(model)
           ? { model }
           : beginImport(model, model.preview.ics),
-      Loaded: ({ request, week, target }) => {
+      Loaded: ({ request, week, target, coverage }) => {
         if (request !== model.request?.id) return { model };
         const { focusedDate } = week;
         const event =
@@ -1487,6 +1518,7 @@ export const update = (
           model: {
             ...model,
             week,
+            coverage: coverage ?? model.coverage,
             calendars: week.calendars,
             request: null,
             eventUnavailable,
@@ -1594,6 +1626,10 @@ export const update = (
           ? { model: { ...model, request: null, deleteError: error } }
           : { model: { ...model, request: null, error } };
       },
+      OfflineAccessExpired: ({ request }) =>
+        request === model.request?.id
+          ? { model, outMessage: OutMessage.OfflineAccessExpired() }
+          : { model },
       SessionExpired: ({ request }) =>
         request !== model.request?.id
           ? { model }
@@ -1643,36 +1679,40 @@ const calendarOptions = (model: Model) =>
 const allCalendars = "All calendars";
 
 const newCalendarButton = (model: Model, surface: typeof Surface.Type, h: H) =>
-  button(
-    {
-      variant: "ghost",
-      size: "icon-sm",
-      ariaLabel: "New calendar",
-      dialogId: formDialogId,
-      attributes: [
-        h.Title("New calendar"),
-        ...(surface === "sidebar" ? [h.Id(newCalendarId)] : []),
-      ],
-      disabled: workspaceBusy(model),
-      onClick: Message.NewCalendar({ surface }),
-      children: [plusIcon(h, "16")],
-    },
-    h,
-  );
+  model.offlineAccount
+    ? h.empty
+    : button(
+        {
+          variant: "ghost",
+          size: "icon-sm",
+          ariaLabel: "New calendar",
+          dialogId: formDialogId,
+          attributes: [
+            h.Title("New calendar"),
+            ...(surface === "sidebar" ? [h.Id(newCalendarId)] : []),
+          ],
+          disabled: workspaceBusy(model),
+          onClick: Message.NewCalendar({ surface }),
+          children: [plusIcon(h, "16")],
+        },
+        h,
+      );
 
 const subscribeButton = (model: Model, surface: typeof Surface.Type, h: H) =>
-  button(
-    {
-      variant: "ghost",
-      size: "sm",
-      dialogId: formDialogId,
-      disabled: workspaceBusy(model),
-      attributes: surface === "sidebar" ? [h.Id(subscribeId)] : [],
-      onClick: Message.NewSubscription({ surface }),
-      children: ["Subscribe by URL"],
-    },
-    h,
-  );
+  model.offlineAccount
+    ? h.empty
+    : button(
+        {
+          variant: "ghost",
+          size: "sm",
+          dialogId: formDialogId,
+          disabled: workspaceBusy(model),
+          attributes: surface === "sidebar" ? [h.Id(subscribeId)] : [],
+          onClick: Message.NewSubscription({ surface }),
+          children: ["Subscribe by URL"],
+        },
+        h,
+      );
 
 const subscriptionStatus = (
   subscription: NonNullable<typeof CalendarSummary.Type.subscription>,
@@ -1741,53 +1781,55 @@ const calendarNavigation = (
               [h.Class(sidebarClassNames.rowWithAction)],
               [
                 navigationLink(calendar.id, calendar.name, calendar.color),
-                menu.view(
-                  {
-                    model: menuModel(model, target),
-                    label: `Actions for ${calendar.name}`,
-                    trigger: ellipsisIcon(h),
-                    disabled: workspaceBusy(model),
-                    toParentMessage: (message) =>
-                      Message.GotMenuMessage({ target, message }),
-                    items: [
-                      ...(calendar.subscription
-                        ? []
-                        : [
-                            {
-                              action: "edit" as const,
-                              label: "Edit",
-                              icon: outlineIcon(h, [
-                                "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                              ]),
-                            },
-                            {
-                              action: "import" as const,
-                              label: "Import",
-                              icon: outlineIcon(h, [
-                                "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
-                              ]),
-                            },
-                          ]),
+                model.offlineAccount
+                  ? h.empty
+                  : menu.view(
                       {
-                        action: "export",
-                        label: "Export",
-                        icon: outlineIcon(h, [
-                          "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
-                        ]),
+                        model: menuModel(model, target),
+                        label: `Actions for ${calendar.name}`,
+                        trigger: ellipsisIcon(h),
+                        disabled: workspaceBusy(model),
+                        toParentMessage: (message) =>
+                          Message.GotMenuMessage({ target, message }),
+                        items: [
+                          ...(calendar.subscription
+                            ? []
+                            : [
+                                {
+                                  action: "edit" as const,
+                                  label: "Edit",
+                                  icon: outlineIcon(h, [
+                                    "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
+                                  ]),
+                                },
+                                {
+                                  action: "import" as const,
+                                  label: "Import",
+                                  icon: outlineIcon(h, [
+                                    "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
+                                  ]),
+                                },
+                              ]),
+                          {
+                            action: "export",
+                            label: "Export",
+                            icon: outlineIcon(h, [
+                              "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
+                            ]),
+                          },
+                          ...(calendar.subscription
+                            ? [
+                                {
+                                  action: "unsubscribe" as const,
+                                  label: "Unsubscribe",
+                                  icon: outlineIcon(h, ["M5 12h14"]),
+                                },
+                              ]
+                            : []),
+                        ],
                       },
-                      ...(calendar.subscription
-                        ? [
-                            {
-                              action: "unsubscribe" as const,
-                              label: "Unsubscribe",
-                              icon: outlineIcon(h, ["M5 12h14"]),
-                            },
-                          ]
-                        : []),
-                    ],
-                  },
-                  h,
-                ),
+                      h,
+                    ),
               ],
             ),
             ...(calendar.subscription
@@ -2324,7 +2366,7 @@ const detailsView = (
       h.div(
         [h.Class("calendar-actions")],
         [
-          ...(event.draft
+          ...(!model.offlineAccount && event.draft
             ? [
                 button(
                   {
@@ -2339,7 +2381,7 @@ const detailsView = (
                 ),
               ]
             : []),
-          ...(event.series
+          ...(!model.offlineAccount && event.series
             ? [
                 button(
                   {
@@ -2354,7 +2396,7 @@ const detailsView = (
                 ),
               ]
             : []),
-          ...(canDeleteEvent(event)
+          ...(!model.offlineAccount && canDeleteEvent(event)
             ? [
                 button(
                   {
@@ -2368,7 +2410,7 @@ const detailsView = (
                   },
                   h,
                 ),
-                ...(event.series
+                ...(!model.offlineAccount && event.series
                   ? [
                       button(
                         {
@@ -2709,7 +2751,8 @@ const schedule = (
   );
   const disabled = workspaceBusy(model);
   const canCreate =
-    !model.visible || !calendarFor(model, model.visible)?.subscription;
+    !model.offlineAccount &&
+    (!model.visible || !calendarFor(model, model.visible)?.subscription);
 
   const eventButton = (
     day: string,
@@ -3061,7 +3104,30 @@ export const view = Submodel.defineView(function calendarView(
         },
         h,
       ),
-      ...(missing ? [h.p([h.Role("alert")], ["Calendar not found."])] : []),
+      ...(model.offlineAccount
+        ? [h.p([h.Role("status")], ["Offline · Read-only"])]
+        : []),
+      ...(model.coverage
+        ? [
+            h.p(
+              [h.Role("status")],
+              [
+                model.coverage === "complete"
+                  ? "Calendar is downloaded"
+                  : model.offlineAccount
+                    ? model.coverage === "history"
+                      ? "Calendar history download paused"
+                      : "Calendar download paused"
+                    : model.coverage === "history"
+                      ? "Downloading Calendar history…"
+                      : "Downloading upcoming events…",
+              ],
+            ),
+          ]
+        : []),
+      ...(missing && (!model.offlineAccount || model.coverage === "complete")
+        ? [h.p([h.Role("alert")], ["Calendar not found."])]
+        : []),
       ...(selectedCalendar?.subscription
         ? [
             h.p(

@@ -152,3 +152,96 @@ export const CalendarWrite = Schema.Struct({
   repeat: Schema.optional(Schema.NullOr(CalendarRepeat)),
   occurrence: Schema.optional(CalendarOccurrenceKey),
 });
+
+export const calendarReplicaApi = `${calendarApi}/replica`;
+export const calendarReplicaAccountHeader = "x-orumai-calendar-account";
+export const calendarReplicaPageRecords = 24;
+export const calendarReplicaPageBytes = 192 * 1024;
+// Count Unicode code points, the same unit SQLite uses for TEXT substr().
+export const calendarReplicaFragment = 24 * 1024;
+
+export const CalendarReplicaRecord = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("calendar"),
+    calendar: CalendarSummary,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("event"),
+    id: CalendarEventId,
+    version: Schema.Natural,
+    calendarId: CalendarId,
+    revision: Schema.String,
+    remindAt: Schema.NullOr(Schema.Number),
+    seriesReminder: Schema.Int,
+    firstDay: Schema.NullOr(Schema.String),
+    lastDay: Schema.NullOr(Schema.String),
+    offset: Schema.Natural,
+    ics: Schema.String,
+    more: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("removed"),
+    resource: Schema.Literals(["calendar", "event"]),
+    id: CalendarId,
+  }),
+]);
+export type CalendarReplicaRecord = typeof CalendarReplicaRecord.Type;
+
+export const CalendarReplicaRank = Schema.Struct({
+  id: CalendarEventId,
+  phase: Schema.Literals([0, 1]),
+  time: Schema.Int,
+});
+export type CalendarReplicaRank = typeof CalendarReplicaRank.Type;
+
+export const CalendarReplicaRequest = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("checkpoint") }),
+  Schema.Struct({
+    mode: Schema.Literal("rank"),
+    checkpoint: Schema.Natural,
+    at: Schema.Natural,
+    zone: text(100),
+    after: Schema.Union([Schema.Literal(""), CalendarEventId]),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("snapshot"),
+    checkpoint: Schema.Natural,
+    resource: Schema.Literals(["calendar", "event"]),
+    after: Schema.Union([Schema.Literal(""), CalendarId]),
+    ids: Schema.Array(CalendarEventId).check(
+      Schema.isMaxLength(calendarReplicaPageRecords),
+    ),
+    offset: Schema.Natural,
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("changes"),
+    checkpoint: Schema.Natural,
+    after: Schema.Natural,
+    offset: Schema.Natural,
+  }),
+]);
+export type CalendarReplicaRequest = typeof CalendarReplicaRequest.Type;
+
+export const CalendarReplicaPage = Schema.Union([
+  Schema.Struct({
+    mode: Schema.Literal("checkpoint"),
+    checkpoint: Schema.Natural,
+    at: Schema.Natural,
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("rank"),
+    ranks: Schema.Array(CalendarReplicaRank),
+    next: Schema.NullOr(CalendarEventId),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("snapshot"),
+    records: Schema.Array(CalendarReplicaRecord),
+    next: Schema.NullOr(CalendarId),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("changes"),
+    records: Schema.Array(CalendarReplicaRecord),
+    next: Schema.NullOr(Schema.Natural),
+  }),
+]);
+export type CalendarReplicaPage = typeof CalendarReplicaPage.Type;

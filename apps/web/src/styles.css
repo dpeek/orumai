@@ -90,6 +90,11 @@ dialog .notification-host {
   box-sizing: border-box;
 }
 
+.app-shell.offline-calendar-shell {
+  --nav-size: 0px;
+  --mobile-nav-clearance: 0px;
+}
+
 .status-bar-surface {
   position: fixed;
   inset: 0 0 auto;

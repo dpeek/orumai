@@ -44,6 +44,12 @@ const setup = () => {
     caches,
     fetch,
     URL,
+    Request: class {
+      constructor(
+        readonly url: string,
+        readonly init: RequestInit,
+      ) {}
+    },
     Response,
   });
   const dispatch = async (name: string, properties: object) => {
@@ -137,7 +143,12 @@ it("focuses a matching window and navigates an existing window to a different me
 it("caches only the static offline page and leaves mail API requests alone", async () => {
   const worker = setup();
   await worker.dispatch("install", {});
-  expect(worker.cache.addAll).toHaveBeenCalledWith(["/offline.html"]);
+  const [assets] = worker.cache.addAll.mock.calls[0] as unknown as [
+    { url: string; init: RequestInit }[],
+  ];
+  expect(
+    assets.map(({ url, init }) => ({ url, credentials: init.credentials })),
+  ).toEqual([{ url: `${origin}/offline.html`, credentials: "omit" }]);
   await worker.dispatch("activate", {});
   expect(worker.caches.delete).toHaveBeenCalledExactlyOnceWith(
     "oneapp-offline-old",
@@ -151,7 +162,9 @@ it("caches only the static offline page and leaves mail API requests alone", asy
     request: { mode: "navigate", method: "GET", url: href },
   });
   expect(await (response as Response).text()).toBe("offline");
-  expect(worker.caches.match).toHaveBeenCalledWith("/offline.html");
+  expect(worker.caches.match).toHaveBeenCalledWith("/offline.html", {
+    cacheName: "oneapp-offline-dev",
+  });
 });
 
 it.each([eventPath, `${eventPath}/2026-10-04T22:00:00Z`])(

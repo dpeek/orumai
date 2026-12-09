@@ -2,7 +2,7 @@ export const sessionChangeKey = "orumai-browser-session";
 
 export const readSessionChange = () => {
   try {
-    return localStorage.getItem(sessionChangeKey);
+    return localStorage.getItem(sessionChangeKey) ?? "0";
   } catch {
     return null;
   }
@@ -10,8 +10,10 @@ export const readSessionChange = () => {
 
 export const markBrowserSessionChanged = () => {
   try {
-    localStorage.setItem(sessionChangeKey, crypto.randomUUID());
+    const epoch = crypto.randomUUID();
+    localStorage.setItem(sessionChangeKey, epoch);
+    return epoch;
   } catch {
-    // Storage can be unavailable in this browser.
+    return null;
   }
 };

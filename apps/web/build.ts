@@ -1,6 +1,6 @@
 import { createStylexBunPlugin } from "@stylexjs/unplugin/bun";
 import { cp, rename, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stylexOptions } from "../../scripts/stylex-options.ts";
 
@@ -8,7 +8,7 @@ const output = new URL("./dist/", import.meta.url);
 const stylexCss = new URL("stylex.css", output);
 await rm(output, { recursive: true, force: true });
 await cp(new URL("./public/", import.meta.url), output, { recursive: true });
-await Bun.build({
+const web = await Bun.build({
   entrypoints: ["index.html", "connect.html"].map((file) =>
     fileURLToPath(new URL(file, import.meta.url)),
   ),
@@ -69,4 +69,37 @@ await Bun.write(
 await Bun.write(
   new URL("pdfjs-LICENSE.txt", output),
   Bun.file(fileURLToPath(import.meta.resolve("pdfjs-dist/LICENSE"))),
+);
+
+// The offline shell is the public app document and its content-addressed
+// assets. Keeping the list in the worker ties installation to this build.
+const shell = "/offline-calendar-shell.html";
+const shellHtml = await Bun.file(new URL("index.html", output)).text();
+await Bun.write(new URL(shell.slice(1), output), shellHtml);
+const offlineAssets = [
+  shell,
+  `/${stylexFileName}`,
+  "/manifest.webmanifest",
+  "/apple-touch-icon.png",
+  ...web.outputs
+    .filter((artifact) => !artifact.path.endsWith(".html"))
+    .map((artifact) => `/${relative(fileURLToPath(output), artifact.path)}`),
+].sort();
+const worker = new URL("sw.js", output);
+const workerSource = await Bun.file(worker).text();
+const version = Bun.hash(
+  JSON.stringify([workerSource, shellHtml, offlineAssets]),
+).toString(36);
+await Bun.write(
+  worker,
+  workerSource
+    .replace(
+      'const offlineVersion = "dev";',
+      `const offlineVersion = "${version}";`,
+    )
+    .replace("const calendarShell = null;", `const calendarShell = "${shell}";`)
+    .replace(
+      "const shellAssets = [];",
+      `const shellAssets = ${JSON.stringify(offlineAssets)};`,
+    ),
 );

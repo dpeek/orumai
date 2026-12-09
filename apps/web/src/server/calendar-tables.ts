@@ -7,7 +7,10 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import { defaultCalendarColor } from "../calendar-contract.ts";
+import {
+  defaultCalendarColor,
+  type CalendarSummary,
+} from "../calendar-contract.ts";
 import { accounts } from "./database.ts";
 import { pushSubscriptions } from "./push-tables.ts";
 
@@ -34,6 +37,36 @@ export const calendars = sqliteTable(
     index("calendar_feed_due").on(table.feedNextAt),
   ],
 );
+
+type CalendarSummary = typeof CalendarSummary.Type;
+export type CalendarSummaryRow = Pick<
+  CalendarSummary,
+  "id" | "name" | "color"
+> & {
+  read_only: number;
+  feed_updated_at: number | null;
+  feed_failures: number;
+};
+export const calendarSummary = ({
+  id,
+  name,
+  color,
+  read_only,
+  feed_updated_at,
+  feed_failures,
+}: CalendarSummaryRow): CalendarSummary => ({
+  id,
+  name,
+  color,
+  ...(read_only
+    ? {
+        subscription: {
+          lastUpdatedAt: feed_updated_at,
+          refreshFailed: feed_failures > 0,
+        },
+      }
+    : {}),
+});
 
 export const calendarEvents = sqliteTable(
   "calendar_events",
@@ -160,3 +193,28 @@ export const calendarRowChunks = (rows: readonly object[]) => {
   if (entries.length) chunks.push(`[${entries.join(",")}]`);
   return chunks;
 };
+
+// Each account has its own checkpoint. The change index keeps the newest
+// version of each resource, including tombstones for physically removed rows.
+export const calendarReplicaClocks = sqliteTable("calendar_replica_clocks", {
+  accountId: text("account_id")
+    .primaryKey()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  version: integer().notNull(),
+});
+
+export const calendarReplicaChanges = sqliteTable(
+  "calendar_replica_changes",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    resource: text().notNull(),
+    id: text().notNull(),
+    version: integer().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.accountId, table.resource, table.id] }),
+    index("calendar_replica_version").on(table.accountId, table.version),
+  ],
+);

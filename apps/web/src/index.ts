@@ -56,6 +56,11 @@ import {
 } from "./browser-session-change.ts";
 import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
+import {
+  calendarAccessDuration,
+  readCalendarAccess,
+} from "./calendar-cache.ts";
+import { calendarReplica } from "./calendar-replica.ts";
 import { calendarListPath } from "./calendar-contract.ts";
 import * as Chat from "./chat.ts";
 import {
@@ -162,6 +167,8 @@ const Model = Schema.Struct({
   account: Schema.NullOr(Account),
   appearance: AccountSettings.Appearance,
   sessionCheck: Schema.Literals(["checking", "failed", "resolved"]),
+  offlineUntil: Schema.NullOr(Schema.Number),
+  sessionRequest: Schema.NullOr(Schema.String),
   accountSettings: AccountSettings.Model,
   invitationSettings: InvitationSettings.Model,
   userSettings: UserSettings.Model,
@@ -203,7 +210,29 @@ const Message = defineMessageUnion({
   NavigationFinished: {},
   RequestedFolderSheetClose: {},
   RetriedSessionCheck: {},
-  SessionCheckFailed: {},
+  SessionCheckFailed: { request: Schema.String },
+  SessionChecked: {
+    request: Schema.String,
+    account: Schema.NullOr(Account),
+    searchReturn: Schema.optionalKey(Search.MailReturn),
+  },
+  OpenedOfflineCalendar: {
+    request: Schema.String,
+    accountId: Schema.String,
+    until: Schema.Number,
+  },
+  OfflineCalendarExpired: {},
+  LostCalendarConnection: {},
+  RestoredCalendarConnection: {},
+  RecheckOfflineCalendar: {},
+  CalendarReplicaCoverage: {
+    accountId: Schema.String,
+    coverage: Calendar.Coverage,
+  },
+  CalendarReplicaAccount: {
+    previous: Schema.String,
+    account: Schema.NullOr(Account),
+  },
   SubmittedSignIn: {},
   ClickedSignOut: {},
   BrowserSessionChanged: {},
@@ -654,12 +683,16 @@ const toCalendarMessage = (message: typeof Calendar.Message.Type) =>
 const foldCalendarFeature = Update.foldChild({
   update: Calendar.update,
   read: (model: Model) =>
-    model.account ? Option.some(model.calendar) : Option.none(),
+    model.account || model.calendar.offlineAccount
+      ? Option.some(model.calendar)
+      : Option.none(),
   write: (model, calendar) => ({ ...model, calendar }),
   toParentMessage: toCalendarMessage,
   foldOutMessage:
     (out: Calendar.OutMessage): Update.Step<Model, Message> =>
     (model) => {
+      if (out._tag === "OfflineAccessExpired")
+        return update(model, Message.OfflineCalendarExpired());
       if (out._tag === "SessionExpired")
         return update(model, Message.SessionDenied());
       return model.page === "calendar"
@@ -837,10 +870,8 @@ const foldLinks = (model: Model, message: Links.Message) =>
 const toFilesMessage = (message: Files.Message) =>
   Message.GotFilesMessage({ message });
 const fileUploadNotificationKey = "files-upload";
-const expireReplicaSession = (model: Model) => {
-  markBrowserSessionChanged();
-  return update(model, Message.SessionDenied());
-};
+const expireReplicaSession = (model: Model) =>
+  update(model, Message.SessionDenied());
 const foldFilesFeature = Update.foldChild({
   update: Files.update,
   read: (model: Model) =>
@@ -999,24 +1030,50 @@ const foldCreationMenu = Update.foldChild({
 });
 
 const LoadAccount = Command.define("LoadAccount", {
-  args: {},
-  messages: [Message.LoadedAccount, Message.SessionCheckFailed],
-  execute: () =>
+  args: { request: Schema.String, calendar: Schema.Boolean },
+  messages: [
+    Message.SessionChecked,
+    Message.SessionCheckFailed,
+    Message.OpenedOfflineCalendar,
+  ],
+  execute: ({ request, calendar }) =>
     checkBrowserSession.pipe(
       Effect.flatMap((account) =>
         Effect.try(Search.takeMailReturn).pipe(
           Effect.orElseSucceed(() => undefined),
           Effect.map((searchReturn) =>
-            Message.LoadedAccount({
+            Message.SessionChecked({
+              request,
               account,
               ...(searchReturn && { searchReturn }),
             }),
           ),
         ),
       ),
-      Effect.catch(() => Effect.succeed(Message.SessionCheckFailed())),
+      Effect.catch(() =>
+        Effect.promise(async () => {
+          const access = calendar
+            ? await readCalendarAccess().catch(() => null)
+            : null;
+          return access
+            ? Message.OpenedOfflineCalendar({
+                request,
+                accountId: access.accountId,
+                until: access.authorizedAt + calendarAccessDuration,
+              })
+            : Message.SessionCheckFailed({ request });
+        }),
+      ),
     ),
 });
+
+const loadAccount = (model: Model): Update.Return<Model, Message> => {
+  const request = crypto.randomUUID();
+  return {
+    model: { ...model, sessionRequest: request },
+    commands: [LoadAccount({ request, calendar: model.page === "calendar" })],
+  };
+};
 
 const ClearReplicaCaches = Command.define("ClearReplicaCaches", {
   args: {},
@@ -1126,6 +1183,86 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           Stream.filter((event) => event.key === sessionChangeKey),
           Stream.map(() => Message.BrowserSessionChanged()),
         ),
+    },
+  ),
+  calendarReplica: entry(
+    { accountId: Schema.NullOr(Schema.String), zone: Schema.String },
+    {
+      modelToDependencies: (model) => ({
+        accountId: model.account?.id ?? null,
+        zone: model.calendar.zone,
+      }),
+      dependenciesToStream: ({ accountId, zone }) =>
+        accountId
+          ? calendarReplica(accountId, zone).pipe(
+              Stream.map((change) =>
+                change.kind === "coverage"
+                  ? Message.CalendarReplicaCoverage({
+                      accountId,
+                      coverage: change.coverage,
+                    })
+                  : change.kind === "account"
+                    ? Message.CalendarReplicaAccount({
+                        previous: accountId,
+                        account: change.account,
+                      })
+                    : Message.LostCalendarConnection(),
+              ),
+            )
+          : Stream.empty,
+    },
+  ),
+  calendarConnection: entry(
+    {},
+    {
+      modelToDependencies: () => ({}),
+      dependenciesToStream: () =>
+        Stream.merge(
+          Stream.fromEventListener(window, "offline").pipe(
+            Stream.map(() => Message.LostCalendarConnection()),
+          ),
+          Stream.fromEventListener(window, "online").pipe(
+            Stream.map(() => Message.RestoredCalendarConnection()),
+          ),
+        ),
+    },
+  ),
+  offlineCalendarConnection: entry(
+    { enabled: Schema.Boolean },
+    {
+      modelToDependencies: (model) => ({
+        enabled:
+          model.page === "calendar" &&
+          !model.account &&
+          (model.offlineUntil !== null || model.sessionCheck === "failed"),
+      }),
+      dependenciesToStream: ({ enabled }) =>
+        enabled
+          ? Stream.merge(
+              Stream.fromEventListener(window, "focus"),
+              Stream.fromEventListener<PageTransitionEvent>(
+                window,
+                "pageshow",
+              ).pipe(Stream.filter((event) => event.persisted)),
+            ).pipe(
+              Stream.merge(Stream.tick("15 seconds").pipe(Stream.drop(1))),
+              Stream.map(() => Message.RecheckOfflineCalendar()),
+            )
+          : Stream.empty,
+    },
+  ),
+  calendarExpiry: entry(
+    { until: Schema.NullOr(Schema.Number) },
+    {
+      modelToDependencies: (model) => ({ until: model.offlineUntil }),
+      dependenciesToStream: ({ until }) =>
+        until === null
+          ? Stream.empty
+          : Stream.fromEffect(
+              Effect.sleep(Math.max(0, until - Date.now())).pipe(
+                Effect.as(Message.OfflineCalendarExpired()),
+              ),
+            ),
     },
   ),
   tasksIndex: entry(
@@ -1447,6 +1584,16 @@ const loadPage = (
   model: Model,
   previousPage?: Page,
 ): Update.Return<Model, Message> => {
+  if (model.calendar.offlineAccount) {
+    if (!model.calendarRoute) return { model };
+    return foldCalendar(
+      model,
+      Calendar.Message.Opened({
+        ...model.calendarRoute,
+        refresh: previousPage !== "calendar",
+      }),
+    );
+  }
   if (!model.account) return { model };
   const mailboxId = selectedMailbox();
   if (
@@ -1611,6 +1758,8 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     account: null,
     appearance: AccountSettings.initialAppearance,
     sessionCheck: "checking",
+    offlineUntil: null,
+    sessionRequest: null,
     accountSettings: AccountSettings.initial,
     invitationSettings: InvitationSettings.initial,
     userSettings: UserSettings.initial,
@@ -1641,7 +1790,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     pending: false,
     error: null,
   };
-  return { model, commands: [LoadAccount({})] };
+  return loadAccount(model);
 };
 
 const update = (
@@ -1691,6 +1840,11 @@ const update = (
     },
     ChangedUrl: ({ url }) => {
       const route = routeForUrl(url) ?? homeRoute;
+      if (model.calendar.offlineAccount && route.page !== "calendar")
+        return {
+          model,
+          commands: [Navigate({ href: Url.toString(url), mode: "load" })],
+        };
       if (sameWorkspaceRoute(route, model))
         return isLegacyAdminPath(url.pathname) ||
           (model.page === "mail" &&
@@ -1761,13 +1915,84 @@ const update = (
     GotNavigationMessage: ({ message }) => foldNavigation(model, message),
     NavigationFinished: () => ({ model }),
     RetriedSessionCheck: () =>
-      model.sessionCheck === "failed"
-        ? {
-            model: { ...model, sessionCheck: "checking" },
-            commands: [LoadAccount({})],
-          }
+      model.sessionRequest === null && model.sessionCheck === "failed"
+        ? loadAccount({ ...model, sessionCheck: "checking" })
         : { model },
-    SessionCheckFailed: () => ({ model: { ...model, sessionCheck: "failed" } }),
+    SessionCheckFailed: ({ request }) =>
+      model.sessionRequest !== request
+        ? { model }
+        : {
+            model:
+              model.offlineUntil !== null
+                ? { ...model, sessionRequest: null }
+                : {
+                    ...update(model, Message.LoadedAccount({ account: null }))
+                      .model,
+                    sessionCheck: "failed",
+                  },
+          },
+    SessionChecked: ({ request, account, searchReturn }) =>
+      model.sessionRequest !== request
+        ? { model }
+        : update(
+            model,
+            Message.LoadedAccount({
+              account,
+              ...(searchReturn && { searchReturn }),
+            }),
+          ),
+    OpenedOfflineCalendar: ({ request, accountId, until }) => {
+      if (request !== model.sessionRequest) return { model };
+      if (model.page !== "calendar" || Date.now() >= until)
+        return update(model, Message.SessionCheckFailed({ request }));
+      const reset = update(model, Message.LoadedAccount({ account: null }));
+      return loadPage({
+        ...reset.model,
+        offlineUntil: until,
+        calendar: {
+          ...reset.model.calendar,
+          offlineAccount: accountId,
+          date: model.calendar.date,
+        },
+      });
+    },
+    OfflineCalendarExpired: () =>
+      model.offlineUntil === null
+        ? { model }
+        : {
+            model: {
+              ...model,
+              calendar: Calendar.initial(),
+              offlineUntil: null,
+              sessionCheck: "failed",
+            },
+          },
+    LostCalendarConnection: () =>
+      model.page === "calendar" &&
+      model.account &&
+      model.sessionRequest === null
+        ? loadAccount(model)
+        : { model },
+    RecheckOfflineCalendar: () =>
+      model.offlineUntil !== null && Date.now() >= model.offlineUntil
+        ? update(model, Message.OfflineCalendarExpired())
+        : navigator.onLine
+          ? update(model, Message.RestoredCalendarConnection())
+          : { model },
+    RestoredCalendarConnection: () =>
+      model.page === "calendar" &&
+      !model.account &&
+      model.sessionRequest === null
+        ? loadAccount(model)
+        : { model },
+    CalendarReplicaCoverage: ({ accountId, coverage }) =>
+      model.account?.id === accountId
+        ? { model: { ...model, calendar: { ...model.calendar, coverage } } }
+        : { model },
+    CalendarReplicaAccount: ({ previous, account }) =>
+      previous === model.account?.id
+        ? update(model, Message.LoadedAccount({ account }))
+        : { model },
     SubmittedSignIn: () =>
       model.sessionCheck !== "resolved" || model.pending
         ? { model }
@@ -1784,12 +2009,11 @@ const update = (
           },
     BrowserSessionChanged: () => {
       const reset = update(model, Message.LoadedAccount({ account: null }));
-      return {
-        model: { ...reset.model, sessionCheck: "checking" },
-        commands: [...(reset.commands ?? []), LoadAccount({})],
-      };
+      return loadAccount({ ...reset.model, sessionCheck: "checking" });
     },
     SessionDenied: () => {
+      if (!model.account && !model.calendar.offlineAccount) return { model };
+      markBrowserSessionChanged();
       const reset = update(model, Message.LoadedAccount({ account: null }));
       return { model: reset.model, commands: [ClearReplicaCaches({})] };
     },
@@ -1802,6 +2026,8 @@ const update = (
         account,
         appearance: AccountSettings.initialAppearance,
         sessionCheck: "resolved",
+        offlineUntil: null,
+        sessionRequest: null,
         accountSettings: AccountSettings.initial,
         invitationSettings: InvitationSettings.initial,
         userSettings:
@@ -1827,7 +2053,9 @@ const update = (
         home: Home.initial,
         homeSelection: model.homeSelection,
         people: People.init(),
-        calendar: Calendar.initial(),
+        calendar: model.calendar.offlineAccount
+          ? { ...Calendar.initial(), date: model.calendar.date }
+          : Calendar.initial(),
         calendarRoute: model.calendarRoute,
         chat: Chat.initial,
         chatRoute: model.chatRoute,
@@ -2943,6 +3171,28 @@ const settingsView = (
 };
 
 const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
+  if (model.calendar.offlineAccount && model.page === "calendar") {
+    return {
+      title: `Calendar · ${appName}`,
+      body: h.div(
+        [h.Class("app-shell offline-calendar-shell")],
+        [
+          h.main(
+            [h.Class("page"), h.AriaLabel("Calendar")],
+            [
+              h.submodel({
+                slotId: "offline-calendar",
+                view: Calendar.view,
+                model: model.calendar,
+                viewInputs: { screenSwitcher: () => h.empty },
+                toParentMessage: toCalendarMessage,
+              }),
+            ],
+          ),
+        ],
+      ),
+    };
+  }
   if (model.sessionCheck === "checking") {
     return {
       title: appName,
@@ -2959,7 +3209,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         [h.Class("standalone")],
         [
           h.h1([], [appName]),
-          h.p([h.Role("alert")], ["Could not check your session."]),
+          h.p(
+            [h.Role("alert")],
+            [
+              model.page === "calendar"
+                ? "Reconnect to verify your session and open Calendar."
+                : "Could not check your session.",
+            ],
+          ),
           h.button(
             [h.Type("button"), h.OnClick(Message.RetriedSessionCheck())],
             ["Retry"],

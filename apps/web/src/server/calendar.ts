@@ -3,6 +3,9 @@ import { ByteSize, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   calendarApi,
+  calendarReplicaAccountHeader,
+  calendarReplicaApi,
+  CalendarReplicaRequest,
   calendarExportName,
   calendarImportLimit,
   calendarImportLimitLabel,
@@ -43,12 +46,18 @@ import {
   writeCalendarEvent,
   type CalendarEventRow,
 } from "./calendar-ical.ts";
-import { calendarEventDeletion, calendarRowChunks } from "./calendar-tables.ts";
+import {
+  calendarEventDeletion,
+  calendarRowChunks,
+  calendarSummary,
+  type CalendarSummaryRow,
+} from "./calendar-tables.ts";
 import { calendarFeedUrl } from "./calendar-feed-url.ts";
 import {
   refreshCalendarSubscription,
   type CalendarFeedEnv,
 } from "./calendar-subscriptions.ts";
+import { readCalendarReplicaPage } from "./calendar-replica.ts";
 import { pushConfiguration, type PushEnv } from "./push-delivery.ts";
 import { livePushSession } from "./push-store.ts";
 
@@ -60,6 +69,12 @@ const query = HttpServerRequest.schemaSearchParams(
     occurrence: Schema.optionalKey(CalendarOccurrenceKey),
   }),
 ).pipe(Effect.option);
+const replicaBody = HttpServerRequest.schemaBodyJson(
+  CalendarReplicaRequest,
+).pipe(
+  Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.kibibytes(4)),
+  Effect.option,
+);
 const deleteQuery = HttpServerRequest.schemaSearchParams(
   Schema.Struct({ occurrence: Schema.optionalKey(CalendarOccurrenceKey) }),
 ).pipe(Effect.option);
@@ -106,33 +121,8 @@ const nextSeriesRemindAt = (ics: string, enabled: boolean) => {
 };
 
 type CalendarSummary = typeof CalendarSummary.Type;
-type CalendarSummaryRow = Pick<CalendarSummary, "id" | "name" | "color"> & {
-  read_only: number;
-  feed_updated_at: number | null;
-  feed_failures: number;
-};
 const summaryFields = `id, name, color, feed_url IS NOT NULL AS read_only,
   feed_updated_at, feed_failures`;
-const calendarSummary = ({
-  id,
-  name,
-  color,
-  read_only,
-  feed_updated_at,
-  feed_failures,
-}: CalendarSummaryRow): CalendarSummary => ({
-  id,
-  name,
-  color,
-  ...(read_only
-    ? {
-        subscription: {
-          lastUpdatedAt: feed_updated_at,
-          refreshFailed: feed_failures > 0,
-        },
-      }
-    : {}),
-});
 const isCalendarId = Schema.is(CalendarId);
 const isCalendarColor = Schema.is(CalendarColor);
 const calendarName = (value: string) => {
@@ -311,12 +301,12 @@ export const importCalendar = async (
                SELECT 1 FROM calendar_moved_uids
                WHERE account_id = ?1 AND calendar_id = ?2 AND uid = input.value ->> '$.uid'
              )
-             ON CONFLICT (account_id, calendar_id, uid) DO NOTHING`,
+             ON CONFLICT (account_id, calendar_id, uid) DO NOTHING RETURNING id`,
           )
           .bind(account, calendarId, chunk),
       ),
     );
-    const imported = result.reduce((sum, item) => sum + item.meta.changes, 0);
+    const imported = result.reduce((sum, item) => sum + item.results.length, 0);
     return {
       total,
       available: imported,
@@ -488,6 +478,34 @@ export const calendarRoutes = (
     );
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "POST",
+      calendarReplicaApi,
+      handle(
+        Effect.gen(function* () {
+          const { subjectId } = yield* session;
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          if (request.headers[calendarReplicaAccountHeader] !== subjectId)
+            return yield* jsonError(409, "The Calendar account changed.");
+          const input = yield* replicaBody;
+          if (input._tag === "None")
+            return yield* jsonError(400, "Invalid Calendar replica request.");
+          if (input.value.mode === "rank") {
+            try {
+              calendarTimeZone(input.value.zone);
+            } catch {
+              return yield* jsonError(400, "Choose a valid time zone.");
+            }
+          }
+          const page = yield* Effect.tryPromise(async () => {
+            if (input.value.mode === "checkpoint")
+              await ensureDefaultCalendar(db, subjectId);
+            return readCalendarReplicaPage(db, subjectId, input.value);
+          });
+          return yield* json(page);
+        }),
+      ),
+    ),
     HttpRouter.add(
       "POST",
       `${calendarApi}/subscriptions/:id`,

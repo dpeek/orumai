@@ -4,7 +4,11 @@ import { Effect, Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
-import { markBrowserSessionChanged } from "./browser-session-change.ts";
+import { authorizeCalendar } from "./calendar-cache.ts";
+import {
+  markBrowserSessionChanged,
+  readSessionChange,
+} from "./browser-session-change.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
 
@@ -12,14 +16,30 @@ const publishSessionChange = Effect.sync(markBrowserSessionChanged);
 
 const AuthClient = Client.make(AuthApi, { baseUrl: window.location.origin });
 
-const fetchAccount = Effect.tryPromise(async () => {
-  const response = await fetch("/api/me", { cache: "no-store" });
-  if (response.status === 401) return null;
-  if (!response.ok) throw new Error("Account request failed");
-  return Schema.decodeUnknownSync(Account)(await response.json());
+export const revalidateBrowserSession = Effect.tryPromise(async (signal) => {
+  const epoch = readSessionChange();
+  const response = await fetch("/api/me", {
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+  });
+  const account =
+    response.status === 401 || response.status === 403
+      ? null
+      : response.ok
+        ? Schema.decodeUnknownSync(Account)(await response.json())
+        : undefined;
+  if (account === undefined || signal.aborted || epoch !== readSessionChange())
+    throw new Error("Account request failed");
+  const applied = await authorizeCalendar(
+    account?.id ?? null,
+    epoch,
+    Date.now(),
+  ).catch(() => epoch === readSessionChange());
+  if (!applied) throw new Error("Account request superseded");
+  return account;
 });
 
-export const checkBrowserSession = fetchAccount.pipe(
+export const checkBrowserSession = revalidateBrowserSession.pipe(
   Effect.tap((account) => clearReplicaCaches(account?.id)),
 );
 
@@ -46,11 +66,10 @@ export const signIn = Effect.gen(function* () {
           : "Could not sign in. Try again.",
       ),
     );
-  const account = yield* fetchAccount.pipe(
+  yield* publishSessionChange;
+  const account = yield* checkBrowserSession.pipe(
     Effect.mapError(() => "Could not sign in. Try again."),
   );
-  yield* publishSessionChange;
-  yield* clearReplicaCaches(account?.id);
   if (!account)
     return yield* Effect.fail("Could not start a session. Try again.");
   return account;
