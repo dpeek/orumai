@@ -5,8 +5,13 @@ import { fileURLToPath } from "node:url";
 import { isWorkspacePath } from "@orumai/core";
 import { defineConfig } from "vite";
 import { stylexOptions } from "../../scripts/stylex-options.ts";
+import { acceptInvitationPage } from "./src/account-invitation-contract.ts";
 import { calendarPath, isLegacyCalendarPath } from "./src/calendar-contract.ts";
 import { connectionPages } from "./src/connection-routes.ts";
+import {
+  forgotPasswordPage,
+  resetPasswordPage,
+} from "./src/password-recovery-contract.ts";
 
 const pdfPackage = JSON.parse(
   readFileSync(new URL(import.meta.resolve("pdfjs-dist/package.json")), "utf8"),
@@ -33,18 +38,21 @@ export default defineConfig({
     {
       name: "orumai-dev-assets",
       apply: "serve",
-      transformIndexHtml: () => [
-        {
-          tag: "link",
-          attrs: { rel: "stylesheet", href: "/virtual:stylex.css" },
-          injectTo: "head",
-        },
-        {
-          tag: "script",
-          attrs: { type: "module", src: "/@id/virtual:stylex:css-only" },
-          injectTo: "head",
-        },
-      ],
+      transformIndexHtml(_html, context) {
+        if (context.path === "/" || context.path === "/index.html") return [];
+        return [
+          {
+            tag: "link",
+            attrs: { rel: "stylesheet", href: "/virtual:stylex.css" },
+            injectTo: "head",
+          },
+          {
+            tag: "script",
+            attrs: { type: "module", src: "/@id/virtual:stylex:css-only" },
+            injectTo: "head",
+          },
+        ];
+      },
       configureServer(server) {
         server.middlewares.use((request, response, next) => {
           const pathname = request.url?.split("?")[0];
@@ -58,15 +66,24 @@ export default defineConfig({
           }
           if (
             pathname &&
-            (isWorkspacePath(pathname) ||
-              pathname === "/connect" ||
-              connectionPages.includes(pathname)) &&
             (request.method === "GET" || request.method === "HEAD")
           ) {
-            request.url = isWorkspacePath(pathname)
-              ? "/index.html"
-              : "/connect.html";
-            return next();
+            if (
+              pathname === "/workspace" ||
+              isWorkspacePath(pathname) ||
+              [
+                forgotPasswordPage,
+                resetPasswordPage,
+                acceptInvitationPage,
+              ].includes(pathname)
+            ) {
+              request.url = "/workspace.html";
+              return next();
+            }
+            if (pathname === "/connect" || connectionPages.includes(pathname)) {
+              request.url = "/connect.html";
+              return next();
+            }
           }
           if (pathname === "/connection-page.css") {
             // Let Vite resolve the shared theme import before serving CSS.

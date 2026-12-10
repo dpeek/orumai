@@ -55,7 +55,6 @@ import {
   markBrowserSessionChanged,
   sessionChangeKey,
 } from "./browser-session-change.ts";
-import { rootBitwardenAuthorization } from "./connection-routes.ts";
 import * as Calendar from "./calendar.ts";
 import {
   calendarAccessDuration,
@@ -3737,8 +3736,6 @@ const updateWithTheme = (model: Model, message: Message) => {
   return result;
 };
 
-const bitwardenAuthorization = rootBitwardenAuthorization(initialUrl);
-
 const showPageNotFound = () => {
   document.title = `Page not found · ${appName}`;
   const main = document.createElement("main");
@@ -3752,9 +3749,7 @@ const showPageNotFound = () => {
   document.getElementById("root")?.append(main);
 };
 
-if (bitwardenAuthorization) {
-  window.location.replace(bitwardenAuthorization);
-} else if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
+if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerEffectCheckbox();
@@ -3779,13 +3774,6 @@ if (bitwardenAuthorization) {
       container: document.getElementById("root"),
     }),
   );
-} else if (initialUrl.pathname === "/") {
-  void Effect.runPromise(
-    checkBrowserSession.pipe(Effect.orElseSucceed(() => null)),
-  ).then((account) => {
-    if (account) window.location.replace(workspacePath);
-    else showPageNotFound();
-  });
 } else {
   showPageNotFound();
 }

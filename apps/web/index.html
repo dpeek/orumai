@@ -2,40 +2,210 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <base href="/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f8f9f5" />
     <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
+      name="description"
+      content="Orumai is a workspace for one person or a small team, built by someone who wants to own the tools they use every day."
     />
-    <title>Orumai</title>
-    <meta name="color-scheme" content="light dark" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta
-      name="theme-color"
-      content="#fcfcfc"
-      data-color-scheme="light"
-      media="(prefers-color-scheme: light)"
-    />
-    <meta
-      name="theme-color"
-      content="#121212"
-      data-color-scheme="dark"
-      media="(prefers-color-scheme: dark)"
-    />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      sizes="any"
-      href="./src/favicon.svg"
-    />
-    <link rel="stylesheet" href="./src/styles.css" />
-    <script type="module" src="./src/index.ts"></script>
+    <title>Orumai — A workspace of my own</title>
+    <link rel="icon" type="image/svg+xml" href="./src/favicon.svg" />
+    <link rel="stylesheet" href="./src/landing.css" />
+    <script type="module" src="./src/landing.ts"></script>
+    <script type="module" src="./src/landing-gallery.ts"></script>
   </head>
   <body>
-    <div class="status-bar-surface" aria-hidden="true"></div>
-    <div id="root"></div>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="masthead">
+      <div class="bound masthead-inner">
+        <a class="wordmark" href="#top" aria-label="Orumai home"
+          ><span class="spiral" aria-hidden="true"></span>Orumai</a
+        >
+        <nav aria-label="Main navigation">
+          <a class="nav-section" href="#field-guide">The field guide</a>
+          <a class="nav-section" href="#builder">Builder’s note</a>
+          <a class="button sign-in" href="/app">Sign in</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="bound" id="top">
+        <section class="hero" aria-labelledby="hero-title">
+          <h1 id="hero-title">
+            I wanted a workspace<br class="headline-break" />
+            <span class="keep">I could</span> <em>run and change.</em>
+          </h1>
+          <div class="hero-copy">
+            <p class="lede">
+              Orumai brings email, calendars, files and Markdown documents,
+              tasks, chat, and a password vault together for one person or a
+              small team.
+            </p>
+            <p>
+              It’s where I do my own work every day. I want you to be able to
+              run your own copy, with the app and your data in your Cloudflare
+              account. If a tool almost does what you need, you could change the
+              source and use your version.
+            </p>
+          </div>
+        </section>
+        <section
+          class="field-guide"
+          id="field-guide"
+          aria-labelledby="field-title"
+        >
+          <div class="blue-panel">
+            <div class="map-lines" aria-hidden="true"></div>
+            <div class="panel-heading">
+              <h2 id="field-title">Getting a field guide to print.</h2>
+              <p>
+                A small studio is getting a pocket guide to five coastal walks
+                ready for the printer. The records are fictional. The app is
+                real.
+              </p>
+            </div>
+            <figure class="mail">
+              <a
+                class="image-link mail-window"
+                href="/landing/mail.png"
+                data-image-title="Mail · Print planning check-in"
+                aria-label="Enlarge the Mail screenshot"
+              >
+                <span class="window-bar" aria-hidden="true"
+                  ><span class="traffic"><i></i><i></i><i></i></span
+                  ><span>orumai.app</span><span></span
+                ></span>
+                <picture>
+                  <source
+                    media="(max-width: 740px)"
+                    srcset="/landing/mail-detail.png"
+                    width="622"
+                    height="460"
+                  />
+                  <img
+                    src="/landing/mail.png"
+                    width="1280"
+                    height="650"
+                    alt="Mail with Mira Chen’s recurring print planning invitation and the Add to Calendar button."
+                  />
+                </picture>
+                <span class="enlarge-icon" aria-hidden="true"></span>
+              </a>
+              <figcaption>
+                <span class="figure-label">Mail</span
+                ><span
+                  >Mira’s invitation sets up a check-in about proofs, paper, and
+                  the next press slot. The card says <b>Repeats</b>.
+                  <b>Add to Calendar</b> saves the whole series.</span
+                >
+              </figcaption>
+            </figure>
+          </div>
+          <figure class="tasks">
+            <div class="tasks-mat">
+              <a
+                href="/landing/tasks.png"
+                class="image-link tasks-window"
+                data-image-title="Tasks · Studio field guide"
+                aria-label="Enlarge the Tasks screenshot"
+              >
+                <picture>
+                  <source
+                    media="(max-width: 1060px)"
+                    srcset="/landing/tasks-detail.png"
+                    width="810"
+                    height="350"
+                  />
+                  <img
+                    src="/landing/tasks.png"
+                    width="1280"
+                    height="350"
+                    alt="Studio field guide tasks with their status, priority, and assignee, including Update the route index assigned to Oru."
+                  />
+                </picture>
+                <span class="enlarge-icon" aria-hidden="true"></span>
+              </a>
+            </div>
+            <figcaption>
+              <span class="figure-label">Tasks</span
+              ><span
+                >The cover proof is high priority and in progress. The layout
+                proofs are in review, and Oru is assigned to update the route
+                index.</span
+              >
+            </figcaption>
+          </figure>
+        </section>
+        <section class="access" aria-labelledby="access-title">
+          <h2 id="access-title">
+            From the desk to<br />
+            the print shop.
+          </h2>
+          <div class="access-copy">
+            <p>
+              On your way to the print shop, you can check the meeting time in
+              the web app installed on your phone. Save the printer’s paper
+              samples page with the Chrome extension and you can find that same
+              link later from the command line.
+            </p>
+            <p>
+              MCP lets you connect an agent and choose the permissions you grant
+              it. With permission to read mail and write tasks, it can turn a
+              message from the printer into a task.
+            </p>
+            <blockquote>
+              “Find the printer’s email about the cover proof and make a task
+              with a link back to that message.”
+            </blockquote>
+          </div>
+        </section>
+      </div>
+      <section class="builder" id="builder" aria-labelledby="builder-title">
+        <div class="bound builder-inner">
+          <h2 id="builder-title">
+            A note from<br />
+            the builder.
+          </h2>
+          <div class="builder-copy">
+            <p>
+              I wanted Mail to keep an invitation’s repeat schedule when I added
+              it to Calendar. I shipped that change through Orumai’s own task
+              runner. Now I can save a series like Mira’s right from my inbox.
+            </p>
+            <p>
+              Orumai is a work in progress. I plan to release it under an
+              open-source license and make it practical to set up yourself. My
+              goal is one deployment with modest running costs for a workspace
+              this size.
+            </p>
+            <a class="button source" href="https://github.com/dpeek/orumai"
+              >View source</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="bound footer">
+      <a class="wordmark" href="#top" aria-label="Orumai home"
+        ><span class="spiral" aria-hidden="true"></span>Orumai</a
+      >
+      <a href="/app">Sign in</a>
+    </footer>
+    <dialog id="viewer" aria-labelledby="viewer-title">
+      <div class="viewer-header">
+        <h2 id="viewer-title"></h2>
+        <button type="button" class="close" aria-label="Close screenshot">
+          Close
+        </button>
+      </div>
+      <div
+        class="viewer-body"
+        tabindex="0"
+        role="region"
+        aria-label="Full-size screenshot"
+      >
+        <img id="full-image" alt="" />
+      </div>
+    </dialog>
   </body>
 </html>

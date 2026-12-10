@@ -103,7 +103,10 @@ export const setupWorker = async (
     ACCOUNT_EMAIL_LIMIT: { limit: async () => ({ success: true }) },
     CLI_LOGIN_LIMIT: { limit: async () => ({ success: true }) },
     EMAIL_FROM: "accounts@oneapp.example",
-    ASSETS: { fetch: async () => new Response("<html></html>") },
+    ASSETS: {
+      fetch: async (request: Request) =>
+        new Response(new URL(request.url).pathname),
+    },
     ACCOUNT_EMAIL: {
       send: async (message: { from: string; to: string; text: string }) => {
         if (!emailAvailable) throw new Error("Email unavailable");

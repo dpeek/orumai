@@ -407,7 +407,7 @@ export default {
           headers: { allow: "GET, HEAD" },
         });
       const page = await env.ASSETS.fetch(
-        new Request(new URL(connectionPage ? "/connect" : "/", url), {
+        new Request(new URL(connectionPage ? "/connect" : "/workspace", url), {
           method,
         }),
       );

@@ -203,14 +203,20 @@ const productionBindings = {
   EMAIL_FROM: "team@orumai.app",
 };
 
-it("serves the workspace shell for direct visits under /app", async () => {
+it("serves the workspace shell for direct visits under /app and account recovery", async () => {
   using sqlite = new Database(":memory:");
   const { request } = await setup(sqlite);
   const legacyTask = "/tasks/00000000-0000-4000-8000-000000000000";
-  for (const path of ["/app", `/app${legacyTask}?source=fixture`]) {
+  for (const path of [
+    "/app",
+    `/app${legacyTask}?source=fixture`,
+    "/forgot-password",
+    "/reset-password",
+    "/accept-invitation",
+  ]) {
     const response = await request(path, {});
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe("<html></html>");
+    expect(await response.text()).toBe("/workspace");
     expect(response.headers.get("location")).toBeNull();
   }
   for (const path of ["/mail", legacyTask, "/application"]) {
@@ -2272,6 +2278,7 @@ it("serves connection pages as private browser documents", async () => {
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(page.headers.get("referrer-policy")).toBe("no-referrer");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
+    expect(await page.text()).toBe("/connect");
     expect((await request(path, { method: "POST" })).status).toBe(405);
   }
 });
