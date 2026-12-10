@@ -2,9 +2,11 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import {
   currentDevStage,
+  currentSeededDevStage,
+  defaultDevStage,
   localDirectory,
+  snapshotDevStage,
   StageName,
-  usesDefaultDev,
 } from "../dev-local.ts";
 import { MailSampleError } from "./errors.ts";
 
@@ -15,7 +17,8 @@ const LocalState = Schema.Struct({
 
 export const resolveMailStage = async (name: string) => {
   const stage = Schema.decodeUnknownSync(StageName)(name);
-  if (!usesDefaultDev(stage)) return stage;
+  if (stage === defaultDevStage) return currentSeededDevStage();
+  if (stage !== snapshotDevStage) return stage;
   const current = await currentDevStage();
   if (!current)
     throw new MailSampleError("Prepare local dev with bun run dev:pull first.");

@@ -14,7 +14,7 @@
   box-sizing: border-box;
   padding: 0.25rem;
   font-size: 0.875rem;
-  /* Foldkit anchors scrollable panels by default. The submenu extends past this panel. */
+  /* The submenu extends past this panel. */
   overflow: visible !important;
 }
 

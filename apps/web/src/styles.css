@@ -799,7 +799,7 @@ orumai-vault-reader {
   justify-items: start;
 }
 
-.workspace-sidebar-header [data-screen-switcher] {
+.workspace-sidebar-header [data-navigation-popover-trigger] {
   /* Align the title with sidebar rows by accounting for the button padding and border. */
   margin-inline-start: calc(
     var(--workspace-list-inset) + var(--list-row-padding-inline) -
@@ -811,24 +811,6 @@ orumai-vault-reader {
   .workspace-screen-header
   [data-slot="toolbar-start"] {
   min-block-size: var(--workspace-header-row);
-}
-
-.workspace-switcher-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--text);
-  font-size: 1rem;
-}
-
-.workspace-switcher-label svg {
-  inline-size: 0.75rem;
-  block-size: 0.75rem;
-}
-
-.workspace-switcher-panel {
-  min-inline-size: 10rem;
-  padding: 0.25rem;
 }
 
 .workspace-sidebar-groups {
@@ -857,7 +839,7 @@ nav > ul + .workspace-sidebar-groups {
   white-space: nowrap;
 }
 
-[data-slot="toolbar-start"]:has([data-screen-switcher])
+[data-slot="toolbar-start"]:has([data-navigation-popover-trigger])
   [data-workspace-screen-title] {
   position: absolute;
   inline-size: 1px;
@@ -2535,23 +2517,15 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 .calendar-event-popover {
-  position: absolute;
-  z-index: 50;
-  display: grid;
-  align-content: start;
-  gap: 0.5rem;
   inline-size: min(20rem, calc(100vw - 1rem));
   box-sizing: border-box;
-  padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--popover);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
   overflow-wrap: anywhere;
 }
 
-.calendar-event-popover:not([data-placement]) {
-  visibility: hidden;
+.calendar-event-popover-content {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
 }
 
 .calendar-event-popover h2 {

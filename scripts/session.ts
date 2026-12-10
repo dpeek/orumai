@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { devConfigPath } from "./dev-local.ts";
+import { devConfigPath, seededRunnerStage } from "./dev-local.ts";
 
 const directory = process.env.ORUMAI_SESSION_DIR;
 if (!directory) throw new Error("Start this session with oru runner.");
@@ -14,7 +14,7 @@ const port = reservation.port;
 await reservation.stop(true);
 if (port === undefined) throw new Error("Could not reserve a local dev port.");
 const url = `http://localhost:${port}`;
-const stage = "runner";
+const stage = seededRunnerStage;
 const server = Bun.spawn(
   [
     process.execPath,
@@ -68,7 +68,12 @@ try {
         ORUMAI_SESSION_URL: url,
         ORUMAI_SESSION_ENV_FILE: devConfigPath(stage),
       },
-      browser: { engine: "headless-shell", url: `${url}/app/tasks` },
+      browser: {
+        engine: "headless-shell",
+        url: `${url}/app/tasks`,
+        fixtureLogin: true,
+        readySelector: ".task-row",
+      },
     }),
   );
   await Promise.race([server.exited, disconnected.promise]);

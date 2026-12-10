@@ -19,9 +19,9 @@ import {
   localDirectory,
   prepareDev,
   startDev,
+  waitForWorker,
 } from "./dev-local.ts";
 import {
-  localStageState,
   migrateSnapshot,
   restoreBindings,
   snapshotOwner,
@@ -55,46 +55,6 @@ const latestBackup = async () => {
     if (await Bun.file(join(path, "manifest.json.age")).exists()) return path;
   }
   throw new Error("Capture a production backup or pass --snapshot.");
-};
-
-const waitForWorker = async (
-  stage: string,
-  child: ReturnType<typeof startDev>,
-) => {
-  const workerState = Bun.file(join(localStageState(stage), "Web.json"));
-  const deadline = Date.now() + 120_000;
-  while (
-    Date.now() < deadline &&
-    child.exitCode === null &&
-    child.signalCode === null
-  ) {
-    const state = await workerState.json().catch((error: unknown) => {
-      if (
-        error instanceof SyntaxError ||
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-      )
-        return undefined; // Alchemy can be writing this file as we poll.
-      throw error;
-    });
-    if (state?.providerMode === "local" && state.attr?.url) {
-      const url = new URL(state.attr.url);
-      if (url.protocol !== "http:" || url.hostname !== "localhost" || !url.port)
-        throw new Error("The snapshot Worker must listen on localhost.");
-      try {
-        const response = await fetch(new URL("/api/health", url), {
-          redirect: "error",
-          signal: AbortSignal.timeout(1000),
-        });
-        const ready = response.ok;
-        await response.body?.cancel();
-        if (ready) return url.origin;
-      } catch {
-        // The dev proxy can start listening just after state is saved.
-      }
-    }
-    await Bun.sleep(250);
-  }
-  throw new Error("The local Worker failed to start for this snapshot.");
 };
 
 const verifyWorker = async (
@@ -202,7 +162,9 @@ const pull = async () => {
       process.off("SIGTERM", stop);
     }
     await publish(stage, source);
-    console.log("Local dev is ready. Start or restart it with bun run dev.");
+    console.log(
+      "The snapshot is ready. Start it with bun run dev --stage prod_snapshot.",
+    );
     console.log("Local sign-in credentials are in " + config + ".");
   } finally {
     await rm(temporary, { recursive: true, force: true });

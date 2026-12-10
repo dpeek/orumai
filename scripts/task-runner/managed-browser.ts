@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { devFixtureEmail, devFixturePassword } from "../dev-fixture-login.ts";
 import { bunExecutable, stopUnixProcessGroup } from "./processes.ts";
 import type { SessionBrowser } from "./session.ts";
 import { resolveBrowser } from "./settings.ts";
@@ -270,6 +271,19 @@ export async function withManagedBrowser<T>(
     await preflight(["open", url.href], true);
     pid = await readPid();
     await verifyDaemon();
+    if (request.fixtureLogin) {
+      await preflight(["wait", 'input[type="password"]']);
+      const result = await call(
+        ["batch", "--bail"],
+        JSON.stringify([
+          ["fill", 'input[type="email"]', devFixtureEmail],
+          ["fill", 'input[type="password"]', devFixturePassword],
+          ["click", 'button[type="submit"]'],
+        ]),
+      );
+      if (result.code !== 0)
+        throw new Error("Could not sign in to the seeded dev workspace.");
+    }
     if (request.readySelector)
       await preflight([
         "wait",

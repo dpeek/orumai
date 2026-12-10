@@ -8,10 +8,7 @@ import { join } from "node:path";
 import type { WorkerEnv } from "../alchemy.run.ts";
 import { bucketBindings, type BucketBinding } from "./backup/cloudflare.ts";
 import { objectFile, parallel, type Manifest } from "./backup/snapshot.ts";
-import { localDirectory } from "./dev-local.ts";
-
-export const localStageState = (stage: string) =>
-  join(localDirectory, "state", "OneApp", stage);
+import { localDirectory, localStageState } from "./dev-local.ts";
 
 const bucketResources = {
   INBOX_MESSAGES: "InboxMessages",

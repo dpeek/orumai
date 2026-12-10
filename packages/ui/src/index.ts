@@ -100,10 +100,12 @@ export {
 } from "./navigation.ts";
 export { orumaiLogo } from "./orumai-logo.ts";
 export * as Popover from "./popover.ts";
+export { registerPopover } from "./popover.ts";
 export * as Sheet from "./sheet.ts";
 export { skeleton } from "./skeleton.ts";
 export { spinner, spinnerIcon } from "./spinner.ts";
 export { visuallyHiddenStatus } from "./status.ts";
+export { themeBoundaryClassName } from "./theme.ts";
 export { compactToggleClassName } from "./toggle.ts";
 export { toolbar, toolbarClassName } from "./toolbar.ts";
 export * as Tooltip from "./tooltip.ts";

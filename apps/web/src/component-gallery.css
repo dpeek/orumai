@@ -52,11 +52,11 @@ body:has(.component-gallery) {
   color: var(--text);
 }
 
-.component-gallery-preview[data-preview-theme="light"] {
+.component-gallery-preview[data-theme="light"] {
   color-scheme: light;
 }
 
-.component-gallery-preview[data-preview-theme="dark"] {
+.component-gallery-preview[data-theme="dark"] {
   color-scheme: dark;
 }
 

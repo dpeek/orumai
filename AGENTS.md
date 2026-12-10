@@ -2,7 +2,7 @@
 
 - Bun workspace. Use Bun 1.4.4+ and `bun install` at the root. CLI, web, and extension live in `apps/`. Shared runtime-neutral code lives in `packages/core`; shared Foldkit UI lives in `packages/ui`.
 - Verify with `bun check` and `bun run test` (Vitest on Bun with `@effect/vitest`). `bun run verify` also formats files. Use `bun run build` to check app builds.
-- Use `agent-browser` to verify the local web UI. In runner tasks, use `"$ORUMAI_BROWSER"` with `"$ORUMAI_SESSION_URL"` and read local sign-in values from `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process. From a local checkout use `bun run agent-browser`. Use `skills list` to discover bundled skills and `skills get core` to read the usage guide.
+- Use `agent-browser` to verify the local web UI. In runner tasks, use the signed-in `"$ORUMAI_BROWSER"` with `"$ORUMAI_SESSION_URL"`. Read `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process if you need to sign in again. From a local checkout, `bun run dev` starts a seeded workspace with the [shared local login](README.md#getting-started), and `bun run agent-browser` drives the browser. Use `skills list` to discover bundled skills and `skills get core` to read the usage guide.
 
 ## Task and backlog management
 

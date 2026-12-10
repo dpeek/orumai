@@ -796,13 +796,7 @@ const updatePopover = (
   const id = pickerId(target);
   const picker =
     model.picker && pickerId(model.picker) === id ? model.picker : null;
-  if (
-    !picker &&
-    !["RequestedOpen", "PressedPointerOnButton", "ClickedButton"].includes(
-      message._tag,
-    )
-  )
-    return { model };
+  if (!picker && message._tag !== "RequestedOpen") return { model };
   if (
     (!draftForPicker(model, target) && !taskForPicker(model, target)) ||
     (target.surface === "creation" && creationFieldsLocked(model)) ||
@@ -822,9 +816,6 @@ const updatePopover = (
         popover: result.model,
       },
     },
-    commands: Command.mapMessages(result.commands ?? [], (message) =>
-      Message.GotPropertyPopover({ target, message }),
-    ),
   };
 };
 

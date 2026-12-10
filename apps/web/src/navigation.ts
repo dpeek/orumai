@@ -184,7 +184,7 @@ export const Model = Schema.Struct({
   mobile: Schema.Boolean,
   drawer: Schema.Boolean,
   overflow: Popover.Model,
-  switcher: Popover.Model,
+  switcherOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
 
@@ -192,13 +192,13 @@ export const init = (): Model => ({
   mobile: matchMedia(mobileNavMedia).matches,
   drawer: matchMedia(workspaceDrawerMedia).matches,
   overflow: Popover.init({ id: "nav-more" }),
-  switcher: Popover.init({ id: "screen-switcher" }),
+  switcherOpen: false,
 });
 
 export const Message = defineMessageUnion({
   ChangedLayout: { mobile: Schema.Boolean, drawer: Schema.Boolean },
   GotOverflowMessage: { message: Popover.Message },
-  GotSwitcherMessage: { message: Popover.Message },
+  ChangedSwitcherOpen: { open: Schema.Boolean },
 });
 type Message = typeof Message.Type;
 
@@ -216,31 +216,7 @@ const foldOverflow = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
-export const toSwitcherMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotSwitcherMessage({ message });
-
-export const closeSwitcher = () =>
-  toSwitcherMessage(Popover.Message.RequestedClose());
-
-export const updateScreenSwitcher = (
-  model: typeof Popover.Model.Type,
-  message: typeof Popover.Message.Type,
-) =>
-  Popover.update(
-    model,
-    // A backdrop press can blur the focused link before its click fires.
-    message._tag === "BlurredPanel"
-      ? Popover.Message.RequestedClose()
-      : message,
-  );
-
-const foldSwitcher = Update.foldChild({
-  update: updateScreenSwitcher,
-  read: (model: Model) => Option.some(model.switcher),
-  write: (model, switcher) => ({ ...model, switcher }),
-  toParentMessage: toSwitcherMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
+export const closeSwitcher = () => Message.ChangedSwitcherOpen({ open: false });
 
 export const update = (
   model: Model,
@@ -249,19 +225,15 @@ export const update = (
   Message.match(message, {
     ChangedLayout: ({ mobile, drawer }) => {
       if (model.mobile === mobile && model.drawer === drawer) return { model };
-      return Update.combine<Model, Message>({ ...model, mobile, drawer }, [
-        (next) =>
-          !mobile && next.overflow.isOpen
-            ? foldOverflow(next, Popover.Message.RequestedClose())
-            : { model: next },
-        (next) =>
-          next.switcher.isOpen
-            ? foldSwitcher(next, Popover.Message.RequestedClose())
-            : { model: next },
-      ]);
+      const next = { ...model, mobile, drawer, switcherOpen: false };
+      return !mobile && next.overflow.isOpen
+        ? foldOverflow(next, Popover.Message.RequestedClose())
+        : { model: next };
     },
     GotOverflowMessage: ({ message }) => foldOverflow(model, message),
-    GotSwitcherMessage: ({ message }) => foldSwitcher(model, message),
+    ChangedSwitcherOpen: ({ open }) => ({
+      model: { ...model, switcherOpen: open },
+    }),
   });
 
 const WatchNavigationLayout = Mount.defineStream("WatchNavigationLayout", {
@@ -280,46 +252,27 @@ const WatchNavigationLayout = Mount.defineStream("WatchNavigationLayout", {
 
 export const screenSwitcherView = <ParentMessage>(
   page: Page,
-  model: typeof Popover.Model.Type,
+  open: boolean,
   isOwner: boolean,
   canReadMail: boolean,
-  toParentMessage: (message: typeof Popover.Message.Type) => ParentMessage,
+  onOpenChange: (open: boolean) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  id = "screen-switcher",
 ) => {
   const current = desktopDestinations.find(
     (destination) => destination.page === page,
   )!;
-  return Popover.view(
+  return Popover.navigation(
     {
-      model,
+      id,
+      open,
       label: "Switch screen",
+      triggerText: current.label,
       triggerLabel: `${current.label}, switch screen`,
-      trigger: h.span(
-        [h.Class("workspace-switcher-label")],
-        [current.label, outlineIcon(h, ["m6 9 6 6 6-6"])],
+      links: screenSwitcherDestinations(page, isOwner, canReadMail).map(
+        ({ href, label, paths }) => ({ href, label, iconPaths: paths }),
       ),
-      triggerButton: { variant: "ghost", size: "sm" },
-      triggerAttributes: [h.DataAttribute("screen-switcher", "")],
-      panelClassName: "workspace-switcher-panel",
-      placement: "bottom-start",
-      focusSelector: '[data-slot="navigation-link"]',
-      content: navigationLinks(
-        {
-          label: "Screens",
-          variant: "sidebar",
-          destinations: screenSwitcherDestinations(
-            page,
-            isOwner,
-            canReadMail,
-          ).map(({ href, label, paths }) => ({
-            href,
-            label,
-            icon: outlineIcon(h, paths),
-          })),
-        },
-        h,
-      ),
-      toParentMessage,
+      onOpenChange,
     },
     h,
   );

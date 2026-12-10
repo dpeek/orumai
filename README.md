@@ -11,9 +11,9 @@ bun install
 bun run dev
 ```
 
-Open `http://localhost:1337/app`. The root `dev` command starts the local Cloudflare Worker and Vite web app together and watches both for changes. On first run it populates local dev from the latest encrypted backup. Use the `OWNER_EMAIL` and `OWNER_PASSWORD` from the local environment file printed at startup. See [Local production backups](#local-production-backups) for setup and refresh.
+Open `http://localhost:1337/app` and sign in with `owner@orumai.test` and `orumai-local-dev-fixture-owner-password-v01`. The root `dev` command starts the local Cloudflare Worker and Vite together and watches both for changes. The first run applies migrations and seeds a small fictional workspace with Tasks, Calendar, Mail, Contacts, Files, and Links. The task runner starts a separate seeded stage and signs its browser in as the same owner.
 
-For a fresh checkout without a backup, follow [Run the full web stack with an empty database](#run-the-full-web-stack-with-an-empty-database).
+Ordinary restarts keep local edits. Stop the current server and use `bun run dev --reset` to start a fresh seeded workspace. The previous database stays on disk. For an empty database, use a [named stage](#run-the-full-web-stack-with-an-empty-database). For a production snapshot, use the [explicit restore workflow](#refresh-local-development-data).
 
 Run `bun fmt` to format and `bun check` to type-check. `bun run test` runs Vitest on Bun with `@effect/vitest`, and `bun run test:watch` reruns tests as you edit. `bun run verify` formats files, then checks types and runs tests. `bun run build` checks production builds independently of the dev server.
 
@@ -32,7 +32,7 @@ The root launcher starts the local Worker and Vite, applies the migrations to an
 
 Open `http://localhost:18373/app/tasks` and sign in with `OWNER_EMAIL` and `OWNER_PASSWORD` from `.alchemy/clean_clone.env`. The Tasks page should show **No tasks yet**.
 
-With the runner's browser, wait for the sign-in form to appear in `snapshot -i`, then use its references to `fill` the fields and `click` **Sign in**. Read the values from `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process that passes the commands via `batch --bail` on stdin and suppresses the batch output.
+The runner opens Tasks in its signed-in browser. Automation that needs to sign in again can read `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process and pass the commands via `batch --bail` on stdin with batch output suppressed.
 
 ```sh
 "$ORUMAI_BROWSER" open "$ORUMAI_SESSION_URL/app/tasks"
@@ -310,14 +310,14 @@ Import into an empty D1 database with the target Worker isolated and its schedul
 
 ```sh
 bun run dev:pull
-bun run dev
+bun run dev --stage prod_snapshot
 ```
 
-`bun run dev` runs the initial pull automatically. `dev:pull` uses the newest completed backup in `~/.local/share/oneapp/backups` and the age identity at `~/.config/oneapp/backup.agekey`. Use `--snapshot <directory>` or `--identity <file>` to override either. The pull verifies and decrypts the backup locally, applies branch migrations to a temporary copy, then loads application records and R2 objects into local dev. Resolve any migration-history error by restoring the original applied migration files and adding forward migrations.
+`dev:pull` uses the newest completed backup in `~/.local/share/oneapp/backups` and the age identity at `~/.config/oneapp/backup.agekey`. Use `--snapshot <directory>` or `--identity <file>` to override either. The pull verifies and decrypts the backup locally, applies branch migrations to a temporary copy, then loads application records and R2 objects into the snapshot stage. Resolve any migration-history error by restoring the original applied migration files and adding forward migrations.
 
 Sign in with the local credentials in the environment file printed by the launcher. The Vault uses its original master password. Local dev uses local sessions and device connections, with outbound mail, push, and scheduled maintenance disabled. Restored data persists under the private `.alchemy/` directory.
 
-Ordinary restarts reuse the current data, including local edits. A successful pull replaces the data used by the next `bun run dev`. Restart any running dev server to switch to the refreshed copy. Earlier copies remain on disk.
+Ordinary restarts reuse the current data, including local edits. A successful pull updates the snapshot selected by `bun run dev --stage prod_snapshot`. Earlier copies remain on disk.
 
 ## Cloudflare production
 

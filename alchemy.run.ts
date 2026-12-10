@@ -6,6 +6,7 @@ import * as Alchemy from "alchemy";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import { Config, Effect, Layer, Option, Redacted, Stream } from "effect";
+import { join } from "node:path";
 import {
   forgotPasswordPage,
   resetPasswordPage,
@@ -110,16 +111,70 @@ const CalendarFeeds = Cloudflare.Worker(
   }),
 );
 
-export const Web = Cloudflare.Worker(
-  "Web",
+const seedDevWorkspace = Alchemy.Action(
+  "SeedDevWorkspace",
   Effect.gen(function* () {
-    const { dev } = yield* Alchemy.AlchemyContext;
+    const database = yield* Cloudflare.D1.QueryDatabase(Database);
+    return Effect.fn(function* (input: {
+      ownerReady: boolean;
+      directory: string;
+      databaseId: string;
+      inboxBucket: string;
+      sentBucket: string;
+      filesBucket: string;
+    }) {
+      if (!input.ownerReady || !input.databaseId.startsWith("dev:"))
+        return yield* Effect.fail(
+          new Error(
+            "Dev fixtures require a local database with a provisioned owner.",
+          ),
+        );
+      const db = yield* database.raw;
+      yield* Effect.tryPromise(async () => {
+        const { seedLocalWorkspace } = await import("./scripts/dev-seed.ts");
+        await seedLocalWorkspace(input.directory, db, {
+          INBOX_MESSAGES: input.inboxBucket,
+          SENT_MESSAGES: input.sentBucket,
+          FILE_UPLOADS: input.filesBucket,
+        });
+      });
+      return { ready: true };
+    });
+  }).pipe(Effect.provide(Cloudflare.D1.QueryDatabaseLocal)),
+);
+
+const webProps = (ownerReady: Output.Output<boolean>) =>
+  Effect.gen(function* () {
+    const { dev, dotAlchemy } = yield* Alchemy.AlchemyContext;
     const production = (yield* Alchemy.Stage) === "production" && !dev;
+    const devOrigin = dev
+      ? yield* Config.option(Config.String("ONEAPP_DEV_ORIGIN"))
+      : Option.none();
+    const useVite =
+      dev &&
+      !(yield* Config.Boolean("ONEAPP_DEV_BUNDLED").pipe(
+        Config.withDefault(false),
+      ));
     const snapshot =
       dev &&
       (yield* Config.Boolean("ONEAPP_DEV_SNAPSHOT").pipe(
         Config.withDefault(false),
       ));
+    const seeded =
+      dev &&
+      (yield* Config.Boolean("ONEAPP_DEV_SEEDED").pipe(
+        Config.withDefault(false),
+      ));
+    const seed = seeded
+      ? yield* seedDevWorkspace({
+          ownerReady,
+          directory: join(dotAlchemy, "local"),
+          databaseId: (yield* Database).databaseId,
+          inboxBucket: (yield* InboxMessages).bucketName,
+          sentBucket: (yield* SentMessages).bucketName,
+          filesBucket: (yield* FileUploads).bucketName,
+        })
+      : undefined;
     const hostname = production
       ? productionDomain
       : yield* Config.option(Config.String("APP_DOMAIN")).pipe(
@@ -202,7 +257,7 @@ export const Web = Cloudflare.Worker(
     };
     return {
       ...(production ? { name: "orumai" } : {}),
-      ...(dev
+      ...(useVite
         ? {
             vite: {
               rootDir: "./apps/web",
@@ -216,7 +271,7 @@ export const Web = Cloudflare.Worker(
           Config.withDefault(1337),
         ),
       },
-      assets: dev
+      assets: useVite
         ? assetRouting
         : { ...assetRouting, directory: "./apps/web/dist" },
       compatibility: {
@@ -238,9 +293,11 @@ export const Web = Cloudflare.Worker(
         traces: { enabled: true, headSamplingRate: 1, persist: true },
         issues: { enabled: true },
       },
-      crons: snapshot ? [] : ["* * * * *"],
+      crons: snapshot || seeded ? [] : ["* * * * *"],
       env: {
         DB: Database,
+        // Require the dev fixture action to finish before starting the worker.
+        ...(seed ? { DEV_SEED_READY: seed.ready } : {}),
         ...(dev ? {} : { CALENDAR_FEEDS: CalendarFeeds }),
         RELEASE_SHA: Config.String("ORUMAI_RELEASE_SHA").pipe(
           Config.withDefault(""),
@@ -276,7 +333,7 @@ export const Web = Cloudflare.Worker(
           storage: "sqlite",
         }),
         INBOX_UPDATES: Cloudflare.DurableObject<InboxUpdates>("InboxUpdates"),
-        APP_ORIGIN: Cloudflare.Worker.URL,
+        APP_ORIGIN: Option.getOrElse(devOrigin, () => Cloudflare.Worker.URL),
         BITWARDEN_ICON_LIMIT: Cloudflare.RateLimit("BitwardenIconLimit", {
           namespaceId: 1004,
           simple: { limit: 300, period: 60 },
@@ -326,11 +383,13 @@ export const Web = Cloudflare.Worker(
         }),
       },
     };
-  }),
-);
+  });
+
+const makeWeb = (ownerReady: Output.Output<boolean>) =>
+  Cloudflare.Worker("Web", webProps(ownerReady));
 
 export type WorkerEnv = Omit<
-  Cloudflare.InferEnv<typeof Web>,
+  Cloudflare.InferEnv<ReturnType<typeof makeWeb>>,
   "AUTH_SECRET" | "MCP_OAUTH_SECRET" | "REPLICA_PROBE_KEY"
 > & {
   AUTH_SECRET: string;
@@ -356,7 +415,7 @@ export default Alchemy.Stack(
     const owner = yield* provisionOwner(database)({
       databaseId: database.databaseId,
     });
-    const worker = yield* Web;
+    const worker = yield* makeWeb(owner.ready);
     if (production) {
       const winterpeek = yield* removeWinterpeekNullMx({
         ownerReady: owner.ready,

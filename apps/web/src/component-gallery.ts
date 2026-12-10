@@ -8,6 +8,7 @@ import {
   CalendarPickerView,
   checkbox,
   clockIconPaths,
+  themeBoundaryClassName,
   Tooltip,
 } from "@orumai/ui";
 import { Schema } from "effect";
@@ -16,6 +17,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { calendarPath } from "./calendar-contract.ts";
 import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
+import { screenSwitcherView } from "./navigation.ts";
 
 const examples = [
   { id: "unchecked", label: "Starts unchecked", disabled: false },
@@ -30,7 +32,8 @@ const previewThemes = [
   { theme: "light", label: "Light theme" },
   { theme: "dark", label: "Dark theme" },
 ] as const;
-type PreviewTheme = (typeof previewThemes)[number]["theme"];
+const PreviewTheme = Schema.Literals(previewThemes.map(({ theme }) => theme));
+type PreviewTheme = typeof PreviewTheme.Type;
 const calendarExampleToday = "2026-12-09";
 const calendarExampleDate = "2026-12-10";
 export const todayShortcutKey = "T";
@@ -39,6 +42,7 @@ export const Model = Schema.Struct({
   checked: Schema.Record(ExampleId, Schema.Boolean),
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
+  openPopover: Schema.NullOr(PreviewTheme),
 });
 type Model = typeof Model.Type;
 
@@ -52,12 +56,14 @@ export const initial: Model = {
   },
   selectedDate: calendarExampleDate,
   calendarView: calendarPickerView(calendarExampleDate),
+  openPopover: null,
 };
 
 export const Message = defineMessageUnion({
   ToggledCheckbox: { id: ExampleId, checked: Schema.Boolean },
   PickedDate: { date: Schema.String },
   BrowsedCalendar: { view: CalendarPickerView },
+  ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
 });
 type Message = typeof Message.Type;
 
@@ -79,6 +85,14 @@ export const update = (model: Model, message: Message): Model =>
       ...model,
       checked: { ...model.checked, [id]: checked },
     }),
+    ChangedPopoverOpen: ({ theme, open }) => ({
+      ...model,
+      openPopover: open
+        ? theme
+        : model.openPopover === theme
+          ? null
+          : model.openPopover,
+    }),
   });
 
 const previews = (
@@ -91,8 +105,8 @@ const previews = (
       h.section(
         [
           h.Key(theme),
-          h.Class("component-gallery-preview"),
-          h.DataAttribute("preview-theme", theme),
+          h.Class(`component-gallery-preview ${themeBoundaryClassName}`),
+          h.DataAttribute("theme", theme),
           h.AriaLabel(label),
         ],
         content(theme),
@@ -191,6 +205,25 @@ const tooltipPreview = (h: HtmlBuilder<Message>) =>
     ],
   );
 
+const popoverPreview = (model: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-popover")],
+    [
+      h.h2([h.Id("component-gallery-popover")], ["Popover"]),
+      previews(h, (theme) => [
+        screenSwitcherView(
+          "calendar",
+          model.openPopover === theme,
+          false,
+          false,
+          (open) => Message.ChangedPopoverOpen({ theme, open }),
+          h,
+          `gallery-popover-${theme}`,
+        ),
+      ]),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -214,6 +247,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           checkboxPreview(model, h),
           calendarPreview(model, h),
           tooltipPreview(h),
+          popoverPreview(model, h),
         ],
       ),
     ],

@@ -890,9 +890,6 @@ const updateTagPopover = (
             : MultiCombobox.init(`${key}-search`),
       },
     },
-    commands: Command.mapMessages(result.commands ?? [], (message) =>
-      Message.GotTagPopoverMessage({ id, message }),
-    ),
   };
 };
 

@@ -22,6 +22,7 @@ import {
   plusIcon,
   registerCalendarPicker,
   registerCheckbox,
+  registerPopover,
   Sheet,
   sidebarGroup,
   spinner,
@@ -1149,7 +1150,7 @@ const closeNavigationOverflow = (model: Model) =>
     : { model };
 
 const closeScreenSwitcher = (model: Model) =>
-  model.navigation.switcher.isOpen
+  model.navigation.switcherOpen
     ? foldNavigation(model, AppNavigation.closeSwitcher())
     : { model };
 
@@ -3385,11 +3386,13 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
     (placement === "compact") === compactSwitcher
       ? AppNavigation.screenSwitcherView(
           model.page,
-          model.navigation.switcher,
+          model.navigation.switcherOpen,
           isOwner(model),
           canReadMail(model),
-          (message) =>
-            toNavigationMessage(AppNavigation.toSwitcherMessage(message)),
+          (open) =>
+            toNavigationMessage(
+              AppNavigation.Message.ChangedSwitcherOpen({ open }),
+            ),
           h,
         )
       : h.empty;
@@ -3779,6 +3782,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerCalendarPicker();
   registerCheckbox();
+  registerPopover();
   Tooltip.register();
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);

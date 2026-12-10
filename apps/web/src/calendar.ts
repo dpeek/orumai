@@ -22,7 +22,7 @@ import {
   sidebarGroup,
   textarea,
 } from "@orumai/ui";
-import { Clock, Effect, Option, Queue, Schema, Stream } from "effect";
+import { Clock, Effect, Option, Schema, Stream } from "effect";
 import { Command, Mount, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
@@ -132,6 +132,7 @@ const Slot = Schema.Struct({ day: Schema.String, minute: Schema.Number });
 const SelectedEvent = Schema.Struct({
   anchorId: Schema.String,
   event: CalendarOccurrence,
+  returnFocus: Schema.optionalKey(Schema.String),
 });
 
 export const Coverage = Schema.Literals(CalendarCoverage);
@@ -199,6 +200,8 @@ const calendarTodayId = "calendar-today";
 const calendarDrawerId = "calendar-drawer";
 const editEventId = (series: boolean) =>
   series ? "calendar-edit-series" : "calendar-edit-occurrence";
+const deleteEventId = (series: boolean) =>
+  `calendar-delete-event-${series ? "series" : "occurrence"}`;
 
 const today = () => Temporal.Now.plainDateISO();
 const weekStart = (date: string) => calendarWeekStart(calendarDate(date));
@@ -680,56 +683,6 @@ const FocusAfterDelete = Command.define("FocusCalendarAfterDelete", {
     Effect.ignore,
     Effect.as(Message.Focused()),
   ),
-});
-
-const MountEventDetails = Mount.defineStream("MountCalendarEventDetails", {
-  args: { anchorId: Schema.String },
-  messages: [Message.ClosedEventDetails],
-  execute: ({ element, anchorId }) =>
-    Stream.callback<typeof Message.ClosedEventDetails.Type>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const cleanup = Popover.anchorSetup(element, {
-            buttonId: anchorId,
-            anchor: { placement: "bottom-start", gap: 6, padding: 8 },
-            interceptTab: false,
-            focusAfterPosition: true,
-          });
-          const dismiss = (event: Event) => {
-            if (
-              document.querySelector(
-                'dialog:modal, dialog[open][aria-modal="true"]',
-              )
-            )
-              return;
-            event.preventDefault();
-            event.stopPropagation();
-            Queue.offerUnsafe(queue, Message.ClosedEventDetails({ anchorId }));
-          };
-          const clickOutside = (event: MouseEvent) => {
-            const target = event.target;
-            if (
-              target instanceof Element &&
-              !element.contains(target) &&
-              !target.closest('[data-slot="calendar-event"]')
-            ) {
-              dismiss(event);
-            }
-          };
-          const pressEscape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") dismiss(event);
-          };
-          document.addEventListener("click", clickOutside, true);
-          document.addEventListener("keydown", pressEscape, true);
-          return () => {
-            document.removeEventListener("click", clickOutside, true);
-            document.removeEventListener("keydown", pressEscape, true);
-            cleanup();
-          };
-        }),
-        (cleanup) => Effect.sync(cleanup),
-      ),
-    ),
 });
 
 const ScrollTimeline = Mount.define("ScrollCalendarTimeline", {
@@ -1307,13 +1260,14 @@ export const update = (
       },
       FocusedSlot: ({ slot }) => ({ model: { ...model, slotFocus: slot } }),
       EditEvent: ({ series }) => {
-        const event = model.selected?.event;
+        const selected = model.selected;
+        const event = selected?.event;
         const draft = series ? event?.series?.draft : event?.draft;
-        if (!event || !draft || busy(model)) return { model };
+        if (!selected || !event || !draft || busy(model)) return { model };
         return openForm(
           model,
           {
-            selected: model.selected,
+            selected: { ...selected, returnFocus: editEventId(series) },
             editor: {
               id: event.id,
               calendarId: event.calendarId,
@@ -1428,16 +1382,21 @@ export const update = (
             : updateFormDialog(model, Dialog.Message.RequestedClose()),
       GotFormDialogMessage: ({ message }) => updateFormDialog(model, message),
       RequestedDelete: ({ series }) => {
-        const event = model.selected?.event;
+        const selected = model.selected;
         if (
-          !event ||
-          !canDeleteEvent(event) ||
+          !selected ||
+          !canDeleteEvent(selected.event) ||
           busy(model) ||
           model.deleteDialog.isOpen
         )
           return { model };
         return foldDeleteDialog(
-          { ...model, deleteError: null, deleteSeries: series },
+          {
+            ...model,
+            selected: { ...selected, returnFocus: deleteEventId(series) },
+            deleteError: null,
+            deleteSeries: series,
+          },
           Dialog.Message.RequestedOpen(),
         );
       },
@@ -2288,7 +2247,8 @@ const eventEditorTitle = (editor: typeof Editor.Type) =>
         ? "Edit event"
         : "New event";
 
-const eventDetailsId = "calendar-event-details";
+const eventDetails = "calendar-event-details";
+const eventDetailsId = Popover.panelId(eventDetails);
 const eventDetailsTitleId = `${eventDetailsId}-title`;
 
 const refreshCalendarButton = (h: H) =>
@@ -2302,7 +2262,7 @@ const refreshCalendarButton = (h: H) =>
   );
 
 const detailsView = (
-  { anchorId, event }: typeof SelectedEvent.Type,
+  { anchorId, event, returnFocus }: typeof SelectedEvent.Type,
   model: Model,
   h: H,
 ) => {
@@ -2320,115 +2280,129 @@ const detailsView = (
       : `${time(event.start)} – ${time(event.end)}`;
   const disabled = busy(model);
   const deleteError = model.deleteDialog.isOpen ? null : model.deleteError;
-  return h.section(
-    [
-      h.Key(anchorId),
-      h.Id(eventDetailsId),
-      h.Class("calendar-event-popover"),
-      h.Role("dialog"),
-      h.AriaLabelledBy(eventDetailsTitleId),
-      h.Tabindex(-1),
-      h.OnMount(MountEventDetails({ anchorId })),
-    ],
-    [
-      h.h2([h.Id(eventDetailsTitleId)], [event.title]),
-      h.p([h.Class("calendar-muted")], [when]),
-      h.p(
-        [h.Class("calendar-muted")],
+  return Popover.anchored(
+    {
+      id: eventDetails,
+      anchorId,
+      labelledBy: eventDetailsTitleId,
+      // The event details and its edit/delete dialogs each handle Escape.
+      open: !model.formDialog.isOpen && !model.deleteDialog.isOpen,
+      ...(returnFocus ? { focusSelector: `#${CSS.escape(returnFocus)}` } : {}),
+      panelClassName: "calendar-event-popover",
+      onClose: (focusLeft) =>
+        focusLeft
+          ? Message.Focused()
+          : Message.ClosedEventDetails({ anchorId }),
+      content: h.div(
+        [h.Class("calendar-event-popover-content")],
         [
-          calendarName(model, event.calendarId),
-          ...(calendarFor(model, event.calendarId)?.subscription
-            ? [" · Read-only"]
+          h.h2([h.Id(eventDetailsTitleId)], [event.title]),
+          h.p([h.Class("calendar-muted")], [when]),
+          h.p(
+            [h.Class("calendar-muted")],
+            [
+              calendarName(model, event.calendarId),
+              ...(calendarFor(model, event.calendarId)?.subscription
+                ? [" · Read-only"]
+                : []),
+            ],
+          ),
+          ...(event.recurring
+            ? [h.p([h.Class("calendar-muted")], ["Recurring event"])]
             : []),
-        ],
-      ),
-      ...(event.recurring
-        ? [h.p([h.Class("calendar-muted")], ["Recurring event"])]
-        : []),
-      ...(event.location ? [h.p([], [event.location])] : []),
-      ...(event.description
-        ? [h.p([h.Class("calendar-notes")], [event.description])]
-        : []),
-      ...(event.draft?.reminder
-        ? [h.p([], [`Reminder ${calendarReminderMinutes} minutes before`])]
-        : []),
-      ...(deleteError ? [h.p([], [deleteError])] : []),
-      h.div(
-        [h.Class("calendar-actions")],
-        [
-          ...(!model.offlineAccount && event.draft
-            ? [
-                button(
-                  {
-                    variant: "outline",
-                    disabled,
-                    dialogId: formDialogId,
-                    attributes: [h.Id(editEventId(false))],
-                    onClick: Message.EditEvent({ series: false }),
-                    children: [event.recurring ? "Edit occurrence" : "Edit"],
-                  },
-                  h,
-                ),
-              ]
+          ...(event.location ? [h.p([], [event.location])] : []),
+          ...(event.description
+            ? [h.p([h.Class("calendar-notes")], [event.description])]
             : []),
-          ...(!model.offlineAccount && event.series
-            ? [
-                button(
-                  {
-                    variant: "ghost",
-                    disabled,
-                    dialogId: formDialogId,
-                    attributes: [h.Id(editEventId(true))],
-                    onClick: Message.EditEvent({ series: true }),
-                    children: ["Edit series"],
-                  },
-                  h,
-                ),
-              ]
+          ...(event.draft?.reminder
+            ? [h.p([], [`Reminder ${calendarReminderMinutes} minutes before`])]
             : []),
-          ...(!model.offlineAccount && canDeleteEvent(event)
-            ? [
-                button(
-                  {
-                    variant: "ghost",
-                    disabled,
-                    dialogId: deleteDialogId,
-                    onClick: Message.RequestedDelete({ series: false }),
-                    children: [
-                      event.recurring ? "Delete occurrence" : "Delete",
-                    ],
-                  },
-                  h,
-                ),
-                ...(!model.offlineAccount && event.series
-                  ? [
-                      button(
-                        {
-                          variant: "ghost",
-                          disabled,
-                          dialogId: deleteDialogId,
-                          onClick: Message.RequestedDelete({ series: true }),
-                          children: ["Delete series"],
-                        },
-                        h,
-                      ),
-                    ]
-                  : []),
-              ]
-            : []),
-          ...(deleteError ? [refreshCalendarButton(h)] : []),
-          button(
-            {
-              variant: "ghost",
-              disabled,
-              onClick: Message.ClosedEventDetails({ anchorId }),
-              children: ["Close"],
-            },
-            h,
+          ...(deleteError ? [h.p([], [deleteError])] : []),
+          h.div(
+            [h.Class("calendar-actions")],
+            [
+              ...(!model.offlineAccount && event.draft
+                ? [
+                    button(
+                      {
+                        variant: "outline",
+                        disabled,
+                        dialogId: formDialogId,
+                        attributes: [h.Id(editEventId(false))],
+                        onClick: Message.EditEvent({ series: false }),
+                        children: [
+                          event.recurring ? "Edit occurrence" : "Edit",
+                        ],
+                      },
+                      h,
+                    ),
+                  ]
+                : []),
+              ...(!model.offlineAccount && event.series
+                ? [
+                    button(
+                      {
+                        variant: "ghost",
+                        disabled,
+                        dialogId: formDialogId,
+                        attributes: [h.Id(editEventId(true))],
+                        onClick: Message.EditEvent({ series: true }),
+                        children: ["Edit series"],
+                      },
+                      h,
+                    ),
+                  ]
+                : []),
+              ...(!model.offlineAccount && canDeleteEvent(event)
+                ? [
+                    button(
+                      {
+                        variant: "ghost",
+                        disabled,
+                        dialogId: deleteDialogId,
+                        attributes: [h.Id(deleteEventId(false))],
+                        onClick: Message.RequestedDelete({ series: false }),
+                        children: [
+                          event.recurring ? "Delete occurrence" : "Delete",
+                        ],
+                      },
+                      h,
+                    ),
+                    ...(!model.offlineAccount && event.series
+                      ? [
+                          button(
+                            {
+                              variant: "ghost",
+                              disabled,
+                              dialogId: deleteDialogId,
+                              attributes: [h.Id(deleteEventId(true))],
+                              onClick: Message.RequestedDelete({
+                                series: true,
+                              }),
+                              children: ["Delete series"],
+                            },
+                            h,
+                          ),
+                        ]
+                      : []),
+                  ]
+                : []),
+              ...(deleteError ? [refreshCalendarButton(h)] : []),
+              button(
+                {
+                  variant: "ghost",
+                  disabled,
+                  onClick: Message.ClosedEventDetails({ anchorId }),
+                  children: ["Close"],
+                },
+                h,
+              ),
+            ],
           ),
         ],
       ),
-    ],
+    },
+    h,
   );
 };
 

@@ -42,6 +42,7 @@ const Ready = Schema.Struct({
       webgpu: Schema.optionalKey(Schema.Boolean),
       readySelector: Schema.optionalKey(field),
       errorSelector: Schema.optionalKey(field),
+      fixtureLogin: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 });
