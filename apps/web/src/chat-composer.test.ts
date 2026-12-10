@@ -12,10 +12,10 @@ import { projectChatStageImageApi } from "./project-chat-contract.ts";
 
 // Reducer tests use Foldkit's state without rendering StyleX components.
 vi.mock("@orumai/ui", async () => {
-  const { Dialog, Tooltip } = await import(
+  const { Dialog } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
-  return { Dialog, Tooltip };
+  return { Dialog };
 });
 vi.mock("./people.ts", () => ({ profileInitials: () => "" }));
 

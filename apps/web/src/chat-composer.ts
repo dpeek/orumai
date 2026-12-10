@@ -4,9 +4,7 @@ import {
   button,
   buttonClassName,
   inputGroupControlClassName,
-  kbd,
   outlineIcon,
-  spinnerIcon,
 } from "@orumai/ui";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { Command, Mount, Submodel, Update } from "foldkit";
@@ -45,7 +43,6 @@ export const Model = Schema.Struct({
   imageValidation: Schema.NullOr(ItemId),
   status: Schema.Literals(["editing", "sending", "navigating"]),
   error: Schema.NullOr(Schema.String),
-  sendTooltip: Tooltip.Model,
 });
 type Model = typeof Model.Type;
 
@@ -56,7 +53,6 @@ export const initial: Model = {
   imageValidation: null,
   status: "editing",
   error: null,
-  sendTooltip: Tooltip.init({ id: "chat-send" }),
 };
 
 export const isSending = (model: Model) => model.status !== "editing";
@@ -75,7 +71,6 @@ export const Message = defineMessageUnion({
   RemovedImage: { id: ItemId },
   MountedImagePreview: {},
   Submitted: {},
-  GotSendTooltipMessage: { message: Tooltip.Message },
   ReportedFeedback: { error: Schema.NullOr(Schema.String) },
   Sent: {
     id: ChatSelection,
@@ -102,17 +97,6 @@ export type Context = {
   recipient: typeof ChatDirectRecipient.Type | null;
   projectBusy: boolean;
 };
-
-const toSendTooltipMessage = (message: typeof Tooltip.Message.Type) =>
-  Message.GotSendTooltipMessage({ message });
-
-const foldSendTooltip = Update.foldChild({
-  update: Tooltip.update,
-  read: (model: Model) => Option.some(model.sendTooltip),
-  write: (model, sendTooltip) => ({ ...model, sendTooltip }),
-  toParentMessage: toSendTooltipMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const send = Command.define("SendChatMessage", {
   args: {
@@ -301,8 +285,6 @@ export const update = (
               },
             },
       MountedImagePreview: () => ({ model }),
-      GotSendTooltipMessage: ({ message }) =>
-        ready ? foldSendTooltip(model, message) : { model },
       ReportedFeedback: ({ error }) => ({ model: { ...model, error } }),
       Submitted: () => {
         const body = model.draft.trim();
@@ -344,7 +326,7 @@ export const update = (
           };
         if (result === "sent")
           return {
-            model: { ...initial, sendTooltip: model.sendTooltip },
+            model: initial,
             outMessage: OutMessage.MessageSent(),
           };
 
@@ -386,6 +368,10 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
   (model, { id, projectBusy }, h) => {
     const projectId = Schema.is(ProjectChatId)(id) ? id : null;
     const locked = isSending(model) || projectBusy;
+    const sendDisabled =
+      locked ||
+      !!model.imageValidation ||
+      (!model.draft.trim() && !model.draftImages.length);
     return h.form(
       [h.Key(id), h.Class("chat-composer"), h.OnSubmit(Message.Submitted())],
       [
@@ -472,36 +458,20 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
                   ],
                 )
               : h.empty,
-            Tooltip.tooltip(
+            Tooltip.iconTooltip(
               {
-                model: model.sendTooltip,
-                content: ["Send message", kbd("↵", h)],
-                placement: "top-end",
-                toParentMessage: toSendTooltipMessage,
-                renderTrigger: (attributes) => {
-                  const disabled =
-                    locked ||
-                    !!model.imageValidation ||
-                    (!model.draft.trim() && !model.draftImages.length);
-                  return button(
-                    {
-                      size: "icon-sm",
-                      disabled,
-                      focusableWhenDisabled: true,
-                      ariaLabel: isSending(model) ? "Sending…" : "Send message",
-                      attributes: [
-                        ...attributes,
-                        h.Type(disabled ? "button" : "submit"),
-                        h.AriaKeyshortcuts("Enter"),
-                      ],
-                      children: [
-                        isSending(model)
-                          ? spinnerIcon(h, 16)
-                          : outlineIcon(h, ["M12 19V5m-7 7 7-7 7 7"]),
-                      ],
-                    },
-                    h,
-                  );
+                label: "Send message",
+                ariaLabel: isSending(model) ? "Sending…" : "Send message",
+                iconPaths: ["M12 19V5m-7 7 7-7 7 7"],
+                spinning: isSending(model),
+                shortcut: { keys: "Enter", keycaps: ["↵"] },
+                side: "top",
+                align: "end",
+                trigger: {
+                  _tag: "Button",
+                  className: buttonClassName({ size: "icon-sm" }),
+                  type: "submit",
+                  disabled: sendDisabled,
                 },
               },
               h,

@@ -26,6 +26,7 @@ import {
   sidebarGroup,
   spinner,
   taskIconPaths,
+  Tooltip,
   uploadIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schedule, Schema, Stream } from "effect";
@@ -1159,15 +1160,15 @@ const isEditable = (target: EventTarget | null) =>
       'input, textarea, select, [role="textbox"], [role="combobox"]',
     ) !== null);
 
-const isCreationShortcut = (event: KeyboardEvent) =>
-  event.key.toUpperCase() === AppNavigation.creationShortcut &&
+const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
+  event.key.toUpperCase() === key &&
   !event.defaultPrevented &&
   !event.isComposing &&
   !event.repeat &&
   !event.altKey &&
   !event.ctrlKey &&
   !event.metaKey &&
-  !event.shiftKey &&
+  event.shiftKey === shiftKey &&
   !document.querySelector('dialog:modal, dialog[open][aria-modal="true"]') &&
   !isEditable(event.target) &&
   !isEditable(document.activeElement);
@@ -1382,8 +1383,31 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       dependenciesToStream: ({ active }) =>
         active
           ? Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
-              Stream.filter(isCreationShortcut),
+              Stream.filter((event) =>
+                isShortcut(event, AppNavigation.creationShortcut),
+              ),
               Stream.map(() => Message.OpenedCreationMenu()),
+            )
+          : Stream.empty,
+    },
+  ),
+  galleryTodayShortcut: entry(
+    { active: Schema.Boolean },
+    {
+      modelToDependencies: (model) => ({
+        active: model.account !== null && model.page === "components",
+      }),
+      dependenciesToStream: ({ active }) =>
+        active
+          ? Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
+              Stream.filter((event) =>
+                isShortcut(event, ComponentGallery.todayShortcutKey, true),
+              ),
+              Stream.map(() =>
+                Message.GotComponentGalleryMessage({
+                  message: ComponentGallery.selectToday(),
+                }),
+              ),
             )
           : Stream.empty,
     },
@@ -3755,6 +3779,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerCalendarPicker();
   registerCheckbox();
+  Tooltip.register();
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);
   if (window.isSecureContext && "serviceWorker" in navigator)

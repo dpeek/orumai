@@ -4,7 +4,6 @@ import {
   MultiCombobox,
   Popover,
   Sheet,
-  Tooltip,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
@@ -173,7 +172,6 @@ export const Model = Schema.Struct({
   ),
   runActivityTime: Schema.Number,
   runLeaseExpiries: Schema.Record(Schema.String, Schema.Int),
-  activityTooltips: Schema.Record(ItemId, Tooltip.Model),
   error: Schema.NullOr(
     Schema.Struct({
       message: Schema.String,
@@ -243,7 +241,6 @@ export const initial: Model = {
   request: null,
   runActivityTime: 0,
   runLeaseExpiries: {},
-  activityTooltips: {},
   error: null,
 };
 
@@ -269,8 +266,6 @@ export const Message = defineMessageUnion({
   ReplicaUnavailable: {},
   RunExpired: { at: Schema.Number },
   RunLeasesRenewed: { leases: TaskRunLeases },
-  GotActivityTooltipMessage: { id: ItemId, message: Tooltip.Message },
-  UnmountedActivityTooltip: { id: ItemId },
   OpenedCreate: { projectId: Schema.optionalKey(ItemId) },
   ClosedCreate: {},
   Created: {},
@@ -475,29 +470,6 @@ const foldSortMenu = Update.foldChild({
     (model) => ({
       model: Schema.is(TaskSort)(value) ? { ...model, sort: value } : model,
     }),
-});
-
-const initActivityTooltip = (id: string) =>
-  Tooltip.init({ id: `task-activity-${id}` });
-
-export const activityTooltip = (model: Model, id: string) =>
-  model.activityTooltips[id] ?? initActivityTooltip(id);
-
-const foldActivityTooltip = Update.foldChildAt({
-  update: (model, message: typeof Tooltip.Message.Type) => {
-    const { model: next, commands } = Tooltip.update(model, message);
-    return { model: next, commands };
-  },
-  readAt: (model: Model, id: string) =>
-    findTask(model, id)?.latestRun
-      ? Option.some(activityTooltip(model, id))
-      : Option.none(),
-  writeAt: (model, id, tooltip) => ({
-    ...model,
-    activityTooltips: { ...model.activityTooltips, [id]: tooltip },
-  }),
-  toParentMessage: (id, message) =>
-    Message.GotActivityTooltipMessage({ id, message }),
 });
 
 export const toFilterTagsMessage = (
@@ -1407,22 +1379,6 @@ const transition = (
           runActivityTime: Math.max(model.runActivityTime, at),
         },
       }),
-      GotActivityTooltipMessage: ({ id, message }) =>
-        foldActivityTooltip(model, id, message),
-      UnmountedActivityTooltip: ({ id }) => {
-        const tooltip = model.activityTooltips[id];
-        if (!tooltip) return { model };
-        const activityTooltips = { ...model.activityTooltips };
-        if (findTask(model, id)?.latestRun) {
-          activityTooltips[id] = {
-            ...initActivityTooltip(id),
-            pendingShowVersion: tooltip.pendingShowVersion + 1,
-          };
-        } else {
-          delete activityTooltips[id];
-        }
-        return { model: { ...model, activityTooltips } };
-      },
       ReplicaChanged: ({ index }) => ({ model: applyIndex(model, index) }),
       ReplicaUnavailable: () => ({
         model: model.index

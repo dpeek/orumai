@@ -3,6 +3,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
+  group: { display: "inline-flex", alignItems: "center", gap: "0.1875rem" },
   key: {
     display: "inline-flex",
     alignItems: "center",
@@ -21,13 +22,25 @@ const styles = stylex.create({
     pointerEvents: "none",
     userSelect: "none",
   },
+  tooltipKey: {
+    blockSize: "1.125rem",
+    minInlineSize: "1.125rem",
+    paddingInline: "0.1875rem",
+    borderRadius: "0.1875rem",
+    backgroundColor: controls.tooltipKeySurface,
+    color: controls.surface,
+  },
+  squareKey: { inlineSize: "1.125rem", paddingInline: 0 },
 });
 
+const kbdClassName = stylex.props(styles.key).className ?? "";
+export const kbdGroupClassName = stylex.props(styles.group).className ?? "";
+export const tooltipKbdClassName = (key: string) =>
+  stylex.props(
+    styles.key,
+    styles.tooltipKey,
+    [...key].length === 1 && styles.squareKey,
+  ).className ?? "";
+
 export const kbd = <Message>(key: string, h: HtmlBuilder<Message>): Html =>
-  h.kbd(
-    [
-      h.DataAttribute("slot", "kbd"),
-      h.Class(stylex.props(styles.key).className ?? ""),
-    ],
-    [key],
-  );
+  h.kbd([h.DataAttribute("slot", "kbd"), h.Class(kbdClassName)], [key]);

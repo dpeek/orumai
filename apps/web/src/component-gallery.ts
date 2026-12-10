@@ -2,15 +2,19 @@ import { workspacePath } from "@orumai/core";
 import {
   backIcon,
   buttonClassName,
+  calendarIconPaths,
   calendarPicker,
   calendarPickerView,
   CalendarPickerView,
   checkbox,
+  clockIconPaths,
+  Tooltip,
 } from "@orumai/ui";
 import { Schema } from "effect";
 import { Submodel } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { calendarPath } from "./calendar-contract.ts";
 import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
 
 const examples = [
@@ -29,6 +33,7 @@ const previewThemes = [
 type PreviewTheme = (typeof previewThemes)[number]["theme"];
 const calendarExampleToday = "2026-12-09";
 const calendarExampleDate = "2026-12-10";
+export const todayShortcutKey = "T";
 
 export const Model = Schema.Struct({
   checked: Schema.Record(ExampleId, Schema.Boolean),
@@ -55,6 +60,9 @@ export const Message = defineMessageUnion({
   BrowsedCalendar: { view: CalendarPickerView },
 });
 type Message = typeof Message.Type;
+
+export const selectToday = () =>
+  Message.PickedDate({ date: calendarExampleToday });
 
 export const update = (model: Model, message: Message): Model =>
   Message.match(message, {
@@ -147,6 +155,42 @@ const calendarPreview = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
+const tooltipPreview = (h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-tooltip")],
+    [
+      h.h2([h.Id("component-gallery-tooltip")], ["Tooltip"]),
+      previews(h, () => [
+        Tooltip.iconTooltipGroup(
+          {
+            items: [
+              {
+                id: "calendar",
+                label: "Calendar",
+                iconPaths: calendarIconPaths,
+                side: "top",
+                trigger: { _tag: "Link", href: calendarPath },
+              },
+              {
+                id: "today",
+                label: "Select today",
+                iconPaths: clockIconPaths,
+                side: "top",
+                shortcut: {
+                  keys: `Shift+${todayShortcutKey}`,
+                  keycaps: ["⇧", todayShortcutKey],
+                },
+                trigger: { _tag: "Button", activates: true },
+              },
+            ],
+            onActivate: selectToday,
+          },
+          h,
+        ),
+      ]),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -169,6 +213,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           ),
           checkboxPreview(model, h),
           calendarPreview(model, h),
+          tooltipPreview(h),
         ],
       ),
     ],

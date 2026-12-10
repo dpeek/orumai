@@ -65,6 +65,7 @@ export {
   outlineIcon,
   peopleIconPaths,
   plusIcon,
+  plusIconPaths,
   signalHighIconPaths,
   signalLowIconPaths,
   signalMediumIconPaths,

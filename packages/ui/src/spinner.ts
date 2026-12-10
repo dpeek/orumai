@@ -26,13 +26,16 @@ const styles = stylex.create({
   },
 });
 
+export const spinnerIconClassName = stylex.props(styles.icon).className ?? "";
+export const spinnerIconPath = "M21 12a9 9 0 1 1-9-9";
+
 export const spinnerIcon = <Message>(
   h: HtmlBuilder<Message>,
   size = 24,
 ): Html =>
   h.svg(
     [
-      h.Class(stylex.props(styles.icon).className ?? ""),
+      h.Class(spinnerIconClassName),
       h.ViewBox("0 0 24 24"),
       h.Width(String(size)),
       h.Height(String(size)),
@@ -42,7 +45,7 @@ export const spinnerIcon = <Message>(
       h.StrokeLinecap("round"),
       h.AriaHidden(true),
     ],
-    [h.path([h.D("M21 12a9 9 0 1 1-9-9")], [])],
+    [h.path([h.D(spinnerIconPath)], [])],
   );
 
 export const spinner = <Message>(

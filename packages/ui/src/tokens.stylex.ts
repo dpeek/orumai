@@ -17,6 +17,7 @@ export const controls = stylex.defineVars({
   card: "var(--card)",
   mutedSurface: "var(--muted-surface)",
   popover: "var(--popover)",
+  tooltipKeySurface: "var(--tooltip-key-surface)",
   foreground: "var(--text)",
   mutedForeground: "var(--muted)",
   border: "var(--border)",

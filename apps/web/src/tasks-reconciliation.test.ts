@@ -5,7 +5,7 @@ import { type Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Dialog, Listbox, Popover, Tooltip } = await import(
+  const { Combobox, Dialog, Listbox, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const menu =
@@ -25,7 +25,6 @@ vi.mock("@orumai/ui", async () => {
     Popover,
     Sheet: Dialog,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
-    Tooltip,
   };
 });
 

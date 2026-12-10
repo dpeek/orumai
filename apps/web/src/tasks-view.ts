@@ -57,7 +57,6 @@ import {
 } from "./task-views-view.ts";
 import {
   FilterCategory,
-  activityTooltip,
   creationFieldsLocked,
   creationSubmitId,
   creationTitleId,
@@ -135,7 +134,7 @@ const runActivity = (
   run: TaskRun,
   now: number,
   h: HtmlBuilder<Message>,
-  row?: { model: Model; taskId: string },
+  showTooltip = false,
 ) => {
   const outcome = isTaskRunInterrupted(run, now) ? "interrupted" : run.outcome;
   const { phase } = run;
@@ -146,43 +145,39 @@ const runActivity = (
       : runPhaseLabels[phase];
   if (!label) return h.empty;
 
-  const activity = outcome
-    ? h.DataAttribute("outcome", outcome)
-    : h.DataAttribute("activity", phase);
-  const icon = outcome
-    ? outlineIcon(
-        h,
-        outcome === "published"
-          ? linkIconPaths
-          : outcome === "deployed" || outcome === "project-deployed"
-            ? cloudIconPaths
-            : circleXIconPaths,
-      )
-    : spinnerIcon(h, 16);
-  if (row)
-    return Tooltip.tooltip(
+  const iconPaths =
+    outcome === "published"
+      ? linkIconPaths
+      : outcome === "deployed" || outcome === "project-deployed"
+        ? cloudIconPaths
+        : circleXIconPaths;
+  if (showTooltip) {
+    const description = [runReason(run, now), run.summary]
+      .filter(Boolean)
+      .join(" · ");
+    return Tooltip.iconTooltip(
       {
-        model: activityTooltip(row.model, row.taskId),
-        placement: "bottom-start",
-        content: [label, runReason(run, now), run.summary]
-          .filter(Boolean)
-          .join(" · "),
-        toParentMessage: (message) =>
-          Message.GotActivityTooltipMessage({ id: row.taskId, message }),
-        renderTrigger: (attributes) =>
-          h.button(
-            [
-              ...attributes,
-              h.Class("task-row-value task-activity-indicator"),
-              activity,
-              h.AriaLabel(label),
-              h.OnUnmount(Message.UnmountedActivityTooltip({ id: row.taskId })),
-            ],
-            [icon],
-          ),
+        label,
+        ...(description ? { description } : {}),
+        iconPaths,
+        spinning: !outcome,
+        side: "bottom",
+        align: "start",
+        trigger: {
+          _tag: "Button",
+          className: "task-row-value task-activity-indicator",
+          dataAttributes: outcome
+            ? { "data-outcome": outcome }
+            : { "data-activity": phase },
+        },
       },
       h,
     );
+  }
+  const activity = outcome
+    ? h.DataAttribute("outcome", outcome)
+    : h.DataAttribute("activity", phase);
+  const icon = outcome ? outlineIcon(h, iconPaths) : spinnerIcon(h, 16);
   return h.span(
     [h.Class("task-row-value"), activity],
     [icon, h.span([], [label])],
@@ -246,14 +241,7 @@ const taskRow = (
     [
       h.td(
         [h.Class("task-activity-cell")],
-        run
-          ? [
-              runActivity(run, model.runActivityTime, h, {
-                model,
-                taskId: task.id,
-              }),
-            ]
-          : [],
+        run ? [runActivity(run, model.runActivityTime, h, true)] : [],
       ),
       h.td(
         [],

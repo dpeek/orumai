@@ -124,6 +124,10 @@ body:has(.app-shell, .session-check-loading) {
   background: var(--nav-surface);
 }
 
+.app-nav :is(orumai-tooltip-group, [data-slot="tooltip-group"]) {
+  display: contents;
+}
+
 .app-nav-link {
   position: relative;
   display: grid;
@@ -1500,13 +1504,12 @@ nav > ul + .workspace-sidebar-groups {
     border-radius: 999px;
   }
 
-  .app-nav-destination,
-  .app-nav-destination > span {
+  .app-nav-destination {
     justify-content: center;
     inline-size: 100%;
   }
 
-  .app-nav-destination[data-overflow] {
+  .app-nav-overflow {
     display: none;
   }
 
@@ -1521,12 +1524,6 @@ nav > ul + .workspace-sidebar-groups {
     place-items: center;
   }
 
-  .app-nav-create > span {
-    justify-content: center;
-    inline-size: 100%;
-    min-inline-size: 0;
-  }
-
   .app-nav-create [data-slot="button"] {
     inline-size: min(100%, var(--mobile-nav-control-size));
     padding-inline: 0;
@@ -1535,10 +1532,6 @@ nav > ul + .workspace-sidebar-groups {
   .app-nav-more > div {
     display: flex;
     justify-content: center;
-  }
-
-  .app-nav [data-slot="tooltip-content"] {
-    display: none;
   }
 
   .page:not(:has(.workspace)) {

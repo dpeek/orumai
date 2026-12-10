@@ -287,6 +287,10 @@ export const sidebarRow = <Message>(
     : link;
 };
 
+export const unreadBadgeClassName = stylex.props(styles.badge).className ?? "";
+export const unreadBadgeText = (count: number) =>
+  count > 99 ? "99+" : String(count);
+
 export const unreadBadge = <Message>(
   h: HtmlBuilder<Message>,
   count: number,
@@ -295,12 +299,12 @@ export const unreadBadge = <Message>(
   h.span(
     [
       h.DataAttribute("slot", "navigation-badge"),
-      h.Class(stylex.props(styles.badge).className ?? ""),
+      h.Class(unreadBadgeClassName),
       ...(label
         ? [h.Role("img"), h.AriaLabel(label), h.Title(label)]
         : [h.AriaHidden(true)]),
     ],
-    [count > 99 ? "99+" : String(count)],
+    [unreadBadgeText(count)],
   );
 
 // Crease's Sidebar menu and Tabs visuals for URL-driven destinations.

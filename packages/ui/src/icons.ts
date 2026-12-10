@@ -141,6 +141,8 @@ export const outlineIcon = <Message>(
 export const backIcon = <Message>(h: HtmlBuilder<Message>) =>
   outlineIcon(h, ["M19 12H5m7 7-7-7 7-7"]);
 
+export const plusIconPaths = ["M12 5v14M5 12h14"] as const;
+
 export const plusIcon = <Message>(h: HtmlBuilder<Message>, size: string) =>
   h.svg(
     [
@@ -153,7 +155,7 @@ export const plusIcon = <Message>(h: HtmlBuilder<Message>, size: string) =>
       h.StrokeLinecap("round"),
       h.AriaHidden(true),
     ],
-    [h.path([h.D("M12 5v14M5 12h14")], [])],
+    plusIconPaths.map((path) => h.path([h.D(path)], [])),
   );
 
 export const ellipsisIcon = <Message>(h: HtmlBuilder<Message>) =>

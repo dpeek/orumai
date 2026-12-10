@@ -5,6 +5,10 @@
   --card: light-dark(#fff, #171717);
   --muted-surface: light-dark(#e7e7e7, #424242);
   --popover: var(--card);
+  --tooltip-key-surface: light-dark(
+    color-mix(in oklab, var(--surface) 20%, transparent),
+    color-mix(in oklab, var(--surface) 10%, transparent)
+  );
   --text: light-dark(#202020, #f0f0f0);
   --muted: light-dark(#5c5c5c, #b5b5b5);
   --border: light-dark(#dedede, #3e3e3e);

@@ -1,10 +1,9 @@
 import { vaultPath, workspacePath } from "@orumai/core";
 import {
-  button,
+  buttonClassName,
   calendarIconPaths,
   ellipsisIcon,
   filesIconPaths,
-  kbd,
   linkIconPaths,
   lockIconPaths,
   mailIconPaths,
@@ -12,11 +11,10 @@ import {
   navigationLinks,
   outlineIcon,
   peopleIconPaths,
-  plusIcon,
+  plusIconPaths,
   Popover,
   taskIconPaths,
   Tooltip,
-  unreadBadge,
 } from "@orumai/ui";
 import { Option, Schema, Stream } from "effect";
 import { Mount, Update } from "foldkit";
@@ -180,18 +178,11 @@ const overflowDestinations = mobileDestinations.filter(
   ({ page }) => !primaryPages.has(page),
 );
 const mobileNavMedia = "(max-width: 40rem)";
-const TooltipTarget = Schema.Literals([
-  ...desktopDestinations.map(({ page }) => page),
-  "create",
-]);
-type TooltipTarget = typeof TooltipTarget.Type;
-
 export const creationShortcut = "C";
 
 export const Model = Schema.Struct({
   mobile: Schema.Boolean,
   drawer: Schema.Boolean,
-  tooltips: Schema.Record(TooltipTarget, Tooltip.Model),
   overflow: Popover.Model,
   switcher: Popover.Model,
 });
@@ -200,46 +191,16 @@ type Model = typeof Model.Type;
 export const init = (): Model => ({
   mobile: matchMedia(mobileNavMedia).matches,
   drawer: matchMedia(workspaceDrawerMedia).matches,
-  tooltips: {
-    search: Tooltip.init({ id: "nav-search" }),
-    home: Tooltip.init({ id: "nav-home" }),
-    links: Tooltip.init({ id: "nav-links" }),
-    mail: Tooltip.init({ id: "nav-mail" }),
-    chat: Tooltip.init({ id: "nav-chat" }),
-    calendar: Tooltip.init({ id: "nav-calendar" }),
-    tasks: Tooltip.init({ id: "nav-tasks" }),
-    files: Tooltip.init({ id: "nav-files" }),
-    vault: Tooltip.init({ id: "nav-vault" }),
-    contacts: Tooltip.init({ id: "nav-contacts" }),
-    settings: Tooltip.init({ id: "nav-settings" }),
-    create: Tooltip.init({ id: "nav-create" }),
-  },
   overflow: Popover.init({ id: "nav-more" }),
   switcher: Popover.init({ id: "screen-switcher" }),
 });
 
 export const Message = defineMessageUnion({
   ChangedLayout: { mobile: Schema.Boolean, drawer: Schema.Boolean },
-  GotTooltipMessage: { target: TooltipTarget, message: Tooltip.Message },
   GotOverflowMessage: { message: Popover.Message },
   GotSwitcherMessage: { message: Popover.Message },
 });
 type Message = typeof Message.Type;
-
-const foldTooltip = Update.foldChildAt({
-  update: (model, message: typeof Tooltip.Message.Type) => {
-    const { model: next, commands } = Tooltip.update(model, message);
-    return { model: next, commands };
-  },
-  readAt: (model: Model, target: TooltipTarget) =>
-    Option.some(model.tooltips[target]),
-  writeAt: (model, target, tooltip) => ({
-    ...model,
-    tooltips: { ...model.tooltips, [target]: tooltip },
-  }),
-  toParentMessage: (target, message) =>
-    Message.GotTooltipMessage({ target, message }),
-});
 
 const toOverflowMessage = (message: typeof Popover.Message.Type) =>
   Message.GotOverflowMessage({ message });
@@ -299,8 +260,6 @@ export const update = (
             : { model: next },
       ]);
     },
-    GotTooltipMessage: ({ target, message }) =>
-      foldTooltip(model, target, message),
     GotOverflowMessage: ({ message }) => foldOverflow(model, message),
     GotSwitcherMessage: ({ message }) => foldSwitcher(model, message),
   });
@@ -428,98 +387,45 @@ export const navigationView = <ParentMessage>(
     model.mobile ? mobileDestinations : desktopDestinations
   )
     .filter(({ page }) => canAccessDestination(page, isOwner, canReadMail))
-    .map((destination) => {
+    .map((destination): Tooltip.GroupItem => {
       const count = destination.page === "mail" ? unreadCount : 0;
-      const link = Tooltip.tooltip(
-        {
-          model: model.tooltips[destination.page],
-          content: destination.label,
-          toParentMessage: (message) =>
-            toParentMessage(
-              Message.GotTooltipMessage({
-                target: destination.page,
-                message,
-              }),
-            ),
-          renderTrigger: (attributes) =>
-            h.a(
-              [
-                ...attributes,
-                h.Class("app-nav-link"),
-                h.Href(destination.href),
-                h.AriaLabel(
-                  count
-                    ? `${destination.label}, ${count} unread`
-                    : destination.label,
-                ),
-                ...(page === destination.page ? [h.AriaCurrent("page")] : []),
-              ],
-              [
-                h.svg(
-                  [
-                    h.ViewBox("0 0 24 24"),
-                    h.Fill("none"),
-                    h.Stroke("currentColor"),
-                    h.StrokeWidth("1.75"),
-                    h.StrokeLinecap("round"),
-                    h.StrokeLinejoin("round"),
-                    h.AriaHidden(true),
-                  ],
-                  destination.paths.map((path) => h.path([h.D(path)], [])),
-                ),
-                ...(count ? [unreadBadge(h, count)] : []),
-              ],
-            ),
+      const classNames = ["app-nav-destination"];
+      if (destination.page === "settings") classNames.push("app-nav-settings");
+      if (isOwner && !primaryPages.has(destination.page))
+        classNames.push("app-nav-overflow");
+      return {
+        id: destination.page,
+        rootClassName: classNames.join(" "),
+        label: destination.label,
+        ...(count
+          ? { ariaLabel: `${destination.label}, ${count} unread` }
+          : {}),
+        iconPaths: destination.paths,
+        disabled: model.mobile,
+        trigger: {
+          _tag: "Link",
+          href: destination.href,
+          current: page === destination.page,
+          className: "app-nav-link",
+          unreadCount: count,
         },
-        h,
-      );
-      return h.div(
-        [
-          h.Key(destination.page),
-          h.Class(
-            destination.page === "settings"
-              ? "app-nav-destination app-nav-settings"
-              : "app-nav-destination",
-          ),
-          ...(isOwner && !primaryPages.has(destination.page)
-            ? [h.DataAttribute("overflow", "")]
-            : []),
-        ],
-        [link],
-      );
+      };
     });
-  const createButton = h.div(
-    [h.Key("create"), h.Class("app-nav-create")],
-    [
-      Tooltip.tooltip(
-        {
-          model: model.tooltips.create,
-          content: ["Create", kbd(creationShortcut, h)],
-          toParentMessage: (message) =>
-            toParentMessage(
-              Message.GotTooltipMessage({ target: "create", message }),
-            ),
-          renderTrigger: (attributes) =>
-            button(
-              {
-                variant: "ghost",
-                size: "icon",
-                ariaLabel: "Create",
-                dialogId: create.dialogId,
-                onClick: create.onClick,
-                attributes: [
-                  ...attributes,
-                  h.Attribute("aria-keyshortcuts", creationShortcut),
-                ],
-                children: [plusIcon(h, "22")],
-              },
-              h,
-            ),
-        },
-        h,
-      ),
-    ],
-  );
+  const createButton: Tooltip.GroupItem = {
+    id: "create",
+    rootClassName: "app-nav-create",
+    label: "Create",
+    iconPaths: plusIconPaths,
+    iconSize: 22,
+    disabled: model.mobile,
+    shortcut: { keys: creationShortcut, keycaps: [creationShortcut] },
+    trigger: {
+      _tag: "Button",
+      activates: true,
+      className: buttonClassName({ variant: "ghost", size: "icon" }),
+      dialogId: create.dialogId,
+    },
+  };
 
   return h.nav(
     [
@@ -528,8 +434,18 @@ export const navigationView = <ParentMessage>(
       h.OnMount(mapMessage(WatchNavigationLayout(), toParentMessage)),
     ],
     [
-      search ?? h.empty,
-      ...(model.mobile ? [...links, createButton] : [createButton, ...links]),
+      Tooltip.iconTooltipGroup(
+        {
+          items: [
+            ...(search ? [search] : []),
+            ...(model.mobile
+              ? [...links, createButton]
+              : [createButton, ...links]),
+          ],
+          onActivate: () => create.onClick,
+        },
+        h,
+      ),
       ...(isOwner ? [overflowNavigation(page, model, toParentMessage, h)] : []),
     ],
   );
