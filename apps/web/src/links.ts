@@ -51,21 +51,19 @@ const actions = [
   {
     action: "open",
     label: "Open",
-    icon: (h: HtmlBuilder<Message>) =>
-      outlineIcon(h, [
-        "M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
-      ]),
+    iconPaths: [
+      "M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
+    ],
   },
   {
     action: "copy",
     label: "Copy URL",
-    icon: (h: HtmlBuilder<Message>) =>
-      outlineIcon(h, ["M9 9h10v10H9zM15 9V5H5v10h4"]),
+    iconPaths: ["M9 9h10v10H9zM15 9V5H5v10h4"],
   },
   {
     action: "delete",
     label: "Delete",
-    icon: (h: HtmlBuilder<Message>) => outlineIcon(h, trashIconPaths),
+    iconPaths: trashIconPaths,
     destructive: true,
   },
 ] as const;
@@ -616,9 +614,8 @@ const savedLinkRow = (
   deleteDisabled: boolean,
   h: HtmlBuilder<Message>,
 ) => {
-  const items = actions.map(({ icon, ...action }) => ({
+  const items = actions.map((action) => ({
     ...action,
-    icon: icon(h),
     disabled: action.action === "delete" && deleteDisabled,
   }));
   return item(
@@ -632,14 +629,8 @@ const savedLinkRow = (
         [h.Datetime(new Date(link.savedAt).toISOString())],
         [savedAtFormat.format(link.savedAt)],
       ),
-      attributes: ItemActionMenu.rowAttributes(link.id, toActionMenuMessage, h),
-      linkAttributes: ItemActionMenu.rowLinkAttributes(
-        actionsId,
-        link.id,
-        items,
-        toActionMenuMessage,
-        h,
-      ),
+      attributes: ItemActionMenu.rowAttributes(h),
+      linkAttributes: ItemActionMenu.rowLinkAttributes(actionsId, link.id, h),
       action: actionMenu.view(
         {
           model: model.actions,

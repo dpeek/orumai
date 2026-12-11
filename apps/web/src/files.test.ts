@@ -9,6 +9,8 @@ vi.mock("@orumai/ui", async () => {
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   return {
     Dialog,
+    DropdownMenu:
+      await import("../../../packages/ui/src/dropdown-menu-state.ts"),
     Sheet: Dialog,
     Popover,
     ItemActionMenu: {

@@ -4,7 +4,7 @@ import * as stylex from "@stylexjs/stylex";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
-import { outlineIcon } from "./icons.ts";
+import { outlineIcon, searchIconPaths } from "./icons.ts";
 import { controls } from "./tokens.stylex.ts";
 
 export const { Model, Message, init } = Combobox;
@@ -147,12 +147,7 @@ export const create = <Value extends string>(
             [
               h.span(
                 [h.Class(stylex.props(styles.icon).className ?? "")],
-                [
-                  outlineIcon(h, [
-                    "M21 21l-4.35-4.35",
-                    "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
-                  ]),
-                ],
+                [outlineIcon(h, searchIconPaths)],
               ),
               h.input([
                 h.Id(Combobox.inputId(model.id)),

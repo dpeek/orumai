@@ -17,6 +17,7 @@
   --hover: light-dark(#ebebeb, #393939);
   --selected: light-dark(#e0e0e0, #454545);
   --focus: light-dark(#646464, #a3a3a3);
+  --focus-accent: light-dark(#397acb, #78aef5);
   --primary: light-dark(#262626, #e8e8e8);
   --primary-hover: light-dark(#414141, #ccc);
   --on-primary: light-dark(#fff, #1b1b1b);

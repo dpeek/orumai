@@ -14,6 +14,7 @@ import {
   calendarIconPaths,
   CommandMenu,
   Dialog,
+  DropdownMenu,
   linkIconPaths,
   mailIconPaths,
   nativeSelect,
@@ -3782,6 +3783,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerCalendarPicker();
   registerCheckbox();
+  DropdownMenu.register();
   registerPopover();
   Tooltip.register();
   // Page history can restore this document and its JavaScript heap.

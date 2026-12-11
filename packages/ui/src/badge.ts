@@ -20,11 +20,7 @@ const styles = stylex.create({
   },
 });
 
+export const badgeClassName = stylex.props(styles.badge).className ?? "";
+
 export const badge = <Message>(label: string, h: HtmlBuilder<Message>) =>
-  h.span(
-    [
-      h.DataAttribute("slot", "badge"),
-      h.Class(stylex.props(styles.badge).className ?? ""),
-    ],
-    [label],
-  );
+  h.span([h.DataAttribute("slot", "badge"), h.Class(badgeClassName)], [label]);

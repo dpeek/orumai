@@ -80,7 +80,7 @@ export const projectNavigation = <Message>(
   const toMenu = (message: ItemActionMenu.Message) =>
     toProjectMessage(Projects.Message.GotMenu({ surface, message }));
   const items = [
-    { action: "edit", label: "Edit", icon: outlineIcon(h, editIconPaths) },
+    { action: "edit", label: "Edit", iconPaths: editIconPaths },
   ] as const;
   return h.ul(
     [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],

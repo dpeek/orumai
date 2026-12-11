@@ -18,6 +18,7 @@ import {
   Dialog,
   DropdownMenu,
   ellipsisIcon,
+  ellipsisIconPaths,
   empty,
   item,
   ItemActionMenu,
@@ -3025,18 +3026,14 @@ const messageItem = (
     h,
     formatMailTimestamp,
   );
-  const actions = sent
-    ? []
-    : withActionIcons(rowActionItems(model, message), h);
+  const actions = sent ? [] : rowActionItems(model, message);
   return item(
     {
       key: message.id,
       href: selectedMailboxUrl(mailMessagePage(model.folder, message.id)),
       linkTitleOnly: true,
       title: subject,
-      attributes: actions.length
-        ? ItemActionMenu.rowAttributes(message.id, toRowMenuMessage, h)
-        : [],
+      attributes: actions.length ? ItemActionMenu.rowAttributes(h) : [],
       media: h.span(
         [h.Class("inbox-list-avatar")],
         [
@@ -3055,13 +3052,7 @@ const messageItem = (
       linkAttributes: [
         h.DataAttribute("message-id", message.id),
         ...(actions.length
-          ? ItemActionMenu.rowLinkAttributes(
-              rowActions.id,
-              message.id,
-              actions,
-              toRowMenuMessage,
-              h,
-            )
+          ? ItemActionMenu.rowLinkAttributes(rowActions.id, message.id, h)
           : []),
         ...(current ? [h.AriaCurrent("page")] : []),
         ...(unread
@@ -3910,46 +3901,33 @@ const mailIcon = (h: HtmlBuilder<Message>, path: string) =>
 const restoreIconPath = "M9 14 4 9l5-5M4 9h10a5 5 0 0 1 0 10";
 const readIconPath = "M3 5h18v14H3zM3 6l9 7 9-7";
 
-type ActionItem<Action extends string> = Omit<
-  DropdownMenu.Item<Action>,
-  "icon"
-> & {
-  path: string;
-};
-
-const withActionIcons = <Action extends string>(
-  items: readonly ActionItem<Action>[],
-  h: HtmlBuilder<Message>,
-): DropdownMenu.Item<Action>[] =>
-  items.map(({ path, ...item }) => ({ ...item, icon: mailIcon(h, path) }));
-
 const archiveItem = (
   archived: boolean,
   disabled: boolean,
-): ActionItem<"archive"> => ({
+): DropdownMenu.Item<"archive"> => ({
   action: "archive",
   label: archived ? "Move to Inbox" : "Mark done",
-  path: archived ? restoreIconPath : "m5 12 4 4L19 6",
+  iconPaths: [archived ? restoreIconPath : "m5 12 4 4L19 6"],
   disabled,
 });
 
 const senderPriorityItems = (
   rule: typeof SenderRule.Type | undefined,
   pending: boolean,
-): ActionItem<typeof SenderPriority.Type>[] => {
+): DropdownMenu.Item<typeof SenderPriority.Type>[] => {
   if (!rule) return [];
-  const items: ActionItem<typeof SenderPriority.Type>[] = [
+  const items: DropdownMenu.Item<typeof SenderPriority.Type>[] = [
     {
       action: "signal",
       label: "Sender → Signal",
       disabled: pending || rule.priority === "signal",
-      path: "M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0",
+      iconPaths: ["M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"],
     },
     {
       action: "noise",
       label: "Sender → Noise",
       disabled: pending || rule.priority === "noise",
-      path: noiseIconPath,
+      iconPaths: [noiseIconPath],
     },
   ];
   if (rule.priority !== "automatic")
@@ -3957,7 +3935,7 @@ const senderPriorityItems = (
       action: "automatic",
       label: "Sender → Automatic",
       disabled: pending,
-      path: "M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7",
+      iconPaths: ["M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"],
     });
   return items;
 };
@@ -3965,24 +3943,24 @@ const senderPriorityItems = (
 const rowActionItems = (
   model: Model,
   row: typeof ConversationSummary.Type,
-): ActionItem<RowAction>[] => {
+): DropdownMenu.Item<RowAction>[] => {
   if (model.folder === "sent") return [];
   if (model.folder === "trash")
     return [
       {
         action: "restore",
         label: row.trashBatch ? "Restore conversation" : "Restore message",
-        path: restoreIconPath,
+        iconPaths: [restoreIconPath],
         disabled: model.recovery.request !== null,
       },
     ];
-  const items: ActionItem<RowAction>[] = [];
+  const items: DropdownMenu.Item<RowAction>[] = [];
   const readTargets = rowReadTargets(row);
   if (readTargets.length)
     items.push({
       action: "toggleUnread",
       label: row.unreadCount ? "Mark read" : "Mark unread",
-      path: readIconPath,
+      iconPaths: [readIconPath],
       disabled: Object.entries(model.readRequests).some(
         ([id, change]) =>
           change.latestIncomingId === row.latestIncomingId ||
@@ -3997,7 +3975,7 @@ const rowActionItems = (
     {
       action: "delete",
       label: "Delete conversation",
-      path: trashIconPaths.join(" "),
+      iconPaths: trashIconPaths,
       disabled: model.deleteRequest !== null,
       destructive: true,
     },
@@ -4008,20 +3986,17 @@ const rowActionItems = (
 const conversationActions = (model: Model, h: HtmlBuilder<Message>) => {
   if (model.folder === "trash") return h.empty;
   const canArchive = conversationArchiveTarget(model);
-  const items = withActionIcons<ConversationAction>(
-    [
-      ...(canArchive
-        ? [archiveItem(Boolean(model.thread?.archived), false)]
-        : []),
-      ...(model.readOnly
-        ? []
-        : senderPriorityItems(
-            model.thread?.senderRule,
-            model.senderRuleRequest !== null,
-          )),
-    ],
-    h,
-  );
+  const items: DropdownMenu.Item<ConversationAction>[] = [
+    ...(canArchive
+      ? [archiveItem(Boolean(model.thread?.archived), false)]
+      : []),
+    ...(model.readOnly
+      ? []
+      : senderPriorityItems(
+          model.thread?.senderRule,
+          model.senderRuleRequest !== null,
+        )),
+  ];
   if (items.length === 0) return h.empty;
   return conversationMenu.view(
     {
@@ -4029,7 +4004,7 @@ const conversationActions = (model: Model, h: HtmlBuilder<Message>) => {
       label: "Conversation actions",
       disabled: model.archiveRequest !== null,
       toParentMessage: toConversationMenuMessage,
-      trigger: ellipsisIcon(h),
+      trigger: { iconPaths: ellipsisIconPaths },
       items,
     },
     h,
@@ -4073,20 +4048,20 @@ const messageOverflow = (model: Model, h: HtmlBuilder<Message>) => {
   if (entry?.id === active.id && entry.html) {
     items.push({
       action: "togglePlainText",
-      icon: mailIcon(h, "M4 5h16M4 10h16M4 15h10M4 20h10"),
+      iconPaths: ["M4 5h16M4 10h16M4 15h10M4 20h10"],
       label: model.showPlainText ? "Show formatted email" : "Show plain text",
     });
     if (entry.remoteImages?.blocked)
       items.push({
         action: "loadBlockedImages",
-        icon: mailIcon(h, "M3 3h18v18H3zM3 16l5-5 4 4 4-6 5 7M7 7h.01"),
+        iconPaths: ["M3 3h18v18H3zM3 16l5-5 4 4 4-6 5 7M7 7h.01"],
         label: "Load blocked images",
         disabled: model.imageRequest !== null,
       });
     if (model.imageError)
       items.push({
         action: "retryImages",
-        icon: mailIcon(h, "M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"),
+        iconPaths: ["M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"],
         label: "Retry loading images",
         disabled: model.imageRequest !== null,
       });
@@ -4101,16 +4076,15 @@ const messageOverflow = (model: Model, h: HtmlBuilder<Message>) => {
         action: "toggleUnread",
         label: entryUnread(model) ? "Mark read" : "Mark unread",
         disabled: Boolean(model.readRequests[entry.id]),
-        icon: mailIcon(h, readIconPath),
+        iconPaths: [readIconPath],
       });
     }
     items.push({
       action: "download",
       label: "Download .eml",
-      icon: mailIcon(
-        h,
+      iconPaths: [
         "M12 3v12m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4",
-      ),
+      ],
     });
   }
   if (model.folder === "trash")
@@ -4121,7 +4095,7 @@ const messageOverflow = (model: Model, h: HtmlBuilder<Message>) => {
           ? "Restoring…"
           : "Restore message",
       disabled: model.recovery.request !== null,
-      icon: mailIcon(h, restoreIconPath),
+      iconPaths: [restoreIconPath],
     });
   if (!items.length) return h.empty;
   return messageMenu.view(
@@ -4129,7 +4103,7 @@ const messageOverflow = (model: Model, h: HtmlBuilder<Message>) => {
       model: model.messageMenu,
       label: "Message actions",
       toParentMessage: toMessageMenuMessage,
-      trigger: ellipsisIcon(h),
+      trigger: { iconPaths: ellipsisIconPaths },
       items,
     },
     h,

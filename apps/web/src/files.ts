@@ -1,5 +1,6 @@
 import {
   Dialog,
+  DropdownMenu,
   ItemActionMenu,
   MultiCombobox,
   Popover,
@@ -90,11 +91,8 @@ export const openUploadPicker = () => {
   else input.click();
 };
 
-export const filterOptionsId = "file-filter-options";
-const closedFilterMenu = {
-  filterPopover: Popover.init({ id: "file-filters" }),
-  tagOptionsOpen: false,
-};
+const filterMenu = DropdownMenu.init({ id: "file-filters" });
+const closedFilterMenu = { filterMenu };
 const Operation = Schema.Union([
   Schema.TaggedStruct("Load", {}),
   Schema.TaggedStruct("CreateDocument", {
@@ -149,8 +147,7 @@ export const Model = Schema.Struct({
   tagFilter: Schema.NullOr(ItemId),
   actions: ItemActionMenu.Model,
   categorySheet: Sheet.Model,
-  filterPopover: Popover.Model,
-  tagOptionsOpen: Schema.Boolean,
+  filterMenu: DropdownMenu.Model,
   tagPicker: Schema.NullOr(TagPicker),
   creation: Schema.NullOr(Creation),
   rename: Schema.NullOr(
@@ -248,9 +245,7 @@ export const Message = defineMessageUnion({
   ActivatedFileAction: {},
   PickedFile: { selected: Schema.Boolean },
   GotCategorySheetMessage: { message: Sheet.Message },
-  GotFilterPopoverMessage: { message: Popover.Message },
-  OpenedTagFilterOptions: { focusOptions: Schema.Boolean },
-  ClosedTagFilterOptions: {},
+  ChangedFilterMenu: { open: Schema.Boolean },
   SelectedTagFilter: { value: Schema.NullOr(ItemId) },
   ClearedTagFilter: {},
   GotTagPopoverMessage: { id: ItemId, message: Popover.Message },
@@ -382,15 +377,10 @@ const FocusRenameButton = Command.define("FocusRenameFileButton", {
   ),
 });
 const FocusTagFilter = Command.define("FocusFileTagFilter", {
-  args: { target: Schema.Literals(["options", "button"]) },
   messages: [Message.FocusUpdated],
-  execute: ({ target }) =>
-    focus(
-      target === "options"
-        ? `#${filterOptionsId} input:checked`
-        : `#${Popover.buttonId(closedFilterMenu.filterPopover.id)}`,
-      { preventScroll: target === "button" },
-    ).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+  execute: focus(`#${DropdownMenu.buttonId(filterMenu.id)}`, {
+    preventScroll: true,
+  }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
 const failureMessages = {
   Load: "Could not load files. Try again.",
@@ -973,19 +963,6 @@ const updateTagSearch = (
   });
 };
 
-export const toFilterPopoverMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotFilterPopoverMessage({ message });
-
-const foldFilterPopover = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) => Option.some(model.filterPopover),
-  write: (model, filterPopover) => ({ ...model, filterPopover }),
-  toParentMessage: toFilterPopoverMessage,
-  foldOutMessage: (out) => (model) => ({
-    model: out._tag === "Closed" ? { ...model, tagOptionsOpen: false } : model,
-  }),
-});
-
 export const toDeleteDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotDeleteDialogMessage({ message });
 
@@ -1224,32 +1201,16 @@ const transition = (
       ActivatedFileAction: () => ({ model }),
       PickedFile: ({ selected }) =>
         selected ? start(model, { _tag: "Upload" }) : { model },
-      GotFilterPopoverMessage: ({ message }) =>
-        foldFilterPopover(model, message),
-      OpenedTagFilterOptions: ({ focusOptions }) => {
-        if (!model.filterPopover.isOpen) return { model };
-        return {
-          model: { ...model, tagOptionsOpen: true },
-          ...(focusOptions
-            ? { commands: [FocusTagFilter({ target: "options" })] }
-            : {}),
-        };
-      },
-      ClosedTagFilterOptions: () => ({
-        model: { ...model, tagOptionsOpen: false },
+      ChangedFilterMenu: ({ open }) => ({
+        model: { ...model, filterMenu: { ...model.filterMenu, isOpen: open } },
       }),
       SelectedTagFilter: ({ value }) => ({
         model: { ...model, tagFilter: value },
       }),
-      ClearedTagFilter: () => {
-        const cleared = { ...model, tagFilter: null };
-        return model.filterPopover.isOpen
-          ? foldFilterPopover(cleared, Popover.Message.RequestedClose())
-          : {
-              model: cleared,
-              commands: [FocusTagFilter({ target: "button" })],
-            };
-      },
+      ClearedTagFilter: () => ({
+        model: { ...model, ...closedFilterMenu, tagFilter: null },
+        ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
+      }),
       GotTagPopoverMessage: ({ id, message }) =>
         updateTagPopover(model, id, message),
       GotTagSearchMessage: ({ id, message }) =>

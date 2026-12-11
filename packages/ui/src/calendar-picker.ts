@@ -6,6 +6,7 @@ import { Calendar } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { focusRingStyles } from "./focus-ring.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -42,7 +43,7 @@ const styles = stylex.create({
     borderStartEndRadius: { default: 0, ":last-child": controls.radius },
     borderEndEndRadius: { default: 0, ":last-child": controls.radius },
   },
-  periodGrid: { display: "grid", gap: "0.125rem" },
+  periodGrid: { display: "grid", gap: "0.125rem", outlineStyle: "none" },
   periodRow: {
     display: "grid",
     gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
@@ -88,8 +89,6 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   gridFocus: {
-    outline: { ":focus-visible": `2px solid ${controls.focus}` },
-    outlineOffset: { ":focus-visible": 2 },
     borderRadius: { ":focus-visible": controls.radius },
   },
 });
@@ -314,7 +313,9 @@ const CalendarPicker = EffectHtml.component({
     const { stage, month: shownMonth, periodCursor } = model.view;
     const caption = h.div.class(stylex.props(styles.caption).className ?? "");
     const arrows = h.div.class(stylex.props(styles.arrows).className ?? "");
-    const item = h.button.class(stylex.props(styles.item).className ?? "");
+    const item = h.button.class(
+      stylex.props(styles.item, focusRingStyles.inset).className ?? "",
+    );
     const chevron = (d: string) =>
       h.svg
         .attrs({
@@ -357,7 +358,11 @@ const CalendarPicker = EffectHtml.component({
         view: (parts) => {
           const [month] = parts.months;
           const table = h.table.class(
-            stylex.props(styles.table, styles.gridFocus).className ?? "",
+            stylex.props(
+              styles.table,
+              styles.gridFocus,
+              focusRingStyles.control,
+            ).className ?? "",
           );
           return parts.root(h.div.attr("data-slot", "calendar")).children(
             caption.children(
@@ -432,6 +437,13 @@ const CalendarPicker = EffectHtml.component({
     );
     const viewed = DateTime.toPartsUtc(fromDateOnly(shownMonth));
     const current = DateTime.toPartsUtc(fromDateOnly(today));
+    const activePeriod = h.button.class(
+      stylex.props(
+        styles.item,
+        focusRingStyles.inset,
+        focusRingStyles.activeDescendant,
+      ).className ?? "",
+    );
     const gridId = h.props.pickerId;
     return h.div.attr("data-slot", "calendar").children(
       caption.children(
@@ -470,7 +482,8 @@ const CalendarPicker = EffectHtml.component({
       )
         .key(stage)
         .class(
-          stylex.props(styles.periodGrid, styles.gridFocus).className ?? "",
+          stylex.props(stylex.defaultMarker(), styles.periodGrid).className ??
+            "",
         )
         .attr("role", "grid")
         .attr("aria-label", label)
@@ -512,7 +525,7 @@ const CalendarPicker = EffectHtml.component({
                     .attr("role", "gridcell")
                     .attr("aria-selected", isSelected ? "true" : "false")
                     .children(
-                      item
+                      (index === active && !disabled ? activePeriod : item)
                         .attr("type", "button")
                         .attr("data-slot", "calendar-period")
                         .attr("data-selected", isSelected ? "" : undefined)

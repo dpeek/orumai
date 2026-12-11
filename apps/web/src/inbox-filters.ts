@@ -1,10 +1,10 @@
-import { button, MultiCombobox, Popover } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Submodel, Update } from "foldkit";
+import { DropdownMenu } from "@orumai/ui";
+import { Effect, Schema } from "effect";
+import { Command, Submodel, type Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { filterChoice, filterMenu } from "./filter-menu.ts";
+import { type FilterCategory, filterMenu } from "./filter-menu.ts";
 import {
   emptyMailFilters,
   mailFilterCount,
@@ -15,16 +15,9 @@ import { PeopleList, mailPeopleApiPath, PersonId } from "./people-contract.ts";
 import { displayName, primaryEmail } from "./people.ts";
 
 const ContactCategory = Schema.Literals(["people", "companies"]);
-const Category = Schema.Literals(["status", ...ContactCategory.literals]);
-const optionsId = "mail-filter-options";
-const popover = Popover.init({ id: "mail-filters" });
-const closedOptions = {
-  category: null,
-  picker: MultiCombobox.init("mail-filter-contacts"),
-};
+const menu = DropdownMenu.init({ id: "mail-filters" });
 const closedMenu = {
-  ...closedOptions,
-  popover,
+  menu,
   contacts: null,
   contactsRequest: null,
   contactsFailed: false,
@@ -32,9 +25,7 @@ const closedMenu = {
 
 export const Model = Schema.Struct({
   selection: MailFilters,
-  popover: Popover.Model,
-  category: Schema.NullOr(Category),
-  picker: MultiCombobox.Model,
+  menu: DropdownMenu.Model,
   contacts: Schema.NullOr(PeopleList.fields.people),
   contactsRequest: Schema.NullOr(Schema.String),
   contactsFailed: Schema.Boolean,
@@ -45,14 +36,10 @@ export const initial: Model = { ...closedMenu, selection: emptyMailFilters };
 export const resetMenu = (model: Model): Model => ({ ...model, ...closedMenu });
 
 export const Message = defineMessageUnion({
-  GotPopoverMessage: { message: Popover.Message },
-  OpenedCategory: { category: Category, focusOptions: Schema.Boolean },
-  ClosedCategory: {},
+  ChangedMenu: { open: Schema.Boolean },
+  OpenedCategory: { category: Schema.String },
   SelectedStatus: { status: MailReadFilter },
-  GotContactsMessage: {
-    category: ContactCategory,
-    message: MultiCombobox.Message,
-  },
+  ToggledContact: { category: ContactCategory, id: PersonId },
   Cleared: {},
   RetriedContacts: {},
   LoadedContacts: { request: Schema.String, ...PeopleList.fields },
@@ -62,67 +49,11 @@ export const Message = defineMessageUnion({
 });
 type Message = typeof Message.Type;
 
-const toPopoverMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotPopoverMessage({ message });
-
-const foldPopover = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) => Option.some(model.popover),
-  write: (model, popover) => ({ ...model, popover }),
-  toParentMessage: toPopoverMessage,
-  foldOutMessage: (out) => (model) => ({
-    model:
-      out._tag === "Closed"
-        ? {
-            ...model,
-            ...closedOptions,
-            contacts: null,
-            contactsRequest: null,
-            contactsFailed: false,
-          }
-        : model,
-  }),
-});
-
-const foldContacts = (category: typeof ContactCategory.Type) =>
-  Update.foldChild({
-    update: MultiCombobox.update,
-    read: (model: Model) =>
-      model.category === category ? Option.some(model.picker) : Option.none(),
-    write: (model, picker) => ({ ...model, picker }),
-    toParentMessage: (message) =>
-      Message.GotContactsMessage({ category, message }),
-    foldOutMessage: (out) => (model) => {
-      if (out._tag !== "Selected" || !Schema.is(PersonId)(out.value))
-        return { model };
-      const ids = model.selection[category];
-      const selected = ids.includes(out.value)
-        ? ids.filter((id) => id !== out.value)
-        : [...ids, out.value];
-      return {
-        model: {
-          ...model,
-          selection: { ...model.selection, [category]: selected },
-        },
-      };
-    },
-  });
-
-const contactUpdates = {
-  people: foldContacts("people"),
-  companies: foldContacts("companies"),
-};
-
 const FocusFilter = Command.define("FocusMailFilter", {
-  args: { target: Schema.Literals(["options", "button"]) },
   messages: [Message.FocusUpdated],
-  execute: ({ target }) =>
-    focus(
-      target === "options"
-        ? `#${optionsId} input:checked, #${optionsId} input[role="combobox"]`
-        : `#${Popover.buttonId(popover.id)}`,
-      { preventScroll: true },
-    ).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+  execute: focus(`#${DropdownMenu.buttonId(menu.id)}`, {
+    preventScroll: true,
+  }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
 
 const LoadContacts = Command.define("LoadMailFilterContacts", {
@@ -163,42 +94,38 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match(message, {
-    GotPopoverMessage: ({ message }) => foldPopover(model, message),
-    OpenedCategory: ({ category, focusOptions }) => {
-      if (!model.popover.isOpen) return { model };
-      const next =
-        model.category === category
-          ? model
-          : { ...model, category, picker: closedOptions.picker };
-      const result =
-        category === "status" ? { model: next } : loadContacts(next);
-      return focusOptions
-        ? {
-            ...result,
-            commands: [
-              FocusFilter({ target: "options" }),
-              ...(result.commands ?? []),
-            ],
-          }
-        : result;
-    },
-    ClosedCategory: () => ({ model: { ...model, ...closedOptions } }),
+    ChangedMenu: ({ open }) => ({
+      model: open
+        ? { ...model, menu: { ...model.menu, isOpen: true } }
+        : resetMenu(model),
+    }),
+    OpenedCategory: ({ category }) =>
+      model.menu.isOpen && Schema.is(ContactCategory)(category)
+        ? loadContacts(model)
+        : { model },
     SelectedStatus: ({ status }) => ({
       model:
         status === model.selection.status
           ? model
           : { ...model, selection: { ...model.selection, status } },
     }),
-    GotContactsMessage: ({ category, message }) =>
-      contactUpdates[category](model, message),
-    Cleared: () => {
-      const cleared = mailFilterCount(model.selection)
-        ? { ...model, selection: emptyMailFilters }
-        : model;
-      return model.popover.isOpen
-        ? foldPopover(cleared, Popover.Message.RequestedClose())
-        : { model: cleared, commands: [FocusFilter({ target: "button" })] };
+    ToggledContact: ({ category, id }) => {
+      if (!model.menu.isOpen) return { model };
+      const ids = model.selection[category];
+      const selected = ids.includes(id)
+        ? ids.filter((item) => item !== id)
+        : [...ids, id];
+      return {
+        model: {
+          ...model,
+          selection: { ...model.selection, [category]: selected },
+        },
+      };
     },
+    Cleared: () => ({
+      model: { ...resetMenu(model), selection: emptyMailFilters },
+      ...(model.menu.isOpen ? {} : { commands: [FocusFilter()] }),
+    }),
     RetriedContacts: () => loadContacts(model),
     LoadedContacts: ({ request, people }) => ({
       model:
@@ -216,13 +143,55 @@ export const update = (
     FocusUpdated: () => ({ model }),
   });
 
-const categories = [
-  { id: "status", label: "Status" },
-  { id: "people", label: "People" },
-  { id: "companies", label: "Companies" },
-] as const;
 const statusLabels = { all: "All", read: "Read", unread: "Unread" };
 const names = new Intl.Collator(undefined, { sensitivity: "base" });
+
+const contactCategory = (
+  model: Model,
+  category: typeof ContactCategory.Type,
+): FilterCategory<Message> => {
+  const label = category === "people" ? "People" : "Companies";
+  const kind = category === "people" ? "person" : "company";
+  const items = (model.contacts ?? [])
+    .filter((person) => (person.kind ?? "person") === kind)
+    .sort(
+      (a, b) =>
+        names.compare(displayName(a), displayName(b)) ||
+        names.compare(primaryEmail(a), primaryEmail(b)),
+    )
+    .map((person) => ({
+      id: person.id,
+      label: displayName(person),
+      keywords: [
+        ...person.addresses,
+        ...person.managedAddresses,
+        ...(person.domains ?? []),
+      ],
+      checked: model.selection[category].includes(person.id),
+      message: Message.ToggledContact({ category, id: person.id }),
+    }));
+  return {
+    id: category,
+    label,
+    searchLabel: `Search ${category}`,
+    searchFilter: model.contactsFailed ? null : undefined,
+    emptyMessage:
+      model.contacts === null
+        ? `Loading ${category}…`
+        : items.length
+          ? `No matching ${category}.`
+          : `No ${category} yet.`,
+    items: model.contactsFailed
+      ? [
+          {
+            id: "retry",
+            label: `Could not load ${category}. Retry`,
+            message: Message.RetriedContacts(),
+          },
+        ]
+      : items,
+  };
+};
 
 type ViewInputs = { readOnly: boolean };
 
@@ -233,84 +202,26 @@ const filtersView = (
 ) =>
   filterMenu(
     {
-      popover: model.popover,
-      category: model.category,
-      categories: readOnly ? categories.slice(0, 2) : categories,
+      model: model.menu,
       count: mailFilterCount(model.selection),
-      optionsId,
-      onOpen: (category, focusOptions) =>
-        Message.OpenedCategory({ category, focusOptions }),
-      close: Message.ClosedCategory(),
+      categories: [
+        {
+          id: "status",
+          label: "Status",
+          radio: true,
+          items: MailReadFilter.literals.map((status) => ({
+            id: status,
+            label: statusLabels[status],
+            checked: model.selection.status === status,
+            message: Message.SelectedStatus({ status }),
+          })),
+        },
+        contactCategory(model, "people"),
+        ...(readOnly ? [] : [contactCategory(model, "companies")]),
+      ],
       clear: Message.Cleared(),
-      toPopoverMessage,
-      options: (category) => {
-        if (category === "status")
-          return MailReadFilter.literals.map((status) =>
-            filterChoice(
-              {
-                label: statusLabels[status],
-                checked: model.selection.status === status,
-                message: Message.SelectedStatus({ status }),
-                radioGroup: "mail-read-filter",
-              },
-              h,
-            ),
-          );
-        const label = category === "people" ? "people" : "companies";
-        const kind = category === "people" ? "person" : "company";
-        const query = model.picker.inputValue.trim().toLowerCase();
-        const items = (model.contacts ?? [])
-          .filter(
-            (person) =>
-              (person.kind ?? "person") === kind &&
-              [
-                displayName(person),
-                ...person.addresses,
-                ...person.managedAddresses,
-                ...(person.domains ?? []),
-              ].some((field) => field.toLowerCase().includes(query)),
-          )
-          .sort(
-            (a, b) =>
-              names.compare(displayName(a), displayName(b)) ||
-              names.compare(primaryEmail(a), primaryEmail(b)),
-          )
-          .map((person) => ({ id: person.id, name: displayName(person) }));
-        return [
-          MultiCombobox.view(
-            {
-              model: model.picker,
-              label: `Search ${label}`,
-              placeholder: `Search ${label}…`,
-              emptyMessage: model.contactsFailed
-                ? `Could not load ${label}.`
-                : model.contacts === null
-                  ? `Loading ${label}…`
-                  : query
-                    ? `No matching ${label}.`
-                    : `No ${label} yet.`,
-              items,
-              selectedValues: model.selection[category],
-              toParentMessage: (message) =>
-                Message.GotContactsMessage({ category, message }),
-            },
-            h,
-          ),
-          ...(model.contactsFailed
-            ? [
-                button(
-                  {
-                    size: "sm",
-                    variant: "outline",
-                    onClick: Message.RetriedContacts(),
-                    children: ["Retry"],
-                  },
-                  h,
-                ),
-              ]
-            : []),
-        ];
-      },
+      onOpenChange: (open) => Message.ChangedMenu({ open }),
+      onSubmenuOpen: (category) => Message.OpenedCategory({ category }),
     },
     h,
   );

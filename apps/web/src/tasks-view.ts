@@ -8,7 +8,6 @@ import {
   DropdownMenu,
   empty,
   linkIconPaths,
-  MultiCombobox,
   navigationLinks,
   sidebarGroup,
   userCheckIconPaths,
@@ -29,7 +28,7 @@ import * as Attachments from "./task-attachments.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { taskDescriptionView } from "./task-description-view.ts";
 import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
-import { tagNameKey, type Tag } from "./items-contract.ts";
+import type { Tag } from "./items-contract.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import {
   type Task,
@@ -56,14 +55,12 @@ import {
   savedTaskViewItems,
 } from "./task-views-view.ts";
 import {
-  FilterCategory,
   creationFieldsLocked,
   creationSubmitId,
   creationTitleId,
   currentListPath,
   deleteConflictMessage,
   deleteDialogId,
-  filterOptionsId,
   editedTask,
   isListVisible,
   Message,
@@ -73,8 +70,6 @@ import {
   selectedView,
   taskRunActivity,
   taskSortMenu,
-  toFilterPopoverMessage,
-  toFilterTagsMessage,
   toAttachmentsMessage,
   toDraftScreenshotMessage,
   toDeleteDialogMessage,
@@ -84,7 +79,7 @@ import {
   visibleTasks,
   type Model,
 } from "./tasks.ts";
-import { filterChoice, filterMenu } from "./filter-menu.ts";
+import { filterMenu } from "./filter-menu.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
@@ -209,12 +204,6 @@ const latestRunDetails = (
     ],
   );
 };
-const filterLabels = {
-  status: "Status",
-  priority: "Priority",
-  assignee: "Assignee",
-  tags: "Tags",
-};
 const taskListLabels = {
   mine: "My tasks",
   all: "All tasks",
@@ -275,93 +264,67 @@ const taskRow = (
   );
 };
 
-const taskFilterOptions = (
-  filterCategory: typeof FilterCategory.Type,
-  { filters, filterTags, projectId }: Model,
-  tags: readonly Tag[],
-  h: HtmlBuilder<Message>,
-) => {
-  const tagQuery = tagNameKey(filterTags.inputValue);
-  const options = {
-    status: () =>
-      statusOptions
-        .filter(
-          ({ value }) =>
-            !projectId || activeTaskStatuses.some((status) => status === value),
-        )
-        .map(({ value, label }) =>
-          filterChoice(
-            {
-              label,
-              checked: filters.statuses.includes(value),
-              message: Message.ToggledStatusFilter({ value }),
-            },
-            h,
-          ),
-        ),
-    priority: () =>
-      priorityOptions.map(({ value, label }) => {
-        const priority = value || null;
-        return filterChoice(
-          {
-            label,
-            checked: filters.priorities.includes(priority),
-            message: Message.ToggledPriorityFilter({ value: priority }),
-          },
-          h,
-        );
-      }),
-    assignee: () =>
-      assigneeOptions.map(({ value, label }) => {
-        const assignee = value || null;
-        return filterChoice(
-          {
-            label,
-            checked: filters.assignees.includes(assignee),
-            message: Message.ToggledAssigneeFilter({ value: assignee }),
-          },
-          h,
-        );
-      }),
-    tags: () => [
-      MultiCombobox.view(
-        {
-          model: filterTags,
-          label: "Search tags",
-          placeholder: "Search tags…",
-          emptyMessage: tagQuery ? "No matching tags." : "No tags yet.",
-          items: tags.filter(({ name }) => tagNameKey(name).includes(tagQuery)),
-          selectedValues: filters.tagIds,
-          toParentMessage: toFilterTagsMessage,
-        },
-        h,
-      ),
-    ],
-  };
-  return options[filterCategory]();
-};
-
 const taskFilters = (
-  model: Model,
+  { filters, filterMenu: menu, projectId }: Model,
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
 ) =>
   filterMenu(
     {
-      popover: model.filterPopover,
-      category: model.filterCategory,
-      categories: FilterCategory.literals.map((id) => ({
-        id,
-        label: filterLabels[id],
-      })),
-      count: taskFilterCount(model.filters),
-      optionsId: filterOptionsId,
-      options: (category) => taskFilterOptions(category, model, tags, h),
-      onOpen: (category, focusOptions) =>
-        Message.OpenedFilterCategory({ category, focusOptions }),
-      close: Message.ClosedFilterCategory(),
+      model: menu,
+      count: taskFilterCount(filters),
       clear: Message.ClearedFilters(),
-      toPopoverMessage: toFilterPopoverMessage,
+      onOpenChange: (open) => Message.ChangedFilterMenu({ open }),
+      categories: [
+        {
+          id: "status",
+          label: "Status",
+          items: statusOptions
+            .filter(
+              ({ value }) =>
+                !projectId ||
+                activeTaskStatuses.some((status) => status === value),
+            )
+            .map(({ value, label }) => ({
+              id: value,
+              label,
+              checked: filters.statuses.includes(value),
+              message: Message.ToggledStatusFilter({ value }),
+            })),
+        },
+        {
+          id: "priority",
+          label: "Priority",
+          items: priorityOptions.map(({ value, label }) => ({
+            id: value || "none",
+            label,
+            checked: filters.priorities.includes(value || null),
+            message: Message.ToggledPriorityFilter({ value: value || null }),
+          })),
+        },
+        {
+          id: "assignee",
+          label: "Assignee",
+          items: assigneeOptions.map(({ value, label }) => ({
+            id: value || "none",
+            label,
+            checked: filters.assignees.includes(value || null),
+            message: Message.ToggledAssigneeFilter({ value: value || null }),
+          })),
+        },
+        {
+          id: "tags",
+          label: "Tags",
+          searchLabel: "Search tags",
+          emptyMessage: tags.length ? "No matching tags." : "No tags yet.",
+          items: tags.map(({ id, name }) => ({
+            id,
+            label: name,
+            checked: filters.tagIds.includes(id),
+            message: Message.ToggledTagFilter({ value: id }),
+          })),
+        },
+      ],
     },
     h,
   );
@@ -371,7 +334,7 @@ const taskSort = (model: Model, h: HtmlBuilder<Message>) =>
     {
       model: model.sortMenu,
       label: "Sort by",
-      trigger: outlineIcon(h, ["M11 5h9m-9 7h7m-7 7h5M5 5v14m-3-3 3 3 3-3"]),
+      trigger: { iconPaths: ["M11 5h9m-9 7h7m-7 7h5M5 5v14m-3-3 3 3 3-3"] },
       selected: model.sort,
       options: [
         { value: "updated", label: "Updated" },

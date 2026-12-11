@@ -129,13 +129,13 @@ const personItem = (
     {
       action: "open",
       label: "Open",
-      icon: outlineIcon(h, ["M5 12h14m-6-6 6 6-6 6"]),
+      iconPaths: ["M5 12h14m-6-6 6 6-6 6"],
       disabled: false,
     },
     {
       action: "edit",
       label: "Edit",
-      icon: outlineIcon(h, editIconPaths),
+      iconPaths: editIconPaths,
       disabled: !canEditContact(directory, person),
     },
     ...(person.self
@@ -144,7 +144,7 @@ const personItem = (
           {
             action: "delete",
             label: "Delete",
-            icon: outlineIcon(h, trashIconPaths),
+            iconPaths: trashIconPaths,
             disabled: !canDeleteContact(directory, person),
             destructive: true,
           },
@@ -160,19 +160,9 @@ const personItem = (
       media: profileAvatar(h, person, email, {
         imageMounted: Message.Mounted(),
       }),
-      attributes: ItemActionMenu.rowAttributes(
-        person.id,
-        toContactActionMessage,
-        h,
-      ),
+      attributes: ItemActionMenu.rowAttributes(h),
       linkAttributes: [
-        ...ItemActionMenu.rowLinkAttributes(
-          contactActionsId,
-          person.id,
-          items,
-          toContactActionMessage,
-          h,
-        ),
+        ...ItemActionMenu.rowLinkAttributes(contactActionsId, person.id, h),
         ...(directory.selected === person.id ? [h.AriaCurrent("page")] : []),
       ],
       action: contactActionMenu.view(

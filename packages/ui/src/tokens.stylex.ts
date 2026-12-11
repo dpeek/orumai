@@ -24,6 +24,7 @@ export const controls = stylex.defineVars({
   hover: "var(--hover)",
   selected: "var(--selected)",
   focus: "var(--focus)",
+  focusAccent: "var(--focus-accent)",
   radius: "var(--control-radius)",
   pillRadius: "var(--control-pill-radius)",
 });

@@ -10,12 +10,13 @@ import {
   ColorPicker,
   Dialog,
   DropdownMenu,
-  ellipsisIcon,
+  ellipsisIconPaths,
   field,
   input,
+  insetFocusRingClassName,
   nativeSelect,
   outlineIcon,
-  plusIcon,
+  plusIconPaths,
   Popover,
   Sheet,
   sidebarClassNames,
@@ -82,6 +83,16 @@ const menuId = ({ calendarId, surface }: MenuTarget) =>
   `calendar-actions-${surface}-${calendarId ?? "add"}`;
 type CalendarAction =
   "create" | "subscribe" | "edit" | "import" | "export" | "unsubscribe";
+const addCalendarActions = [
+  { action: "create", label: "Create calendar", iconPaths: plusIconPaths },
+  {
+    action: "subscribe",
+    label: "Subscribe by URL",
+    iconPaths: [
+      "m10 13 4-4M8 16l-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l4-4a3 3 0 0 0-4-4l-1 1",
+    ],
+  },
+] as const;
 const menu = DropdownMenu.create<CalendarAction>();
 
 const ImportState = Schema.Struct({
@@ -1009,7 +1020,7 @@ const updateFolderSheet = (
   ].flatMap((calendarId) => {
     const target = { calendarId, surface: "sheet" } as const;
     return model.menus[menuId(target)]?.isOpen
-      ? [foldMenu(target, DropdownMenu.Message.Closed())]
+      ? [foldMenu(target, DropdownMenu.Message.Closed({}))]
       : [];
   });
   return Update.combine(model, [...menuSteps, foldFolderSheet(message)]);
@@ -1654,21 +1665,12 @@ const addCalendarButton = (
     {
       model: menuModel(model, target),
       label: "Add calendar",
-      trigger: plusIcon(h, "14"),
+      trigger: { iconPaths: plusIconPaths },
       triggerSize: "icon-xs",
       placement: "bottom-end",
       disabled: workspaceBusy(model),
       toParentMessage: (message) => Message.GotMenuMessage({ target, message }),
-      items: [
-        { action: "create", label: "Create calendar", icon: plusIcon(h, "14") },
-        {
-          action: "subscribe",
-          label: "Subscribe by URL",
-          icon: outlineIcon(h, [
-            "m10 13 4-4M8 16l-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l4-4a3 3 0 0 0-4-4l-1 1",
-          ]),
-        },
-      ],
+      items: addCalendarActions,
     },
     h,
   );
@@ -1735,7 +1737,7 @@ const calendarNavigation = (
                     {
                       model: menuModel(model, target),
                       label: `Actions for ${calendar.name}`,
-                      trigger: ellipsisIcon(h),
+                      trigger: { iconPaths: ellipsisIconPaths },
                       triggerSize: "icon-xs",
                       triggerClassName: "calendar-nav-trigger",
                       placement: "bottom-end",
@@ -1746,9 +1748,9 @@ const calendarNavigation = (
                         {
                           action: "edit",
                           label: "Edit",
-                          icon: outlineIcon(h, [
+                          iconPaths: [
                             "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                          ]),
+                          ],
                         },
                         ...(calendar.subscription
                           ? []
@@ -1756,24 +1758,22 @@ const calendarNavigation = (
                               {
                                 action: "import" as const,
                                 label: "Import",
-                                icon: outlineIcon(h, [
+                                iconPaths: [
                                   "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
-                                ]),
+                                ],
                               },
                             ]),
                         {
                           action: "export",
                           label: "Export",
-                          icon: outlineIcon(h, [
-                            "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
-                          ]),
+                          iconPaths: ["M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"],
                         },
                         ...(calendar.subscription
                           ? [
                               {
                                 action: "unsubscribe" as const,
                                 label: "Unsubscribe",
-                                icon: outlineIcon(h, ["M5 12h14"]),
+                                iconPaths: ["M5 12h14"],
                               },
                             ]
                           : []),
@@ -2732,7 +2732,7 @@ const schedule = (
         h.Key(`${event.id}:${event.occurrence}`),
         h.Id(anchorId),
         h.Type("button"),
-        h.Class("calendar-event"),
+        h.Class(`calendar-event ${insetFocusRingClassName}`),
         h.DataAttribute("slot", "calendar-event"),
         h.AriaLabel(label),
         h.AriaHasPopup("dialog"),

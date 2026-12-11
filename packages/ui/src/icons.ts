@@ -26,6 +26,11 @@ export const editIconPaths = [
   "m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4",
 ] as const;
 
+export const searchIconPaths = [
+  "M21 21l-4.35-4.35",
+  "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
+] as const;
+
 export const calendarIconPaths = [
   "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
   "M3 10h18M8 3v4m8-4v4m-8 8h2m4 0h2",
@@ -158,6 +163,13 @@ export const plusIcon = <Message>(h: HtmlBuilder<Message>, size: string) =>
     plusIconPaths.map((path) => h.path([h.D(path)], [])),
   );
 
+const ellipsisCenters = [5, 12, 19] as const;
+
+// Lucide's radius-one circles for renderers that draw icons from paths.
+export const ellipsisIconPaths = ellipsisCenters.map(
+  (x) => `M${x - 1} 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0Z`,
+);
+
 export const ellipsisIcon = <Message>(h: HtmlBuilder<Message>) =>
   h.svg(
     [
@@ -167,7 +179,7 @@ export const ellipsisIcon = <Message>(h: HtmlBuilder<Message>) =>
       h.Fill("currentColor"),
       h.AriaHidden(true),
     ],
-    ["5", "12", "19"].map((x) =>
-      h.circle([h.Cx(x), h.Cy("12"), h.R("1.5")], []),
+    ellipsisCenters.map((x) =>
+      h.circle([h.Cx(String(x)), h.Cy("12"), h.R("1.5")], []),
     ),
   );

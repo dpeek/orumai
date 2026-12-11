@@ -46,7 +46,7 @@ export const taskNavigationRow = <Action extends string, ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) =>
   h.li(
-    [h.Key(id), ...ItemActionMenu.rowAttributes(id, toMenu, h)],
+    [h.Key(id), ...ItemActionMenu.rowAttributes(h)],
     [
       sidebarRow(
         {
@@ -54,13 +54,7 @@ export const taskNavigationRow = <Action extends string, ParentMessage>(
           label: name,
           icon,
           current: current ? "true" : undefined,
-          linkAttributes: ItemActionMenu.rowLinkAttributes(
-            menu.id,
-            id,
-            items,
-            toMenu,
-            h,
-          ),
+          linkAttributes: ItemActionMenu.rowLinkAttributes(menu.id, id, h),
           keepActionVisible,
           action: actions.view(
             {
@@ -138,13 +132,13 @@ export const savedTaskViewItems = (
         {
           action: "edit",
           label: "Edit",
-          icon: outlineIcon(h, editIconPaths),
+          iconPaths: editIconPaths,
           disabled,
         },
         {
           action: "delete",
           label: "Delete",
-          icon: outlineIcon(h, trashIconPaths),
+          iconPaths: trashIconPaths,
           disabled,
           destructive: true,
         },

@@ -8,16 +8,22 @@ import {
   CalendarPickerView,
   checkbox,
   clockIconPaths,
+  DropdownMenu,
+  editIconPaths,
+  ellipsisIconPaths,
+  linkIconPaths,
+  Popover,
+  searchIconPaths,
   themeBoundaryClassName,
   Tooltip,
+  trashIconPaths,
 } from "@orumai/ui";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { Submodel } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { calendarPath } from "./calendar-contract.ts";
 import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
-import { screenSwitcherView } from "./navigation.ts";
 
 const examples = [
   { id: "unchecked", label: "Starts unchecked", disabled: false },
@@ -27,6 +33,14 @@ const examples = [
   { id: "accent", label: "Green accent", disabled: false },
 ] as const;
 const ExampleId = Schema.Literals(examples.map(({ id }) => id));
+
+const calendarDisplayOptions = [
+  { id: "weekends", label: "Show weekends" },
+  { id: "weekNumbers", label: "Show week numbers" },
+] as const;
+const CalendarDisplayOption = Schema.Literals(
+  calendarDisplayOptions.map(({ id }) => id),
+);
 
 const previewThemes = [
   { theme: "light", label: "Light theme" },
@@ -43,6 +57,9 @@ export const Model = Schema.Struct({
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
   openPopover: Schema.NullOr(PreviewTheme),
+  calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
+  menuShowDetails: Schema.Boolean,
+  menuSort: Schema.Literals(["name", "modified"]),
 });
 type Model = typeof Model.Type;
 
@@ -57,13 +74,24 @@ export const initial: Model = {
   selectedDate: calendarExampleDate,
   calendarView: calendarPickerView(calendarExampleDate),
   openPopover: null,
+  calendarDisplay: { weekends: true, weekNumbers: false },
+  menuShowDetails: true,
+  menuSort: "name",
 };
 
 export const Message = defineMessageUnion({
   ToggledCheckbox: { id: ExampleId, checked: Schema.Boolean },
   PickedDate: { date: Schema.String },
   BrowsedCalendar: { view: CalendarPickerView },
+  PickedMenuAction: {
+    action: Schema.String,
+    checked: Schema.optionalKey(Schema.Boolean),
+  },
   ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
+  ToggledCalendarDisplay: {
+    id: CalendarDisplayOption,
+    checked: Schema.Boolean,
+  },
 });
 type Message = typeof Message.Type;
 
@@ -92,6 +120,17 @@ export const update = (model: Model, message: Message): Model =>
         : model.openPopover === theme
           ? null
           : model.openPopover,
+    }),
+    PickedMenuAction: ({ action, checked }): Model => {
+      if (action === "details")
+        return { ...model, menuShowDetails: checked ?? false };
+      if (action === "name" || action === "modified")
+        return { ...model, menuSort: action };
+      return model;
+    },
+    ToggledCalendarDisplay: ({ id, checked }) => ({
+      ...model,
+      calendarDisplay: { ...model.calendarDisplay, [id]: checked },
     }),
   });
 
@@ -211,18 +250,176 @@ const popoverPreview = (model: Model, h: HtmlBuilder<Message>) =>
     [
       h.h2([h.Id("component-gallery-popover")], ["Popover"]),
       previews(h, (theme) => [
-        screenSwitcherView(
-          "calendar",
-          model.openPopover === theme,
-          false,
-          false,
-          (open) => Message.ChangedPopoverOpen({ theme, open }),
+        Popover.view(
+          {
+            model: {
+              id: `gallery-popover-${theme}`,
+              isOpen: model.openPopover === theme,
+              hasOpened: true,
+            },
+            label: "Calendar display",
+            trigger: h.span([], ["Calendar display"]),
+            triggerButton: { variant: "ghost", size: "sm" },
+            placement: "bottom-start",
+            content: h.div(
+              [h.Class("component-gallery-popover-options")],
+              calendarDisplayOptions.map(({ id, label }) =>
+                checkbox(
+                  {
+                    id: `gallery-popover-${theme}-${id}`,
+                    label,
+                    checked: model.calendarDisplay[id],
+                    onToggle: (checked) =>
+                      Message.ToggledCalendarDisplay({ id, checked }),
+                  },
+                  h,
+                ),
+              ),
+            ),
+            toParentMessage: (message) =>
+              Message.ChangedPopoverOpen({
+                theme,
+                open: message._tag === "RequestedOpen",
+              }),
+          },
           h,
-          `gallery-popover-${theme}`,
         ),
       ]),
     ],
   );
+
+const dropdownMenuPreview = (model: Model, h: HtmlBuilder<Message>) => {
+  const pick = (action: string, checked?: boolean) =>
+    Message.PickedMenuAction({
+      action,
+      ...(checked === undefined ? {} : { checked }),
+    });
+  return h.section(
+    [h.AriaLabelledBy("component-gallery-menu")],
+    [
+      h.h2([h.Id("component-gallery-menu")], ["Dropdown menu"]),
+      previews(h, (theme) => [
+        h.div(
+          [
+            h.OnKeyDownPreventDefault(
+              (key, { altKey, ctrlKey, metaKey, shiftKey }) =>
+                key === "Enter" && altKey && !ctrlKey && !metaKey && !shiftKey
+                  ? Option.some(pick("edit"))
+                  : Option.none(),
+            ),
+          ],
+          [
+            DropdownMenu.actionMenu(
+              {
+                id: `gallery-menu-${theme}`,
+                label: "Document actions",
+                triggers: [
+                  { label: "Actions", iconPaths: ellipsisIconPaths },
+                  {
+                    label: "Hover",
+                    text: "Hover",
+                    openOnHover: true,
+                    delay: 200,
+                  },
+                ],
+                contextLabel: "Context",
+                onPick: pick,
+                groups: [
+                  { id: "display", label: "Display" },
+                  { id: "sort", label: "Sort by", radio: true },
+                ],
+                items: [
+                  {
+                    action: "edit",
+                    label: "Edit",
+                    iconPaths: editIconPaths,
+                    shortcut: { keys: "Alt+Enter", keycaps: ["⌥", "↵"] },
+                  },
+                  {
+                    action: "open",
+                    label: "Open Calendar",
+                    iconPaths: calendarIconPaths,
+                    href: calendarPath,
+                  },
+                  {
+                    action: "share",
+                    label: "Share",
+                    iconPaths: linkIconPaths,
+                    disabled: true,
+                  },
+                  {
+                    action: "move",
+                    label: "Move to",
+                    submenu: {
+                      items: [
+                        { action: "personal", label: "Personal" },
+                        { action: "team", label: "Team" },
+                      ],
+                    },
+                  },
+                  {
+                    action: "find",
+                    label: "Find",
+                    iconPaths: searchIconPaths,
+                    submenu: {
+                      searchLabel: "Search actions",
+                      options: { autoHighlight: true },
+                      items: [
+                        {
+                          action: "duplicate",
+                          label: "Duplicate",
+                          iconPaths: ["M9 9h10v10H9zM15 9V5H5v10h4"],
+                        },
+                        {
+                          action: "rename",
+                          label: "Rename",
+                          iconPaths: editIconPaths,
+                        },
+                        {
+                          action: "archive",
+                          label: "Archive",
+                          iconPaths: ["M4 8h16v11H4zM3 4h18v4H3zM10 12h4"],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    action: "details",
+                    label: "Show details",
+                    group: "display",
+                    selection: "checkbox",
+                    checked: model.menuShowDetails,
+                  },
+                  {
+                    action: "name",
+                    label: "Name",
+                    group: "sort",
+                    selection: "radio",
+                    checked: model.menuSort === "name",
+                  },
+                  {
+                    action: "modified",
+                    label: "Last modified",
+                    group: "sort",
+                    selection: "radio",
+                    checked: model.menuSort === "modified",
+                  },
+                  {
+                    action: "delete",
+                    label: "Delete",
+                    iconPaths: trashIconPaths,
+                    destructive: true,
+                  },
+                ],
+              },
+              h,
+            ),
+          ],
+        ),
+      ]),
+    ],
+  );
+};
 
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
@@ -248,6 +445,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           calendarPreview(model, h),
           tooltipPreview(h),
           popoverPreview(model, h),
+          dropdownMenuPreview(model, h),
         ],
       ),
     ],

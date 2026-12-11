@@ -38,12 +38,12 @@ Review app-wide theme changes across surfaces in their own change.
 
 ## Where styles live
 
-| Style | Home |
-| --- | --- |
-| Component appearance, sizes, variants, focus, hover, selected and disabled states | StyleX in `packages/ui` |
-| Theme values, document defaults, and resets | Theme and root CSS |
-| Feature layout, responsive columns, and placement of components on a screen | Feature CSS using shared variables where needed |
-| Per-instance values such as a Calendar event's time position | CSS custom properties set by the view |
+| Style                                                                             | Home                                            |
+| --------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Component appearance, sizes, variants, focus, hover, selected and disabled states | StyleX in `packages/ui`                         |
+| Theme values, document defaults, and resets                                       | Theme and root CSS                              |
+| Feature layout, responsive columns, and placement of components on a screen       | Feature CSS using shared variables where needed |
+| Per-instance values such as a Calendar event's time position                      | CSS custom properties set by the view           |
 
 When adopting a shared control, remove local rules it supersedes and check global
 fallback selectors against the rendered `data-slot`. For example, the Create
@@ -72,12 +72,16 @@ focus treatment as part of that migration.
 
 ## Item action menus
 
+- Keep page content selectable by default. Use `user-select: none` on menu
+  labels, headings, shortcut hints, and similar control labels where accidental
+  selection interferes with interaction. Keep fields and content people may
+  want to copy or translate selectable.
 - Compose [ItemActionMenu](src/item-action-menu.ts) with Item. Use one menu
   model per list, pass each row's stable key to the ellipsis and context
   bindings, and resolve the selected key against the current records.
 - Keep the row's primary link and its labeled ellipsis separate. The
   ellipsis is visible on devices with a coarse pointer. Right-click opens
-  the same Foldkit menu at the pointer. Shift+F10 or the Menu key opens it
+  the same Effect UI menu at the pointer. Shift+F10 or the Menu key opens it
   at the row link. [Crease Context Menu](https://github.com/Potti1234/creaseui/blob/b11a974af28917ae6fea67cbf9ade89d8a3c464c/src/stylex/context-menu.ts) ·
   [Crease More Menu](https://creaseui.com/docs/components/more-menu)
 - Put destructive actions last. Use the menu's focus return when the row

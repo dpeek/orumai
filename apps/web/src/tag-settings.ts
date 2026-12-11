@@ -297,7 +297,8 @@ export const update = (
       if (
         visible &&
         message._tag === "GotMenu" &&
-        message.message._tag === "BlurredItems" &&
+        message.message._tag === "Closed" &&
+        message.message.focusLeft &&
         model.menu.row?.menu.isOpen &&
         !next.menu.row?.menu.isOpen
       )
@@ -507,12 +508,12 @@ const tagList = (model: Model, h: HtmlBuilder<Message>) => {
                 {
                   action: "Rename",
                   label: "Rename",
-                  icon: outlineIcon(h, editIconPaths),
+                  iconPaths: editIconPaths,
                 },
                 {
                   action: "Delete",
                   label: "Delete",
-                  icon: outlineIcon(h, trashIconPaths),
+                  iconPaths: trashIconPaths,
                   destructive: true,
                 },
               ],

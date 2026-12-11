@@ -1,14 +1,20 @@
 import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
-  const { Dialog, Menu } = await import(
+  const { Dialog } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const itemActionMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
+  const dropdown =
+    await import("../../../packages/ui/src/dropdown-menu-state.ts");
+  const menu = {
+    ...dropdown,
+    create: () => ({ update: dropdown.createUpdate() }),
+  };
   return {
     Dialog,
-    DropdownMenu: Menu,
+    DropdownMenu: menu,
     ItemActionMenu: {
       ...itemActionMenu,
       create: () => ({ update: itemActionMenu.createUpdate() }),
@@ -75,24 +81,24 @@ it("edits or deletes the contact whose row menu was opened while another contact
   const opened = People.update(
     model,
     menu(
-      ItemActionMenu.Message.OpenedFromRow({
+      ItemActionMenu.Message.GotMenu({
         key: person.id,
-        firstEnabledIndex: 0,
+        message: { _tag: "Opened" },
       }),
     ),
   ).model;
-  const select = (item: "edit" | "delete", index: number) =>
+  const select = (item: "edit" | "delete") =>
     People.update(
       opened,
       menu(
         ItemActionMenu.Message.GotMenu({
           key: person.id,
-          message: { _tag: "SelectedItem", index, item },
+          message: { _tag: "SelectedItem", item },
         }),
       ),
     );
 
-  const editing = select("edit", 1);
+  const editing = select("edit");
   expect(editing.outMessage).toEqual(
     People.OutMessage.OpenContact({ id: person.id }),
   );
@@ -102,7 +108,7 @@ it("edits or deletes the contact whose row menu was opened while another contact
   );
   expect(visited.model.directory.edit).toEqual(person);
 
-  const deleting = select("delete", 2);
+  const deleting = select("delete");
   expect(deleting.model.directory.deletion?.id).toBe(person.id);
   expect(deleting.model.directory.selected).toBe(other.id);
   expect(deleting.commands?.at(-1)?.args).toMatchObject({

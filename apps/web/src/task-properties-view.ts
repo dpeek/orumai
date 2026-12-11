@@ -1,6 +1,5 @@
 import { Temporal } from "@js-temporal/polyfill";
 import {
-  avatar,
   calendarIconPaths,
   calendarPicker,
   circleCheckIconPaths,
@@ -8,6 +7,7 @@ import {
   circleDotDashedIconPaths,
   circleXIconPaths,
   clockIconPaths,
+  DropdownMenu,
   filesIconPaths,
   flameIconPaths,
   MultiCombobox,
@@ -21,12 +21,13 @@ import {
 import type { Html, HtmlBuilder } from "foldkit/html";
 import type { Tag } from "./items-contract.ts";
 import { tagProperty } from "./tag-picker-view.ts";
-import { selfProfileAvatar } from "./people.ts";
-import type { SelfProfile } from "./people-contract.ts";
+import { profileInitials } from "./people.ts";
+import { selfProfilePhotoPath, type SelfProfile } from "./people-contract.ts";
 import {
   calendarChoice,
   clearChoice,
   dueChoices,
+  type DropdownTarget,
   pickerId,
   type PickerTarget,
   propertyLabels,
@@ -56,17 +57,73 @@ const assigneeLabels = { owner: "Me", oru: "Oru", "": "Unassigned" };
 export const statusOptions = taskStatuses.map((value) => ({
   value,
   label: statusDisplay[value].label,
+  iconPaths: statusDisplay[value].icon,
+  iconClassName: `task-property-icon task-status-${value}`,
 }));
 export const priorityOptions = (["", ...taskPriorities] as const).map(
   (value) => ({
     value,
     label: priorityDisplay[value].label,
+    iconPaths: priorityDisplay[value].icon,
+    iconClassName:
+      value === "urgent"
+        ? "task-property-icon task-priority-urgent"
+        : "task-property-icon",
   }),
 );
 export const assigneeOptions = (["owner", "oru", ""] as const).map((value) => ({
   value,
   label: assigneeLabels[value],
 }));
+
+type PropertyOption = Pick<
+  DropdownMenu.Item<string>,
+  "label" | "iconPaths" | "iconClassName" | "avatar"
+> & { value: string };
+
+const dropdownOptions = (
+  field: DropdownTarget["field"],
+  projects: Model["projects"]["projects"],
+  { owner, ownerEmail }: ViewInputs,
+): readonly PropertyOption[] => {
+  switch (field) {
+    case "status":
+      return statusOptions;
+    case "priority":
+      return priorityOptions;
+    case "assignee":
+      return assigneeOptions.map((option) => ({
+        ...option,
+        avatar:
+          option.value === "owner"
+            ? {
+                fallback: profileInitials(owner?.name ?? "", ownerEmail),
+                src: owner?.photo ? selfProfilePhotoPath(owner.photo) : null,
+                className: "task-assignee-avatar",
+              }
+            : {
+                fallback: "",
+                src: null,
+                className:
+                  option.value === "oru"
+                    ? "task-assignee-avatar task-assignee-oru"
+                    : "task-assignee-avatar task-assignee-unassigned",
+              },
+      }));
+    case "projectId":
+      return [
+        { value: "", label: "No project" },
+        ...(projects ?? []).map(({ id, name }) => ({ value: id, label: name })),
+      ];
+  }
+};
+
+const dropdownPlurals = {
+  status: "statuses",
+  priority: "priorities",
+  assignee: "assignees",
+  projectId: "projects",
+} satisfies Record<DropdownTarget["field"], string>;
 
 const chevron = ["m7 10 5 5 5-5"];
 
@@ -81,68 +138,6 @@ export const taskDueDateLabel = (date: string) => {
   });
 };
 
-const assigneeAvatar = (
-  assignee: Task["assignee"],
-  { owner, ownerEmail }: ViewInputs,
-  h: HtmlBuilder<Message>,
-) => {
-  const imageMounted = Message.CompletedAssigneeAvatarImageMount();
-  return assignee === "owner"
-    ? selfProfileAvatar(h, owner, ownerEmail, { imageMounted, size: "sm" })
-    : avatar(
-        {
-          size: "sm",
-          fallback:
-            assignee === "oru"
-              ? h.span([h.Class("task-assignee-mark")], [])
-              : "",
-          src: null,
-          imageMounted,
-        },
-        h,
-      );
-};
-
-const valueContent = (
-  field: PickerTarget["field"],
-  value: string,
-  media: Html,
-  label: Html | string,
-  h: HtmlBuilder<Message>,
-) =>
-  h.span(
-    [
-      h.Class("task-row-value"),
-      h.DataAttribute(
-        field === "dueOn" ? "due-on" : field === "tagIds" ? "tag-ids" : field,
-        value,
-      ),
-    ],
-    [media, h.span([h.Class("task-property-label")], [label])],
-  );
-
-const propertyOptions = {
-  status: statusOptions,
-  priority: priorityOptions,
-  assignee: assigneeOptions,
-};
-const propertyMedia = (
-  field: keyof typeof propertyOptions,
-  value: string,
-  inputs: ViewInputs,
-  h: HtmlBuilder<Message>,
-) => {
-  if (field === "assignee")
-    return assigneeAvatar(
-      value === "owner" || value === "oru" ? value : null,
-      inputs,
-      h,
-    );
-  const displays: Readonly<Record<string, TaskRowValue>> =
-    field === "status" ? statusDisplay : priorityDisplay;
-  return outlineIcon(h, displays[value]!.icon);
-};
-
 export const taskProperty = (
   model: Model,
   task: Pick<Task, "id" | PickerTarget["field"]>,
@@ -152,8 +147,59 @@ export const taskProperty = (
   inputs: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
+  const id = pickerId({ id: task.id, field, surface });
+  if (field !== "tagIds" && field !== "dueOn") {
+    const value = task[field] ?? "";
+    const choices = dropdownOptions(field, model.projects.projects, inputs);
+    const selected =
+      choices.find((choice) => choice.value === value) ?? choices[0]!;
+    const label = propertyLabels[field];
+    const plural = dropdownPlurals[field];
+    const triggerLabel = `${label}: ${selected.label}`;
+    return DropdownMenu.actionMenu(
+      {
+        id,
+        label,
+        searchLabel: `Search ${plural}`,
+        emptyMessage: `No matching ${plural}.`,
+        disabled:
+          (surface === "creation" && creationFieldsLocked(model)) ||
+          (field === "projectId" && model.projects.projects === null),
+        options: { modal: false, autoHighlight: true },
+        triggers: [
+          {
+            label: triggerLabel,
+            title: triggerLabel,
+            text: selected.label,
+            textClassName: "task-property-label",
+            avatar: selected.avatar,
+            iconPaths:
+              field === "projectId" ? filesIconPaths : selected.iconPaths,
+            iconClassName: selected.iconClassName,
+            chevron: surface !== "row",
+            variant: surface === "row" ? "quiet" : "ghost",
+            className: `task-property-trigger task-property-${field}`,
+          },
+        ],
+        groups: [{ id: field, radio: true }],
+        items: choices.map(({ value: action, ...option }) => ({
+          ...option,
+          action,
+          group: field,
+          selection: "radio",
+          checked: action === value,
+          closeOnClick: true,
+        })),
+        onPick: (value) =>
+          Message.PickedPropertyOption({
+            target: { id: task.id, field, surface },
+            value,
+          }),
+      },
+      h,
+    );
+  }
   const target = { id: task.id, field, surface };
-  const id = pickerId(target);
   const picker =
     model.picker && pickerId(model.picker) === id ? model.picker : null;
   if (field === "tagIds")
@@ -178,100 +224,30 @@ export const taskProperty = (
       h,
     );
   const open = picker?.popover.isOpen ?? false;
-  const label = propertyLabels[field];
-  let displayed: string;
-  let trigger: Html;
-  let selectedValues: readonly string[] = [];
-  const options: Array<{
-    id: string;
-    name: string;
-    content?: Html;
-    disabled?: boolean;
-  }> = [];
-  const placeholder = {
-    status: "Search statuses",
-    priority: "Search priorities",
-    assignee: "Search assignees",
-    projectId: "Search projects",
-    dueOn: "",
-  }[field];
-  if (field === "dueOn") {
-    displayed = task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date";
-    trigger = valueContent(
-      field,
-      task.dueOn ?? "",
+  const label = propertyLabels.dueOn;
+  const displayed = task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date";
+  const trigger = h.span(
+    [h.Class("task-row-value"), h.DataAttribute("due-on", task.dueOn ?? "")],
+    [
       outlineIcon(h, calendarIconPaths),
-      displayed,
-      h,
-    );
-    if (picker && open) {
-      const dates = dueChoices(picker.today);
-      selectedValues = [
-        dates.find(({ date }) => date === task.dueOn)?.id ?? "",
-      ];
-      options.push(
-        ...dates.map(({ id, name, date }) => ({
-          id,
-          name,
-          content: h.span(
-            [h.Class("task-date-choice")],
-            [h.span([], [name]), h.span([], [taskDueDateLabel(date)])],
-          ),
-        })),
-        { id: calendarChoice, name: "Pick from calendar…" },
-      );
-      if (task.dueOn) options.push({ id: clearChoice, name: "Clear date" });
-    }
-  } else if (field === "projectId") {
-    const value = task.projectId ?? "";
-    const projects = model.projects.projects ?? [];
-    displayed = projects.find(({ id }) => id === value)?.name ?? "No project";
-    trigger = valueContent(
-      field,
-      value,
-      outlineIcon(h, filesIconPaths),
-      displayed,
-      h,
-    );
-    selectedValues = [value];
-    if (picker && open) {
-      const query = picker.search.inputValue.trim().toLocaleLowerCase();
-      options.push(
-        ...[{ id: "", name: "No project" }, ...projects].filter(({ name }) =>
-          name.toLocaleLowerCase().includes(query),
-        ),
-      );
-    }
-  } else {
-    const choices = propertyOptions[field];
-    const value = task[field] ?? "";
-    displayed = choices.find((choice) => choice.value === value)!.label;
-    trigger = valueContent(
-      field,
-      value,
-      propertyMedia(field, value, inputs, h),
-      displayed,
-      h,
-    );
-    selectedValues = [value];
-    if (picker && open) {
-      const query = picker.search.inputValue.trim().toLocaleLowerCase();
-      for (const choice of choices) {
-        if (!choice.label.toLocaleLowerCase().includes(query)) continue;
-        options.push({
-          id: choice.value,
-          name: choice.label,
-          content: valueContent(
-            field,
-            choice.value,
-            propertyMedia(field, choice.value, inputs, h),
-            choice.label,
-            h,
-          ),
-        });
-      }
-    }
-  }
+      h.span([h.Class("task-property-label")], [displayed]),
+    ],
+  );
+  const dates = picker && open ? dueChoices(picker.today) : [];
+  const selectedValues = [
+    dates.find(({ date }) => date === task.dueOn)?.id ?? "",
+  ];
+  const options: Array<{ id: string; name: string; content?: Html }> =
+    dates.map(({ id, name, date }) => ({
+      id,
+      name,
+      content: h.span(
+        [h.Class("task-date-choice")],
+        [h.span([], [name]), h.span([], [taskDueDateLabel(date)])],
+      ),
+    }));
+  options.push({ id: calendarChoice, name: "Pick from calendar…" });
+  if (task.dueOn) options.push({ id: clearChoice, name: "Clear date" });
   const content =
     !picker || !open
       ? h.empty
@@ -301,9 +277,9 @@ export const taskProperty = (
                   items: options,
                   selectedValues,
                   single: true,
-                  searchable: field !== "dueOn",
-                  label: field === "dueOn" ? label : placeholder,
-                  placeholder,
+                  searchable: false,
+                  label,
+                  placeholder: "",
                   emptyMessage: "No matching options.",
                   toParentMessage: (message) =>
                     Message.GotPropertySearch({ target, message }),
@@ -317,9 +293,7 @@ export const taskProperty = (
       model: picker?.popover ?? Popover.init({ id }),
       label,
       triggerLabel: `${label}: ${displayed}`,
-      disabled:
-        (surface === "creation" && creationFieldsLocked(model)) ||
-        (field === "projectId" && model.projects.projects === null),
+      disabled: surface === "creation" && creationFieldsLocked(model),
       triggerButton: {
         variant: surface === "row" ? "quiet" : "ghost",
         size: "sm",
@@ -336,7 +310,7 @@ export const taskProperty = (
       placement: "bottom-start",
       portal: true,
       panelClassName: "task-property-panel",
-      focusSelector: `#${id}-panel ${field === "dueOn" ? '[role="listbox"]' : 'input[role="combobox"]'}`,
+      focusSelector: `#${id}-panel [role="listbox"]`,
       content,
       toParentMessage: (message) =>
         Message.GotPropertyPopover({ target, message }),

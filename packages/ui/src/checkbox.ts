@@ -4,6 +4,7 @@ import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Checkbox, CheckboxEvents } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
+import { focusRingStyles } from "./focus-ring.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const Accent = Schema.Struct({
@@ -47,13 +48,8 @@ const styles = stylex.create({
     boxShadow: "0 1px 2px rgb(0 0 0 / 28%), 0 0 2px rgb(0 0 0 / 12%)",
     outline: {
       default: "none",
-      ":focus-visible": `2px solid ${controls.focus}`,
-      "@media (forced-colors: active)": {
-        default: "1px solid ButtonText",
-        ":focus-visible": "2px solid Highlight",
-      },
+      "@media (forced-colors: active)": "1px solid ButtonText",
     },
-    outlineOffset: { default: 0, ":focus-visible": 2 },
   },
   accent: {
     backgroundColor: "var(--checkbox-accent)",
@@ -119,6 +115,7 @@ const CheckboxComponent = EffectHtml.component({
                   .class(
                     stylex.props(
                       styles.control,
+                      focusRingStyles.control,
                       accent && styles.accent,
                       disabled && styles.disabled,
                     ).className ?? "",

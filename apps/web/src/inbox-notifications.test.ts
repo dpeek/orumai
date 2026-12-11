@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Duration, Option } from "effect";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Menu, Dialog, Popover } = await import(
+  const { Combobox, Dialog, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const picker = Combobox.Multi.create();
@@ -10,6 +10,12 @@ vi.mock("@orumai/ui", async () => {
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   const { trashIconPaths, noiseIconPath } =
     await import("../../../packages/ui/src/icons.ts");
+  const dropdown =
+    await import("../../../packages/ui/src/dropdown-menu-state.ts");
+  const menu = {
+    ...dropdown,
+    create: () => ({ update: dropdown.createUpdate() }),
+  };
   return {
     trashIconPaths,
     noiseIconPath,
@@ -20,7 +26,7 @@ vi.mock("@orumai/ui", async () => {
       update: picker.update,
     },
     Dialog,
-    DropdownMenu: Menu,
+    DropdownMenu: menu,
     ItemActionMenu: {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
@@ -148,9 +154,9 @@ it("uses the current row's incoming messages for consecutive read actions", () =
     const opened = Inbox.update(
       model,
       Inbox.Message.GotRowMenuMessage({
-        message: ItemActionMenu.Message.OpenedFromRow({
+        message: ItemActionMenu.Message.GotMenu({
           key,
-          firstEnabledIndex: 0,
+          message: DropdownMenu.Message.Opened(),
         }),
       }),
     );
@@ -161,7 +167,6 @@ it("uses the current row's incoming messages for consecutive read actions", () =
           key,
           message: DropdownMenu.Message.SelectedItem({
             item: "toggleUnread",
-            index: 0,
           }),
         }),
       }),
@@ -622,10 +627,10 @@ const reader = (): typeof Inbox.Model.Type => ({
 });
 const menuAction = (item: string) =>
   Inbox.Message.GotMessageMenuMessage({
-    message: DropdownMenu.Message.SelectedItem({ item, index: 0 }),
+    message: DropdownMenu.Message.SelectedItem({ item }),
   });
 const priorityAction = Inbox.Message.GotConversationMenuMessage({
-  message: DropdownMenu.Message.SelectedItem({ item: "noise", index: 0 }),
+  message: DropdownMenu.Message.SelectedItem({ item: "noise" }),
 });
 
 const confirmedRead = (

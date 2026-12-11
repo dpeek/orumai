@@ -5,17 +5,23 @@ import { type Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Dialog, Listbox, Popover } = await import(
+  const { Combobox, Dialog, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
-  const menu =
+  const rowMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
+  const dropdown =
+    await import("../../../packages/ui/src/dropdown-menu-state.ts");
+  const menu = {
+    ...dropdown,
+    create: () => ({ update: dropdown.createUpdate() }),
+  };
   return {
     Dialog,
-    DropdownMenu: { SingleSelect: Listbox },
+    DropdownMenu: { ...menu, SingleSelect: menu },
     ItemActionMenu: {
-      ...menu,
-      create: () => ({ update: menu.createUpdate() }),
+      ...rowMenu,
+      create: () => ({ update: rowMenu.createUpdate() }),
     },
     MultiCombobox: {
       Model: Combobox.Multi.Model,

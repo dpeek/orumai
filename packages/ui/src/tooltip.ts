@@ -10,6 +10,7 @@ import {
 import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { focusRingClassName } from "./focus-ring.ts";
 import { kbdGroupClassName, tooltipKbdClassName } from "./kbd.ts";
 import { unreadBadgeClassName, unreadBadgeText } from "./navigation.ts";
 import { spinnerIconClassName, spinnerIconPath } from "./spinner.ts";
@@ -28,7 +29,6 @@ const styles = stylex.create({
     alignItems: "center",
     gap: "0.375rem",
     borderRadius: controls.radius,
-    position: "relative",
     paddingBlock: "0.25rem",
     paddingInline: "0.5625rem",
     backgroundColor: controls.foreground,
@@ -49,27 +49,6 @@ const styles = stylex.create({
     animationTimingFunction: "ease-out",
   },
   shortcutPanel: { paddingInlineEnd: "0.3125rem" },
-  arrow: {
-    width: 8,
-    height: 8,
-    backgroundColor: controls.foreground,
-    borderBottomRightRadius: 2,
-    transform: {
-      default: "rotate(45deg)",
-      ':is([data-side="bottom"])': "rotate(-135deg)",
-      ':is([data-side="left"], [data-side="inline-start"]:dir(ltr), [data-side="inline-end"]:dir(rtl))':
-        "rotate(-45deg)",
-      ':is([data-side="right"], [data-side="inline-end"]:dir(ltr), [data-side="inline-start"]:dir(rtl))':
-        "rotate(135deg)",
-    },
-    pointerEvents: "none",
-    bottom: { ':is([data-side="top"])': -4 },
-    top: { ':is([data-side="bottom"])': -4 },
-    right: { ':is([data-side="left"])': -4 },
-    left: { ':is([data-side="right"])': -4 },
-    insetInlineEnd: { ':is([data-side="inline-start"])': -4 },
-    insetInlineStart: { ':is([data-side="inline-end"])': -4 },
-  },
   positioner: {
     borderStyle: "none",
     padding: 0,
@@ -196,11 +175,9 @@ const IconTooltip = EffectHtml.component({
         ),
       );
     const triggerClassName =
-      trigger.className ??
-      buttonClassName({
-        variant: "ghost",
-        size: "icon-sm",
-      });
+      trigger.className === undefined
+        ? buttonClassName({ variant: "ghost", size: "icon-sm" })
+        : `${trigger.className} ${focusRingClassName}`;
     const root = h.div.class(
       rootClassName ?? stylex.props(styles.root).className ?? "",
     );
@@ -212,7 +189,7 @@ const IconTooltip = EffectHtml.component({
         disabled: tooltip.disabled,
         side: side ?? "right",
         align,
-        sideOffset: 8,
+        sideOffset: 4,
         delay: 500,
         closeDelay,
         describesTrigger,
@@ -229,6 +206,7 @@ const IconTooltip = EffectHtml.component({
                   h.a
                     .class(triggerClassName)
                     .attr("href", trigger.href)
+                    .attr("data-slot", "tooltip-trigger")
                     .attr("aria-label", ariaLabel ?? label)
                     .attr("aria-current", trigger.current ? "page" : undefined),
                 )
@@ -285,11 +263,6 @@ const IconTooltip = EffectHtml.component({
                     .attr("aria-hidden", describesTrigger ? undefined : "true"),
                 )
                 .children(
-                  parts.arrow(
-                    h.div
-                      .class(stylex.props(styles.arrow).className ?? "")
-                      .attr("data-slot", "tooltip-arrow"),
-                  ),
                   h.span.children(
                     h.span
                       .attr("aria-hidden", "true")

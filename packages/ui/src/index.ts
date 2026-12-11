@@ -40,6 +40,7 @@ export {
   textarea,
 } from "./field.ts";
 export { createFileInput, fileInput } from "./file-input.ts";
+export { insetFocusRingClassName } from "./focus-ring.ts";
 export {
   backIcon,
   buildingIconPaths,
@@ -53,6 +54,7 @@ export {
   cloudIconPaths,
   editIconPaths,
   ellipsisIcon,
+  ellipsisIconPaths,
   filesIconPaths,
   flameIconPaths,
   hashIconPaths,
@@ -66,6 +68,7 @@ export {
   peopleIconPaths,
   plusIcon,
   plusIconPaths,
+  searchIconPaths,
   signalHighIconPaths,
   signalLowIconPaths,
   signalMediumIconPaths,

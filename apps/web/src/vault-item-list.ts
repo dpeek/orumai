@@ -120,7 +120,7 @@ const rowView = (
   const { id: key, title, type } = row;
   const items = row.actions.map((action) => {
     const { paths, ...item } = actions[action];
-    return { action, ...item, disabled: false, icon: outlineIcon(h, paths) };
+    return { action, ...item, disabled: false, iconPaths: paths };
   });
   return h.li(
     [
@@ -128,7 +128,7 @@ const rowView = (
       h.DataAttribute("slot", "item"),
       h.DataAttribute("variant", "default"),
       h.Class(itemClassName()),
-      ...ItemActionMenu.rowAttributes(key, toMenu, h),
+      ...ItemActionMenu.rowAttributes(h),
     ],
     [
       h.span(
@@ -155,7 +155,7 @@ const rowView = (
           h.DataAttribute("slot", "item-link"),
           h.Class(`vault-row ${itemClassNames.button}`),
           h.OnClick(Message.Row({ event: { key, action: "open" } })),
-          ...ItemActionMenu.rowLinkAttributes(actionsId, key, items, toMenu, h),
+          ...ItemActionMenu.rowLinkAttributes(actionsId, key, h),
         ],
         [
           h.span(

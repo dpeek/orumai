@@ -3,7 +3,9 @@ import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
   const state =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
+  const { trashIconPaths } = await import("../../../packages/ui/src/icons.ts");
   return {
+    trashIconPaths,
     ItemActionMenu: {
       ...state,
       create: () => ({ update: state.createUpdate() }),
@@ -68,16 +70,16 @@ it("deletes the open menu's link after reordering and focuses the surviving neig
   ) => update(model, Message.GotActionMenu({ message }));
   const { model: opened } = dispatchMenu(
     { ...initial, records: [older, link] },
-    ItemActionMenu.Message.OpenedContext({
+    ItemActionMenu.Message.GotMenu({
       key: older.id,
-      point: { x: 40, y: 80 },
+      message: { _tag: "Opened" },
     }),
   );
   const reordered = { ...opened, records: [link, older] };
   const selectDelete = (key: string) =>
     ItemActionMenu.Message.GotMenu({
       key,
-      message: { _tag: "SelectedItem", index: 2, item: "delete" },
+      message: { _tag: "SelectedItem", item: "delete" },
     });
   expect(dispatchMenu(reordered, selectDelete(link.id)).model.actions).toBe(
     opened.actions,

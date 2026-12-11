@@ -2,12 +2,18 @@ import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 // Exercise the installed menu state machine without compiling UI styles.
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Menu, Dialog, Popover } = await import(
+  const { Combobox, Dialog, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const picker = Combobox.Multi.create();
   const rowMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
+  const dropdown =
+    await import("../../../packages/ui/src/dropdown-menu-state.ts");
+  const menu = {
+    ...dropdown,
+    create: () => ({ update: dropdown.createUpdate() }),
+  };
   return {
     MultiCombobox: {
       Model: Combobox.Multi.Model,
@@ -16,7 +22,7 @@ vi.mock("@orumai/ui", async () => {
       update: picker.update,
     },
     Dialog,
-    DropdownMenu: Menu,
+    DropdownMenu: menu,
     ItemActionMenu: {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
@@ -54,7 +60,7 @@ const opened = () =>
   );
 const action = (value: string) =>
   Message.GotMessageMenuMessage({
-    message: DropdownMenu.Message.SelectedItem({ item: value, index: 0 }),
+    message: DropdownMenu.Message.SelectedItem({ item: value }),
   });
 
 it("shows the body before images arrive, retaining the current read state", () => {

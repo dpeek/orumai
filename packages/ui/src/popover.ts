@@ -8,8 +8,13 @@ import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import type * as Update from "foldkit/update";
 import { buttonClassName } from "./button.ts";
+import { focusRingStyles } from "./focus-ring.ts";
 import { outlineIcon } from "./icons.ts";
 import { sidebarClassNames, sidebarItemClassName } from "./navigation.ts";
+import {
+  popupEntranceClassName,
+  popupSurfaceClassName,
+} from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
 
 export const Model = Schema.Struct({
@@ -52,8 +57,6 @@ export const buttonId = (id: string) => `${id}-button`;
 export const panelId = (id: string) => `${id}-panel`;
 const contentId = (id: string) => `${id}-content`;
 
-const motionAllowed = "@media (prefers-reduced-motion: no-preference)";
-
 const styles = stylex.create({
   root: { display: "inline-flex" },
   button: {
@@ -68,31 +71,6 @@ const styles = stylex.create({
     maxBlockSize: "min(30rem, calc(100dvh - 2rem))",
     overflowY: "auto",
     padding: "0.75rem",
-    border: `1px solid ${controls.border}`,
-    borderRadius: controls.radius,
-    backgroundColor: controls.popover,
-    color: controls.foreground,
-    boxShadow: "0 4px 12px rgb(0 0 0 / 15%)",
-  },
-  entrance: {
-    opacity: {
-      [motionAllowed]: { ":is([data-open][data-starting-style])": 0 },
-    },
-    translate: {
-      [motionAllowed]: {
-        ':is([data-open][data-starting-style][data-side="bottom"])': "0 -4px",
-        ':is([data-open][data-starting-style][data-side="top"])': "0 4px",
-        ':is([data-open][data-starting-style][data-side="right"])': "-4px 0",
-        ':is([data-open][data-starting-style][data-side="left"])': "4px 0",
-      },
-    },
-    transitionProperty: "opacity, translate",
-    transitionDuration: {
-      [motionAllowed]: {
-        ":is([data-open]):not([data-starting-style])": "120ms",
-      },
-    },
-    transitionTimingFunction: "ease-out",
   },
   compactPanel: {
     minInlineSize: "10rem",
@@ -249,10 +227,12 @@ const Panel = EffectHtml.component({
                 h.div
                   .class(
                     [
+                      popupSurfaceClassName,
+                      popupEntranceClassName,
                       stylex.props(
                         styles.panel,
-                        styles.entrance,
                         props.compact && styles.compactPanel,
+                        focusRingStyles.inset,
                       ).className,
                       props.panelClassName,
                     ]

@@ -27,7 +27,7 @@ import {
 } from "./file-image-preview-cache.ts";
 import { cacheConfirmedImagePreview } from "./files-replica.ts";
 import { filesAccountHeader } from "./files-sync-contract.ts";
-import { filterChoice, filterMenu } from "./filter-menu.ts";
+import { filterMenu } from "./filter-menu.ts";
 import {
   documentMarkdownLimit,
   documentTitleLimit,
@@ -51,7 +51,6 @@ import {
   fileActionsId,
   fileDeleteDialogId,
   fileType,
-  filterOptionsId,
   isListVisible,
   matchesFileCategory,
   matchesFileFilter,
@@ -64,7 +63,6 @@ import {
   writingCreation,
   toActionMenuMessage,
   toCategorySheetMessage,
-  toFilterPopoverMessage,
   toDeleteDialogMessage,
   type Model,
 } from "./files.ts";
@@ -201,8 +199,9 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
   },
 });
 
+const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
 const downloadIcon = (h: HtmlBuilder<Message>) =>
-  outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"]);
+  outlineIcon(h, downloadIconPaths);
 
 const fileIconPaths = ["M6 3h8l4 4v14H6zM14 3v5h4"];
 const fileTypes = {
@@ -227,7 +226,11 @@ const fileTypes = {
 const fileCategories = {
   all: { label: "All files", paths: filesIconPaths, empty: "No files yet" },
   image: { ...fileTypes.image, label: "Images", empty: "No images yet" },
-  document: { ...fileTypes.document, label: "Documents", empty: "No documents yet" },
+  document: {
+    ...fileTypes.document,
+    label: "Documents",
+    empty: "No documents yet",
+  },
 };
 
 const fileNavigationLabel = "Files navigation";
@@ -876,29 +879,25 @@ const fileFilters = (
 ) =>
   filterMenu(
     {
-      popover: model.filterPopover,
-      category: model.tagOptionsOpen ? "tags" : null,
-      categories: [{ id: "tags", label: "Tags" }],
-      count: model.tagFilter === null ? 0 : 1,
-      optionsId: filterOptionsId,
-      options: () =>
-        [{ id: null, name: "All tags" }, ...tags].map(({ id, name }) =>
-          filterChoice(
-            {
-              key: id ?? "all",
+      model: model.filterMenu,
+      categories: [
+        {
+          id: "tags",
+          label: "Tags",
+          radio: true,
+          items: [{ id: null, name: "All tags" }, ...tags].map(
+            ({ id, name }) => ({
+              id: id ?? "all",
               label: name,
               checked: model.tagFilter === id,
               message: Message.SelectedTagFilter({ value: id }),
-              radioGroup: "file-tag-filter",
-            },
-            h,
+            }),
           ),
-        ),
-      onOpen: (_, focusOptions) =>
-        Message.OpenedTagFilterOptions({ focusOptions }),
-      close: Message.ClosedTagFilterOptions(),
+        },
+      ],
+      count: model.tagFilter === null ? 0 : 1,
       clear: Message.ClearedTagFilter(),
-      toPopoverMessage: toFilterPopoverMessage,
+      onOpenChange: (open) => Message.ChangedFilterMenu({ open }),
     },
     h,
   );
@@ -924,7 +923,7 @@ const fileRow = (
     {
       action: "open",
       label: "Open",
-      icon: outlineIcon(h, filesIconPaths),
+      iconPaths: filesIconPaths,
       disabled: false,
     },
     ...(file.authored
@@ -933,7 +932,7 @@ const fileRow = (
           {
             action: "download" as const,
             label: "Download",
-            icon: downloadIcon(h),
+            iconPaths: downloadIconPaths,
             disabled: false,
           },
         ]),
@@ -952,15 +951,9 @@ const fileRow = (
         ],
         [outlineIcon(h, paths)],
       ),
-      attributes: ItemActionMenu.rowAttributes(file.id, toActionMenuMessage, h),
+      attributes: ItemActionMenu.rowAttributes(h),
       linkAttributes: [
-        ...ItemActionMenu.rowLinkAttributes(
-          fileActionsId,
-          file.id,
-          items,
-          toActionMenuMessage,
-          h,
-        ),
+        ...ItemActionMenu.rowLinkAttributes(fileActionsId, file.id, h),
         ...(model.selectedId === file.id ? [h.AriaCurrent("page")] : []),
       ],
       description: metadata.length

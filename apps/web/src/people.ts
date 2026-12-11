@@ -1738,20 +1738,20 @@ export const selfEditorView = <Parent>(
                     label: "Profile picture",
                     disabled: busy,
                     triggerClassName: "account-picture-trigger",
-                    trigger: h.span(
-                      [h.Class("account-picture-chevron"), h.AriaHidden(true)],
-                      [outlineIcon(h, ["m6 9 6 6 6-6"])],
-                    ),
+                    trigger: {
+                      iconPaths: ["m6 9 6 6 6-6"],
+                      iconClassName: "account-picture-chevron",
+                    },
                     items: [
                       {
                         action: "upload",
                         label: "Upload new picture",
-                        icon: outlineIcon(h, uploadIconPaths),
+                        iconPaths: uploadIconPaths,
                       },
                       {
                         action: "delete",
                         label: "Delete picture",
-                        icon: outlineIcon(h, trashIconPaths),
+                        iconPaths: trashIconPaths,
                         destructive: true,
                       },
                     ],

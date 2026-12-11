@@ -293,7 +293,8 @@ export const update = (
       const lostFocus =
         invitation &&
         message._tag === "GotMenu" &&
-        message.message._tag === "BlurredItems" &&
+        message.message._tag === "Closed" &&
+        message.message.focusLeft &&
         model.menu.row?.menu.isOpen &&
         !result.model.row?.menu.isOpen;
       return Update.combine<Model, Message>({ ...model, menu: result.model }, [
@@ -472,12 +473,12 @@ const invitationRow = (
             {
               action: "Resend",
               label: "Resend",
-              icon: outlineIcon(h, mailIconPaths),
+              iconPaths: mailIconPaths,
             },
             {
               action: "Withdraw",
               label: "Withdraw",
-              icon: outlineIcon(h, trashIconPaths),
+              iconPaths: trashIconPaths,
               destructive: true,
             },
           ],

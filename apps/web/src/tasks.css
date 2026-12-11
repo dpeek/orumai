@@ -158,12 +158,7 @@
   white-space: nowrap;
 }
 
-.task-row-value:is(
-  [data-priority=""],
-  [data-assignee=""],
-  [data-due-on=""],
-  [data-tag-ids=""]
-) {
+.task-row-value:is([data-due-on=""], [data-tag-ids=""]) {
   color: var(--muted);
 }
 
@@ -246,16 +241,16 @@
   text-overflow: ellipsis;
 }
 
-.task-row-value[data-assignee] > [data-slot="avatar"] {
+.task-assignee-avatar[data-slot="avatar"] {
   flex: none;
 }
 
-.task-row-value[data-assignee="oru"] > [data-slot="avatar"] {
+.task-assignee-oru[data-slot="avatar"] {
   background: #fff;
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
-.task-assignee-mark {
+.task-assignee-oru [data-slot="avatar-fallback"] {
   display: block;
   inline-size: 1rem;
   block-size: 1rem;
@@ -263,7 +258,7 @@
   mask: url("./favicon.svg") center / contain no-repeat;
 }
 
-.task-row-value[data-assignee=""] > [data-slot="avatar"] {
+.task-assignee-unassigned[data-slot="avatar"] {
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--muted);
 }
@@ -282,15 +277,33 @@
   outline: 2px solid var(--focus);
 }
 
-.task-row-value[data-status="in-progress"] {
+:is(
+    .task-property-status,
+    .task-property-priority,
+    .task-property-assignee,
+    .task-property-projectId
+  )
+  .task-property-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-property-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--task-row-icon-color, var(--muted));
+}
+
+.task-status-in-progress {
   --task-row-icon-color: light-dark(#8a6500, #f2ce54);
 }
 
-.task-row-value[data-status="in-review"] {
+.task-status-in-review {
   --task-row-icon-color: var(--alert-info);
 }
 
-.task-row-value[data-status="completed"] {
+.task-status-completed {
   --task-row-icon-color: var(--alert-success);
 }
 
@@ -302,19 +315,22 @@
   --task-row-icon-color: light-dark(#0875ee, #54a9ff);
 }
 
-.task-row-value:is(
-  [data-status="canceled"],
-  [data-outcome]:not(
+.task-status-canceled,
+.task-row-value[data-outcome]:not(
     [data-outcome="deployed"],
     [data-outcome="project-deployed"],
     [data-outcome="published"]
-  )
-) {
+  ) {
   --task-row-icon-color: light-dark(#b42332, #ff8d98);
 }
 
-.task-row-value[data-priority="urgent"] {
+.task-priority-urgent {
   --task-row-icon-color: light-dark(#a94910, #ffae73);
+}
+
+:is(.task-property-priority, [data-slot="dropdown-menu-item"]):has(
+  .task-priority-urgent
+) {
   font-weight: 600;
 }
 
@@ -532,12 +548,6 @@
 
 .task-create-footer {
   padding: 0 var(--task-dialog-padding) var(--task-dialog-padding);
-}
-
-#file-filter-options {
-  max-block-size: min(20rem, 50dvh);
-  overflow: auto;
-  overflow-wrap: anywhere;
 }
 
 .file-list [data-slot="item-link"] {

@@ -1,5 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import type { Html as EffectHtml } from "effect/ui/html";
+import { Avatar as EffectAvatar } from "effect/ui/kit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
@@ -94,6 +96,53 @@ const imageClassName = (fit: AvatarAppearance["fit"]) =>
     fit === "cover" && styles.photo,
     fit === "contain" && styles.fitted,
   ).className ?? "";
+
+export const SmallAvatar = Schema.Struct({
+  fallback: Schema.String,
+  src: Schema.NullOr(Schema.String),
+  className: Schema.optionalKey(Schema.String),
+});
+
+export const smallAvatar = <Message>(
+  h: EffectHtml.H<Message>,
+  { fallback, src, className }: typeof SmallAvatar.Type,
+  key: string,
+) =>
+  EffectAvatar(h, {
+    key,
+    props: { src: src ?? undefined, referrerPolicy: "no-referrer" },
+    view: (parts) =>
+      parts
+        .root(
+          h.span
+            .class(
+              [avatarClassName({ size: "sm" }), className]
+                .filter(Boolean)
+                .join(" "),
+            )
+            .attrs({
+              "data-slot": "avatar",
+              "data-variant": "round",
+              "aria-hidden": "true",
+            }),
+        )
+        .children(
+          parts
+            .fallback(
+              h.span
+                .class(fallbackClassName)
+                .attr("data-slot", "avatar-fallback"),
+            )
+            ?.children(fallback),
+          parts.image(
+            h.img.class(imageClassName("cover")).attrs({
+              "data-slot": "avatar-image",
+              "data-loaded": "",
+              alt: "",
+            }),
+          ),
+        ),
+  });
 
 export const avatar = <Message>(
   {

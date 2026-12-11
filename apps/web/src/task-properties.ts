@@ -3,13 +3,16 @@ import { MultiCombobox, Popover } from "@orumai/ui";
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 
-export const Property = Schema.Literals([
-  "tagIds",
+const DropdownProperty = Schema.Literals([
   "status",
   "priority",
   "assignee",
   "projectId",
-  "dueOn",
+]);
+const PopoverProperty = Schema.Literals(["tagIds", "dueOn"]);
+export const Property = Schema.Literals([
+  ...DropdownProperty.literals,
+  ...PopoverProperty.literals,
 ]);
 export type Property = typeof Property.Type;
 export const propertyLabels: Record<Property, string> = {
@@ -30,8 +33,20 @@ export type PickerTarget = typeof PickerTarget.Type;
 export const pickerId = ({ id, field, surface }: PickerTarget) =>
   `task-${surface}-${field}-${id}`;
 
-export const Picker = Schema.Struct({
+export const DropdownTarget = Schema.Struct({
   ...PickerTarget.fields,
+  field: DropdownProperty,
+});
+export type DropdownTarget = typeof DropdownTarget.Type;
+
+export const PopoverTarget = Schema.Struct({
+  ...PickerTarget.fields,
+  field: PopoverProperty,
+});
+export type PopoverTarget = typeof PopoverTarget.Type;
+
+export const Picker = Schema.Struct({
+  ...PopoverTarget.fields,
   popover: Popover.Model,
   search: MultiCombobox.Model,
   calendarOpen: Schema.Boolean,
@@ -40,7 +55,7 @@ export const Picker = Schema.Struct({
 });
 export type Picker = typeof Picker.Type;
 
-export const initPicker = (target: PickerTarget): Picker => {
+export const initPicker = (target: PopoverTarget): Picker => {
   const id = pickerId(target);
   return {
     ...target,

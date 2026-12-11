@@ -6,6 +6,7 @@ import type {
   Html,
   HtmlBuilder,
 } from "foldkit/html";
+import { focusRingStyles } from "./focus-ring.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -28,11 +29,6 @@ const styles = stylex.create({
       default: "pointer",
       ':is(:disabled, [aria-disabled="true"])': "default",
     },
-    outline: {
-      default: null,
-      ":focus-visible": `2px solid ${controls.focus}`,
-    },
-    outlineOffset: { default: null, ":focus-visible": 3 },
   },
   primary: {
     borderColor: "transparent",
@@ -170,6 +166,7 @@ export const buttonClassName = (
 ) =>
   stylex.props(
     styles.base,
+    focusRingStyles.control,
     styles[props.variant ?? "primary"],
     props.size && styles[props.size],
     (props.variant === "quiet" || props.variant === "subtle") &&

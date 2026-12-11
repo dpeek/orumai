@@ -3,7 +3,7 @@ import {
   button,
   DropdownMenu,
   outlineIcon,
-  plusIcon,
+  plusIconPaths,
   Sheet,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
@@ -250,16 +250,13 @@ export const mountVaultWorkspaceHeader = (
                     label: "Add item",
                     triggerVariant: "primary",
                     placement: "bottom-end",
-                    trigger: h.span(
-                      [h.Class("vault-new-label")],
-                      [plusIcon(h, "16"), "Item"],
-                    ),
+                    trigger: { text: "Item", iconPaths: plusIconPaths },
                     disabled: state.busy,
                     toParentMessage: toMenu,
                     items: vaultItemTypeOrder.map((type) => ({
                       action: `${type}` as const,
                       label: itemTypes[type].label,
-                      icon: outlineIcon(h, vaultItemPaths[type]),
+                      iconPaths: vaultItemPaths[type],
                     })),
                   },
                   h,

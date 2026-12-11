@@ -4,7 +4,9 @@ import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
   const state =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
+  const { trashIconPaths } = await import("../../../packages/ui/src/icons.ts");
   return {
+    trashIconPaths,
     ItemActionMenu: {
       ...state,
       create: () => ({ update: state.createUpdate() }),

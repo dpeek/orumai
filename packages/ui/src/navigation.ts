@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { focusRingStyles } from "./focus-ring.ts";
 import { sidebarRowMarker } from "./navigation.stylex.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
@@ -29,7 +30,6 @@ const styles = stylex.create({
     textDecoration: "none",
     fontSize: "0.875rem",
     fontWeight: 500,
-    outlineOffset: { ":focus-visible": -2 },
   },
   rowHover: {
     backgroundColor: {
@@ -47,7 +47,6 @@ const styles = stylex.create({
     lineHeight: "1.25rem",
     fontWeight: 400,
     color: controls.foreground,
-    outline: { ":focus-visible": `2px solid ${controls.focus}` },
   },
   sidebarSelected: {
     backgroundColor: {
@@ -222,6 +221,7 @@ export const sidebarGroup = <Message>(
 export const sidebarItemClassName = (current: boolean, asButton = false) =>
   stylex.props(
     styles.link,
+    focusRingStyles.inset,
     styles.rowHover,
     styles.sidebarLink,
     asButton && styles.sidebarButton,
@@ -248,8 +248,12 @@ export const sidebarRow = <Message>(
       ...(props.current ? [h.AriaCurrent(props.current)] : []),
       h.Class(
         props.action
-          ? (stylex.props(styles.link, styles.sidebarLink, styles.rowActionLink)
-              .className ?? "")
+          ? (stylex.props(
+              styles.link,
+              focusRingStyles.inset,
+              styles.sidebarLink,
+              styles.rowActionLink,
+            ).className ?? "")
           : sidebarItemClassName(props.current !== undefined),
       ),
     ],
@@ -366,6 +370,7 @@ export const navigationLinks = <Message>(
                         ? `${buttonClassName(viewSwitchButton)} ${stylex.props(Boolean(unread) && styles.pillBadgeGap).className ?? ""}`.trim()
                         : (stylex.props(
                             styles.link,
+                            focusRingStyles.inset,
                             styles.rowHover,
                             styles.tabLink,
                             current && styles.tabSelected,

@@ -19,11 +19,13 @@ import { defaultTaskSort, TaskSort } from "./task-views-contract.ts";
 import {
   calendarChoice,
   clearChoice,
+  DropdownTarget,
   dueChoices,
   initPicker,
   Picker,
   pickerId,
   PickerTarget,
+  PopoverTarget,
 } from "./task-properties.ts";
 import * as Attachments from "./task-attachments.ts";
 import { InlineImageUploads } from "./markdown-editor-contract.ts";
@@ -106,26 +108,16 @@ const Operation = Schema.Union([
   }),
 ]);
 type Operation = typeof Operation.Type;
-export const FilterCategory = Schema.Literals([
-  "status",
-  "priority",
-  "assignee",
-  "tags",
-]);
-export const filterOptionsId = "task-filter-options";
 export const creationTitleId = "task-create-title-input";
 export const creationSubmitId = "task-create-submit";
 export const deleteDialogId = "task-delete-dialog";
 export const deleteConflictMessage =
   "The task changed. Close this dialog and review the latest task before deleting it.";
-const filterPopover = Popover.init({ id: "task-filters" });
-const filterTags = MultiCombobox.init("task-filter-tags");
-const closedFilterOptions = { filterCategory: null, filterTags };
+const filterMenu = DropdownMenu.init({ id: "task-filters" });
 const splitViewKey = "orumai.tasks.splitView";
 const sortMenu = DropdownMenu.SingleSelect.init({ id: "task-sort" });
 const closedTaskMenus = {
-  filterPopover,
-  ...closedFilterOptions,
+  filterMenu,
   sortMenu,
 };
 export const taskSortMenu =
@@ -161,9 +153,7 @@ export const Model = Schema.Struct({
       completed: Schema.Boolean,
     }),
   ),
-  filterPopover: Popover.Model,
-  filterCategory: Schema.NullOr(FilterCategory),
-  filterTags: MultiCombobox.Model,
+  filterMenu: DropdownMenu.Model,
   filters: Filters,
   sort: TaskSort,
   sortMenu: DropdownMenu.SingleSelect.Model,
@@ -259,7 +249,6 @@ export const Message = defineMessageUnion({
   ToggledSplitView: {},
   GotFolderSheetMessage: { message: Sheet.Message },
   GotAttachmentsMessage: { message: Attachments.Message },
-  CompletedAssigneeAvatarImageMount: {},
   FocusUpdated: {},
   Retried: {},
   ReplicaChanged: { index: TaskSnapshot },
@@ -273,16 +262,11 @@ export const Message = defineMessageUnion({
   GotDraftScreenshot: { message: Attachments.Message },
   RetriedDraftScreenshots: {},
   FinishedDraftScreenshots: {},
-  GotFilterPopoverMessage: { message: Popover.Message },
-  OpenedFilterCategory: {
-    category: FilterCategory,
-    focusOptions: Schema.Boolean,
-  },
-  ClosedFilterCategory: {},
+  ChangedFilterMenu: { open: Schema.Boolean },
   ToggledStatusFilter: { value: TaskStatus },
   ToggledPriorityFilter: { value: TaskPriority },
   ToggledAssigneeFilter: { value: TaskAssignee },
-  GotFilterTagsMessage: { message: MultiCombobox.Message },
+  ToggledTagFilter: { value: ItemId },
   ClearedFilters: {},
   GotSortMenuMessage: { message: DropdownMenu.SingleSelect.Message },
   GotViewMessage: { message: Views.Message },
@@ -295,8 +279,12 @@ export const Message = defineMessageUnion({
   LeftTaskView: {},
   RetriedEdit: { id: ItemId },
   DiscardedEdit: { id: ItemId },
-  GotPropertyPopover: { target: PickerTarget, message: Popover.Message },
-  GotPropertySearch: { target: PickerTarget, message: MultiCombobox.Message },
+  PickedPropertyOption: {
+    target: DropdownTarget,
+    value: Schema.String,
+  },
+  GotPropertyPopover: { target: PopoverTarget, message: Popover.Message },
+  GotPropertySearch: { target: PopoverTarget, message: MultiCombobox.Message },
   PickedPropertyDate: {
     target: PickerTarget,
     date: Schema.String,
@@ -443,19 +431,6 @@ const foldDeleteDialog = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
-export const toFilterPopoverMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotFilterPopoverMessage({ message });
-
-const foldFilterPopover = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) => Option.some(model.filterPopover),
-  write: (model, filterPopover) => ({ ...model, filterPopover }),
-  toParentMessage: toFilterPopoverMessage,
-  foldOutMessage: (out) => (model) => ({
-    model: out._tag === "Closed" ? { ...model, ...closedFilterOptions } : model,
-  }),
-});
-
 export const toSortMenuMessage = (
   message: typeof DropdownMenu.SingleSelect.Message.Type,
 ) => Message.GotSortMenuMessage({ message });
@@ -472,43 +447,9 @@ const foldSortMenu = Update.foldChild({
     }),
 });
 
-export const toFilterTagsMessage = (
-  message: typeof MultiCombobox.Message.Type,
-) => Message.GotFilterTagsMessage({ message });
-
-const foldFilterTags = Update.foldChild({
-  update: MultiCombobox.update,
-  read: (model: Model) =>
-    model.filterCategory === "tags"
-      ? Option.some(model.filterTags)
-      : Option.none(),
-  write: (model, filterTags) => ({ ...model, filterTags }),
-  toParentMessage: toFilterTagsMessage,
-  foldOutMessage: (out) => (model) => ({
-    model:
-      out._tag === "Selected"
-        ? {
-            ...model,
-            filters: {
-              ...model.filters,
-              tagIds: toggleFilter(model.filters.tagIds, out.value),
-            },
-          }
-        : model,
-  }),
-});
-
-const FocusFilterOptions = Command.define("FocusTaskFilterOptions", {
-  messages: [Message.FocusUpdated],
-  execute: focus(`#${filterOptionsId} input`, { preventScroll: true }).pipe(
-    Effect.ignore,
-    Effect.as(Message.FocusUpdated()),
-  ),
-});
-
 const FocusFilterTrigger = Command.define("FocusTaskFilterTrigger", {
   messages: [Message.FocusUpdated],
-  execute: focus(`#${Popover.buttonId(filterPopover.id)}`, {
+  execute: focus(`#${DropdownMenu.buttonId(filterMenu.id)}`, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
@@ -519,7 +460,9 @@ const RecoverViewFilterFocus = Command.define("RecoverTaskViewFilterFocus", {
     Effect.andThen(
       Effect.sync(() => {
         if (document.activeElement === document.body)
-          document.getElementById(Popover.buttonId(filterPopover.id))?.focus();
+          document
+            .getElementById(DropdownMenu.buttonId(filterMenu.id))
+            ?.focus();
         return Message.FocusUpdated();
       }),
     ),
@@ -790,7 +733,7 @@ const flushText = (
 
 const updatePopover = (
   model: Model,
-  target: PickerTarget,
+  target: PopoverTarget,
   message: typeof Popover.Message.Type,
 ): Update.Return<Model, Message> => {
   const id = pickerId(target);
@@ -898,7 +841,7 @@ const chooseProperty = (
       ),
     };
   }
-  if (field === "dueOn" && value === calendarChoice) {
+  if (value === calendarChoice) {
     return {
       model: {
         ...model,
@@ -906,35 +849,15 @@ const chooseProperty = (
       },
     };
   }
-  let patch: Edits.Patch;
-  if (field === "dueOn") {
-    const date =
-      value === clearChoice
-        ? null
-        : fromCalendar
-          ? value
-          : dueChoices(picker.today).find(({ id }) => id === value)?.date;
-    if (date !== null && !Schema.is(TaskDate)(date)) return { model };
-    patch = { dueOn: date };
-  } else if (field === "status") {
-    if (!Schema.is(TaskStatus)(value)) return { model };
-    patch = { status: value };
-  } else if (field === "priority") {
-    const priority = value || null;
-    if (!Schema.is(TaskPriority)(priority)) return { model };
-    patch = { priority };
-  } else if (field === "projectId") {
-    const projectId = value || null;
-    if (projectId && !Projects.find(model.projects, projectId))
-      return { model };
-    patch = { projectId };
-  } else {
-    const assignee = value || null;
-    if (!Schema.is(TaskAssignee)(assignee)) return { model };
-    patch = { assignee };
-  }
+  const date =
+    value === clearChoice
+      ? null
+      : fromCalendar
+        ? value
+        : dueChoices(picker.today).find(({ id }) => id === value)?.date;
+  if (date !== null && !Schema.is(TaskDate)(date)) return { model };
   return updatePopover(
-    stageProperty(model, picker, patch),
+    stageProperty(model, picker, { dueOn: date }),
     picker,
     Popover.Message.RequestedClose(),
   );
@@ -942,7 +865,7 @@ const chooseProperty = (
 
 const updateSearch = (
   model: Model,
-  target: PickerTarget,
+  target: PopoverTarget,
   message: typeof MultiCombobox.Message.Type,
 ): Update.Return<Model, Message> => {
   const picker = model.picker;
@@ -1359,7 +1282,6 @@ const transition = (
         (message.taskId !== model.selectedId || model.creation !== null)
           ? { model }
           : foldAttachments(model, message),
-      CompletedAssigneeAvatarImageMount: () => ({ model }),
       FocusUpdated: () => ({ model }),
       RunLeasesRenewed: ({ leases }) => ({
         model: renewRunLeases(model, leases),
@@ -1490,20 +1412,8 @@ const transition = (
         model.creation?.saved && !model.creation.upload
           ? finishCreation(model, model.creation)
           : { model },
-      GotFilterPopoverMessage: ({ message }) =>
-        foldFilterPopover(model, message),
-      OpenedFilterCategory: ({ category, focusOptions }) => {
-        if (!model.filterPopover.isOpen) return { model };
-        return {
-          model:
-            model.filterCategory === category
-              ? model
-              : { ...model, filterCategory: category, filterTags },
-          ...(focusOptions ? { commands: [FocusFilterOptions()] } : {}),
-        };
-      },
-      ClosedFilterCategory: () => ({
-        model: { ...model, ...closedFilterOptions },
+      ChangedFilterMenu: ({ open }) => ({
+        model: { ...model, filterMenu: { ...model.filterMenu, isOpen: open } },
       }),
       ToggledStatusFilter: ({ value }) => ({
         model: {
@@ -1532,13 +1442,21 @@ const transition = (
           },
         },
       }),
-      GotFilterTagsMessage: ({ message }) => foldFilterTags(model, message),
-      ClearedFilters: () => {
-        const cleared = { ...model, filters: emptyFilters };
-        return model.filterPopover.isOpen
-          ? foldFilterPopover(cleared, Popover.Message.RequestedClose())
-          : { model: cleared, commands: [FocusFilterTrigger()] };
-      },
+      ToggledTagFilter: ({ value }) => ({
+        model: {
+          ...model,
+          filters: {
+            ...model.filters,
+            tagIds: toggleFilter(model.filters.tagIds, value),
+          },
+        },
+      }),
+      ClearedFilters: () => ({
+        model: { ...model, filterMenu, filters: emptyFilters },
+        ...(model.filterMenu.isOpen
+          ? {}
+          : { commands: [FocusFilterTrigger()] }),
+      }),
       GotSortMenuMessage: ({ message }) => foldSortMenu(model, message),
       GotProjectMessage: ({ message }) => foldProjects(model, message),
       GotViewMessage: ({ message }) => {
@@ -1662,6 +1580,32 @@ const transition = (
         };
       },
       DiscardedEdit: ({ id }) => ({ model: setDraft(model, id, undefined) }),
+      PickedPropertyOption: ({ target, value }) => {
+        if (target.surface === "creation" && creationFieldsLocked(model))
+          return { model };
+        const selection = value || null;
+        let patch: Edits.Patch;
+        switch (target.field) {
+          case "status":
+            if (!Schema.is(TaskStatus)(value)) return { model };
+            patch = { status: value };
+            break;
+          case "priority":
+            if (!Schema.is(TaskPriority)(selection)) return { model };
+            patch = { priority: selection };
+            break;
+          case "assignee":
+            if (!Schema.is(TaskAssignee)(selection)) return { model };
+            patch = { assignee: selection };
+            break;
+          case "projectId":
+            if (selection && !Projects.find(model.projects, selection))
+              return { model };
+            patch = { projectId: selection };
+            break;
+        }
+        return { model: stageProperty(model, target, patch) };
+      },
       GotPropertyPopover: ({ target, message }) =>
         updatePopover(model, target, message),
       GotPropertySearch: ({ target, message }) =>

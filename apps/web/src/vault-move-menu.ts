@@ -1,4 +1,4 @@
-import { DropdownMenu, outlineIcon } from "@orumai/ui";
+import { DropdownMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Port, Runtime, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
@@ -61,7 +61,7 @@ export const mountVaultMoveMenu = (
           {
             model,
             label: "Move…",
-            trigger: h.span([], ["Move…"]),
+            trigger: { text: "Move…" },
             triggerVariant: "ghost",
             placement: "top-start",
             toParentMessage: toMenu,
@@ -69,12 +69,12 @@ export const mountVaultMoveMenu = (
               {
                 action: "",
                 label: "No folder",
-                icon: outlineIcon(h, ["M5 12h14"]),
+                iconPaths: ["M5 12h14"],
               },
               ...folders.map(({ folder, title }) => ({
                 action: folder.id,
                 label: title,
-                icon: outlineIcon(h, vaultFolderPaths),
+                iconPaths: vaultFolderPaths,
               })),
             ],
           },

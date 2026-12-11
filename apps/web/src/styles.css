@@ -1,6 +1,5 @@
 @import "@orumai/ui/theme.css";
 @import "./tasks.css";
-@import "./filter-menu.css";
 @import "./chat.css";
 @import "./component-gallery.css";
 
@@ -180,11 +179,17 @@ body:has(.app-shell, .session-check-loading) {
 }
 
 :where(
-  a:not([data-slot="item-link"]),
+  a:not(
+    [data-slot="item-link"],
+    [data-slot="navigation-link"],
+    [data-slot="tooltip-trigger"],
+    [data-slot="dropdown-menu-item"]
+  ),
   button:not([data-slot]),
   input:not(
     [data-slot="input"],
     [data-slot="command-input"],
+    [data-slot="dropdown-menu-search-input"],
     [data-slot="file-input-control"]
   )
 ):focus-visible {
@@ -387,12 +392,6 @@ orumai-vault-reader {
 
 .vault-header-mount {
   display: contents;
-}
-
-.vault-new-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
 }
 
 .vault-filters {
@@ -1414,7 +1413,13 @@ nav > ul + .workspace-sidebar-groups {
 
 .page
   :is(
-    input:where(:not([data-slot="input"], [data-slot="file-input-control"])),
+    input:where(
+      :not(
+        [data-slot="input"],
+        [data-slot="dropdown-menu-search-input"],
+        [data-slot="file-input-control"]
+      )
+    ),
     button:where(:not([data-slot]))
   ) {
   box-sizing: border-box;
@@ -1630,6 +1635,7 @@ input:where(
   :not(
     [data-slot="input"],
     [data-slot="command-input"],
+    [data-slot="dropdown-menu-search-input"],
     [data-slot="file-input-control"]
   )
 ),
@@ -2759,8 +2765,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 .calendar
   :is(
     [data-slot="calendar-time-slot"],
-    [data-slot="calendar-date"],
-    .calendar-event
+    [data-slot="calendar-date"]
   ):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
