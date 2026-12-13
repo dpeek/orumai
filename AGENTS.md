@@ -1,8 +1,8 @@
 # Orumai
 
 - Bun workspace. Use Bun 1.4.4+ and `bun install` at the root. CLI, web, and extension live in `apps/`. Shared runtime-neutral code lives in `packages/core`; shared Foldkit UI lives in `packages/ui`.
-- Verify with `bun check` and `bun run test` (Vitest on Bun with `@effect/vitest`). `bun run verify` also formats files. Use `bun run build` to check app builds.
-- Use `agent-browser` to verify the local web UI. In runner tasks, use the signed-in `"$ORUMAI_BROWSER"` with `"$ORUMAI_SESSION_URL"`. Read `"$ORUMAI_SESSION_ENV_FILE"` inside a helper process if you need to sign in again. From a local checkout, `bun run dev` starts a seeded workspace with the [shared local login](README.md#getting-started), and `bun run agent-browser` drives the browser. Use `skills list` to discover bundled skills and `skills get core` to read the usage guide.
+- Use `oru commands --json` for [DevTools](packages/devtools/README.md) discovery. From the root, `bun run oru-dev commands --json` also works without a global CLI. Run `oru verify` or `bun run orumai:verify` for the runner's checks. Formatting and linting currently cover the paths in `oru.config.ts`. Type checks, Vitest and app builds cover the full workspace. The older `bun run verify` writes formatting changes.
+- For web UI tasks, run `oru browser guide` (or `bun --no-env-file run oru-dev browser guide`) and verify the affected flow. `oru browser snapshot -i` uses the runner's signed-in browser when available. Use `"$ORUMAI_SESSION_URL"` for the fixture and read `"$ORUMAI_SESSION_ENV_FILE"` only inside a helper if reauthentication is necessary. Locally, `bun run dev` starts a seeded workspace with the [shared local login](README.md#getting-started). For local native app testing, start with `oru desktop guide`.
 
 ## Task and backlog management
 

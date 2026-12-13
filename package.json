@@ -10,6 +10,7 @@
     "packages/*"
   ],
   "scripts": {
+    "agent-browser": "oru-dev browser",
     "dev": "bun scripts/dev.ts",
     "dev:pull": "bun scripts/dev-pull.ts",
     "apple:build": "sh apps/apple/build.sh",
@@ -20,7 +21,7 @@
     "tasks:runner": "bun --no-env-file apps/cli/src/index.ts runner",
     "orumai:setup": "bun --no-env-file install --frozen-lockfile",
     "orumai:session": "bun --no-env-file scripts/session.ts",
-    "orumai:verify": "bun --no-env-file scripts/replica-release.ts && bun --no-env-file check && bun --no-env-file run test && bun --no-env-file run build",
+    "orumai:verify": "oru-dev verify",
     "orumai:deploy": "bun --no-env-file scripts/production-release.ts",
     "pilot:account": "bun --no-env-file scripts/pilot-account.ts",
     "push:keys": "bun apps/web/push-keys.ts",
@@ -31,6 +32,7 @@
     "mail:import": "bun scripts/mail-import.ts",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
+    "check:replicas": "bun --no-env-file scripts/replica-release.ts",
     "verify": "bun fmt && bun check && bun run test",
     "backup:capture": "bun scripts/backup.ts capture",
     "backup:restore": "bun scripts/backup.ts restore"
@@ -46,8 +48,7 @@
     "@effect/vitest": "4.2.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@orumai/core": "workspace:*",
-    "@types/bun": "1.4.4",
-    "agent-browser": "0.45.0",
+    "@orumai/devtools": "workspace:*",
     "alchemy": "2.0.0-beta.85",
     "cf": "1.0.0-beta.12",
     "drizzle-kit": "1.0.0-rc.5",

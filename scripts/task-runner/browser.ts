@@ -2,6 +2,7 @@ import { constants, existsSync } from "node:fs";
 import { access, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { toolExecutable } from "../../packages/devtools/src/executable.ts";
 
 type BrowserSession = {
   readonly cli: string;
@@ -14,7 +15,10 @@ export async function withBrowserSession<T>(
   executable: string,
   runAgent: (browser: BrowserSession) => Promise<T>,
 ) {
-  const cli = join(source, "node_modules", ".bin", "agent-browser");
+  const cli = toolExecutable(
+    "agent-browser",
+    join(source, "packages/devtools"),
+  );
   await access(cli, constants.X_OK);
   const directory = await mkdtemp(join(tmpdir(), "orumai-ab-"));
   const socketDirectory = await realpath(directory);

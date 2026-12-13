@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { appName, defaultServerUrl } from "@orumai/core";
 import {
@@ -23,6 +23,7 @@ import {
   serverOrigin,
   storeCredentials,
 } from "./credentials.ts";
+import { cliArgs, devtools } from "./devtools.ts";
 import { CliError } from "./errors.ts";
 import { browserLogin } from "./login.ts";
 import { runner } from "./runner.ts";
@@ -162,8 +163,9 @@ const links = Command.make("links").pipe(
 
 Command.make("oru").pipe(
   Command.withDescription(appName),
-  Command.withSubcommands([auth, links, runner]),
-  Command.run({ version }),
+  Command.withSubcommands([auth, links, runner, ...devtools]),
+  (command) =>
+    Command.runWith(command, { version })(cliArgs(process.argv.slice(2))),
   Effect.provide(BunServices.layer),
   Effect.catchTag("CliError", (error) =>
     Console.error(error.message).pipe(

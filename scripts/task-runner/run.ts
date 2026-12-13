@@ -408,11 +408,13 @@ export async function runNext(
 
 ${
   scripts.session
-    ? "The runner prepares a local project session before starting you. Use the ORUMAI_SESSION_* values and the repository's instructions. If ORUMAI_BROWSER is set, use it to drive the managed browser. The runner owns these processes and closes them when you finish."
+    ? "Use the runner's local project session and the repository's instructions. The runner supplies ORUMAI_SESSION_* values and closes the session when you finish."
     : legacyBrowser
-      ? 'Use "$ORUMAI_DEV_URL", "$ORUMAI_DEV_ENV_FILE", and "$ORUMAI_BROWSER" for the local Orumai session. Read credentials inside a helper process and keep them out of commands, logs, and changes.'
+      ? 'Use "$ORUMAI_DEV_URL" and "$ORUMAI_DEV_ENV_FILE" for the local Orumai session.'
       : "Start local services when needed and follow the repository's instructions for UI verification."
 }
+
+If ORUMAI_BROWSER is set, use the runner's browser and leave it open. In projects with DevTools, run \`bun run oru-dev browser guide\` for shared instructions and \`bun run oru-dev browser snapshot -i\` to inspect the session. Without DevTools, use \`"$ORUMAI_BROWSER" snapshot -i\` directly. Read fixture credentials only inside a helper process and keep them out of commands, logs, and changes.
 
 Track and stop any processes you start, even if verification fails. Leave pre-existing processes alone.
 

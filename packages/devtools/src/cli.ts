@@ -1,0 +1,97 @@
+#!/usr/bin/env -S bun --no-env-file --no-install
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveCommands } from "./commands.ts";
+import { launchTool, tools } from "./tools.ts";
+
+async function run({ cmd, env }: { cmd: string[]; env: NodeJS.ProcessEnv }) {
+  const child = Bun.spawn(cmd, {
+    env,
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const interrupt = () => child.kill("SIGINT");
+  const terminate = () => child.kill("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    return await child.exited;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  }
+}
+
+async function execute(args: string[]) {
+  if (args[0] === "oxlint") {
+    // Resolve inside this package. A consumer need not hoist or install Oxlint.
+    const pkg = fileURLToPath(import.meta.resolve("oxlint/package.json"));
+    args = [join(dirname(pkg), "bin/oxlint"), ...args.slice(1)];
+  }
+  return run({
+    cmd: [process.execPath, "--no-env-file", "--no-install", ...args],
+    env: process.env,
+  });
+}
+
+async function main(args: string[]) {
+  const [tool, ...rest] = args;
+  if (tool === "browser" || tool === "desktop") {
+    if (!rest.length || (rest.length === 1 && rest[0] === "guide")) {
+      console.log(`Mode  ${tools(process.env)[tool].mode}\n`);
+      console.log(await Bun.file(join(import.meta.dir, tool + ".md")).text());
+      return 0;
+    }
+    return run(launchTool(tool, rest, process.env));
+  }
+  const command = args.join(" ");
+  if (args.length === 0 || command === "--help") {
+    console.log(
+      "Usage: oru-dev commands [--json] | format [--check] | check | lint | test | verify | browser [guide | ...args] | desktop [guide | ...args]",
+    );
+    return 0;
+  }
+  const manifest = await Bun.file("package.json").json();
+  const path = resolve("oru.config.ts");
+  const config = existsSync(path)
+    ? (await import(pathToFileURL(path).href)).default
+    : {};
+  const { description: project, plan } = resolveCommands(
+    config,
+    manifest.scripts ?? {},
+  );
+  if (command === "commands --json") {
+    console.log(JSON.stringify(project));
+    return 0;
+  }
+  if (command === "commands") {
+    for (const name of project.commands) console.log("oru " + name);
+    for (const info of Object.values(project.tools))
+      console.log(
+        `${info.guide}  (${info.package} ${info.version}, ${info.mode})`,
+      );
+    console.log("Verification order  " + project.verify.join(" → "));
+    console.log("Format and lint paths  " + project.files.join(", "));
+    for (const [name, script] of Object.entries(project.scripts))
+      console.log(`oru ${name} runs bun run ${script}`);
+    return 0;
+  }
+  for (const { name, args } of plan(command)) {
+    console.error("[oru] " + name);
+    const status = await execute(args);
+    if (status !== 0) return status;
+  }
+  return 0;
+}
+
+try {
+  process.exitCode = await main(Bun.argv.slice(2));
+} catch (error) {
+  console.error(
+    "[oru]",
+    error instanceof Error ? error.message : String(error),
+  );
+  process.exitCode = 1;
+}

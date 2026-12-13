@@ -1,0 +1,33 @@
+{
+  "name": "@orumai/devtools",
+  "version": "0.2.0",
+  "description": "Shared checks, TypeScript settings and UI testing tools for Bun workspaces.",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.4",
+    "node": ">=22"
+  },
+  "bin": {
+    "oru-dev": "src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/config.ts",
+    "./base.json": "./base.json",
+    "./bun": "./bun.d.ts"
+  },
+  "files": [
+    "src",
+    "base.json",
+    "bun.d.ts"
+  ],
+  "dependencies": {
+    "@types/bun": "1.4.4",
+    "agent-browser": "0.45.0",
+    "agent-desktop": "1.4.1",
+    "oxlint": "1.88.0"
+  }
+}

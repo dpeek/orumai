@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { toolExecutable } from "../../packages/devtools/src/executable.ts";
 import { devFixtureEmail, devFixturePassword } from "../dev-fixture-login.ts";
 import { bunExecutable, stopUnixProcessGroup } from "./processes.ts";
 import type { SessionBrowser } from "./session.ts";
@@ -163,7 +164,10 @@ export async function withManagedBrowser<T>(
   const { source, logPath, request, signal } = options;
   const executablePath =
     request.engine === "chrome" ? fullChrome() : await resolveBrowser();
-  const cli = join(source, "node_modules", ".bin", "agent-browser");
+  const cli = toolExecutable(
+    "agent-browser",
+    join(source, "packages/devtools"),
+  );
   const directory = await realpath(await mkdtemp(join(tmpdir(), "oru-ab-")));
   const control = new AbortController();
   const active = AbortSignal.any([signal, control.signal]);
