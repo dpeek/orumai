@@ -117,3 +117,8 @@ For projects using the Orumai runner, add these scripts to the root
 In a managed task the runner supplies and closes the browser. Use the
 existing session for testing. Browser commands require a runner-provided
 bridge, and desktop control is unavailable. Both guides remain readable.
+
+## Licence
+
+Orumai DevTools is available under the [MIT licence](LICENSE). Its
+dependencies retain their own licences.
