@@ -22,16 +22,17 @@ body:has(.component-gallery) {
   text-decoration: none;
 }
 
-.component-gallery :is(h1, h2) {
+.component-gallery-content > header > h1,
+.component-gallery-content > section > h2 {
   margin: 0;
   line-height: 1.2;
 }
 
-.component-gallery h1 {
+.component-gallery-content > header > h1 {
   font-size: clamp(1.75rem, 5vw, 2.5rem);
 }
 
-.component-gallery h2 {
+.component-gallery-content > section > h2 {
   font-size: 1.25rem;
 }
 
@@ -58,6 +59,12 @@ body:has(.component-gallery) {
 
 .component-gallery-preview[data-theme="dark"] {
   color-scheme: dark;
+}
+
+.component-gallery-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
 }
 
 .component-gallery-calendar {

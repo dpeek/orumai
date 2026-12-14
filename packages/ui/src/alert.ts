@@ -1,5 +1,6 @@
 // Adapted from CreaseUI's StyleX Alert. See ../THIRD_PARTY_NOTICES.md.
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { outlineIcon } from "./icons.ts";
 import { alertColors, controls } from "./tokens.stylex.ts";
@@ -74,6 +75,46 @@ const rootClassName = (severity: AlertSeverity, empty: boolean) =>
     .className ?? "";
 const iconClassName = stylex.props(styles.icon).className ?? "";
 const titleClassName = stylex.props(styles.title).className ?? "";
+
+export const effectAlert = <Message>(
+  { message, severity, announcement, messageId }: AlertContent,
+  h: EffectHtml.H<Message>,
+) =>
+  h.div
+    .class(rootClassName(severity, !message))
+    .attrs({ "data-slot": "alert", "data-severity": severity })
+    .children(
+      message &&
+        h.svg
+          .class(iconClassName)
+          .attrs({
+            "data-slot": "alert-icon",
+            "aria-hidden": "true",
+            viewBox: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          })
+          .children(...icons[severity].map((path) => h.path.attr("d", path))),
+      h.div
+        .key("title")
+        .class(titleClassName)
+        .attrs({
+          id: messageId,
+          "data-slot": "alert-title",
+          role: announcement === "static" ? undefined : announcement,
+          "aria-live":
+            announcement === "static"
+              ? undefined
+              : announcement === "alert"
+                ? "assertive"
+                : "polite",
+          "aria-atomic": announcement === "static" ? undefined : "true",
+        })
+        .children(message ?? ""),
+    );
 
 export const alert = <Message>(
   {

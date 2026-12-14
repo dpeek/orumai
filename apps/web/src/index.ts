@@ -10,6 +10,7 @@ import * as PushSettings from "./push-settings.ts";
 import { registerServiceWorker } from "./push-browser.ts";
 import { appName, workspacePath } from "@orumai/core";
 import {
+  alertDialog,
   button,
   calendarIconPaths,
   CommandMenu,
@@ -21,6 +22,7 @@ import {
   outlineIcon,
   peopleIconPaths,
   plusIcon,
+  registerAlertDialog,
   registerCalendarPicker,
   registerCheckbox,
   registerCombobox,
@@ -208,7 +210,7 @@ const Model = Schema.Struct({
   signInNotice: Schema.NullOr(Schema.String),
   links: Links.Model,
   notifications: Notifications.Model,
-  reloadDialog: Dialog.Model,
+  reloadDialogOpen: Schema.Boolean,
   connectedClients: ConnectedClients.Model,
   pending: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
@@ -322,7 +324,7 @@ const Message = defineMessageUnion({
     generation: Schema.Int,
     leases: TaskRunLeases,
   },
-  GotReloadDialogMessage: { message: Dialog.Message },
+  DismissedReloadDialog: {},
   ConfirmedReload: {},
   GotConnectedClientsMessage: { message: ConnectedClients.Message },
   GotTagSettingsMessage: { message: TagSettings.Message },
@@ -551,15 +553,6 @@ const applyNotification = (
 };
 const toNotificationMessage = (message: Notifications.Message) =>
   Message.GotNotificationMessage({ message });
-const toReloadDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotReloadDialogMessage({ message });
-const foldReloadDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.reloadDialog),
-  write: (model, reloadDialog) => ({ ...model, reloadDialog }),
-  toParentMessage: toReloadDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 const ReloadApp = Command.define("ReloadApp", {
   args: {},
   messages: [Message.NavigationFinished],
@@ -621,9 +614,9 @@ const foldNotifications = Update.foldChild({
   foldOutMessage: (action: Notifications.Action) => (model) => {
     switch (action._tag) {
       case "ReloadApp":
-        if (model.reloadDialog.isOpen) return { model };
+        if (model.reloadDialogOpen) return { model };
         return hasUnsavedChanges(model)
-          ? foldReloadDialog(model, Dialog.Message.RequestedOpen())
+          ? { model: { ...model, reloadDialogOpen: true } }
           : { model, commands: [ReloadApp({})] };
       case "RestoreContact":
         return foldPeople(
@@ -1848,7 +1841,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     signInNotice: null,
     links: Links.initial,
     notifications: Notifications.init(),
-    reloadDialog: Dialog.init({ id: reloadDialogId }),
+    reloadDialogOpen: false,
     connectedClients: ConnectedClients.initial,
     pending: false,
     error: null,
@@ -1950,6 +1943,11 @@ const update = (
         (next) =>
           next.settingsSection === "users" && route.settingsSection !== "users"
             ? foldUserSettings(next, UserSettings.Message.Left())
+            : { model: next },
+        (next) =>
+          next.settingsSection === "invitations" &&
+          route.settingsSection !== "invitations"
+            ? foldInvitationSettings(next, InvitationSettings.Message.Left())
             : { model: next },
         (next) =>
           loadPage(
@@ -2170,7 +2168,7 @@ const update = (
         signInNotice: null,
         links: { ...Links.initial, accountId: account?.id ?? "" },
         notifications: Notifications.clear(model.notifications),
-        reloadDialog: Dialog.init({ id: reloadDialogId }),
+        reloadDialogOpen: false,
         connectedClients: {
           ...ConnectedClients.initial,
           allowBitwarden: account?.id === instanceOwnerId,
@@ -2521,15 +2519,15 @@ const update = (
       };
     },
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
-    GotComponentGalleryMessage: ({ message }) => ({
-      model: {
-        ...model,
-        componentGallery: ComponentGallery.update(
-          model.componentGallery,
-          message,
+    GotComponentGalleryMessage: ({ message }) => {
+      const result = ComponentGallery.update(model.componentGallery, message);
+      return {
+        model: { ...model, componentGallery: result.model },
+        commands: Command.mapMessages(result.commands ?? [], (message) =>
+          Message.GotComponentGalleryMessage({ message }),
         ),
-      },
-    }),
+      };
+    },
     GotChatMessage: ({ message }) => foldChat(model, message),
     GotTasksMessage: ({ message }) => foldTasks(model, message),
     ReceivedTaskRunLeases: ({ accountId, generation, leases }) =>
@@ -2779,11 +2777,11 @@ const update = (
               action: Notifications.Action.ReloadApp(),
             },
           }),
-    GotReloadDialogMessage: ({ message }) => foldReloadDialog(model, message),
+    DismissedReloadDialog: () => ({
+      model: { ...model, reloadDialogOpen: false },
+    }),
     ConfirmedReload: () =>
-      model.reloadDialog.isOpen
-        ? { model, commands: [ReloadApp({})] }
-        : { model },
+      model.reloadDialogOpen ? { model, commands: [ReloadApp({})] } : { model },
     RequestFailed: ({ error }) => ({
       model: { ...model, pending: false, error },
     }),
@@ -3707,37 +3705,19 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
         notificationView(model.notifications, toNotificationMessage, h),
         ...(model.account
           ? [
-              Dialog.view(
+              alertDialog(
                 {
-                  model: model.reloadDialog,
+                  id: reloadDialogId,
+                  open: model.reloadDialogOpen,
                   title: "Reload app?",
-                  alertDescription: "Reloading will discard unsaved changes.",
-                  toParentMessage: toReloadDialogMessage,
-                  content: (initialFocus) =>
-                    Dialog.footer(
-                      [
-                        button(
-                          {
-                            variant: "outline",
-                            attributes: initialFocus,
-                            onClick: toReloadDialogMessage(
-                              Dialog.Message.RequestedClose(),
-                            ),
-                            children: ["Cancel"],
-                          },
-                          h,
-                        ),
-                        button(
-                          {
-                            variant: "destructive",
-                            onClick: Message.ConfirmedReload(),
-                            children: ["Reload and discard changes"],
-                          },
-                          h,
-                        ),
-                      ],
-                      h,
-                    ),
+                  description: "Reloading will discard unsaved changes.",
+                  confirmLabel: "Reload and discard changes",
+                  pendingLabel: "Reloading…",
+                  pending: false,
+                  disabled: false,
+                  error: null,
+                  onDismiss: Message.DismissedReloadDialog,
+                  onConfirm: Message.ConfirmedReload,
                 },
                 h,
               ),
@@ -3782,6 +3762,7 @@ const showPageNotFound = () => {
 if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
+  registerAlertDialog();
   registerCalendarPicker();
   registerCheckbox();
   registerCombobox();

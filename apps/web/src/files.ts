@@ -1,4 +1,4 @@
-import { Dialog, DropdownMenu, ItemActionMenu, Sheet } from "@orumai/ui";
+import { DropdownMenu, ItemActionMenu, Sheet } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -58,6 +58,7 @@ import {
 
 export const createUploadInputId = "create-file-upload";
 export const fileDeleteDialogId = "file-delete-dialog";
+export const fileDeleteButtonId = "file-delete-button";
 export const creationTitleId = "file-create-title";
 export const fileActionsId = "file-actions";
 export const renameFileButtonId = "rename-file-button";
@@ -155,12 +156,13 @@ export const Model = Schema.Struct({
   documents: Schema.Record(ItemId, Edits.Draft),
   editingRawMarkdown: Schema.Boolean,
   documentLoadFailed: Schema.NullOr(DocumentRevision),
-  deleteDialog: Dialog.Model,
+  deleteDialogOpen: Schema.Boolean,
   deletion: Schema.NullOr(
     Schema.Struct({
       id: ItemId,
       revision: ItemId,
       name: Schema.String,
+      authored: Schema.Boolean,
       completed: Schema.Boolean,
       error: Schema.NullOr(Schema.String),
     }),
@@ -188,7 +190,7 @@ export const initial: Model = {
   documents: {},
   editingRawMarkdown: false,
   documentLoadFailed: null,
-  deleteDialog: Dialog.init({ id: fileDeleteDialogId }),
+  deleteDialogOpen: false,
   deletion: null,
   request: null,
   refreshRequest: null,
@@ -281,7 +283,8 @@ export const Message = defineMessageUnion({
   },
   RequestedDelete: {},
   ConfirmedDelete: {},
-  GotDeleteDialogMessage: { message: Dialog.Message },
+  DismissedDeleteDialog: {},
+  ClosedDeleteDialog: {},
   Deleted: { request: ItemId, id: ItemId },
   DeleteConflict: { request: ItemId, file: StoredFile },
   Loaded: { request: ItemId, index: FileIndex },
@@ -349,19 +352,6 @@ const FocusFileHeader = Command.define("FocusFileHeader", {
   execute: focus(fileHeaderSelector, {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
-});
-const FocusDeleteTrigger = Command.define("FocusFileDeleteTrigger", {
-  messages: [Message.FocusUpdated],
-  execute: focus(
-    `button[aria-controls="${fileDeleteDialogId}"]:not(:disabled)`,
-    {
-      preventScroll: true,
-    },
-  ).pipe(
-    Effect.catch(() => focus(fileHeaderSelector, { preventScroll: true })),
-    Effect.ignore,
-    Effect.as(Message.FocusUpdated()),
-  ),
 });
 const FocusRenameButton = Command.define("FocusRenameFileButton", {
   messages: [Message.FocusUpdated],
@@ -914,17 +904,6 @@ const pickTag = (
   });
 };
 
-export const toDeleteDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDeleteDialogMessage({ message });
-
-const foldDeleteDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.deleteDialog),
-  write: (model, deleteDialog) => ({ ...model, deleteDialog }),
-  toParentMessage: toDeleteDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-
 const withDocument = (model: Model, id: string, draft: Edits.Draft): Model => ({
   ...model,
   documents: { ...model.documents, [id]: draft },
@@ -1060,6 +1039,8 @@ const transition = (
           ...model,
           selectedId: null,
           documentLoadFailed: null,
+          deleteDialogOpen: false,
+          deletion: null,
         },
       }),
       Opened: ({ id, category, refresh }) => {
@@ -1083,6 +1064,8 @@ const transition = (
                 previewFailed: false,
                 editingRawMarkdown: false,
                 documentLoadFailed: null,
+                deleteDialogOpen: false,
+                deletion: null,
               };
         return {
           model: next,
@@ -1466,21 +1449,31 @@ const transition = (
       RequestedDelete: () => {
         const file = selectedFile(model);
         if (!file || model.request || model.deletion) return { model };
-        const { id, revision, name } = file;
-        return foldDeleteDialog(
-          {
+        const { id, revision, name, authored } = file;
+        return {
+          model: {
             ...model,
-            deletion: { id, revision, name, completed: false, error: null },
+            deleteDialogOpen: true,
+            deletion: {
+              id,
+              revision,
+              name,
+              authored,
+              completed: false,
+              error: null,
+            },
           },
-          Dialog.Message.RequestedOpen(),
-        );
+        };
       },
       ConfirmedDelete: () => {
         const { deletion } = model;
+        const file = selectedFile(model);
         if (
+          !model.deleteDialogOpen ||
           !deletion ||
           model.request ||
-          selectedFile(model)?.revision !== deletion.revision
+          file?.id !== deletion.id ||
+          file.revision !== deletion.revision
         )
           return { model };
         return start(
@@ -1492,35 +1485,25 @@ const transition = (
           },
         );
       },
-      GotDeleteDialogMessage: ({ message }) => {
-        if (
-          message._tag === "RequestedClose" &&
-          model.request?.operation._tag === "Delete"
-        )
-          return { model };
-        const result = foldDeleteDialog(model, message);
-        if (message._tag === "Unmounted" || message._tag === "FailedShowDialog")
-          return { ...result, model: { ...result.model, deletion: null } };
-        if (
-          message._tag !== "CompletedCloseDialog" ||
-          result.model.deleteDialog.isOpen
-        )
-          return result;
-        const closed = {
-          ...result,
-          model: { ...result.model, deletion: null },
-        };
+      DismissedDeleteDialog: () => ({
+        model:
+          model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
+            ? { ...model, deleteDialogOpen: false }
+            : model,
+      }),
+      ClosedDeleteDialog: () => {
         const { deletion } = model;
-        if (!deletion || deletion.id !== model.selectedId) return closed;
+        if (!deletion || model.deleteDialogOpen) return { model };
+        const closed = { model: { ...model, deletion: null } };
+        if (deletion.id !== model.selectedId) return closed;
         return deletion.completed
           ? {
               ...closed,
               outMessage: OutMessage.OpenList({ mode: "replace" }),
             }
-          : {
-              ...closed,
-              commands: [...(closed.commands ?? []), FocusDeleteTrigger()],
-            };
+          : selectedFile(model)
+            ? closed
+            : { ...closed, commands: [FocusFileHeader()] };
       },
       Deleted: ({ id }) => {
         const documents = { ...model.documents };
@@ -1536,11 +1519,14 @@ const transition = (
           refreshPending: true,
         };
         const result: Update.ReturnWithOutMessage<Model, Message, OutMessage> =
-          model.deletion?.id === id && model.deleteDialog.isOpen
-            ? foldDeleteDialog(
-                { ...next, deletion: { ...model.deletion, completed: true } },
-                Dialog.Message.RequestedClose(),
-              )
+          model.deletion?.id === id && model.deleteDialogOpen
+            ? {
+                model: {
+                  ...next,
+                  deleteDialogOpen: false,
+                  deletion: { ...model.deletion, completed: true },
+                },
+              }
             : {
                 model: next,
                 ...(id === model.selectedId

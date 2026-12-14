@@ -1,5 +1,6 @@
 import {
   alert,
+  alertDialog,
   button,
   Dialog,
   editIconPaths,
@@ -51,6 +52,8 @@ export const Model = Schema.Struct({
   name: Schema.String,
   menu: ItemActionMenu.Model,
   dialog: Dialog.Model,
+  deleteDialogOpen: Schema.Boolean,
+  deleteFocusId: Schema.NullOr(Schema.String),
   action: Schema.NullOr(DialogAction),
   request: Schema.NullOr(Schema.Struct({ id: ItemId, operation: Operation })),
   error: Schema.NullOr(Schema.String),
@@ -63,6 +66,8 @@ export const initial: Model = {
   name: "",
   menu: ItemActionMenu.init(menuId),
   dialog: Dialog.init({ id: "settings-tag-dialog" }),
+  deleteDialogOpen: false,
+  deleteFocusId: null,
   action: null,
   request: null,
   error: null,
@@ -76,6 +81,8 @@ export const Message = defineMessageUnion({
   GotMenu: { message: ItemActionMenu.Message },
   ChangedRename: { name: Schema.String },
   SubmittedAction: {},
+  DismissedDeleteDialog: {},
+  ClosedDeleteDialog: {},
   GotDialogMessage: { message: Dialog.Message },
   ClosedAction: { focusId: Schema.String },
   Loaded: { request: ItemId, tags: Tags },
@@ -118,6 +125,15 @@ const FocusTagSettings = Command.define("FocusTagSettings", {
 });
 
 const closeAction = (model: Model, focusId: string): Result => {
+  if (model.action?._tag === "Delete")
+    return {
+      model: {
+        ...model,
+        deleteDialogOpen: false,
+        deleteFocusId: focusId,
+        error: null,
+      },
+    };
   const result = Dialog.close(model.dialog);
   return {
     model: { ...model, dialog: result.model, action: null, error: null },
@@ -261,14 +277,21 @@ export const update = (
       model.request
         ? { model }
         : start(
-            { ...model, tags: null, menu: ItemActionMenu.init(menuId) },
+            {
+              ...model,
+              tags: null,
+              menu: ItemActionMenu.init(menuId),
+              action: model.action?._tag === "Delete" ? null : model.action,
+              deleteDialogOpen: false,
+              deleteFocusId: null,
+            },
             { _tag: "Load" },
           ),
     ChangedName: ({ name }) => ({
       model: { ...model, name, error: null, status: "" },
     }),
     SubmittedCreate: () =>
-      model.request || model.dialog.isOpen || !model.tags
+      model.request || model.action || !model.tags
         ? { model }
         : save(model, model.name),
     GotMenu: ({ message }) => {
@@ -284,10 +307,10 @@ export const update = (
           selected.action === "Rename"
             ? { _tag: "Rename", tag, name: tag.name }
             : { _tag: "Delete", tag };
-        const opened = foldDialog(
-          { ...next, action, error: null, status: "" },
-          Dialog.Message.RequestedOpen(),
-        );
+        const current = { ...next, action, error: null, status: "" };
+        if (action._tag === "Delete")
+          return { model: { ...current, deleteDialogOpen: true }, commands };
+        const opened = foldDialog(current, Dialog.Message.RequestedOpen());
         return {
           ...opened,
           commands: [...commands, ...(opened.commands ?? [])],
@@ -319,12 +342,40 @@ export const update = (
     }),
     SubmittedAction: () => {
       const { action } = model;
-      if (!model.dialog.isOpen || !action || model.request) return { model };
+      if (
+        !action ||
+        model.request ||
+        !(action._tag === "Rename"
+          ? model.dialog.isOpen
+          : model.deleteDialogOpen)
+      )
+        return { model };
       return action._tag === "Rename"
         ? save(model, action.name, action.tag.id)
         : start(model, { _tag: "Delete", id: action.tag.id });
     },
+    DismissedDeleteDialog: () =>
+      model.request ||
+      !model.deleteDialogOpen ||
+      model.action?._tag !== "Delete"
+        ? { model }
+        : closeAction(model, rowTriggerId(model.action.tag.id)),
+    ClosedDeleteDialog: () => {
+      const { deleteFocusId } = model;
+      if (model.deleteDialogOpen || !deleteFocusId) return { model };
+      return {
+        model: { ...model, action: null, deleteFocusId: null },
+        ...(visible
+          ? {
+              commands: [
+                FocusTagSettings({ id: deleteFocusId, recover: false }),
+              ],
+            }
+          : {}),
+      };
+    },
     GotDialogMessage: ({ message }) => {
+      if (model.action?._tag === "Delete") return foldDialog(model, message);
       if (message._tag === "RequestedClose")
         return model.request || !model.action
           ? { model }
@@ -373,9 +424,16 @@ export const update = (
         request: null,
         status: "Tag deleted.",
       };
-      return next.dialog.isOpen
+      return visible && next.deleteDialogOpen
         ? closeAction(next, neighbor ? rowTriggerId(neighbor.id) : createNameId)
-        : { model: next };
+        : {
+            model: {
+              ...next,
+              deleteDialogOpen: false,
+              deleteFocusId: null,
+              action: null,
+            },
+          };
     },
     Failed: ({ error }) => ({
       model: { ...model, request: null, error },
@@ -407,35 +465,47 @@ const tagNameField = (
     h,
   );
 
-const actionDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const action = model.action;
-  const deleting = action?._tag === "Delete";
+const deleteDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const tag = model.action?._tag === "Delete" ? model.action.tag : null;
+  return alertDialog(
+    {
+      id: "settings-tag-delete-dialog",
+      ...(tag ? { triggerId: rowTriggerId(tag.id) } : {}),
+      open: model.deleteDialogOpen,
+      title: "Delete tag?",
+      description: `“${tag?.name ?? ""}” will be removed from all tasks and files.`,
+      confirmLabel: "Delete tag",
+      pendingLabel: "Deleting…",
+      pending: model.request !== null,
+      disabled: false,
+      error: model.error,
+      onDismiss: Message.DismissedDeleteDialog,
+      onConfirm: Message.SubmittedAction,
+      onClosed: Message.ClosedDeleteDialog,
+    },
+    h,
+  );
+};
+
+const renameDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const name = model.action?._tag === "Rename" ? model.action.name : "";
   const pending = model.request !== null;
   return Dialog.view(
     {
       model: model.dialog,
-      title: deleting ? "Delete tag?" : "Rename tag",
-      ...(deleting
-        ? {
-            alertDescription: `“${action.tag.name}” will be removed from all tasks and files.`,
-          }
-        : {}),
+      title: "Rename tag",
       toParentMessage: toDialogMessage,
       content: (initialFocus) =>
         h.form(
           [h.Class("settings-section"), h.OnSubmit(Message.SubmittedAction())],
           [
-            ...(deleting
-              ? []
-              : [
-                  tagNameField(
-                    action?.name ?? "",
-                    pending,
-                    initialFocus,
-                    (name) => Message.ChangedRename({ name }),
-                    h,
-                  ),
-                ]),
+            tagNameField(
+              name,
+              pending,
+              initialFocus,
+              (name) => Message.ChangedRename({ name }),
+              h,
+            ),
             alert(
               {
                 message: model.error,
@@ -450,7 +520,6 @@ const actionDialog = (model: Model, h: HtmlBuilder<Message>) => {
                   {
                     variant: "outline",
                     disabled: pending,
-                    attributes: deleting ? initialFocus : [],
                     onClick: toDialogMessage(Dialog.Message.RequestedClose()),
                     children: ["Cancel"],
                   },
@@ -459,18 +528,9 @@ const actionDialog = (model: Model, h: HtmlBuilder<Message>) => {
                 button(
                   {
                     type: "submit",
-                    variant: deleting ? "destructive" : "primary",
                     disabled: pending,
                     focusableWhenDisabled: true,
-                    children: [
-                      deleting
-                        ? pending
-                          ? "Deleting…"
-                          : "Delete tag"
-                        : pending
-                          ? "Saving…"
-                          : "Save name",
-                    ],
+                    children: [pending ? "Saving…" : "Save name"],
                   },
                   h,
                 ),
@@ -578,7 +638,8 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
       ),
       visuallyHiddenStatus(model.status, h),
       tagList(model, h),
-      actionDialog(model, h),
+      renameDialog(model, h),
+      deleteDialog(model, h),
     ],
   );
 });

@@ -52,6 +52,46 @@ const open = () =>
     [original],
   ).model;
 
+it("keeps a file deletion open while it is pending or failed and navigates after closing", () => {
+  const file = { ...original, authored: false };
+  const selected = replica(
+    {
+      ...Files.initial,
+      session: { id: crypto.randomUUID(), accountId },
+      selectedId: file.id,
+    },
+    1,
+    [file],
+  ).model;
+  const opened = Files.update(selected, Message.RequestedDelete()).model;
+  const pending = Files.update(opened, Message.ConfirmedDelete()).model;
+  expect(Files.update(pending, Message.DismissedDeleteDialog()).model).toBe(
+    pending,
+  );
+
+  const failed = Files.update(
+    pending,
+    Message.Failed({ request: pending.request!.id, error: "Try again" }),
+  ).model;
+  expect(failed.deleteDialogOpen).toBe(true);
+  expect(failed.deletion?.error).toBe("Try again");
+
+  const retry = Files.update(failed, Message.ConfirmedDelete()).model;
+  const deleted = Files.update(
+    retry,
+    Message.Deleted({ request: retry.request!.id, id: file.id }),
+  );
+  expect(deleted.model.deleteDialogOpen).toBe(false);
+  expect(deleted.model.deletion?.completed).toBe(true);
+  expect(deleted).not.toHaveProperty("outMessage");
+
+  const closed = Files.update(deleted.model, Message.ClosedDeleteDialog());
+  expect(closed.model.deletion).toBeNull();
+  expect(closed).toMatchObject({
+    outMessage: { _tag: "OpenList", mode: "replace" },
+  });
+});
+
 it("combines category and tag filters using stored file metadata", () => {
   const tag = crypto.randomUUID();
   const upload = { ...original, authored: false, tagIds: [tag] };

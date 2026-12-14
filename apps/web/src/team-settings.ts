@@ -1,7 +1,7 @@
 import {
   alert,
   button,
-  Dialog,
+  alertDialog,
   field,
   input,
   item,
@@ -60,7 +60,7 @@ export const Model = Schema.Struct({
   refreshNames: Schema.Boolean,
   status: Schema.NullOr(Schema.String),
   removing: Schema.NullOr(Member),
-  dialog: Dialog.Model,
+  removeDialogOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
 
@@ -75,7 +75,7 @@ export const initial: Model = {
   refreshNames: false,
   status: null,
   removing: null,
-  dialog: Dialog.init({ id: "remove-team-member" }),
+  removeDialogOpen: false,
 };
 
 export const Message = defineMessageUnion({
@@ -88,7 +88,8 @@ export const Message = defineMessageUnion({
   Accepted: { invitationId: TeamId },
   RequestedRemove: { accountId: Schema.String },
   ConfirmedRemove: {},
-  GotDialogMessage: { message: Dialog.Message },
+  DismissedRemoveDialog: {},
+  ClosedRemoveDialog: {},
   Loaded: { request: TeamId, data: ViewData },
   Saved: { request: TeamId, action: Action },
   Failed: {
@@ -116,16 +117,6 @@ export const hasUnsavedChanges = (model: Model) =>
 
 const toNameMessage = (teamId: string) => (message: Name.Message) =>
   Message.GotNameMessage({ teamId, message });
-
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const responseError = Schema.Struct({
   error: Schema.String,
@@ -345,13 +336,7 @@ export const update = (model: Model, message: Message): Result => {
     return { model };
   const detail = model.data && "members" in model.data ? model.data : null;
   return Message.match<Result>(message, {
-    Left: () => {
-      const closed = foldDialog(model, Dialog.Message.Unmounted());
-      return {
-        model: { ...initial, names: model.names },
-        commands: closed.commands ?? [],
-      };
-    },
+    Left: () => ({ model: { ...initial, names: model.names } }),
     Requested: ({ teamId }) =>
       model.request ? { model } : reload(model, teamId),
     Changed: ({ value }) => ({
@@ -418,15 +403,20 @@ export const update = (model: Model, message: Message): Result => {
         (entry) => entry.role === "member" && entry.accountId === accountId,
       );
       return member
-        ? foldDialog(
-            { ...model, removing: member, error: null, status: null },
-            Dialog.Message.RequestedOpen(),
-          )
+        ? {
+            model: {
+              ...model,
+              removing: member,
+              removeDialogOpen: true,
+              error: null,
+              status: null,
+            },
+          }
         : { model };
     },
     ConfirmedRemove: () =>
       model.request ||
-      !model.dialog.isOpen ||
+      !model.removeDialogOpen ||
       !model.removing ||
       detail?.role !== "owner"
         ? { model }
@@ -437,12 +427,13 @@ export const update = (model: Model, message: Message): Result => {
               accountId: model.removing.accountId,
             }),
           ),
-    GotDialogMessage: ({ message }) => {
-      switch (message._tag) {
-        case "RequestedClose":
-          return model.request ? { model } : foldDialog(model, message);
-        case "CompletedCloseDialog":
-          return {
+    DismissedRemoveDialog: () => ({
+      model: model.request ? model : { ...model, removeDialogOpen: false },
+    }),
+    ClosedRemoveDialog: () =>
+      model.removeDialogOpen || !model.removing
+        ? { model }
+        : {
             model: {
               ...model,
               removing: null,
@@ -451,15 +442,7 @@ export const update = (model: Model, message: Message): Result => {
             ...(model.status === statusFor.Remove
               ? { commands: [focusInvite()] }
               : {}),
-          };
-        case "Unmounted":
-        case "FailedShowDialog":
-        case "FailedAcquireResources":
-          return foldDialog({ ...model, removing: null }, message);
-        default:
-          return foldDialog(model, message);
-      }
-    },
+          },
     Loaded: ({ data }) =>
       model.refreshNames
         ? reload({ ...model, request: null })
@@ -504,13 +487,11 @@ export const update = (model: Model, message: Message): Result => {
             : model.value,
         status: statusFor[action._tag],
       };
-      return Update.combine(next, [
-        (current) =>
-          action._tag === "Remove"
-            ? foldDialog(current, Dialog.Message.RequestedClose())
-            : { model: current },
-        (current) => reload(current),
-      ]);
+      return reload({
+        ...next,
+        removeDialogOpen:
+          action._tag === "Remove" ? false : next.removeDialogOpen,
+      });
     },
     Focused: () => ({ model }),
   });
@@ -673,52 +654,28 @@ const teamListView = (
   ),
 ];
 
+const removeDialogId = "remove-team-member";
+const removeMemberButtonId = (accountId: string) =>
+  `remove-member-${accountId}`;
+
 const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
-  Dialog.view(
+  alertDialog(
     {
-      model: model.dialog,
+      id: removeDialogId,
+      ...(model.removing
+        ? { triggerId: removeMemberButtonId(model.removing.accountId) }
+        : {}),
+      open: model.removeDialogOpen,
       title: "Remove team member?",
-      alertDescription: `${model.removing?.email ?? "This member"} will lose their membership in this team.`,
-      toParentMessage: toDialogMessage,
-      content: (initialFocus) =>
-        h.form(
-          [h.Class("settings-section"), h.OnSubmit(Message.ConfirmedRemove())],
-          [
-            alert(
-              {
-                message: model.error,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: model.request !== null,
-                    attributes: initialFocus,
-                    onClick: toDialogMessage(Dialog.Message.RequestedClose()),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    type: "submit",
-                    variant: "destructive",
-                    disabled: model.request !== null,
-                    focusableWhenDisabled: true,
-                    children: ["Remove member"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
+      description: `${model.removing?.email ?? "This member"} will lose their membership in this team.`,
+      confirmLabel: "Remove member",
+      pendingLabel: "Removing…",
+      pending: model.request !== null,
+      disabled: false,
+      error: model.error,
+      onConfirm: Message.ConfirmedRemove,
+      onDismiss: Message.DismissedRemoveDialog,
+      onClosed: Message.ClosedRemoveDialog,
     },
     h,
   );
@@ -794,7 +751,14 @@ const teamDetailView = (
                               variant: "outline",
                               size: "sm",
                               ariaLabel: `Remove ${email ?? "member"}`,
-                              dialogId: model.dialog.id,
+                              dialogId: removeDialogId,
+                              attributes: [
+                                h.Id(removeMemberButtonId(accountId)),
+                                h.AriaExpanded(
+                                  model.removeDialogOpen &&
+                                    model.removing?.accountId === accountId,
+                                ),
+                              ],
                               disabled: model.request !== null,
                               onClick: Message.RequestedRemove({ accountId }),
                               children: ["Remove"],

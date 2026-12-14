@@ -1,4 +1,4 @@
-import { Dialog, DropdownMenu, Sheet } from "@orumai/ui";
+import { DropdownMenu, Sheet } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -104,6 +104,7 @@ type Operation = typeof Operation.Type;
 export const creationTitleId = "task-create-title-input";
 export const creationSubmitId = "task-create-submit";
 export const deleteDialogId = "task-delete-dialog";
+export const deleteTaskButtonId = "task-delete-button";
 export const deleteConflictMessage =
   "The task changed. Close this dialog and review the latest task before deleting it.";
 const filterMenu = DropdownMenu.init({ id: "task-filters" });
@@ -136,7 +137,7 @@ export const Model = Schema.Struct({
   tagPickerError: Schema.NullOr(Schema.String),
   attachments: Attachments.Model,
   creation: Schema.NullOr(Creation),
-  deleteDialog: Dialog.Model,
+  deleteDialogOpen: Schema.Boolean,
   deletion: Schema.NullOr(
     Schema.Struct({
       id: ItemId,
@@ -216,7 +217,7 @@ export const initial: Model = {
   tagPickerError: null,
   attachments: Attachments.initial,
   creation: null,
-  deleteDialog: Dialog.init({ id: deleteDialogId }),
+  deleteDialogOpen: false,
   deletion: null,
   ...closedTaskMenus,
   filters: taskListFilters[defaultTaskList],
@@ -286,7 +287,8 @@ export const Message = defineMessageUnion({
   },
   RequestedDelete: {},
   ConfirmedDelete: {},
-  GotDeleteDialogMessage: { message: Dialog.Message },
+  DismissedDeleteDialog: {},
+  ClosedDeleteDialog: {},
   TaskCreated: {
     request: Schema.String,
     task: Task,
@@ -411,17 +413,6 @@ const foldFolderSheet = Update.foldChild({
   read: (model: Model) => Option.some(model.folderSheet),
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: toFolderSheetMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-
-export const toDeleteDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDeleteDialogMessage({ message });
-
-const foldDeleteDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.deleteDialog),
-  write: (model, deleteDialog) => ({ ...model, deleteDialog }),
-  toParentMessage: toDeleteDialogMessage,
   foldOutMessage: () => (model) => ({ model }),
 });
 
@@ -1165,6 +1156,7 @@ const transition = (
                 picker: null,
                 attachments: Attachments.initial,
                 creation: null,
+                deleteDialogOpen: false,
                 deletion: null,
                 error: model.index ? null : model.error,
               }
@@ -1186,7 +1178,7 @@ const transition = (
             sort: saved?.sort ?? defaultTaskSort,
           };
         }
-        return Update.combine(next, [
+        return Update.combine<Model, Message>(next, [
           (next) => {
             const { model, commands } = foldSavedViews(
               next,
@@ -1194,12 +1186,16 @@ const transition = (
             );
             return { model, commands };
           },
-          (next) =>
-            foldProjects(next, Projects.Message.Load({ refresh: false })),
-          (next) =>
-            id !== model.selectedId && next.deleteDialog.isOpen
-              ? foldDeleteDialog(next, Dialog.Message.RequestedClose())
-              : { model: next },
+          (next) => {
+            const loaded = foldProjects(
+              next,
+              Projects.Message.Load({ refresh: false }),
+            );
+            return {
+              model: loaded.model,
+              commands: "commands" in loaded ? loaded.commands : [],
+            };
+          },
           (next) => ({
             model: next,
             commands:
@@ -1474,7 +1470,12 @@ const transition = (
             : model,
       }),
       LeftTaskView: () => {
-        let next: Model = { ...model, picker: null };
+        let next: Model = {
+          ...model,
+          picker: null,
+          deleteDialogOpen: false,
+          deletion: null,
+        };
         for (const id of Object.keys(model.edits)) {
           next = flushText(
             flushText(next, id, "title", true),
@@ -1593,19 +1594,19 @@ const transition = (
         if (!task || model.request || model.creation || model.deletion)
           return { model };
         const { id, revision, title } = task;
-        return foldDeleteDialog(
-          {
+        return {
+          model: {
             ...model,
+            deleteDialogOpen: true,
             deletion: { id, revision, title, error: null, completed: false },
           },
-          Dialog.Message.RequestedOpen(),
-        );
+        };
       },
       ConfirmedDelete: () => {
         const { deletion } = model;
         if (
           !deletion?.revision ||
-          !model.deleteDialog.isOpen ||
+          !model.deleteDialogOpen ||
           model.request ||
           Edits.saving(model.edits[deletion.id]) ||
           selectedTask(model)?.revision !== deletion.revision
@@ -1620,25 +1621,17 @@ const transition = (
           },
         );
       },
-      GotDeleteDialogMessage: ({ message }) => {
-        if (
-          message._tag === "RequestedClose" &&
-          model.request?.operation._tag === "Delete"
-        )
-          return { model };
-        const result = foldDeleteDialog(model, message);
-        if (message._tag === "Unmounted" || message._tag === "FailedShowDialog")
-          return { ...result, model: { ...result.model, deletion: null } };
-        if (
-          message._tag !== "CompletedCloseDialog" ||
-          result.model.deleteDialog.isOpen
-        )
-          return result;
+      DismissedDeleteDialog: () => ({
+        model:
+          model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
+            ? { ...model, deleteDialogOpen: false }
+            : model,
+      }),
+      ClosedDeleteDialog: () => {
+        if (model.deleteDialogOpen || !model.deletion) return { model };
         return {
-          ...result,
-          model: { ...result.model, deletion: null },
-          ...(model.deletion?.completed &&
-          model.deletion.id === model.selectedId
+          model: { ...model, deletion: null },
+          ...(model.deletion.completed && model.deletion.id === model.selectedId
             ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
             : {}),
         };
@@ -1654,15 +1647,15 @@ const transition = (
           ),
           request: null,
         };
-        return model.deletion?.id === id && model.deleteDialog.isOpen
-          ? foldDeleteDialog(
-              {
+        return model.deletion?.id === id && model.deleteDialogOpen
+          ? {
+              model: {
                 ...next,
                 attachments: Attachments.initial,
+                deleteDialogOpen: false,
                 deletion: { ...model.deletion, completed: true },
               },
-              Dialog.Message.RequestedClose(),
-            )
+            }
           : { model: next };
       },
       DeleteConflict: () => ({

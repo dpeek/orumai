@@ -1,5 +1,6 @@
 import {
   alert,
+  alertDialog,
   button,
   checkbox,
   Dialog,
@@ -64,7 +65,7 @@ export const Model = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   loadError: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.String),
-  dialog: Dialog.Model,
+  actionDialogOpen: Schema.Boolean,
   createDialog: Dialog.Model,
   createRequest: Schema.NullOr(Schema.String),
   createError: Schema.NullOr(Schema.String),
@@ -87,7 +88,7 @@ export const initial: Model = {
   error: null,
   loadError: null,
   status: null,
-  dialog: Dialog.init({ id: "manage-platform-account" }),
+  actionDialogOpen: false,
   createDialog: Dialog.init({ id: "create-platform-user" }),
   createRequest: null,
   createError: null,
@@ -135,7 +136,8 @@ export const Message = defineMessageUnion({
   },
   RequestedAction: { id: Schema.String, kind: AccountAction },
   ConfirmedAction: {},
-  GotDialogMessage: { message: Dialog.Message },
+  DismissedAction: {},
+  ClosedAction: {},
   Loaded: {
     request: Schema.String,
     users: Schema.NullOr(PlatformUsers),
@@ -151,16 +153,6 @@ export const Message = defineMessageUnion({
   Focused: {},
 });
 type Message = typeof Message.Type;
-
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const toCreateDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotCreateDialogMessage({ message });
@@ -402,9 +394,9 @@ export const update = (
       Update.combine<Model, Message>(model, [
         (current) => {
           if (id === current.selectedId) return { model: current };
-          const closed = foldDialog(current, Dialog.Message.Unmounted());
           const next = {
-            ...closed.model,
+            ...current,
+            actionDialogOpen: false,
             selectedId: id,
             action: null,
             assignments: null,
@@ -418,7 +410,6 @@ export const update = (
           return {
             model: next,
             commands: [
-              ...(closed.commands ?? []),
               ...(id === null && current.selectedId
                 ? [FocusList({ id: current.selectedId })]
                 : []),
@@ -437,10 +428,7 @@ export const update = (
       ]),
     Requested: () => (model.request ? { model } : reload(model)),
     Left: () => {
-      const closed = Update.combine<Model, Message>(model, [
-        (next) => foldDialog(next, Dialog.Message.Unmounted()),
-        (next) => foldCreateDialog(next, Dialog.Message.Unmounted()),
-      ]);
+      const closed = foldCreateDialog(model, Dialog.Message.Unmounted());
       return { ...closed, model: { ...initial, layout: model.layout } };
     },
     ChangedLayoutWidth: ({ wide }) => ({
@@ -547,19 +535,19 @@ export const update = (
         (kind === "delete" ? id === instanceOwnerId : !user.canDisable)
       )
         return { model };
-      return foldDialog(
-        {
+      return {
+        model: {
           ...model,
           action: { id, kind },
+          actionDialogOpen: true,
           error: null,
           status: null,
           deleteStatus: null,
         },
-        Dialog.Message.RequestedOpen(),
-      );
+      };
     },
     ConfirmedAction: () => {
-      if (model.request || !model.dialog.isOpen || !model.action)
+      if (model.request || !model.actionDialogOpen || !model.action)
         return { model };
       const request = crypto.randomUUID();
       return {
@@ -573,26 +561,18 @@ export const update = (
         ],
       };
     },
-    GotDialogMessage: ({ message }) => {
-      switch (message._tag) {
-        case "RequestedClose":
-          return model.request ? { model } : foldDialog(model, message);
-        case "CompletedCloseDialog":
-          return {
+    DismissedAction: () => ({
+      model: model.request ? model : { ...model, actionDialogOpen: false },
+    }),
+    ClosedAction: () =>
+      model.actionDialogOpen || !model.action
+        ? { model }
+        : {
             model: { ...model, action: null },
             ...(model.status || model.error
               ? { commands: [FocusDetail()] }
               : {}),
-          };
-        case "Unmounted":
-          return foldDialog(model, message);
-        case "FailedShowDialog":
-        case "FailedAcquireResources":
-          return foldDialog({ ...model, action: null }, message);
-        default:
-          return foldDialog(model, message);
-      }
-    },
+          },
     Loaded: ({ users, error }) => {
       const next = { ...model, users, request: null, loadError: error };
       const selected = selectedUser(next);
@@ -615,7 +595,8 @@ export const update = (
               ? model.users.filter(({ id }) => id !== accountId)
               : model.users,
           request: null,
-          action: model.dialog.isOpen ? model.action : null,
+          actionDialogOpen: false,
+          action: model.actionDialogOpen ? model.action : null,
           deleteStatus: deleted ? "Account deleted." : model.deleteStatus,
           error: stillSelected ? error : null,
           status:
@@ -624,10 +605,6 @@ export const update = (
               : null,
         },
         [
-          (next) =>
-            next.dialog.isOpen
-              ? foldDialog(next, Dialog.Message.RequestedClose())
-              : { model: next },
           reload,
           (next) => ({
             model: next,
@@ -1068,6 +1045,10 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
   ),
 );
 
+const actionDialogId = "manage-platform-account";
+const actionTriggerId = (kind: "delete" | "disable") =>
+  `manage-account-${kind}`;
+
 export const detailView = Submodel.defineView<Model, Message>((model, h) => {
   const selected = selectedUser(model);
   const target = model.users?.find(({ id }) => id === model.action?.id);
@@ -1115,6 +1096,14 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
                                 variant: "outline",
                                 disabled: busy,
                                 ariaLabel: `Disable account for ${selected.email ?? "this user"}`,
+                                dialogId: actionDialogId,
+                                attributes: [
+                                  h.Id(actionTriggerId("disable")),
+                                  h.AriaExpanded(
+                                    model.actionDialogOpen &&
+                                      model.action?.kind === "disable",
+                                  ),
+                                ],
                                 onClick: Message.RequestedAction({
                                   id: selected.id,
                                   kind: "disable",
@@ -1132,6 +1121,14 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
                                 size: "sm",
                                 variant: "destructive",
                                 disabled: busy,
+                                dialogId: actionDialogId,
+                                attributes: [
+                                  h.Id(actionTriggerId("delete")),
+                                  h.AriaExpanded(
+                                    model.actionDialogOpen &&
+                                      model.action?.kind === "delete",
+                                  ),
+                                ],
                                 onClick: Message.RequestedAction({
                                   id: selected.id,
                                   kind: "delete",
@@ -1176,53 +1173,25 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
               ? []
               : [usersStatusView(model, h)],
       ),
-      Dialog.view(
+      alertDialog(
         {
-          model: model.dialog,
+          id: actionDialogId,
+          ...(model.action
+            ? { triggerId: actionTriggerId(model.action.kind) }
+            : {}),
+          open: model.actionDialogOpen,
           title: deleting ? "Permanently delete account?" : "Disable account?",
-          alertDescription: deleting
+          description: deleting
             ? `Permanently delete ${identity} and their data? Their direct conversations will be deleted for both participants, and their messages will be removed from shared channels.`
             : `${identity} will lose access. Their sessions and connected credentials will be revoked.`,
-          toParentMessage: toDialogMessage,
-          content: (initialFocus) =>
-            h.form(
-              [h.OnSubmit(Message.ConfirmedAction())],
-              [
-                Dialog.footer(
-                  [
-                    button(
-                      {
-                        variant: "outline",
-                        disabled: busy,
-                        attributes: initialFocus,
-                        onClick: toDialogMessage(
-                          Dialog.Message.RequestedClose(),
-                        ),
-                        children: ["Cancel"],
-                      },
-                      h,
-                    ),
-                    button(
-                      {
-                        type: "submit",
-                        variant: "destructive",
-                        disabled: busy,
-                        focusableWhenDisabled: true,
-                        children: [
-                          busy
-                            ? deleting
-                              ? "Deleting…"
-                              : "Disabling…"
-                            : actionLabel,
-                        ],
-                      },
-                      h,
-                    ),
-                  ],
-                  h,
-                ),
-              ],
-            ),
+          confirmLabel: actionLabel,
+          pendingLabel: deleting ? "Deleting…" : "Disabling…",
+          pending: busy,
+          disabled: false,
+          error: null,
+          onConfirm: Message.ConfirmedAction,
+          onDismiss: Message.DismissedAction,
+          onClosed: Message.ClosedAction,
         },
         h,
       ),

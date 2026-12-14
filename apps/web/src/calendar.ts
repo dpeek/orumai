@@ -1,6 +1,7 @@
 import { Temporal } from "@js-temporal/polyfill";
 import {
   alert,
+  alertDialog,
   button,
   buttonGroup,
   calendarPicker,
@@ -187,7 +188,7 @@ export const Model = Schema.Struct({
   editor: Schema.NullOr(Editor),
   formDialog: Dialog.Model,
   formReturnFocus: Schema.NullOr(Schema.String),
-  deleteDialog: Dialog.Model,
+  deleteDialogOpen: Schema.Boolean,
   deleteError: Schema.NullOr(Schema.String),
   deleteSeries: Schema.Boolean,
   eventUnavailable: Schema.Boolean,
@@ -247,7 +248,7 @@ export const initial = (accountId: string | null = null): Model => {
     editor: null,
     formDialog: Dialog.init({ id: formDialogId }),
     formReturnFocus: null,
-    deleteDialog: Dialog.init({ id: deleteDialogId }),
+    deleteDialogOpen: false,
     deleteError: null,
     deleteSeries: false,
     eventUnavailable: false,
@@ -311,7 +312,8 @@ export const Message = defineMessageUnion({
   ClosedEventEditor: {},
   GotFormDialogMessage: { message: Dialog.Message },
   RequestedDelete: { series: Schema.Boolean },
-  GotDeleteDialogMessage: { message: Dialog.Message },
+  DismissedDeleteDialog: {},
+  ClosedDeleteDialog: {},
   ConfirmedDelete: {},
   ChangedImportFile: {},
   PreviewedFile: {},
@@ -721,6 +723,7 @@ const closedForms = {
 const closedPanel = {
   ...closedForms,
   selected: null,
+  deleteDialogOpen: false,
   deleteError: null,
   eventUnavailable: false,
 } as const;
@@ -861,17 +864,6 @@ const finishDelete = (model: Model) => {
 
 const canDeleteEvent = (event: CalendarOccurrence) =>
   event.recurring ? Boolean(event.series) : event.draft !== null;
-
-const toDeleteDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDeleteDialogMessage({ message });
-
-const foldDeleteDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.deleteDialog),
-  write: (model, deleteDialog) => ({ ...model, deleteDialog }),
-  toParentMessage: toDeleteDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const toFolderSheet = (message: typeof Sheet.Message.Type) =>
   Message.GotFolderSheetMessage({ message });
@@ -1057,7 +1049,6 @@ export const update = (
         const next = { ...model, ...closedPanel };
         return Update.combine(next, [
           hideFormDialog,
-          (next) => foldDeleteDialog(next, Dialog.Message.RequestedClose()),
           (next) =>
             eventId || refresh || (!next.week && !next.request)
               ? load(
@@ -1145,7 +1136,7 @@ export const update = (
         return !model.request &&
           !model.formDialog.isOpen &&
           !hasGlobalEventEditor(model) &&
-          !model.deleteDialog.isOpen &&
+          !model.deleteDialogOpen &&
           Math.floor(now / 60_000) !== Math.floor(model.now / 60_000) &&
           model.calendars.some((calendar) => calendar.subscription)
           ? load(next)
@@ -1222,7 +1213,7 @@ export const update = (
       },
       OpenedEvent: ({ anchorId, event }) =>
         busy(model) ||
-        model.deleteDialog.isOpen ||
+        model.deleteDialogOpen ||
         model.selected?.anchorId === anchorId
           ? { model }
           : {
@@ -1235,7 +1226,7 @@ export const update = (
       ClosedEventDetails: ({ anchorId }) =>
         model.selected?.anchorId !== anchorId ||
         model.editor ||
-        model.deleteDialog.isOpen
+        model.deleteDialogOpen
           ? { model }
           : {
               model: { ...model, selected: null },
@@ -1398,33 +1389,30 @@ export const update = (
           !selected ||
           !canDeleteEvent(selected.event) ||
           busy(model) ||
-          model.deleteDialog.isOpen
+          model.deleteDialogOpen
         )
           return { model };
-        return foldDeleteDialog(
-          {
+        return {
+          model: {
             ...model,
+            deleteDialogOpen: true,
             selected: { ...selected, returnFocus: deleteEventId(series) },
             deleteError: null,
             deleteSeries: series,
           },
-          Dialog.Message.RequestedOpen(),
-        );
+        };
       },
-      GotDeleteDialogMessage: ({ message }) => {
-        if (message._tag === "RequestedClose" && busy(model)) return { model };
-        // Wait for the modal to release background isolation before moving focus.
-        if (
-          message._tag === "CompletedCloseDialog" &&
-          model.request?.kind === "delete-succeeded"
-        )
-          return finishDelete(model);
-        return foldDeleteDialog(model, message);
-      },
+      DismissedDeleteDialog: () => ({
+        model: busy(model) ? model : { ...model, deleteDialogOpen: false },
+      }),
+      ClosedDeleteDialog: () =>
+        !model.deleteDialogOpen && model.request?.kind === "delete-succeeded"
+          ? finishDelete(model)
+          : { model },
       ConfirmedDelete: () => {
         const event = model.selected?.event;
         if (
-          !model.deleteDialog.isOpen ||
+          !model.deleteDialogOpen ||
           !event ||
           !canDeleteEvent(event) ||
           busy(model)
@@ -1539,11 +1527,14 @@ export const update = (
       Deleted: ({ request }) => {
         if (request !== model.request?.id || model.request.kind !== "delete")
           return { model };
-        return model.deleteDialog.isOpen
-          ? foldDeleteDialog(
-              { ...model, request: { id: request, kind: "delete-succeeded" } },
-              Dialog.Message.RequestedClose(),
-            )
+        return model.deleteDialogOpen
+          ? {
+              model: {
+                ...model,
+                deleteDialogOpen: false,
+                request: { id: request, kind: "delete-succeeded" },
+              },
+            }
           : finishDelete(model);
       },
       CalendarSaved: ({ request, calendar }) => {
@@ -1590,7 +1581,7 @@ export const update = (
       },
       Failed: ({ request, error }) => {
         if (request !== model.request?.id) return { model };
-        return model.request.kind === "delete" && model.deleteDialog.isOpen
+        return model.request.kind === "delete" && model.deleteDialogOpen
           ? { model: { ...model, request: null, deleteError: error } }
           : { model: { ...model, request: null, error } };
       },
@@ -2279,14 +2270,17 @@ const detailsView = (
       ? time(event.start)
       : `${time(event.start)} – ${time(event.end)}`;
   const disabled = busy(model);
-  const deleteError = model.deleteDialog.isOpen ? null : model.deleteError;
+  const deleteError = model.deleteDialogOpen ? null : model.deleteError;
   return Popover.anchored(
     {
       id: eventDetails,
       anchorId,
       labelledBy: eventDetailsTitleId,
       // The event details and its edit/delete dialogs each handle Escape.
-      open: !model.formDialog.isOpen && !model.deleteDialog.isOpen,
+      open:
+        !model.formDialog.isOpen &&
+        !model.deleteDialogOpen &&
+        model.request?.kind !== "delete-succeeded",
       ...(returnFocus ? { focusSelector: `#${CSS.escape(returnFocus)}` } : {}),
       panelClassName: "calendar-event-popover",
       onClose: (focusLeft) =>
@@ -2407,60 +2401,29 @@ const detailsView = (
 };
 
 const deleteDialogView = (model: Model, h: H) => {
-  const pending = model.request?.kind === "delete";
+  const pending =
+    model.request?.kind === "delete" ||
+    model.request?.kind === "delete-succeeded";
   const target = model.deleteSeries
     ? "series"
     : model.selected?.event.recurring
       ? "occurrence"
       : "event";
-  return Dialog.view(
+  return alertDialog(
     {
-      model: model.deleteDialog,
+      id: deleteDialogId,
+      triggerId: deleteEventId(model.deleteSeries),
+      open: model.deleteDialogOpen,
       title: `Delete ${target}?`,
-      alertDescription: `“${model.selected?.event.title ?? ""}” will be removed from your calendar. This action cannot be undone.`,
-      toParentMessage: toDeleteDialogMessage,
-      content: (initialFocus) =>
-        h.div(
-          [h.Class("calendar-delete-content")],
-          [
-            alert(
-              {
-                message: model.deleteError,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: pending,
-                    attributes: initialFocus,
-                    onClick: toDeleteDialogMessage(
-                      Dialog.Message.RequestedClose(),
-                    ),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    variant: "destructive",
-                    disabled: pending,
-                    focusableWhenDisabled: true,
-                    attributes: [h.AriaBusy(pending)],
-                    onClick: Message.ConfirmedDelete(),
-                    children: [pending ? "Deleting…" : `Delete ${target}`],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
+      description: `“${model.selected?.event.title ?? ""}” will be removed from your calendar. This action cannot be undone.`,
+      confirmLabel: `Delete ${target}`,
+      pendingLabel: "Deleting…",
+      pending,
+      disabled: false,
+      error: model.deleteError,
+      onDismiss: Message.DismissedDeleteDialog,
+      onClosed: Message.ClosedDeleteDialog,
+      onConfirm: Message.ConfirmedDelete,
     },
     h,
   );

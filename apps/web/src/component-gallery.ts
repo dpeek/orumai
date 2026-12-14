@@ -1,5 +1,6 @@
 import { workspacePath } from "@orumai/core";
 import {
+  alertDialog,
   backIcon,
   buttonClassName,
   calendarIconPaths,
@@ -18,8 +19,8 @@ import {
   Tooltip,
   trashIconPaths,
 } from "@orumai/ui";
-import { Option, Schema } from "effect";
-import { Submodel } from "foldkit";
+import { Effect, Option, Schema } from "effect";
+import { Command, Submodel, type Update } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { calendarPath } from "./calendar-contract.ts";
@@ -51,6 +52,12 @@ const previewThemes = [
 ] as const;
 const PreviewTheme = Schema.Literals(previewThemes.map(({ theme }) => theme));
 type PreviewTheme = typeof PreviewTheme.Type;
+const alertExamples = [
+  { state: "ready", label: "Ready" },
+  { state: "pending", label: "Pending" },
+  { state: "error", label: "Error" },
+] as const;
+const AlertExample = Schema.Literals(alertExamples.map(({ state }) => state));
 const calendarExampleToday = "2026-12-09";
 const calendarExampleDate = "2026-12-10";
 const previewTags = ["Design", "Documentation", "Research", "Review"].map(
@@ -69,6 +76,15 @@ export const Model = Schema.Struct({
   calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
   menuShowDetails: Schema.Boolean,
   menuSort: Schema.Literals(["name", "modified"]),
+  alert: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      theme: PreviewTheme,
+      state: AlertExample,
+      triggerState: AlertExample,
+      open: Schema.Boolean,
+    }),
+  ),
   tags: Schema.Struct({
     catalog: Schema.Array(Tag),
     selected: Schema.Array(ItemId),
@@ -92,6 +108,7 @@ export const initial: Model = {
   calendarDisplay: { weekends: true, weekNumbers: false },
   menuShowDetails: true,
   menuSort: "name",
+  alert: null,
   tags: {
     catalog: previewTags,
     selected: [previewTags[0]!.id],
@@ -112,6 +129,10 @@ export const Message = defineMessageUnion({
   ChangedComboboxOpen: { theme: PreviewTheme, open: Schema.Boolean },
   QueriedCombobox: { theme: PreviewTheme, query: Schema.String },
   PickedComboboxOption: { theme: PreviewTheme, value: Schema.String },
+  OpenedAlertExample: { theme: PreviewTheme, state: AlertExample },
+  DismissedAlertExample: {},
+  ConfirmedAlertExample: {},
+  FinishedAlertExample: { id: Schema.String },
   ToggledCalendarDisplay: {
     id: CalendarDisplayOption,
     checked: Schema.Boolean,
@@ -122,7 +143,16 @@ type Message = typeof Message.Type;
 export const selectToday = () =>
   Message.PickedDate({ date: calendarExampleToday });
 
-export const update = (model: Model, message: Message): Model =>
+const FinishAlertExample = Command.define("FinishGalleryAlertExample", {
+  args: { id: Schema.String },
+  messages: [Message.FinishedAlertExample],
+  execute: ({ id }) =>
+    Effect.sleep("3 seconds").pipe(
+      Effect.as(Message.FinishedAlertExample({ id })),
+    ),
+});
+
+const transition = (model: Model, message: Message): Model =>
   Message.match(message, {
     PickedDate: ({ date }) => ({
       ...model,
@@ -190,11 +220,47 @@ export const update = (model: Model, message: Message): Model =>
         return { ...model, menuSort: action };
       return model;
     },
+    OpenedAlertExample: ({ theme, state }) => ({
+      ...model,
+      alert: {
+        id: crypto.randomUUID(),
+        theme,
+        state,
+        triggerState: state,
+        open: true,
+      },
+    }),
+    DismissedAlertExample: () =>
+      model.alert?.open && model.alert.state !== "pending"
+        ? { ...model, alert: { ...model.alert, open: false } }
+        : model,
+    ConfirmedAlertExample: (): Model =>
+      model.alert?.open && model.alert.state !== "pending"
+        ? { ...model, alert: { ...model.alert, state: "pending" } }
+        : model,
+    FinishedAlertExample: ({ id }) =>
+      model.alert?.id === id &&
+      model.alert.open &&
+      model.alert.state === "pending"
+        ? { ...model, alert: { ...model.alert, open: false } }
+        : model,
     ToggledCalendarDisplay: ({ id, checked }) => ({
       ...model,
       calendarDisplay: { ...model.calendarDisplay, [id]: checked },
     }),
   });
+
+export const update = (
+  model: Model,
+  message: Message,
+): Update.Return<Model, Message> => {
+  const next = transition(model, message);
+  return next.alert?.open &&
+    next.alert.state === "pending" &&
+    next.alert !== model.alert
+    ? { model: next, commands: [FinishAlertExample({ id: next.alert.id })] }
+    : { model: next };
+};
 
 const previews = (
   h: HtmlBuilder<Message>,
@@ -507,6 +573,59 @@ const comboboxPreview = ({ tags }: Model, h: HtmlBuilder<Message>) =>
     ],
   );
 
+const alertDialogPreview = ({ alert }: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-alert-dialog")],
+    [
+      h.h2([h.Id("component-gallery-alert-dialog")], ["Alert dialog"]),
+      previews(h, (theme) => {
+        const id = `gallery-alert-dialog-${theme}`;
+        const example = alert?.theme === theme ? alert : null;
+        return [
+          h.div(
+            [h.Class("component-gallery-dialog-actions")],
+            alertExamples.map(({ state, label }) =>
+              h.button(
+                [
+                  h.Id(`${id}-${state}-button`),
+                  h.Type("button"),
+                  h.AriaHasPopup("dialog"),
+                  h.AriaControls(id),
+                  h.AriaExpanded(
+                    example?.open === true && example.triggerState === state,
+                  ),
+                  h.Class(buttonClassName({ variant: "ghost", size: "sm" })),
+                  h.OnClick(Message.OpenedAlertExample({ theme, state })),
+                ],
+                [label],
+              ),
+            ),
+          ),
+          alertDialog(
+            {
+              id,
+              triggerId: `${id}-${example?.triggerState ?? "ready"}-button`,
+              open: example?.open ?? false,
+              title: "Delete file?",
+              description: "“Example document” will be permanently deleted.",
+              confirmLabel: "Delete file",
+              pendingLabel: "Deleting…",
+              pending: example?.state === "pending",
+              disabled: false,
+              error:
+                example?.state === "error"
+                  ? "Could not delete the file. Try again."
+                  : null,
+              onConfirm: Message.ConfirmedAlertExample,
+              onDismiss: Message.DismissedAlertExample,
+            },
+            h,
+          ),
+        ];
+      }),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -533,6 +652,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           popoverPreview(model, h),
           dropdownMenuPreview(model, h),
           comboboxPreview(model, h),
+          alertDialogPreview(model, h),
         ],
       ),
     ],

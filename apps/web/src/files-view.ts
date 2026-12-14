@@ -1,5 +1,6 @@
 import {
   alert,
+  alertDialog,
   button,
   buttonClassName,
   empty,
@@ -49,6 +50,7 @@ import {
   documentLoadFailed,
   fileActionMenu,
   fileActionsId,
+  fileDeleteButtonId,
   fileDeleteDialogId,
   fileType,
   isListVisible,
@@ -63,7 +65,6 @@ import {
   writingCreation,
   toActionMenuMessage,
   toCategorySheetMessage,
-  toDeleteDialogMessage,
   type Model,
 } from "./files.ts";
 import { ItemId, type Tag } from "./items-contract.ts";
@@ -264,15 +265,21 @@ const downloadLink = (file: StoredFile, h: HtmlBuilder<Message>) =>
 
 const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const { deletion } = model;
-  const pending = model.request?.operation._tag === "Delete";
+  const pending =
+    model.request?.operation._tag === "Delete" || deletion?.completed === true;
   const file = selectedFile(model);
-  const stale = !!deletion && deletion.revision !== file?.revision;
-  return Dialog.deleteConfirmation(
+  const stale =
+    !!deletion &&
+    (deletion.id !== file?.id || deletion.revision !== file.revision);
+  return alertDialog(
     {
-      model: model.deleteDialog,
+      id: fileDeleteDialogId,
+      triggerId: fileDeleteButtonId,
+      open: model.deleteDialogOpen,
       title: "Delete file?",
-      description: `“${deletion?.name ?? ""}” will be permanently deleted${file?.authored ? " along with its images" : ""}.`,
+      description: `“${deletion?.name ?? ""}” will be permanently deleted${deletion?.authored ? " along with its images" : ""}.`,
       confirmLabel: "Delete file",
+      pendingLabel: "Deleting…",
       pending,
       disabled: stale,
       error: deletion?.completed
@@ -280,8 +287,9 @@ const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
         : stale
           ? "This file changed elsewhere. Close this dialog and review the latest version before deleting."
           : (deletion?.error ?? null),
-      onConfirm: Message.ConfirmedDelete(),
-      toParentMessage: toDeleteDialogMessage,
+      onConfirm: Message.ConfirmedDelete,
+      onDismiss: Message.DismissedDeleteDialog,
+      onClosed: Message.ClosedDeleteDialog,
     },
     h,
   );
@@ -1079,8 +1087,12 @@ const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
             size: "icon-sm",
             ariaLabel: "Delete file",
             dialogId: fileDeleteDialogId,
-            attributes: [h.Title("Delete file")],
-            disabled: model.request !== null || model.deletion !== null,
+            attributes: [
+              h.Id(fileDeleteButtonId),
+              h.Title("Delete file"),
+              h.AriaExpanded(model.deleteDialogOpen),
+            ],
+            disabled: model.request !== null,
             onClick: Message.RequestedDelete(),
             children: [outlineIcon(h, trashIconPaths)],
           },

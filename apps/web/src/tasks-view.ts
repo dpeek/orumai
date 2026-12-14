@@ -1,6 +1,7 @@
 import { taskAttachmentsApi } from "./task-attachment-contract.ts";
 import {
   alert,
+  alertDialog,
   button,
   circleXIconPaths,
   cloudIconPaths,
@@ -61,6 +62,7 @@ import {
   currentListPath,
   deleteConflictMessage,
   deleteDialogId,
+  deleteTaskButtonId,
   editedTask,
   isListVisible,
   Message,
@@ -72,7 +74,6 @@ import {
   taskSortMenu,
   toAttachmentsMessage,
   toDraftScreenshotMessage,
-  toDeleteDialogMessage,
   toFolderSheetMessage,
   toSortMenuMessage,
   writingCreation,
@@ -628,17 +629,21 @@ const FocusDetail = Mount.define("FocusTaskDetail", {
 });
 
 const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const { deletion, deleteDialog } = model;
-  const pending = model.request?.operation._tag === "Delete";
+  const { deletion } = model;
+  const pending =
+    model.request?.operation._tag === "Delete" || deletion?.completed === true;
   const savingTask = !!deletion && saving(model.edits[deletion.id]);
   const task = selectedTask(model);
   const changed = !!deletion && task?.revision !== deletion.revision;
-  return Dialog.deleteConfirmation(
+  return alertDialog(
     {
-      model: deleteDialog,
+      id: deleteDialogId,
+      triggerId: deleteTaskButtonId,
+      open: model.deleteDialogOpen,
       title: "Delete task?",
       description: `“${deletion?.title ?? ""}” and its screenshots will be permanently deleted.`,
       confirmLabel: "Delete task",
+      pendingLabel: "Deleting…",
       pending,
       disabled: changed || savingTask,
       error: deletion?.completed
@@ -649,8 +654,9 @@ const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
               ? deleteConflictMessage
               : "This task has been deleted."
             : null)),
-      onConfirm: Message.ConfirmedDelete(),
-      toParentMessage: toDeleteDialogMessage,
+      onConfirm: Message.ConfirmedDelete,
+      onDismiss: Message.DismissedDeleteDialog,
+      onClosed: Message.ClosedDeleteDialog,
     },
     h,
   );
@@ -962,7 +968,12 @@ const taskDeleteAction = (model: Model, h: HtmlBuilder<Message>) =>
           size: "icon-sm",
           ariaLabel: "Delete task",
           dialogId: deleteDialogId,
-          attributes: [h.Key(deleteDialogId), h.Title("Delete task")],
+          attributes: [
+            h.Key(deleteDialogId),
+            h.Id(deleteTaskButtonId),
+            h.Title("Delete task"),
+            h.AriaExpanded(model.deleteDialogOpen),
+          ],
           disabled: !selectedTask(model) || model.request !== null,
           onClick: Message.RequestedDelete(),
           children: [outlineIcon(h, trashIconPaths)],

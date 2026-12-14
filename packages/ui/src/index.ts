@@ -11,6 +11,7 @@ export {
   type AlertAnnouncement,
   type AlertSeverity,
 } from "./alert.ts";
+export { alertDialog, registerAlertDialog } from "./alert-dialog.ts";
 export { avatarGroup } from "./avatar-group.ts";
 export { badge } from "./badge.ts";
 export { bubble } from "./bubble.ts";

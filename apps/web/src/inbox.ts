@@ -11,11 +11,11 @@ import {
 } from "./mailbox-client.ts";
 import {
   alert,
+  alertDialog,
   avatarGroup,
   backIcon,
   button,
   buttonClassName,
-  Dialog,
   DropdownMenu,
   ellipsisIcon,
   ellipsisIconPaths,
@@ -208,6 +208,7 @@ const messageMenu = DropdownMenu.create<MessageAction>();
 const rowMenu = ItemActionMenu.create<RowAction>();
 const rowActions = ItemActionMenu.init("mail-row-actions");
 const emptyTrashDialogId = "mail-empty-trash";
+const emptyTrashButtonId = "mail-empty-trash-button";
 const splitViewKey = "orumai.mail.splitView";
 
 const LiveChange = Schema.Struct({
@@ -294,7 +295,7 @@ export const Model = Schema.Struct({
       conversationView: Schema.optionalKey(MailboxView),
     }),
   ),
-  emptyTrashDialog: Dialog.Model,
+  emptyTrashDialogOpen: Schema.Boolean,
   emptyTrashRequest: Schema.NullOr(Schema.String),
   emptyTrashError: Schema.NullOr(Schema.String),
   archiveRequest: Schema.NullOr(ArchiveRequest),
@@ -348,7 +349,7 @@ export const initial: Model = {
   attachmentPreview: Attachments.initial,
   attachmentPopover: Popover.init({ id: "mail-attachments" }),
   deleteRequest: null,
-  emptyTrashDialog: Dialog.init({ id: emptyTrashDialogId }),
+  emptyTrashDialogOpen: false,
   emptyTrashRequest: null,
   emptyTrashError: null,
   archiveRequest: null,
@@ -412,7 +413,9 @@ export const Message = defineMessageUnion({
     conversation: Schema.optionalKey(TrashedConversation),
   },
   DeleteFailed: { request: Schema.String },
-  GotEmptyTrashDialogMessage: { message: Dialog.Message },
+  OpenedEmptyTrashDialog: {},
+  DismissedEmptyTrashDialog: {},
+  ClosedEmptyTrashDialog: {},
   ConfirmedEmptyTrash: {},
   EmptiedTrash: { request: Schema.String },
   EmptyTrashFailed: { request: Schema.String },
@@ -481,17 +484,6 @@ const foldFilters = Update.foldChild({
       : Option.none(),
   write: (model, filters) => ({ ...model, filters }),
   toParentMessage: toFiltersMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-
-const toEmptyTrashDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotEmptyTrashDialogMessage({ message });
-
-const foldEmptyTrashDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.emptyTrashDialog),
-  write: (model, emptyTrashDialog) => ({ ...model, emptyTrashDialog }),
-  toParentMessage: toEmptyTrashDialogMessage,
   foldOutMessage: () => (model) => ({ model }),
 });
 
@@ -1988,7 +1980,9 @@ const transition = (model: Model, message: Message): Result =>
         ? dismissNotification(result, deleteKey(deletion.id, true))
         : result;
     },
-    UnmountedList: () => ({ model: { ...model, rowActions } }),
+    UnmountedList: () => ({
+      model: { ...model, rowActions, emptyTrashDialogOpen: false },
+    }),
     Opened: ({
       id,
       folder,
@@ -2040,7 +2034,7 @@ const transition = (model: Model, message: Message): Result =>
               conversationMenu: initial.conversationMenu,
               messageMenu: initial.messageMenu,
               rowActions,
-              emptyTrashDialog: initial.emptyTrashDialog,
+              emptyTrashDialogOpen: false,
               middleRevealed: false,
               active: id ? { id, folder: messageFolder(id) } : null,
               thread: null,
@@ -2543,28 +2537,28 @@ const transition = (model: Model, message: Message): Result =>
                 "Could not confirm the deletion. Check Trash before trying again.",
             },
           ),
-    GotEmptyTrashDialogMessage: ({ message }) => {
-      if (
-        (message._tag === "RequestedOpen" &&
-          (!canEmptyTrash(model) || model.emptyTrashRequest)) ||
-        (message._tag === "RequestedClose" && model.emptyTrashRequest)
-      )
-        return { model };
-      const result = foldEmptyTrashDialog(model, message);
-      return message._tag === "CompletedCloseDialog" &&
-        model.folder === "trash" &&
-        !canEmptyTrash(model)
+    OpenedEmptyTrashDialog: () => ({
+      model:
+        canEmptyTrash(model) && !model.emptyTrashRequest
+          ? { ...model, emptyTrashDialogOpen: true }
+          : model,
+    }),
+    DismissedEmptyTrashDialog: () => ({
+      model: model.emptyTrashRequest
+        ? model
+        : { ...model, emptyTrashDialogOpen: false },
+    }),
+    ClosedEmptyTrashDialog: () =>
+      !model.emptyTrashDialogOpen &&
+      model.folder === "trash" &&
+      !canEmptyTrash(model)
         ? {
-            ...result,
-            commands: [
-              ...(result.commands ?? []),
-              RecoverRowFocus({ folder: "trash", neighborId: null }),
-            ],
+            model,
+            commands: [RecoverRowFocus({ folder: "trash", neighborId: null })],
           }
-        : result;
-    },
+        : { model },
     ConfirmedEmptyTrash: () => {
-      if (!model.emptyTrashDialog.isOpen || model.emptyTrashRequest)
+      if (!model.emptyTrashDialogOpen || model.emptyTrashRequest)
         return { model };
       const request = crypto.randomUUID();
       return {
@@ -2574,16 +2568,17 @@ const transition = (model: Model, message: Message): Result =>
     },
     EmptiedTrash: ({ request }) => {
       if (request !== model.emptyTrashRequest) return { model };
-      const next = { ...model, emptyTrashRequest: null, emptyTrashError: null };
-      const closed = foldEmptyTrashDialog(
-        next,
-        Dialog.Message.RequestedClose(),
-      );
+      const next = {
+        ...model,
+        emptyTrashRequest: null,
+        emptyTrashError: null,
+        emptyTrashDialogOpen: false,
+      };
       const refreshed =
         model.folder === "trash"
           ? loadList(
               {
-                ...closed.model,
+                ...next,
                 rowActions,
                 list: model.list && {
                   ...model.list,
@@ -2594,11 +2589,11 @@ const transition = (model: Model, message: Message): Result =>
               },
               null,
             )
-          : { model: closed.model };
+          : { model: next };
       return notify(
         {
           model: refreshed.model,
-          commands: [...(closed.commands ?? []), ...(refreshed.commands ?? [])],
+          commands: refreshed.commands,
         },
         {
           key: "mail-empty-trash",
@@ -2613,7 +2608,7 @@ const transition = (model: Model, message: Message): Result =>
       const result = {
         model: { ...model, emptyTrashRequest: null, emptyTrashError: error },
       };
-      return model.emptyTrashDialog.isOpen
+      return model.emptyTrashDialogOpen
         ? result
         : notify(result, {
             key: "mail-empty-trash",
@@ -3178,61 +3173,26 @@ const listFailure = (message: string, h: HtmlBuilder<Message>) =>
     h,
   );
 
-const emptyTrashDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const pending = model.emptyTrashRequest !== null;
-  return Dialog.view(
+const emptyTrashDialog = (model: Model, h: HtmlBuilder<Message>) =>
+  alertDialog(
     {
-      model: model.emptyTrashDialog,
+      id: emptyTrashDialogId,
+      triggerId: emptyTrashButtonId,
+      open: model.emptyTrashDialogOpen,
       title: "Empty Trash?",
-      alertDescription:
+      description:
         "All messages in Trash and their attachments will be permanently deleted.",
-      toParentMessage: toEmptyTrashDialogMessage,
-      content: (initialFocus) =>
-        h.div(
-          [],
-          [
-            alert(
-              {
-                message: model.emptyTrashError,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: pending,
-                    attributes: initialFocus,
-                    onClick: toEmptyTrashDialogMessage(
-                      Dialog.Message.RequestedClose(),
-                    ),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    variant: "destructive",
-                    disabled: pending,
-                    focusableWhenDisabled: true,
-                    attributes: [h.AriaBusy(pending)],
-                    onClick: Message.ConfirmedEmptyTrash(),
-                    children: [pending ? "Emptying Trash…" : "Empty trash"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
+      confirmLabel: "Empty trash",
+      pendingLabel: "Emptying Trash…",
+      pending: model.emptyTrashRequest !== null,
+      disabled: false,
+      error: model.emptyTrashError,
+      onConfirm: Message.ConfirmedEmptyTrash,
+      onDismiss: Message.DismissedEmptyTrashDialog,
+      onClosed: Message.ClosedEmptyTrashDialog,
     },
     h,
   );
-};
 
 const listView = (model: Model, h: HtmlBuilder<Message>) => {
   const now = Date.now();
@@ -4601,12 +4561,14 @@ const inboxView = (
                       size: "sm",
                       variant: "outline",
                       dialogId: emptyTrashDialogId,
+                      attributes: [
+                        h.Id(emptyTrashButtonId),
+                        h.AriaExpanded(model.emptyTrashDialogOpen),
+                      ],
                       disabled:
                         !canEmptyTrash(model) ||
                         model.emptyTrashRequest !== null,
-                      onClick: toEmptyTrashDialogMessage(
-                        Dialog.Message.RequestedOpen(),
-                      ),
+                      onClick: Message.OpenedEmptyTrashDialog(),
                       children: ["Empty trash"],
                     },
                     h,
