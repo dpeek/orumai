@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -28,7 +29,7 @@ function workspace() {
   writeFileSync(join(root, "package.json"), manifest);
   writeFileSync(
     join(local, "package.json"),
-    JSON.stringify({ bin: { "oru-dev": "./local.ts" } }),
+    JSON.stringify({ bin: { oru: "./local.ts" } }),
   );
   writeFileSync(join(root, ".env"), "ORU_DEVTOOLS_TEST=loaded");
   writeFileSync(join(cwd, ".env"), "ORU_DEVTOOLS_TEST=loaded");
@@ -97,6 +98,18 @@ it("advertises the browser and desktop tools in the global help", () => {
   using project = workspace();
   const result = project.run("--help");
   expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("init");
   expect(result.stdout.toString()).toContain("agent-browser");
   expect(result.stdout.toString()).toContain("agent-desktop");
+});
+
+it("initialises relative to the caller without dispatching to a parent project", () => {
+  using project = workspace();
+  const result = project.run("init", "new app", "--no-install");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const path = join(project.cwd, "new app", "package.json");
+  expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+    name: "new-app",
+    scripts: { "orumai:verify": "oru verify" },
+  });
 });

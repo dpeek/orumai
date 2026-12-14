@@ -414,7 +414,7 @@ ${
       : "Start local services when needed and follow the repository's instructions for UI verification."
 }
 
-If ORUMAI_BROWSER is set, use the runner's browser and leave it open. In projects with DevTools, run \`bun run oru-dev browser guide\` for shared instructions and \`bun run oru-dev browser snapshot -i\` to inspect the session. Without DevTools, use \`"$ORUMAI_BROWSER" snapshot -i\` directly. Read fixture credentials only inside a helper process and keep them out of commands, logs, and changes.
+If ORUMAI_BROWSER is set, use the runner's browser and leave it open. In projects with DevTools, run \`bun run oru browser guide\` for shared instructions and \`bun run oru browser snapshot -i\` to inspect the session. Without DevTools, use \`"$ORUMAI_BROWSER" snapshot -i\` directly. Read fixture credentials only inside a helper process and keep them out of commands, logs, and changes.
 
 Track and stop any processes you start, even if verification fails. Leave pre-existing processes alone.
 

@@ -1,6 +1,6 @@
 {
   "name": "@orumai/devtools",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Shared checks, TypeScript settings and UI testing tools for Bun workspaces.",
   "license": "MIT",
   "publishConfig": {
@@ -13,7 +13,7 @@
     "node": ">=22"
   },
   "bin": {
-    "oru-dev": "src/cli.ts"
+    "oru": "src/cli.ts"
   },
   "exports": {
     ".": "./src/config.ts",

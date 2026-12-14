@@ -1,8 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import {
+  existsSync,
   mkdirSync,
+  mkdtempDisposableSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,12 +16,12 @@ import {
   projectScriptArgs,
   projectScripts,
 } from "../../../scripts/task-runner/project-scripts.ts";
-import { dependencies } from "../package.json";
+import { dependencies, version } from "../package.json";
 
-function bun(cwd: string, args: readonly string[], success = true) {
+function run(cwd: string, cmd: string[], success = true) {
   // The consumer is local even if Vitest itself is running in a managed session.
   const { PATH, HOME, TMPDIR, LANG, BUN_INSTALL_CACHE_DIR } = process.env;
-  const result = Bun.spawnSync([process.execPath, ...args], {
+  const result = Bun.spawnSync(cmd, {
     cwd,
     env: { PATH, HOME, TMPDIR, LANG, BUN_INSTALL_CACHE_DIR, NO_COLOR: "1" },
   });
@@ -29,7 +32,114 @@ function bun(cwd: string, args: readonly string[], success = true) {
   return { log, stdout };
 }
 
-const valid = 'export const message: string = "hello";\n';
+function bun(cwd: string, args: readonly string[], success = true) {
+  return run(cwd, [process.execPath, ...args], success);
+}
+
+function pack(root: string) {
+  // Exercise only the published files, with no implicit access to our workspace.
+  bun(fileURLToPath(new URL("../", import.meta.url)), [
+    "--no-env-file",
+    "pm",
+    "pack",
+    "--ignore-scripts",
+    "--filename",
+    join(root, "devtools.tgz"),
+  ]);
+}
+
+function launcher(root: string) {
+  const dir = join(root, "launcher");
+  mkdirSync(dir);
+  pack(dir);
+  bun(dir, [
+    "--no-env-file",
+    "add",
+    "--dev",
+    "--prefer-offline",
+    "--ignore-scripts",
+    "./devtools.tgz",
+  ]);
+  const exe = Bun.which("oru", { PATH: join(dir, "node_modules/.bin") });
+  if (!exe) throw new Error("The installed package has no oru executable.");
+  return (cwd: string, ...args: string[]) => run(cwd, [exe, ...args]);
+}
+
+async function setupForRunner(root: string) {
+  const scripts = await projectScripts(root);
+  expect(scripts.setup).toBe("orumai:setup");
+  expect(scripts.deploy).toBeUndefined();
+  bun(root, [
+    "--no-env-file",
+    "install",
+    "--prefer-offline",
+    "--lockfile-only",
+    "--ignore-scripts",
+  ]);
+  bun(root, projectScriptArgs(scripts.setup!));
+  return projectScriptArgs(scripts.verify);
+}
+
+it(
+  "initialises a runnable Bun workspace from the installed CLI",
+  { timeout: 30_000 },
+  async () => {
+    using temp = mkdtempDisposableSync(join(tmpdir(), "oru-init-"));
+    const oru = launcher(temp.path);
+    oru(temp.path, "init", "starter", "--no-install");
+    const root = join(temp.path, "starter");
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+    expect(existsSync(join(root, "bun.lock"))).toBe(false);
+    const path = join(root, "package.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    expect(manifest.workspaces).toEqual(["apps/*", "packages/*"]);
+    expect(manifest.devDependencies).toEqual({ "@orumai/devtools": version });
+    expect(manifest.scripts["orumai:verify"]).toBe("oru verify");
+
+    // Test the exact version under development without fetching it from npm.
+    manifest.devDependencies["@orumai/devtools"] =
+      "file:../launcher/devtools.tgz";
+    writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n");
+    const verify = await setupForRunner(root);
+    const { log } = bun(root, verify);
+    expect(log).toContain("[oru] test");
+  },
+);
+
+it(
+  "delegates from a nested workspace to the project's own oru executable",
+  { timeout: 30_000 },
+  () => {
+    using temp = mkdtempDisposableSync(join(tmpdir(), "oru-delegate-"));
+    const oru = launcher(temp.path);
+    const root = join(temp.path, "project");
+    const app = join(root, "apps/web");
+    const local = join(root, "node_modules/@orumai/devtools");
+    mkdirSync(app, { recursive: true });
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(app, "package.json"), "{}");
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({
+        workspaces: ["apps/*"],
+        devDependencies: { "@orumai/devtools": "1.0.0" },
+      }),
+    );
+    writeFileSync(
+      join(local, "package.json"),
+      JSON.stringify({ bin: { oru: "local.ts" } }),
+    );
+    writeFileSync(
+      join(local, "local.ts"),
+      "console.log(JSON.stringify({ cwd: process.cwd(), args: Bun.argv.slice(2) }));",
+    );
+    const args = ["commands", "--json"];
+    expect(JSON.parse(oru(app, ...args).stdout)).toEqual({
+      cwd: realpathSync(root),
+      args,
+    });
+  },
+);
 
 function checkLocalTools(local: (...args: string[]) => string) {
   expect(local("browser", "guide")).toContain("# Browser testing");
@@ -47,6 +157,8 @@ function checkLocalTools(local: (...args: string[]) => string) {
   ).toContainEqual(expect.objectContaining({ name: "agent-desktop" }));
 }
 
+const valid = 'export const message: string = "hello";\n';
+
 function workspace(root: string) {
   mkdirSync(join(root, "apps/web"), { recursive: true });
   mkdirSync(join(root, "packages/shared"), { recursive: true });
@@ -61,7 +173,7 @@ function workspace(root: string) {
     scripts: {
       "orumai:setup":
         "bun --no-env-file install --frozen-lockfile --prefer-offline",
-      "orumai:verify": "oru-dev verify",
+      "orumai:verify": "oru verify",
     },
   });
   json("tsconfig.json", { extends: "@orumai/devtools/base.json" });
@@ -92,35 +204,16 @@ it(
     const root = mkdtempSync(join(tmpdir(), "oru-consumer-"));
     try {
       workspace(root);
-      const scripts = await projectScripts(root);
-      expect(scripts.setup).toBe("orumai:setup");
-      expect(scripts.deploy).toBeUndefined();
-
-      // Exercise only the published files, with no implicit access to our workspace.
-      bun(fileURLToPath(new URL("../", import.meta.url)), [
-        "--no-env-file",
-        "pm",
-        "pack",
-        "--ignore-scripts",
-        "--filename",
-        join(root, "devtools.tgz"),
-      ]);
-      bun(root, [
-        "--no-env-file",
-        "install",
-        "--prefer-offline",
-        "--lockfile-only",
-        "--ignore-scripts",
-      ]);
-      bun(root, projectScriptArgs(scripts.setup!));
+      pack(root);
+      const verify = await setupForRunner(root);
       const bin = join(root, "node_modules/.bin");
-      expect(Bun.which("oru-dev", { PATH: bin })).toBeTruthy();
+      expect(Bun.which("oru", { PATH: bin })).toBeTruthy();
       const local = (...args: string[]) =>
-        bun(root, ["--no-env-file", "run", "oru-dev", ...args]).stdout;
+        bun(root, ["--no-env-file", "run", "oru", ...args]).stdout;
       const steps = ["format --check", "check", "lint", "test"];
       expect(JSON.parse(local("commands", "--json"))).toMatchObject({
         version: 1,
-        commands: ["format", ...steps, "verify", "browser", "desktop"],
+        commands: ["init", "format", ...steps, "verify", "browser", "desktop"],
         tools: {
           browser: {
             package: "agent-browser",
@@ -138,7 +231,6 @@ it(
         verify: steps,
       });
       checkLocalTools(local);
-      const verify = projectScriptArgs(scripts.verify);
       const pass = bun(root, verify);
       const labels = steps.map((name) => "[oru] " + name);
       expect(pass.log.match(/^\[oru\] .+$/gm)).toEqual(labels);

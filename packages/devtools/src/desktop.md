@@ -1,7 +1,7 @@
 # Desktop testing
 
 Use this tool locally for native app controls. For web page content use
-`oru browser guide`. Replace `oru` with `bun --no-env-file run oru-dev` at
+`oru browser guide`. Replace `oru` with `bun --no-env-file run oru` at
 the project root when the global CLI is unavailable.
 
 1. Confirm the intended test app, fixture and expected result. The operating

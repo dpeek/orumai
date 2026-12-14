@@ -1,7 +1,7 @@
 # Browser testing
 
 Use the same workflow for each project. From the project root you can replace
-`oru` with `bun --no-env-file run oru-dev`. Run `oru browser skills get core`
+`oru` with `bun --no-env-file run oru`. Run `oru browser skills get core`
 for the installed tool's reference syntax and `oru browser skills list` for
 specialised guides.
 

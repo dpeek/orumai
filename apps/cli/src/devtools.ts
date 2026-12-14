@@ -1,56 +1,19 @@
 import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { init } from "../../../packages/devtools/src/init.ts";
+import { findProject } from "../../../packages/devtools/src/project.ts";
 import { CliError } from "./errors.ts";
-
-const dependency = "@orumai/devtools";
-
-function readManifest(path: string) {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    throw new Error(
-      `Could not read ${path}. Check that it contains valid JSON.`,
-    );
-  }
-}
-
-function project() {
-  let root = process.cwd();
-  while (true) {
-    const manifest = join(root, "package.json");
-    if (existsSync(manifest)) {
-      const pkg = readManifest(manifest);
-      if (typeof pkg?.devDependencies?.[dependency] === "string") {
-        // The project owns both the version and the location of the binary.
-        const installed = join(root, "node_modules", dependency);
-        const file = join(installed, "package.json");
-        const bin = existsSync(file) && readManifest(file)?.bin?.["oru-dev"];
-        if (
-          typeof bin !== "string" ||
-          !bin ||
-          !existsSync(join(installed, bin))
-        )
-          throw new Error(
-            `Run bun install in ${root} to install ${dependency}.`,
-          );
-        return { root, entry: join(installed, bin) };
-      }
-    }
-    const parent = dirname(root);
-    if (parent === root || existsSync(join(root, ".git"))) break;
-    root = parent;
-  }
-  throw new Error(
-    `Run this command in a project with ${dependency} in devDependencies.`,
-  );
-}
 
 const run = (...args: string[]) =>
   Effect.tryPromise({
     try: async (signal) => {
-      const { root, entry } = project();
+      if (args[0] === "init") return init(args.slice(1));
+      const project = findProject();
+      if (!project)
+        throw new Error(
+          "Run oru init or use a project with @orumai/devtools in devDependencies.",
+        );
+      const { root, entry } = project;
       // In a compiled CLI process.execPath points back to oru.
       const bun = Bun.which("bun");
       if (!bun) throw new Error("Install Bun to run project commands.");
@@ -82,22 +45,28 @@ const command = <Name extends string>(name: Name, description: string) =>
     Command.withDescription(description),
   );
 
-const tools = ["browser", "desktop"].map((name) =>
+const passthrough = (
+  [
+    ["init", "Create a Bun workspace or add DevTools to a project"],
+    ["browser", "Run the project's agent-browser commands"],
+    ["desktop", "Run the project's agent-desktop commands"],
+  ] as const
+).map(([name, description]) =>
   Command.make(
     name,
     { args: Argument.variadic(Argument.String("args")) },
     ({ args }) => run(name, ...args),
-  ).pipe(Command.withDescription(`Run the project's agent-${name} commands`)),
+  ).pipe(Command.withDescription(description)),
 );
 
 // Stop Effect parsing flags after the tool name, including --help and --version.
 export function cliArgs(args: string[]) {
-  const tool = tools.find(({ name }) => name === args[0]);
+  const tool = passthrough.find(({ name }) => name === args[0]);
   return tool ? [tool.name, "--", ...args.slice(1)] : args;
 }
 
 export const devtools = [
-  ...tools,
+  ...passthrough,
   Command.make(
     "format",
     {

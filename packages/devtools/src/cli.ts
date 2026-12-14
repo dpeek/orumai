@@ -1,9 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file --no-install
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveCommands } from "./commands.ts";
+import { init } from "./init.ts";
+import { findProject } from "./project.ts";
 import { launchTool, tools } from "./tools.ts";
+import { version } from "../package.json";
 
 async function run({ cmd, env }: { cmd: string[]; env: NodeJS.ProcessEnv }) {
   const child = Bun.spawn(cmd, {
@@ -38,6 +41,30 @@ async function execute(args: string[]) {
 
 async function main(args: string[]) {
   const [tool, ...rest] = args;
+  // Initialise the requested directory relative to the caller, even inside
+  // another project with its own (possibly uninstalled) DevTools.
+  if (tool === "init") {
+    await init(rest);
+    return 0;
+  }
+  if (!tool || tool === "--help" || tool === "-h") {
+    console.log(
+      "Usage: oru init [directory] [--no-install] | commands [--json] | format [--check] | check | lint | test | verify | browser [guide | ...args] | desktop [guide | ...args]",
+    );
+    return 0;
+  }
+  const local = findProject();
+  if (local) {
+    process.chdir(local.root);
+    process.env.PWD = local.root;
+    // A global install and node_modules/.bin/oru can point to the same file.
+    if (local.entry !== realpathSync(import.meta.path))
+      return execute([local.entry, ...args]);
+  }
+  if (tool === "--version") {
+    console.log(version);
+    return 0;
+  }
   if (tool === "browser" || tool === "desktop") {
     if (!rest.length || (rest.length === 1 && rest[0] === "guide")) {
       console.log(`Mode  ${tools(process.env)[tool].mode}\n`);
@@ -47,12 +74,8 @@ async function main(args: string[]) {
     return run(launchTool(tool, rest, process.env));
   }
   const command = args.join(" ");
-  if (args.length === 0 || command === "--help") {
-    console.log(
-      "Usage: oru-dev commands [--json] | format [--check] | check | lint | test | verify | browser [guide | ...args] | desktop [guide | ...args]",
-    );
-    return 0;
-  }
+  if (!local && !existsSync("package.json"))
+    throw new Error("Run oru init to set up a project first.");
   const manifest = await Bun.file("package.json").json();
   const path = resolve("oru.config.ts");
   const config = existsSync(path)

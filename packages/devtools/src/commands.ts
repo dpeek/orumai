@@ -93,6 +93,7 @@ export function resolveCommands(
       oxlint: dependencies.oxlint,
       files,
       commands: [
+        "init",
         ...single.map((step) => step.name),
         "verify",
         ...available.map(([name]) => name),

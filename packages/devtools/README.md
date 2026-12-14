@@ -4,17 +4,39 @@ Use one development dependency to format, type-check, lint and test a Bun
 project. The same commands work in a single package or across a workspace.
 DevTools includes a TypeScript preset, Oxlint, Agent Browser and Agent Desktop.
 
-## Get started
+## Start a project
 
 Use Bun 1.4.4 or later. The UI tools also need Node.js 22 or later.
-From the directory containing your root `package.json`, run
+Install `oru` once, then initialise a project.
 
 ```sh
-bun add --dev --exact @orumai/devtools
-bun run oru-dev commands --json
+bun add --global @orumai/devtools
+oru init my-app
+cd my-app
+oru verify
+bun run dev
 ```
 
-For a new TypeScript project, add a root `tsconfig.json`.
+To start without a global installation, run
+`bunx --package @orumai/devtools oru init my-app`. Inside the project use
+`bun run oru verify` and `bun run oru commands --json`.
+
+`oru init [directory]` defaults to the current directory and runs
+`bun install`. In a new directory it creates a private Bun workspace with
+a small app in `apps/hello`, a library in `packages/shared`, a test, a
+TypeScript preset and shared agent instructions. The root pins Bun and
+one development dependency, `@orumai/devtools`. Commit `bun.lock` with the
+project. Use `--no-install` to review the files before running `bun install`.
+
+## Add to an existing project
+
+Run `oru init` next to the root `package.json`. It keeps existing scripts,
+workspaces and dependency versions. It adds any missing DevTools dependency,
+runner scripts and `tsconfig.json`. The sample app and library are only
+created in a new workspace.
+
+For manual setup, run `bun add --dev --exact @orumai/devtools`. To use the
+shared compiler settings, extend the preset in your root `tsconfig.json`.
 
 ```json
 {
@@ -22,28 +44,23 @@ For a new TypeScript project, add a root `tsconfig.json`.
 }
 ```
 
-For an existing project, keep your current TypeScript settings or extend the
-preset and override individual options. Once the project has source files
-and tests, run `bun run oru-dev verify`.
-
-Commit the lockfile. Pin Bun separately because it supplies the formatter,
-type checker and default test runner.
-
 ## Commands
 
-This package installs the local `oru-dev` executable. Run these commands at
-the project root. If you also have the Orumai CLI, you can use `oru` in
-place of `bun run oru-dev` from any workspace in the project.
+The global `oru` runs project commands with the version installed in the
+nearest workspace that declares `@orumai/devtools` in `devDependencies`.
+This works from a nested app or package. Run `bun run oru` from the root
+to invoke the local executable directly.
 
-| Command                           | Default behaviour                                                               |
-| --------------------------------- | ------------------------------------------------------------------------------- |
-| `bun run oru-dev commands --json` | List available commands, versions, tool modes and the verification order        |
-| `bun run oru-dev format`          | Apply formatting changes                                                        |
-| `bun run oru-dev format --check`  | Report unformatted files without modifying them                                 |
-| `bun run oru-dev check`           | Check the root TypeScript project                                               |
-| `bun run oru-dev lint`            | Run Oxlint and fail on warnings                                                 |
-| `bun run oru-dev test`            | Run Bun tests                                                                   |
-| `bun run oru-dev verify`          | Check formatting, types, lint and tests in order, stopping at the first failure |
+| Command                               | Default behaviour                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------- |
+| `oru init [directory] [--no-install]` | Create a workspace or add DevTools to a project                                 |
+| `oru commands --json`                 | List available commands, versions, tool modes and the verification order        |
+| `oru format`                          | Apply formatting changes                                                        |
+| `oru format --check`                  | Report unformatted files without modifying them                                 |
+| `oru check`                           | Check the root TypeScript project                                               |
+| `oru lint`                            | Run Oxlint and fail on warnings                                                 |
+| `oru test`                            | Run Bun tests                                                                   |
+| `oru verify`                          | Check formatting, types, lint and tests in order, stopping at the first failure |
 
 ## Customise a project
 
@@ -79,37 +96,37 @@ and standard input to the installed tools. UI tests run separately from
 `verify`.
 
 ```sh
-bun run oru-dev browser guide
-bun run oru-dev browser skills get core
-bun run oru-dev desktop guide
-bun run oru-dev desktop skills get platform
+bun run oru browser guide
+bun run oru browser skills get core
+bun run oru desktop guide
+bun run oru desktop skills get platform
 ```
 
 For local web testing, set `APP_URL` to a running test server's URL.
-Use an existing Chrome installation or run `bun run oru-dev browser install`
+Use an existing Chrome installation or run `bun run oru browser install`
 once to [install a test browser](https://agent-browser.dev/installation).
 
 ```sh
-bun run oru-dev browser open "$APP_URL"
-bun run oru-dev browser snapshot -i
-bun run oru-dev browser close
+bun run oru browser open "$APP_URL"
+bun run oru browser snapshot -i
+bun run oru browser close
 ```
 
 Each checkout gets a separate browser session and desktop reference namespace.
 [Agent Desktop](https://agent-browser.dev/desktop) operates on a shared OS
-desktop. Use `bun run oru-dev desktop permissions` to inspect permissions.
+desktop. Use `bun run oru desktop permissions` to inspect permissions.
 DevTools does not grant them.
 
 ## Orumai runner
 
-For projects using the Orumai runner, add these scripts to the root
-`package.json`. The runner reads them before installing dependencies.
+`oru init` supplies these scripts in the root `package.json`. The runner
+reads them before installing dependencies.
 
 ```json
 {
   "scripts": {
     "orumai:setup": "bun --no-env-file install --frozen-lockfile",
-    "orumai:verify": "oru-dev verify"
+    "orumai:verify": "oru verify"
   }
 }
 ```

@@ -10,7 +10,7 @@
     "packages/*"
   ],
   "scripts": {
-    "agent-browser": "oru-dev browser",
+    "agent-browser": "oru browser",
     "dev": "bun scripts/dev.ts",
     "dev:pull": "bun scripts/dev-pull.ts",
     "apple:build": "sh apps/apple/build.sh",
@@ -21,7 +21,7 @@
     "tasks:runner": "bun --no-env-file apps/cli/src/index.ts runner",
     "orumai:setup": "bun --no-env-file install --frozen-lockfile",
     "orumai:session": "bun --no-env-file scripts/session.ts",
-    "orumai:verify": "oru-dev verify",
+    "orumai:verify": "oru verify",
     "orumai:deploy": "bun --no-env-file scripts/production-release.ts",
     "pilot:account": "bun --no-env-file scripts/pilot-account.ts",
     "push:keys": "bun apps/web/push-keys.ts",
