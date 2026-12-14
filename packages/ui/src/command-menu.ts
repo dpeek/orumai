@@ -39,10 +39,19 @@ const styles = stylex.create({
     outlineStyle: "none",
     "::placeholder": { color: controls.mutedForeground },
   },
-  list: { padding: { ":not(:empty)": "0.375rem 0.5rem" } },
+  list: {
+    padding: { ":not(:empty)": "0.375rem 0.5rem" },
+    maxBlockSize: "min(26rem, 55dvh)",
+    overflowY: "auto",
+    overscrollBehavior: "contain",
+  },
+  label: { flex: 1, minInlineSize: 0, overflowWrap: "anywhere" },
+  detail: { color: controls.mutedForeground, fontSize: "0.8125rem" },
   item: {
     display: "flex",
     alignItems: "center",
+    boxSizing: "border-box",
+    minBlockSize: { default: null, "@media (pointer: coarse)": "2.75rem" },
     gap: "0.625rem",
     padding: "0.5rem",
     borderRadius: controls.radius,
@@ -70,6 +79,7 @@ const matches = (query: string, label: string) => {
 type Item<Value extends string> = Readonly<{
   value: Value;
   label: string;
+  detail?: string;
   iconPaths?: ReadonlyArray<string>;
 }>;
 
@@ -109,20 +119,28 @@ export const create = <Value extends string>(
         model,
         items,
         searchLabel = "Search commands",
+        listLabel = "Commands",
+        emptyMessage = "No commands found.",
+        prefiltered = false,
+        maxLength,
         initialFocus,
         toParentMessage,
       }: {
         model: Model;
         items: readonly Item<Value>[];
         searchLabel?: string;
+        listLabel?: string;
+        emptyMessage?: string;
+        prefiltered?: boolean;
+        maxLength?: number;
         initialFocus: ReadonlyArray<ChildAttribute>;
         toParentMessage: (message: Message) => ParentMessage;
       },
       h: HtmlBuilder<ParentMessage>,
     ): Html => {
-      const visible = items.filter(({ label }) =>
-        matches(model.inputValue, label),
-      );
+      const visible = prefiltered
+        ? items
+        : items.filter(({ label }) => matches(model.inputValue, label));
       const active = Option.getOrUndefined(model.maybeActiveItemIndex) ?? 0;
       const index = visible[active] ? active : 0;
       const item = visible[index];
@@ -162,6 +180,7 @@ export const create = <Value extends string>(
                 ...initialFocus,
                 h.Autocomplete("off"),
                 h.Placeholder(searchLabel),
+                ...(maxLength === undefined ? [] : [h.Maxlength(maxLength)]),
                 h.Value(model.inputValue),
                 h.OnInput((value) =>
                   toParentMessage(Message.UpdatedInputValue({ value })),
@@ -195,7 +214,7 @@ export const create = <Value extends string>(
             [
               h.Id(listId),
               h.Role("listbox"),
-              h.AriaLabel("Commands"),
+              h.AriaLabel(listLabel),
               h.Class(stylex.props(styles.list).className ?? ""),
             ],
             visible.map((option, position) =>
@@ -228,7 +247,22 @@ export const create = <Value extends string>(
                         ),
                       ]
                     : []),
-                  option.label,
+                  h.span(
+                    [h.Class(stylex.props(styles.label).className ?? "")],
+                    [option.label],
+                  ),
+                  ...(option.detail
+                    ? [
+                        h.span(
+                          [
+                            h.Class(
+                              stylex.props(styles.detail).className ?? "",
+                            ),
+                          ],
+                          [option.detail],
+                        ),
+                      ]
+                    : []),
                 ],
               ),
             ),
@@ -241,7 +275,7 @@ export const create = <Value extends string>(
                     h.Role("status"),
                     h.Class(stylex.props(styles.empty).className ?? ""),
                   ],
-                  ["No commands found."],
+                  [emptyMessage],
                 ),
               ]),
         ],

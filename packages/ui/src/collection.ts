@@ -1,0 +1,357 @@
+import * as stylex from "@stylexjs/stylex";
+import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
+import { item, itemGroup, type ItemProps } from "./item.ts";
+import { skeleton } from "./skeleton.ts";
+import { controls, listRows } from "./tokens.stylex.ts";
+
+const styles = stylex.create({
+  table: {
+    inlineSize: "100%",
+    tableLayout: "fixed",
+    borderCollapse: "separate",
+    borderSpacing: `0 ${listRows.gap}`,
+    fontSize: "0.875rem",
+  },
+  row: { position: "relative" },
+  cell: {
+    boxSizing: "border-box",
+    paddingBlock: listRows.paddingBlock,
+    paddingInline: listRows.paddingInline,
+    textAlign: "start",
+  },
+  columnHeading: {
+    position: "sticky",
+    zIndex: 2,
+    insetBlockStart: 0,
+    backgroundColor: controls.surface,
+    color: controls.mutedForeground,
+    fontWeight: 500,
+  },
+  dataCell: {
+    blockSize: { "@media (pointer: coarse)": "2.75rem" },
+    borderStartStartRadius: { ":first-child": controls.radius },
+    borderEndStartRadius: { ":first-child": controls.radius },
+    borderStartEndRadius: { ":last-child": controls.radius },
+    borderEndEndRadius: { ":last-child": controls.radius },
+    backgroundColor: {
+      [stylex.when.ancestor(':has([aria-current="page"])')]: controls.selected,
+      [stylex.when.ancestor(':focus-within:not(:has([aria-current="page"]))')]:
+        controls.hover,
+      "@media (hover: hover)": {
+        [stylex.when.ancestor(':hover:not(:has([aria-current="page"]))')]:
+          controls.hover,
+      },
+    },
+  },
+  actions: { inlineSize: "3rem", paddingInline: 0, textAlign: "center" },
+  action: { position: "relative", zIndex: 1, display: "inline-flex" },
+  link: {
+    display: "flex",
+    alignItems: "center",
+    gap: "0.5rem",
+    color: controls.foreground,
+    fontWeight: 600,
+    textDecoration: "none",
+    content: { "::after": '""' },
+    position: { "::after": "absolute" },
+    inset: { "::after": 0 },
+    borderRadius: { "::after": controls.radius },
+    outline: {
+      ":focus-visible": "none",
+      ":focus-visible::after": `2px solid ${controls.focus}`,
+    },
+    outlineOffset: { ":focus-visible::after": -2 },
+  },
+  media: { display: "inline-flex", flexShrink: 0 },
+  title: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  groups: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0,1fr)",
+    gap: "0.75rem",
+  },
+  groupHeading: {
+    margin: 0,
+    paddingBlockStart: "0.875rem",
+    paddingBlockEnd: "0.25rem",
+    paddingInline: listRows.paddingInline,
+    textAlign: "start",
+    fontSize: "0.875rem",
+    fontWeight: 600,
+    color: controls.foreground,
+    overflowWrap: "anywhere",
+  },
+  groupCount: {
+    display: "inline-block",
+    textAlign: "center",
+    backgroundColor: controls.mutedSurface,
+    borderRadius: controls.pillRadius,
+    minInlineSize: "1.25rem",
+    lineHeight: "1.25rem",
+    fontSize: "0.75rem",
+    marginInlineStart: "0.5rem",
+    fontWeight: 400,
+    color: controls.mutedForeground,
+    fontVariantNumeric: "tabular-nums",
+  },
+});
+
+const classNames = (base?: string, extra?: string) =>
+  [base, extra].filter(Boolean).join(" ");
+
+// The native link fills the row. Keep controls in their own cells above it.
+export const collectionLink = <Message>(
+  props: {
+    href: string;
+    title: string;
+    media?: Html;
+    attributes?: readonly Attribute<Message>[];
+    className?: string;
+  },
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.a(
+    [
+      h.DataAttribute("slot", "collection-link"),
+      h.Class(classNames(stylex.props(styles.link).className, props.className)),
+      h.Href(props.href),
+      h.Title(props.title),
+      ...(props.attributes ?? []),
+    ],
+    [
+      ...(props.media
+        ? [
+            h.span(
+              [
+                h.Class(stylex.props(styles.media).className ?? ""),
+                h.AriaHidden(true),
+              ],
+              [props.media],
+            ),
+          ]
+        : []),
+      h.span(
+        [h.Class(stylex.props(styles.title).className ?? "")],
+        [props.title],
+      ),
+    ],
+  );
+
+type Ordering<Row> = {
+  rows: readonly Row[];
+  compare?: (a: Row, b: Row) => number;
+  groupBy?: (row: Row) => { key: string; label: string };
+};
+
+export const collectionGroups = <Row>({
+  rows,
+  compare,
+  groupBy,
+}: Ordering<Row>) => {
+  const ordered = compare ? rows.toSorted(compare) : rows;
+  if (!groupBy) return [{ key: "all", label: null, rows: ordered }];
+  const groups = new Map<string, { key: string; label: string; rows: Row[] }>();
+  for (const row of ordered) {
+    const { key, label } = groupBy(row);
+    const group = groups.get(key);
+    if (group) group.rows.push(row);
+    else groups.set(key, { key, label, rows: [row] });
+  }
+  return [...groups.values()];
+};
+
+export type CollectionColumn<Row> = {
+  key: string;
+  label: string;
+  hideLabel?: boolean;
+  className?: string;
+  cell: (row: Row) => Html;
+  placeholder?: (index: number) => Html;
+};
+
+type CollectionProps<Row, Message> = Ordering<Row> & {
+  key: (row: Row) => string;
+  action?: (row: Row) => Html;
+  empty?: Html;
+} & (
+    | {
+        layout: "list";
+        row: (row: Row) => Omit<ItemProps<Message>, "key" | "action">;
+        loading?: Html;
+      }
+    | {
+        layout: "table";
+        label: string;
+        className?: string;
+        rowClassName?: string;
+        rowAttributes?: (row: Row) => readonly Attribute<Message>[];
+        columns: readonly CollectionColumn<Row>[];
+        loading?: boolean;
+      }
+  );
+
+export const collection = <Row, Message>(
+  props: CollectionProps<Row, Message>,
+  h: HtmlBuilder<Message>,
+): Html => {
+  if (!props.rows.length && !props.loading) return props.empty ?? h.empty;
+  const groups = collectionGroups(props);
+  const heading = (label: string, count: number) => [
+    label,
+    h.span(
+      [h.Class(stylex.props(styles.groupCount).className ?? "")],
+      [String(count)],
+    ),
+  ];
+  const headingAttributes = (label: string, count: number) => [
+    h.Class(stylex.props(styles.groupHeading).className ?? ""),
+    h.AriaLabel(`${label}, ${count}`),
+  ];
+  if (props.layout === "list") {
+    if (!props.rows.length) return props.loading ?? h.empty;
+    const lists = groups.map(({ key, label, rows }) => {
+      const list = itemGroup(
+        rows.map((row) =>
+          item(
+            {
+              ...props.row(row),
+              key: props.key(row),
+              action: props.action?.(row),
+            },
+            h,
+          ),
+        ),
+        h,
+      );
+      return label === null
+        ? list
+        : h.section(
+            [h.Key(key), h.AriaLabel(label)],
+            [
+              h.h2(
+                headingAttributes(label, rows.length),
+                heading(label, rows.length),
+              ),
+              list,
+            ],
+          );
+    });
+    return props.groupBy
+      ? h.div(
+          [
+            h.DataAttribute("slot", "collection-groups"),
+            h.Class(stylex.props(styles.groups).className ?? ""),
+          ],
+          lists,
+        )
+      : (lists[0] ?? h.empty);
+  }
+
+  const { columns, action } = props;
+  const fields: readonly CollectionColumn<Row>[] = action
+    ? [
+        ...columns,
+        {
+          key: "actions",
+          label: "Actions",
+          hideLabel: true,
+          cell: (row) =>
+            h.div(
+              [h.Class(stylex.props(styles.action).className ?? "")],
+              [action(row)],
+            ),
+          placeholder: () => h.empty,
+        },
+      ]
+    : columns;
+  const attributes = (column: CollectionColumn<Row>, header: boolean) => [
+    h.Key(column.key),
+    h.DataAttribute("column", column.key),
+    h.Class(
+      classNames(
+        stylex.props(
+          styles.cell,
+          header ? styles.columnHeading : styles.dataCell,
+          column.key === "actions" && styles.actions,
+        ).className,
+        column.className,
+      ),
+    ),
+  ];
+  const headings = fields.map((column) =>
+    h.th(
+      [
+        ...attributes(column, true),
+        h.Scope("col"),
+        ...(column.hideLabel ? [h.AriaLabel(column.label)] : []),
+      ],
+      column.hideLabel ? [] : [column.label],
+    ),
+  );
+  const cells = fields.map((column) => ({
+    attributes: attributes(column, false),
+    cell: column.cell,
+    placeholder: column.placeholder,
+  }));
+  const rowClass = h.Class(
+    classNames(
+      stylex.props(stylex.defaultMarker(), styles.row).className,
+      props.rowClassName,
+    ),
+  );
+  const rowView = (row: Row) =>
+    h.tr(
+      [h.Key(props.key(row)), rowClass, ...(props.rowAttributes?.(row) ?? [])],
+      cells.map(({ attributes, cell }) => h.td(attributes, [cell(row)])),
+    );
+  const placeholders = () =>
+    h.tbody(
+      [],
+      Array.from({ length: 4 }, (_, index) =>
+        h.tr(
+          [h.Key(String(index))],
+          cells.map(({ attributes, placeholder }) =>
+            h.td(attributes, [
+              placeholder ? placeholder(index) : skeleton("md", h),
+            ]),
+          ),
+        ),
+      ),
+    );
+  const loading = props.loading && !props.rows.length;
+  const bodies = loading
+    ? [placeholders()]
+    : groups.map(({ key, label, rows }) =>
+        h.tbody(
+          [h.Key(key)],
+          [
+            label === null
+              ? h.empty
+              : h.tr(
+                  [],
+                  [
+                    // Spanning every column would reserve space for columns
+                    // hidden by container queries on compact screens.
+                    h.th(
+                      [
+                        ...headingAttributes(label, rows.length),
+                        h.Scope("rowgroup"),
+                      ],
+                      heading(label, rows.length),
+                    ),
+                  ],
+                ),
+            ...rows.map(rowView),
+          ],
+        ),
+      );
+  return h.table(
+    [
+      h.DataAttribute("slot", "collection-table"),
+      h.Class(
+        classNames(stylex.props(styles.table).className, props.className),
+      ),
+      loading ? h.AriaHidden(true) : h.AriaLabel(props.label),
+    ],
+    [h.thead([], [h.tr([], headings)]), ...bodies],
+  );
+};

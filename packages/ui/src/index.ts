@@ -24,8 +24,15 @@ export {
   registerCalendarPicker,
 } from "./calendar-picker.ts";
 export { checkbox, registerCheckbox } from "./checkbox.ts";
+export {
+  collection,
+  collectionGroups,
+  collectionLink,
+  type CollectionColumn,
+} from "./collection.ts";
 export * as ColorPicker from "./color-picker.ts";
 export * as CommandMenu from "./command-menu.ts";
+export { detailHeader, detailProperties, detailSection } from "./detail.ts";
 export * as Dialog from "./dialog.ts";
 export { dialogFooter } from "./dialog-surface.ts";
 export {
@@ -92,6 +99,7 @@ export {
   itemClassNames,
   itemDisclosure,
   itemGroup,
+  type ItemProps,
 } from "./item.ts";
 export * as ItemActionMenu from "./item-action-menu.ts";
 export { kbd } from "./kbd.ts";

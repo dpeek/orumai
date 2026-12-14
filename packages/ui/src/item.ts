@@ -149,7 +149,7 @@ export const itemGroup = <Message>(
 
 type ItemVariant = "default" | "outline";
 
-type ItemProps<Message> = Readonly<{
+export type ItemProps<Message> = Readonly<{
   key: string;
   href?: string;
   // Keep interactive media and descriptions outside the stretched row link.
