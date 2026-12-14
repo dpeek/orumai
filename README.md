@@ -200,8 +200,8 @@ If an older Worker confirms a write without a cursor, the browser requests
 a fresh project list to reconcile it.
 
 Tags and saved links retain their UUIDs and original write APIs. Triggers on
-`tags` and `links` maintain item titles from names and URLs. A saved link
-still updates the Links replica used by existing clients. Pre-existing tags have no recorded date,
+`tags` and `links` maintain item titles from names and URLs.
+Pre-existing tags have no recorded date,
 so their initial timestamp is zero and Search leaves the date blank. Legacy
 keys that aren't UUID v4 stay in the source tables. A duplicate item ID in
 the same account aborts the write or backfill.
@@ -223,7 +223,7 @@ the typed definition. Files and Search send revision-checked edits to
 `POST /api/views`. Existing Tasks URLs and `/api/task-views` use the same
 records and retain the Tasks table, filters, sort choices and deletion undo.
 
-During rollout the previous Worker still writes directly to `task_views`.
+Workers predating shared saved views wrote directly to `task_views`.
 The migration preserves that table, including hidden rows and undo receipts.
 Triggers mirror task views in both directions in the same transaction.
 Changes from the previous Worker advance the item revision and cursor.
@@ -293,28 +293,10 @@ remain visible while the item feed catches up. Scoped clients retain
 their original response format. Writes from the browser, CLI, extension
 and MCP continue to go through the existing Links service.
 
-### Retiring the old Links service
-
-The browser cutover leaves the original `links` table in place as the
-authoritative write store. The old `/api/links/sync/{accountId}` endpoint,
-SavedLinks Durable Object, change queue and delivery retries still serve
-older tabs. Redeploying the previous client can use them without a data
-restore.
-
-1. Check a migrated SQLite snapshot with
-   `bun --no-env-file scripts/audit-links.ts /path/to/database.sqlite`.
-   The script opens it read-only and reports aggregate counts. Use
-   `--sql` instead of a path to print the equivalent SELECT for D1.
-   It exits nonzero on incomplete accounts or queued deliveries.
-2. Resolve discrepancies against the original records. A count match alone
-   is insufficient. Recheck the live database before shutdown. Verify that
-   older clients have stopped opening or probing the sync endpoint in
-   Worker logs and that outstanding deliveries have drained.
-3. Retire the legacy transport and delivery jobs separately from any
-   storage removal. Keep the HTTP API for current clients. Before a later
-   storage migration, verify a restorable backup and preserve every ID or
-   an explicit mapping for legacy keys. Never drop the source table as
-   part of a client switch.
+Writes still use the original `links` table. The Worker no longer writes
+`link_changes` or returns a separate sequence header. To check the projection
+and look for any historical queue entries, run
+`bun --no-env-file scripts/audit-links.ts /path/to/database.sqlite`.
 
 ## Files in the shared item index
 
@@ -342,15 +324,10 @@ clears legacy account caches on sign-out and account changes.
 
 Run `bun --no-env-file scripts/audit-files.ts /path/to/snapshot.sqlite`
 on a migrated snapshot. Pass `--sql` to print the read-only query for D1.
-It reports counts only and exits with code 1 for incomplete accounts,
-invalid counters or pending deliveries. A missing counter alone is valid
-at version zero. This checks metadata only. Object storage needs separate
-backup and restore checks.
-
-The existing Files Durable Object and scheduled delivery remain available
-to older clients. Before retiring them, confirm that the live audit is
-clean and that older clients have stopped connecting to `/api/files/sync`.
-Keep the D1 source tables, version counter and object storage intact.
+It reports counts only and exits with code 1 for incomplete accounts or
+invalid counters. A missing counter alone is valid at version zero.
+This checks metadata only. Object storage needs separate backup and
+restore checks.
 
 ## Tasks in the shared item index
 
@@ -384,15 +361,24 @@ still clears legacy data on sign-out and account changes.
 
 Run `bun --no-env-file scripts/audit-tasks.ts /path/to/snapshot.sqlite` on a
 migrated snapshot, or pass `--sql` to print the read-only query for D1.
-The report contains counts only. Incomplete accounts, invalid counters or
-undelivered versions give exit code 1. A missing counter at version zero
-and live runner leases are informational. Check attachments and backups
-separately. Keep the Tasks Durable Object and delivery retries until the
-live audit is clean and logs confirm that older clients have stopped using
-`/api/tasks/sync`. Retiring that transport must preserve the source records,
-the version counter and the paged HTTP API.
+The report contains counts only. Incomplete accounts and invalid counters
+give exit code 1. A missing counter at version zero and live runner leases
+are informational. Check attachments and backups separately.
 
-## Checking sync before retiring a replica
+## Retired sync services and integrity checks
+
+The old Links, Tasks and Files sync endpoints return HTTP 410. Reload an
+older tab to start using the shared feed. The Worker sends workspace
+notifications and no longer delivers snapshots to these Durable Objects
+or schedules retries. The HTTP lists, version counters and source records
+remain available.
+
+Keep the three SQLite bindings and class exports until storage removal
+is approved. Removing a binding can delete its namespace. Only account
+deletion still addresses these objects, including historical generations.
+If rolling back, use a browser build that reads the shared feed. To restore
+legacy subscriptions, seed fresh namespaces from D1 first. In particular,
+the old Links queue cannot replay edits made since retirement.
 
 Run the combined audit against a migrated SQLite snapshot or production D1.
 It checks Tasks, Files, Tags, Links, Projects and saved views in one read-only
@@ -404,9 +390,12 @@ bun --no-env-file scripts/audit-soup.ts /path/to/migrated.sqlite
 bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
 ```
 
-Exit code 0 means all checks passed. Code 1 flags gaps or pending deliveries.
-Code 2 means the audit could not run. Verify backups, attachments and object
-storage separately.
+Exit code 0 means all checks passed. Code 1 flags gaps, invalid counters or
+undelivered Links entries. Code 2 means the audit could not run. Tasks and
+Files still advance their D1 versions. The old `projected_version` counters
+stay frozen, so `legacyLagAccounts` is informational. Add `--require-drained`
+when verifying a snapshot taken before retirement to require equal counters.
+Verify backups, attachments and object storage separately.
 
 Use Workers Observability to count requests since a UTC timestamp. Add
 `--until` to close the window or `--version` to limit it to a Worker UUID.
@@ -421,12 +410,9 @@ requests with `x-orumai-items-fallback: 1`. Unmarked reads can include older
 browsers and other API clients. An upgrade request alone cannot confirm a
 successful subscription.
 
-Repeat both checks over a period that includes returning clients. Zero
-logged requests can miss existing connections, gaps in retention and
-sampled traffic. Before removing any transport, check rollback requirements
-and update the corresponding release probes. Preserve the source data,
-counters and HTTP fallbacks. Retire the task view mirror separately once
-the previous Worker is outside the rollback window.
+Zero logged requests can miss existing connections, gaps in retention and
+sampled traffic. Requests to the retired endpoints can come from older
+tabs that need a reload.
 
 ## iPhone Home Screen icon
 
@@ -677,17 +663,11 @@ oru runner --deploy-main
 
 Use this command for manually published changes or to retry the current `origin/main`. It verifies a fresh checkout of the remote commit, invokes `orumai:deploy`, and uses the same runner lock as automated releases. Orumai’s deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
 
-When changing a replica contract or its D1 projection, review the affected
-replicas before updating `scripts/replica-formats.review.json` with
-`bun scripts/replica-release.ts --review`. Compatible changes keep the current
-format. For an incompatible projection, increase its `storageVersion` and
-`cacheVersion` in `apps/web/src/replica-formats.ts`. The new Durable Object
-name starts with fresh SQLite storage and seeds from D1. Production release
-checks the candidate against the live replica formats before applying and
-requires Tasks and Files WebSocket snapshots after the new SHA goes live.
-The release script generates a signing key for each release and supplies it to
-the Worker and the snapshot check. The probe requires no app authentication
-secret in its release configuration.
+After confirming the new SHA, the release script signs a request to
+`/api/health/replicas` with a per-release key. The Worker reads the owner's
+item feed from D1 starting at zero, validates each page and checks the
+project, task, file, link and tag lists. It returns only health flags.
+The release fails if the feed is unreadable or a list is incomplete.
 
 Use the same authentication wrapper for Alchemy maintenance commands:
 

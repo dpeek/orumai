@@ -1,107 +1,77 @@
-import type {
-  Request as CloudflareRequest,
-  Response as CloudflareResponse,
-} from "@cloudflare/workers-types";
-import type { Source } from "@yielded/sync";
+import type { D1Database } from "@cloudflare/workers-types";
+import { Link } from "@orumai/core/links";
+import { Schema } from "effect";
+import { filesFromItems } from "../item-files.ts";
+import { projectsFromItems } from "../item-projects.ts";
 import {
-  layerWebSocketTransport,
-  Transport,
-} from "@yielded/sync/client/Transport";
-import { Cloudflare } from "@yielded/sync-platform-cloudflare";
-import { Effect, Layer, Option, Schema, Stream } from "effect";
-import { Socket } from "effect/socket";
+  type IndexedItem,
+  ItemPage,
+  itemsFormat,
+} from "../item-sync-contract.ts";
+import { itemTagCatalogComplete } from "../item-tag-catalog.ts";
+import { tasksFromItems } from "../item-tasks.ts";
+import { readItemPage } from "./item-sync.ts";
 
-export const probeReplica = async <S extends Source.Spec>(
-  contract: Source.Definition<S>,
-  object:
-    | {
-        project(): Promise<unknown>;
-        fetch(request: CloudflareRequest): Promise<CloudflareResponse>;
-      }
-    | undefined,
-  accountId: Source.Id<S>,
-) => {
-  if (!object) return false;
-  const origin = "https://replica-release.internal";
-  const address = contract.address(accountId);
-  const request = new Request(
-    `${origin}${contract.path}/${encodeURIComponent(accountId)}`,
-    {
-      headers: { upgrade: "websocket" },
-    },
-  );
+const failed = {
+  items: false,
+  projects: false,
+  tasks: false,
+  files: false,
+  links: false,
+  tags: false,
+};
+const validPage = Schema.is(ItemPage);
+const validUrl = Schema.is(Link.fields.url);
+
+// Exercise a cold read of the same D1 feed and projections as the browser.
+// Never log or return owner data, including validation errors.
+export const probeItemFeed = async (db: D1Database, account: string) => {
   try {
-    await object.project();
-    const forwarded = await Effect.runPromise(
-      Cloudflare.prepareRequest(contract, {
-        request,
-        address,
-        identity: {
-          actorId: "replica-release",
-          principal: { _tag: "ReleaseProbe", accountId },
-          expiresAtMillis: Date.now() + 15_000,
-        },
-      }),
-    );
-    const response = await object.fetch(
-      forwarded as unknown as CloudflareRequest,
-    );
-    const socket = response.webSocket;
-    if (response.status !== 101 || !socket) return false;
-    socket.accept();
-    try {
-      return await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const transport = yield* Transport;
-            const first = yield* transport
-              .subscribe({
-                protocolVersion: 1,
-                schemaVersion: contract.schemaVersion,
-                address,
-              })
-              .pipe(Stream.runHead);
-            if (Option.isNone(first)) return false;
-            // The Sync transport validates the full frame against the contract.
-            return Schema.is(
-              Schema.TaggedStruct("Snapshot", {
-                address: Schema.Struct({
-                  id: Schema.Literal(accountId),
-                  kind: Schema.Literal(contract.kind),
-                }),
-                schemaVersion: Schema.Literal(contract.schemaVersion),
-                snapshot: Schema.Struct({
-                  source: Schema.Struct({ version: Schema.Natural }),
-                }),
-              }),
-            )(first.value);
-          }),
-        ).pipe(
-          Effect.provide(
-            layerWebSocketTransport(contract, {
-              origin,
-              id: accountId,
-            }).pipe(
-              Layer.provide(
-                Layer.succeed(
-                  Socket.WebSocketConstructor,
-                  () => socket as unknown as WebSocket,
-                ),
-              ),
-            ),
+    const owner = await db
+      .prepare("SELECT 1 FROM accounts WHERE id = ? AND active = 1")
+      .bind(account)
+      .first();
+    if (!owner) return failed;
+    const items = new Map<string, IndexedItem>();
+    let after = 0;
+    while (true) {
+      const page = await readItemPage(db, account, after, itemsFormat);
+      if (!validPage(page)) return failed;
+      if (
+        page.changes.length
+          ? page.version <= after
+          : page.more || page.version !== after
+      )
+        return failed;
+      for (const change of page.changes) {
+        // The current format sends tags only as items.
+        if (change.kind === "tag") return failed;
+        if (change.kind !== "item") continue;
+        if (!change.value) items.delete(change.id);
+        else if (change.value.id !== change.id) return failed;
+        else items.set(change.id, change.value);
+      }
+      after = page.version;
+      if (page.more) continue;
+      const index = { ...page, items: [...items.values()], relations: [] };
+      return {
+        items: true,
+        projects: projectsFromItems(index) !== null,
+        tasks: tasksFromItems(index) !== null,
+        files: filesFromItems(index) !== null,
+        links:
+          page.linksComplete === true &&
+          index.items.every(
+            ({ kind, title, savedAt }) =>
+              kind !== "link" ||
+              (validUrl(title) &&
+                savedAt !== undefined &&
+                Number.isFinite(new Date(savedAt).getTime())),
           ),
-          Effect.timeout("6 seconds"),
-        ),
-      );
-    } finally {
-      if (socket.readyState === WebSocket.OPEN)
-        socket.close(1000, "Release check complete");
+        tags: itemTagCatalogComplete(index),
+      };
     }
-  } catch (error) {
-    console.warn("Replica release probe failed", {
-      source: contract.kind,
-      error: String(error),
-    });
-    return false;
+  } catch {
+    return failed;
   }
 };

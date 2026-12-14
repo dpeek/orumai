@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi } from "vitest";
 import {
+  replicaProbePath,
+  verifyReplicaProbe,
+} from "../../apps/web/src/replica-release-proof.ts";
+import {
   deployProduction,
   rejectedWorkerUpload,
 } from "../production-release.ts";
@@ -63,6 +67,8 @@ it("requires a release-only plan, empty migrations and a definitive upload refus
 
 it.each([
   "success",
+  "item feed failed",
+  "legacy success",
   "second rejection",
   "main advanced",
   "live version changed",
@@ -72,6 +78,7 @@ it.each([
   const source = join(root, "source");
   const run = join(root, "run");
   const attempts = join(root, "attempts");
+  const key = join(root, "probe-key");
   const command = (cmd: string[]) => {
     const child = Bun.spawnSync(cmd, {
       cwd: source,
@@ -83,6 +90,8 @@ it.each([
   };
   try {
     await mkdir(join(source, "scripts"), { recursive: true });
+    if (scenario !== "legacy success")
+      await writeFile(join(source, "scripts/production-release.ts"), "");
     await mkdir(run);
     const envFile = join(root, "empty.env");
     await writeFile(envFile, "");
@@ -101,6 +110,8 @@ it.each([
         const file = ${JSON.stringify(attempts)};
         const retry = existsSync(file);
         appendFileSync(file, process.env.ORUMAI_RELEASE_SHA + "\\n");
+        if (process.env.ORUMAI_REPLICA_PROBE_KEY)
+          await Bun.write(${JSON.stringify(key)}, process.env.ORUMAI_REPLICA_PROBE_KEY);
         if (!retry || ${scenario === "second rejection"}) {
           console.log(${JSON.stringify(report)});
           console.log("sensitive-fixture-value");
@@ -119,7 +130,24 @@ it.each([
     const oldSha = "b".repeat(40);
     const stop = new AbortController();
     let reads = 0;
-    vi.stubGlobal("fetch", async () => {
+    let probes = 0;
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname === replicaProbePath) {
+        probes++;
+        expect(reads).toBe(3);
+        const secret = await readFile(key, "utf8");
+        expect(
+          await verifyReplicaProbe(new Request(url, init), secret, sha),
+        ).toBe(true);
+        return Response.json({
+          items: true,
+          links: true,
+          tags: true,
+          tasks: true,
+          files: true,
+          projects: scenario !== "item feed failed",
+        });
+      }
       reads++;
       if (reads === 2 && scenario === "main advanced")
         command(["git", "commit", "--allow-empty", "--quiet", "-m", "Next"]);
@@ -146,11 +174,24 @@ it.each([
       verified: true,
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]),
     });
-    if (scenario === "success") {
+    if (scenario === "success" || scenario === "legacy success") {
       await expect(release).resolves.toBe("deployed");
+      expect(probes).toBe(scenario === "success" ? 1 : 0);
       expect(await Bun.file(resultFile).json()).toEqual({
         status: "success",
         versionId: "deployed",
+      });
+    } else if (scenario === "item feed failed") {
+      await expect(release).rejects.toThrow(
+        "item feed check failed for projects",
+      );
+      expect(probes).toBe(1);
+      expect(await Bun.file(resultFile).json()).toMatchObject({
+        status: "failure",
+        retrySafe: false,
+        diagnostic: expect.stringContaining(
+          "item feed check failed for projects",
+        ),
       });
     } else if (scenario === "runner interrupted") {
       await expect(release).rejects.toThrow();
@@ -168,7 +209,10 @@ it.each([
       expect(result.diagnostic).not.toContain("sensitive-fixture-value");
     }
     expect((await readFile(attempts, "utf8")).trim().split("\n")).toEqual(
-      scenario === "success" || scenario === "second rejection"
+      scenario === "success" ||
+        scenario === "legacy success" ||
+        scenario === "item feed failed" ||
+        scenario === "second rejection"
         ? [sha, sha]
         : [sha],
     );

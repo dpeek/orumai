@@ -5,13 +5,7 @@ import { access, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { replicaFormats } from "../apps/web/src/replica-formats.ts";
-import {
-  ReplicaFormats,
-  replicaRebuilds,
-  verifyLiveReplicaSockets,
-  verifyReplicaReview,
-} from "./replica-release.ts";
+import { verifyLiveItemFeed } from "./replica-release.ts";
 import { GitSha } from "./task-runner/git.ts";
 import { commandEnv, gitEnv } from "./task-runner/workflow.ts";
 
@@ -19,7 +13,6 @@ const Health = Schema.Struct({
   ok: Schema.Literal(true),
   sha: Schema.optionalKey(GitSha),
   versionId: Schema.optionalKey(Schema.String),
-  replicaFormats: Schema.optionalKey(ReplicaFormats),
 });
 const startupRejection =
   /^ERROR: \[Web\] fail — ScriptStartupError: Error: Script startup exceeded CPU time limit\.(?: \([^()]*\))?$/m;
@@ -220,20 +213,19 @@ export async function deployProduction(options: {
     const baseline = await readProductionHealth(signal, 2_000).catch(
       () => undefined,
     );
-    // The runner can resume old published commits that predate replica reviews.
-    const checksReplicas = await Bun.file(
-      join(checkout, "apps/web/src/replica-formats.ts"),
-    ).exists();
+    // The runner also uses this script to resume old journals for commits
+    // that predate both the checkout's own deploy script and signed probes.
+    const legacy =
+      !(await Bun.file(
+        join(checkout, "scripts/production-release.ts"),
+      ).exists()) &&
+      !(await Bun.file(
+        join(checkout, "apps/web/src/replica-release-proof.ts"),
+      ).exists());
     let replicaProbeKey: string | undefined;
-    if (checksReplicas) {
-      await verifyReplicaReview(checkout);
+    if (!legacy) {
       if (!baseline)
-        throw new Error(
-          "Could not read the live release before checking replica formats.",
-        );
-      const rebuilds = replicaRebuilds(replicaFormats, baseline.replicaFormats);
-      if (rebuilds.length)
-        console.log(`Rebuild replicas from D1: ${rebuilds.join(", ")}`);
+        throw new Error("Could not read the live release before deployment.");
       replicaProbeKey = randomBytes(32).toString("base64url");
     }
     if ((await readBase()) !== sha)
@@ -350,17 +342,15 @@ export async function deployProduction(options: {
     const versionId = await waitForHealth(sha, signal);
     if (replicaProbeKey) {
       try {
-        await verifyLiveReplicaSockets(
+        await verifyLiveItemFeed(
           defaultServerUrl,
           sha,
           replicaProbeKey,
           signal,
         );
-        console.log(
-          "Production Tasks and Files WebSockets delivered snapshots.",
-        );
+        console.log("Production confirmed the shared item feed from D1.");
       } catch (error) {
-        diagnostic = `Production is serving ${sha}. ${error instanceof Error ? error.message : "Replica verification failed."}`;
+        diagnostic = `Production is serving ${sha}. ${error instanceof Error ? error.message : "Item feed verification failed."}`;
         throw error;
       }
     }

@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
-import { filesAccountHeader } from "../files-sync-contract.ts";
+import { filesAccountHeader } from "../files-contract.ts";
 import { itemsAccountHeader } from "../item-sync-contract.ts";
 import { ItemId, ItemSummary } from "../items-contract.ts";
 import {

@@ -1,17 +1,3 @@
-export const diffById = <A extends { readonly id: string }>(
-  previous: readonly A[],
-  next: readonly A[],
-  equals: (a: A, b: A) => boolean,
-) => {
-  const current = new Map(previous.map((item) => [item.id, item]));
-  const changed = next.filter((item) => {
-    const before = current.get(item.id);
-    current.delete(item.id);
-    return before === undefined || !equals(before, item);
-  });
-  return { changed, removed: [...current.keys()] };
-};
-
 export const mergeById = <A extends { readonly id: string }>(
   previous: readonly A[],
   changed: readonly A[],

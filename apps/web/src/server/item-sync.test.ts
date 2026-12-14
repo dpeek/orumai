@@ -23,7 +23,7 @@ import { fileIndex } from "./files-store.ts";
 import { setItemRelation, setTaskDependency } from "./item-relations-store.ts";
 import { readItemPage } from "./item-sync.ts";
 import { createTag, removeTag, renameTag } from "./items-store.ts";
-import { readLinksWithVersions } from "./links-outbox.ts";
+import { readLinks } from "./links-store.ts";
 import { setupMcp } from "./mcp-test-fixture.ts";
 import { createTask, deleteTask, taskIndex } from "./tasks-store.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
@@ -490,9 +490,7 @@ it("skips historical catalog keys before paging but lets old tabs remove pre-bac
     { kind: "tag", id: deletedBeforeBackfill, value: null },
   ]);
   expect((await readItemPage(db, "owner", 0)).version).toBe(modern.version);
-  expect((await readLinksWithVersions(db, "owner")).itemVersion).toBe(
-    modern.version,
-  );
+  expect((await readLinks(db, "owner")).itemVersion).toBe(modern.version);
 });
 
 it("keeps a legacy tag and its item together across record and UTF-8 byte limits", async () => {
@@ -595,19 +593,15 @@ it("flags missing, extra, untracked and mismatched tag items only on affected ac
   expect((await page(100)).tagsComplete).toBe(false);
 });
 
-it("publishes saved link changes from web, CLI, extension and MCP to both replicas", async () => {
+it("publishes saved link changes from web, CLI, extension and MCP to the item feed", async () => {
   using sqlite = new Database(":memory:");
   const publish = vi.fn(async () => {});
-  const project = vi.fn(async () => {});
   const { env, session, call, request, connect, useTool, origin } =
     await setupMcp(sqlite, {
       INBOX_UPDATES: {
         getByName: () => ({ publish }),
       } as unknown as WorkerEnv["INBOX_UPDATES"],
     });
-  env.SAVED_LINKS = {
-    getByName: () => ({ project }),
-  } as unknown as WorkerEnv["SAVED_LINKS"];
   const token = (await connect([linksWriteScope])).access_token;
   const cli = `one_${"c".repeat(43)}`;
   sqlite.run(
@@ -652,12 +646,11 @@ it("publishes saved link changes from web, CLI, extension and MCP to both replic
   );
   const links = [webLink, cliLink, extensionLink, link];
   const notified = () => {
-    expect(project).toHaveBeenCalledTimes(links.length);
+    expect(sqlite.query("SELECT * FROM link_changes").all()).toEqual([]);
     expect(publish.mock.calls).toEqual(
       links.map(() => [linksChanged, "owner"]),
     );
     expect(isRunnerWake(linksChanged)).toBe(false);
-    project.mockClear();
     publish.mockClear();
   };
   notified();

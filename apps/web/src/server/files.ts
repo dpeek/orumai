@@ -16,11 +16,11 @@ import {
   fileNameApi,
   fileNameHeader,
   filePreviewRevisionHeader,
+  filesAccountHeader,
   filesApi,
   filesChanged,
   fileUploadLimit,
 } from "../files-contract.ts";
-import { filesAccountHeader } from "../files-sync-contract.ts";
 import { ImageMediaType, invalidImage } from "../image-upload.ts";
 import { filesVersionHeader } from "../item-sync-contract.ts";
 import { ItemId } from "../items-contract.ts";

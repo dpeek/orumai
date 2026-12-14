@@ -2,7 +2,6 @@ import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { chatHistoryInvalidated } from "../chat-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
-import { replicaFormats, replicaObjectName } from "../replica-formats.ts";
 import type { AccountObjectBucket } from "./account-object-writes.ts";
 import { ownerId } from "./auth.ts";
 import { workspaceSocketName } from "./workspace-events.ts";
@@ -260,20 +259,11 @@ export const deleteAccount = async (env: DeletionEnv, account: string) => {
     for (const bucket of [env.INBOX_MESSAGES, env.SENT_MESSAGES])
       await removePrefix(bucket, `mailboxes/${mailbox}/`);
   }
-  for (const [kind, binding] of [
-    ["links", env.SAVED_LINKS],
-    ["files", env.FILES_INDEX],
-    ["tasks", env.TASKS_REPLICA],
-  ] as const) {
-    for (
-      let version = 0;
-      version <= replicaFormats[kind].storageVersion;
-      version++
-    )
-      await binding
-        .getByName(replicaObjectName(kind, account, version))
-        .eraseAccount();
-  }
+  // Historical Links had one generation. Files and Tasks each had two.
+  await env.SAVED_LINKS.getByName(account).eraseAccount();
+  for (const binding of [env.FILES_INDEX, env.TASKS_REPLICA])
+    for (const name of [account, `${account}:1`])
+      await binding.getByName(name).eraseAccount();
 
   await db.batch([
     db

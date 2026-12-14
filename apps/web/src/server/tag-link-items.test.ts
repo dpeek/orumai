@@ -7,7 +7,7 @@ import { ItemId } from "../items-contract.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import { createDocument } from "./files-store.ts";
 import { createTag, removeTag, renameTag, validItemId } from "./items-store.ts";
-import { readLinksSnapshot, recordLinkInsert } from "./links-outbox.ts";
+import { readLinks, recordLinkInsert } from "./links-store.ts";
 import { indexConversationItem } from "./mail-conversation-items.ts";
 import { mailDatabase } from "./mailbox.ts";
 import { createTaskProject } from "./task-projects-store.ts";
@@ -29,7 +29,7 @@ const setup = async (sqlite: Database, beforeProjection = false) => {
   return testD1Database(sqlite);
 };
 
-it("rolls back the whole backfill on a collision without changing source IDs or the links outbox", async () => {
+it("rolls back the whole backfill on a collision without changing source IDs or saved links", async () => {
   using sqlite = new Database(":memory:");
   const db = await setup(sqlite, true);
   const id = crypto.randomUUID();
@@ -42,7 +42,7 @@ it("rolls back the whole backfill on a collision without changing source IDs or 
     INSERT INTO tags VALUES ('owner', '${id}', 'Tag', 'tag');
     INSERT INTO items VALUES ('owner', '${id}', 'file', 'Keep', 'r', 1, 1), ('other', '${id}', 'task', 'Private', 'r', 1, 1);
   `);
-  const links = await readLinksSnapshot(db, "owner");
+  const { links } = await readLinks(db, "owner");
   const sql = await Bun.file(root + migration).text();
   const migrate = sqlite.transaction(() => sqlite.exec(sql));
   expect(migrate).toThrow();
@@ -62,7 +62,7 @@ it("rolls back the whole backfill on a collision without changing source IDs or 
     { id, kind: "task", title: "Private" },
     { id, kind: "link", title: "https://example.org" },
   ]);
-  expect(await readLinksSnapshot(db, "owner")).toEqual(links);
+  expect((await readLinks(db, "owner")).links).toEqual(links);
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
 });
 
@@ -74,8 +74,8 @@ it("rejects new collisions in either direction and leaves each account's source 
   } = (await createTag(db, "owner", "Launch"))!;
   const link = { id, url: "https://example.com", savedAt: 8 };
   await expect(recordLinkInsert(db, "owner", link)).rejects.toThrow();
-  expect(await readLinksSnapshot(db, "owner")).toEqual({
-    sequence: 0,
+  expect(await readLinks(db, "owner")).toEqual({
+    itemVersion: 1,
     links: [],
   });
   await recordLinkInsert(db, "other", link);
@@ -116,8 +116,8 @@ it("rejects new collisions in either direction and leaves each account's source 
   expect(
     sqlite.query("SELECT * FROM item_changes WHERE account_id='owner'").all(),
   ).toEqual([]);
-  expect(await readLinksSnapshot(db, "other")).toEqual({
-    sequence: 1,
+  expect(await readLinks(db, "other")).toEqual({
+    itemVersion: 1,
     links: [link],
   });
 });

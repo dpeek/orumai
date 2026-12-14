@@ -14,10 +14,10 @@ import {
   fileNameApi,
   fileNameHeader,
   filePreviewRevisionHeader,
+  filesAccountHeader,
   filesApi,
   StoredFile,
 } from "../files-contract.ts";
-import { filesAccountHeader, filesSyncPath } from "../files-sync-contract.ts";
 import { Tag, tagsApi } from "../items-contract.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
 
@@ -118,25 +118,6 @@ it("requires ownership for uploaded files and preserves their content when renam
       })
     ).status,
   ).toBe(403);
-  expect(
-    (await request(`${filesSyncPath}/owner`, { method: "HEAD" })).status,
-  ).toBe(401);
-  expect(
-    (
-      await request(`${filesSyncPath}/other`, {
-        method: "HEAD",
-        headers: { cookie },
-      })
-    ).status,
-  ).toBe(403);
-  expect(
-    (
-      await request(`${filesSyncPath}/owner`, {
-        method: "HEAD",
-        headers: { cookie },
-      })
-    ).status,
-  ).toBe(204);
   const previewPath = fileContentApi(file.id, "preview");
   expect(
     (

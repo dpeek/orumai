@@ -181,10 +181,6 @@ import { mcpOAuth } from "./mcp-oauth.ts";
 import { defaultMcpScopes, mcpRequest, setupMcp } from "./mcp-test-fixture.ts";
 import { mailPeople } from "./mail-people.ts";
 import worker from "./worker.ts";
-import { retryTasksReplicas } from "./tasks-sync-delivery.ts";
-import { taskIndex } from "./tasks-store.ts";
-import { replicaAccountId, replicaObjectName } from "../replica-formats.ts";
-import { testD1Database } from "./d1-test-adapter.ts";
 import {
   email,
   invitePilot,
@@ -553,13 +549,13 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
     Schema.decodeUnknownSync(TaskIndex)(
       await (await call(tasksApi, undefined, cookie)).json(),
     ).tasks;
-  const firstReplicaTasks = await tasksFor(first.cookie);
-  const secondReplicaTasks = await tasksFor(second.cookie);
-  expect(firstReplicaTasks.map(({ id }) => id)).toContain(taskDetail);
-  expect(secondReplicaTasks.map(({ id }) => id)).not.toContain(taskDetail);
+  const firstSnapshot = await tasksFor(first.cookie);
+  const secondSnapshot = await tasksFor(second.cookie);
+  expect(firstSnapshot.map(({ id }) => id)).toContain(taskDetail);
+  expect(secondSnapshot.map(({ id }) => id)).not.toContain(taskDetail);
   expect(projectActiveTasks(await tasksFor(owner))).toEqual(all.tasks);
-  expect(projectActiveTasks(firstReplicaTasks)).toEqual(firstHome.tasks);
-  expect(projectActiveTasks(secondReplicaTasks)).toEqual(secondHome.tasks);
+  expect(projectActiveTasks(firstSnapshot)).toEqual(firstHome.tasks);
+  expect(projectActiveTasks(secondSnapshot)).toEqual(secondHome.tasks);
   const documentDetail = fileDocumentApi(firstDocuments.at(-1)!);
   expect((await call(documentDetail, undefined, first.cookie)).status).toBe(
     200,
@@ -3437,17 +3433,7 @@ it("unifies extension access and replaces only the specified legacy grants", asy
 it("lets a shared CLI credential access Links and manage opted-in tasks over MCP", async () => {
   using sqlite = new Database(":memory:");
   const published: (string | typeof TaskRunLeaseChanged.Type)[] = [];
-  const projections: (typeof TaskSnapshot.Type)[] = [];
   const { call, request, signIn, cookies, origin } = await setup(sqlite, {
-    TASKS_REPLICA: {
-      getByName: (name: string) => ({
-        project: async () => {
-          const accountId = replicaAccountId(name)!;
-          expect(name).toBe(replicaObjectName("tasks", accountId));
-          projections.push(await taskIndex(testD1Database(sqlite), accountId));
-        },
-      }),
-    } as unknown as WorkerEnv["TASKS_REPLICA"],
     INBOX_UPDATES: {
       getByName: () => ({
         publish: async (change: (typeof published)[number]) => {
@@ -3894,7 +3880,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
       (await read()).tasks.find((task) => task.id === id)!;
     const before = await read();
     published.length = 0;
-    projections.length = 0;
     expect(
       await queue.report(task.id, runId, { phase: "implementation" }),
     ).toBe("updated");
@@ -3913,11 +3898,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     const checked = await read();
     expect(checked.version).toBe(before.version + 2);
     expect(published).toEqual([tasksChanged, tasksChanged]);
-    expect(projections.map(({ version }) => version)).toEqual([
-      before.version + 1,
-      checked.version,
-    ]);
-    expect(projections.at(-1)).toEqual(checked);
     expect(checked.tasks.find(({ id }) => id === task.id)).toMatchObject({
       revision,
       latestRun: { id: runId, phase: "checks" },
@@ -3942,7 +3922,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     ).toBe("updated");
     const waiting = await read();
     published.length = 0;
-    projections.length = 0;
     expect(
       await queue.report(task.id, runId, {
         phase: "heartbeat",
@@ -3961,7 +3940,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     };
     expect(await read()).toMatchObject({ version: waiting.version });
     expect(published).toEqual([{ kind: "task-run-lease", lease }]);
-    expect(projections).toEqual([]);
     const leaseRead = await request(taskRunLeasesPath, { headers: { cookie } });
     expect(leaseRead.headers.get("cache-control")).toBe("no-store");
     expect(await leaseRead.json()).toContainEqual(lease);
@@ -4055,7 +4033,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     const deploymentUrl = "https://example.com/build";
     const deploying = await read();
     published.length = 0;
-    projections.length = 0;
     expect(
       await queue.report(task.id, retry, {
         phase: "heartbeat",
@@ -4087,7 +4064,6 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
         lease: { taskId: task.id, runId: retry, expiresAt: expect.any(Number) },
       },
     ]);
-    expect(projections).toHaveLength(2);
     expect(await readWebTask(task.id)).toMatchObject({
       latestRun: { deploymentUrl, reason },
     });
@@ -6675,27 +6651,10 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
 it("publishes committed task changes and lets the browser recover a missed signal", async () => {
   using sqlite = new Database(":memory:");
   const published: Array<{ change: string; version: number }> = [];
-  const projected: number[] = [];
   let drop = false;
-  const { call, env, request, origin, session, connect, useTool } =
-    await setupMcp(sqlite, {
-      TASKS_REPLICA: {
-        getByName: (name: string) => ({
-          project: async () => {
-            if (drop) return;
-            const accountId = replicaAccountId(name)!;
-            expect(name).toBe(replicaObjectName("tasks", accountId));
-            const row = sqlite
-              .query<{ version: number }, [string]>(
-                `UPDATE task_changes SET projected_version = version
-               WHERE account_id = ? AND projected_version < version
-               RETURNING version`,
-              )
-              .get(accountId);
-            if (row) projected.push(row.version);
-          },
-        }),
-      } as unknown as WorkerEnv["TASKS_REPLICA"],
+  const { call, request, origin, session, connect, useTool } = await setupMcp(
+    sqlite,
+    {
       INBOX_UPDATES: {
         getByName: () => ({
           publish: async (change: string) => {
@@ -6708,7 +6667,8 @@ it("publishes committed task changes and lets the browser recover a missed signa
           },
         }),
       } as unknown as WorkerEnv["INBOX_UPDATES"],
-    });
+    },
+  );
   const read = (since?: number) =>
     call(
       since === undefined ? tasksApi : `${tasksApi}?since=${since}`,
@@ -6742,7 +6702,6 @@ it("publishes committed task changes and lets the browser recover a missed signa
   const updated = await useTool(token, "update_task", edit);
   expect(updated.result?.isError).toBeFalsy();
   expect(published).toHaveLength(1);
-  expect(projected).toEqual([1]);
   const recovered = await snapshot(await read(1));
   expect(recovered).toMatchObject({
     version: 2,
@@ -6752,9 +6711,6 @@ it("publishes committed task changes and lets the browser recover a missed signa
   expect((await call(`${tasksApi}?since=2`)).status).toBe(401);
 
   drop = false;
-  await retryTasksReplicas(env);
-  await retryTasksReplicas(env);
-  expect(projected).toEqual([1, 2]);
   await useTool(token, "create_task", input);
   const stale = await useTool(token, "update_task", edit);
   expect(stale.result?.isError).toBe(true);
@@ -6818,7 +6774,6 @@ it("publishes committed task changes and lets the browser recover a missed signa
     (await useTool(token, "delete_task", { id, revision })).result?.isError,
   ).toBe(true);
   expect(published.map((event) => event.version)).toEqual([1, 3, 4, 5]);
-  expect(projected).toEqual([1, 2, 3, 4, 5]);
   expect(await snapshot(await read(4))).toMatchObject({
     version: 5,
     tasks: [],

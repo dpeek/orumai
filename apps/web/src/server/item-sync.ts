@@ -37,8 +37,6 @@ import {
 import { latestRunExpression } from "./tasks-store.ts";
 import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
 
-export { itemCursorCondition };
-
 const tagsComplete = `NOT EXISTS (
   SELECT 1 FROM tags t
   LEFT JOIN items i ON i.account_id = t.account_id AND i.id = t.id AND i.kind = 'tag'

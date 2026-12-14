@@ -34,7 +34,7 @@ it("checks both sides per account and reports only totals on a read-only snapsho
     invalidMetadata: 0,
     missingCounters: 1,
     invalidCounters: 0,
-    pendingProjections: 0,
+    legacyLagAccounts: 0,
   });
   // The global counts match, but neither of these accounts has a usable file.
   db.exec(`
@@ -54,7 +54,7 @@ it("checks both sides per account and reports only totals on a read-only snapsho
     missingItems: 1,
     orphanItems: 1,
     missingCounters: 0,
-    pendingProjections: 1,
+    legacyLagAccounts: 1,
   });
 });
 
@@ -95,6 +95,6 @@ it("flags invalid metadata, legacy IDs, unpublished keys and corrupt counters", 
     invalidMetadata: 3,
     missingCounters: 0,
     invalidCounters: 2,
-    pendingProjections: 0,
+    legacyLagAccounts: 0,
   });
 });

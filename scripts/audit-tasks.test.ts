@@ -12,7 +12,7 @@ const migrate = async (db: Database) => {
     VALUES ('owner',1,'1'),('reader',1,'1'),('other',1,'1')`);
 };
 
-it("checks each account and reports only totals for task rows, live leases and pending deliveries", async () => {
+it("checks each account and reports only totals for task rows, live leases and legacy replica lag", async () => {
   using db = new Database(":memory:");
   await migrate(db);
   const id = crypto.randomUUID();
@@ -37,7 +37,7 @@ it("checks each account and reports only totals for task rows, live leases and p
     invalidMetadata: 0,
     missingCounters: 1,
     invalidCounters: 0,
-    pendingProjections: 0,
+    legacyLagAccounts: 0,
   });
   // The counts balance globally despite one missing source and one wrong kind.
   db.exec(`
@@ -59,7 +59,7 @@ it("checks each account and reports only totals for task rows, live leases and p
     missingItems: 1,
     orphanItems: 1,
     missingCounters: 0,
-    pendingProjections: 1,
+    legacyLagAccounts: 1,
   });
 });
 
@@ -104,6 +104,6 @@ it("flags old keys, invalid task and run metadata, cross-account projects and co
     invalidMetadata: 4,
     missingCounters: 0,
     invalidCounters: 2,
-    pendingProjections: 0,
+    legacyLagAccounts: 0,
   });
 });

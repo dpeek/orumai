@@ -26,7 +26,7 @@ import {
   type TaskPage,
   type TaskPageRequest,
   taskPageByteLimit,
-} from "../tasks-sync-contract.ts";
+} from "../task-page-contract.ts";
 import {
   commitDraftImages,
   draftImagesAvailable,

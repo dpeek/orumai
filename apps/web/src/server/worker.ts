@@ -28,10 +28,8 @@ import type {
 import { isWorkspacePath } from "@orumai/core";
 import { cliLoginPath, taskRunnerScope } from "@orumai/core/cli-auth";
 import { EmailDelivery } from "@yielded/auth";
-import { Source } from "@yielded/sync";
-import { Cloudflare as SyncCloudflare } from "@yielded/sync-platform-cloudflare";
 import { ProofDispatchScheduler } from "@yielded/auth/Proofs";
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { DateTime, Effect, Layer, Redacted, Schema } from "effect";
 import {
   HttpRouter,
   HttpServer,
@@ -72,7 +70,6 @@ import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
 import { webMailSenders, webSenderCapabilities } from "./mail-web-senders.ts";
 import {
-  linksChanged,
   mailboxAccessChanged,
   taskRunnerEventsPath,
   workspaceEventsPath,
@@ -111,24 +108,11 @@ import { backfillMailBodies, readStoredMailText } from "./mail-body-index.ts";
 import { indexMail, isMailingList } from "./mail-index.ts";
 import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
-import { SavedLinksSource, linksSyncPath } from "../links-sync-contract.ts";
-import { tasksChanged } from "../tasks-contract.ts";
-import { TaskVersionSource } from "../tasks-sync-contract.ts";
-import {
-  deliverTasksReplica,
-  retryTasksReplicas,
-} from "./tasks-sync-delivery.ts";
-import { FilesIndexSource, filesSyncPath } from "../files-sync-contract.ts";
-import { replicaFormats, replicaObjectName } from "../replica-formats.ts";
 import {
   replicaProbePath,
   verifyReplicaProbe,
 } from "../replica-release-proof.ts";
-import { probeReplica } from "./replica-release-probe.ts";
-import { filesChanged } from "../files-contract.ts";
-import { tagsChanged } from "../items-contract.ts";
-import { notifySavedLinks } from "./links-outbox.ts";
-import { deliverSavedLinks, retrySavedLinks } from "./links-sync-delivery.ts";
+import { probeItemFeed } from "./replica-release-probe.ts";
 import { linksRoutes } from "./links.ts";
 import { mcpRoutes } from "./mcp.ts";
 import {
@@ -145,7 +129,6 @@ import {
 } from "./password-recovery.ts";
 import { collectFileObjects } from "./files-store.ts";
 import { filesRoutes } from "./files.ts";
-import { deliverFilesIndex, retryFilesIndexes } from "./files-sync-delivery.ts";
 import { readHome } from "./home.ts";
 import { tasksRoutes } from "./tasks.ts";
 import { collectTaskAttachments } from "./task-attachments-store.ts";
@@ -278,15 +261,6 @@ export default {
   async scheduled(event: { scheduledTime?: number }, env: WorkerEnv) {
     await Promise.all([
       deliverMailPush(env),
-      retryFilesIndexes(env).catch(() =>
-        console.warn("Could not retry Files index changes"),
-      ),
-      retryTasksReplicas(env).catch(() =>
-        console.warn("Could not retry Tasks replica changes"),
-      ),
-      retrySavedLinks(env).catch(() =>
-        console.warn("Could not retry saved link changes"),
-      ),
       deliverCalendarPush(env).catch(() =>
         console.warn("Could not process calendar push outbox"),
       ),
@@ -338,6 +312,10 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    // Closed for every account, including tabs with a cached subscription.
+    // Do not interpret the old path as a record ID or reopen its storage.
+    if (/^\/api\/(links|files|tasks)\/sync(?:\/|$)/.test(path))
+      return new Response(null, { status: 410, headers: privateHeaders });
     if (
       (request.method === "GET" || request.method === "HEAD") &&
       isLegacyCalendarPath(path)
@@ -358,16 +336,8 @@ export default {
         console.warn("Could not publish workspace change");
       }
     };
-    const notifyItemChange: NotifyItemChange = (account, change) => {
+    const notifyItemChange: NotifyItemChange = (account, change) =>
       defer(publishChange(account, change));
-      if (change === linksChanged) defer(deliverSavedLinks(env, account));
-      if (change === filesChanged || change === tagsChanged)
-        defer(deliverFilesIndex(env, account));
-      if (change === tasksChanged || change === tagsChanged)
-        defer(deliverTasksReplica(env, account));
-    };
-    const notifyLinks = (account: string) =>
-      notifyItemChange(account, linksChanged);
     const notifyMemberships = (account: string) =>
       defer(publishChange(account, chatMembershipsChanged));
     const notifyConversation = (conversationId: string) => {
@@ -536,75 +506,6 @@ export default {
         ),
       );
     };
-    const serveReplica = async <S extends Source.Spec>(
-      contract: Source.Definition<S>,
-      objectForAccount: (
-        id: string,
-      ) =>
-        | Pick<
-            ReturnType<WorkerEnv["SAVED_LINKS"]["getByName"]>,
-            "project" | "fetch"
-          >
-        | undefined,
-    ) => {
-      const reject = (status: number) =>
-        new Response(null, { status, headers: privateHeaders });
-      try {
-        const address = await Effect.runPromise(
-          Source.matchPath(contract, path).pipe(
-            Effect.catchTag("ProtocolError", () =>
-              Effect.succeed(Option.none()),
-            ),
-          ),
-        );
-        if (Option.isNone(address)) return reject(404);
-        const session = await verifyBrowserSession();
-        if (!session) return reject(401);
-        if (session.subjectId !== address.value.id) return reject(403);
-        if (request.method === "HEAD") return reject(204);
-        if (request.method !== "GET") return reject(405);
-        if (request.headers.get("origin") !== new URL(env.APP_ORIGIN).origin)
-          return reject(403);
-        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-          return reject(426);
-        const object = objectForAccount(session.subjectId);
-        if (!object) return reject(503);
-        await object.project();
-        const forwarded = await Effect.runPromise(
-          SyncCloudflare.prepareRequest(contract, {
-            request,
-            address: address.value,
-            identity: {
-              actorId: session.subjectId,
-              principal: {
-                _tag: "Browser",
-                accountId: session.subjectId,
-                sessionId: session.sessionId,
-                securityRevision: session.securityRevision,
-              },
-              expiresAtMillis: DateTime.toEpochMillis(session.expiresAt),
-            },
-          }),
-        );
-        return await object.fetch(forwarded);
-      } catch {
-        return reject(503);
-      }
-    };
-    if (path.startsWith(`${linksSyncPath}/`))
-      return serveReplica(SavedLinksSource, (id) =>
-        env.SAVED_LINKS?.getByName(replicaObjectName("links", id)),
-      );
-    if (path.startsWith(`${filesSyncPath}/`))
-      return serveReplica(FilesIndexSource, (id) =>
-        env.FILES_INDEX?.getByName(replicaObjectName("files", id)),
-      );
-
-    if (path.startsWith(`${TaskVersionSource.path}/`))
-      return serveReplica(TaskVersionSource, (id) =>
-        env.TASKS_REPLICA?.getByName(replicaObjectName("tasks", id)),
-      );
-
     if (path === replicaProbePath) {
       const { REPLICA_PROBE_KEY: key, RELEASE_SHA: sha } = env;
       if (
@@ -614,23 +515,11 @@ export default {
         !(await verifyReplicaProbe(request, key, sha))
       )
         return new Response(null, { status: 404, headers: privateHeaders });
-      const health = await Promise.all([
-        probeReplica(
-          TaskVersionSource,
-          env.TASKS_REPLICA?.getByName(replicaObjectName("tasks", ownerId)),
-          ownerId,
-        ),
-        probeReplica(
-          FilesIndexSource,
-          env.FILES_INDEX?.getByName(replicaObjectName("files", ownerId)),
-          ownerId,
-        ),
-      ]);
-      const [tasks, files] = health;
-      return Response.json(
-        { tasks, files },
-        { status: health.every(Boolean) ? 200 : 503, headers: privateHeaders },
-      );
+      const health = await probeItemFeed(env.DB, ownerId);
+      return Response.json(health, {
+        status: Object.values(health).every(Boolean) ? 200 : 503,
+        headers: privateHeaders,
+      });
     }
 
     const browserMailbox = async (id: string, accountId: string) => {
@@ -918,13 +807,12 @@ export default {
               ok: true,
               sha: env.RELEASE_SHA || undefined,
               versionId: env.VERSION_METADATA?.id,
-              replicaFormats,
             },
             { headers: privateHeaders },
           ),
         ),
         mcpOAuth.routes,
-        mcpRoutes(env, notifyItemChange, defer, notifyLinks),
+        mcpRoutes(env, notifyItemChange, defer),
         Layer.mergeAll(
           accountInvitationRoutes(http, env, emailTransport !== disabledEmail),
           accountRoutes(http, env.DB, {
@@ -980,7 +868,7 @@ export default {
               defer(publishChange(accountId, mailboxAccessChanged)),
           ),
           passwordRecoveryRoutes(http, emailTransport !== disabledEmail),
-          linksRoutes(http, env.DB),
+          linksRoutes(http, env.DB, notifyItemChange),
           mailRoutes,
           mailSettingsRoutes(http, env, (accountId) =>
             defer(publishChange(accountId, mailboxAccessChanged)),
@@ -1018,7 +906,6 @@ export default {
         ),
         HttpRouter.provideRequest(dependencies),
         HttpRouter.provideRequest(database),
-        HttpRouter.provideRequest(Layer.succeed(notifySavedLinks, notifyLinks)),
         Layer.provide(HttpServer.layerServices),
       ),
       {

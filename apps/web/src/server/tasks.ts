@@ -29,8 +29,7 @@ import {
   tagsApi,
   tagsChanged,
 } from "../items-contract.ts";
-import { fileNameHeader } from "../files-contract.ts";
-import { filesAccountHeader } from "../files-sync-contract.ts";
+import { fileNameHeader, filesAccountHeader } from "../files-contract.ts";
 import {
   taskAttachmentApi,
   taskAttachmentIdHeader,
@@ -59,7 +58,7 @@ import {
   projectsChanged,
   taskProjectsApi,
 } from "../task-projects-contract.ts";
-import { TaskPageRequest, tasksPageApi } from "../tasks-sync-contract.ts";
+import { TaskPageRequest, tasksPageApi } from "../task-page-contract.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
 import { writeSavedView } from "./saved-views-store.ts";
 import {

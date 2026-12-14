@@ -6,8 +6,8 @@ import {
 import { validItemId } from "../apps/web/src/server/items-store.ts";
 import { countAudit } from "./audit-counts.ts";
 
-// Include accounts that only have a Files counter. A deleted last file can
-// still require delivery to the legacy replica. No counter means version 0.
+// Include accounts that only have a Files counter. Version still advances
+// after retirement, while projected_version stays at the last delivery.
 const audit = `WITH owners(account_id) AS (
   SELECT account_id FROM files
   UNION SELECT account_id FROM items WHERE kind = 'file'
@@ -33,12 +33,12 @@ SELECT count(*) AS accounts,
     typeof(fc.version) <> 'integer' OR fc.version NOT BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
     OR typeof(fc.projected_version) <> 'integer' OR fc.projected_version NOT BETWEEN 0 AND fc.version
   )) AS invalidCounters,
-  count(*) FILTER (WHERE fc.projected_version < fc.version) AS pendingProjections
+  count(*) FILTER (WHERE fc.projected_version < fc.version) AS legacyLagAccounts
 FROM owners LEFT JOIN file_changes fc ON fc.account_id = owners.account_id;`;
 
 export const filesAudit = countAudit(
   audit,
-  ["accounts", "files", "items", "missingCounters"],
+  ["accounts", "files", "items", "missingCounters", "legacyLagAccounts"],
   [
     "incompleteAccounts",
     "missingItems",
@@ -47,7 +47,6 @@ export const filesAudit = countAudit(
     "legacyIds",
     "invalidMetadata",
     "invalidCounters",
-    "pendingProjections",
   ],
 );
 export const auditFiles = filesAudit.read;

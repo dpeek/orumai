@@ -22,7 +22,6 @@ export const setupWorker = async (
       | "EMAIL_FROM"
       | "INBOX_MESSAGES"
       | "INBOX_UPDATES"
-      | "TASKS_REPLICA"
       | "INBOX_EMAIL_FROM"
       | "SENT_MESSAGES"
       | "PROFILE_PHOTOS"

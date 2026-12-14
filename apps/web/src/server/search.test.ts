@@ -5,7 +5,7 @@ import {
   invitationsPath,
   redeemInvitationPath,
 } from "../account-invitation-contract.ts";
-import { filesAccountHeader } from "../files-sync-contract.ts";
+import { filesAccountHeader } from "../files-contract.ts";
 import { queryItems, relatedItems, searchItemIndex } from "../item-query.ts";
 import { itemsAccountHeader, type ItemIndex } from "../item-sync-contract.ts";
 import { createTaskProject } from "./task-projects-store.ts";

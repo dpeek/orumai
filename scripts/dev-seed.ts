@@ -9,7 +9,7 @@ import {
   importCalendar,
 } from "../apps/web/src/server/calendar.ts";
 import { createDocument } from "../apps/web/src/server/files-store.ts";
-import { recordLinkInsert } from "../apps/web/src/server/links-outbox.ts";
+import { recordLinkInsert } from "../apps/web/src/server/links-store.ts";
 import { ingestRawMail } from "../apps/web/src/server/mail-import.ts";
 import {
   ensureDefaultMailbox,

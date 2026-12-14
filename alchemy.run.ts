@@ -11,10 +11,12 @@ import {
   forgotPasswordPage,
   resetPasswordPage,
 } from "./apps/web/src/password-recovery-contract.ts";
-import type { TasksReplica } from "./apps/web/src/server/tasks-sync-object.ts";
-import type { SavedLinks } from "./apps/web/src/server/links-sync-object.ts";
-import type { FilesIndexReplica } from "./apps/web/src/server/files-sync-object.ts";
-import type { InboxUpdates } from "./apps/web/src/server/cloudflare-worker.ts";
+import type {
+  FilesIndexReplica,
+  InboxUpdates,
+  SavedLinks,
+  TasksReplica,
+} from "./apps/web/src/server/cloudflare-worker.ts";
 import { mailDomains } from "./apps/web/src/mail-settings-contract.ts";
 import { acceptInvitationPage } from "./apps/web/src/account-invitation-contract.ts";
 import { connectionPages } from "./apps/web/src/connection-routes.ts";
@@ -320,6 +322,8 @@ const webProps = (ownerReady: Output.Output<boolean>) =>
         INBOX_MESSAGES: InboxMessages,
         SENT_MESSAGES: SentMessages,
         PROFILE_PHOTOS: ProfilePhotos,
+        // Removing a class here would delete its namespace on deploy. Keep
+        // these three bindings solely for account erasure and rollback.
         SAVED_LINKS: Cloudflare.DurableObject<SavedLinks>("SavedLinks", {
           storage: "sqlite",
         }),

@@ -1,3 +1,4 @@
+import type { D1Database } from "@cloudflare/workers-types";
 import { validItemId, visibleItem } from "./items-store.ts";
 
 // Deleted items and hidden views still need tombstones. Other non-visible
@@ -12,6 +13,18 @@ const visibleKey = `(${validItemId("id")} AND ${visibleEndpoint("id")}
 
 // Filter before LIMIT. Write receipts use the same reachable cursor.
 export const itemCursorCondition = `(resource <> 'tag' AND ${visibleKey})`;
+
+// Batch this statement with account reads and writes so a concurrent edit
+// cannot make an older response appear newer than its contents.
+export const itemCursorStatement = (db: D1Database, account: string) =>
+  db
+    .prepare(
+      `SELECT coalesce((
+      SELECT version FROM item_changes WHERE account_id = ? AND ${itemCursorCondition}
+      ORDER BY version DESC LIMIT 1
+    ), 0) AS itemVersion`,
+    )
+    .bind(account);
 
 // Tags deleted before the item backfill can have only a catalog tombstone.
 // The legacy response synthesizes all other catalog events from item rows.

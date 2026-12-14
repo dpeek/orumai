@@ -145,7 +145,10 @@ const counts = (row: unknown) => {
 };
 
 export const auditSoup = (db: Database) => counts(db.query(soupAuditSql).get());
-export const soupHasGaps = (report: Report) =>
+export const soupHasGaps = (report: Report, { requireDrained = false } = {}) =>
+  (requireDrained &&
+    (report.tasks.legacyLagAccounts > 0 ||
+      report.files.legacyLagAccounts > 0)) ||
   report.tags.legacyIds > 0 ||
   groups.some(([name, audit]) => {
     const section: Record<string, number> = report[name as keyof Report];
@@ -186,24 +189,27 @@ const productionCounts = async () => {
 };
 
 export const runSoupAudit = async (args: readonly string[]) => {
-  const arg = args[0];
+  if (args.length === 1 && args[0] === "--sql")
+    return { code: 0, output: soupAuditSql };
+  const requireDrained = args.includes("--require-drained");
+  const arg = args.find((value) => value !== "--require-drained");
   if (
-    args.length !== 1 ||
+    args.length !== (requireDrained ? 2 : 1) ||
     !arg ||
-    (arg.startsWith("-") && arg !== "--sql" && arg !== "--production")
+    (arg.startsWith("-") && arg !== "--production")
   ) {
     return {
       code: 2,
-      output: "Pass a migrated SQLite snapshot path, --sql or --production.",
+      output:
+        "Pass a migrated SQLite snapshot path or --production, optionally with --require-drained. Use --sql alone to print the query.",
     };
   }
-  if (arg === "--sql") return { code: 0, output: soupAuditSql };
   try {
     using db =
       arg === "--production" ? null : new Database(arg, { readonly: true });
     const report = db ? auditSoup(db) : await productionCounts();
     return {
-      code: soupHasGaps(report) ? 1 : 0,
+      code: soupHasGaps(report, { requireDrained }) ? 1 : 0,
       output: JSON.stringify(report, null, 2),
     };
   } catch {

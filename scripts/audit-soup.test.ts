@@ -42,7 +42,7 @@ const fixture = async (db: Database) => {
   return { project, view };
 };
 
-it("reads all six projections in one statement and fails on unpublished keys and pending deliveries", async () => {
+it("reads all six projections and distinguishes retired replica lag from queued links and missing keys", async () => {
   using db = new Database(":memory:");
   await fixture(db);
   const clean = auditSoup(db);
@@ -63,11 +63,16 @@ it("reads all six projections in one statement and fails on unpublished keys and
   db.exec(`
     INSERT INTO task_changes VALUES ('owner',2,1);
     INSERT INTO file_changes VALUES ('owner',1,0);
-    INSERT INTO link_changes (owner_id,link_id) SELECT owner_id,id FROM links;
   `);
+  const lag = auditSoup(db);
+  expect(lag.tasks.legacyLagAccounts).toBe(1);
+  expect(lag.files.legacyLagAccounts).toBe(1);
+  expect(soupHasGaps(lag)).toBe(false);
+  expect(soupHasGaps(lag, { requireDrained: true })).toBe(true);
+  db.exec(
+    "INSERT INTO link_changes (owner_id,link_id) SELECT owner_id,id FROM links",
+  );
   const pending = auditSoup(db);
-  expect(pending.tasks.pendingProjections).toBe(1);
-  expect(pending.files.pendingProjections).toBe(1);
   expect(pending.links.pendingDeliveries).toBe(1);
   expect(soupHasGaps(pending)).toBe(true);
 
@@ -83,6 +88,20 @@ it("reads all six projections in one statement and fails on unpublished keys and
     expect(missing[key].missingItemKeys).toBe(1);
   expect(missing.links.incompleteAccounts).toBe(1);
   expect(soupHasGaps(missing)).toBe(true);
+});
+
+it("still fails on invalid counters with the old replicas retired", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  db.exec(`
+    INSERT INTO task_changes VALUES ('owner',2,3);
+    INSERT INTO file_changes VALUES ('owner',-1,0);
+    PRAGMA query_only=ON;
+  `);
+  const report = auditSoup(db);
+  expect(report.tasks.invalidCounters).toBe(1);
+  expect(report.files.invalidCounters).toBe(1);
+  expect(soupHasGaps(report)).toBe(true);
 });
 
 it("compares project and mirror records within the same account even when global counts balance", async () => {
@@ -172,7 +191,15 @@ it("opens snapshots read-only and prints the same fixed statement for D1", async
     expect(JSON.parse(report.output)).toEqual(auditSoup(db));
     expect(Bun.hash(await Bun.file(path).bytes())).toBe(before);
     db.exec("INSERT INTO task_changes VALUES ('owner',1,0)");
-    expect((await runSoupAudit([path])).code).toBe(1);
+    expect((await runSoupAudit([path])).code).toBe(0);
+    expect((await runSoupAudit([path, "--require-drained"])).code).toBe(1);
+    db.exec(
+      "UPDATE task_changes SET projected_version=version; INSERT INTO file_changes VALUES ('owner',3,0)",
+    );
+    expect((await runSoupAudit([path])).code).toBe(0);
+    expect((await runSoupAudit(["--require-drained", path])).code).toBe(1);
+    db.exec("UPDATE file_changes SET projected_version=version");
+    expect((await runSoupAudit([path, "--require-drained"])).code).toBe(0);
     expect(await runSoupAudit(["--sql"])).toEqual({
       code: 0,
       output: soupAuditSql,
@@ -223,6 +250,9 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
       ["--production", "arg"],
       ["--sql", "--production"],
       ["--production=arg"],
+      ["--require-drained"],
+      ["--require-drained", "--sql"],
+      ["--production", "--require-drained", "--require-drained"],
     ])
       expect((await runSoupAudit(args)).code).toBe(2);
     expect(requests).toHaveLength(0);
@@ -238,6 +268,16 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
     );
     expect(request.redirect).toBe("error");
     expect(await request.json()).toEqual({ sql: soupAuditSql });
+    data = {
+      success: true,
+      result: [
+        { success: true, results: [{ ...row, files_legacyLagAccounts: 1 }] },
+      ],
+    };
+    expect((await runSoupAudit(["--production"])).code).toBe(0);
+    expect(
+      (await runSoupAudit(["--production", "--require-drained"])).code,
+    ).toBe(1);
     for (const invalid of [
       { success: false, errors: ["private failure"] },
       {

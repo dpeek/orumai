@@ -6,8 +6,8 @@ import {
 import { validItemId } from "../apps/web/src/server/items-store.ts";
 import { countAudit } from "./audit-counts.ts";
 
-// Count live leases at audit time. A pending legacy delivery may remain even
-// after the last task has been deleted. An absent counter means version 0.
+// Count live leases at audit time. Legacy counters survive retirement for
+// rollback, and an absent counter means version 0.
 const audit = `WITH owners(account_id) AS (
   SELECT account_id FROM tasks
   UNION SELECT account_id FROM items WHERE kind = 'task'
@@ -35,12 +35,20 @@ SELECT count(*) AS accounts,
     typeof(tc.version) <> 'integer' OR tc.version NOT BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
     OR typeof(tc.projected_version) <> 'integer' OR tc.projected_version NOT BETWEEN 0 AND tc.version
   )) AS invalidCounters,
-  count(*) FILTER (WHERE tc.projected_version < tc.version) AS pendingProjections
+  count(*) FILTER (WHERE tc.projected_version < tc.version) AS legacyLagAccounts
 FROM owners LEFT JOIN task_changes tc ON tc.account_id = owners.account_id;`;
 
 export const tasksAudit = countAudit(
   audit,
-  ["accounts", "tasks", "items", "runs", "activeRuns", "missingCounters"],
+  [
+    "accounts",
+    "tasks",
+    "items",
+    "runs",
+    "activeRuns",
+    "missingCounters",
+    "legacyLagAccounts",
+  ],
   [
     "incompleteAccounts",
     "missingItems",
@@ -49,7 +57,6 @@ export const tasksAudit = countAudit(
     "legacyIds",
     "invalidMetadata",
     "invalidCounters",
-    "pendingProjections",
   ],
 );
 export const auditTasks = tasksAudit.read;
