@@ -139,27 +139,11 @@
   font-size: 0.8125rem;
 }
 
-.task-property-content,
 .task-row-value {
   display: inline-flex;
   min-inline-size: 0;
   align-items: center;
   gap: 0.375rem;
-}
-
-.task-property-content {
-  max-inline-size: 100%;
-}
-
-.task-property-content :is(.task-row-value, .task-property-label),
-.task-tag-names {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-row-value:is([data-due-on=""], [data-tag-ids=""]) {
-  color: var(--muted);
 }
 
 .task-property-strip > div,
@@ -175,17 +159,6 @@
   }
 }
 
-.task-property-trigger .task-property-chevron {
-  display: inline-flex;
-  flex: none;
-  color: var(--muted);
-}
-
-.task-property-chevron svg {
-  inline-size: 0.75rem;
-  block-size: 0.75rem;
-}
-
 .task-row-value svg {
   flex: none;
   color: var(--task-row-icon-color, var(--muted));
@@ -193,52 +166,15 @@
 
 .task-property-panel {
   box-sizing: border-box;
-  inline-size: min(17rem, calc(100vw - 1rem));
-}
-
-.task-property-panel:has([data-slot="calendar"]) {
   inline-size: min(20rem, calc(100vw - 1rem));
-}
-
-.task-date-choice {
-  display: flex;
-  flex: 1;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.task-date-choice > :last-child,
-.task-picker-feedback {
-  color: var(--muted);
-}
-
-.task-picker-feedback {
-  margin: 0.375rem 0 0;
-  font-size: 0.8125rem;
 }
 
 .task-table .task-property-trigger {
   padding-inline: 0.375rem;
 }
 
-.task-table .task-property-trigger .task-property-chevron {
-  display: none;
-}
-
 .task-table .task-property-tagIds {
   font-size: 0.8125rem;
-}
-
-.task-tag-names {
-  display: inline-flex;
-  gap: 0.375rem;
-  vertical-align: bottom;
-}
-
-.task-tag-name {
-  max-inline-size: 10ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .task-assignee-avatar[data-slot="avatar"] {
@@ -466,20 +402,6 @@
   margin: 0.25rem 0 0;
   color: var(--alert-error);
   font-size: 0.8125rem;
-}
-
-.task-detail-tag-pair > :last-child {
-  display: none;
-}
-
-@container task-document (width <= 30rem) {
-  .task-detail-tag-pair > :first-child {
-    display: none;
-  }
-
-  .task-detail-tag-pair > :last-child {
-    display: inline;
-  }
 }
 
 .task-save-state {

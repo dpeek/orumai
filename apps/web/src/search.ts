@@ -1,15 +1,14 @@
 import {
   alert,
   button,
+  combobox,
   filesIconPaths,
   input,
   item,
   itemGroup,
   mailIconPaths,
-  MultiCombobox,
   nativeSelect,
   outlineIcon,
-  Popover,
   spinnerIcon,
   taskIconPaths,
   visuallyHiddenStatus,
@@ -39,11 +38,12 @@ import {
   type SearchResult,
 } from "./search-contract.ts";
 import { taskPath, TaskSnapshot } from "./tasks-contract.ts";
+import { clearTagChoice } from "./tag-picker.ts";
 import { toggleFilter } from "./tasks-filters.ts";
 import { screenHeader, workspace } from "./workspace.ts";
 
-const tagPopover = Popover.init({ id: "search-tags" });
-const tagPicker = MultiCombobox.init("search-tag-options");
+const tagPicker = { open: false, query: "" };
+const retryTagChoice = "retry";
 const TagCatalog = Schema.Array(Tag);
 const RequestId = Schema.NullOr(Schema.String);
 
@@ -75,8 +75,7 @@ export const Model = Schema.Struct({
   failed: Schema.Boolean,
   tags: Schema.NullOr(TagCatalog),
   tagsRequest: RequestId,
-  tagPopover: Popover.Model,
-  tagPicker: MultiCombobox.Model,
+  tagPicker: Schema.Struct({ open: Schema.Boolean, query: Schema.String }),
 });
 type Model = typeof Model.Type;
 
@@ -99,7 +98,6 @@ export const init = (accountId = "", saved?: typeof MailReturn.Type): Model => {
     failed: false,
     tags: null,
     tagsRequest: null,
-    tagPopover,
     tagPicker,
   };
 };
@@ -119,7 +117,6 @@ export const Message = defineMessageUnion({
   FocusedInput: {},
   Typed: { query: Schema.String },
   SelectedType: { type: SearchType },
-  ClearedTags: {},
   RetriedSearch: {},
   RequestedTags: {},
   Debounced: { request: Schema.String },
@@ -129,8 +126,9 @@ export const Message = defineMessageUnion({
   },
   LoadedTags: { request: Schema.String, tags: Schema.NullOr(TagCatalog) },
   SessionExpired: { request: Schema.String },
-  GotTagPopover: { message: Popover.Message },
-  GotTagPicker: { message: MultiCombobox.Message },
+  ChangedTagPicker: { open: Schema.Boolean },
+  QueriedTagPicker: { query: Schema.String },
+  PickedTagOption: { value: Schema.String },
 });
 type Message = typeof Message.Type;
 
@@ -362,7 +360,6 @@ const selectType = (
         ? model.savedTagIds
         : model.filters.tagIds,
       tagsRequest: null,
-      tagPopover,
       tagPicker,
     });
   const next: Model = { ...model, filters: { ...model.filters, type } };
@@ -397,39 +394,6 @@ export const receiveFileIndex = (
   return searchActive ? reconcileIndex(next) : { model: next };
 };
 
-const foldPopover = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) =>
-    model.filters.type === "mail"
-      ? Option.none()
-      : Option.some(model.tagPopover),
-  write: (model, tagPopover) => ({ ...model, tagPopover }),
-  toParentMessage: (message) => Message.GotTagPopover({ message }),
-  foldOutMessage: (out) => (model) => ({
-    model: out._tag === "Closed" ? { ...model, tagPicker } : model,
-  }),
-});
-
-const foldTagPicker = Update.foldChild({
-  update: MultiCombobox.update,
-  read: (model: Model) =>
-    model.tagPopover.isOpen && !restoringTags(model)
-      ? Option.some(model.tagPicker)
-      : Option.none(),
-  write: (model, tagPicker) => ({ ...model, tagPicker }),
-  toParentMessage: (message) => Message.GotTagPicker({ message }),
-  foldOutMessage: (out) => (model) =>
-    out._tag === "Selected"
-      ? runSearch({
-          ...model,
-          filters: {
-            ...model.filters,
-            tagIds: toggleFilter(model.filters.tagIds, out.value),
-          },
-        })
-      : { model },
-});
-
 export const update = (
   model: Model,
   message: Message,
@@ -442,7 +406,6 @@ export const update = (
         ...model,
         request: null,
         tagsRequest: null,
-        tagPopover,
         tagPicker,
       },
     }),
@@ -450,8 +413,6 @@ export const update = (
     Typed: ({ query }) =>
       runSearch({ ...model, filters: { ...model.filters, query } }, true),
     SelectedType: ({ type }) => selectType(model, type),
-    ClearedTags: () =>
-      runSearch({ ...model, filters: { ...model.filters, tagIds: [] } }),
     RetriedSearch: () => requestResults(model),
     RequestedTags: () => requestTags(model),
     Debounced: ({ request }) =>
@@ -491,8 +452,41 @@ export const update = (
         : runSearch({ ...next, filters });
     },
     SessionExpired: () => ({ model }),
-    GotTagPopover: ({ message }) => foldPopover(model, message),
-    GotTagPicker: ({ message }) => foldTagPicker(model, message),
+    ChangedTagPicker: ({ open }) => {
+      if (model.filters.type === "mail") return { model };
+      const next = { ...model, tagPicker: { open, query: "" } };
+      return open && !next.tagsRequest ? requestTags(next) : { model: next };
+    },
+    QueriedTagPicker: ({ query }) => ({
+      model: model.tagPicker.open
+        ? { ...model, tagPicker: { ...model.tagPicker, query } }
+        : model,
+    }),
+    PickedTagOption: ({ value }) => {
+      if (!model.tagPicker.open || restoringTags(model)) return { model };
+      if (value === retryTagChoice) return requestTags(model);
+      if (value === clearTagChoice)
+        return runSearch({
+          ...model,
+          filters: { ...model.filters, tagIds: [] },
+        });
+      const tags = localTags(model) ?? model.tags;
+      if (
+        !tags?.some(
+          ({ id, name }) =>
+            id === value &&
+            tagNameKey(name).includes(tagNameKey(model.tagPicker.query)),
+        )
+      )
+        return { model };
+      return runSearch({
+        ...model,
+        filters: {
+          ...model.filters,
+          tagIds: toggleFilter(model.filters.tagIds, value),
+        },
+      });
+    },
   });
 
 const types = [
@@ -539,71 +533,45 @@ const tagsFilter = <ParentMessage>(
 ) => {
   const { tagIds } = model.filters;
   const tags = restoringTags(model) ? null : (localTags(model) ?? model.tags);
-  const tagQuery = tagNameKey(model.tagPicker.inputValue);
+  const tagQuery = tagNameKey(model.tagPicker.query);
   const label = tagIds.length ? `Tags: ${tagIds.length} selected` : "Tags: Any";
   const failed = tags === null && model.tagsRequest === null;
-  return Popover.view(
+  return combobox(
     {
-      model: model.tagPopover,
+      id: "search-tags",
       label: "Tags",
       triggerLabel: label,
-      trigger: h.span([], [label]),
-      triggerButton: { variant: "ghost", size: "sm" },
-      portal: true,
-      focusSelector: `#${MultiCombobox.inputId(tagPicker.id)}`,
-      content: model.tagPopover.isOpen
-        ? h.div(
-            [h.Class("search-tag-options")],
-            [
-              MultiCombobox.view(
-                {
-                  model: model.tagPicker,
-                  label: "Search tags",
-                  placeholder: "Search tags…",
-                  emptyMessage:
-                    tags === null
-                      ? model.tagsRequest
-                        ? "Loading tags…"
-                        : ""
-                      : tagQuery
-                        ? "No matching tags."
-                        : "No tags yet.",
-                  selectedValues: tagIds,
-                  items: (tags ?? []).filter(({ name }) =>
-                    tagNameKey(name).includes(tagQuery),
-                  ),
-                  toParentMessage: (message) =>
-                    toParent(Message.GotTagPicker({ message })),
-                },
-                h,
-              ),
-              failed
-                ? alert(
-                    {
-                      message: "Could not load tags.",
-                      severity: "error",
-                      announcement: "alert",
-                      action: retryButton(toParent(Message.RequestedTags()), h),
-                    },
-                    h,
-                  )
-                : h.empty,
-              tagIds.length
-                ? button(
-                    {
-                      variant: "ghost",
-                      size: "sm",
-                      onClick: toParent(Message.ClearedTags()),
-                      children: ["Clear tags"],
-                    },
-                    h,
-                  )
-                : h.empty,
-            ],
-          )
-        : h.empty,
-      toParentMessage: (message) =>
-        toParent(Message.GotTagPopover({ message })),
+      triggerText: label,
+      triggerIconPaths: [],
+      searchLabel: "Search tags",
+      open: model.tagPicker.open,
+      disabled: false,
+      selected: tagIds,
+      emptyMessage:
+        tags === null
+          ? "Loading tags…"
+          : tagQuery
+            ? "No matching tags."
+            : "No tags yet.",
+      feedback: failed ? "Could not load tags." : null,
+      items: [
+        ...(tags ?? [])
+          .filter(({ name }) => tagNameKey(name).includes(tagQuery))
+          .map(({ id, name }) => ({ value: id, label: name })),
+        ...(failed ? [{ value: retryTagChoice, label: "Try again" }] : []),
+        ...(!tagQuery && tagIds.length
+          ? [
+              {
+                value: clearTagChoice,
+                label: "Clear tags",
+                action: "clear" as const,
+              },
+            ]
+          : []),
+      ],
+      onOpenChange: (open) => toParent(Message.ChangedTagPicker({ open })),
+      onQuery: (query) => toParent(Message.QueriedTagPicker({ query })),
+      onPick: (value) => toParent(Message.PickedTagOption({ value })),
     },
     h,
   );

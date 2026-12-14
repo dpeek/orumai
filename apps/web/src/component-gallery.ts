@@ -24,6 +24,9 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { calendarPath } from "./calendar-contract.ts";
 import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
+import { ItemId, Tag } from "./items-contract.ts";
+import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
+import { tagCombobox } from "./tag-picker-view.ts";
 
 const examples = [
   { id: "unchecked", label: "Starts unchecked", disabled: false },
@@ -50,6 +53,12 @@ const PreviewTheme = Schema.Literals(previewThemes.map(({ theme }) => theme));
 type PreviewTheme = typeof PreviewTheme.Type;
 const calendarExampleToday = "2026-12-09";
 const calendarExampleDate = "2026-12-10";
+const previewTags = ["Design", "Documentation", "Research", "Review"].map(
+  (name, index) => ({
+    id: `f0000000-0000-4000-8000-00000000000${index}`,
+    name,
+  }),
+);
 export const todayShortcutKey = "T";
 
 export const Model = Schema.Struct({
@@ -60,6 +69,12 @@ export const Model = Schema.Struct({
   calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
   menuShowDetails: Schema.Boolean,
   menuSort: Schema.Literals(["name", "modified"]),
+  tags: Schema.Struct({
+    catalog: Schema.Array(Tag),
+    selected: Schema.Array(ItemId),
+    open: Schema.NullOr(PreviewTheme),
+    query: Schema.String,
+  }),
 });
 type Model = typeof Model.Type;
 
@@ -77,6 +92,12 @@ export const initial: Model = {
   calendarDisplay: { weekends: true, weekNumbers: false },
   menuShowDetails: true,
   menuSort: "name",
+  tags: {
+    catalog: previewTags,
+    selected: [previewTags[0]!.id],
+    open: null,
+    query: "",
+  },
 };
 
 export const Message = defineMessageUnion({
@@ -88,6 +109,9 @@ export const Message = defineMessageUnion({
     checked: Schema.optionalKey(Schema.Boolean),
   },
   ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
+  ChangedComboboxOpen: { theme: PreviewTheme, open: Schema.Boolean },
+  QueriedCombobox: { theme: PreviewTheme, query: Schema.String },
+  PickedComboboxOption: { theme: PreviewTheme, value: Schema.String },
   ToggledCalendarDisplay: {
     id: CalendarDisplayOption,
     checked: Schema.Boolean,
@@ -121,6 +145,44 @@ export const update = (model: Model, message: Message): Model =>
           ? null
           : model.openPopover,
     }),
+    ChangedComboboxOpen: ({ theme, open }) =>
+      open || model.tags.open === theme
+        ? {
+            ...model,
+            tags: { ...model.tags, open: open ? theme : null, query: "" },
+          }
+        : model,
+    QueriedCombobox: ({ theme, query }) =>
+      model.tags.open === theme
+        ? { ...model, tags: { ...model.tags, query } }
+        : model,
+    PickedComboboxOption: ({ theme, value }) => {
+      const tags = model.tags;
+      if (tags.open !== theme) return model;
+      if (value === clearTagChoice)
+        return { ...model, tags: { ...tags, selected: [] } };
+      const { choices } = tagChoices(tags.query, tags.selected, tags.catalog);
+      if (!choices.some(({ id, disabled }) => id === value && !disabled))
+        return model;
+      if (value.startsWith(createTagPrefix)) {
+        const tag = {
+          id: crypto.randomUUID(),
+          name: value.slice(createTagPrefix.length),
+        };
+        return {
+          ...model,
+          tags: {
+            ...tags,
+            catalog: [...tags.catalog, tag],
+            selected: [...tags.selected, tag.id],
+          },
+        };
+      }
+      const selected = tags.selected.includes(value)
+        ? tags.selected.filter((id) => id !== value)
+        : [...tags.selected, value];
+      return { ...model, tags: { ...tags, selected } };
+    },
     PickedMenuAction: ({ action, checked }): Model => {
       if (action === "details")
         return { ...model, menuShowDetails: checked ?? false };
@@ -421,6 +483,30 @@ const dropdownMenuPreview = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
+const comboboxPreview = ({ tags }: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-combobox")],
+    [
+      h.h2([h.Id("component-gallery-combobox")], ["Combobox"]),
+      previews(h, (theme) => [
+        tagCombobox(
+          {
+            id: `gallery-combobox-${theme}`,
+            open: tags.open === theme,
+            query: tags.open === theme ? tags.query : "",
+            tags: tags.catalog,
+            tagIds: tags.selected,
+            onOpenChange: (open) =>
+              Message.ChangedComboboxOpen({ theme, open }),
+            onQuery: (query) => Message.QueriedCombobox({ theme, query }),
+            onPick: (value) => Message.PickedComboboxOption({ theme, value }),
+          },
+          h,
+        ),
+      ]),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -446,6 +532,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           tooltipPreview(h),
           popoverPreview(model, h),
           dropdownMenuPreview(model, h),
+          comboboxPreview(model, h),
         ],
       ),
     ],

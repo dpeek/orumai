@@ -21,10 +21,10 @@ export const tagChoices = (
   const key = tagNameKey(name);
   const matchingTags = tags.filter((tag) => tagNameKey(tag.name).includes(key));
   const atLimit = selected.length >= itemTagLimit;
-  const choices = [
-    ...matchingTags.filter(({ id }) => selected.includes(id)),
-    ...matchingTags.filter(({ id }) => !selected.includes(id)),
-  ].map((tag) => ({ ...tag, disabled: atLimit && !selected.includes(tag.id) }));
+  const choices = matchingTags.map((tag) => ({
+    ...tag,
+    disabled: atLimit && !selected.includes(tag.id),
+  }));
   const invalid = name !== "" && !Schema.is(TagName)(name);
   if (
     name &&

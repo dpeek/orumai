@@ -1,5 +1,4 @@
 import { Temporal } from "@js-temporal/polyfill";
-import { MultiCombobox, Popover } from "@orumai/ui";
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 
@@ -47,25 +46,20 @@ export type PopoverTarget = typeof PopoverTarget.Type;
 
 export const Picker = Schema.Struct({
   ...PopoverTarget.fields,
-  popover: Popover.Model,
-  search: MultiCombobox.Model,
+  open: Schema.Boolean,
+  query: Schema.String,
   calendarOpen: Schema.Boolean,
   today: Schema.String,
-  calendarFocusing: Schema.Boolean,
 });
 export type Picker = typeof Picker.Type;
 
-export const initPicker = (target: PopoverTarget): Picker => {
-  const id = pickerId(target);
-  return {
-    ...target,
-    popover: Popover.init({ id }),
-    search: MultiCombobox.init(`${id}-search`),
-    calendarOpen: false,
-    calendarFocusing: false,
-    today: Temporal.Now.plainDateISO().toString(),
-  };
-};
+export const initPicker = (target: PopoverTarget): Picker => ({
+  ...target,
+  open: true,
+  query: "",
+  calendarOpen: false,
+  today: Temporal.Now.plainDateISO().toString(),
+});
 
 export const calendarChoice = "calendar";
 export const clearChoice = "clear";

@@ -1,11 +1,4 @@
-import {
-  Dialog,
-  DropdownMenu,
-  ItemActionMenu,
-  MultiCombobox,
-  Popover,
-  Sheet,
-} from "@orumai/ui";
+import { Dialog, DropdownMenu, ItemActionMenu, Sheet } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -79,8 +72,8 @@ const Creation = Schema.Struct({
   error: Schema.NullOr(Schema.String),
 });
 const TagPicker = Schema.Struct({
-  popover: Popover.Model,
-  search: MultiCombobox.Model,
+  id: ItemId,
+  query: Schema.String,
 });
 export const tagPickerId = (id: string) => `file-tags-${id}`;
 
@@ -248,8 +241,9 @@ export const Message = defineMessageUnion({
   ChangedFilterMenu: { open: Schema.Boolean },
   SelectedTagFilter: { value: Schema.NullOr(ItemId) },
   ClearedTagFilter: {},
-  GotTagPopoverMessage: { id: ItemId, message: Popover.Message },
-  GotTagSearchMessage: { id: ItemId, message: MultiCombobox.Message },
+  ChangedTagPicker: { id: ItemId, open: Schema.Boolean },
+  QueriedTagPicker: { id: ItemId, query: Schema.String },
+  PickedTagOption: { id: ItemId, value: Schema.String },
   PreviewReady: { id: ItemId },
   PreviewFailed: { id: ItemId },
   ImagePreviewFailed: { ...DocumentRevision.fields, sessionId: ItemId },
@@ -858,28 +852,17 @@ const tagTarget = (model: Model, id: string) =>
       ? selectedFile(model)
       : null;
 
-const updateTagPopover = (
+const changeTagPicker = (
   model: Model,
   id: string,
-  message: typeof Popover.Message.Type,
+  open: boolean,
 ): Update.Return<Model, Message> => {
-  if (!tagTarget(model, id) || !model.index) return { model };
-  const key = tagPickerId(id);
-  const picker = model.tagPicker?.popover.id === key ? model.tagPicker : null;
-  const previous = picker?.popover ?? Popover.init({ id: key });
-  const result = Popover.update(previous, message);
-  if (!picker && !result.model.isOpen) return { model };
+  if (open)
+    return !tagTarget(model, id) || !model.index
+      ? { model }
+      : { model: { ...model, tagPicker: { id, query: "" } } };
   return {
-    model: {
-      ...model,
-      tagPicker: {
-        popover: result.model,
-        search:
-          previous.isOpen && picker
-            ? picker.search
-            : MultiCombobox.init(`${key}-search`),
-      },
-    },
+    model: model.tagPicker?.id === id ? { ...model, tagPicker: null } : model,
   };
 };
 
@@ -890,62 +873,30 @@ const toggleTags = (tagIds: readonly string[], value: string) =>
       ? tagIds.filter((id) => id !== value)
       : [...tagIds, value];
 
-const updateTagSearch = (
+const pickTag = (
   model: Model,
   id: string,
-  message: typeof MultiCombobox.Message.Type,
+  value: string,
 ): Update.Return<Model, Message> => {
   const picker = model.tagPicker;
   const target = tagTarget(model, id);
-  if (
-    !target ||
-    !picker?.popover.isOpen ||
-    picker.popover.id !== tagPickerId(id)
-  )
-    return { model };
-  const result = MultiCombobox.update(picker.search, message);
-  const next = { ...model, tagPicker: { ...picker, search: result.model } };
-  const selection = result.outMessage;
-  if (selection?._tag !== "Selected")
-    return {
-      model: next,
-      commands: Command.mapMessages(result.commands ?? [], (message) =>
-        Message.GotTagSearchMessage({ id, message }),
-      ),
-    };
-  if (model.request) return { model: next };
-  const { value } = selection;
+  if (!target || picker?.id !== id || model.request) return { model };
   const { tagIds } = target;
-  const { choices } = tagChoices(
-    picker.search.inputValue,
-    tagIds,
-    model.index?.tags ?? [],
-  );
+  const { choices } = tagChoices(picker.query, tagIds, model.index?.tags ?? []);
   if (
     value !== clearTagChoice &&
     !choices.some((choice) => choice.id === value && !choice.disabled)
   )
-    return { model: next };
+    return { model };
   const name = value.startsWith(createTagPrefix)
     ? value.slice(createTagPrefix.length)
     : null;
-  const reset = {
-    ...next,
-    tagPicker: {
-      ...picker,
-      search: {
-        ...result.model,
-        inputValue: name ? "" : picker.search.inputValue,
-        maybeActiveItemIndex: Option.none(),
-      },
-    },
-  };
   if (model.creation)
     return name
-      ? start(reset, { _tag: "AddDraftTag", id, name })
+      ? start(model, { _tag: "AddDraftTag", id, name })
       : {
           model: {
-            ...reset,
+            ...model,
             creation: {
               ...model.creation,
               tagIds: toggleTags(tagIds, value),
@@ -953,8 +904,8 @@ const updateTagSearch = (
             },
           },
         };
-  if (!("revision" in target)) return { model: next };
-  return start(reset, {
+  if (!("revision" in target)) return { model };
+  return start(model, {
     _tag: "Tags",
     id,
     revision: target.revision,
@@ -1211,10 +1162,14 @@ const transition = (
         model: { ...model, ...closedFilterMenu, tagFilter: null },
         ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
       }),
-      GotTagPopoverMessage: ({ id, message }) =>
-        updateTagPopover(model, id, message),
-      GotTagSearchMessage: ({ id, message }) =>
-        updateTagSearch(model, id, message),
+      ChangedTagPicker: ({ id, open }) => changeTagPicker(model, id, open),
+      QueriedTagPicker: ({ id, query }) => ({
+        model:
+          model.tagPicker?.id === id
+            ? { ...model, tagPicker: { id, query } }
+            : model,
+      }),
+      PickedTagOption: ({ id, value }) => pickTag(model, id, value),
       PreviewReady: ({ id }) => ({
         model:
           id === model.selectedId ? { ...model, previewFailed: false } : model,
@@ -1259,12 +1214,8 @@ const transition = (
             : model,
       }),
       DismissedCreate: () =>
-        model.creation && model.tagPicker?.popover.isOpen
-          ? updateTagPopover(
-              model,
-              model.creation.id,
-              Popover.Message.RequestedClose(),
-            )
+        model.creation && model.tagPicker?.id === model.creation.id
+          ? changeTagPicker(model, model.creation.id, false)
           : transition(model, Message.ClosedCreate()),
       EditedCreation: ({ field, value }) => ({
         model:

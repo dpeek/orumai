@@ -69,7 +69,7 @@ import {
 import { ItemId, type Tag } from "./items-contract.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { changed, uploading } from "./file-document-edits.ts";
-import { tagProperty } from "./tag-picker-view.ts";
+import { tagCombobox } from "./tag-picker-view.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
@@ -583,25 +583,24 @@ const fileTags = (
   tags: readonly Tag[],
   h: HtmlBuilder<Message>,
 ) => {
-  const key = tagPickerId(id);
+  const picker = model.tagPicker?.id === id ? model.tagPicker : null;
   return h.div(
     [h.Class("task-property-strip")],
     [
-      tagProperty(
+      tagCombobox(
         {
-          id: key,
-          picker: model.tagPicker?.popover.id === key ? model.tagPicker : null,
+          id: tagPickerId(id),
+          open: picker !== null,
+          query: picker?.query ?? "",
           tags,
           tagIds,
           item,
           disabled:
             !model.index || model.request?.operation._tag === "CreateDocument",
           creatingDisabled: model.request !== null,
-          error: null,
-          toPopoverMessage: (message) =>
-            Message.GotTagPopoverMessage({ id, message }),
-          toSearchMessage: (message) =>
-            Message.GotTagSearchMessage({ id, message }),
+          onOpenChange: (open) => Message.ChangedTagPicker({ id, open }),
+          onQuery: (query) => Message.QueriedTagPicker({ id, query }),
+          onPick: (value) => Message.PickedTagOption({ id, value }),
         },
         h,
       ),

@@ -1,10 +1,4 @@
-import {
-  Dialog,
-  DropdownMenu,
-  MultiCombobox,
-  Popover,
-  Sheet,
-} from "@orumai/ui";
+import { Dialog, DropdownMenu, Sheet } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -20,7 +14,6 @@ import {
   calendarChoice,
   clearChoice,
   DropdownTarget,
-  dueChoices,
   initPicker,
   Picker,
   pickerId,
@@ -283,13 +276,14 @@ export const Message = defineMessageUnion({
     target: DropdownTarget,
     value: Schema.String,
   },
-  GotPropertyPopover: { target: PopoverTarget, message: Popover.Message },
-  GotPropertySearch: { target: PopoverTarget, message: MultiCombobox.Message },
+  ChangedPropertyPicker: { target: PopoverTarget, open: Schema.Boolean },
+  QueriedTagPicker: { target: PopoverTarget, query: Schema.String },
+  PickedTagOption: { target: PopoverTarget, value: Schema.String },
+  PickedDatePreset: { target: PopoverTarget, value: Schema.String },
   PickedPropertyDate: {
     target: PickerTarget,
     date: Schema.String,
   },
-  FocusedPropertyCalendar: { target: PickerTarget },
   RequestedDelete: {},
   ConfirmedDelete: {},
   GotDeleteDialogMessage: { message: Dialog.Message },
@@ -731,33 +725,30 @@ const flushText = (
     : model;
 };
 
-const updatePopover = (
+const changePicker = (
   model: Model,
   target: PopoverTarget,
-  message: typeof Popover.Message.Type,
+  open: boolean,
+  calendarOpen = false,
 ): Update.Return<Model, Message> => {
-  const id = pickerId(target);
-  const picker =
-    model.picker && pickerId(model.picker) === id ? model.picker : null;
-  if (!picker && message._tag !== "RequestedOpen") return { model };
+  const picker = model.picker;
+  if (!open) {
+    if (!picker?.open || pickerId(picker) !== pickerId(target))
+      return { model };
+    return {
+      model: { ...model, picker: { ...picker, open: false, query: "" } },
+    };
+  }
   if (
     (!draftForPicker(model, target) && !taskForPicker(model, target)) ||
-    (target.surface === "creation" && creationFieldsLocked(model)) ||
-    (picker?.calendarFocusing && message._tag === "BlurredPanel")
+    (target.surface === "creation" && creationFieldsLocked(model))
   )
     return { model };
-  const base = picker?.popover ?? Popover.init({ id });
-  const result = Popover.update(base, message);
-  if (!picker && !result.model.isOpen) return { model };
-  const opening = result.model.isOpen && !base.isOpen;
   return {
     model: {
       ...model,
-      tagPickerError: opening ? null : model.tagPickerError,
-      picker: {
-        ...(opening || !picker ? initPicker(target) : picker),
-        popover: result.model,
-      },
+      tagPickerError: null,
+      picker: { ...initPicker(target), calendarOpen },
     },
   };
 };
@@ -777,11 +768,10 @@ const stageProperty = (
   return task ? stageEdit(model, task, patch) : model;
 };
 
-const chooseProperty = (
+const chooseTag = (
   model: Model,
   picker: Picker,
   value: string,
-  fromCalendar = false,
 ): Update.Return<Model, Message> => {
   const task = taskForPicker(model, picker);
   const current =
@@ -791,102 +781,45 @@ const chooseProperty = (
     (picker.surface === "creation" && creationFieldsLocked(model))
   )
     return { model };
-  const { field, id } = picker;
-  if (field === "tagIds") {
-    const { choices } = tagChoices(
-      picker.search.inputValue,
-      current.tagIds,
-      model.index?.tags ?? [],
-    );
-    if (
-      value !== clearTagChoice &&
-      !choices.some(({ id, disabled }) => id === value && !disabled)
-    )
-      return { model };
-    if (value.startsWith(createTagPrefix))
-      return start(
-        { ...model, tagPickerError: null },
-        {
-          _tag: "AddTag",
-          id,
-          input: { name: value.slice(createTagPrefix.length) },
-        },
-      );
-    const clearing = value === clearTagChoice;
-    const tagIds = clearing ? [] : toggleFilter(current.tagIds, value);
-    const request = model.request;
-    const cancelAttachment =
-      clearing &&
-      request?.operation._tag === "AddTag" &&
-      request.operation.id === id;
-    return {
-      model: stageProperty(
-        {
-          ...model,
-          ...(cancelAttachment
-            ? {
-                request: {
-                  ...request,
-                  operation: { ...request.operation, skipAttachment: true },
-                },
-              }
-            : {}),
-          picker: {
-            ...picker,
-            search: { ...picker.search, maybeActiveItemIndex: Option.none() },
-          },
-        },
-        picker,
-        { tagIds },
-      ),
-    };
-  }
-  if (value === calendarChoice) {
-    return {
-      model: {
-        ...model,
-        picker: { ...picker, calendarOpen: true, calendarFocusing: true },
-      },
-    };
-  }
-  const date =
-    value === clearChoice
-      ? null
-      : fromCalendar
-        ? value
-        : dueChoices(picker.today).find(({ id }) => id === value)?.date;
-  if (date !== null && !Schema.is(TaskDate)(date)) return { model };
-  return updatePopover(
-    stageProperty(model, picker, { dueOn: date }),
-    picker,
-    Popover.Message.RequestedClose(),
+  const { id } = picker;
+  const { choices } = tagChoices(
+    picker.query,
+    current.tagIds,
+    model.index?.tags ?? [],
   );
-};
-
-const updateSearch = (
-  model: Model,
-  target: PopoverTarget,
-  message: typeof MultiCombobox.Message.Type,
-): Update.Return<Model, Message> => {
-  const picker = model.picker;
-  if (!picker?.popover.isOpen || pickerId(picker) !== pickerId(target))
+  if (
+    value !== clearTagChoice &&
+    !choices.some(({ id, disabled }) => id === value && !disabled)
+  )
     return { model };
-  const result = MultiCombobox.update(picker.search, message);
-  const current = { ...picker, search: result.model };
-  const next = {
-    ...model,
-    picker: current,
-    tagPickerError:
-      message._tag === "UpdatedInputValue" ? null : model.tagPickerError,
-  };
-  if (result.outMessage?._tag === "Selected")
-    return chooseProperty(next, current, result.outMessage.value);
-  return {
-    model: next,
-    commands: Command.mapMessages(result.commands ?? [], (message) =>
-      Message.GotPropertySearch({ target, message }),
-    ),
-  };
+  if (value.startsWith(createTagPrefix)) {
+    if (model.request) return { model };
+    return start(
+      { ...model, tagPickerError: null },
+      {
+        _tag: "AddTag",
+        id,
+        input: { name: value.slice(createTagPrefix.length) },
+      },
+    );
+  }
+  const clearing = value === clearTagChoice;
+  const tagIds = clearing ? [] : toggleFilter(current.tagIds, value);
+  const request = model.request;
+  const cancelAttachment =
+    clearing &&
+    request?.operation._tag === "AddTag" &&
+    request.operation.id === id;
+  const next = cancelAttachment
+    ? {
+        ...model,
+        request: {
+          ...request,
+          operation: { ...request.operation, skipAttachment: true },
+        },
+      }
+    : model;
+  return { model: stageProperty(next, picker, { tagIds }) };
 };
 
 type Collection = "tasks" | "tags";
@@ -1342,8 +1275,8 @@ const transition = (
         return foldProjects(next, Projects.Message.Load({ refresh: false }));
       },
       DismissedCreate: () =>
-        model.picker?.surface === "creation" && model.picker.popover.isOpen
-          ? updatePopover(model, model.picker, Popover.Message.RequestedClose())
+        model.picker?.surface === "creation" && model.picker.open
+          ? changePicker(model, model.picker, false)
           : transition(model, Message.ClosedCreate()),
       ClosedCreate: () => ({
         model:
@@ -1606,25 +1539,54 @@ const transition = (
         }
         return { model: stageProperty(model, target, patch) };
       },
-      GotPropertyPopover: ({ target, message }) =>
-        updatePopover(model, target, message),
-      GotPropertySearch: ({ target, message }) =>
-        updateSearch(model, target, message),
-      FocusedPropertyCalendar: ({ target }) => ({
-        model:
-          model.picker && pickerId(model.picker) === pickerId(target)
-            ? { ...model, picker: { ...model.picker, calendarFocusing: false } }
-            : model,
-      }),
+      ChangedPropertyPicker: ({ target, open }) =>
+        changePicker(model, target, open),
+      QueriedTagPicker: ({ target, query }) => {
+        const picker = model.picker;
+        return picker?.open &&
+          picker.field === "tagIds" &&
+          pickerId(picker) === pickerId(target)
+          ? {
+              model: {
+                ...model,
+                picker: { ...picker, query },
+                tagPickerError: null,
+              },
+            }
+          : { model };
+      },
+      PickedTagOption: ({ target, value }) => {
+        const picker = model.picker;
+        return picker?.open &&
+          picker.field === "tagIds" &&
+          pickerId(picker) === pickerId(target)
+          ? chooseTag(model, picker, value)
+          : { model };
+      },
+      PickedDatePreset: ({ target, value }) => {
+        if (
+          target.field !== "dueOn" ||
+          (target.surface === "creation" && creationFieldsLocked(model))
+        )
+          return { model };
+        if (value === calendarChoice)
+          return changePicker(model, target, true, true);
+        const dueOn = value === clearChoice ? null : value;
+        return dueOn === null || Schema.is(TaskDate)(dueOn)
+          ? { model: stageProperty(model, target, { dueOn }) }
+          : { model };
+      },
       PickedPropertyDate: ({ target, date }) => {
         const picker = model.picker;
         if (
           !picker?.calendarOpen ||
-          !picker.popover.isOpen ||
-          pickerId(picker) !== pickerId(target)
+          !picker.open ||
+          pickerId(picker) !== pickerId(target) ||
+          !Schema.is(TaskDate)(date)
         )
           return { model };
-        return chooseProperty(model, picker, date, true);
+        const next = stageProperty(model, picker, { dueOn: date });
+        return changePicker(next, picker, false);
       },
       RequestedDelete: () => {
         const task = selectedTask(model);
@@ -1770,7 +1732,6 @@ const transition = (
           return { model: next };
         const creation = model.creation;
         if (creation?.draft.id === operation.id) {
-          const picker = next.picker;
           const tagIds = creation.draft.tagIds;
           return {
             model: {
@@ -1785,19 +1746,6 @@ const transition = (
                       : [...tagIds, tag.id],
                 },
               },
-              picker:
-                picker?.id === operation.id &&
-                picker.field === "tagIds" &&
-                picker.search.inputValue.trim() === operation.input.name
-                  ? {
-                      ...picker,
-                      search: {
-                        ...picker.search,
-                        inputValue: "",
-                        maybeActiveItemIndex: Option.none(),
-                      },
-                    }
-                  : picker,
             },
           };
         }

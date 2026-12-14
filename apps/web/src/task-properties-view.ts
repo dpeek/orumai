@@ -10,17 +10,15 @@ import {
   DropdownMenu,
   filesIconPaths,
   flameIconPaths,
-  MultiCombobox,
-  outlineIcon,
   Popover,
   signalHighIconPaths,
   signalLowIconPaths,
   signalMediumIconPaths,
   userCheckIconPaths,
 } from "@orumai/ui";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import type { HtmlBuilder } from "foldkit/html";
 import type { Tag } from "./items-contract.ts";
-import { tagProperty } from "./tag-picker-view.ts";
+import { tagCombobox } from "./tag-picker-view.ts";
 import { profileInitials } from "./people.ts";
 import { selfProfilePhotoPath, type SelfProfile } from "./people-contract.ts";
 import {
@@ -125,8 +123,6 @@ const dropdownPlurals = {
   projectId: "projects",
 } satisfies Record<DropdownTarget["field"], string>;
 
-const chevron = ["m7 10 5 5 5-5"];
-
 export const taskDueDateLabel = (date: string) => {
   const day = Temporal.PlainDate.from(date);
   const year =
@@ -203,118 +199,112 @@ export const taskProperty = (
   const picker =
     model.picker && pickerId(model.picker) === id ? model.picker : null;
   if (field === "tagIds")
-    return tagProperty(
+    return tagCombobox(
       {
         id,
-        picker,
+        open: picker?.open ?? false,
+        query: picker?.query ?? "",
         tags,
         tagIds: task.tagIds,
-        item: "task",
-        row: surface === "row",
+        compact: surface === "row",
         disabled:
           surface === "creation" &&
           (creationFieldsLocked(model) || !model.index),
         creatingDisabled: model.request !== null,
         error: model.tagPickerError,
-        toPopoverMessage: (message) =>
-          Message.GotPropertyPopover({ target, message }),
-        toSearchMessage: (message) =>
-          Message.GotPropertySearch({ target, message }),
+        triggerClassName: "task-property-trigger task-property-tagIds",
+        onOpenChange: (open) => Message.ChangedPropertyPicker({ target, open }),
+        onQuery: (query) => Message.QueriedTagPicker({ target, query }),
+        onPick: (value) => Message.PickedTagOption({ target, value }),
       },
       h,
     );
-  const open = picker?.popover.isOpen ?? false;
   const label = propertyLabels.dueOn;
   const displayed = task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date";
-  const trigger = h.span(
-    [h.Class("task-row-value"), h.DataAttribute("due-on", task.dueOn ?? "")],
+  const today = picker?.open
+    ? picker.today
+    : Temporal.Now.plainDateISO().toString();
+  const triggerLabel = `${label}: ${displayed}`;
+  const anchorId = DropdownMenu.buttonId(id);
+  const dates = dueChoices(today);
+  const selected = dates.find(({ date }) => date === task.dueOn)?.id;
+  return h.div(
+    [],
     [
-      outlineIcon(h, calendarIconPaths),
-      h.span([h.Class("task-property-label")], [displayed]),
-    ],
-  );
-  const dates = picker && open ? dueChoices(picker.today) : [];
-  const selectedValues = [
-    dates.find(({ date }) => date === task.dueOn)?.id ?? "",
-  ];
-  const options: Array<{ id: string; name: string; content?: Html }> =
-    dates.map(({ id, name, date }) => ({
-      id,
-      name,
-      content: h.span(
-        [h.Class("task-date-choice")],
-        [h.span([], [name]), h.span([], [taskDueDateLabel(date)])],
-      ),
-    }));
-  options.push({ id: calendarChoice, name: "Pick from calendar…" });
-  if (task.dueOn) options.push({ id: clearChoice, name: "Clear date" });
-  const content =
-    !picker || !open
-      ? h.empty
-      : picker.calendarOpen
-        ? calendarPicker(
+      DropdownMenu.actionMenu(
+        {
+          id,
+          label,
+          open: picker?.open === true && !picker.calendarOpen,
+          options: { modal: false },
+          disabled: surface === "creation" && creationFieldsLocked(model),
+          triggers: [
             {
-              id: `${id}-calendar`,
-              selectedDate: task.dueOn,
-              today: picker.today,
-              visibleWeekStart: null,
-              onPick: (date) => Message.PickedPropertyDate({ target, date }),
-              ...(picker.calendarFocusing
-                ? {
-                    onInitialFocus: () =>
-                      Message.FocusedPropertyCalendar({ target }),
-                  }
-                : {}),
+              label: triggerLabel,
+              title: triggerLabel,
+              text: displayed,
+              textClassName: "task-property-label",
+              iconPaths: calendarIconPaths,
+              chevron: surface !== "row",
+              variant: surface === "row" ? "quiet" : "ghost",
+              className: "task-property-trigger task-property-dueOn",
             },
-            h,
-          )
-        : h.div(
-            [],
-            [
-              MultiCombobox.view(
+          ],
+          groups: [{ id: "dates", radio: true }],
+          items: [
+            ...dates.map(({ id, name, date }) => ({
+              action: id,
+              label: `${name} · ${taskDueDateLabel(date)}`,
+              group: "dates",
+              selection: "radio" as const,
+              checked: id === selected,
+              closeOnClick: true,
+            })),
+            { action: calendarChoice, label: "Pick from calendar…" },
+            ...(task.dueOn
+              ? [{ action: clearChoice, label: "Clear date" }]
+              : []),
+          ],
+          onOpenChange: (event) =>
+            Message.ChangedPropertyPicker({
+              target,
+              open: event._tag === "Opened",
+            }),
+          onPick: (action) =>
+            Message.PickedDatePreset({
+              target,
+              value: dates.find(({ id }) => id === action)?.date ?? action,
+            }),
+        },
+        h,
+      ),
+      picker?.calendarOpen
+        ? Popover.anchored(
+            {
+              id: `${id}-calendar-panel`,
+              anchorId,
+              labelledBy: anchorId,
+              open: picker.open,
+              focusSelector:
+                '[data-slot="calendar"] [role="grid"] button[tabindex="0"]',
+              panelClassName: "task-property-panel",
+              onClose: () =>
+                Message.ChangedPropertyPicker({ target, open: false }),
+              content: calendarPicker(
                 {
-                  model: picker.search,
-                  items: options,
-                  selectedValues,
-                  single: true,
-                  searchable: false,
-                  label,
-                  placeholder: "",
-                  emptyMessage: "No matching options.",
-                  toParentMessage: (message) =>
-                    Message.GotPropertySearch({ target, message }),
+                  id: `${id}-calendar`,
+                  selectedDate: task.dueOn,
+                  today: picker.today,
+                  visibleWeekStart: null,
+                  onPick: (date) =>
+                    Message.PickedPropertyDate({ target, date }),
                 },
                 h,
               ),
-            ],
-          );
-  return Popover.view(
-    {
-      model: picker?.popover ?? Popover.init({ id }),
-      label,
-      triggerLabel: `${label}: ${displayed}`,
-      disabled: surface === "creation" && creationFieldsLocked(model),
-      triggerButton: {
-        variant: surface === "row" ? "quiet" : "ghost",
-        size: "sm",
-      },
-      triggerClassName: `task-property-trigger task-property-${field}`,
-      triggerAttributes: [h.Title(`${label}: ${displayed}`)],
-      trigger: h.span(
-        [h.Class("task-property-content")],
-        [
-          trigger,
-          h.span([h.Class("task-property-chevron")], [outlineIcon(h, chevron)]),
-        ],
-      ),
-      placement: "bottom-start",
-      portal: true,
-      panelClassName: "task-property-panel",
-      focusSelector: `#${id}-panel [role="listbox"]`,
-      content,
-      toParentMessage: (message) =>
-        Message.GotPropertyPopover({ target, message }),
-    },
-    h,
+            },
+            h,
+          )
+        : h.empty,
+    ],
   );
 };

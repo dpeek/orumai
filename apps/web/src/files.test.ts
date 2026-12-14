@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Dialog, Popover } = await import(
+  const { Dialog } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const menu =
@@ -12,12 +12,10 @@ vi.mock("@orumai/ui", async () => {
     DropdownMenu:
       await import("../../../packages/ui/src/dropdown-menu-state.ts"),
     Sheet: Dialog,
-    Popover,
     ItemActionMenu: {
       ...menu,
       create: () => ({ update: menu.createUpdate() }),
     },
-    MultiCombobox: { Model: Combobox.Multi.Model, Message: Combobox.Message },
   };
 });
 import { type StoredFile } from "./files-contract.ts";

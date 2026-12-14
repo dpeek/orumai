@@ -533,16 +533,6 @@ orumai-vault-reader {
   display: none;
 }
 
-.search-tag-options {
-  inline-size: min(16rem, calc(100vw - 3rem));
-  display: grid;
-  gap: 0.5rem;
-}
-
-.search-tag-options > [data-slot="button"] {
-  justify-self: start;
-}
-
 .search-feedback {
   box-sizing: border-box;
   max-inline-size: 48rem;

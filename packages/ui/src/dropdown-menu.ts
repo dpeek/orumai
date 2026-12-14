@@ -16,6 +16,7 @@ import {
 } from "./dropdown-menu-state.ts";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
+import { popupListStyles, popupSearchStyles } from "./popup-list.ts";
 import { searchIconPaths } from "./icons.ts";
 import {
   popupEntranceClassName,
@@ -25,10 +26,7 @@ import { controls } from "./tokens.stylex.ts";
 
 export { Model, Message, init, buttonId } from "./dropdown-menu-state.ts";
 
-const panelPadding = "0.25rem";
 const itemIconWidth = "1rem";
-const itemFontSize = "0.875rem";
-const itemMinBlockSize = "2rem";
 const checkIconPaths = ["m5 12 4 4L19 6"];
 const triggerChevronPaths = ["m6 9 6 6 6-6"];
 const secondaryText = `color-mix(in srgb, ${controls.mutedForeground} 92%, ${controls.popover})`;
@@ -46,7 +44,6 @@ const styles = stylex.create({
     boxSizing: "border-box",
     maxBlockSize: "max(0px, calc(var(--available-height, 100dvh) - 2px))",
     overflowY: "auto",
-    padding: panelPadding,
   },
   inPlace: { position: "relative" },
   inlinePositioner: { zIndex: 50 },
@@ -66,60 +63,6 @@ const styles = stylex.create({
     borderRadius: controls.radius,
     backgroundColor: controls.hover,
     cursor: "context-menu",
-  },
-  search: {
-    display: "grid",
-    gridTemplateColumns: "auto minmax(0, 1fr)",
-    alignItems: "center",
-    gap: "0.5rem",
-    boxSizing: "border-box",
-    minBlockSize: {
-      default: "2.25rem",
-      "@media (any-pointer: coarse)": "calc(2.75rem + 1px)",
-    },
-    marginInline: `-${panelPadding}`,
-    marginBlockStart: `-${panelPadding}`,
-    marginBlockEnd: panelPadding,
-    borderStartStartRadius: `calc(${controls.radius} - 1px)`,
-    borderStartEndRadius: `calc(${controls.radius} - 1px)`,
-    paddingInlineStart: `calc(${panelPadding} + 0.5rem)`,
-    paddingInlineEnd: "0.5rem",
-    borderBlockEndStyle: "solid",
-    borderBlockEndWidth: 1,
-    borderBlockEndColor: controls.border,
-    color: {
-      default: controls.mutedForeground,
-      ":has(input:focus-visible)": controls.foreground,
-    },
-  },
-  searchWithClear: { gridTemplateColumns: "auto minmax(0, 1fr) auto" },
-  searchIcon: { gridArea: "1 / 1" },
-  searchMeasure: {
-    gridArea: "1 / 2",
-    visibility: "hidden",
-    overflow: "hidden",
-    whiteSpace: "nowrap",
-    fontSize: itemFontSize,
-    lineHeight: "1.25rem",
-  },
-  searchInput: {
-    gridArea: "1 / 2",
-    inlineSize: 0,
-    minInlineSize: "100%",
-    boxSizing: "border-box",
-    padding: "0.375rem 0",
-    borderStyle: "none",
-    outlineStyle: "none",
-    backgroundColor: "transparent",
-    color: controls.foreground,
-    fontFamily: "inherit",
-    fontSize: itemFontSize,
-    lineHeight: "1.25rem",
-    "::placeholder": {
-      color: `color-mix(in srgb, ${controls.mutedForeground} 86%, ${controls.popover})`,
-      opacity: 1,
-    },
-    userSelect: "text",
   },
   openGhostTrigger: {
     backgroundColor: { ":is([data-open], [data-popup-open])": controls.hover },
@@ -149,7 +92,6 @@ const styles = stylex.create({
     boxSizing: "border-box",
     inlineSize: "max-content",
     maxInlineSize: "min(100%, calc(100vw - 1rem))",
-    padding: panelPadding,
     fontWeight: 400,
     textAlign: "start",
     userSelect: "none",
@@ -157,12 +99,6 @@ const styles = stylex.create({
   item: {
     display: "flex",
     alignItems: "center",
-    minBlockSize: itemMinBlockSize,
-    paddingInline: "0.5rem",
-    // Subtract the inset and the shared panel's 1px border.
-    borderRadius: `max(0px, calc(${controls.radius} - ${panelPadding} - 1px))`,
-    fontSize: itemFontSize,
-    cursor: "pointer",
   },
   label: {
     display: "inline-flex",
@@ -211,12 +147,6 @@ const styles = stylex.create({
     justifySelf: "end",
   },
   rowTrigger: { display: { "@media not (any-pointer: coarse)": "none" } },
-  rowItem: {
-    minBlockSize: {
-      default: itemMinBlockSize,
-      "@media (pointer: coarse)": "2.75rem",
-    },
-  },
   rowContext: { position: "fixed", pointerEvents: "none", opacity: 0 },
   highlighted: {
     backgroundColor: { ":is([data-highlighted])": controls.hover },
@@ -226,12 +156,6 @@ const styles = stylex.create({
   },
   disabled: { opacity: 0.5, cursor: "default" },
   destructive: { color: controls.destructive },
-  separator: {
-    blockSize: 1,
-    marginBlock: "0.25rem",
-    marginInline: `-${panelPadding}`,
-    backgroundColor: controls.border,
-  },
 });
 
 const nativeClassNames = {
@@ -239,8 +163,8 @@ const nativeClassNames = {
   positioner:
     stylex.props(styles.topLayer, styles.effectPositioner).className ?? "",
   panel: `${popupSurfaceClassName} ${popupEntranceClassName} ${stylex.props(styles.panel, styles.effectPanel, focusRingStyles.inset).className ?? ""}`,
-  scroll: stylex.props(styles.scroll).className ?? "",
-  separator: stylex.props(styles.separator).className ?? "",
+  scroll: stylex.props(styles.scroll, popupListStyles.inset).className ?? "",
+  separator: stylex.props(popupListStyles.separator).className ?? "",
 };
 
 export type Item<Action extends string> = Readonly<{
@@ -581,9 +505,10 @@ const ActionMenu = EffectHtml.component({
       const rowClass = (item: Entry) =>
         stylex.props(
           styles.item,
+          popupListStyles.item,
           styles.effectItem,
           focusRingStyles.inset,
-          rowLinkId !== null && styles.rowItem,
+          rowLinkId !== null && popupListStyles.touchItem,
           hasIndicators && styles.itemWithIndicatorColumn,
           item.destructive ? styles.destructiveHighlighted : styles.highlighted,
           item.disabled && styles.disabled,
@@ -796,28 +721,29 @@ const ActionMenu = EffectHtml.component({
                       h.div
                         .class(
                           stylex.props(
-                            styles.search,
-                            query !== "" && styles.searchWithClear,
+                            popupSearchStyles.search,
+                            query !== "" && popupSearchStyles.searchWithClear,
                             focusRingStyles.within,
                           ).className ?? "",
                         )
                         .children(
                           menuIcon(h, searchIconPaths, "16").class(
-                            stylex.props(styles.searchIcon).className ?? "",
+                            stylex.props(popupSearchStyles.searchIcon)
+                              .className ?? "",
                           ),
                           // The placeholder contributes to the menu's intrinsic width.
                           h.span
                             .class(
-                              stylex.props(styles.searchMeasure).className ??
-                                "",
+                              stylex.props(popupSearchStyles.searchMeasure)
+                                .className ?? "",
                             )
                             .attr("aria-hidden", "true")
                             .children(searchLabel),
                           parts.input(
                             h.input
                               .class(
-                                stylex.props(styles.searchInput).className ??
-                                  "",
+                                stylex.props(popupSearchStyles.searchInput)
+                                  .className ?? "",
                               )
                               .attrs({
                                 "aria-label": searchLabel,

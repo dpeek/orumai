@@ -5,7 +5,7 @@ import { type Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Dialog, Popover } = await import(
+  const { Dialog } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const rowMenu =
@@ -23,12 +23,6 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
-    MultiCombobox: {
-      Model: Combobox.Multi.Model,
-      Message: Combobox.Message,
-      init: (id: string) => Combobox.Multi.init({ id }),
-    },
-    Popover,
     Sheet: Dialog,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };

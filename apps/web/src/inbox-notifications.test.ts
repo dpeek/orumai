@@ -2,10 +2,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { Duration, Option } from "effect";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
-  const { Combobox, Dialog, Popover } = await import(
+  const { Dialog, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
-  const picker = Combobox.Multi.create();
   const rowMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   const { trashIconPaths, noiseIconPath } =
@@ -19,12 +18,6 @@ vi.mock("@orumai/ui", async () => {
   return {
     trashIconPaths,
     noiseIconPath,
-    MultiCombobox: {
-      Model: Combobox.Multi.Model,
-      Message: Combobox.Message,
-      init: (id: string) => picker.open(Combobox.Multi.init({ id })).model,
-      update: picker.update,
-    },
     Dialog,
     DropdownMenu: menu,
     ItemActionMenu: {

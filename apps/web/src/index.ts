@@ -23,6 +23,7 @@ import {
   plusIcon,
   registerCalendarPicker,
   registerCheckbox,
+  registerCombobox,
   registerPopover,
   Sheet,
   sidebarGroup,
@@ -3783,6 +3784,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerCalendarPicker();
   registerCheckbox();
+  registerCombobox();
   DropdownMenu.register();
   registerPopover();
   Tooltip.register();
