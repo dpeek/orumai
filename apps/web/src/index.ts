@@ -24,6 +24,7 @@ import {
   plusIcon,
   registerAlertDialog,
   registerModalDialog,
+  registerNavigationDrawer,
   registerCalendarPicker,
   registerCheckbox,
   registerCombobox,
@@ -4437,6 +4438,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerAlertDialog();
   registerModalDialog();
+  registerNavigationDrawer();
   registerCalendarPicker();
   registerCheckbox();
   registerCombobox();

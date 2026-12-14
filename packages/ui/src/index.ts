@@ -40,6 +40,10 @@ export {
   modalDialog,
   registerModalDialog,
 } from "./modal-dialog.ts";
+export {
+  navigationDrawer,
+  registerNavigationDrawer,
+} from "./navigation-drawer.ts";
 export * as DropdownMenu from "./dropdown-menu.ts";
 export { empty } from "./empty.ts";
 export {

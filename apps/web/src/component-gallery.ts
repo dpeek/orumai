@@ -20,6 +20,7 @@ import {
   input,
   linkIconPaths,
   modalDialog,
+  navigationDrawer,
   Popover,
   searchIconPaths,
   themeBoundaryClassName,
@@ -80,6 +81,7 @@ export const Model = Schema.Struct({
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
   openPopover: Schema.NullOr(PreviewTheme),
+  openDrawer: Schema.NullOr(PreviewTheme),
   calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
   menuShowDetails: Schema.Boolean,
   menuSort: Schema.Literals(["name", "modified"]),
@@ -123,6 +125,7 @@ export const initial: Model = {
   selectedDate: calendarExampleDate,
   calendarView: calendarPickerView(calendarExampleDate),
   openPopover: null,
+  openDrawer: null,
   calendarDisplay: { weekends: true, weekNumbers: false },
   menuShowDetails: true,
   menuSort: "name",
@@ -146,6 +149,7 @@ export const Message = defineMessageUnion({
     checked: Schema.optionalKey(Schema.Boolean),
   },
   ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
+  ChangedDrawerOpen: { theme: PreviewTheme, open: Schema.Boolean },
   ChangedComboboxOpen: { theme: PreviewTheme, open: Schema.Boolean },
   QueriedCombobox: { theme: PreviewTheme, query: Schema.String },
   PickedComboboxOption: { theme: PreviewTheme, value: Schema.String },
@@ -314,6 +318,10 @@ const transition = (model: Model, message: Message): Model =>
             dialogName: model.dialog.name,
             dialog: { ...model.dialog, open: false, pending: false },
           }
+        : model,
+    ChangedDrawerOpen: ({ theme, open }) =>
+      open || model.openDrawer === theme
+        ? { ...model, openDrawer: open ? theme : null }
         : model,
     ToggledCalendarDisplay: ({ id, checked }) => ({
       ...model,
@@ -801,6 +809,58 @@ const dialogPreview = ({ dialog }: Model, h: HtmlBuilder<Message>) =>
     ],
   );
 
+const drawerPreview = (model: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-drawer")],
+    [
+      h.h2([h.Id("component-gallery-drawer")], ["Drawer"]),
+      previews(h, (theme) => {
+        const id = `gallery-drawer-${theme}`;
+        const triggerId = `${id}-button`;
+        const open = model.openDrawer === theme;
+        return [
+          button(
+            {
+              variant: "ghost",
+              size: "sm",
+              dialogId: id,
+              attributes: [h.Id(triggerId), h.AriaExpanded(open)],
+              onClick: Message.ChangedDrawerOpen({ theme, open: true }),
+              children: ["Calendar display"],
+            },
+            h,
+          ),
+          navigationDrawer(
+            {
+              id,
+              triggerId,
+              title: "Calendar display",
+              open,
+              onDismiss: () =>
+                Message.ChangedDrawerOpen({ theme, open: false }),
+              content: h.div(
+                [h.Class("component-gallery-popover-options")],
+                calendarDisplayOptions.map(({ id: option, label }) =>
+                  checkbox(
+                    {
+                      id: `${id}-${option}`,
+                      label,
+                      checked: model.calendarDisplay[option],
+                      onToggle: (checked) =>
+                        Message.ToggledCalendarDisplay({ id: option, checked }),
+                    },
+                    h,
+                  ),
+                ),
+              ),
+            },
+            h,
+          ),
+        ];
+      }),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -829,6 +889,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           comboboxPreview(model, h),
           dialogPreview(model, h),
           alertDialogPreview(model, h),
+          drawerPreview(model, h),
         ],
       ),
     ],

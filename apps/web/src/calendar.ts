@@ -16,10 +16,10 @@ import {
   input,
   insetFocusRingClassName,
   nativeSelect,
+  navigationDrawer,
   outlineIcon,
   plusIconPaths,
   Popover,
-  Sheet,
   sidebarClassNames,
   sidebarGroup,
   textarea,
@@ -179,7 +179,7 @@ export const Model = Schema.Struct({
   week: Schema.NullOr(CalendarWeek),
   calendars: Schema.Array(CalendarSummary),
   uncheckedCalendarIds: UncheckedCalendars,
-  folderSheet: Sheet.Model,
+  folderSheet: Dialog.Model,
   menus: Schema.Record(Schema.String, DropdownMenu.Model),
   calendarEditor: Schema.NullOr(CalendarEditor),
   subscriptionForm: Schema.NullOr(SubscriptionForm),
@@ -239,7 +239,7 @@ export const initial = (accountId: string | null = null): Model => {
     week: null,
     calendars: [],
     uncheckedCalendarIds: readUncheckedCalendars(accountId),
-    folderSheet: Sheet.init({ id: "calendar-folders" }),
+    folderSheet: Dialog.init({ id: "calendar-folders" }),
     menus: {},
     calendarEditor: null,
     subscriptionForm: null,
@@ -275,7 +275,7 @@ export const Message = defineMessageUnion({
   JumpedToToday: {},
   UpdatedCurrentTime: { now: Schema.Int },
   Retried: {},
-  GotFolderSheetMessage: { message: Sheet.Message },
+  GotFolderSheetMessage: { message: Dialog.Message },
   GotMenuMessage: { target: MenuTarget, message: DropdownMenu.Message },
   ChangedSubscription: {
     field: Schema.Literals(["name", "url"]),
@@ -865,13 +865,13 @@ const finishDelete = (model: Model) => {
 const canDeleteEvent = (event: CalendarOccurrence) =>
   event.recurring ? Boolean(event.series) : event.draft !== null;
 
-const toFolderSheet = (message: typeof Sheet.Message.Type) =>
+const toFolderSheet = (message: typeof Dialog.Message.Type) =>
   Message.GotFolderSheetMessage({ message });
 export const closeFolderSheet = () =>
-  toFolderSheet(Sheet.Message.RequestedClose());
+  toFolderSheet(Dialog.Message.RequestedClose());
 
 const foldFolderSheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.folderSheet),
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: toFolderSheet,
@@ -910,7 +910,7 @@ const openForm = (model: Model, panel: Partial<Model>, returnFocus: string) => {
     formReturnFocus: returnFocus,
   }).model;
   return model.folderSheet.isOpen
-    ? foldFolderSheet(next, Sheet.Message.RequestedClose())
+    ? foldFolderSheet(next, Dialog.Message.RequestedClose())
     : showFormDialog(next);
 };
 
@@ -1003,7 +1003,7 @@ const foldMenu = Update.foldChildAt({
 
 const updateFolderSheet = (
   model: Model,
-  message: typeof Sheet.Message.Type,
+  message: typeof Dialog.Message.Type,
 ) => {
   if (message._tag !== "RequestedClose") return foldFolderSheet(model, message);
   const menuSteps = [
@@ -1123,7 +1123,7 @@ export const update = (
           : Update.combine(model, [
               (model) => navigateDate(model, date),
               (model) =>
-                updateFolderSheet(model, Sheet.Message.RequestedClose()),
+                updateFolderSheet(model, Dialog.Message.RequestedClose()),
             ]),
       BrowsedSheetPicker: ({ view }) =>
         busy(model) || !model.folderSheet.isOpen
@@ -3080,10 +3080,13 @@ export const view = Submodel.defineView(function calendarView(
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: "Calendars",
-                    attributes: [h.Id(calendarDrawerId)],
+                    attributes: [
+                      h.Id(calendarDrawerId),
+                      h.AriaExpanded(model.folderSheet.isOpen),
+                    ],
                     dialogId: model.folderSheet.id,
                     disabled,
-                    onClick: toFolderSheet(Sheet.Message.RequestedOpen()),
+                    onClick: toFolderSheet(Dialog.Message.RequestedOpen()),
                     children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                   },
                   h,
@@ -3104,13 +3107,17 @@ export const view = Submodel.defineView(function calendarView(
       },
       list,
       hasSelection: false,
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
-          model: model.folderSheet,
+          id: model.folderSheet.id,
+          triggerId: calendarDrawerId,
+          open: model.folderSheet.isOpen,
           title: "Calendars",
           headerActions: [addCalendarButton(model, "sheet", h)],
           content: calendarNavigation(model, "sheet", h),
-          toParentMessage: toFolderSheet,
+          onDismiss: closeFolderSheet,
+          onClosed: () => toFolderSheet(Dialog.Message.CompletedCloseDialog()),
+          onUnmount: () => toFolderSheet(Dialog.Message.Unmounted()),
         },
         h,
       ),

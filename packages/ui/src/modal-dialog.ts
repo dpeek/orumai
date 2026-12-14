@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema, Stream } from "effect";
-import { Mount, UiSchema } from "effect/ui";
+import { Effect, Layer, Schema } from "effect";
+import { UiSchema } from "effect/ui";
 import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Dialog } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
@@ -8,6 +8,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
+import { PlaceLayerContent } from "./layer-content.ts";
 
 const styles = stylex.create({
   header: {
@@ -57,24 +58,6 @@ const element = CustomElement.define({
 
 const contentId = (id: string) => `${id}-form-content`;
 const actionsId = (id: string) => `${id}-header-actions`;
-
-const PlaceContent = Mount.makeStream(
-  "PlaceDialogContent",
-  { beforeCommit: true, args: { id: Schema.String } },
-  (panel: HTMLDivElement, { id }) =>
-    Stream.callback<never>(() =>
-      Effect.gen(function* () {
-        const content = panel.ownerDocument.getElementById(id);
-        const parking = content?.parentElement;
-        if (!content || !parking) return;
-        // FoldKit owns the form and continues patching its original nodes in the dialog.
-        yield* Effect.acquireRelease(
-          Effect.sync(() => panel.append(content)),
-          () => Effect.sync(() => parking.append(content)),
-        );
-      }),
-    ),
-);
 
 const Modal = EffectHtml.component({
   name: "OrumaiModalDialog",
@@ -174,7 +157,7 @@ const Modal = EffectHtml.component({
                                 ? h.div
                                     .attr("data-slot", "dialog-header-actions")
                                     .onMount(
-                                      PlaceContent({ id: actionsId(id) }),
+                                      PlaceLayerContent({ id: actionsId(id) }),
                                     )
                                 : undefined,
                               showCloseButton === false
@@ -217,7 +200,7 @@ const Modal = EffectHtml.component({
                                     ),
                             ),
                         ),
-                  h.div.onMount(PlaceContent({ id: contentId(id) })),
+                  h.div.onMount(PlaceLayerContent({ id: contentId(id) })),
                 ),
             ),
         ) ?? h.div,
