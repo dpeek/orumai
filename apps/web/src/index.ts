@@ -23,6 +23,7 @@ import {
   peopleIconPaths,
   plusIcon,
   registerAlertDialog,
+  registerModalDialog,
   registerCalendarPicker,
   registerCheckbox,
   registerCombobox,
@@ -91,6 +92,7 @@ import * as Links from "./links.ts";
 import { filesReplica } from "./files-replica.ts";
 import { linksReplica } from "./links-replica.ts";
 import * as Notifications from "./notifications.ts";
+import { activeModalSelector } from "./notification-host.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
@@ -1165,7 +1167,7 @@ const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
   !event.ctrlKey &&
   !event.metaKey &&
   event.shiftKey === shiftKey &&
-  !document.querySelector('dialog:modal, dialog[open][aria-modal="true"]') &&
+  !document.querySelector(activeModalSelector) &&
   !isEditable(event.target) &&
   !isEditable(document.activeElement);
 
@@ -1948,6 +1950,10 @@ const update = (
           next.settingsSection === "invitations" &&
           route.settingsSection !== "invitations"
             ? foldInvitationSettings(next, InvitationSettings.Message.Left())
+            : { model: next },
+        (next) =>
+          next.settingsSection === "tags" && route.settingsSection !== "tags"
+            ? foldTagSettings(next, TagSettings.Message.Left())
             : { model: next },
         (next) =>
           loadPage(
@@ -3763,6 +3769,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerAlertDialog();
+  registerModalDialog();
   registerCalendarPicker();
   registerCheckbox();
   registerCombobox();

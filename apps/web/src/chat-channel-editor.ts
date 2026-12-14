@@ -246,8 +246,6 @@ export const update = (
           return { model };
         if (
           message._tag === "CompletedCloseDialog" ||
-          message._tag === "FailedShowDialog" ||
-          message._tag === "FailedAcquireResources" ||
           message._tag === "Unmounted"
         ) {
           const closed = foldDialog(model, message);

@@ -99,8 +99,6 @@ export const update = (
                 : {}),
             };
           }
-          case "FailedShowDialog":
-          case "FailedAcquireResources":
           case "Unmounted":
             return {
               ...next,

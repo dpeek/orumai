@@ -889,6 +889,7 @@ const createUserDialog = (model: Model, h: HtmlBuilder<Message>) => {
     {
       model: model.createDialog,
       title: "Create user",
+      pending: busy,
       showCloseButton: false,
       toParentMessage: toCreateDialogMessage,
       content: (initialFocus) =>

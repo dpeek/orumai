@@ -143,7 +143,7 @@ export const initial: Model = {
   self: null,
   selfRequest: null,
   selfEditor: initialSelfEditor,
-  dialog: Dialog.init({ id: dialogId, focusSelector: profileNameSelector }),
+  dialog: Dialog.init({ id: dialogId }),
   editorKey: "",
   address: null,
   suggestedName: "",
@@ -1920,6 +1920,7 @@ const profileForm = (
     domains?: readonly string[];
     key?: string;
     isOwner: boolean;
+    focusName?: boolean;
   },
 ) => {
   const kind = options.kind ?? person?.kind ?? "person";
@@ -2010,6 +2011,7 @@ const profileForm = (
           [
             h.Name("name"),
             h.Type("text"),
+            ...(options.focusName ? [h.Autofocus(true)] : []),
             h.Maxlength(personNameLimit),
             h.Readonly(pending),
           ],
@@ -2194,6 +2196,7 @@ const personEditorView = (
     {
       model: model.dialog,
       title: heading,
+      pending,
       showCloseButton: false,
       content: () =>
         h.div(
@@ -2221,6 +2224,7 @@ const personEditorView = (
                     profileForm(h, person, address, pending, {
                       formId,
                       key: model.editorKey,
+                      focusName: true,
                       submit: Message.Submitted(),
                       cancel: Message.Closed(),
                       ...(canLinkAddress(model)

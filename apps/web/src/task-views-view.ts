@@ -175,6 +175,7 @@ export const renameTaskViewDialog = (
     {
       model: model.dialog,
       title: "Rename view",
+      pending,
       showCloseButton: !pending,
       toParentMessage: (message) =>
         toViewMessage(Views.Message.GotDialog({ message })),

@@ -27,6 +27,12 @@ export { checkbox, registerCheckbox } from "./checkbox.ts";
 export * as ColorPicker from "./color-picker.ts";
 export * as CommandMenu from "./command-menu.ts";
 export * as Dialog from "./dialog.ts";
+export { dialogFooter } from "./dialog-surface.ts";
+export {
+  dialogFormClassName,
+  modalDialog,
+  registerModalDialog,
+} from "./modal-dialog.ts";
 export * as DropdownMenu from "./dropdown-menu.ts";
 export { empty } from "./empty.ts";
 export {

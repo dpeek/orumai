@@ -1,7 +1,9 @@
 import { workspacePath } from "@orumai/core";
 import {
+  alert,
   alertDialog,
   backIcon,
+  button,
   buttonClassName,
   calendarIconPaths,
   calendarPicker,
@@ -9,10 +11,15 @@ import {
   CalendarPickerView,
   checkbox,
   clockIconPaths,
+  dialogFooter,
+  dialogFormClassName,
   DropdownMenu,
   editIconPaths,
   ellipsisIconPaths,
+  field,
+  input,
   linkIconPaths,
+  modalDialog,
   Popover,
   searchIconPaths,
   themeBoundaryClassName,
@@ -85,6 +92,17 @@ export const Model = Schema.Struct({
       open: Schema.Boolean,
     }),
   ),
+  dialogName: Schema.String,
+  dialog: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      theme: PreviewTheme,
+      name: Schema.String,
+      open: Schema.Boolean,
+      pending: Schema.Boolean,
+      error: Schema.NullOr(Schema.String),
+    }),
+  ),
   tags: Schema.Struct({
     catalog: Schema.Array(Tag),
     selected: Schema.Array(ItemId),
@@ -109,6 +127,8 @@ export const initial: Model = {
   menuShowDetails: true,
   menuSort: "name",
   alert: null,
+  dialogName: "Example document",
+  dialog: null,
   tags: {
     catalog: previewTags,
     selected: [previewTags[0]!.id],
@@ -133,6 +153,11 @@ export const Message = defineMessageUnion({
   DismissedAlertExample: {},
   ConfirmedAlertExample: {},
   FinishedAlertExample: { id: Schema.String },
+  OpenedDialogExample: { theme: PreviewTheme },
+  ChangedDialogName: { name: Schema.String },
+  DismissedDialogExample: {},
+  SubmittedDialogExample: {},
+  SavedDialogExample: { id: Schema.String },
   ToggledCalendarDisplay: {
     id: CalendarDisplayOption,
     checked: Schema.Boolean,
@@ -149,6 +174,15 @@ const FinishAlertExample = Command.define("FinishGalleryAlertExample", {
   execute: ({ id }) =>
     Effect.sleep("3 seconds").pipe(
       Effect.as(Message.FinishedAlertExample({ id })),
+    ),
+});
+
+const SaveDialogExample = Command.define("SaveGalleryDialogExample", {
+  args: { id: Schema.String },
+  messages: [Message.SavedDialogExample],
+  execute: ({ id }) =>
+    Effect.sleep("1 second").pipe(
+      Effect.as(Message.SavedDialogExample({ id })),
     ),
 });
 
@@ -244,6 +278,43 @@ const transition = (model: Model, message: Message): Model =>
       model.alert.state === "pending"
         ? { ...model, alert: { ...model.alert, open: false } }
         : model,
+    OpenedDialogExample: ({ theme }) => ({
+      ...model,
+      dialog: {
+        id: crypto.randomUUID(),
+        theme,
+        name: model.dialogName,
+        open: true,
+        pending: false,
+        error: null,
+      },
+    }),
+    ChangedDialogName: ({ name }) =>
+      model.dialog?.open && !model.dialog.pending
+        ? { ...model, dialog: { ...model.dialog, name, error: null } }
+        : model,
+    DismissedDialogExample: () =>
+      model.dialog?.open && !model.dialog.pending
+        ? { ...model, dialog: { ...model.dialog, open: false } }
+        : model,
+    SubmittedDialogExample: () => {
+      if (!model.dialog?.open || model.dialog.pending) return model;
+      const name = model.dialog.name.trim();
+      return {
+        ...model,
+        dialog: name
+          ? { ...model.dialog, name, pending: true }
+          : { ...model.dialog, error: "Enter a document name." },
+      };
+    },
+    SavedDialogExample: ({ id }) =>
+      model.dialog?.id === id && model.dialog.pending
+        ? {
+            ...model,
+            dialogName: model.dialog.name,
+            dialog: { ...model.dialog, open: false, pending: false },
+          }
+        : model,
     ToggledCalendarDisplay: ({ id, checked }) => ({
       ...model,
       calendarDisplay: { ...model.calendarDisplay, [id]: checked },
@@ -255,6 +326,11 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> => {
   const next = transition(model, message);
+  if (next.dialog?.pending && !model.dialog?.pending)
+    return {
+      model: next,
+      commands: [SaveDialogExample({ id: next.dialog.id })],
+    };
   return next.alert?.open &&
     next.alert.state === "pending" &&
     next.alert !== model.alert
@@ -626,6 +702,105 @@ const alertDialogPreview = ({ alert }: Model, h: HtmlBuilder<Message>) =>
     ],
   );
 
+const dialogPreview = ({ dialog }: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-dialog")],
+    [
+      h.h2([h.Id("component-gallery-dialog")], ["Dialog"]),
+      previews(h, (theme) => {
+        const id = `gallery-dialog-${theme}`;
+        const triggerId = `${id}-button`;
+        const errorId = `${id}-error`;
+        const example = dialog?.theme === theme ? dialog : null;
+        const open = example?.open ?? false;
+        const pending = example?.pending ?? false;
+        const error = example?.error ?? null;
+        return [
+          button(
+            {
+              variant: "ghost",
+              size: "sm",
+              dialogId: id,
+              attributes: [h.Id(triggerId), h.AriaExpanded(open)],
+              onClick: Message.OpenedDialogExample({ theme }),
+              children: ["Edit document name"],
+            },
+            h,
+          ),
+          modalDialog(
+            {
+              id,
+              triggerId,
+              open,
+              pending,
+              title: "Edit document name",
+              onDismiss: Message.DismissedDialogExample,
+              content: h.form(
+                [
+                  h.Class(dialogFormClassName),
+                  h.OnSubmit(Message.SubmittedDialogExample()),
+                ],
+                [
+                  field(
+                    "Document name",
+                    input(
+                      [
+                        h.Autofocus(true),
+                        h.Value(example?.name ?? ""),
+                        h.Readonly(pending),
+                        h.AriaInvalid(error !== null),
+                        ...(error ? [h.AriaDescribedBy(errorId)] : []),
+                        h.OnInput((name) =>
+                          Message.ChangedDialogName({ name }),
+                        ),
+                      ],
+                      h,
+                    ),
+                    h,
+                  ),
+                  alert(
+                    {
+                      message: error,
+                      messageId: errorId,
+                      severity: "error",
+                      announcement: "alert",
+                    },
+                    h,
+                  ),
+                  dialogFooter(
+                    [
+                      button(
+                        {
+                          variant: "outline",
+                          disabled: pending,
+                          onClick: Message.DismissedDialogExample(),
+                          children: ["Cancel"],
+                        },
+                        h,
+                      ),
+                      button(
+                        {
+                          type: "submit",
+                          disabled: pending,
+                          focusableWhenDisabled: true,
+                          attributes: [h.AriaBusy(pending)],
+                          children: [pending ? "Saving…" : "Save name"],
+                        },
+                        h,
+                      ),
+                    ],
+                    h,
+                  ),
+                ],
+              ),
+            },
+            h,
+          ),
+        ];
+      }),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -652,6 +827,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           popoverPreview(model, h),
           dropdownMenuPreview(model, h),
           comboboxPreview(model, h),
+          dialogPreview(model, h),
           alertDialogPreview(model, h),
         ],
       ),

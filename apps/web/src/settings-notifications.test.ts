@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
-  const { Dialog } = await import(
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
+  const { Dialog: Sheet } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const itemActionMenu =
@@ -19,7 +20,7 @@ vi.mock("@orumai/ui", async () => {
       ...itemActionMenu,
       create: () => ({ update: itemActionMenu.createUpdate() }),
     },
-    Sheet: Dialog,
+    Sheet,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });

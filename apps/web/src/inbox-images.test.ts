@@ -2,7 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 // Exercise the installed menu state machine without compiling UI styles.
 vi.mock("@orumai/ui", async () => {
-  const { Dialog, Popover } = await import(
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
+  const { Dialog: Sheet, Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const rowMenu =
@@ -20,7 +21,7 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
-    Sheet: Dialog,
+    Sheet,
     Popover,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };

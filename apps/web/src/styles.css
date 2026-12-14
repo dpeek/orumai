@@ -51,7 +51,7 @@ body {
 }
 
 .notification-anchor,
-dialog .notification-host {
+:is(dialog, [data-open][aria-modal="true"]) .notification-host {
   --bottom-nav-size: 0px;
 }
 

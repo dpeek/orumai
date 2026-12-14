@@ -722,6 +722,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
       model: model.dialog,
       title: composeTitle(model.reply),
       size: "wide",
+      pending: model.request !== null,
       showCloseButton: false,
       content: (initialFocus) => composeForm(model, initialFocus, h),
       toParentMessage: toDialogMessage,

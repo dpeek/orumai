@@ -3,9 +3,7 @@ import { Schema } from "effect";
 import { PendingEmailChange } from "./account-contract.ts";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
-  const { Dialog } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
   return {
     Dialog,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),

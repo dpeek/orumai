@@ -731,6 +731,7 @@ export const view = <Parent>(
         model: model.modal,
         title:
           model.dialog?.kind === "email" ? "Change email" : "Change password",
+        pending: disabled,
         showCloseButton: false,
         content: (initialFocus) =>
           h.div(

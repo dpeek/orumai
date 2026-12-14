@@ -2570,6 +2570,7 @@ const formDialogView = (model: Model, h: H) => {
     {
       model: model.formDialog,
       title,
+      pending: busy(model),
       showCloseButton: !busy(model),
       toParentMessage: toFormDialogMessage,
       content: (initialFocus) =>

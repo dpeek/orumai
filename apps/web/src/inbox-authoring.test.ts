@@ -1,9 +1,7 @@
 import { vi } from "vitest";
 // These tests exercise state transitions without rendering StyleX components.
 vi.mock("@orumai/ui", async () => {
-  const { Dialog } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
   return { Dialog };
 });
 import { expect, it } from "@effect/vitest";

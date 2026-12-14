@@ -7,33 +7,8 @@ import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { effectAlert } from "./alert.ts";
 import { buttonClassName } from "./button.ts";
-import { dialogStyles } from "./dialog-surface.ts";
+import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-
-const motionAllowed = "@media (prefers-reduced-motion: no-preference)";
-const styles = stylex.create({
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    backgroundColor: "rgb(0 0 0 / 65%)",
-  },
-  viewport: {
-    position: "fixed",
-    inset: 0,
-    display: "grid",
-    placeItems: "center",
-  },
-  panel: { display: "grid", gap: "1rem" },
-  fade: {
-    opacity: {
-      default: 1,
-      [motionAllowed]: { ":is([data-starting-style], [data-ending-style])": 0 },
-    },
-    transitionProperty: "opacity",
-    transitionDuration: { [motionAllowed]: "120ms" },
-    transitionTimingFunction: "ease-out",
-  },
-});
 
 const Config = Schema.Struct({
   id: Schema.String,
@@ -124,13 +99,14 @@ const Confirmation = EffectHtml.component({
             parts.backdrop(
               h.div
                 .class(
-                  stylex.props(styles.backdrop, styles.fade).className ?? "",
+                  stylex.props(modalStyles.backdrop, modalStyles.fade)
+                    .className ?? "",
                 )
                 .attr("data-slot", "alert-dialog-overlay"),
             ),
             parts
               .viewport(
-                h.div.class(stylex.props(styles.viewport).className ?? ""),
+                h.div.class(stylex.props(modalStyles.viewport).className ?? ""),
               )
               .children(
                 parts
@@ -138,8 +114,8 @@ const Confirmation = EffectHtml.component({
                     h.div
                       .class(
                         stylex.props(
-                          styles.panel,
-                          styles.fade,
+                          modalStyles.panel,
+                          modalStyles.fade,
                           dialogStyles.surface,
                           dialogStyles.padding,
                           focusRingStyles.inset,

@@ -2,19 +2,21 @@ import {
   alert,
   alertDialog,
   button,
-  Dialog,
+  dialogFooter,
+  dialogFormClassName,
   editIconPaths,
   field,
   input,
   item,
   ItemActionMenu,
   itemGroup,
+  modalDialog,
   outlineIcon,
   spinner,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
 import type { Attribute, ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
@@ -43,6 +45,8 @@ const DialogAction = Schema.Union([
 ]);
 type DialogAction = typeof DialogAction.Type;
 const createNameId = "settings-tag-name";
+const renameDialogId = "settings-tag-dialog";
+const renameErrorId = "settings-tag-name-error";
 const menuId = "settings-tag-actions";
 const menu = ItemActionMenu.create<DialogAction["_tag"]>();
 const rowTriggerId = (id: string) => ItemActionMenu.triggerId(menuId, id);
@@ -51,8 +55,7 @@ export const Model = Schema.Struct({
   tags: Schema.NullOr(Tags),
   name: Schema.String,
   menu: ItemActionMenu.Model,
-  dialog: Dialog.Model,
-  deleteDialogOpen: Schema.Boolean,
+  actionOpen: Schema.Boolean,
   deleteFocusId: Schema.NullOr(Schema.String),
   action: Schema.NullOr(DialogAction),
   request: Schema.NullOr(Schema.Struct({ id: ItemId, operation: Operation })),
@@ -65,8 +68,7 @@ export const initial: Model = {
   tags: null,
   name: "",
   menu: ItemActionMenu.init(menuId),
-  dialog: Dialog.init({ id: "settings-tag-dialog" }),
-  deleteDialogOpen: false,
+  actionOpen: false,
   deleteFocusId: null,
   action: null,
   request: null,
@@ -76,15 +78,14 @@ export const initial: Model = {
 
 export const Message = defineMessageUnion({
   Requested: {},
+  Left: {},
   ChangedName: { name: Schema.String },
   SubmittedCreate: {},
   GotMenu: { message: ItemActionMenu.Message },
   ChangedRename: { name: Schema.String },
   SubmittedAction: {},
-  DismissedDeleteDialog: {},
-  ClosedDeleteDialog: {},
-  GotDialogMessage: { message: Dialog.Message },
-  ClosedAction: { focusId: Schema.String },
+  DismissedAction: {},
+  ClosedAction: {},
   Loaded: { request: ItemId, tags: Tags },
   Saved: { request: ItemId, tag: Tag },
   Deleted: { request: ItemId },
@@ -97,17 +98,8 @@ const OutMessage = defineMessageUnion({ SessionExpired: {} });
 type OutMessage = typeof OutMessage.Type;
 type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
 const toMenuMessage = (message: ItemActionMenu.Message) =>
   Message.GotMenu({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const FocusTagSettings = Command.define("FocusTagSettings", {
   args: { id: Schema.String, recover: Schema.Boolean },
@@ -124,26 +116,12 @@ const FocusTagSettings = Command.define("FocusTagSettings", {
     ),
 });
 
-const closeAction = (model: Model, focusId: string): Result => {
-  if (model.action?._tag === "Delete")
-    return {
-      model: {
-        ...model,
-        deleteDialogOpen: false,
-        deleteFocusId: focusId,
-        error: null,
-      },
-    };
-  const result = Dialog.close(model.dialog);
-  return {
-    model: { ...model, dialog: result.model, action: null, error: null },
-    commands: Command.mapMessages(result.commands, (message) =>
-      message._tag === "CompletedCloseDialog"
-        ? Message.ClosedAction({ focusId })
-        : toDialogMessage(message),
-    ),
-  };
-};
+const closeAction = (
+  model: Model,
+  deleteFocusId: string | null = null,
+): Result => ({
+  model: { ...model, actionOpen: false, deleteFocusId },
+});
 
 const Request = Command.define("RequestTagSettings", {
   args: { request: ItemId, operation: Operation },
@@ -281,12 +259,20 @@ export const update = (
               ...model,
               tags: null,
               menu: ItemActionMenu.init(menuId),
-              action: model.action?._tag === "Delete" ? null : model.action,
-              deleteDialogOpen: false,
+              action: null,
+              actionOpen: false,
               deleteFocusId: null,
             },
             { _tag: "Load" },
           ),
+    Left: () => ({
+      model: {
+        ...model,
+        action: null,
+        actionOpen: false,
+        deleteFocusId: null,
+      },
+    }),
     ChangedName: ({ name }) => ({
       model: { ...model, name, error: null, status: "" },
     }),
@@ -307,13 +293,9 @@ export const update = (
           selected.action === "Rename"
             ? { _tag: "Rename", tag, name: tag.name }
             : { _tag: "Delete", tag };
-        const current = { ...next, action, error: null, status: "" };
-        if (action._tag === "Delete")
-          return { model: { ...current, deleteDialogOpen: true }, commands };
-        const opened = foldDialog(current, Dialog.Message.RequestedOpen());
         return {
-          ...opened,
-          commands: [...commands, ...(opened.commands ?? [])],
+          model: { ...next, action, actionOpen: true, error: null, status: "" },
+          commands,
         };
       }
       // An outside tap can blur the menu before its backdrop handles the click.
@@ -336,64 +318,31 @@ export const update = (
     },
     ChangedRename: ({ name }) => ({
       model:
-        model.action?._tag === "Rename"
+        model.actionOpen && !model.request && model.action?._tag === "Rename"
           ? { ...model, action: { ...model.action, name }, error: null }
           : model,
     }),
     SubmittedAction: () => {
       const { action } = model;
-      if (
-        !action ||
-        model.request ||
-        !(action._tag === "Rename"
-          ? model.dialog.isOpen
-          : model.deleteDialogOpen)
-      )
-        return { model };
+      if (!action || !model.actionOpen || model.request) return { model };
       return action._tag === "Rename"
         ? save(model, action.name, action.tag.id)
         : start(model, { _tag: "Delete", id: action.tag.id });
     },
-    DismissedDeleteDialog: () =>
-      model.request ||
-      !model.deleteDialogOpen ||
-      model.action?._tag !== "Delete"
-        ? { model }
-        : closeAction(model, rowTriggerId(model.action.tag.id)),
-    ClosedDeleteDialog: () => {
-      const { deleteFocusId } = model;
-      if (model.deleteDialogOpen || !deleteFocusId) return { model };
+    DismissedAction: () =>
+      model.actionOpen && !model.request ? closeAction(model) : { model },
+    ClosedAction: () => {
+      if (model.actionOpen || !model.action) return { model };
+      const focusId = model.deleteFocusId ?? rowTriggerId(model.action.tag.id);
       return {
-        model: { ...model, action: null, deleteFocusId: null },
+        model: { ...model, action: null, deleteFocusId: null, error: null },
         ...(visible
           ? {
-              commands: [
-                FocusTagSettings({ id: deleteFocusId, recover: false }),
-              ],
+              commands: [FocusTagSettings({ id: focusId, recover: false })],
             }
           : {}),
       };
     },
-    GotDialogMessage: ({ message }) => {
-      if (model.action?._tag === "Delete") return foldDialog(model, message);
-      if (message._tag === "RequestedClose")
-        return model.request || !model.action
-          ? { model }
-          : closeAction(model, rowTriggerId(model.action.tag.id));
-      if (
-        message._tag === "Unmounted" ||
-        message._tag === "FailedShowDialog" ||
-        message._tag === "FailedAcquireResources"
-      )
-        return foldDialog({ ...model, action: null }, message);
-      return foldDialog(model, message);
-    },
-    ClosedAction: ({ focusId }) => ({
-      model,
-      ...(visible
-        ? { commands: [FocusTagSettings({ id: focusId, recover: false })] }
-        : {}),
-    }),
     Loaded: ({ tags }) => ({ model: { ...model, tags, request: null } }),
     Saved: ({ tag }) => {
       const renamed = model.request?.operation._tag === "Rename";
@@ -407,9 +356,7 @@ export const update = (
         name: renamed ? model.name : "",
         status: renamed ? `Tag renamed to ${tag.name}.` : `${tag.name} added.`,
       };
-      return renamed && next.dialog.isOpen
-        ? closeAction(next, rowTriggerId(tag.id))
-        : { model: next };
+      return renamed && next.actionOpen ? closeAction(next) : { model: next };
     },
     Deleted: () => {
       const operation = model.request?.operation;
@@ -424,12 +371,12 @@ export const update = (
         request: null,
         status: "Tag deleted.",
       };
-      return visible && next.deleteDialogOpen
+      return visible && next.actionOpen
         ? closeAction(next, neighbor ? rowTriggerId(neighbor.id) : createNameId)
         : {
             model: {
               ...next,
-              deleteDialogOpen: false,
+              actionOpen: false,
               deleteFocusId: null,
               action: null,
             },
@@ -471,7 +418,7 @@ const deleteDialog = (model: Model, h: HtmlBuilder<Message>) => {
     {
       id: "settings-tag-delete-dialog",
       ...(tag ? { triggerId: rowTriggerId(tag.id) } : {}),
-      open: model.deleteDialogOpen,
+      open: tag !== null && model.actionOpen,
       title: "Delete tag?",
       description: `“${tag?.name ?? ""}” will be removed from all tasks and files.`,
       confirmLabel: "Delete tag",
@@ -479,66 +426,79 @@ const deleteDialog = (model: Model, h: HtmlBuilder<Message>) => {
       pending: model.request !== null,
       disabled: false,
       error: model.error,
-      onDismiss: Message.DismissedDeleteDialog,
+      onDismiss: Message.DismissedAction,
       onConfirm: Message.SubmittedAction,
-      onClosed: Message.ClosedDeleteDialog,
+      onClosed: Message.ClosedAction,
     },
     h,
   );
 };
 
 const renameDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const name = model.action?._tag === "Rename" ? model.action.name : "";
+  const rename = model.action?._tag === "Rename" ? model.action : null;
   const pending = model.request !== null;
-  return Dialog.view(
+  return modalDialog(
     {
-      model: model.dialog,
+      id: renameDialogId,
+      ...(rename ? { triggerId: rowTriggerId(rename.tag.id) } : {}),
+      open: rename !== null && model.actionOpen,
       title: "Rename tag",
-      toParentMessage: toDialogMessage,
-      content: (initialFocus) =>
-        h.form(
-          [h.Class("settings-section"), h.OnSubmit(Message.SubmittedAction())],
-          [
-            tagNameField(
-              name,
-              pending,
-              initialFocus,
-              (name) => Message.ChangedRename({ name }),
-              h,
-            ),
-            alert(
-              {
-                message: model.error,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    disabled: pending,
-                    onClick: toDialogMessage(Dialog.Message.RequestedClose()),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    type: "submit",
-                    disabled: pending,
-                    focusableWhenDisabled: true,
-                    children: [pending ? "Saving…" : "Save name"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
+      pending,
+      onDismiss: Message.DismissedAction,
+      onClosed: Message.ClosedAction,
+      content: rename
+        ? h.form(
+            [
+              h.Class(dialogFormClassName),
+              h.OnSubmit(Message.SubmittedAction()),
+            ],
+            [
+              tagNameField(
+                rename.name,
+                pending,
+                [
+                  h.Autofocus(true),
+                  ...(model.error ? [h.AriaDescribedBy(renameErrorId)] : []),
+                ],
+                (name) => Message.ChangedRename({ name }),
+                h,
+              ),
+              alert(
+                {
+                  message: model.error,
+                  messageId: renameErrorId,
+                  severity: "error",
+                  announcement: "alert",
+                },
+                h,
+              ),
+              dialogFooter(
+                [
+                  button(
+                    {
+                      variant: "outline",
+                      disabled: pending,
+                      onClick: Message.DismissedAction(),
+                      children: ["Cancel"],
+                    },
+                    h,
+                  ),
+                  button(
+                    {
+                      type: "submit",
+                      disabled: pending,
+                      focusableWhenDisabled: true,
+                      attributes: [h.AriaBusy(pending)],
+                      children: [pending ? "Saving…" : "Save name"],
+                    },
+                    h,
+                  ),
+                ],
+                h,
+              ),
+            ],
+          )
+        : h.empty,
     },
     h,
   );

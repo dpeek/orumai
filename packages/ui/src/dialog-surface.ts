@@ -1,5 +1,32 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+const motionAllowed = "@media (prefers-reduced-motion: no-preference)";
+
+export const modalStyles = stylex.create({
+  backdrop: {
+    position: "fixed",
+    inset: 0,
+    backgroundColor: "rgb(0 0 0 / 65%)",
+  },
+  viewport: {
+    position: "fixed",
+    inset: 0,
+    display: "grid",
+    placeItems: "center",
+  },
+  panel: { display: "grid", gap: "1rem" },
+  fade: {
+    opacity: {
+      default: 1,
+      [motionAllowed]: { ":is([data-starting-style], [data-ending-style])": 0 },
+    },
+    transitionProperty: "opacity",
+    transitionDuration: { [motionAllowed]: "120ms" },
+    transitionTimingFunction: "ease-out",
+  },
+});
 
 export const dialogStyles = stylex.create({
   surface: {
@@ -47,3 +74,15 @@ export const dialogStyles = stylex.create({
     gap: "0.5rem",
   },
 });
+
+export const dialogFooter = <Message>(
+  children: ReadonlyArray<Html>,
+  h: HtmlBuilder<Message>,
+): Html =>
+  h.div(
+    [
+      h.DataAttribute("slot", "dialog-footer"),
+      h.Class(stylex.props(dialogStyles.footer).className ?? ""),
+    ],
+    [...children],
+  );

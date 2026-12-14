@@ -131,6 +131,7 @@ export const projectDialog = <Message>(
     {
       model: model.dialog,
       title: form?.editing ? "Edit project" : "Add project",
+      pending,
       showCloseButton: !pending,
       toParentMessage: (message) =>
         toProjectMessage(Projects.Message.GotDialog({ message })),

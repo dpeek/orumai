@@ -4,9 +4,7 @@ import { Dialog } from "@orumai/ui";
 import { initial, Message, update } from "./inbox-attachments.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Dialog } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
+  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
   return { Dialog };
 });
 

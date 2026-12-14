@@ -1,22 +1,21 @@
-// A single live region follows the active modal, including native showModal()
-// dialogs and Foldkit's aria-modal dialogs. The queue stays in the app Model.
+export const activeModalSelector =
+  'dialog:modal, dialog[open][aria-modal="true"], [data-open][aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
+
+// A single live region follows the active modal. The queue stays in the app Model.
 export const placeNotificationHost = (element: HTMLElement) => {
   const home = element.parentElement!;
   const document = element.ownerDocument;
-  let opened: HTMLDialogElement[] = [];
+  let opened: HTMLElement[] = [];
   const reconcile = (records: MutationRecord[] = []) => {
     const candidates = [
-      ...document.querySelectorAll<HTMLDialogElement>("dialog[open]"),
-    ].filter(
-      (dialog) =>
-        dialog.matches(":modal") ||
-        dialog.getAttribute("aria-modal") === "true",
-    );
+      ...document.querySelectorAll<HTMLElement>(activeModalSelector),
+    ];
     opened = opened.filter((dialog) => candidates.includes(dialog));
     for (const record of records) {
       if (
-        record.attributeName === "open" &&
-        record.target instanceof HTMLDialogElement &&
+        (record.attributeName === "open" ||
+          record.attributeName === "data-open") &&
+        record.target instanceof HTMLElement &&
         candidates.includes(record.target)
       ) {
         opened = opened.filter((dialog) => dialog !== record.target);
@@ -25,11 +24,7 @@ export const placeNotificationHost = (element: HTMLElement) => {
     }
     for (const dialog of candidates)
       if (!opened.includes(dialog)) opened.push(dialog);
-    // Native modals occupy the browser top layer above ordinary dialogs.
-    const parent =
-      opened.filter((dialog) => dialog.matches(":modal")).at(-1) ??
-      opened.at(-1) ??
-      home;
+    const parent = opened.at(-1) ?? home;
     if (element.parentElement === parent) return;
     const active = document.activeElement;
     const restore =
@@ -42,7 +37,7 @@ export const placeNotificationHost = (element: HTMLElement) => {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ["open", "aria-modal"],
+    attributeFilter: ["open", "data-open", "aria-modal"],
   });
   reconcile();
   return () => {

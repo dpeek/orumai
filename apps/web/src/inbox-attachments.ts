@@ -35,10 +35,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
-  dialog: Dialog.init({
-    id: dialogId,
-    focusSelector: '[data-slot="dialog-close"]',
-  }),
+  dialog: Dialog.init({ id: dialogId }),
   preview: null,
 };
 
@@ -295,6 +292,7 @@ export const previewView = Submodel.defineView<
     {
       model: dialog,
       size: "extra-wide",
+      focusClose: true,
       title: selected ? selected.name : "",
       headerActions: selected ? [downloadLink(h, id, selected, trash)] : [],
       content: () =>
