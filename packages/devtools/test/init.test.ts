@@ -71,3 +71,11 @@ it("refuses to mix a starter with existing source or rewrite invalid settings", 
     expect(existsSync(join(root.path, "tsconfig.json"))).toBe(false);
   }
 });
+
+it("links the current source only when requested and preserves the local pin", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "oru-source-"));
+  await init([root.path, "--local", "--no-install"]);
+  await init([root.path, "--no-install"]);
+  const pkg = JSON.parse(readFileSync(join(root.path, "package.json"), "utf8"));
+  expect(pkg.devDependencies["@orumai/devtools"]).toMatch(/^link:.*devtools$/);
+});

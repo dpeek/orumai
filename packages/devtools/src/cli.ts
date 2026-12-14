@@ -6,6 +6,7 @@ import { resolveCommands } from "./commands.ts";
 import { init } from "./init.ts";
 import { findProject } from "./project.ts";
 import { launchTool, tools } from "./tools.ts";
+import { findVoidApp } from "./void-app.ts";
 import { version } from "../package.json";
 
 async function run({ cmd, env }: { cmd: string[]; env: NodeJS.ProcessEnv }) {
@@ -49,7 +50,7 @@ async function main(args: string[]) {
   }
   if (!tool || tool === "--help" || tool === "-h") {
     console.log(
-      "Usage: oru init [directory] [--no-install] | commands [--json] | format [--check] | check | lint | test | verify | browser [guide | ...args] | desktop [guide | ...args]",
+      "Usage: oru init [directory] [--local] [--no-install] | commands [--json] | format [--check] | check | lint | test | verify | deploy [options] | preview [label | list | clean | close <slug>] [options] | browser [guide | ...args] | desktop [guide | ...args]",
     );
     return 0;
   }
@@ -84,13 +85,22 @@ async function main(args: string[]) {
   const { description: project, plan } = resolveCommands(
     config,
     manifest.scripts ?? {},
+    tool === "commands" || tool === "deploy" || tool === "preview"
+      ? findVoidApp(config)
+      : undefined,
   );
+  if (project.void && (tool === "deploy" || tool === "preview")) {
+    const { runVoid } = await import("./void.ts");
+    await runVoid(project.void.app, tool, rest);
+    return 0;
+  }
   if (command === "commands --json") {
     console.log(JSON.stringify(project));
     return 0;
   }
   if (command === "commands") {
     for (const name of project.commands) console.log("oru " + name);
+    if (project.void) console.log("Void app  " + project.void.app);
     for (const info of Object.values(project.tools))
       console.log(
         `${info.guide}  (${info.package} ${info.version}, ${info.mode})`,

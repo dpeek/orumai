@@ -124,6 +124,13 @@ it(
     const verify = await setupForRunner(root);
     const cli = bun(root, ["--no-env-file", "run", "void", "--version"]);
     expect(cli.stdout.trim()).toBe(app.devDependencies.void);
+    const discovery = JSON.parse(oru(web, "commands", "--json").stdout);
+    expect(discovery.void).toEqual({ app: "apps/web" });
+    for (const command of ["deploy", "preview"]) {
+      expect(discovery.commands).toContain(command);
+      expect(oru(web, command, "--help").log).toContain("oru " + command);
+    }
+    expect(existsSync(join(web, ".void/project.json"))).toBe(false);
     const { log } = bun(root, verify);
     expect(log).toContain("[oru] test");
     expect(log).toContain("[oru] bun run build");
@@ -261,6 +268,11 @@ it(
         verify: steps,
       });
       checkLocalTools(local);
+      for (const command of ["deploy", "preview"])
+        expect(
+          bun(root, ["--no-env-file", "run", "oru", command, "--help"], false)
+            .log,
+        ).toContain("Unknown command");
       const pass = bun(root, verify);
       const labels = steps.map((name) => "[oru] " + name);
       expect(pass.log.match(/^\[oru\] .+$/gm)).toEqual(labels);

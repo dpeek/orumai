@@ -16,11 +16,34 @@ function keys(value: unknown, known: readonly string[], label: string) {
       throw new Error(`Unknown ${label} option "${name}".`);
 }
 
+export function voidAppPaths(config: ProjectConfig) {
+  if (config?.void === undefined) return ["apps/web", "."];
+  if (config.void === false) return [];
+  keys(config.void, ["app"], "void");
+  const { app } = config.void;
+  if (
+    typeof app !== "string" ||
+    !app.trim() ||
+    app !== app.trim() ||
+    /^[-!]/.test(app) ||
+    /[\\:]/.test(app) ||
+    app.includes("\0") ||
+    isAbsolute(app) ||
+    app.split("/").includes("..")
+  )
+    throw new Error("Set void.app to a project-relative directory.");
+  return [app];
+}
+
 export function resolveCommands(
   config: ProjectConfig,
   scripts: Record<string, string>,
+  detectedApp?: string,
 ) {
-  keys(config, ["files", "scripts", "verify"], "oru.config.ts");
+  keys(config, ["files", "scripts", "verify", "void"], "oru.config.ts");
+  const paths = voidAppPaths(config);
+  const app =
+    detectedApp && paths.includes(detectedApp) ? detectedApp : undefined;
   if (config.scripts !== undefined) keys(config.scripts, checks, "scripts");
   if (config.verify !== undefined)
     keys(config.verify, ["prepend", "append"], "verify");
@@ -96,8 +119,10 @@ export function resolveCommands(
         "init",
         ...single.map((step) => step.name),
         "verify",
+        ...(app ? ["deploy", "preview"] : []),
         ...available.map(([name]) => name),
       ],
+      ...(app && { void: { app } }),
       tools: ui,
       scripts: overrides,
       verify: verify.map((step) => step.name),

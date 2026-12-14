@@ -60,6 +60,17 @@ it.each([
   { args: ["format", "--check"] },
   { args: ["commands"] },
   { args: ["commands", "--json"] },
+  {
+    args: [
+      "deploy",
+      "--platform",
+      "https://void.example.com",
+      "--project",
+      "demo",
+    ],
+  },
+  { args: ["preview", "branch-name", "--ttl", "2h", "--json"] },
+  { args: ["preview", "close", "oru-pv-branch-123456abcdef"] },
   { args: ["browser"] },
   { args: ["desktop", "--help"] },
   { args: ["browser", "fill", "@e2", "text with spaces", "--", "-i", ""] },

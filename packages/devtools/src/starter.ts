@@ -25,6 +25,7 @@ export const starter = {
 - Use Bun at the workspace root. The Void app is in apps/web and shared code is in packages/shared.
 - Run \`bun run oru commands --json\` for available commands and \`bun run oru verify\` for checks and a production build.
 - Use \`bun run dev\` and \`bun run oru browser guide\` to test the page and its API locally.
+- Verify before sharing. If available, use \`bun run oru preview <label> --json\` for a private review URL and \`bun run oru preview close <slug>\` after review. The \`bun run preview\` script serves a local build.
 - See README.md for team deployment. Keep the Void connection and credentials local.
 `,
   "oru.config.ts": `import { defineConfig } from "@orumai/devtools";

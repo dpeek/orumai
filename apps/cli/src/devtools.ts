@@ -48,6 +48,8 @@ const command = <Name extends string>(name: Name, description: string) =>
 const passthrough = (
   [
     ["init", "Create a Bun workspace or add DevTools to a project"],
+    ["deploy", "Deploy a private Void app"],
+    ["preview", "Create or manage disposable Void previews"],
     ["browser", "Run the project's agent-browser commands"],
     ["desktop", "Run the project's agent-desktop commands"],
   ] as const

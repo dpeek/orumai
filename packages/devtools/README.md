@@ -29,15 +29,61 @@ in `apps/web` and a tested library in `packages/shared`. The root pins Bun
 and one development dependency, `@orumai/devtools`. The web app owns
 its Vite and Void dependencies. Use `--no-install` to review the files first.
 
-## Run and deploy the Void app
+When developing DevTools, run `oru init my-app --local` from the source CLI
+to link that checkout as the new app's dependency. This allows testing
+unreleased commands. Use a published version for a portable project.
+
+## Run the Void app
 
 `bun run dev` serves the page and its `/api/hello` route. `oru verify` runs
 the standard checks and builds both the client and Worker. Use
 `bun run preview` to test the production build locally. Commit `bun.lock`
 and `apps/web/void.lock.json`.
 
-From the workspace root, connect to your team's platform and choose an
-unused project name. Install `cloudflared` for Cloudflare Access sign-in.
+## Deploy to a team Void platform
+
+Check `oru commands --json` for `deploy` and `preview`. Both use your app's
+Void CLI. Use a platform with Cloudflare Access protection enabled by
+default and install `cloudflared` for sign-in. Verify first, then choose
+a private preview or a persistent deployment.
+
+```sh
+oru verify
+oru preview feature-name --platform https://your-platform.example.com --ttl 24h
+```
+
+Each preview creates a separate private project for the page and API.
+Use `oru preview list` to check the projects recorded in `~/.oru/previews`
+for this platform. Run `oru preview close <slug>` after review to delete
+a preview and its data. The default lifetime is 24 hours. Set `--ttl`
+to a whole number from `1h` through `168h`. Creating another preview or
+running `oru preview clean` removes expired projects. For regular cleanup,
+schedule the command separately on the same machine and account.
+Cleanup uses your current Void login. If that session expires, reconnect
+from a terminal and retry. Previews build in a temporary copy of your app,
+excluding local environment files and its deployment link. Shared workspace
+dependencies are resolved from the checkout.
+
+For a permanent project, choose an unused slug to create an app. An
+existing slug can update a live app. After the first deployment the
+project stays linked. Use `oru deploy` for later releases and a separate
+checkout for a different permanent target.
+
+```sh
+oru deploy --project my-project --platform https://your-platform.example.com
+```
+
+All deployment and preview commands accept `--json` for automation. You
+can use `VOID_API_URL` or the app's saved connection in place of
+`--platform`. If you supply multiple destinations, they must match.
+The CLI checks project protection and the signed-out redirect before
+sending app code and again after deployment. Keep credentials out of
+config and Git.
+
+### Using the Void CLI directly
+
+If the installed DevTools version lacks the deployment commands, use
+the starter scripts from the workspace root.
 
 ```sh
 bun run void connect --platform void
@@ -83,6 +129,11 @@ to invoke the local executable directly.
 | `oru lint`                            | Run Oxlint and fail on warnings                                                 |
 | `oru test`                            | Run Bun tests                                                                   |
 | `oru verify`                          | Check formatting, types, lint and tests in order, stopping at the first failure |
+| `oru deploy [--project slug]`         | Deploy a Void app to a persistent project                                       |
+| `oru preview [label] [--ttl 24h]`     | Create a private Void preview with its own project and expiry                   |
+| `oru preview list`                    | List previews recorded locally for the platform                                 |
+| `oru preview close <slug>`            | Remove one preview and its data                                                 |
+| `oru preview clean`                   | Remove expired previews                                                         |
 
 ## Customise a project
 
@@ -107,6 +158,12 @@ export default defineConfig({
 - `verify.prepend` and `verify.append` accept ordered lists of root scripts.
   Select checks that leave tracked files unchanged. Avoid scripts that call
   back into the command they replace.
+- `void` controls deployment discovery. DevTools looks for `void` in
+  `dependencies` or `devDependencies` in `apps/web/package.json`, then in
+  the root package. Set `void: { app: "apps/docs" }` to select a different
+  app, `void: { app: "." }` for the root or `void: false` to disable it.
+  When enabled, `oru commands --json` includes `void.app` and the two
+  commands. Verification never deploys the app automatically.
 
 Command discovery loads the project config. Keep it free of side effects and
 stdout logging so agents can parse the JSON output.

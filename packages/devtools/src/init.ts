@@ -5,13 +5,14 @@ import {
   readdirSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 import { starter, webScripts } from "./starter.ts";
 import { readManifest } from "./project.ts";
 import { name, version } from "../package.json";
 
-const usage = "oru init [directory] [--no-install]";
+const usage = "oru init [directory] [--local] [--no-install]";
 const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
 
 type Manifest = {
@@ -60,6 +61,7 @@ export async function init(args: string[]) {
     allowPositionals: true,
     options: {
       "no-install": { type: "boolean" },
+      local: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -67,7 +69,8 @@ export async function init(args: string[]) {
     console.log(`Usage: ${usage}
 
 Create a Bun workspace with a Void web app or add DevTools to an existing package.json.
-Defaults to the current directory. Use --no-install to skip bun install.`);
+Defaults to the current directory. Use --no-install to skip bun install.
+Use --local to link your DevTools checkout for local development.`);
     return;
   }
   if (positionals.length > 1) throw new Error("Usage: " + usage);
@@ -81,6 +84,15 @@ Defaults to the current directory. Use --no-install to skip bun install.`);
   pkg.scripts["orumai:setup"] ??= "bun --no-env-file install --frozen-lockfile";
   pkg.scripts["orumai:verify"] ??= "oru verify";
   pkg.devDependencies ??= {};
+  if (values.local && !pkg.devDependencies[name]) {
+    const source = resolve(fileURLToPath(new URL("../", import.meta.url)));
+    if (!existsSync(join(source, "src/cli.ts")) || source === root)
+      throw new Error(
+        "Run --local from a DevTools checkout into a separate project.",
+      );
+    pkg.devDependencies[name] =
+      "link:" + relative(root, source).split(sep).join("/");
+  }
   pkg.devDependencies[name] ??= version;
   const after = json(pkg);
   if (before !== after)
