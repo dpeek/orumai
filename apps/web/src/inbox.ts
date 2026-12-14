@@ -16,6 +16,7 @@ import {
   backIcon,
   button,
   buttonClassName,
+  Dialog,
   DropdownMenu,
   ellipsisIcon,
   ellipsisIconPaths,
@@ -27,10 +28,10 @@ import {
   mailIconPaths,
   marker,
   nativeSelect,
+  navigationDrawer,
   navigationLinks,
   noiseIconPath,
   outlineIcon,
-  Sheet,
   Popover,
   spinner,
   timestamp,
@@ -222,7 +223,7 @@ export const Model = Schema.Struct({
   folder: MailboxView,
   layout: WorkspaceLayout,
   filters: Filters.Model,
-  folderSheet: Sheet.Model,
+  folderSheet: Dialog.Model,
   conversationMenu: DropdownMenu.Model,
   messageMenu: DropdownMenu.Model,
   rowActions: ItemActionMenu.Model,
@@ -312,7 +313,7 @@ export const initial: Model = {
   folder: "inbox",
   layout: { wide: false, split: false },
   filters: Filters.initial,
-  folderSheet: Sheet.init({ id: "mail-folders" }),
+  folderSheet: Dialog.init({ id: "mail-folders" }),
   conversationMenu: DropdownMenu.init({ id: "mail-conversation-actions" }),
   messageMenu: DropdownMenu.init({ id: "mail-message-actions" }),
   rowActions,
@@ -376,7 +377,7 @@ export const Message = defineMessageUnion({
   },
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  GotFolderSheetMessage: { message: Sheet.Message },
+  GotFolderSheetMessage: { message: Dialog.Message },
   GotFiltersMessage: { message: Filters.Message },
   RetriedList: {},
   RefreshedUnread: {},
@@ -636,10 +637,10 @@ const foldQuickReply = Update.foldChild({
 });
 
 export const closeFolderSheet = () =>
-  Message.GotFolderSheetMessage({ message: Sheet.Message.RequestedClose() });
+  Message.GotFolderSheetMessage({ message: Dialog.Message.RequestedClose() });
 
 const foldFolderSheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.folderSheet),
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: (message) => Message.GotFolderSheetMessage({ message }),
@@ -4540,9 +4541,13 @@ const inboxView = (
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: "Mail folders",
+                    attributes: [
+                      h.Id(`${model.folderSheet.id}-button`),
+                      h.AriaExpanded(model.folderSheet.isOpen),
+                    ],
                     dialogId: model.folderSheet.id,
                     onClick: Message.GotFolderSheetMessage({
-                      message: Sheet.Message.RequestedOpen(),
+                      message: Dialog.Message.RequestedOpen(),
                     }),
                     children: [mailIcon(h, "M4 6h16M4 12h16M4 18h16")],
                   },
@@ -4627,9 +4632,10 @@ const inboxView = (
         ? { detail: entryView(model, model.selected, h) }
         : {}),
       hasSelection: model.selected !== null,
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
           model: model.folderSheet,
+          triggerId: `${model.folderSheet.id}-button`,
           title: "Mail folders",
           content: folderNavigation(model, mailboxes, h),
           toParentMessage: (message) =>

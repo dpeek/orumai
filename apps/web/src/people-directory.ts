@@ -2,15 +2,16 @@ import {
   alert,
   buildingIconPaths,
   button,
+  Dialog,
   editIconPaths,
   empty,
   item,
   ItemActionMenu,
   itemGroup,
+  navigationDrawer,
   navigationLinks,
   outlineIcon,
   peopleIconPaths,
-  Sheet,
   spinner,
   trashIconPaths,
 } from "@orumai/ui";
@@ -348,6 +349,7 @@ export const view = Submodel.defineView<
   ScreenSwitcherInputs & { section: ContactKind; isOwner: boolean }
 >((directory, { section, screenSwitcher, isOwner }, h) => {
   const { selected, folderSheet, layout } = directory;
+  const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(directory.layout);
   const listVisible = isDirectoryListVisible(directory);
   const person = directory.records?.find(({ id }) => id === selected);
@@ -358,7 +360,7 @@ export const view = Submodel.defineView<
     listVisible ? sectionLabels[currentSection].toLowerCase() : "the profile",
     h,
   );
-  const toFolderSheetMessage = (message: typeof Sheet.Message.Type) =>
+  const toFolderSheetMessage = (message: typeof Dialog.Message.Type) =>
     Message.GotFolderSheetMessage({ message });
   return workspace(
     {
@@ -392,9 +394,13 @@ export const view = Submodel.defineView<
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: "Contact folders",
+                    attributes: [
+                      h.Id(drawerTriggerId),
+                      h.AriaExpanded(folderSheet.isOpen),
+                    ],
                     dialogId: folderSheet.id,
                     onClick: toFolderSheetMessage(
-                      Sheet.Message.RequestedOpen(),
+                      Dialog.Message.RequestedOpen(),
                     ),
                     children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                   },
@@ -444,9 +450,10 @@ export const view = Submodel.defineView<
           }
         : {}),
       hasSelection: selected !== null,
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
           model: folderSheet,
+          triggerId: drawerTriggerId,
           title: "Contact folders",
           content: directoryNavigation(currentSection, h),
           toParentMessage: toFolderSheetMessage,

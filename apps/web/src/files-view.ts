@@ -12,9 +12,9 @@ import {
   filesIconPaths,
   input,
   ItemActionMenu,
+  navigationDrawer,
   navigationLinks,
   outlineIcon,
-  Sheet,
   textarea,
   timestamp,
   trashIconPaths,
@@ -1244,6 +1244,7 @@ export const view = Submodel.defineView(function filesView(
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const { category, categorySheet } = model;
+  const drawerTriggerId = `${categorySheet.id}-button`;
   const { label } = fileCategories[category];
   const operation = model.request?.operation._tag;
   const loadStatus = !model.index && !model.error ? "Loading files…" : null;
@@ -1281,9 +1282,13 @@ export const view = Submodel.defineView(function filesView(
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: fileNavigationLabel,
+                    attributes: [
+                      h.Id(drawerTriggerId),
+                      h.AriaExpanded(categorySheet.isOpen),
+                    ],
                     dialogId: categorySheet.id,
                     onClick: toCategorySheetMessage(
-                      Sheet.Message.RequestedOpen(),
+                      Dialog.Message.RequestedOpen(),
                     ),
                     children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                   },
@@ -1338,9 +1343,10 @@ export const view = Submodel.defineView(function filesView(
         content: fileNavigation(category, h),
       },
       hasSelection: model.selectedId !== null,
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
           model: categorySheet,
+          triggerId: drawerTriggerId,
           title: fileNavigationLabel,
           content: fileNavigation(category, h),
           toParentMessage: toCategorySheetMessage,

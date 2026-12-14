@@ -3,7 +3,7 @@ import { Duration, Option } from "effect";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Dialog: Sheet, Popover } = await import(
+  const { Popover } = await import(
     import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
   );
   const rowMenu =
@@ -25,7 +25,6 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
-    Sheet,
     Popover,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };

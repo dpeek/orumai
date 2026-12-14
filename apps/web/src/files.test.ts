@@ -3,16 +3,12 @@ import { vi } from "vitest";
 
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Dialog: Sheet } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
   const menu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   return {
     Dialog,
     DropdownMenu:
       await import("../../../packages/ui/src/dropdown-menu-state.ts"),
-    Sheet,
     ItemActionMenu: {
       ...menu,
       create: () => ({ update: menu.createUpdate() }),

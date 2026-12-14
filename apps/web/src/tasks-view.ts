@@ -14,11 +14,11 @@ import {
   DropdownMenu,
   empty,
   linkIconPaths,
+  navigationDrawer,
   navigationLinks,
   sidebarGroup,
   userCheckIconPaths,
   outlineIcon,
-  Sheet,
   skeleton,
   spinnerIcon,
   taskIconPaths,
@@ -1205,6 +1205,7 @@ export const view = Submodel.defineView(function tasksView(
   const { screenSwitcher } = viewInputs;
   const tags = sortedTags(model);
   const { selectedId, folderSheet, list, savedViews } = model;
+  const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
   const project = selectedProject(model);
@@ -1271,9 +1272,13 @@ export const view = Submodel.defineView(function tasksView(
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: "Task navigation",
+                    attributes: [
+                      h.Id(drawerTriggerId),
+                      h.AriaExpanded(folderSheet.isOpen),
+                    ],
                     dialogId: folderSheet.id,
                     onClick: toFolderSheetMessage(
-                      Sheet.Message.RequestedOpen(),
+                      Dialog.Message.RequestedOpen(),
                     ),
                     children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                   },
@@ -1355,9 +1360,10 @@ export const view = Submodel.defineView(function tasksView(
               ),
             }
           : {}),
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
           model: folderSheet,
+          triggerId: drawerTriggerId,
           title: "Task navigation",
           content: taskNavigation(model, "sheet", h),
           toParentMessage: toFolderSheetMessage,

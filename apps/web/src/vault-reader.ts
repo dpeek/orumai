@@ -871,17 +871,10 @@ class VaultReader extends HTMLElement {
 
   #afterClosingFilters(run: () => void) {
     const workspace = this.#workspace;
-    const dialog = workspace?.filters.closest("dialog");
-    if (workspace && dialog?.open) {
-      dialog.addEventListener(
-        "close",
-        () => {
-          if (this.#workspace === workspace) run();
-        },
-        { once: true },
-      );
-      workspace.header.closeFilters();
-    } else run();
+    if (!workspace) return;
+    workspace.header.afterClosingFilters(() => {
+      if (this.#workspace === workspace) run();
+    });
   }
 
   #showPanel(

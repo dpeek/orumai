@@ -3109,15 +3109,12 @@ export const view = Submodel.defineView(function calendarView(
       hasSelection: false,
       sheet: navigationDrawer(
         {
-          id: model.folderSheet.id,
+          model: model.folderSheet,
           triggerId: calendarDrawerId,
-          open: model.folderSheet.isOpen,
           title: "Calendars",
           headerActions: [addCalendarButton(model, "sheet", h)],
           content: calendarNavigation(model, "sheet", h),
-          onDismiss: closeFolderSheet,
-          onClosed: () => toFolderSheet(Dialog.Message.CompletedCloseDialog()),
-          onUnmount: () => toFolderSheet(Dialog.Message.Unmounted()),
+          toParentMessage: toFolderSheet,
         },
         h,
       ),

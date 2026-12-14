@@ -19,6 +19,7 @@ import {
   linkIconPaths,
   mailIconPaths,
   nativeSelect,
+  navigationDrawer,
   outlineIcon,
   peopleIconPaths,
   plusIcon,
@@ -29,7 +30,6 @@ import {
   registerCheckbox,
   registerCombobox,
   registerPopover,
-  Sheet,
   sidebarGroup,
   spinner,
   taskIconPaths,
@@ -215,7 +215,7 @@ const Model = Schema.Struct({
   accountSettings: AccountSettings.Model,
   invitationSettings: InvitationSettings.Model,
   userSettings: UserSettings.Model,
-  settingsSheet: Sheet.Model,
+  settingsSheet: Dialog.Model,
   tagSettings: TagSettings.Model,
   teamSettings: TeamSettings.Model,
   pausedNames: Schema.NullOr(
@@ -301,7 +301,7 @@ const Message = defineMessageUnion({
   GotAccountSettingsMessage: { message: AccountSettings.Message },
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
   GotUserSettingsMessage: { message: UserSettings.Message },
-  GotSettingsSheetMessage: { message: Sheet.Message },
+  GotSettingsSheetMessage: { message: Dialog.Message },
   GotPushSettingsMessage: { message: PushSettings.Message },
   GotMailSettingsMessage: { message: MailSettings.Message },
   LoadedSharedMailboxes: {
@@ -426,10 +426,10 @@ const foldAccountDialog = Update.foldChild({
     ),
   foldOutMessage: () => (model) => ({ model }),
 });
-const toSettingsSheetMessage = (message: typeof Sheet.Message.Type) =>
+const toSettingsSheetMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotSettingsSheetMessage({ message });
 const foldSettingsSheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.settingsSheet),
   write: (model, settingsSheet) => ({ ...model, settingsSheet }),
   toParentMessage: toSettingsSheetMessage,
@@ -1363,7 +1363,7 @@ const SignOut = Command.define("SignOut", {
 const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
   if (model.page === "home") return { model };
   if (model.page === "settings")
-    return foldSettingsSheet(model, Sheet.Message.RequestedClose());
+    return foldSettingsSheet(model, Dialog.Message.RequestedClose());
   if (model.page === "calendar")
     return foldCalendar(model, Calendar.closeFolderSheet());
   if (model.page === "tasks") return foldTasks(model, Tasks.closeFolderSheet());
@@ -2167,7 +2167,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     accountSettings: AccountSettings.initial,
     invitationSettings: InvitationSettings.initial,
     userSettings: UserSettings.initial,
-    settingsSheet: Sheet.init({ id: settingsSheetId }),
+    settingsSheet: Dialog.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
     teamSettings: TeamSettings.initial,
     pausedNames: null,
@@ -2518,7 +2518,7 @@ const update = (
         settingsSection: model.settingsSection,
         settingsTeamId: model.settingsTeamId,
         settingsUserId: model.settingsUserId,
-        settingsSheet: Sheet.init({ id: settingsSheetId }),
+        settingsSheet: Dialog.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
         teamSettings: { ...TeamSettings.initial, names: restored?.teams ?? {} },
         pausedNames: null,
@@ -3579,9 +3579,13 @@ const settingsView = (
                     variant: "ghost",
                     size: "icon-sm",
                     ariaLabel: "Settings sections",
+                    attributes: [
+                      h.Id(`${model.settingsSheet.id}-button`),
+                      h.AriaExpanded(model.settingsSheet.isOpen),
+                    ],
                     dialogId: model.settingsSheet.id,
                     onClick: toSettingsSheetMessage(
-                      Sheet.Message.RequestedOpen(),
+                      Dialog.Message.RequestedOpen(),
                     ),
                     children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
                   },
@@ -3669,9 +3673,10 @@ const settingsView = (
             toParentMessage: toUserSettingsMessage,
           })
         : undefined,
-      sheet: Sheet.sheet(
+      sheet: navigationDrawer(
         {
           model: model.settingsSheet,
+          triggerId: `${model.settingsSheet.id}-button`,
           title: "Settings sections",
           content: navigation,
           toParentMessage: toSettingsSheetMessage,

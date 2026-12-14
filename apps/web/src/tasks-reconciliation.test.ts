@@ -17,9 +17,6 @@ import * as Tasks from "./tasks.ts";
 vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Dialog: Sheet } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
   const rowMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   const dropdown =
@@ -35,7 +32,6 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
-    Sheet,
     Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });

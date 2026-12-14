@@ -1,4 +1,4 @@
-import { DropdownMenu, ItemActionMenu, Sheet } from "@orumai/ui";
+import { Dialog, DropdownMenu, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -149,7 +149,7 @@ export const Model = Schema.Struct({
   relatedTo: Schema.NullOr(ItemId),
   relationMembers: Schema.NullOr(RelationMembers),
   actions: ItemActionMenu.Model,
-  categorySheet: Sheet.Model,
+  categorySheet: Dialog.Model,
   filterMenu: DropdownMenu.Model,
   collectionView: CollectionView.Model,
   tagPicker: Schema.NullOr(TagPicker),
@@ -192,7 +192,7 @@ export const initial: Model = {
   relatedTo: null,
   relationMembers: null,
   actions: closedActions,
-  categorySheet: Sheet.init({ id: "file-categories" }),
+  categorySheet: Dialog.init({ id: "file-categories" }),
   filterMenu,
   collectionView: CollectionView.initial,
   tagPicker: null,
@@ -246,7 +246,7 @@ export const Message = defineMessageUnion({
   Unmounted: {},
   ActivatedFileAction: {},
   PickedFile: { selected: Schema.Boolean },
-  GotCategorySheetMessage: { message: Sheet.Message },
+  GotCategorySheetMessage: { message: Dialog.Message },
   ChangedFilterMenu: { open: Schema.Boolean },
   GotCollectionView: { message: CollectionView.Message },
   SelectedTagFilter: { value: Schema.NullOr(ItemId) },
@@ -787,14 +787,14 @@ const openFile = (file: StoredFile, category: FileCategory) =>
     category: matchesFileCategory(file, category) ? category : "all",
   });
 
-export const toCategorySheetMessage = (message: typeof Sheet.Message.Type) =>
+export const toCategorySheetMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotCategorySheetMessage({ message });
 
 export const closeCategorySheet = () =>
-  toCategorySheetMessage(Sheet.Message.RequestedClose());
+  toCategorySheetMessage(Dialog.Message.RequestedClose());
 
 const foldCategorySheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.categorySheet),
   write: (model, categorySheet) => ({ ...model, categorySheet }),
   toParentMessage: toCategorySheetMessage,

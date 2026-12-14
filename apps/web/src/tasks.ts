@@ -1,4 +1,4 @@
-import { DropdownMenu, Sheet } from "@orumai/ui";
+import { Dialog, DropdownMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -129,7 +129,7 @@ export const Model = Schema.Struct({
   writeVersions: Schema.Struct({ tasks: WriteVersions, tags: WriteVersions }),
   index: Schema.NullOr(TaskSnapshot),
   layout: WorkspaceLayout,
-  folderSheet: Sheet.Model,
+  folderSheet: Dialog.Model,
   list: TaskList,
   viewId: Schema.NullOr(ItemId),
   savedViews: Views.Model,
@@ -210,7 +210,7 @@ export const initial: Model = {
   writeVersions: emptyWriteVersions,
   index: null,
   layout: { wide: false, split: false },
-  folderSheet: Sheet.init({ id: "task-views" }),
+  folderSheet: Dialog.init({ id: "task-views" }),
   list: defaultTaskList,
   viewId: null,
   savedViews: Views.initial,
@@ -248,7 +248,7 @@ export const Message = defineMessageUnion({
   Opened: { ...TaskRoute.fields, refresh: Schema.Boolean },
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
-  GotFolderSheetMessage: { message: Sheet.Message },
+  GotFolderSheetMessage: { message: Dialog.Message },
   GotAttachmentsMessage: { message: Attachments.Message },
   FocusUpdated: {},
   Retried: {},
@@ -405,7 +405,7 @@ const applySavedViews = Update.foldChild({
       const result =
         (outcome._tag === "Created" || outcome._tag === "Deleted") &&
         model.folderSheet.isOpen
-          ? foldFolderSheet(model, Sheet.Message.RequestedClose())
+          ? foldFolderSheet(model, Dialog.Message.RequestedClose())
           : { model };
       return { ...result, outMessage: OutMessage.ViewOutcome({ outcome }) };
     },
@@ -435,13 +435,13 @@ const foldAttachments = Update.foldChild({
   }),
 });
 
-export const toFolderSheetMessage = (message: typeof Sheet.Message.Type) =>
+export const toFolderSheetMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotFolderSheetMessage({ message });
 export const closeFolderSheet = () =>
-  toFolderSheetMessage(Sheet.Message.RequestedClose());
+  toFolderSheetMessage(Dialog.Message.RequestedClose());
 
 const foldFolderSheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.folderSheet),
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: toFolderSheetMessage,

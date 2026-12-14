@@ -6,6 +6,7 @@ import { Drawer } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { Message as DialogMessage, type Model } from "./dialog-state.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { PlaceLayerContent } from "./layer-content.ts";
 import { controls } from "./tokens.stylex.ts";
@@ -209,41 +210,54 @@ export const registerNavigationDrawer = () => {
   }).pipe(Layer.launch, Effect.runFork);
 };
 
-export const navigationDrawer = <Message>(
-  props: Omit<typeof Config.Type, "hasHeaderActions"> & {
+export const navigationDrawer = <ParentMessage>(
+  {
+    model: { id, isOpen },
+    triggerId,
+    title,
+    content,
+    headerActions,
+    toParentMessage,
+  }: {
+    model: typeof Model.Type;
+    triggerId: string;
+    title: string;
     content: Html;
     headerActions?: ReadonlyArray<Html>;
-    onDismiss: () => Message;
-    onClosed?: () => Message;
-    onUnmount?: () => Message;
+    toParentMessage: (message: typeof DialogMessage.Type) => ParentMessage;
   },
-  h: HtmlBuilder<Message>,
+  h: HtmlBuilder<ParentMessage>,
 ): Html => {
   const view = element.withMessage(h);
-  const { content, headerActions, onDismiss, onClosed, onUnmount, ...config } =
-    props;
   return h.div(
     [
-      h.Key(config.id),
-      ...(config.open && onUnmount ? [h.OnUnmount(onUnmount())] : []),
+      h.Key(id),
+      ...(isOpen
+        ? [h.OnUnmount(toParentMessage(DialogMessage.Unmounted()))]
+        : []),
     ],
     [
       h.div(
         [h.Hidden(true)],
         [
-          h.div([h.Id(bodyId(config.id))], [content]),
+          h.div([h.Id(bodyId(id))], [content]),
           ...(headerActions?.length
-            ? [h.div([h.Id(actionsId(config.id))], [...headerActions])]
+            ? [h.div([h.Id(actionsId(id))], [...headerActions])]
             : []),
         ],
       ),
       view([
         view.Config({
-          ...config,
+          id,
+          triggerId,
+          title,
+          open: isOpen,
           hasHeaderActions: (headerActions?.length ?? 0) > 0,
         }),
-        view.OnDismissed(() => onDismiss()),
-        ...(onClosed ? [view.OnClosed(() => onClosed())] : []),
+        view.OnDismissed(() => toParentMessage(DialogMessage.RequestedClose())),
+        view.OnClosed(() =>
+          toParentMessage(DialogMessage.CompletedCloseDialog()),
+        ),
       ]),
     ],
   );

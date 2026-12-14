@@ -1,13 +1,14 @@
 import {
   backIcon,
   button,
+  Dialog,
   DropdownMenu,
+  navigationDrawer,
   outlineIcon,
   plusIconPaths,
-  Sheet,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Port, Runtime, Subscription, Update } from "foldkit";
+import { Command, Port, Render, Runtime, Subscription, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
@@ -41,7 +42,8 @@ type HeaderState = typeof HeaderState.Type;
 const Model = Schema.Struct({
   state: HeaderState,
   menu: DropdownMenu.Model,
-  filters: Sheet.Model,
+  filters: Dialog.Model,
+  filtersClosing: Schema.Boolean,
   switcherOpen: Schema.Boolean,
   drawer: Schema.Boolean,
 });
@@ -49,7 +51,7 @@ type Model = typeof Model.Type;
 const Message = defineMessageUnion({
   Changed: { state: HeaderState },
   Menu: { message: DropdownMenu.Message },
-  Filters: { message: Sheet.Message },
+  Filters: { message: Dialog.Message },
   ChangedSwitcherOpen: { open: Schema.Boolean },
   ChangedViewport: { drawer: Schema.Boolean },
   Back: {},
@@ -68,18 +70,19 @@ const ports = {
     newItem: Port.outbound(ItemType),
     back: Port.outbound(Schema.Null),
     toggleSplitView: Port.outbound(Schema.Null),
+    filtersClosed: Port.outbound(Schema.Null),
   },
 };
 const toMenu = (message: typeof DropdownMenu.Message.Type) =>
   Message.Menu({ message });
-const toFilters = (message: typeof Sheet.Message.Type) =>
+const toFilters = (message: typeof Dialog.Message.Type) =>
   Message.Filters({ message });
 const subscriptions = Subscription.make<Model, Message>()(() => ({
   header: Port.subscriptionEntry(ports.inbound.header, (state) =>
     Message.Changed({ state }),
   ),
   closeFilters: Port.subscriptionEntry(ports.inbound.closeFilters, () =>
-    toFilters(Sheet.Message.RequestedClose()),
+    toFilters(Dialog.Message.RequestedClose()),
   ),
   viewport: Port.subscriptionEntry(ports.inbound.viewport, (drawer) =>
     Message.ChangedViewport({ drawer }),
@@ -108,6 +111,14 @@ const ToggleSplitView = Command.define("ToggleVaultSplitView", {
       Effect.as(Message.Completed()),
     ),
 });
+const FiltersClosed = Command.define("VaultFiltersClosed", {
+  messages: [Message.Completed],
+  execute: Render.afterCommit.pipe(
+    Effect.andThen(Port.emit(ports.outbound.filtersClosed, null)),
+    Effect.as(Message.Completed()),
+  ),
+});
+const filterTriggerId = "vault-filters-button";
 const newItemMenu = DropdownMenu.create<`${ItemType}`>();
 const foldMenu = Update.foldChild({
   update: newItemMenu.update,
@@ -124,7 +135,7 @@ const foldMenu = Update.foldChild({
     },
 });
 const foldFilters = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.filters),
   write: (model, filters) => ({ ...model, filters }),
   toParentMessage: toFilters,
@@ -137,7 +148,24 @@ const update = (
   Message.match(message, {
     Changed: ({ state }) => ({ model: { ...model, state } }),
     Menu: ({ message }) => foldMenu(model, message),
-    Filters: ({ message }) => foldFilters(model, message),
+    Filters: ({ message }) =>
+      Dialog.Message.match(message, {
+        RequestedOpen: () =>
+          model.filtersClosing ? { model } : foldFilters(model, message),
+        RequestedClose: () =>
+          model.filters.isOpen
+            ? foldFilters({ ...model, filtersClosing: true }, message)
+            : { model },
+        CompletedCloseDialog: () =>
+          model.filtersClosing
+            ? {
+                model: { ...model, filtersClosing: false },
+                commands: [FiltersClosed()],
+              }
+            : { model },
+        Unmounted: () =>
+          foldFilters({ ...model, filtersClosing: false }, message),
+      }),
     ChangedSwitcherOpen: ({ open }) => ({
       model: { ...model, switcherOpen: open },
     }),
@@ -170,7 +198,7 @@ export const mountVaultWorkspaceHeader = (
       ).pipe(Effect.as(Message.Completed())),
   });
   const view = (
-    { state, menu, filters, switcherOpen, drawer }: Model,
+    { state, menu, filters, filtersClosing, switcherOpen, drawer }: Model,
     h: HtmlBuilder<Message>,
   ) => {
     const screenSwitcher: ScreenSwitcherSlot = (placement) =>
@@ -220,8 +248,12 @@ export const mountVaultWorkspaceHeader = (
                             size: "icon-sm",
                             ariaLabel: "Filters",
                             dialogId: filters.id,
+                            attributes: [
+                              h.Id(filterTriggerId),
+                              h.AriaExpanded(filters.isOpen),
+                            ],
                             disabled: state.busy,
-                            onClick: toFilters(Sheet.Message.RequestedOpen()),
+                            onClick: toFilters(Dialog.Message.RequestedOpen()),
                             children: [
                               outlineIcon(h, ["M4 7h16M7 12h10m-7 5h4"]),
                             ],
@@ -268,11 +300,16 @@ export const mountVaultWorkspaceHeader = (
         split
           ? screenHeader({ pane: "detail", endControls: [back] }, h)
           : h.empty,
-        Sheet.sheet(
+        navigationDrawer(
           {
             model: filters,
+            triggerId: filterTriggerId,
             title: "Vault filters",
-            content: h.div([h.OnMount(MountFilters())], []),
+            // Keep the live navigation in the drawer until its exit transition ends.
+            content:
+              filters.isOpen || filtersClosing
+                ? h.div([h.OnMount(MountFilters())], [])
+                : h.empty,
             toParentMessage: toFilters,
           },
           h,
@@ -298,7 +335,8 @@ export const mountVaultWorkspaceHeader = (
             busy: false,
           },
           menu: DropdownMenu.init({ id: "vault-new-item" }),
-          filters: Sheet.init({ id: "vault-filters" }),
+          filters: Dialog.init({ id: "vault-filters" }),
+          filtersClosing: false,
           switcherOpen: false,
           drawer: matchMedia(workspaceDrawerMedia).matches,
         },
@@ -310,6 +348,12 @@ export const mountVaultWorkspaceHeader = (
   handle.ports.newItem.subscribe(handlers.newItem);
   handle.ports.back.subscribe(handlers.back);
   handle.ports.toggleSplitView.subscribe(handlers.toggleSplitView);
+  let afterFiltersClose: (() => void) | undefined;
+  handle.ports.filtersClosed.subscribe(() => {
+    const run = afterFiltersClose;
+    afterFiltersClose = undefined;
+    run?.();
+  });
   const media = matchMedia(workspaceDrawerMedia);
   const splitMedia = matchMedia(workspaceSplitMedia);
   const closeFilters = () => handle.ports.closeFilters.send(null);
@@ -323,8 +367,14 @@ export const mountVaultWorkspaceHeader = (
   splitMedia.addEventListener("change", updateWidth);
   return {
     update: (state: HeaderState) => handle.ports.header.send(state),
-    closeFilters,
+    afterClosingFilters: (run: () => void) => {
+      if (!sidebar.contains(navigation)) {
+        afterFiltersClose = run;
+        closeFilters();
+      } else run();
+    },
     dispose: () => {
+      afterFiltersClose = undefined;
       media.removeEventListener("change", updateViewport);
       splitMedia.removeEventListener("change", updateWidth);
       handle.dispose();

@@ -9,7 +9,6 @@ import {
   ItemActionMenu,
   nativeSelect,
   outlineIcon,
-  Sheet,
   trashIconPaths,
   uploadIconPaths,
 } from "@orumai/ui";
@@ -117,7 +116,7 @@ export const Model = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   directory: Schema.Struct({
     layout: WorkspaceLayout,
-    folderSheet: Sheet.Model,
+    folderSheet: Dialog.Model,
     selected: ContactsRoute.fields.id,
     records: Schema.NullOr(PeopleList.fields.people),
     actions: ItemActionMenu.Model,
@@ -160,7 +159,7 @@ export const initial: Model = {
   error: null,
   directory: {
     layout: { wide: false, split: false },
-    folderSheet: Sheet.init({ id: "contact-folders" }),
+    folderSheet: Dialog.init({ id: "contact-folders" }),
     selected: null,
     records: null,
     actions: closedActions,
@@ -184,7 +183,7 @@ export const init = (): Model => ({
 });
 
 export const Message = defineMessageUnion({
-  GotFolderSheetMessage: { message: Sheet.Message },
+  GotFolderSheetMessage: { message: Dialog.Message },
   GotDialogMessage: { message: Dialog.Message },
   RequestedSelf: {},
   LeftSelfEditor: {},
@@ -249,10 +248,10 @@ export const OutMessage = defineMessageUnion({
 export type OutMessage = typeof OutMessage.Type;
 
 export const closeFolderSheet = () =>
-  Message.GotFolderSheetMessage({ message: Sheet.Message.RequestedClose() });
+  Message.GotFolderSheetMessage({ message: Dialog.Message.RequestedClose() });
 
 const foldFolderSheet = Update.foldChild({
-  update: Sheet.update,
+  update: Dialog.update,
   read: (model: Model) => Option.some(model.directory.folderSheet),
   write: (model, folderSheet) => ({
     ...model,
