@@ -144,14 +144,17 @@ export class TaskQueue {
 
   async next() {
     if (!this.project) return;
-    const projectId = this.project.id;
+    const candidates = {
+      projectId: this.project.id,
+      status: "not-started",
+      unblockedOnly: true,
+      limit: 1,
+    };
     const tag = await this.findReadyTag();
     if (tag) {
       const { tasks } = await this.read(McpTaskPage, "list_tasks", {
-        status: "not-started",
-        projectId,
+        ...candidates,
         tagId: tag.id,
-        limit: 1,
       });
       const first = tasks[0];
       if (first)
@@ -159,10 +162,8 @@ export class TaskQueue {
     }
 
     const { tasks } = await this.read(McpTaskPage, "list_tasks", {
-      status: "not-started",
-      projectId,
+      ...candidates,
       assignee: "oru",
-      limit: 1,
     });
     const first = tasks[0];
     if (first) return { id: first.id, source: "assignment" as const };

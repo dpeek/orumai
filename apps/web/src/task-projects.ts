@@ -2,18 +2,39 @@ import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
+import { instanceOwnerId } from "./auth-contract.ts";
+import { chatConversationPath } from "./chat-contract.ts";
+import { runnerRepositoryName } from "./project-chat-contract.ts";
+import { refreshItems } from "./item-replica.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   Project,
+  projectDescriptionLimit,
   ProjectFields,
   Projects,
   taskProjectsApi,
 } from "./task-projects-contract.ts";
 import { tasksAccountHeader } from "./tasks-contract.ts";
 
+export const projectLinks = (
+  { id, repositoryUrl }: Project,
+  accountId: string | null,
+) => ({
+  repository: /^https?:\/\//u.test(repositoryUrl) ? repositoryUrl : null,
+  chat:
+    accountId === instanceOwnerId && runnerRepositoryName(repositoryUrl)
+      ? chatConversationPath(id)
+      : null,
+});
+
 export const Surface = Schema.Literals(["sidebar", "sheet", "chat"]);
 export type Surface = typeof Surface.Type;
-const Field = Schema.Literals(["name", "repositoryUrl", "baseBranch"]);
+const Field = Schema.Literals([
+  "name",
+  "description",
+  "repositoryUrl",
+  "baseBranch",
+]);
 export type Field = typeof Field.Type;
 const Fields = Schema.Record(Field, Schema.String);
 const Errors = Schema.Record(Field, Schema.NullOr(Schema.String));
@@ -26,11 +47,13 @@ const Form = Schema.Struct({
 });
 const noErrors: typeof Errors.Type = {
   name: null,
+  description: null,
   repositoryUrl: null,
   baseBranch: null,
 };
 const fieldErrors = {
   name: "Enter a project name.",
+  description: `Use ${projectDescriptionLimit.toLocaleString()} characters or fewer.`,
   repositoryUrl: "Enter a valid Git repository URL.",
   baseBranch: "Enter a valid Git branch name.",
 };
@@ -70,6 +93,7 @@ export const Message = defineMessageUnion({
   Load: { refresh: Schema.Boolean },
   Loaded: { request: ItemId, projects: Schema.NullOr(Projects) },
   OpenedCreate: {},
+  OpenedEdit: { id: ItemId },
   ChangedField: { field: Field, value: Schema.String },
   Submitted: {},
   Saved: { request: ItemId, project: Schema.NullOr(Project) },
@@ -125,6 +149,7 @@ const Save = Command.define("SaveTaskProject", {
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Project save failed");
+      refreshItems(accountId);
       return Message.Saved({
         request,
         project: Schema.decodeUnknownSync(Project)(await response.json()),
@@ -151,6 +176,7 @@ const open = (model: Model, project?: Project): Result =>
         editing: project !== undefined,
         fields: {
           name: project?.name ?? "",
+          description: project?.description ?? "",
           repositoryUrl: project?.repositoryUrl ?? "",
           baseBranch: project?.baseBranch ?? "main",
         },
@@ -160,6 +186,11 @@ const open = (model: Model, project?: Project): Result =>
     },
     Dialog.Message.RequestedOpen(),
   );
+
+const edit = (model: Model, id: string | null): Result => {
+  const project = find(model, id);
+  return project && !model.form ? open(model, project) : { model };
+};
 
 export const update = (
   model: Model,
@@ -189,15 +220,14 @@ export const update = (
         : { model },
     OpenedCreate: () =>
       model.projects && !model.form ? open(model) : { model },
+    OpenedEdit: ({ id }) => edit(model, id),
     GotMenu: ({ surface, message }) => {
       const result = menu.update(model.menus[surface], message);
       const next = {
         ...model,
         menus: { ...model.menus, [surface]: result.model },
       };
-      const project = find(next, result.outMessage?.key ?? null);
-      const opened =
-        project && !next.form ? open(next, project) : { model: next };
+      const opened = edit(next, result.outMessage?.key ?? null);
       return {
         ...opened,
         commands: [
@@ -237,6 +267,9 @@ export const update = (
       const project: Project = {
         id: form.id,
         name: form.fields.name.trim(),
+        description: form.fields.description.trim()
+          ? form.fields.description
+          : "",
         repositoryUrl: form.fields.repositoryUrl.trim(),
         baseBranch: form.fields.baseBranch.trim(),
       };

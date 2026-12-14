@@ -1,0 +1,170 @@
+import { Schema } from "effect";
+import { StoredFile } from "./files-contract.ts";
+import { ItemEdge } from "./item-relations-contract.ts";
+import { ItemId, ItemSummary, ItemTagIds, Tag } from "./items-contract.ts";
+import { SavedView } from "./saved-views-contract.ts";
+import { Task } from "./tasks-contract.ts";
+
+export const itemChangesApi = "/api/items/changes";
+export const filesVersionHeader = "x-orumai-files-version";
+export const itemsVersionHeader = "x-orumai-items-version";
+export const itemsFormatHeader = "x-orumai-items-format";
+export const itemsFormat = "4";
+export const itemsAccountHeader = "x-orumai-items-account";
+export const itemPageRecords = 256;
+export const itemPageBytes = 192 * 1024;
+
+export const itemVersionOf = (
+  response: Response,
+  header = itemsVersionHeader,
+) => {
+  const value = response.headers.get(header);
+  if (value === null || !/^\d+$/.test(value)) return null;
+  const version = Number(value);
+  return Number.isSafeInteger(version) ? version : null;
+};
+
+// File content, object keys and drafts stay with the document and upload APIs.
+// Keep the existing file version for optimistic writes and content caches.
+export const IndexedFile = Schema.Struct({
+  createdAt: StoredFile.fields.createdAt,
+  revision: StoredFile.fields.revision,
+  mediaType: StoredFile.fields.mediaType,
+  size: StoredFile.fields.size,
+  previewType: StoredFile.fields.previewType,
+  authored: StoredFile.fields.authored,
+});
+export type IndexedFile = typeof IndexedFile.Type;
+
+// The Tasks editor needs complete text for offline reads and reconciliation.
+// Attachments, claim credentials and deployment internals are never included.
+export const IndexedTask = Schema.Struct({
+  revision: Task.fields.revision,
+  createdAt: Task.fields.createdAt,
+  description: Task.fields.description,
+  status: Task.fields.status,
+  priority: Task.fields.priority,
+  dueOn: Task.fields.dueOn,
+  author: Task.fields.author,
+  assignee: Task.fields.assignee,
+  projectId: Task.fields.projectId,
+  latestRun: Task.fields.latestRun,
+});
+export type IndexedTask = typeof IndexedTask.Type;
+
+// Only account-readable fields belong here.
+export const IndexedItem = Schema.Struct({
+  ...ItemSummary.fields,
+  updatedAt: Schema.Number,
+  tagIds: ItemTagIds,
+  view: Schema.optionalKey(SavedView),
+  file: Schema.optionalKey(IndexedFile),
+  task: Schema.optionalKey(IndexedTask),
+  savedAt: Schema.optionalKey(Schema.Int),
+}).check(
+  Schema.makeFilter((item) => item.kind === "task" || item.task === undefined),
+  Schema.makeFilter((item) => item.kind === "file" || item.file === undefined),
+  Schema.makeFilter((item) =>
+    item.kind === "view"
+      ? item.view?.id === item.id &&
+        item.view.name === item.title &&
+        item.view.updatedAt === item.updatedAt
+      : item.view === undefined,
+  ),
+);
+export type IndexedItem = typeof IndexedItem.Type;
+
+export const ItemPair = Schema.Struct({ firstId: ItemId, secondId: ItemId });
+export type ItemPair = typeof ItemPair.Type;
+
+export const ItemIndex = Schema.Struct({
+  version: Schema.Natural,
+  linksComplete: Schema.optionalKey(Schema.Boolean),
+  tagsComplete: Schema.optionalKey(Schema.Boolean),
+  filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
+  tasksVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
+  items: Schema.Array(IndexedItem),
+  relations: Schema.Array(ItemPair),
+  edges: Schema.optionalKey(Schema.Array(ItemEdge)),
+});
+export type ItemIndex = typeof ItemIndex.Type;
+
+// A null counter means a coverage gap. Only a complete download at a
+// later cursor can restore trust. Undefined means no counter was supplied.
+export const mergeCollectionVersion = (
+  previous: number | null | undefined,
+  incoming: number | null | undefined,
+) => {
+  if (previous === null || incoming === null) return null;
+  if (previous === undefined) return incoming;
+  return incoming === undefined ? previous : Math.max(previous, incoming);
+};
+
+// At the same cursor, a new worker can add missing metadata, and a no-op
+// tag rename can advance both collection counters without changing an item.
+export const mergeItemCoverage = (
+  previous: ItemIndex,
+  index: ItemIndex,
+): ItemIndex => {
+  const links =
+    index.linksComplete === false && previous.linksComplete !== false;
+  const tags = index.tagsComplete === false && previous.tagsComplete !== false;
+  const filesVersion = mergeCollectionVersion(
+    previous.filesVersion,
+    index.filesVersion,
+  );
+  const tasksVersion = mergeCollectionVersion(
+    previous.tasksVersion,
+    index.tasksVersion,
+  );
+  if (
+    !links &&
+    !tags &&
+    previous.filesVersion === filesVersion &&
+    previous.tasksVersion === tasksVersion
+  )
+    return previous;
+  const backfill =
+    (previous.filesVersion === undefined && filesVersion != null) ||
+    (previous.tasksVersion === undefined && tasksVersion != null);
+  return {
+    ...previous,
+    ...(links ? { linksComplete: false } : {}),
+    ...(tags ? { tagsComplete: false } : {}),
+    ...(filesVersion !== undefined ? { filesVersion } : {}),
+    ...(tasksVersion !== undefined ? { tasksVersion } : {}),
+    ...(backfill ? { items: index.items } : {}),
+  };
+};
+
+export const ItemChange = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("item"),
+    id: ItemId,
+    value: Schema.NullOr(IndexedItem),
+  }),
+  // Only the compatibility response for older clients has catalog entries.
+  Schema.Struct({
+    kind: Schema.Literal("tag"),
+    id: ItemId,
+    value: Schema.NullOr(Tag),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("related"),
+    ...ItemPair.fields,
+    linked: Schema.Boolean,
+  }),
+  Schema.Struct({ ...ItemEdge.fields, linked: Schema.Boolean }),
+]);
+export type ItemChange = typeof ItemChange.Type;
+
+export const ItemPage = Schema.Struct({
+  version: Schema.Natural,
+  linksComplete: Schema.optionalKey(Schema.Boolean),
+  tagsComplete: Schema.optionalKey(Schema.Boolean),
+  filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
+  tasksVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
+  more: Schema.Boolean,
+  changes: Schema.Array(ItemChange).check(Schema.isMaxLength(itemPageRecords)),
+});
+export type ItemPage = typeof ItemPage.Type;

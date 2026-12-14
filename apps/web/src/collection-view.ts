@@ -1,0 +1,178 @@
+import { DropdownMenu } from "@orumai/ui";
+import { Schema } from "effect";
+import type { HtmlBuilder } from "foldkit/html";
+import { defineMessageUnion } from "foldkit/message";
+
+const Layout = Schema.Literals(["list", "table"]);
+const Sort = Schema.Literals(["default", "title", "updated"]);
+
+export const Model = Schema.Struct({
+  layout: Layout,
+  grouped: Schema.Boolean,
+  sort: Sort,
+  open: Schema.Boolean,
+  hiddenColumns: Schema.Array(Schema.String),
+});
+export type Model = typeof Model.Type;
+export const initial: Model = {
+  layout: "list",
+  grouped: false,
+  sort: "default",
+  open: false,
+  hiddenColumns: [],
+};
+
+export const visibleColumns = <Key extends string>(
+  model: Model,
+  keys: readonly Key[],
+) =>
+  keys.filter(
+    (key, index) => index === 0 || !model.hiddenColumns.includes(key),
+  );
+
+export const fromDefinition = (
+  {
+    layout,
+    grouped,
+    sort,
+    columns,
+  }: Pick<Model, "layout" | "grouped" | "sort"> & {
+    columns: readonly string[];
+  },
+  keys: readonly string[],
+): Model => ({
+  layout,
+  grouped,
+  sort,
+  open: false,
+  hiddenColumns: keys.filter((key) => !columns.includes(key)),
+});
+
+export const Message = defineMessageUnion({
+  ChangedOpen: { open: Schema.Boolean },
+  SelectedLayout: { layout: Layout },
+  SelectedSort: { sort: Sort },
+  ChangedGrouping: { grouped: Schema.Boolean },
+  ChangedColumn: { key: Schema.String, visible: Schema.Boolean },
+});
+export type Message = typeof Message.Type;
+
+export const update = (model: Model, message: Message): Model =>
+  Message.match<Model>(message, {
+    ChangedOpen: ({ open }) => ({ ...model, open }),
+    SelectedLayout: ({ layout }) => ({ ...model, layout }),
+    SelectedSort: ({ sort }) => ({ ...model, sort }),
+    ChangedGrouping: ({ grouped }) => ({ ...model, grouped }),
+    ChangedColumn: ({ key, visible }) => ({
+      ...model,
+      hiddenColumns: visible
+        ? model.hiddenColumns.filter((column) => column !== key)
+        : model.hiddenColumns.includes(key)
+          ? model.hiddenColumns
+          : [...model.hiddenColumns, key],
+    }),
+  });
+
+const icons = {
+  list: ["M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"],
+  table: [
+    "M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+    "M3 9h18M3 14h18M10 9v11",
+  ],
+};
+
+export const control = <ParentMessage>(
+  {
+    id,
+    model,
+    groupLabel,
+    sorts = [],
+    columns = [],
+    toParent,
+  }: {
+    id: string;
+    model: Model;
+    groupLabel: string;
+    sorts?: readonly { value: Model["sort"]; label: string }[];
+    columns?: readonly { key: string; label: string }[];
+    toParent: (message: Message) => ParentMessage;
+  },
+  h: HtmlBuilder<ParentMessage>,
+) =>
+  DropdownMenu.actionMenu(
+    {
+      id,
+      label: "View options",
+      open: model.open,
+      align: "end",
+      triggers: [
+        {
+          label: "View options",
+          title: "View options",
+          iconPaths: icons[model.layout],
+        },
+      ],
+      groups: [
+        { id: "layout", label: "Layout", radio: true },
+        { id: "sort", label: "Sort by", radio: true },
+        { id: "columns", label: "Columns" },
+      ],
+      items: [
+        ...Layout.literals.map((layout) => ({
+          action: layout,
+          group: "layout",
+          label: layout === "list" ? "List" : "Table",
+          iconPaths: icons[layout],
+          selection: "radio" as const,
+          checked: model.layout === layout,
+        })),
+        ...sorts.map(({ value, label }) => ({
+          action: value,
+          group: "sort",
+          label,
+          selection: "radio" as const,
+          checked: model.sort === value,
+        })),
+        ...(model.layout === "table"
+          ? columns.map(({ key, label }) => ({
+              action: `column/${key}`,
+              group: "columns",
+              label,
+              selection: "checkbox" as const,
+              closeOnClick: false,
+              checked: !model.hiddenColumns.includes(key),
+            }))
+          : []),
+        {
+          action: "group",
+          label: groupLabel,
+          selection: "checkbox",
+          separatorBefore: true,
+          checked: model.grouped,
+        },
+      ],
+      onOpenChange: (event) =>
+        toParent(Message.ChangedOpen({ open: event._tag === "Opened" })),
+      onPick: (action, checked) => {
+        if (action.startsWith("column/")) {
+          const key = action.slice("column/".length);
+          return toParent(
+            Message.ChangedColumn({
+              key,
+              visible: checked ?? model.hiddenColumns.includes(key),
+            }),
+          );
+        }
+        return toParent(
+          action === "group"
+            ? Message.ChangedGrouping({ grouped: checked ?? !model.grouped })
+            : Schema.is(Layout)(action)
+              ? Message.SelectedLayout({ layout: action })
+              : Message.SelectedSort({
+                  sort: Schema.decodeUnknownSync(Sort)(action),
+                }),
+        );
+      },
+    },
+    h,
+  );

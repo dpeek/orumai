@@ -2,6 +2,26 @@ import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { ByteSize, Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  itemDependencyApi,
+  itemRelationApi,
+  itemRelationsApi,
+  itemRelationsChanged,
+  taskDependenciesChanged,
+} from "../item-relations-contract.ts";
+import {
+  filesVersionHeader,
+  itemChangesApi,
+  itemsAccountHeader,
+  itemsFormat,
+  itemsFormatHeader,
+  itemsVersionHeader,
+} from "../item-sync-contract.ts";
+import {
+  SavedViewWrite,
+  savedViewsApi,
+  viewsChanged,
+} from "../saved-views-contract.ts";
+import {
   ItemId,
   Tag,
   tagApi,
@@ -34,9 +54,14 @@ import {
   TaskUpdate,
 } from "../tasks-contract.ts";
 import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
-import { Project, taskProjectsApi } from "../task-projects-contract.ts";
+import {
+  Project,
+  projectsChanged,
+  taskProjectsApi,
+} from "../task-projects-contract.ts";
 import { TaskPageRequest, tasksPageApi } from "../tasks-sync-contract.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
+import { writeSavedView } from "./saved-views-store.ts";
 import {
   createTaskProject,
   listTaskProjects,
@@ -45,6 +70,12 @@ import {
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
+import {
+  listItemRelations,
+  setItemRelation,
+  setTaskDependency,
+} from "./item-relations-store.ts";
+import { readItemPage } from "./item-sync.ts";
 import { createTag, removeTag, renameTag, tagCatalog } from "./items-store.ts";
 import {
   activeTaskRunLeases,
@@ -103,9 +134,11 @@ export const tasksRoutes = (
       const auth = yield* AppAuth;
       const { subjectId } = yield* auth.requireSession;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const expectedAccount = request.headers[tasksAccountHeader];
-      if (expectedAccount !== undefined && expectedAccount !== subjectId)
-        return yield* jsonError(403, "Request not allowed");
+      for (const header of [itemsAccountHeader, tasksAccountHeader]) {
+        const expected = request.headers[header];
+        if (expected !== undefined && expected !== subjectId)
+          return yield* jsonError(403, "Request not allowed");
+      }
       return yield* handler(subjectId);
     });
   const handle = <E, R>(
@@ -127,6 +160,17 @@ export const tasksRoutes = (
   const attachmentsPath = taskAttachmentsApi(":taskId");
   const tagPath = tagApi(":id");
   const tagsUnavailable = "Tags are unavailable. Try again.";
+  const tagResponse = (
+    version: number | null,
+    response: HttpServerResponse.HttpServerResponse,
+  ) =>
+    version === null
+      ? response
+      : HttpServerResponse.setHeader(
+          response,
+          itemsVersionHeader,
+          String(version),
+        );
   const attachmentPath = taskAttachmentApi(":taskId", ":attachmentId");
   const attachmentRoute = <E, R>(
     method: "GET" | "POST" | "DELETE",
@@ -153,6 +197,57 @@ export const tasksRoutes = (
     );
   };
 
+  const relationRoute = (
+    method: "GET" | "PUT" | "DELETE",
+    kind: "related" | "dependency" = "related",
+  ) => {
+    const dependency = kind === "dependency";
+    const write = dependency ? setTaskDependency : setItemRelation;
+    const path = dependency ? itemDependencyApi : itemRelationApi;
+    const access = authenticated((account) =>
+      Effect.gen(function* () {
+        const { id, targetId } = yield* HttpRouter.params;
+        if (!isId(id)) return yield* jsonError(404, "Item not found.");
+        if (method === "GET") {
+          const related = yield* Effect.tryPromise(() =>
+            listItemRelations(db, account, id),
+          );
+          return yield* related
+            ? json(related)
+            : jsonError(404, "Item not found.");
+        }
+        if (!isId(targetId)) return yield* jsonError(404, "Item not found.");
+        if (id === targetId)
+          return yield* jsonError(400, "Choose a different item.");
+        const changed = yield* Effect.tryPromise(() =>
+          write(db, account, id, targetId, method === "PUT"),
+        );
+        if (changed === null) return yield* jsonError(404, "Item not found.");
+        if (changed === "cycle")
+          return yield* jsonError(409, "This dependency would create a cycle.");
+        if (changed)
+          notifyItemChange(
+            account,
+            dependency ? taskDependenciesChanged : itemRelationsChanged,
+          );
+        return HttpServerResponse.empty({
+          status: 204,
+          headers: privateHeaders,
+        });
+      }),
+    );
+    return HttpRouter.add(
+      method,
+      method === "GET" ? itemRelationsApi(":id") : path(":id", ":targetId"),
+      handle(
+        method === "GET" ? access : http.protect(access),
+        dependency
+          ? "Task dependencies are unavailable. Try again."
+          : "Related items are unavailable. Try again.",
+      ),
+    );
+  };
+
   const writeProject = (method: "POST" | "PUT") =>
     HttpRouter.add(
       method,
@@ -165,14 +260,17 @@ export const tasksRoutes = (
               if (input._tag === "None")
                 return yield* jsonError(400, "Check the project details.");
               const now = yield* Clock.currentTimeMillis;
-              const project = yield* Effect.tryPromise(() =>
+              const { project, changed } = yield* Effect.tryPromise(() =>
                 method === "POST"
                   ? createTaskProject(db, account, input.value, now)
                   : updateTaskProject(db, account, input.value),
               );
-              return yield* project
-                ? json(project, method === "POST" ? 201 : 200)
-                : jsonError(404, "Project not found.");
+              if (!project)
+                return yield* method === "POST"
+                  ? jsonError(409, "Project ID is already in use.")
+                  : jsonError(404, "Project not found.");
+              if (changed) notifyItemChange(account, projectsChanged);
+              return yield* json(project, method === "POST" ? 201 : 200);
             }),
           ),
         ),
@@ -181,6 +279,79 @@ export const tasksRoutes = (
     );
 
   return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      itemChangesApi,
+      handle(
+        authenticated((account) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (request.headers[itemsAccountHeader] !== account)
+              return yield* jsonError(403, "Request not allowed");
+            const { after = "0" } = yield* HttpServerRequest.ParsedSearchParams;
+            if (
+              typeof after !== "string" ||
+              !/^\d+$/u.test(after) ||
+              !Number.isSafeInteger(Number(after))
+            )
+              return yield* jsonError(400, "Invalid item cursor.");
+            const format = request.headers[itemsFormatHeader] ?? "";
+            const page = yield* Effect.tryPromise(() =>
+              readItemPage(db, account, Number(after), format),
+            );
+            return yield* HttpServerResponse.json(page, {
+              headers:
+                format === itemsFormat
+                  ? { ...privateHeaders, [itemsFormatHeader]: itemsFormat }
+                  : privateHeaders,
+            });
+          }),
+        ),
+        "Items are unavailable. Try again.",
+      ),
+    ),
+    relationRoute("GET"),
+    relationRoute("PUT"),
+    relationRoute("DELETE"),
+    relationRoute("PUT", "dependency"),
+    relationRoute("DELETE", "dependency"),
+    HttpRouter.add(
+      "POST",
+      savedViewsApi,
+      handle(
+        http.protect(
+          authenticated((account) =>
+            Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              if (request.headers[itemsAccountHeader] !== account)
+                return yield* jsonError(403, "Request not allowed");
+              const input = yield* readInput(SavedViewWrite);
+              if (Option.isNone(input))
+                return yield* jsonError(400, "Check the saved view details.");
+              const now = yield* Clock.currentTimeMillis;
+              const result = yield* Effect.tryPromise(() =>
+                writeSavedView(db, account, input.value, now),
+              );
+              if (result === null)
+                return yield* jsonError(404, "Saved view not found.");
+              if (result === "conflict")
+                return yield* jsonError(
+                  409,
+                  "The saved view changed. Try again.",
+                );
+              notifyItemChange(account, viewsChanged);
+              return result === "deleted"
+                ? HttpServerResponse.empty({
+                    status: 204,
+                    headers: privateHeaders,
+                  })
+                : yield* json(result);
+            }),
+          ),
+        ),
+        "Saved views are unavailable. Try again.",
+      ),
+    ),
     HttpRouter.add(
       "GET",
       taskProjectsApi,
@@ -246,6 +417,7 @@ export const tasksRoutes = (
               const view = yield* Effect.tryPromise(() =>
                 writeTaskView(db, account, input.value, now),
               );
+              if (view) notifyItemChange(account, viewsChanged);
               return yield* view
                 ? json(view)
                 : jsonError(404, "Task view not found.");
@@ -542,7 +714,14 @@ export const tasksRoutes = (
               );
               if (!created) return yield* jsonError(400, "Enter a tag name.");
               if (created.changed) notifyItemChange(account, tagsChanged);
-              return yield* json(created.tag, 200, created.version);
+              return tagResponse(
+                created.itemVersion,
+                HttpServerResponse.setHeader(
+                  yield* json(created.tag, 200, created.version),
+                  filesVersionHeader,
+                  String(created.filesVersion),
+                ),
+              );
             }),
           ),
         ),
@@ -561,19 +740,19 @@ export const tasksRoutes = (
               const input = yield* readInput(TagCreate);
               if (input._tag === "None")
                 return yield* jsonError(400, "Enter a tag name.");
-              const tag = yield* Effect.tryPromise(() =>
+              const renamed = yield* Effect.tryPromise(() =>
                 renameTag(db, account, id, input.value.name),
               );
-              if (tag === "invalid")
+              if (renamed === "invalid")
                 return yield* jsonError(400, "Enter a tag name.");
-              if (tag === "conflict")
+              if (renamed === "conflict")
                 return yield* jsonError(
                   409,
                   "A tag with this name already exists.",
                 );
-              if (!tag) return yield* jsonError(404, "Tag not found.");
+              if (!renamed) return yield* jsonError(404, "Tag not found.");
               notifyItemChange(account, tagsChanged);
-              return yield* json(tag);
+              return tagResponse(renamed.itemVersion, yield* json(renamed.tag));
             }),
           ),
         ),
@@ -594,10 +773,13 @@ export const tasksRoutes = (
               );
               if (!removed) return yield* jsonError(404, "Tag not found.");
               notifyItemChange(account, tagsChanged);
-              return HttpServerResponse.empty({
-                status: 204,
-                headers: privateHeaders,
-              });
+              return tagResponse(
+                removed.itemVersion,
+                HttpServerResponse.empty({
+                  status: 204,
+                  headers: privateHeaders,
+                }),
+              );
             }),
           ),
         ),

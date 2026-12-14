@@ -5,7 +5,7 @@ import { ItemId, Tag, tagNameKey } from "./items-contract.ts";
 import { compareBinary, diffById, mergeById } from "./replica-records.ts";
 
 export const filesSyncPath = `${filesApi}/sync`;
-export const filesAccountHeader = "x-orumai-files-account";
+export { filesAccountHeader } from "./files-contract.ts";
 type Index = typeof FileIndex.Type;
 
 const FileIndexChange = Schema.Struct({

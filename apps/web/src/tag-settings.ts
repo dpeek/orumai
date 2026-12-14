@@ -20,6 +20,17 @@ import { Effect, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
 import type { Attribute, ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { refreshItems } from "./item-replica.ts";
+import {
+  type ItemIndex,
+  itemsAccountHeader,
+  itemVersionOf,
+} from "./item-sync-contract.ts";
+import {
+  compareTags,
+  itemTagCatalog,
+  itemTagCatalogComplete,
+} from "./item-tag-catalog.ts";
 import {
   ItemId,
   normalizeTagName,
@@ -28,10 +39,16 @@ import {
   TagName,
   tagNameKey,
   tagNameLimit,
+  tagPath,
   tagsApi,
 } from "./items-contract.ts";
 
 const Tags = Schema.Array(Tag);
+const ConfirmedEdit = Schema.Struct({
+  id: ItemId,
+  name: Schema.NullOr(TagName),
+  itemVersion: Schema.NullOr(Schema.Natural),
+});
 const Operation = Schema.Union([
   Schema.TaggedStruct("Load", {}),
   Schema.TaggedStruct("Create", { name: TagName }),
@@ -52,7 +69,8 @@ const menu = ItemActionMenu.create<DialogAction["_tag"]>();
 const rowTriggerId = (id: string) => ItemActionMenu.triggerId(menuId, id);
 
 export const Model = Schema.Struct({
-  tags: Schema.NullOr(Tags),
+  fallback: Schema.NullOr(Tags),
+  pending: Schema.Array(ConfirmedEdit),
   name: Schema.String,
   menu: ItemActionMenu.Model,
   actionOpen: Schema.Boolean,
@@ -65,7 +83,8 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
-  tags: null,
+  fallback: null,
+  pending: [],
   name: "",
   menu: ItemActionMenu.init(menuId),
   actionOpen: false,
@@ -79,6 +98,7 @@ export const initial: Model = {
 export const Message = defineMessageUnion({
   Requested: {},
   Left: {},
+  Source: {},
   ChangedName: { name: Schema.String },
   SubmittedCreate: {},
   GotMenu: { message: ItemActionMenu.Message },
@@ -87,8 +107,12 @@ export const Message = defineMessageUnion({
   DismissedAction: {},
   ClosedAction: {},
   Loaded: { request: ItemId, tags: Tags },
-  Saved: { request: ItemId, tag: Tag },
-  Deleted: { request: ItemId },
+  Saved: {
+    request: ItemId,
+    tag: Tag,
+    itemVersion: Schema.NullOr(Schema.Natural),
+  },
+  Deleted: { request: ItemId, itemVersion: Schema.NullOr(Schema.Natural) },
   Failed: { request: ItemId, error: Schema.String },
   SessionExpired: { request: ItemId },
   Focused: {},
@@ -123,8 +147,9 @@ const closeAction = (
   model: { ...model, actionOpen: false, deleteFocusId },
 });
 
+const loadError = "Could not load tags. Try again.";
 const Request = Command.define("RequestTagSettings", {
-  args: { request: ItemId, operation: Operation },
+  args: { accountId: Schema.String, request: ItemId, operation: Operation },
   messages: [
     Message.Loaded,
     Message.Saved,
@@ -132,7 +157,7 @@ const Request = Command.define("RequestTagSettings", {
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ request, operation }) => {
+  execute: ({ accountId, request, operation }) => {
     const failed = Message.Failed({
       request,
       error: "Could not save the tag. Try again.",
@@ -149,27 +174,30 @@ const Request = Command.define("RequestTagSettings", {
             Rename: "PUT",
             Delete: "DELETE",
           }[operation._tag],
-          ...(operation._tag === "Load"
-            ? {}
-            : {
-                headers: {
-                  "x-effect-auth-csrf": "1",
-                  ...("name" in operation
-                    ? { "content-type": "application/json" }
-                    : {}),
-                },
-              }),
+          headers: {
+            [itemsAccountHeader]: accountId,
+            ...(operation._tag === "Load" ? {} : { "x-effect-auth-csrf": "1" }),
+            ...("name" in operation
+              ? { "content-type": "application/json" }
+              : {}),
+          },
           ...("name" in operation
             ? { body: JSON.stringify({ name: operation.name }) }
             : {}),
         },
       );
-      if (response.status === 401) return Message.SessionExpired({ request });
+      if (response.status === 401 || response.status === 403)
+        return Message.SessionExpired({ request });
+      if (operation._tag !== "Load" && (response.ok || response.status === 404))
+        refreshItems(accountId);
       if (
         operation._tag === "Delete" &&
         (response.ok || response.status === 404)
       )
-        return Message.Deleted({ request });
+        return Message.Deleted({
+          request,
+          itemVersion: itemVersionOf(response),
+        });
       if (operation._tag === "Rename" && response.status === 409)
         return Message.Failed({
           request,
@@ -187,14 +215,18 @@ const Request = Command.define("RequestTagSettings", {
             request,
             tags: Schema.decodeUnknownSync(Tags)(body),
           })
-        : Message.Saved({ request, tag: Schema.decodeUnknownSync(Tag)(body) });
+        : Message.Saved({
+            request,
+            itemVersion: itemVersionOf(response),
+            tag: Schema.decodeUnknownSync(Tag)(body),
+          });
     }).pipe(
       Effect.orElseSucceed(() => {
         switch (operation._tag) {
           case "Load":
             return Message.Failed({
               request,
-              error: "Could not load tags. Try again.",
+              error: loadError,
             });
           case "Delete":
             return Message.Failed({
@@ -209,16 +241,90 @@ const Request = Command.define("RequestTagSettings", {
   },
 });
 
-const start = (model: Model, operation: Operation): Result => {
+type Source = {
+  accountId: string;
+  index: ItemIndex | null;
+  visible: boolean;
+  failed: boolean;
+};
+
+const isPending = (edit: typeof ConfirmedEdit.Type, index: ItemIndex) => {
+  if (edit.itemVersion !== null) return edit.itemVersion > index.version;
+  // A legacy worker provides no cursor. Wait for the item to agree.
+  const tag = index.items.find(
+    ({ kind, id }) => kind === "tag" && id === edit.id,
+  );
+  return (tag?.title ?? null) !== edit.name;
+};
+
+export const tagsFor = (model: Model, index: ItemIndex | null) => {
+  const tags =
+    model.fallback ??
+    (index && itemTagCatalogComplete(index) ? itemTagCatalog(index) : null);
+  if (!tags || !model.pending.length) return tags;
+  const byId = new Map(tags.map((tag) => [tag.id, tag]));
+  for (const edit of model.pending) {
+    if (!model.fallback && index && !isPending(edit, index)) continue;
+    if (edit.name === null) byId.delete(edit.id);
+    else byId.set(edit.id, { id: edit.id, name: edit.name });
+  }
+  return [...byId.values()].sort(compareTags);
+};
+
+const start = (
+  model: Model,
+  accountId: string,
+  operation: Operation,
+): Result => {
   if (model.request) return { model };
   const id = crypto.randomUUID();
   return {
     model: { ...model, request: { id, operation }, error: null, status: "" },
-    commands: [Request({ request: id, operation })],
+    commands: [Request({ accountId, request: id, operation })],
   };
 };
 
-const save = (model: Model, inputName: string, id?: string): Result => {
+const receive = (
+  model: Model,
+  { failed, index, accountId }: Source,
+): Result => {
+  if (failed || (index && !itemTagCatalogComplete(index)))
+    return start(model, accountId, { _tag: "Load" });
+  if (!index) return { model };
+  const loading = model.request?.operation._tag === "Load";
+  return {
+    model: {
+      ...model,
+      fallback: null,
+      request: loading ? null : model.request,
+      error: loading || model.error === loadError ? null : model.error,
+      pending: model.pending.filter((edit) => isPending(edit, index)),
+    },
+  };
+};
+
+const confirm = (
+  model: Model,
+  index: ItemIndex | null,
+  edit: typeof ConfirmedEdit.Type,
+) => {
+  const pending = model.pending.filter(({ id }) => id !== edit.id);
+  if (
+    model.fallback ||
+    !index ||
+    !itemTagCatalogComplete(index) ||
+    isPending(edit, index)
+  )
+    pending.push(edit);
+  return pending;
+};
+
+const save = (
+  model: Model,
+  source: Source,
+  inputName: string,
+  id?: string,
+): Result => {
   const name = normalizeTagName(inputName);
   if (!Schema.is(TagName)(name))
     return {
@@ -230,7 +336,7 @@ const save = (model: Model, inputName: string, id?: string): Result => {
       },
     };
   if (
-    model.tags?.some(
+    tagsFor(model, source.index)?.some(
       (tag) => tag.id !== id && tagNameKey(tag.name) === tagNameKey(name),
     )
   )
@@ -239,6 +345,7 @@ const save = (model: Model, inputName: string, id?: string): Result => {
     };
   return start(
     model,
+    source.accountId,
     id ? { _tag: "Rename", id, name } : { _tag: "Create", name },
   );
 };
@@ -246,25 +353,28 @@ const save = (model: Model, inputName: string, id?: string): Result => {
 export const update = (
   model: Model,
   message: Message,
-  visible: boolean,
+  source: Source,
 ): Result => {
+  const { visible, index } = source;
   if ("request" in message && message.request !== model.request?.id)
     return { model };
-  return Message.match<Result>(message, {
+  const result = Message.match<Result>(message, {
     Requested: () =>
       model.request
         ? { model }
-        : start(
+        : receive(
             {
               ...model,
-              tags: null,
               menu: ItemActionMenu.init(menuId),
               action: null,
               actionOpen: false,
               deleteFocusId: null,
+              error: null,
+              status: "",
             },
-            { _tag: "Load" },
+            source,
           ),
+    Source: () => receive(model, source),
     Left: () => ({
       model: {
         ...model,
@@ -277,12 +387,12 @@ export const update = (
       model: { ...model, name, error: null, status: "" },
     }),
     SubmittedCreate: () =>
-      model.request || model.action || !model.tags
+      model.request || model.action || !tagsFor(model, index)
         ? { model }
-        : save(model, model.name),
+        : save(model, source, model.name),
     GotMenu: ({ message }) => {
       if (!("key" in message)) return { model };
-      const tag = model.tags?.find(({ id }) => id === message.key);
+      const tag = tagsFor(model, index)?.find(({ id }) => id === message.key);
       if (!tag) return { model };
       const result = menu.update(model.menu, message);
       const next = { ...model, menu: result.model };
@@ -326,8 +436,8 @@ export const update = (
       const { action } = model;
       if (!action || !model.actionOpen || model.request) return { model };
       return action._tag === "Rename"
-        ? save(model, action.name, action.tag.id)
-        : start(model, { _tag: "Delete", id: action.tag.id });
+        ? save(model, source, action.name, action.tag.id)
+        : start(model, source.accountId, { _tag: "Delete", id: action.tag.id });
     },
     DismissedAction: () =>
       model.actionOpen && !model.request ? closeAction(model) : { model },
@@ -343,30 +453,33 @@ export const update = (
           : {}),
       };
     },
-    Loaded: ({ tags }) => ({ model: { ...model, tags, request: null } }),
-    Saved: ({ tag }) => {
+    Loaded: ({ tags }) => ({
+      model: { ...model, fallback: tags, pending: [], request: null },
+    }),
+    Saved: ({ tag, itemVersion }) => {
       const renamed = model.request?.operation._tag === "Rename";
       const next = {
         ...model,
-        tags: [
-          ...(model.tags ?? []).filter(({ id }) => id !== tag.id),
-          tag,
-        ].sort((a, b) => tagNameKey(a.name).localeCompare(tagNameKey(b.name))),
+        pending: confirm(model, index, { ...tag, itemVersion }),
         request: null,
         name: renamed ? model.name : "",
         status: renamed ? `Tag renamed to ${tag.name}.` : `${tag.name} added.`,
       };
       return renamed && next.actionOpen ? closeAction(next) : { model: next };
     },
-    Deleted: () => {
+    Deleted: ({ itemVersion }) => {
       const operation = model.request?.operation;
       if (operation?._tag !== "Delete") return { model };
-      const tags = model.tags ?? [];
-      const index = tags.findIndex(({ id }) => id === operation.id);
-      const neighbor = tags[index + 1] ?? tags[index - 1];
+      const tags = tagsFor(model, index) ?? [];
+      const position = tags.findIndex(({ id }) => id === operation.id);
+      const neighbor = tags[position + 1] ?? tags[position - 1];
       const next = {
         ...model,
-        tags: tags.filter(({ id }) => id !== operation.id),
+        pending: confirm(model, index, {
+          id: operation.id,
+          name: null,
+          itemVersion,
+        }),
         menu: ItemActionMenu.init(menuId),
         request: null,
         status: "Tag deleted.",
@@ -388,6 +501,23 @@ export const update = (
     SessionExpired: () => ({ model, outMessage: OutMessage.SessionExpired() }),
     Focused: () => ({ model }),
   });
+  // A write occupies the request slot, so a gap discovered while saving
+  // must be handled here. Recheck unversioned writes from older workers too.
+  if (
+    visible &&
+    (message._tag === "Saved" || message._tag === "Deleted") &&
+    (message.itemVersion === null ||
+      source.failed ||
+      !index ||
+      !itemTagCatalogComplete(index))
+  ) {
+    const loading = start(result.model, source.accountId, { _tag: "Load" });
+    return {
+      model: { ...loading.model, status: result.model.status },
+      commands: [...(result.commands ?? []), ...(loading.commands ?? [])],
+    };
+  }
+  return result;
 };
 
 const tagNameField = (
@@ -504,19 +634,23 @@ const renameDialog = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
-const tagList = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.tags === null)
-    return model.request
+const tagList = (
+  model: Model,
+  tags: readonly Tag[] | null,
+  h: HtmlBuilder<Message>,
+) => {
+  if (tags === null)
+    return !model.error
       ? h.div([h.Class("settings-loading")], [spinner("Loading tags…", h)])
       : h.empty;
-  if (!model.tags.length)
-    return h.p([h.Class("account-hint")], ["No tags yet."]);
+  if (!tags.length) return h.p([h.Class("account-hint")], ["No tags yet."]);
   return itemGroup(
-    model.tags.map(({ id, name }) =>
+    tags.map(({ id, name }) =>
       item(
         {
           key: id,
           title: name,
+          href: tagPath(id),
           action: menu.view(
             {
               model: model.menu,
@@ -549,8 +683,13 @@ const tagList = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
-  const unavailable = model.request !== null || model.tags === null;
+export const view = Submodel.defineView<
+  Model,
+  Message,
+  { index: ItemIndex | null }
+>((model, { index }, h) => {
+  const tags = tagsFor(model, index);
+  const unavailable = model.request !== null || tags === null;
   const creating = model.request?.operation._tag === "Create";
   return h.section(
     [h.Class("settings-section"), h.AriaLabel("Manage tags")],
@@ -582,7 +721,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
           severity: "error",
           announcement: "alert",
           action:
-            model.tags === null && model.error
+            tags === null && model.error
               ? button(
                   {
                     size: "sm",
@@ -597,7 +736,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) => {
         h,
       ),
       visuallyHiddenStatus(model.status, h),
-      tagList(model, h),
+      tagList(model, tags, h),
       renameDialog(model, h),
       deleteDialog(model, h),
     ],

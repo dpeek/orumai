@@ -64,6 +64,12 @@ import {
   StoredFile,
 } from "../files-contract.ts";
 import { homeApi, HomeFeed, projectActiveTasks } from "../home-contract.ts";
+import {
+  itemDependencyApi,
+  itemRelationsChanged,
+  taskDependenciesChanged,
+} from "../item-relations-contract.ts";
+import { itemsAccountHeader } from "../item-sync-contract.ts";
 import { Tag, tagApi, tagsApi, tagsChanged } from "../items-contract.ts";
 import {
   TaskAttachment,
@@ -2436,23 +2442,31 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
   for (const change of [
     inboxChanged,
     filesChanged,
+    itemRelationsChanged,
+    taskDependenciesChanged,
     tasksChanged,
     tagsChanged,
     leaseChange,
   ] as const)
     await publishWorkspaceChange(env.DB, clients, change, "owner");
+  await publishWorkspaceChange(
+    env.DB,
+    clients,
+    taskDependenciesChanged,
+    "other",
+  );
   expect(browserClient.send.mock.calls).toEqual([
     [inboxChanged],
     [filesChanged],
+    [itemRelationsChanged],
+    [taskDependenciesChanged],
     [tasksChanged],
     [tagsChanged],
     [JSON.stringify(leaseChange)],
   ]);
-  expect(validClient.send.mock.calls).toEqual([[tasksChanged], [tagsChanged]]);
-  expect(expiringClient.send.mock.calls).toEqual([
-    [tasksChanged],
-    [tagsChanged],
-  ]);
+  const wakes = [[taskDependenciesChanged], [tasksChanged], [tagsChanged]];
+  expect(validClient.send.mock.calls).toEqual(wakes);
+  expect(expiringClient.send.mock.calls).toEqual(wakes);
 
   sqlite.run("UPDATE cli_tokens SET expires_at = ? WHERE id = ?", [
     Date.now() - 1,
@@ -2468,12 +2482,17 @@ it("scopes runner sockets to Tasks and rechecks credentials before delivery", as
   ).toBe(204);
   expect((await connect(runner.token)).status).toBe(401);
   expect((await connect(expiring.token)).status).toBe(401);
-  await publishWorkspaceChange(env.DB, clients, tasksChanged, "owner");
+  await publishWorkspaceChange(
+    env.DB,
+    clients,
+    taskDependenciesChanged,
+    "owner",
+  );
   expect(validClient.close).toHaveBeenCalledWith(1008, "Session ended");
   expect(expiringClient.close).toHaveBeenCalledWith(1008, "Session ended");
-  expect(validClient.send).toHaveBeenCalledTimes(2);
-  expect(expiringClient.send).toHaveBeenCalledTimes(2);
-  expect(browserClient.send).toHaveBeenCalledTimes(6);
+  expect(validClient.send.mock.calls).toEqual(wakes);
+  expect(expiringClient.send.mock.calls).toEqual(wakes);
+  expect(browserClient.send).toHaveBeenCalledTimes(8);
 });
 
 it("serves received attachments privately and previews only supported media", async () => {
@@ -3419,7 +3438,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
   using sqlite = new Database(":memory:");
   const published: (string | typeof TaskRunLeaseChanged.Type)[] = [];
   const projections: (typeof TaskSnapshot.Type)[] = [];
-  const { call, request, signIn, cookies } = await setup(sqlite, {
+  const { call, request, signIn, cookies, origin } = await setup(sqlite, {
     TASKS_REPLICA: {
       getByName: (name: string) => ({
         project: async () => {
@@ -3801,6 +3820,58 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     const task = await queue.get(readyId);
     expect(task).toMatchObject({ project: primary, tags: [tag] });
     expect(task.latestRun).toBeNull();
+    const dependency = async (
+      source: string,
+      target: string,
+      method: "PUT" | "DELETE",
+    ) => {
+      const response = await request(itemDependencyApi(source, target), {
+        method,
+        headers: {
+          cookie,
+          origin,
+          [itemsAccountHeader]: "owner",
+          "x-effect-auth-csrf": "1",
+        },
+      });
+      expect(response.status).toBe(204);
+    };
+    // The chosen task can become blocked without changing its revision.
+    // The runner must still discover the independent assignment.
+    await dependency(task.id, projectless.id, "PUT");
+    expect(await queue.next()).toEqual(assignmentCandidate);
+    const tagged = async (options: object) =>
+      (
+        await mcpRequest(
+          request,
+          taskRunnerMcpPath,
+          runner.secret,
+          "tools/call",
+          {
+            name: "list_tasks",
+            arguments: {
+              status: "not-started",
+              projectId: primary.id,
+              tagId: tag.id,
+              limit: 1,
+              ...options,
+            },
+          },
+        )
+      ).result?.structuredContent;
+    expect(await tagged({})).toEqual({ tasks: [], nextOffset: null });
+    expect(await tagged({ unblockedOnly: false })).toMatchObject({
+      tasks: [{ id: task.id }],
+    });
+    expect(
+      await queue.claim(task.id, task.revision, crypto.randomUUID()),
+    ).toBeUndefined();
+    await dependency(task.id, projectless.id, "DELETE");
+    await dependency(assigned.id, task.id, "PUT");
+    expect(await queue.next()).toMatchObject({
+      id: task.id,
+      source: "ready-tag",
+    });
     const runId = crypto.randomUUID();
     const revision = await queue.claim(task.id, task.revision, runId);
     expect(revision).toBeDefined();
@@ -3813,7 +3884,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
     expect(
       await queue.claim(task.id, task.revision, crypto.randomUUID()),
     ).toBeUndefined();
-    expect(await queue.next()).toEqual(assignmentCandidate);
+    expect(await queue.next()).toBeUndefined();
 
     const read = async () =>
       Schema.decodeUnknownSync(TaskSnapshot)(
@@ -3908,6 +3979,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
       }),
     ).toBe("updated");
     const failed = await queue.get(task.id);
+    expect(await queue.next()).toBeUndefined();
     expect(failed).toMatchObject({
       status: "in-progress",
       revision,
@@ -4026,6 +4098,7 @@ it("lets a shared CLI credential access Links and manage opted-in tasks over MCP
       }),
     ).toBe("updated");
     const deployed = await queue.get(task.id);
+    expect(await queue.next()).toEqual(assignmentCandidate);
     expect(deployed.revision).not.toBe(retryRevision);
     expect(deployed).toMatchObject({
       status: "completed",

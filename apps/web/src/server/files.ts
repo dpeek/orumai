@@ -22,6 +22,7 @@ import {
 } from "../files-contract.ts";
 import { filesAccountHeader } from "../files-sync-contract.ts";
 import { ImageMediaType, invalidImage } from "../image-upload.ts";
+import { filesVersionHeader } from "../item-sync-contract.ts";
 import { ItemId } from "../items-contract.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import {
@@ -34,23 +35,30 @@ import { AppAuth, type authHttp } from "./auth.ts";
 import { detectFilePreviewType } from "../file-preview-type.ts";
 import { readImageUpload } from "./image-upload.ts";
 import {
-  createDocument,
+  createDocumentWithVersion,
   createDocumentImage,
-  createFile,
-  deleteFile,
+  createFileWithVersion,
+  deleteFileWithVersion,
   fileIndex,
   fileObjectKey,
   fileVersion,
   getFile,
   readDocument,
   readDocumentImage,
-  renameFile,
-  updateDocument,
-  updateFileTags,
+  renameFileWithVersion,
+  updateDocumentWithVersion,
+  updateFileTagsWithVersion,
 } from "./files-store.ts";
 
-const json = (value: unknown, status = 200) =>
-  HttpServerResponse.json(value, { status, headers: privateHeaders });
+const writeHeaders = (version: number) => ({
+  ...privateHeaders,
+  [filesVersionHeader]: String(version),
+});
+const json = (value: unknown, status = 200, version?: number) =>
+  HttpServerResponse.json(value, {
+    status,
+    headers: version === undefined ? privateHeaders : writeHeaders(version),
+  });
 const notFound = () => jsonError(404, "File not found.");
 const isId = Schema.is(ItemId);
 
@@ -187,8 +195,8 @@ export const filesRoutes = (
           ? declared
           : (previewType ?? "application/octet-stream");
         const now = yield* Clock.currentTimeMillis;
-        const file = yield* Effect.tryPromise(() =>
-          createFile(
+        const { value: file, version } = yield* Effect.tryPromise(() =>
+          createFileWithVersion(
             db,
             bucket,
             account,
@@ -198,7 +206,7 @@ export const filesRoutes = (
           ),
         );
         notifyItemChange(account, filesChanged);
-        return yield* json(file, 201);
+        return yield* json(file, 201, version);
       }),
     ),
     route("PUT", fileApi(":id"), (account) =>
@@ -217,16 +225,19 @@ export const filesRoutes = (
         if (input._tag === "None")
           return yield* jsonError(400, "Check the file tags.");
         const now = yield* Clock.currentTimeMillis;
-        const { file, changed } = yield* Effect.tryPromise(() =>
-          updateFileTags(db, account, id, input.value, now),
+        const {
+          value: { file, changed },
+          version,
+        } = yield* Effect.tryPromise(() =>
+          updateFileTagsWithVersion(db, account, id, input.value, now),
         );
         if (!file) return yield* notFound();
         if (changed) {
           notifyItemChange(account, filesChanged);
-          return yield* json(file);
+          return yield* json(file, 200, version);
         }
         if (file.revision !== input.value.revision)
-          return yield* json(file, 409);
+          return yield* json(file, 409, version);
         return yield* jsonError(400, "One or more tags are unavailable.");
       }),
     ),
@@ -244,14 +255,18 @@ export const filesRoutes = (
         if (input._tag === "None")
           return yield* jsonError(400, "Check the filename.");
         const now = yield* Clock.currentTimeMillis;
-        const { file, changed } = yield* Effect.tryPromise(() =>
-          renameFile(db, account, id, input.value, now),
+        const {
+          value: { file, changed },
+          version,
+        } = yield* Effect.tryPromise(() =>
+          renameFileWithVersion(db, account, id, input.value, now),
         );
         if (!file) return yield* notFound();
         if (changed) notifyItemChange(account, filesChanged);
         return yield* json(
           file,
           changed || file.revision === input.value.revision ? 200 : 409,
+          version,
         );
       }),
     ),
@@ -272,13 +287,16 @@ export const filesRoutes = (
             "Check the document title, body, and tags.",
           );
         const now = yield* Clock.currentTimeMillis;
-        const { document, changed } = yield* Effect.tryPromise(() =>
-          createDocument(db, bucket, account, input.value, now),
+        const {
+          value: { document, changed },
+          version,
+        } = yield* Effect.tryPromise(() =>
+          createDocumentWithVersion(db, bucket, account, input.value, now),
         );
         if (!document)
           return yield* jsonError(400, "One or more tags are unavailable.");
         if (changed) notifyItemChange(account, filesChanged);
-        return yield* json(document, changed ? 201 : 200);
+        return yield* json(document, changed ? 201 : 200, version);
       }),
     ),
     route("GET", fileDocumentApi(":id"), (account) =>
@@ -310,23 +328,23 @@ export const filesRoutes = (
             "Check the document title and Markdown.",
           );
         const now = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.tryPromise(() =>
-          updateDocument(db, bucket, account, id, input.value, now),
+        const receipt = yield* Effect.tryPromise(() =>
+          updateDocumentWithVersion(db, bucket, account, id, input.value, now),
         );
-        if (result === "missing") return yield* notFound();
-        if (result === "image_unavailable")
+        if (receipt.value === "missing") return yield* notFound();
+        if (receipt.value === "image_unavailable")
           return yield* jsonError(
             422,
             "An image is unavailable. Remove it and insert it again.",
           );
-        if (result === "conflict") {
-          const document = yield* Effect.tryPromise(() =>
-            readDocument(db, bucket, account, id),
-          );
-          return yield* document ? json(document, 409) : notFound();
+        if (receipt.value === "conflict") {
+          const document = yield* Effect.tryPromise(receipt.readCurrent);
+          return yield* document
+            ? json(document, 409, receipt.version)
+            : notFound();
         }
         notifyItemChange(account, filesChanged);
-        return yield* json(result);
+        return yield* json(receipt.value, 200, receipt.version);
       }),
     ),
     route("POST", fileImageApi(":id", ":imageId"), (account) =>
@@ -394,15 +412,22 @@ export const filesRoutes = (
         if (input._tag === "None")
           return yield* jsonError(400, "Check the file revision.");
         const now = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.tryPromise(() =>
-          deleteFile(db, bucket, account, id, input.value.revision, now),
+        const { value: result, version } = yield* Effect.tryPromise(() =>
+          deleteFileWithVersion(
+            db,
+            bucket,
+            account,
+            id,
+            input.value.revision,
+            now,
+          ),
         );
         if (!result) return yield* notFound();
-        if (result !== "deleted") return yield* json(result, 409);
+        if (result !== "deleted") return yield* json(result, 409, version);
         notifyItemChange(account, filesChanged);
         return HttpServerResponse.empty({
           status: 204,
-          headers: privateHeaders,
+          headers: writeHeaders(version),
         });
       }),
     ),

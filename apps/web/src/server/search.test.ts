@@ -1,27 +1,48 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
+import { linksPath } from "@orumai/core/links";
 import {
   invitationsPath,
   redeemInvitationPath,
 } from "../account-invitation-contract.ts";
 import { filesAccountHeader } from "../files-sync-contract.ts";
+import { queryItems, relatedItems, searchItemIndex } from "../item-query.ts";
+import { itemsAccountHeader, type ItemIndex } from "../item-sync-contract.ts";
+import { createTaskProject } from "./task-projects-store.ts";
+import { writeTaskView } from "./task-views-store.ts";
 import { tagsApi } from "../items-contract.ts";
 import {
   rankSearchResults,
   searchApi,
   searchExcludeFilesParam,
   searchExcludeTasksParam,
-  searchFileIndex,
   searchLimit,
-  searchTaskSnapshot,
   type SearchFilters,
   type SearchResponse,
 } from "../search-contract.ts";
 import { tasksApi, taskStatuses } from "../tasks-contract.ts";
-import { fileIndex } from "./files-store.ts";
+import { readItemPage } from "./item-sync.ts";
+import { setItemRelation } from "./item-relations-store.ts";
 import { createTag } from "./items-store.ts";
-import { createTask, taskIndex } from "./tasks-store.ts";
+import { createTask } from "./tasks-store.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
+
+const itemIndex = async (
+  db: Parameters<typeof readItemPage>[0],
+  account: string,
+): Promise<ItemIndex> => {
+  const { version, changes, more } = await readItemPage(db, account, 0);
+  expect(more).toBe(false);
+  return {
+    version,
+    items: changes.flatMap((row) =>
+      row.kind === "item" && row.value ? [row.value] : [],
+    ),
+    relations: changes.flatMap((row) =>
+      row.kind === "related" && row.linked ? [row] : [],
+    ),
+  };
+};
 
 it("searches scoped titles and the newest matching message per owned conversation", async () => {
   using sqlite = new Database(":memory:");
@@ -172,7 +193,64 @@ it("searches scoped titles and the newest matching message per owned conversatio
     { mailboxId: "work", title: "Fwd: Atlas Project" },
   ]);
   expect(all.mailIncomplete).toBe(true);
+  await setItemRelation(env.DB, "owner", doc, completed, true);
+  expect(await search(`q=atlas&relatedTo=${doc}`)).toMatchObject({
+    results: [{ id: completed }],
+    mailIncomplete: false,
+  });
+  expect(ids(await search(`q=atlas&relatedTo=${doc}`, pilot))).toEqual([]);
+  expect(ids(await search(`q=atlas&relatedTo=${pilotTask}`))).toEqual([]);
+  await setItemRelation(env.DB, "owner", doc, completed, false);
+  expect(
+    (await search("q=atlas+PROJECT&sort=title")).results.map(
+      ({ title }) => title,
+    ),
+  ).toEqual([
+    "Atlas Project canceled",
+    "Atlas Project.pdf",
+    "Fwd: Atlas Project",
+    "Project Atlas complete",
+    "Re: Atlas Project",
+  ]);
+  expect(
+    (await call(`${searchApi}?q=atlas&sort=invalid`, undefined, owner)).status,
+  ).toBe(400);
   const excludeFiles = `${searchExcludeFilesParam}=1`;
+  const excludeTasks = `${searchExcludeTasksParam}=1`;
+  expect(ids(await search("type=all"))).toEqual([]);
+  expect(
+    (await call(`${searchApi}?type=items&linkFrom=invalid`, undefined, owner))
+      .status,
+  ).toBe(400);
+  expect(ids(await search(`type=items&linkFrom=${pilotTask}`))).toEqual([]);
+  const tags = ids(await search("type=tags"));
+  expect(tags.toSorted()).toEqual([red, blue].sort());
+  expect(ids(await search("type=tags", pilot))).toEqual([]);
+  expect(ids(await search("type=items"))).toEqual([
+    ...tags,
+    doc,
+    completed,
+    filename,
+    canceled,
+  ]);
+  expect(await search("type=items&q=atlas+PROJECT")).toEqual({
+    results: all.results.filter(({ kind }) => kind !== "mail"),
+    mailIncomplete: false,
+  });
+  expect(ids(await search(`type=items&${excludeFiles}`))).toEqual([
+    ...tags,
+    completed,
+    canceled,
+  ]);
+  expect(ids(await search(`type=items&${excludeTasks}`))).toEqual([
+    ...tags,
+    doc,
+    filename,
+  ]);
+  expect(ids(await search("type=items", pilot))).toEqual([
+    pilotTask,
+    pilotFile,
+  ]);
   expect(await search(`q=atlas+PROJECT&${excludeFiles}`)).toEqual({
     ...all,
     results: all.results.filter(({ kind }) => kind !== "file"),
@@ -180,7 +258,6 @@ it("searches scoped titles and the newest matching message per owned conversatio
   expect(ids(await search(`q=atlas&type=files&${excludeFiles}`))).toEqual([
     filename,
   ]);
-  const excludeTasks = `${searchExcludeTasksParam}=1`;
   expect(await search(`q=atlas+PROJECT&${excludeTasks}`)).toEqual({
     ...all,
     results: all.results.filter(({ kind }) => kind !== "task"),
@@ -222,12 +299,12 @@ it("searches scoped titles and the newest matching message per owned conversatio
     pilotFile,
   ]);
   expect(
-    searchTaskSnapshot(await taskIndex(env.DB, accountId), {
+    searchItemIndex(await itemIndex(env.DB, accountId), {
       query: "atlas",
       type: "tasks",
       tagIds: [],
     }),
-  ).toEqual(await search("q=atlas&type=tasks", pilot));
+  ).toEqual((await search("q=atlas&type=tasks", pilot)).results);
   expect(ids(await search(`tag=${red}`, pilot))).toEqual([]);
   expect(await search("q=atlas&type=mail", pilot)).toEqual({
     results: [],
@@ -247,15 +324,51 @@ it("searches scoped titles and the newest matching message per owned conversatio
     mailIncomplete: false,
   });
 
+  const url = "https://example.org/reference?category=red";
+  const save = await call(linksPath, { url }, owner);
+  expect(save.status).toBe(201);
+  const { id: saved } = (await save.json()) as { id: string };
+  expect(ids(await search("type=links", pilot))).toEqual([]);
+  expect(ids(await search(`type=items&linkFrom=${red}&linkKind=link`))).toEqual(
+    [saved],
+  );
+  expect(ids(await search(`relatedTo=${red}`))).toEqual([]);
+  expect(await setItemRelation(env.DB, "owner", red, saved, true)).toBe(true);
+  const tagLinkIndex = await itemIndex(env.DB, "owner");
+  for (const filters of [
+    { type: "links", query: "" },
+    { type: "all", query: "red" },
+    { type: "links", query: "", relatedTo: red },
+    { type: "tags", query: "", relatedTo: saved },
+  ] as const) {
+    const { type, query } = filters;
+    const params = new URLSearchParams({ type, q: query });
+    if (filters.relatedTo) params.set("relatedTo", filters.relatedTo);
+    const remote = await search(params.toString());
+    expect(ids(remote).toSorted()).toEqual(
+      type === "all" ? [red, saved].sort() : type === "links" ? [saved] : [red],
+    );
+    expect(remote.results).toEqual(
+      searchItemIndex(tagLinkIndex, { ...filters, tagIds: [] }),
+    );
+  }
+  expect(ids(await search(`type=items&linkFrom=${red}&linkKind=link`))).toEqual(
+    [],
+  );
+  expect(ids(await search(`relatedTo=${red}`, pilot))).toEqual([]);
+  expect(ids(await search(`tag=${red}`))).toEqual([completed]);
   for (const path of [
+    `${searchApi}?type=items`,
     `${searchApi}?q=atlas&${excludeFiles}&${excludeTasks}`,
     `${searchApi}?q=atlas&type=files`,
     tagsApi,
   ]) {
-    const mismatched = await request(path, {
-      headers: { cookie: pilot, [filesAccountHeader]: "owner" },
-    });
-    expect(mismatched.status).toBe(403);
+    for (const header of [filesAccountHeader, itemsAccountHeader]) {
+      const mismatched = await request(path, {
+        headers: { cookie: pilot, [header]: "owner" },
+      });
+      expect(mismatched.status).toBe(403);
+    }
   }
 
   for (let i = 0; i < searchLimit + 2; i++)
@@ -269,20 +382,24 @@ it("searches scoped titles and the newest matching message per owned conversatio
   const bounded = await search("q=atlas");
   expect(bounded.results).toHaveLength(searchLimit);
   expect(bounded.results.at(-1)?.title).toBe("Atlas extra 2");
+  const alphabetical = await search("q=atlas&sort=title");
+  expect(alphabetical.results).toHaveLength(searchLimit);
+  expect(alphabetical.results[0]?.title).toBe("Atlas extra 0");
+  expect(
+    searchItemIndex(await itemIndex(env.DB, "owner"), {
+      type: "all",
+      query: "atlas",
+      tagIds: [],
+      sort: "title",
+    }),
+  ).toEqual(alphabetical.results);
 
-  // Give the fixture items file projections with a different creation order.
-  // Updated-time ties must use the same ID ordering in D1 and the replica.
+  // Updated-time ties use the same ID ordering in D1 and the item index.
   const tie = crypto.randomUUID();
   const unicode = crypto.randomUUID();
   addFile.run("owner", tie, "ATLAS Project revised", crypto.randomUUID(), 50);
   addFile.run("owner", unicode, "RÉSUMÉ %_ Atlas", crypto.randomUUID(), 12);
-  sqlite.exec(`
-    INSERT INTO files (account_id, item_id, media_type, size)
-    SELECT account_id, id, 'text/plain', 0 FROM items WHERE kind = 'file'
-  `);
-  sqlite.query("UPDATE items SET created_at = 9 WHERE id = ?").run(filename);
-  const ownerIndex = await fileIndex(env.DB, "owner");
-  expect(ownerIndex.files[0]).toMatchObject({ id: filename, updatedAt: 50 });
+  const ownerIndex = await itemIndex(env.DB, "owner");
   const compareFiles = async (
     filters: Pick<SearchFilters, "query" | "tagIds">,
     index = ownerIndex,
@@ -291,8 +408,8 @@ it("searches scoped titles and the newest matching message per owned conversatio
     const parameters = new URLSearchParams({ q: filters.query, type: "files" });
     for (const tagId of filters.tagIds) parameters.append("tag", tagId);
     const server = await search(parameters.toString(), cookie);
-    expect(searchFileIndex(index, { ...filters, type: "files" })).toEqual(
-      server,
+    expect(searchItemIndex(index, { ...filters, type: "files" })).toEqual(
+      server.results,
     );
     return server;
   };
@@ -316,7 +433,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
     ids(
       await compareFiles(
         { query: "Atlas", tagIds: [] },
-        await fileIndex(env.DB, accountId),
+        await itemIndex(env.DB, accountId),
         pilot,
       ),
     ),
@@ -329,35 +446,50 @@ it("searches scoped titles and the newest matching message per owned conversatio
       "UPDATE mail_index_messages SET timestamp = 50 WHERE mailbox_id = 'work'",
     )
     .run();
-  const mixedIndex = await fileIndex(env.DB, "owner");
-  const mixedTasks = await taskIndex(env.DB, "owner");
+  // Fill the first page with linked files. The picker should return the
+  // next eligible items instead of discarding the entire page after ranking.
+  for (const { id } of bounded.results) {
+    await setItemRelation(env.DB, "owner", canceled, id, true);
+  }
+  const mixedIndex = await itemIndex(env.DB, "owner");
+  const excludeIds = relatedItems(mixedIndex, canceled).map(({ id }) => id);
+  expect(excludeIds).toHaveLength(searchLimit);
+  const fetchItems = vi.fn((path: string, init: RequestInit) =>
+    request(path, { ...init, headers: { ...init.headers, cookie: owner } }),
+  );
+  vi.stubGlobal("fetch", fetchItems);
+  try {
+    for (const query of [" ", "Atlas Project", "Atlas"]) {
+      const args = {
+        accountId: "owner",
+        query,
+        sourceId: canceled,
+        excludeIds,
+        signal: new AbortController().signal,
+      };
+      fetchItems.mockClear();
+      const warm = await queryItems({ ...args, index: mixedIndex });
+      expect(fetchItems).not.toHaveBeenCalled();
+      expect(warm.map(({ id }) => id)).toContain(completed);
+      expect(warm.map(({ id }) => id)).not.toContain(canceled);
+      expect(await queryItems({ ...args, index: null })).toEqual(warm);
+      expect(fetchItems).toHaveBeenCalledOnce();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
   for (const query of ["Atlas Project", "Atlas"]) {
     const params = new URLSearchParams({ q: query });
     const combined = await search(params.toString());
     const filters = { query, type: "all", tagIds: [] } as const;
-    for (const [warmFiles, warmTasks] of [
-      [true, false],
-      [false, true],
-      [true, true],
-    ]) {
-      const remote = await search(
-        `${params}${warmFiles ? "&" + excludeFiles : ""}${warmTasks ? "&" + excludeTasks : ""}`,
-      );
-      const files = warmFiles
-        ? searchFileIndex(mixedIndex, filters).results
-        : remote.results.filter(({ kind }) => kind === "file");
-      const tasks = warmTasks
-        ? searchTaskSnapshot(mixedTasks, filters).results
-        : remote.results.filter(({ kind }) => kind === "task");
-      expect(
-        rankSearchResults([
-          ...files,
-          ...tasks,
-          ...remote.results.filter(({ kind }) => kind === "mail"),
-        ]),
-      ).toEqual(combined.results);
-      expect(remote.mailIncomplete).toBe(combined.mailIncomplete);
-    }
+    const remote = await search(`${params}&type=mail`);
+    expect(
+      rankSearchResults([
+        ...searchItemIndex(mixedIndex, filters),
+        ...remote.results,
+      ]),
+    ).toEqual(combined.results);
+    expect(remote.mailIncomplete).toBe(combined.mailIncomplete);
     if (query === "Atlas Project") {
       expect(ids(combined)).toEqual([
         canceled,
@@ -371,14 +503,179 @@ it("searches scoped titles and the newest matching message per owned conversatio
       expect(ids(combined)).toContain(canceled);
     }
   }
+
+  // Saved view names are searchable and linkable in both directions. A
+  // deleted view remains undoable but must disappear from both projections.
+  const id = crypto.randomUUID();
+  const receipt = crypto.randomUUID();
+  const write = (input: Parameters<typeof writeTaskView>[2], now: number) =>
+    writeTaskView(env.DB, "owner", input, now);
+  await write({ _tag: "Create", id }, 599);
+  await write({ _tag: "Rename", id, name: "Saved roadmap" }, 600);
+  const result = { id, title: "Saved roadmap", kind: "view" };
+  const visible = [{ ...result, timestamp: 600 }];
+  for (const params of [
+    "type=views",
+    "q=roadmap",
+    "q=roadmap&type=items",
+    `type=items&linkFrom=${completed}&q=roadmap`,
+  ])
+    expect((await search(params)).results).toEqual(visible);
+  expect((await search("type=views", pilot)).results).toEqual([]);
+  expect((await search(`type=items&linkFrom=${id}`, pilot)).results).toEqual(
+    [],
+  );
+  expect((await search("q=roadmap&type=tasks")).results).toEqual([]);
+  const snapshot = await itemIndex(env.DB, "owner");
+  expect(
+    searchItemIndex(snapshot, { type: "views", query: "", tagIds: [] }),
+  ).toEqual(visible);
+  await setItemRelation(env.DB, "owner", id, completed, true);
+  expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
+  expect((await search(`relatedTo=${completed}&type=views`)).results).toEqual(
+    visible,
+  );
+  expect(
+    (await search(`type=items&linkFrom=${completed}&q=roadmap`)).results,
+  ).toEqual([]);
+  expect(ids(await search(`type=items&linkFrom=${id}`))).not.toContain(
+    completed,
+  );
+  await write({ _tag: "Delete", id, receipt }, 601);
+  expect((await search("type=views")).results).toEqual([]);
+  expect(ids(await search(`relatedTo=${id}`))).toEqual([]);
+  expect(ids(await search(`relatedTo=${completed}&type=views`))).toEqual([]);
+  expect((await search(`type=items&linkFrom=${id}`)).results).toEqual([]);
+  expect(
+    searchItemIndex(await itemIndex(env.DB, "owner"), {
+      type: "views",
+      query: "",
+      tagIds: [],
+    }),
+  ).toEqual([]);
+  await write({ _tag: "Restore", id, receipt }, 602);
+  expect((await search("type=views")).results).toEqual([
+    { ...result, timestamp: 602 },
+  ]);
+  expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
 });
 
-it("matches Tasks replica results against SQLite across statuses, tags and the result limit", async () => {
+it("filters direct links in both directions before sorting and limiting results", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, env, signIn } = await setupWorker(sqlite);
+  const owner = cookies(await signIn(password));
+  const search = (params: string) =>
+    call(`${searchApi}?${params}`, undefined, owner);
+  const ids = async (params: string) => {
+    const response = await search(params);
+    expect(response.status).toBe(200);
+    const { results } = (await response.json()) as typeof SearchResponse.Type;
+    return results.map(({ id }) => id);
+  };
+  const item = sqlite.query(
+    "INSERT INTO items VALUES ('owner', ?, ?, ?, 'r', 1, ?)",
+  );
+  const keys = Array.from({ length: searchLimit + 2 }, () =>
+    crypto.randomUUID(),
+  ).sort();
+  const source = keys.splice(1, 1)[0]!;
+  item.run(source, "task", "Plan", 1);
+  for (const [i, id] of keys.entries()) {
+    item.run(id, "file", `Report ${String(i).padStart(3, "0")}`, i + 1);
+    await setItemRelation(env.DB, "owner", source, id, true);
+  }
+  const tag = (await createTag(env.DB, "owner", "Red"))!.tag.id;
+  sqlite.run("INSERT INTO item_tags VALUES ('owner', ?, ?)", [keys[0]!, tag]);
+  const indirect = crypto.randomUUID();
+  item.run(indirect, "file", "Another report", 999);
+  await setItemRelation(env.DB, "owner", indirect, keys[0]!, true);
+  const linked = `relatedTo=${source}`;
+  expect(await ids(linked)).toEqual(keys.toReversed().slice(0, searchLimit));
+  expect(await ids(`${linked}&sort=title`)).toEqual(keys.slice(0, searchLimit));
+  expect(await ids(`${linked}&type=files&tag=${tag}&q=report`)).toEqual([
+    keys[0],
+  ]);
+  expect(await ids(`${linked}&tag=${tag}&q=another`)).toEqual([]);
+  expect(await ids(`relatedTo=${keys[0]}&type=tasks`)).toEqual([source]);
+  expect(await ids(`relatedTo=${crypto.randomUUID()}&q=report`)).toEqual([]);
+  const snapshot = await itemIndex(env.DB, "owner");
+  for (const sort of ["recent", "title"] as const) {
+    const local = searchItemIndex(snapshot, {
+      type: "all",
+      query: "",
+      tagIds: [],
+      relatedTo: source,
+      sort,
+    });
+    expect(await ids(`${linked}&sort=${sort}`)).toEqual(
+      local.map(({ id }) => id),
+    );
+  }
+
+  const project = {
+    id: crypto.randomUUID(),
+    name: "Apollo",
+    repositoryUrl: "https://example.org/private-project-path",
+    baseBranch: "sensitive-branch",
+  };
+  await createTaskProject(env.DB, "owner", project, 1200);
+  expect(await ids("type=projects")).toEqual([project.id]);
+  expect(await ids("q=apollo")).toEqual([project.id]);
+  expect(await ids("q=private-project-path")).toEqual([]);
+  expect(await ids("q=sensitive-branch")).toEqual([]);
+  expect(
+    await setItemRelation(env.DB, "owner", project.id, keys[0]!, true),
+  ).toBe(true);
+  expect(await ids(`relatedTo=${project.id}&type=files`)).toEqual([keys[0]]);
+  expect(await ids(`relatedTo=${keys[0]}&type=projects`)).toEqual([project.id]);
+  expect(await ids(`relatedTo=${project.id}&type=tasks`)).toEqual([]);
+  const projectSnapshot = await itemIndex(env.DB, "owner");
+  expect(
+    searchItemIndex(projectSnapshot, {
+      query: "",
+      type: "files",
+      tagIds: [],
+      relatedTo: project.id,
+    }).map((row) => row.id),
+  ).toEqual([keys[0]]);
+  expect(JSON.stringify(projectSnapshot)).not.toContain(project.repositoryUrl);
+  expect(JSON.stringify(projectSnapshot)).not.toContain(project.baseBranch);
+
+  // Even an existing edge must not make a mailbox record searchable.
+  const mail = crypto.randomUUID();
+  item.run(mail, "mail-conversation", "Hidden", 999);
+  sqlite.run(
+    "INSERT INTO item_relations VALUES ('owner', ?, ?)",
+    [mail, source].sort(),
+  );
+  expect(await ids(`relatedTo=${mail}&q=plan`)).toEqual([]);
+  expect(await ids(`${linked}&q=hidden`)).toEqual([]);
+  const picker = `type=items&linkFrom=${source}`;
+  for (let i = 0; i < searchLimit; i++)
+    item.run(crypto.randomUUID(), "task", "Another report", 2000 + i);
+  expect(await ids(picker)).not.toContain(indirect);
+  expect(await ids(`${picker}&linkKind=file`)).toEqual([indirect]);
+  expect(await ids(`${picker}&linkKind=file&q=another`)).toEqual([indirect]);
+  expect(await ids(`${picker}&linkKind=project`)).toEqual([project.id]);
+  for (const params of [
+    "type=items&linkKind=file",
+    `${picker}&linkKind=mail`,
+    `${picker}&linkKind=file&linkKind=task`,
+    "relatedTo=",
+    "relatedTo=invalid",
+    `${linked}&${linked}`,
+    `${linked}&linkFrom=${source}&type=items`,
+    `${linked}&type=mail`,
+  ])
+    expect((await search(params)).status).toBe(400);
+});
+
+it("matches item index task results against SQLite across statuses, tags and the result limit", async () => {
   using sqlite = new Database(":memory:");
   const { call, cookies, env, signIn } = await setupWorker(sqlite);
   const owner = cookies(await signIn(password));
   const compare = async (
-    snapshot: Awaited<ReturnType<typeof taskIndex>>,
+    snapshot: ItemIndex,
     query: string,
     tagIds: readonly string[] = [],
   ) => {
@@ -387,12 +684,15 @@ it("matches Tasks replica results against SQLite across statuses, tags and the r
     for (const id of tagIds) params.append("tag", id);
     const response = await call(`${searchApi}?${params}`, undefined, owner);
     expect(response.status).toBe(200);
-    const local = searchTaskSnapshot(snapshot, filters);
+    const local = {
+      results: searchItemIndex(snapshot, filters),
+      mailIncomplete: false,
+    };
     expect(local).toEqual(await response.json());
     return local.results.map(({ id }) => id);
   };
 
-  expect(await compare(await taskIndex(env.DB, "owner"), "December")).toEqual(
+  expect(await compare(await itemIndex(env.DB, "owner"), "December")).toEqual(
     [],
   );
   const addTag = async (name: string) =>
@@ -418,7 +718,7 @@ it("matches Tasks replica results against SQLite across statuses, tags and the r
       i < 2 ? 1 : i === 2 ? 3 : 2,
     );
   }
-  const snapshot = await taskIndex(env.DB, "owner");
+  const snapshot = await itemIndex(env.DB, "owner");
   const tagged = ids.slice(0, 2).sort().reverse();
   expect(await compare(snapshot, "  list\tDECEMBER ", [red, blue])).toEqual(
     tagged,

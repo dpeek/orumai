@@ -20,6 +20,7 @@ vi.mock("@orumai/ui", async () => {
   };
 });
 import { type StoredFile } from "./files-contract.ts";
+import * as CollectionView from "./collection-view.ts";
 import * as Files from "./files.ts";
 
 const accountId = "fixture";
@@ -40,7 +41,7 @@ const { Message } = Files;
 const replica = (model: Files.Model, version: number, files: StoredFile[]) =>
   Files.update(
     model,
-    Message.ReplicaChanged({ accountId, index: { version, files, tags: [] } }),
+    Message.IndexChanged({ accountId, index: { version, files, tags: [] } }),
   );
 const open = () =>
   replica(
@@ -90,6 +91,138 @@ it("keeps a file deletion open while it is pending or failed and navigates after
   expect(closed.model.deletion).toBeNull();
   expect(closed).toMatchObject({
     outMessage: { _tag: "OpenList", mode: "replace" },
+  });
+});
+
+const view = (model: Files.Model, message: CollectionView.Message) =>
+  Files.update(model, Message.GotCollectionView({ message })).model;
+
+it("restores a saved file view without replacing a selection and drops deleted tags", () => {
+  const tag = { id: crypto.randomUUID(), name: "Docs" };
+  const saved = {
+    source: "files",
+    query: { category: "document", tagFilter: tag.id },
+    layout: "table",
+    sort: "updated",
+    grouped: true,
+    columns: ["name", "type"],
+  } as const;
+  const current = open();
+  const restored = Files.applyView(
+    {
+      ...current,
+      index: { ...current.index!, tags: [tag] },
+    },
+    saved,
+  );
+  expect(restored.selectedId).toBe(original.id);
+  expect(Files.definition(restored)).toEqual(saved);
+  expect(Files.applyView(current, saved).tagFilter).toBeNull();
+  expect(Files.applyView(Files.initial, saved).tagFilter).toBe(tag.id);
+  const changed = (key: string, visible: boolean) =>
+    CollectionView.Message.ChangedColumn({ key, visible });
+  const hidden = view(restored, changed("type", false));
+  expect(Files.definition(hidden).columns).toEqual(["name"]);
+  const shown = view(
+    view(hidden, changed("updated", true)),
+    changed("type", true),
+  );
+  expect(Files.definition(shown).columns).toEqual(["name", "type", "updated"]);
+});
+
+it("keeps file presentation across navigation and closes menus when the list is hidden", () => {
+  const { SelectedLayout, SelectedSort, ChangedGrouping, ChangedOpen } =
+    CollectionView.Message;
+  expect(Files.initial.collectionView).toMatchObject({
+    layout: "list",
+    sort: "default",
+    grouped: false,
+    open: false,
+  });
+  const table = view(Files.initial, SelectedLayout({ layout: "table" }));
+  const sorted = view(table, SelectedSort({ sort: "updated" }));
+  const grouped = view(sorted, ChangedGrouping({ grouped: true }));
+  const opened = view(grouped, ChangedOpen({ open: true }));
+  expect(opened.collectionView.open).toBe(true);
+  const preferences = {
+    layout: "table",
+    sort: "updated",
+    grouped: true,
+    open: false,
+    hiddenColumns: [],
+  };
+  const category = Files.update(
+    opened,
+    Message.Opened({
+      category: "document",
+      id: null,
+      refresh: false,
+    }),
+  ).model;
+  expect(category.collectionView).toEqual(preferences);
+  expect(Files.update(opened, Message.Left()).model.collectionView).toEqual(
+    preferences,
+  );
+  expect(
+    Files.update(opened, Message.Unmounted()).model.collectionView,
+  ).toEqual(preferences);
+  const narrow = Files.update(
+    { ...opened, layout: { wide: true, split: true }, selectedId: original.id },
+    Message.ChangedLayoutWidth({ wide: false }),
+  ).model;
+  expect(narrow.collectionView).toEqual(preferences);
+  expect(narrow.selectedId).toBe(original.id);
+});
+
+it("orders file views by name or update time without changing the date-added order", () => {
+  const first = { ...original, id: "1", name: "notes", updatedAt: 2 };
+  const second = { ...original, id: "2", name: "Notes", updatedAt: 2 };
+  const third = { ...original, id: "3", name: "archive", updatedAt: 3 };
+  const rows = [second, first, third];
+  expect(Files.fileOrder.default).toBeUndefined();
+  expect(rows.toSorted(Files.fileOrder.title)).toEqual([third, first, second]);
+  expect(rows.toSorted(Files.fileOrder.updated)).toEqual([
+    third,
+    second,
+    first,
+  ]);
+  expect(rows).toEqual([second, first, third]);
+});
+
+it("retains the selected file and tag when grouping a filtered table", () => {
+  const tagFilter = crypto.randomUUID();
+  const selected = {
+    ...Files.initial,
+    selectedId: original.id,
+    tagFilter,
+    layout: { wide: true, split: true },
+  };
+  const filtered = Files.update(
+    selected,
+    Message.ChangedFilterMenu({ open: true }),
+  ).model;
+  const opened = view(
+    filtered,
+    CollectionView.Message.ChangedOpen({ open: true }),
+  );
+  expect(opened.filterMenu.isOpen).toBe(false);
+  const table = view(
+    opened,
+    CollectionView.Message.SelectedLayout({ layout: "table" }),
+  );
+  const grouped = view(
+    table,
+    CollectionView.Message.ChangedGrouping({ grouped: true }),
+  );
+  const next = Files.update(
+    grouped,
+    Message.ChangedFilterMenu({ open: true }),
+  ).model;
+  expect(next).toMatchObject({
+    selectedId: original.id,
+    tagFilter,
+    filterMenu: { isOpen: true },
+    collectionView: { grouped: true, layout: "table", open: false },
   });
 });
 
@@ -217,4 +350,118 @@ it("keeps an editable draft when a different revision arrives and applies the ex
     markdown: "My draft",
     latest: document,
   });
+});
+
+it("keeps the Related to source in file views and fails closed until its current links are known", () => {
+  const source = crypto.randomUUID();
+  const tag = crypto.randomUUID();
+  const document = { ...original, tagIds: [tag] };
+  const filtered = Files.update(
+    open(),
+    Message.SelectedRelation({ id: source }),
+  ).model;
+  const saved = Files.definition(filtered);
+  expect(saved.query.relatedTo).toBe(source);
+  expect(Files.applyView(open(), saved).relatedTo).toBe(source);
+  expect(Files.matchesFileFilter(document, filtered)).toBe(false);
+  const related = {
+    ...filtered,
+    relationMembers: {
+      source,
+      version: 1,
+      ids: { [document.id]: true as const },
+    },
+  };
+  expect(Files.matchesFileFilter(document, related)).toBe(true);
+  expect(
+    Files.matchesFileFilter(document, { ...related, category: "image" }),
+  ).toBe(false);
+  expect(
+    Files.matchesFileFilter(document, {
+      ...related,
+      tagFilter: crypto.randomUUID(),
+    }),
+  ).toBe(false);
+  expect(
+    Files.matchesFileFilter(document, {
+      ...related,
+      relatedTo: crypto.randomUUID(),
+    }),
+  ).toBe(false);
+  const cleared = Files.update(
+    related,
+    Message.SelectedRelation({ id: null }),
+  ).model;
+  expect(Files.definition(cleared)).toEqual(Files.definition(open()));
+  expect(Files.matchesFileFilter(original, cleared)).toBe(true);
+});
+
+it("waits for the shared index when creating a document and keeps its draft across updates", () => {
+  const session = { accountId, id: crypto.randomUUID() };
+  const opening = Files.update(
+    { ...Files.initial, session },
+    Message.OpenedCreate(),
+  );
+  expect(opening.commands).toBeUndefined();
+  expect(opening.model.request).toBeNull();
+  const draft = Files.update(
+    opening.model,
+    Message.EditedCreation({ field: "markdown", value: "Unsaved text" }),
+  ).model;
+  const after = replica(draft, 2, [original]).model;
+  expect(after.creation?.markdown).toBe("Unsaved text");
+  expect(after.index?.files).toEqual([original]);
+});
+
+it("holds an upload through an older download and accepts a later confirmed rename", () => {
+  const session = { accountId, id: crypto.randomUUID() };
+  const start = replica({ ...Files.initial, session }, 1, []).model;
+  const pending = Files.update(
+    start,
+    Message.PickedFile({ selected: true }),
+  ).model;
+  const loading = replica(pending, 2, []).model;
+  expect(loading.request).toEqual(pending.request);
+  const upload = { ...original, authored: false };
+  const saved = Files.update(
+    loading,
+    Message.Uploaded({
+      request: pending.request!.id,
+      file: upload,
+      filesVersion: 4,
+    }),
+  ).model;
+  expect(saved.index?.files).toEqual([upload]);
+  const older = replica(saved, 3, []).model;
+  expect(older.index?.files).toEqual([upload]);
+  const renamed = { ...upload, name: "Later", revision: crypto.randomUUID() };
+  expect(replica(older, 5, [renamed]).model.index?.files).toEqual([renamed]);
+});
+
+it("uses a confirmed snapshot that arrived before the write response", () => {
+  const session = { accountId, id: crypto.randomUUID() };
+  const start = replica({ ...Files.initial, session }, 1, []).model;
+  const pending = Files.update(
+    start,
+    Message.PickedFile({ selected: true }),
+  ).model;
+  const upload = { ...original, authored: false };
+  const newer = {
+    ...upload,
+    name: "Changed in another tab",
+    revision: crypto.randomUUID(),
+  };
+  const index = { version: 4, files: [newer], tags: [] };
+  const confirmed = replica(pending, 4, [newer]).model;
+  const saved = Files.update(
+    confirmed,
+    Message.Uploaded({
+      request: pending.request!.id,
+      file: upload,
+      filesVersion: 3,
+    }),
+    index,
+  );
+  expect(saved.model.index?.files).toEqual([newer]);
+  expect(saved.model.index?.version).toBe(4);
 });

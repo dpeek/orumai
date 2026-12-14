@@ -46,16 +46,16 @@ export const browserCacheStore = (databaseName: string) => {
 export const createReplicaCache = <A extends object>({
   databaseName,
   cacheVersion,
-  legacyCacheVersion,
   schema,
   versionOf,
+  mergeEqualVersion,
   sidecar,
 }: {
   databaseName: string;
   cacheVersion: number;
-  legacyCacheVersion?: number;
   schema: Schema.Decoder<A>;
   versionOf: (snapshot: A) => number;
+  mergeEqualVersion?: (cached: A, incoming: A) => A;
   sidecar?: {
     key: (accountId: string) => IDBValidKey;
     reconcile: (
@@ -69,9 +69,7 @@ export const createReplicaCache = <A extends object>({
   const decodeCachedSnapshot = (value: unknown) => {
     const decoded = decodeVersion(value);
     const version =
-      decoded._tag === "Some"
-        ? (decoded.value.cacheVersion ?? legacyCacheVersion ?? null)
-        : null;
+      decoded._tag === "Some" ? (decoded.value.cacheVersion ?? null) : null;
     return {
       newerVersion: version !== null && version > cacheVersion,
       snapshot:
@@ -104,14 +102,17 @@ export const createReplicaCache = <A extends object>({
       const cached = decodeCachedSnapshot(
         await requestResult(store.get(accountId)),
       );
-      if (
-        signal.aborted ||
-        !isCurrent() ||
-        cached.newerVersion ||
-        (cached.snapshot !== null &&
-          versionOf(cached.snapshot) >= versionOf(snapshot))
-      )
-        return;
+      if (signal.aborted || !isCurrent() || cached.newerVersion) return;
+      if (cached.snapshot) {
+        const stored = versionOf(cached.snapshot);
+        const incoming = versionOf(snapshot);
+        if (stored > incoming) return;
+        if (stored === incoming) {
+          if (!mergeEqualVersion) return;
+          snapshot = mergeEqualVersion(cached.snapshot, snapshot);
+          if (snapshot === cached.snapshot) return;
+        }
+      }
       if (sidecar) {
         const value = await sidecar.reconcile(store, accountId, snapshot);
         if (signal.aborted || !isCurrent()) return;

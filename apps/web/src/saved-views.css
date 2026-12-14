@@ -1,0 +1,88 @@
+.saved-views-control {
+  display: flex;
+  min-inline-size: 0;
+}
+
+.saved-views-name {
+  max-inline-size: min(16ch, 15vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-related-name,
+.workspace-split .saved-views-name,
+.workspace-split .view-related-label {
+  display: none;
+}
+
+.workspace-split .view-related-name {
+  display: inline;
+}
+
+@media (width <= 40rem) {
+  .saved-views-name,
+  .view-related-label {
+    display: none;
+  }
+
+  .view-related-name {
+    display: inline;
+  }
+}
+
+.saved-view-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.saved-view-status {
+  padding: 1rem;
+  color: var(--muted);
+}
+
+.view-related {
+  max-block-size: 40%;
+  overflow: auto;
+  border-block-end: 1px solid var(--border);
+  padding-inline: var(--workspace-list-inset);
+  font-size: 0.8125rem;
+}
+
+.view-related > summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--muted);
+  padding: 0.5rem;
+}
+
+.view-related > summary:hover {
+  color: var(--text);
+}
+
+.view-related > .related-items {
+  padding: 0 0.5rem 0.5rem;
+}
+
+.view-related [data-slot="detail-section"] {
+  padding-block-start: 0;
+  border: none;
+}
+
+:is(.search-workspace, .file-list)
+  .view-related
+  > :is(summary, .related-items) {
+  box-sizing: border-box;
+  max-inline-size: 48rem;
+  margin-inline: auto;
+}
+
+.view-related [data-slot="detail-heading"] {
+  justify-content: flex-end;
+}
+
+.view-related [data-slot="detail-heading"] h2 {
+  display: none;
+}

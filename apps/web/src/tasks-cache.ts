@@ -1,62 +1,18 @@
 import { Schema } from "effect";
 import { ImageMediaType } from "./image-upload.ts";
-import { createReplicaCache, requestResult } from "./replica-cache.ts";
-import { replicaFormats } from "./replica-formats.ts";
+import { itemCache } from "./item-cache.ts";
+import { tasksFromItems } from "./item-tasks.ts";
+import { requestResult } from "./replica-cache.ts";
 import { taskImageIds } from "./task-image-markdown.ts";
-import { TaskSnapshot } from "./tasks-contract.ts";
+import {
+  readImages,
+  taskImagesKey,
+  type TaskImageEntry,
+} from "./task-image-sidecar.ts";
 
 export const taskImageCacheLimit = 1024 * 1024;
 const accountByteLimit = 16 * taskImageCacheLimit;
 const accountImageLimit = 64;
-
-const Entry = Schema.Struct({
-  taskId: Schema.String,
-  imageId: Schema.String,
-  body: Schema.instanceOf(Blob),
-});
-const decodeImages = Schema.decodeUnknownOption(
-  Schema.Struct({
-    generation: Schema.String,
-    entries: Schema.Array(Entry),
-    invalidations: Schema.Record(Schema.String, Schema.String),
-  }),
-);
-const taskImagesKey = (accountId: string) => [accountId];
-const readImages = async (store: IDBObjectStore, accountId: string) => {
-  const decoded = decodeImages(
-    await requestResult(store.get(taskImagesKey(accountId))),
-  );
-  return decoded._tag === "Some" ? decoded.value : null;
-};
-
-const reconcileTaskImages = async (
-  store: IDBObjectStore,
-  accountId: string,
-  snapshot: typeof TaskSnapshot.Type,
-) => {
-  const state = await readImages(store, accountId);
-  if (!state?.entries.length) return;
-  const tasks = new Map(snapshot.tasks.map((task) => [task.id, task]));
-  const references = new Map<string, ReadonlySet<string>>();
-  const entries = state.entries.filter(({ taskId, imageId }) => {
-    const task = tasks.get(taskId);
-    if (!task) return false;
-    const images =
-      references.get(taskId) ?? taskImageIds(task.description, taskId);
-    references.set(taskId, images);
-    return images.has(imageId);
-  });
-  if (entries.length < state.entries.length) return { ...state, entries };
-};
-
-export const tasksCache = createReplicaCache({
-  databaseName: "orumai-tasks",
-  cacheVersion: replicaFormats.tasks.cacheVersion,
-  schema: TaskSnapshot,
-  versionOf: (snapshot) => snapshot.version,
-  // The snapshot and image reconciliation share a transaction across tabs.
-  sidecar: { key: taskImagesKey, reconcile: reconcileTaskImages },
-});
 
 export type TaskImage = {
   accountId: string;
@@ -67,44 +23,67 @@ export type TaskImage = {
 
 const imageKey = ({ taskId, imageId }: TaskImage) => `${taskId}/${imageId}`;
 
-type ImageLease = { generation: string; invalidation: string | undefined };
+type ImageLease = {
+  generation: string;
+  invalidation: string | undefined;
+  version: number;
+};
 
-const imageReference = async (
+const readReference = async (
   store: IDBObjectStore,
   { accountId, taskId, imageId, version }: TaskImage,
 ) => {
-  const snapshot = await tasksCache.readInStore(store, accountId);
+  const [index, state] = await Promise.all([
+    itemCache.readInStore(store, accountId),
+    readImages(store, accountId),
+  ]);
+  const snapshot = tasksFromItems(index);
+  const tasksVersion = snapshot?.version ?? 0;
+  // A tab can have a newer shared cursor but older Tasks data. Never use
+  // that data to reauthorize a reference superseded by another tab.
+  if (snapshot && state && snapshot.version < state.version)
+    return {
+      state,
+      tasksVersion,
+      reference: version <= state.version ? "unlinked" : "unknown",
+    };
   const task = snapshot?.tasks.find(({ id }) => id === taskId);
   if (task && taskImageIds(task.description, taskId).has(imageId))
-    return "linked";
+    return { state, tasksVersion, reference: "linked" };
   // An individual confirmed write can reach the view before the collection.
-  return snapshot && snapshot.version >= version ? "unlinked" : "unknown";
+  return {
+    state,
+    tasksVersion,
+    reference: snapshot && snapshot.version >= version ? "unlinked" : "unknown",
+  };
 };
 
 export const beginTaskImageRead = (
   image: TaskImage,
   isCurrent: () => boolean,
 ) =>
-  tasksCache.withStore(
+  itemCache.withStore(
     "readwrite",
     async (store): Promise<ImageLease | null> => {
-      const reference = await imageReference(store, image);
+      const { state, reference, tasksVersion } = await readReference(
+        store,
+        image,
+      );
       if (reference === "unlinked" || !isCurrent()) return null;
-      const state = await readImages(store, image.accountId);
-      if (!isCurrent()) return null;
       if (state)
         return {
           generation: state.generation,
           invalidation: state.invalidations[imageKey(image)],
+          version: state.version,
         };
       const generation = crypto.randomUUID();
       await requestResult(
         store.put(
-          { generation, entries: [], invalidations: {} },
+          { generation, version: tasksVersion, entries: [], invalidations: {} },
           taskImagesKey(image.accountId),
         ),
       );
-      return { generation, invalidation: undefined };
+      return { generation, version: tasksVersion, invalidation: undefined };
     },
   );
 
@@ -123,18 +102,22 @@ export const resolveTaskImage = (
   response: TaskImageResponse,
   isCurrent: () => boolean,
 ) =>
-  tasksCache.withStore("readwrite", async (store) => {
+  itemCache.withStore("readwrite", async (store) => {
     const { accountId, taskId, imageId } = image;
-    const state = await readImages(store, accountId);
-    const reference = await imageReference(store, image);
+    const { state, reference } = await readReference(store, image);
     if (
       !isCurrent() ||
       state?.generation !== lease.generation ||
       state.invalidations[imageKey(image)] !== lease.invalidation ||
-      reference === "unlinked"
+      reference === "unlinked" ||
+      // A deletion may have committed during this request, followed by
+      // a partial index that can no longer confirm the reference.
+      (reference === "unknown" &&
+        state.version > lease.version &&
+        image.version <= state.version)
     )
       return null;
-    const matches = (entry: typeof Entry.Type) =>
+    const matches = (entry: TaskImageEntry) =>
       entry.taskId === taskId && entry.imageId === imageId;
     const key = taskImagesKey(accountId);
     if (response.kind === "missing") {
@@ -148,6 +131,7 @@ export const resolveTaskImage = (
       await requestResult(
         store.put(
           {
+            version: state.version,
             generation: full ? crypto.randomUUID() : state.generation,
             entries: state.entries.filter((entry) => !matches(entry)),
             invalidations: full ? {} : invalidations,

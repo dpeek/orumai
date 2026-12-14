@@ -575,11 +575,12 @@ const matchesSubject = (alias: "m" | "newer") => `NOT EXISTS (
   WHERE instr(lower(${alias}.subject), lower(word.value)) = 0
 )`;
 
-// Read each mailbox in index order and stop once it supplies enough threads.
+// Pick the newest matching message per thread before ordering and limiting.
 export const searchIndexedMailSubjects = async (
   db: MailDatabase,
   words: readonly string[],
   limit: number,
+  sort: "recent" | "title" = "recent",
 ) => {
   const { results } = await db
     .prepare(
@@ -594,7 +595,7 @@ export const searchIndexedMailSubjects = async (
              AND newer.deleted = 0 AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
              AND ${matchesSubject("newer")}
          )
-       ORDER BY m.timestamp DESC, m.id DESC LIMIT ?2`,
+       ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)
     .all<{ id: string; subject: string; timestamp: number }>();

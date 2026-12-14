@@ -165,3 +165,32 @@ it("leaves recovery, connection, and retired root links outside workspace routin
   }
   expect(route("/app/settings#cli-access").settingsSection).toBe("account");
 });
+
+it("keeps a stable view ID across saved file list and detail routes", () => {
+  const path = `/app/views/${item}`;
+  expect(route(path).savedRoute).toEqual({ id: item, fileId: null });
+  expect(route(`${path}/${otherItem}/`).savedRoute).toEqual({
+    id: item,
+    fileId: otherItem,
+  });
+  expect(sameWorkspaceRoute(route(path), route("/app/search"))).toBe(false);
+  expect(routeFor(`${path}/invalid`)).toBeNull();
+  expect(routeFor(`${path}/${otherItem}/more`)).toBeNull();
+  expect(routeFor("/app/views/invalid")).toBeNull();
+});
+
+it("opens tag and link details with strict, distinct item routes", () => {
+  expect(route(`/app/tags/${item}`)).toMatchObject({
+    page: "search",
+    itemRoute: { kind: "tag", id: item },
+  });
+  expect(route(`/app/links/${item}/`)).toMatchObject({
+    page: "links",
+    itemRoute: { kind: "link", id: item },
+  });
+  expect(route("/app/links").itemRoute).toBeNull();
+  for (const slug of ["links", "tags"]) {
+    expect(routeFor(`/app/${slug}/invalid`)).toBeNull();
+    expect(routeFor(`/app/${slug}/${item}/extra`)).toBeNull();
+  }
+});

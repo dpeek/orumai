@@ -79,7 +79,15 @@ export {
   calendarReplicaClocks,
   calendarReplicaChanges,
 } from "./calendar-tables.ts";
-export { items, itemTags, tags } from "./item-tables.ts";
+export {
+  itemChanges,
+  itemEdges,
+  itemRelations,
+  items,
+  itemTags,
+  savedViews,
+  tags,
+} from "./item-tables.ts";
 export {
   deletedTaskAttachments,
   tasks,

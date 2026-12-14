@@ -2,9 +2,11 @@ import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 import { TaskTitle } from "./tasks-contract.ts";
 
+export const projectsChanged = "projects.changed";
 export const taskProjectsApi = "/api/task-projects";
 export const repositoryUrlLimit = 2048;
 export const baseBranchLimit = 255;
+export const projectDescriptionLimit = 8_000;
 
 const RepositoryUrl = Schema.NonEmptyString.check(
   Schema.isMaxLength(repositoryUrlLimit),
@@ -44,10 +46,18 @@ const BaseBranch = Schema.NonEmptyString.check(
   ),
 );
 
-export const ProjectFields = Schema.Struct({
+const summaryFields = {
   name: TaskTitle,
   repositoryUrl: RepositoryUrl,
   baseBranch: BaseBranch,
+};
+// The runner and project chat consume repository configuration only.
+export const ProjectSummary = Schema.Struct({ id: ItemId, ...summaryFields });
+export const ProjectFields = Schema.Struct({
+  ...summaryFields,
+  description: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(projectDescriptionLimit)),
+  ),
 });
 export const Project = Schema.Struct({ id: ItemId, ...ProjectFields.fields });
 export type Project = typeof Project.Type;

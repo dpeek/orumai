@@ -1,0 +1,27 @@
+.saved-link-actions,
+.tag-link-label {
+  display: flex;
+  align-items: center;
+}
+
+.tag-link-label,
+.tag-empty {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.tag-link-label {
+  gap: 0.5rem;
+}
+
+.tag-link-workspace [data-slot="detail-actions"] a {
+  text-decoration: none;
+}
+
+.tag-detail [data-slot="item-group"] {
+  margin-block-start: 0.5rem;
+}
+
+.tag-empty {
+  margin-block: 0.5rem 0;
+}

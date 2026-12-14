@@ -10,7 +10,7 @@ import {
 } from "../task-run-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed } from "./items-store.ts";
-import { incrementTaskVersion } from "./tasks-store.ts";
+import { incrementTaskVersion, taskIsUnblocked } from "./tasks-store.ts";
 
 export const latestTaskDeployment = (db: D1Database, account: string) =>
   db
@@ -61,10 +61,11 @@ export const claimTaskRun = async (
       .prepare(
         `UPDATE items SET revision = ?4, updated_at = ?5
        WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
-         AND EXISTS (SELECT 1 FROM tasks
+         AND EXISTS (SELECT 1 FROM tasks t
            WHERE account_id = ?1 AND item_id = ?2 AND status = 'not-started'
              AND project_id = ?8
-             AND (?7 IS NULL OR assignee = 'oru'))
+             AND (?7 IS NULL OR assignee = 'oru')
+             AND ${taskIsUnblocked})
          AND (?7 IS NOT NULL OR EXISTS (SELECT 1 FROM item_tags it JOIN tags tag
            ON tag.account_id = it.account_id AND tag.id = it.tag_id
            WHERE it.account_id = ?1 AND it.item_id = ?2 AND tag.name_key = 'ready'))

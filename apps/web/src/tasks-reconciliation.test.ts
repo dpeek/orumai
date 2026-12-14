@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
 import { vi } from "vitest";
+import { refreshItems } from "./item-replica.ts";
+import { itemsAccountHeader } from "./item-sync-contract.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
-import { type Task } from "./tasks-contract.ts";
+import { type TaskView, taskViewsApi } from "./task-views-contract.ts";
+import * as Projects from "./task-projects.ts";
+import * as Views from "./task-views.ts";
+import { type Task, tasksVersionHeader } from "./tasks-contract.ts";
+import { emptyFilters } from "./tasks-filters.ts";
 import * as Tasks from "./tasks.ts";
 
+vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
   const { Dialog: Sheet } = await import(
@@ -52,12 +60,205 @@ const { Message, update } = Tasks;
 const receive = (model: Tasks.Model, version: number, tasks: readonly Task[]) =>
   update(
     model,
-    Message.ReplicaChanged({ index: { version, tasks, tags: [tag] } }),
+    Message.IndexChanged({ index: { version, tasks, tags: [tag] } }),
   ).model;
 const open = () =>
   receive({ ...Tasks.init("owner"), selectedId: task.id }, 1, [task]);
 
-it("keeps the local task write visible until the replica reaches its version", () => {
+const view: TaskView = {
+  id: crypto.randomUUID(),
+  createdAt: 3,
+  name: "Open",
+  filters: { ...emptyFilters, statuses: ["not-started"] },
+  sort: "due",
+};
+const openView = () =>
+  update(
+    Tasks.init("owner"),
+    Message.Opened({
+      id: null,
+      list: null,
+      viewId: view.id,
+      refresh: true,
+    }),
+  ).model;
+const originalRevision = crypto.randomUUID();
+const syncViews = (model: Tasks.Model, ...views: TaskView[]) =>
+  update(
+    model,
+    Tasks.toViewMessage(
+      Views.Message.Synced({
+        views,
+        revisions: Object.fromEntries(
+          views.map((row) => [
+            row.id,
+            row === view ? originalRevision : crypto.randomUUID(),
+          ]),
+        ),
+      }),
+    ),
+  );
+
+it("opens saved task views from the item catalog and applies remote edits only while clean", () => {
+  const opened = openView();
+  expect(opened.savedViews.load).toBeNull();
+  const first = syncViews(opened, view);
+  expect(first.commands).toEqual([]);
+  expect(first.model).toMatchObject({ filters: view.filters, sort: view.sort });
+  const latest: TaskView = {
+    ...view,
+    name: "Updated",
+    filters: emptyFilters,
+    sort: "priority",
+  };
+  const clean = syncViews(first.model, latest).model;
+  expect(clean).toMatchObject({ filters: latest.filters, sort: latest.sort });
+  const local = { ...first.model, sort: "updated" as const };
+  const dirty = syncViews(local, latest).model;
+  expect(Tasks.selectedView(dirty)).toEqual(latest);
+  expect(dirty).toMatchObject({ filters: local.filters, sort: local.sort });
+  expect(update(dirty, Message.CanceledViewFilters()).model).toMatchObject({
+    filters: latest.filters,
+    sort: latest.sort,
+  });
+});
+
+it("confirms a missing route once and discards stale confirmations when a newer catalog arrives", () => {
+  const missing = syncViews(openView());
+  expect(missing.outMessage).toBeUndefined();
+  expect(missing.commands).toHaveLength(1);
+  const repeated = syncViews(missing.model);
+  expect(repeated.commands).toHaveLength(0);
+  const request = missing.model.savedViews.load!;
+  const absent = Tasks.toViewMessage(
+    Views.Message.Loaded({ request, views: [] }),
+  );
+  const found = syncViews(repeated.model, view).model;
+  expect(update(found, absent).outMessage).toBeUndefined();
+  expect(Tasks.selectedView(update(found, absent).model)).toEqual(view);
+  expect(update(repeated.model, absent).outMessage?._tag).toBe("MissingView");
+  const failed = update(
+    repeated.model,
+    Tasks.toViewMessage(Views.Message.Loaded({ request, views: null })),
+  );
+  expect(failed.outMessage).toBeUndefined();
+  expect(failed.model.savedViews.loadError).toBe(true);
+  expect(syncViews(failed.model).commands).toHaveLength(0);
+  expect(
+    update(failed.model, Tasks.toViewMessage(Views.Message.Load())).commands,
+  ).toHaveLength(1);
+});
+
+it("retains confirmed views when the fallback GET fails and accepts a successful retry", async () => {
+  const current = syncViews(openView(), view).model;
+  const load = Tasks.toViewMessage(Views.Message.Load());
+  const fallback = update(current, load);
+  const get = vi.fn(
+    async (_url: string, _init: RequestInit) =>
+      new Response(null, { status: 503 }),
+  );
+  vi.stubGlobal("fetch", get);
+  const failed = update(
+    fallback.model,
+    await Effect.runPromise(fallback.commands![0]!.effect),
+  );
+  expect(get).toHaveBeenCalledWith(
+    taskViewsApi,
+    expect.objectContaining({ headers: { [itemsAccountHeader]: "owner" } }),
+  );
+  expect(Tasks.selectedView(failed.model)).toEqual(view);
+  expect(failed.model.savedViews.loadError).toBe(false);
+  expect(failed.outMessage).toBeUndefined();
+  const retry = update(failed.model, load);
+  const changed = { ...view, name: "New" };
+  get.mockResolvedValueOnce(Response.json([changed]));
+  const done = update(
+    retry.model,
+    await Effect.runPromise(retry.commands![0]!.effect),
+  );
+  expect(Tasks.selectedView(done.model)).toEqual(changed);
+  expect(done.model.savedViews.loadError).toBe(false);
+});
+
+it("keeps a task view write and newer local edits through sync and refreshes the account after saving", async () => {
+  const current = syncViews(openView(), view).model;
+  const pending = update(
+    { ...current, sort: "priority" },
+    Message.SavedViewFilters(),
+  );
+  const saved: TaskView = { ...view, sort: "priority" };
+  const during = syncViews({ ...pending.model, sort: "updated" }, saved).model;
+  expect(during.savedViews.writes).toMatchObject(
+    pending.model.savedViews.writes,
+  );
+  expect(during.sort).toBe("updated");
+  const post = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json(saved),
+  );
+  vi.stubGlobal("fetch", post);
+  const completed = update(
+    during,
+    await Effect.runPromise(pending.commands![0]!.effect),
+  );
+  expect(post).toHaveBeenCalledWith(
+    taskViewsApi,
+    expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({
+        [itemsAccountHeader]: "owner",
+        "x-effect-auth-csrf": "1",
+      }),
+    }),
+  );
+  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(completed.model.savedViews.writes).toEqual({});
+  const replayed = syncViews(completed.model, view).model;
+  expect(Tasks.selectedView(replayed)).toEqual(saved);
+  expect(replayed.sort).toBe("updated");
+  expect(syncViews(replayed, saved).model.sort).toBe("updated");
+});
+
+it("refreshes the shared feed after editing and preserves text typed during the write", async () => {
+  vi.mocked(refreshItems).mockClear();
+  const input = { id: task.id, field: "description" as const };
+  const draft = update(
+    open(),
+    Message.EditedText({ ...input, value: "First" }),
+  ).model;
+  const saving = update(draft, Message.BlurredText(input));
+  const next = update(
+    saving.model,
+    Message.EditedText({ ...input, value: "Next" }),
+  ).model;
+  const saved = {
+    ...task,
+    description: "First",
+    revision: crypto.randomUUID(),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(saved, { headers: { [tasksVersionHeader]: "3" } }),
+      ),
+  );
+  const response = await Effect.runPromise(saving.commands![0]!.effect);
+  expect(response._tag).toBe("TaskSaved");
+  expect(refreshItems).toHaveBeenCalledExactlyOnceWith("owner");
+  const acknowledged = update(next, response).model;
+  const stale = receive(acknowledged, 2, [task]);
+  expect(Tasks.selectedTask(stale)).toEqual(saved);
+  const caughtUp = receive(stale, 3, [saved]);
+  expect(caughtUp.edits[task.id]?.text.description?.value).toBe("Next");
+  const second = update(caughtUp, Message.BlurredText(input));
+  expect(second.model.edits[task.id]).toMatchObject({
+    revision: saved.revision,
+    flight: { patch: { description: "Next" } },
+  });
+});
+
+it("keeps the local task write visible until the shared index reaches its version", () => {
   const request = crypto.randomUUID();
   const opened = open();
   const sending = {
@@ -129,17 +330,17 @@ it("keeps unsaved text and detects a revision conflict when the draft is flushed
 it("distinguishes a cold failure from an empty confirmed snapshot", () => {
   const unavailable = update(
     Tasks.init("owner"),
-    Message.ReplicaUnavailable(),
+    Message.IndexUnavailable(),
   ).model;
   expect(unavailable.index).toBeNull();
   expect(unavailable.error?.message).toContain("Could not load tasks");
   const empty = update(
     unavailable,
-    Message.ReplicaChanged({ index: { version: 0, tasks: [], tags: [] } }),
+    Message.IndexChanged({ index: { version: 0, tasks: [], tags: [] } }),
   ).model;
   expect(empty.index?.tasks).toEqual([]);
   expect(empty.error).toBeNull();
-  expect(update(empty, Message.ReplicaUnavailable()).model).toEqual(empty);
+  expect(update(empty, Message.IndexUnavailable()).model).toEqual(empty);
 });
 
 it("uses the newest matching lease through snapshots and marks an expired run interrupted", () => {
@@ -212,4 +413,234 @@ it("uses the newest matching lease through snapshots and marks an expired run in
   );
   expect(Tasks.taskRunActivity(done, done.index!.tasks[0]!)).toEqual(finished);
   expect(Tasks.nextRunExpiry(done)).toBeNull();
+});
+
+it("saves and resets direct relationship filters alongside task properties", () => {
+  const base = {
+    ...open(),
+    viewId: view.id,
+    filters: view.filters,
+    sort: view.sort,
+    savedViews: { ...Views.initial, views: [view] },
+  };
+  const source = crypto.randomUUID();
+  const filtered = update(base, Message.SelectedRelation({ id: source })).model;
+  expect(Views.changed(view, filtered)).toBe(true);
+  expect(Tasks.visibleTasks(filtered)).toEqual([]);
+  const related = {
+    ...filtered,
+    relationMembers: { source, version: 2, ids: { [task.id]: true as const } },
+  };
+  expect(Tasks.visibleTasks(related)).toEqual([task]);
+  expect(
+    Tasks.visibleTasks({
+      ...related,
+      filters: { ...related.filters, tagIds: [tag.id] },
+    }),
+  ).toEqual([]);
+  expect(
+    update(related, Message.SavedViewFilters()).model.savedViews.writes[view.id]
+      ?.input,
+  ).toMatchObject({
+    _tag: "Save",
+    filters: { relatedTo: source },
+  });
+  const canceled = update(related, Message.CanceledViewFilters()).model;
+  expect(Views.changed(view, canceled)).toBe(false);
+  expect(update(related, Message.ClearedFilters()).model.filters).toEqual(
+    emptyFilters,
+  );
+  expect(
+    update(related, Message.SelectedRelation({ id: null })).model.filters,
+  ).toEqual(view.filters);
+});
+
+it("checks a project link missing from an old sidebar before redirecting", () => {
+  const project = {
+    id: crypto.randomUUID(),
+    name: "Launch",
+    repositoryUrl: "https://example.test/project",
+    baseBranch: "main",
+  };
+  const initial = {
+    ...open(),
+    projects: { ...Projects.initial, projects: [] },
+  };
+  const pending = update(
+    initial,
+    Message.Opened({
+      id: null,
+      list: null,
+      projectId: project.id,
+      refresh: false,
+    }),
+  );
+  expect(pending.outMessage).toBeUndefined();
+  expect(pending.model.projects.load).toBeTruthy();
+  const loaded = (projects: readonly (typeof project)[]) =>
+    update(
+      pending.model,
+      Tasks.toProjectMessage(
+        Projects.Message.Loaded({
+          request: pending.model.projects.load!,
+          projects,
+        }),
+      ),
+    );
+  const ready = loaded([project]);
+  expect(Tasks.selectedProject(ready.model)).toEqual(project);
+  expect(ready.outMessage).toBeUndefined();
+  expect(loaded([]).outMessage?._tag).toBe("MissingView");
+});
+
+it("scopes active tasks, creation and recent runs to the open project independently of list filters", () => {
+  const projectId = crypto.randomUUID();
+  const run: TaskRun = {
+    id: crypto.randomUUID(),
+    phase: "finished",
+    startedAt: 1,
+    updatedAt: 4,
+    expiresAt: null,
+    finishedAt: 4,
+    outcome: "published",
+    summary: "Done",
+    reason: null,
+    deploymentUrl: null,
+  };
+  const active = { ...task, projectId, latestRun: run };
+  const done = {
+    ...active,
+    id: crypto.randomUUID(),
+    status: "completed" as const,
+    latestRun: { ...run, id: crypto.randomUUID(), updatedAt: 7 },
+  };
+  const other = {
+    ...active,
+    id: crypto.randomUUID(),
+    projectId: crypto.randomUUID(),
+  };
+  const start = receive(Tasks.init("owner"), 1, [active, done, other]);
+  const opened = update(
+    start,
+    Message.Opened({ list: null, id: null, projectId, refresh: false }),
+  ).model;
+  expect(Tasks.visibleTasks(opened)).toEqual([active]);
+  expect(
+    update(opened, Message.OpenedCreate({ projectId })).model.creation?.draft
+      .projectId,
+  ).toBe(projectId);
+  const filtered = {
+    ...opened,
+    filters: { ...emptyFilters, priorities: ["high" as const] },
+  };
+  expect(Tasks.visibleTasks(filtered)).toEqual([]);
+  expect(Tasks.recentProjectRuns(filtered).map(({ task }) => task.id)).toEqual([
+    done.id,
+    active.id,
+  ]);
+  expect(Tasks.recentProjectRuns(start)).toEqual([]);
+});
+
+it("combines live prerequisites with task filters, including canceled work outside the view", () => {
+  const prerequisite = {
+    ...task,
+    id: crypto.randomUUID(),
+    status: "canceled" as const,
+    assignee: "oru" as const,
+  };
+  const middle = {
+    ...task,
+    id: crypto.randomUUID(),
+    status: "completed" as const,
+  };
+  const rows = [prerequisite, middle, task];
+  const edges = [
+    { kind: "dependency" as const, sourceId: task.id, targetId: middle.id },
+    {
+      kind: "dependency" as const,
+      sourceId: middle.id,
+      targetId: prerequisite.id,
+    },
+  ];
+  const state = (
+    model: Tasks.Model,
+    value: "ready" | "blocked" | "blocking" | null,
+  ) => update(model, Message.SelectedDependencyState({ value })).model;
+  const loaded = receive(
+    { ...Tasks.init("owner"), filters: emptyFilters },
+    1,
+    rows,
+  );
+  expect(Tasks.visibleTasks(state(loaded, "ready"))).toEqual([]);
+  const connected = update(
+    loaded,
+    Message.UpdatedRelationMembers({ members: null, edges }),
+  ).model;
+  expect(Tasks.visibleTasks(state(connected, "blocked"))).toEqual([task]);
+  expect(Tasks.visibleTasks(state(connected, "blocking"))).toEqual([
+    prerequisite,
+  ]);
+  const ready = state(connected, "ready");
+  expect(Tasks.visibleTasks(ready)).toEqual([]);
+  const completed = receive(ready, 2, [
+    { ...prerequisite, status: "completed" },
+    middle,
+    task,
+  ]);
+  expect(Tasks.visibleTasks(completed)).toEqual([task]);
+  const missing = receive(completed, 3, [middle, task]);
+  expect(Tasks.visibleTasks(missing)).toEqual([]);
+  const unlinked = update(
+    missing,
+    Message.UpdatedRelationMembers({ members: null, edges: [] }),
+  ).model;
+  expect(Tasks.visibleTasks(unlinked)).toEqual([task]);
+  expect(state(ready, null).filters).toEqual(emptyFilters);
+});
+
+it("reads a relationship from the result row and keeps membership separate from explicit links", () => {
+  const projectId = crypto.randomUUID();
+  const build = { ...task, id: crypto.randomUUID(), projectId };
+  const review = { ...task, id: crypto.randomUUID() };
+  const tasks = [build, review, task];
+  const edges = [
+    { kind: "dependency" as const, sourceId: task.id, targetId: review.id },
+    { kind: "dependency" as const, sourceId: review.id, targetId: build.id },
+  ];
+  const loaded = receive(
+    { ...Tasks.init("owner"), filters: emptyFilters },
+    1,
+    tasks,
+  );
+  const connected = update(
+    loaded,
+    Message.UpdatedRelationMembers({
+      members: { source: build.id, version: 1, ids: { [task.id]: true } },
+      edges,
+    }),
+  ).model;
+  const query = (
+    id: string,
+    relationType?:
+      "blocks" | "dependsOn" | "upstreamOf" | "downstreamOf" | "belongsTo",
+  ) =>
+    Tasks.visibleTasks(
+      update(
+        connected,
+        Message.SelectedRelation({
+          id,
+          ...(relationType ? { relationType } : {}),
+        }),
+      ).model,
+    )
+      .map((t) => t.id)
+      .sort();
+  expect(query(build.id)).toEqual([task.id]);
+  expect(query(build.id, "dependsOn")).toEqual([review.id]);
+  expect(query(build.id, "downstreamOf")).toEqual([review.id, task.id].sort());
+  expect(query(task.id, "blocks")).toEqual([review.id]);
+  expect(query(task.id, "upstreamOf")).toEqual([review.id, build.id].sort());
+  expect(query(projectId, "belongsTo")).toEqual([build.id]);
+  expect(query(projectId)).toEqual([]);
+  expect(query(crypto.randomUUID(), "blocks")).toEqual([]);
 });

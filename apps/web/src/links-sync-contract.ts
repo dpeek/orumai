@@ -1,12 +1,11 @@
 import { Link, LinkList, linksPath } from "@orumai/core/links";
 import { Action, Source } from "@yielded/sync";
 import { Schema } from "effect";
+import { orderSavedLinks } from "./links-contract.ts";
 
-export const linksAccountHeader = "x-orumai-links-account";
+export { linksAccountHeader, orderSavedLinks } from "./links-contract.ts";
 export const linksSequenceHeader = "x-orumai-links-sequence";
 export const linksSyncPath = `${linksPath}/sync`;
-export const linksSubscriptionPath = (accountId: string) =>
-  `${linksSyncPath}/${encodeURIComponent(accountId)}`;
 
 export const LinksSnapshot = Schema.Struct({
   sequence: Schema.Int,
@@ -34,9 +33,6 @@ export const SavedLinksSource = Source.make({
     }),
   ],
 });
-
-export const orderSavedLinks = (links: Iterable<typeof Link.Type>) =>
-  [...links].sort((a, b) => b.savedAt - a.savedAt || b.id.localeCompare(a.id));
 
 export const applyLinkChanges = (
   snapshot: LinksSnapshot,

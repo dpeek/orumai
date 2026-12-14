@@ -3,13 +3,13 @@ import {
   alert,
   avatar,
   button,
+  buttonClassName,
+  collection,
   Dialog,
   empty,
   field,
   input,
-  item,
   ItemActionMenu,
-  itemGroup,
   linkIconPaths,
   navigationLinks,
   outlineIcon,
@@ -20,18 +20,17 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Render, Submodel, Update } from "foldkit";
 import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { refreshItems } from "./item-replica.ts";
+import { ItemId, savedLinkPath } from "./items-contract.ts";
 import {
   deleteLink,
   linksPage,
   parseLinkInput,
+  readLinks,
   saveLink,
 } from "./links-client.ts";
-import {
-  LinkChange,
-  LinksSnapshot,
-  applyLinkChanges,
-  orderSavedLinks,
-} from "./links-sync-contract.ts";
+import { orderSavedLinks } from "./links-contract.ts";
+import type { ItemIndex } from "./item-sync-contract.ts";
 import { Notification } from "./notifications.ts";
 import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
 import {
@@ -47,19 +46,13 @@ const actionsId = "saved-link-actions";
 const filterId = "saved-links-filter";
 const allLinksLabel = "All links";
 const invalidUrl = "Enter a valid HTTP or HTTPS URL without credentials.";
+export const openLinkIconPaths = [
+  "M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
+];
+export const copyUrlIconPaths = ["M9 9h10v10H9zM15 9V5H5v10h4"];
 const actions = [
-  {
-    action: "open",
-    label: "Open",
-    iconPaths: [
-      "M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
-    ],
-  },
-  {
-    action: "copy",
-    label: "Copy URL",
-    iconPaths: ["M9 9h10v10H9zM15 9V5H5v10h4"],
-  },
+  { action: "open", label: "Open", iconPaths: openLinkIconPaths },
+  { action: "copy", label: "Copy URL", iconPaths: copyUrlIconPaths },
   {
     action: "delete",
     label: "Delete",
@@ -68,13 +61,22 @@ const actions = [
   },
 ] as const;
 const actionMenu = ItemActionMenu.create<(typeof actions)[number]["action"]>();
+const ItemVersion = Schema.NullOr(Schema.Natural);
+const Fallback = Schema.Struct({ links: LinkList, itemVersion: ItemVersion });
+const ConfirmedWrite = Schema.Struct({
+  id: Schema.String,
+  value: Schema.NullOr(Link),
+  itemVersion: ItemVersion,
+});
+
 export const Model = Schema.Struct({
   accountId: Schema.String,
-  replica: Schema.NullOr(Schema.String),
-  sequence: Schema.NullOr(Schema.Int),
-  httpChanges: Schema.Array(LinkChange),
   filter: Schema.String,
-  records: Schema.NullOr(LinkList),
+  // The normal list is derived from Soup. Keep only writes the feed hasn't
+  // reached yet, and an HTTP snapshot if this account needs the fallback.
+  pending: Schema.Array(ConfirmedWrite),
+  fallback: Schema.NullOr(Fallback),
+  load: Schema.NullOr(Schema.String),
   actions: ItemActionMenu.Model,
   creation: Schema.NullOr(
     Schema.Struct({
@@ -95,26 +97,24 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const initial: Model = {
   accountId: "",
-  replica: null,
-  sequence: null,
-  httpChanges: [],
   filter: "",
-  records: null,
+  pending: [],
+  fallback: null,
+  load: null,
   actions: ItemActionMenu.init(actionsId),
   creation: null,
   request: null,
   loadError: null,
 };
 export const Message = defineMessageUnion({
-  Requested: {},
+  Source: { failed: Schema.Boolean },
   Retried: {},
   Filtered: {
     value: Schema.String,
     restoreFocus: Schema.optional(Schema.Boolean),
   },
-  ReplicaChanged: { replica: Schema.String, snapshot: LinksSnapshot },
-  ReplicaUnavailable: { replica: Schema.String },
-  ReplicaDenied: { replica: Schema.String },
+  LoadedFallback: { load: Schema.String, snapshot: Schema.NullOr(Fallback) },
+  FallbackDenied: { load: Schema.String },
   OpenedCreate: {},
   EditedCreateUrl: { url: Schema.String },
   SubmittedCreate: {},
@@ -123,11 +123,16 @@ export const Message = defineMessageUnion({
   GotActionMenu: { message: ItemActionMenu.Message },
   UnmountedLinks: {},
   OpenedSavedLink: {},
+  RequestedCopyUrl: { url: Link.fields.url },
   CopiedUrl: { copied: Schema.Boolean },
   FocusedFilter: {},
   RecoveredDeletedLinkFocus: {},
-  Saved: { request: Schema.String, link: Link, sequence: Schema.Int },
-  Deleted: { request: Schema.String, id: Schema.String, sequence: Schema.Int },
+  Saved: { request: Schema.String, link: Link, itemVersion: ItemVersion },
+  Deleted: {
+    request: Schema.String,
+    id: Schema.String,
+    itemVersion: ItemVersion,
+  },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
   CompletedLinkAvatarImageMount: {},
@@ -141,6 +146,23 @@ export const OutMessage = defineMessageUnion({
 });
 export type OutMessage = typeof OutMessage.Type;
 
+const LoadFallback = Command.define("ReadSavedLinksFallback", {
+  args: { accountId: Schema.String, load: Schema.String },
+  messages: [Message.LoadedFallback, Message.FallbackDenied],
+  execute: ({ accountId, load }) =>
+    readLinks(accountId).pipe(
+      Effect.timeout("10 seconds"),
+      Effect.map((snapshot) =>
+        snapshot
+          ? Message.LoadedFallback({ load, snapshot })
+          : Message.FallbackDenied({ load }),
+      ),
+      Effect.catch(() =>
+        Effect.succeed(Message.LoadedFallback({ load, snapshot: null })),
+      ),
+    ),
+});
+
 const Save = Command.define("StoreLink", {
   args: {
     request: Schema.String,
@@ -150,11 +172,11 @@ const Save = Command.define("StoreLink", {
   messages: [Message.Saved, Message.SessionExpired, Message.Failed],
   execute: ({ request, accountId, url }) =>
     saveLink(accountId, url).pipe(
-      Effect.map((result) =>
-        result === null
-          ? Message.SessionExpired({ request })
-          : Message.Saved({ request, ...result }),
-      ),
+      Effect.map((result) => {
+        if (result === null) return Message.SessionExpired({ request });
+        refreshItems(accountId);
+        return Message.Saved({ request, ...result });
+      }),
       Effect.catch(() =>
         Effect.succeed(
           Message.Failed({
@@ -170,11 +192,11 @@ const Delete = Command.define("DeleteLink", {
   messages: [Message.Deleted, Message.SessionExpired, Message.Failed],
   execute: ({ request, accountId, id }) =>
     deleteLink(accountId, id).pipe(
-      Effect.map((sequence) =>
-        sequence === null
-          ? Message.SessionExpired({ request })
-          : Message.Deleted({ request, id, sequence }),
-      ),
+      Effect.map((result) => {
+        if (result === null) return Message.SessionExpired({ request });
+        refreshItems(accountId);
+        return Message.Deleted({ request, id, ...result });
+      }),
       Effect.catch(() =>
         Effect.succeed(
           Message.Failed({
@@ -247,41 +269,138 @@ const savedAtFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
-const startReplica = (model: Model): Model => ({
-  ...model,
-  replica: crypto.randomUUID(),
-  loadError: null,
-});
+export const savedLinkTime = <Message>(
+  savedAt: number,
+  h: HtmlBuilder<Message>,
+) =>
+  Number.isFinite(new Date(savedAt).getTime())
+    ? h.time(
+        [h.Datetime(new Date(savedAt).toISOString())],
+        [savedAtFormat.format(savedAt)],
+      )
+    : h.empty;
 
-const visibleLinks = (model: Model) => {
-  const search = model.filter.trim().toLowerCase();
-  return (
-    model.records?.filter(({ url }) => url.toLowerCase().includes(search)) ?? []
-  );
+type SavedLink = typeof Link.Type;
+const validUrl = Schema.is(Link.fields.url);
+const hasItem = Schema.is(ItemId);
+
+// This is the complete Links list, independent of Search's 50-result limit.
+// Never expose a partial projection as an empty account.
+const indexedLinks = (index: ItemIndex | null): SavedLink[] | null => {
+  if (!index?.linksComplete) return null;
+  const links: SavedLink[] = [];
+  for (const { kind, id, title, savedAt } of index.items) {
+    if (kind !== "link") continue;
+    if (
+      savedAt === undefined ||
+      !Number.isFinite(new Date(savedAt).getTime()) ||
+      !validUrl(title)
+    )
+      return null;
+    links.push({ id, url: title, savedAt });
+  }
+  return links;
 };
 
-const applyHttpChange = (model: Model, change: LinkChange): Model => {
-  if (model.sequence !== null && change.sequence <= model.sequence)
-    return model;
-  const id = change._tag === "Upsert" ? change.link.id : change.id;
-  const httpChanges = [
-    ...model.httpChanges.filter(
-      (pending) =>
-        (pending._tag === "Upsert" ? pending.link.id : pending.id) !== id,
-    ),
-    change,
-  ];
-  const remaining = model.records?.filter((link) => link.id !== id) ?? [];
+const isAhead = (version: number | null, current: number | null) =>
+  version === null || current === null || version > current;
+
+export const linksFor = (model: Model, index: ItemIndex | null) => {
+  const base = model.fallback?.links ?? indexedLinks(index);
+  if (!base) return null;
+  const version = model.fallback ? model.fallback.itemVersion : index!.version;
+  if (!model.pending.length) return orderSavedLinks(base);
+  const rows = new Map(base.map((link) => [link.id, link]));
+  for (const { id, value, itemVersion } of model.pending) {
+    if (!isAhead(itemVersion, version)) continue;
+    if (value) rows.set(id, value);
+    else rows.delete(id);
+  }
+  return orderSavedLinks(rows.values());
+};
+
+const visibleLinks = (filter: string, records: readonly SavedLink[] | null) => {
+  const search = filter.trim().toLowerCase();
+  return records?.filter(({ url }) => url.toLowerCase().includes(search)) ?? [];
+};
+
+const loadFallback = (model: Model): Update.Return<Model, Message> => {
+  if (model.load) return { model };
+  const load = crypto.randomUUID();
   return {
-    ...model,
-    httpChanges,
-    records:
-      change._tag === "Upsert"
-        ? model.records !== null || model.replica !== null
-          ? orderSavedLinks([...remaining, change.link])
-          : null
-        : model.records && remaining,
+    model: { ...model, load, loadError: null },
+    commands: [LoadFallback({ accountId: model.accountId, load })],
   };
+};
+
+const receiveSource = (
+  model: Model,
+  index: ItemIndex | null,
+  failed: boolean,
+): Update.Return<Model, Message> => {
+  if (failed) return loadFallback(model);
+  if (!index) return { model };
+  const projected = indexedLinks(index);
+  if (!projected) return loadFallback(model);
+  // A legacy HTTP response has no comparable cursor. Keep its rows until
+  // the index agrees or a subsequent HTTP read gives us a version.
+  if (model.fallback && model.fallback.itemVersion === null) {
+    const byId = new Map(projected.map((link) => [link.id, link]));
+    if (
+      byId.size !== model.fallback.links.length ||
+      model.fallback.links.some(({ id, url, savedAt }) => {
+        const row = byId.get(id);
+        return row?.url !== url || row.savedAt !== savedAt;
+      })
+    )
+      return loadFallback(model);
+  }
+  if (
+    model.fallback?.itemVersion != null &&
+    model.fallback.itemVersion > index.version
+  )
+    return { model };
+  if (
+    !model.pending.length &&
+    !model.fallback &&
+    !model.load &&
+    !model.loadError
+  )
+    return { model };
+  const pending = model.pending.filter(({ itemVersion, id, value }) => {
+    if (itemVersion !== null) return itemVersion > index.version;
+    const row = index.items.find(
+      (item) => item.kind === "link" && item.id === id,
+    );
+    return value
+      ? row?.title !== value.url || row.savedAt !== value.savedAt
+      : !!row;
+  });
+  return {
+    model: { ...model, pending, load: null, loadError: null, fallback: null },
+  };
+};
+
+const confirmedWrite = (
+  model: Model,
+  index: ItemIndex | null,
+  write: typeof ConfirmedWrite.Type,
+): Update.Return<Model, Message> => {
+  const version = model.fallback
+    ? model.fallback.itemVersion
+    : index?.linksComplete
+      ? index.version
+      : null;
+  const pending = model.pending.filter(({ id }) => id !== write.id);
+  // Removing a legacy key does not advance the item cursor.
+  if (!hasItem(write.id)) pending.push({ ...write, itemVersion: null });
+  else if (isAhead(write.itemVersion, version)) pending.push(write);
+  const next = { ...model, pending, request: null };
+  // A read already in flight can predate this write, including a legacy
+  // write with no item version. Invalidate it before accepting another list.
+  return model.load || model.fallback || write.itemVersion === null
+    ? loadFallback({ ...next, load: null })
+    : { model: next };
 };
 
 const notification = (
@@ -316,9 +435,10 @@ const toActionMenuMessage = (message: typeof ItemActionMenu.Message.Type) =>
 
 const requestDeletion = (
   model: Model,
+  index: ItemIndex | null,
   id: string,
 ): Update.Return<Model, Message> => {
-  if (model.request || !model.records?.some((link) => link.id === id))
+  if (model.request || !linksFor(model, index)?.some((link) => link.id === id))
     return { model };
   const request = crypto.randomUUID();
   return {
@@ -327,67 +447,70 @@ const requestDeletion = (
   };
 };
 
-const updateActionMenu = Update.foldChild({
-  update: actionMenu.update,
-  read: (model: Model) => Option.some(model.actions),
-  write: (model, actions) => ({ ...model, actions }),
-  toParentMessage: toActionMenuMessage,
-  foldOutMessage:
-    ({ key, action }): Update.Step<Model, Message> =>
-    (model) => {
-      const link = model.records?.find(({ id }) => id === key);
-      if (!link) return { model };
-      if (action === "open")
-        return { model, commands: [OpenSavedLink({ id: key })] };
-      if (action === "copy")
-        return { model, commands: [CopyUrl({ url: link.url })] };
-      return requestDeletion(model, key);
-    },
-});
+const updateActionMenu = (index: ItemIndex | null) =>
+  Update.foldChild({
+    update: actionMenu.update,
+    read: (model: Model) => Option.some(model.actions),
+    write: (model, actions) => ({ ...model, actions }),
+    toParentMessage: toActionMenuMessage,
+    foldOutMessage:
+      ({ key, action }): Update.Step<Model, Message> =>
+      (model) => {
+        const link = linksFor(model, index)?.find(({ id }) => id === key);
+        if (!link) return { model };
+        if (action === "open")
+          return { model, commands: [OpenSavedLink({ id: key })] };
+        if (action === "copy")
+          return { model, commands: [CopyUrl({ url: link.url })] };
+        return requestDeletion(model, index, key);
+      },
+  });
 
 export const update = (
   model: Model,
   message: Message,
+  index: ItemIndex | null = null,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   // No late completion (including an old 401) can affect a subsequent request/session.
   if ("request" in message && message.request !== model.request?.id)
     return { model };
-  if ("replica" in message && message.replica !== model.replica)
-    return { model };
+  if ("load" in message && message.load !== model.load) return { model };
   return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
-      Requested: () => ({
-        model: model.replica === null ? startReplica(model) : model,
-      }),
-      Retried: () => ({ model: model.request ? model : startReplica(model) }),
+      Source: ({ failed }) => receiveSource(model, index, failed),
+      Retried: () =>
+        model.request || model.load ? { model } : loadFallback(model),
       Filtered: ({ value, restoreFocus }) => ({
         model: { ...model, filter: value, actions: initial.actions },
         ...(restoreFocus ? { commands: [FocusFilter()] } : {}),
       }),
-      ReplicaChanged: ({ snapshot }) => {
-        if (model.sequence !== null && snapshot.sequence <= model.sequence)
-          return { model };
-        const httpChanges = model.httpChanges.filter(
-          ({ sequence }) => sequence > snapshot.sequence,
+      LoadedFallback: ({ snapshot }) => {
+        if (!snapshot)
+          return {
+            model: {
+              ...model,
+              load: null,
+              loadError: "Could not load links. Try again.",
+            },
+          };
+        const pending = model.pending.filter(
+          ({ itemVersion }) =>
+            itemVersion !== null &&
+            snapshot.itemVersion !== null &&
+            itemVersion > snapshot.itemVersion,
         );
         return {
           model: {
             ...model,
-            sequence: snapshot.sequence,
-            records: applyLinkChanges(snapshot, httpChanges).links,
-            httpChanges,
+            fallback: snapshot,
+            pending,
+            load: null,
             loadError: null,
           },
         };
       },
-      ReplicaUnavailable: () => ({
-        model:
-          model.records === null
-            ? { ...model, loadError: "Could not load links. Try again." }
-            : model,
-      }),
-      ReplicaDenied: () => ({
+      FallbackDenied: () => ({
         model: initial,
         outMessage: OutMessage.SessionExpired(),
       }),
@@ -413,10 +536,11 @@ export const update = (
       ClosedCreate: () => ({
         model: writingCreation(model) ? model : { ...model, creation: null },
       }),
-      RequestedDeletion: ({ id }) => requestDeletion(model, id),
-      GotActionMenu: ({ message }) => updateActionMenu(model, message),
+      RequestedDeletion: ({ id }) => requestDeletion(model, index, id),
+      GotActionMenu: ({ message }) => updateActionMenu(index)(model, message),
       UnmountedLinks: () => ({ model: { ...model, actions: initial.actions } }),
       OpenedSavedLink: () => ({ model }),
+      RequestedCopyUrl: ({ url }) => ({ model, commands: [CopyUrl({ url })] }),
       CopiedUrl: ({ copied }) => ({
         model,
         outMessage: copied
@@ -436,44 +560,42 @@ export const update = (
       }),
       FocusedFilter: () => ({ model }),
       RecoveredDeletedLinkFocus: () => ({ model }),
-      Saved: ({ link, sequence }) =>
+      Saved: ({ link, itemVersion }) =>
         writingCreation(model)
           ? {
-              model: {
-                ...applyHttpChange(
-                  model,
-                  LinkChange.cases.Upsert.make({ link, sequence }),
-                ),
-                creation: null,
-                request: null,
-              },
+              ...confirmedWrite({ ...model, creation: null }, index, {
+                id: link.id,
+                value: link,
+                itemVersion,
+              }),
               outMessage: OutMessage.Created(),
             }
           : { model },
-      Deleted: ({ id, sequence }) => {
+      Deleted: ({ id, itemVersion }) => {
         if (model.request?.kind !== "delete" || model.request.linkId !== id)
           return { model };
-        const visible = visibleLinks(model);
-        const index = visible.findIndex((link) => link.id === id);
-        const neighbor = visible[index + 1] ?? visible[index - 1];
-        return {
-          model: {
-            ...applyHttpChange(
-              model,
-              LinkChange.cases.Remove.make({ id, sequence }),
-            ),
-            request: null,
+        const visible = visibleLinks(model.filter, linksFor(model, index));
+        const position = visible.findIndex((link) => link.id === id);
+        const neighbor = visible[position + 1] ?? visible[position - 1];
+        const result = confirmedWrite(
+          {
+            ...model,
             actions:
               model.actions.row?.key === id ? initial.actions : model.actions,
           },
-          commands:
-            index < 0
+          index,
+          { id, value: null, itemVersion },
+        );
+        return {
+          model: result.model,
+          commands: [
+            ...(result.commands ?? []),
+            ...(position < 0
               ? []
               : [
-                  RecoverDeletedLinkFocus({
-                    neighborId: neighbor?.id ?? null,
-                  }),
-                ],
+                  RecoverDeletedLinkFocus({ neighborId: neighbor?.id ?? null }),
+                ]),
+          ],
           outMessage: OutMessage.DismissNotification({ key: "links-delete" }),
         };
       },
@@ -608,30 +730,32 @@ const savedLinkAvatar = (url: string, h: HtmlBuilder<Message>) => {
   );
 };
 
-const savedLinkRow = (
-  link: typeof Link.Type,
+const savedLinkActions = (
+  link: SavedLink,
   model: Model,
   deleteDisabled: boolean,
+  hasDetails: boolean,
   h: HtmlBuilder<Message>,
 ) => {
   const items = actions.map((action) => ({
     ...action,
     disabled: action.action === "delete" && deleteDisabled,
   }));
-  return item(
-    {
-      key: link.id,
-      href: link.url,
-      target: "_blank",
-      media: savedLinkAvatar(link.url, h),
-      title: link.url.replace(/^https?:\/\//i, ""),
-      description: h.time(
-        [h.Datetime(new Date(link.savedAt).toISOString())],
-        [savedAtFormat.format(link.savedAt)],
-      ),
-      attributes: ItemActionMenu.rowAttributes(h),
-      linkAttributes: ItemActionMenu.rowLinkAttributes(actionsId, link.id, h),
-      action: actionMenu.view(
+  return h.div(
+    [h.Class("saved-link-actions")],
+    [
+      hasDetails
+        ? h.a(
+            [
+              h.Href(savedLinkPath(link.id)),
+              h.AriaLabel(`Details for ${link.url}`),
+              h.DataAttribute("slot", "button"),
+              h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
+            ],
+            ["Details"],
+          )
+        : h.empty,
+      actionMenu.view(
         {
           model: model.actions,
           rowKey: link.id,
@@ -641,22 +765,28 @@ const savedLinkRow = (
         },
         h,
       ),
-    },
-    h,
+    ],
   );
 };
 
 const savedLinksList = (
   model: Model,
+  index: ItemIndex | null,
   disabled: boolean,
   h: HtmlBuilder<Message>,
 ) => {
-  const visible = visibleLinks(model);
-  const hasLinks = !!model.records?.length;
-  const loadError = model.records === null ? model.loadError : null;
-  const loading = model.records === null && loadError === null;
+  const records = linksFor(model, index);
+  const details = new Map(
+    index?.items
+      .filter((item) => item.kind === "link")
+      .map((item) => [item.id, item]),
+  );
+  const visible = visibleLinks(model.filter, records);
+  const hasLinks = !!records?.length;
+  const loadError = model.loadError;
+  const loading = records === null && loadError === null;
   const emptyTitle =
-    model.records === null || visible.length
+    records === null || visible.length
       ? null
       : hasLinks
         ? "No links match your filter"
@@ -711,15 +841,34 @@ const savedLinksList = (
                   ]
                 : []),
               visible.length
-                ? itemGroup(
-                    visible.map((link) =>
-                      savedLinkRow(
-                        link,
-                        model,
-                        disabled || model.request !== null,
-                        h,
-                      ),
-                    ),
+                ? collection(
+                    {
+                      layout: "list",
+                      rows: visible,
+                      key: (link) => link.id,
+                      row: (link) => ({
+                        href: link.url,
+                        target: "_blank",
+                        media: savedLinkAvatar(link.url, h),
+                        title: link.url.replace(/^https?:\/\//i, ""),
+                        description: savedLinkTime(link.savedAt, h),
+                        attributes: ItemActionMenu.rowAttributes(h),
+                        linkAttributes: ItemActionMenu.rowLinkAttributes(
+                          actionsId,
+                          link.id,
+                          h,
+                        ),
+                      }),
+                      action: (link) =>
+                        savedLinkActions(
+                          link,
+                          model,
+                          disabled || model.request !== null,
+                          details.get(link.id)?.title === link.url &&
+                            details.get(link.id)?.savedAt === link.savedAt,
+                          h,
+                        ),
+                    },
                     h,
                   )
                 : emptyTitle
@@ -759,10 +908,13 @@ const savedLinksList = (
   );
 };
 
-type ViewInputs = ScreenSwitcherInputs & { disabled: boolean };
+type ViewInputs = ScreenSwitcherInputs & {
+  disabled: boolean;
+  index: ItemIndex | null;
+};
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { disabled, screenSwitcher }, h) =>
+  (model, { disabled, index, screenSwitcher }, h) =>
     workspace(
       {
         className: "links-workspace",
@@ -799,7 +951,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
             h,
           ),
         },
-        list: savedLinksList(model, disabled, h),
+        list: savedLinksList(model, index, disabled, h),
         hasSelection: false,
       },
       h,

@@ -1,0 +1,61 @@
+.relation-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.relation-filter-selector {
+  padding: 0.75rem 1rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.relation-filter-selector [data-slot="field"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+
+.relation-filter-selection {
+  display: grid;
+  text-align: start;
+  line-height: 1rem;
+}
+
+.relation-filter-type {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.relation-filter-title {
+  max-inline-size: min(16ch, 14vw);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+@media (width <= 40rem) {
+  .relation-filter-title {
+    max-inline-size: min(16ch, 34vw);
+  }
+}
+
+.workspace-split .relation-filter-title {
+  max-inline-size: 8ch;
+}
+
+/* Keep the list title and layout switch visible beside long filter names. */
+.workspace-split .workspace-header:has(.relation-filter),
+.workspace-header:not(.search-header):has(.relation-filter-title) {
+  container: collection-header / inline-size;
+}
+
+@container collection-header (width <= 39rem) {
+  .workspace-header > [data-slot="toolbar"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .workspace-header [data-slot="toolbar-controls"] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

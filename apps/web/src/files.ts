@@ -23,6 +23,7 @@ import {
   ImagePreviewType,
   fileNameHeader,
   filesApi,
+  filesAccountHeader,
   fileUploadLimit,
   removedAuthoredFiles,
   StoredFile,
@@ -35,19 +36,27 @@ import {
   TagName,
   tagsApi,
 } from "./items-contract.ts";
+import { matchesRelation, RelationMembers } from "./item-membership.ts";
 import { readSessionChange } from "./browser-session-change.ts";
+import * as CollectionView from "./collection-view.ts";
 import {
   cacheDocument,
   readCachedDocument,
   removeCachedDocuments,
 } from "./file-document-cache.ts";
 import { removeCachedImagePreview } from "./file-image-preview-cache.ts";
-import { filesAccountHeader } from "./files-sync-contract.ts";
+import {
+  fileColumns,
+  type SavedViewDefinition,
+} from "./saved-views-contract.ts";
+import { compareItemTitles } from "./search-contract.ts";
+import { compareBinary } from "./replica-records.ts";
 import * as Edits from "./file-document-edits.ts";
 import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
-import { checkIndex } from "./workspace-changes.ts";
+import { refreshItems } from "./item-replica.ts";
+import { filesVersionHeader, itemVersionOf } from "./item-sync-contract.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -86,9 +95,7 @@ export const openUploadPicker = () => {
 };
 
 const filterMenu = DropdownMenu.init({ id: "file-filters" });
-const closedFilterMenu = { filterMenu };
 const Operation = Schema.Union([
-  Schema.TaggedStruct("Load", {}),
   Schema.TaggedStruct("CreateDocument", {
     input: FileDocumentCreate,
   }),
@@ -139,9 +146,12 @@ export const Model = Schema.Struct({
   selectedId: Schema.NullOr(ItemId),
   category: FileCategory,
   tagFilter: Schema.NullOr(ItemId),
+  relatedTo: Schema.NullOr(ItemId),
+  relationMembers: Schema.NullOr(RelationMembers),
   actions: ItemActionMenu.Model,
   categorySheet: Sheet.Model,
   filterMenu: DropdownMenu.Model,
+  collectionView: CollectionView.Model,
   tagPicker: Schema.NullOr(TagPicker),
   creation: Schema.NullOr(Creation),
   rename: Schema.NullOr(
@@ -168,8 +178,7 @@ export const Model = Schema.Struct({
     }),
   ),
   request: Schema.NullOr(Schema.Struct({ id: ItemId, operation: Operation })),
-  refreshRequest: Schema.NullOr(ItemId),
-  refreshPending: Schema.Boolean,
+  minimumVersion: Schema.Natural,
   error: Schema.NullOr(Schema.String),
 });
 export type Model = typeof Model.Type;
@@ -180,9 +189,12 @@ export const initial: Model = {
   selectedId: null,
   category: "all",
   tagFilter: null,
+  relatedTo: null,
+  relationMembers: null,
   actions: closedActions,
   categorySheet: Sheet.init({ id: "file-categories" }),
-  ...closedFilterMenu,
+  filterMenu,
+  collectionView: CollectionView.initial,
   tagPicker: null,
   creation: null,
   rename: null,
@@ -193,8 +205,7 @@ export const initial: Model = {
   deleteDialogOpen: false,
   deletion: null,
   request: null,
-  refreshRequest: null,
-  refreshPending: false,
+  minimumVersion: 0,
   error: null,
 };
 
@@ -212,6 +223,11 @@ export const init = (accountId?: string): Model => {
 export const isListVisible = (model: Model) =>
   model.selectedId === null || isWorkspaceSplit(model.layout);
 
+const writeReceipt = { filesVersion: Schema.optionalKey(Schema.Natural) };
+const receipt = (response: Response) => {
+  const filesVersion = itemVersionOf(response, filesVersionHeader);
+  return filesVersion === null ? {} : { filesVersion };
+};
 export const Message = defineMessageUnion({
   Left: {},
   DocumentCacheUpdated: {},
@@ -223,17 +239,8 @@ export const Message = defineMessageUnion({
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
   Retried: {},
-  ReplicaChanged: { accountId: Schema.String, index: FileIndex },
-  ReplicaUnavailable: { accountId: Schema.String },
-  ReplicaDenied: { accountId: Schema.String },
-  RefreshRequested: {},
-  RefreshCompleted: {
-    check: ItemId,
-    result: Schema.Union([
-      FileIndex,
-      Schema.Literals(["unchanged", "expired"]),
-    ]),
-  },
+  IndexChanged: { accountId: Schema.String, index: FileIndex },
+  IndexUnavailable: { accountId: Schema.String },
   FocusUpdated: {},
   GotActionMenu: { message: ItemActionMenu.Message },
   Unmounted: {},
@@ -241,7 +248,10 @@ export const Message = defineMessageUnion({
   PickedFile: { selected: Schema.Boolean },
   GotCategorySheetMessage: { message: Sheet.Message },
   ChangedFilterMenu: { open: Schema.Boolean },
+  GotCollectionView: { message: CollectionView.Message },
   SelectedTagFilter: { value: Schema.NullOr(ItemId) },
+  UpdatedRelationMembers: { members: Schema.NullOr(RelationMembers) },
+  SelectedRelation: { id: Schema.NullOr(ItemId) },
   ClearedTagFilter: {},
   ChangedTagPicker: { id: ItemId, open: Schema.Boolean },
   QueriedTagPicker: { id: ItemId, query: Schema.String },
@@ -256,13 +266,14 @@ export const Message = defineMessageUnion({
   DismissedCreate: {},
   EditedCreation: { field: Edits.Field, value: Schema.String },
   CreatedDocument: {},
-  DraftTagAdded: { request: ItemId, tag: Tag },
+  DraftTagAdded: { ...writeReceipt, request: ItemId, tag: Tag },
   LookedUpDocument: {
     request: ItemId,
     markdown: Schema.NullOr(DocumentMarkdown),
   },
-  DocumentLoaded: { request: ItemId, document: FileDocument },
+  DocumentLoaded: { ...writeReceipt, request: ItemId, document: FileDocument },
   DocumentSaved: {
+    ...writeReceipt,
     request: ItemId,
     document: FileDocument,
     conflict: Schema.Boolean,
@@ -285,20 +296,21 @@ export const Message = defineMessageUnion({
   ConfirmedDelete: {},
   DismissedDeleteDialog: {},
   ClosedDeleteDialog: {},
-  Deleted: { request: ItemId, id: ItemId },
-  DeleteConflict: { request: ItemId, file: StoredFile },
-  Loaded: { request: ItemId, index: FileIndex },
-  Uploaded: { request: ItemId, file: StoredFile },
+  Deleted: { ...writeReceipt, request: ItemId, id: ItemId },
+  DeleteConflict: { ...writeReceipt, request: ItemId, file: StoredFile },
+  Uploaded: { ...writeReceipt, request: ItemId, file: StoredFile },
   OpenedRename: {},
   EditedRename: { name: Schema.String },
   SubmittedRename: {},
   CanceledRename: {},
   Renamed: {
+    ...writeReceipt,
     request: ItemId,
     file: StoredFile,
     conflict: Schema.Boolean,
   },
   SavedTags: {
+    ...writeReceipt,
     request: ItemId,
     file: StoredFile,
     tag: Schema.NullOr(Tag),
@@ -367,7 +379,6 @@ const FocusTagFilter = Command.define("FocusFileTagFilter", {
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
 const failureMessages = {
-  Load: "Could not load files. Try again.",
   Upload: "Could not upload the file. Try again.",
   Rename: "Could not rename the file. Try again.",
   Tags: "Could not save the file tags. Try again.",
@@ -407,7 +418,6 @@ const LookupDocument = Command.define("LookupFileDocument", {
 const Request = Command.define("RequestFiles", {
   args: { session: Session, request: ItemId, operation: Operation },
   messages: [
-    Message.Loaded,
     Message.DocumentLoaded,
     Message.DraftTagAdded,
     Message.DocumentSaved,
@@ -422,24 +432,23 @@ const Request = Command.define("RequestFiles", {
   execute: ({ session, request, operation }) =>
     Effect.tryPromise(async (commandSignal) => {
       const signal = AbortSignal.any([sessionSignal(session), commandSignal]);
-      const send = (path: string, init?: RequestInit) => {
+      const send = async (path: string, init?: RequestInit) => {
         sessionSignal(session).throwIfAborted();
         const headers = new Headers(init?.headers);
         headers.set(filesAccountHeader, session.accountId);
-        return fetch(path, { ...init, headers, signal, cache: "no-store" });
+        const response = await fetch(path, {
+          ...init,
+          headers,
+          signal,
+          cache: "no-store",
+        });
+        if (init?.method && !signal.aborted && !denied(response))
+          refreshItems(session.accountId);
+        return response;
       };
       const expired = Message.SessionExpired({ request });
       const failed = (error: string) => Message.Failed({ request, error });
       switch (operation._tag) {
-        case "Load": {
-          const response = await send(filesApi);
-          if (denied(response)) return expired;
-          if (!response.ok) return failed("Could not load files. Try again.");
-          const index = Schema.decodeUnknownSync(FileIndex)(
-            await response.json(),
-          );
-          return Message.Loaded({ request, index });
-        }
         case "CreateDocument":
         case "ReadDocument": {
           const response =
@@ -449,6 +458,7 @@ const Request = Command.define("RequestFiles", {
           if (denied(response)) return expired;
           if (!response.ok) return failed(failureMessages[operation._tag]);
           return Message.DocumentLoaded({
+            ...receipt(response),
             request,
             document: Schema.decodeUnknownSync(FileDocument)(
               await response.json(),
@@ -463,6 +473,7 @@ const Request = Command.define("RequestFiles", {
           if (denied(response)) return expired;
           if (!response.ok) return failed(failureMessages.AddDraftTag);
           return Message.DraftTagAdded({
+            ...receipt(response),
             request,
             tag: Schema.decodeUnknownSync(Tag)(await response.json()),
           });
@@ -485,6 +496,7 @@ const Request = Command.define("RequestFiles", {
           if (!response.ok && !conflict)
             return failed(failureMessages.SaveDocument);
           return Message.DocumentSaved({
+            ...receipt(response),
             request,
             conflict,
             document: Schema.decodeUnknownSync(FileDocument)(
@@ -500,12 +512,17 @@ const Request = Command.define("RequestFiles", {
           if (denied(response)) return expired;
           if (response.status === 409)
             return Message.DeleteConflict({
+              ...receipt(response),
               request,
               file: Schema.decodeUnknownSync(StoredFile)(await response.json()),
             });
           if (!response.ok && response.status !== 404)
             return failed(failureMessages.Delete);
-          return Message.Deleted({ request, id: operation.id });
+          return Message.Deleted({
+            ...receipt(response),
+            request,
+            id: operation.id,
+          });
         }
         case "Upload": {
           const input = document.getElementById(createUploadInputId);
@@ -530,6 +547,7 @@ const Request = Command.define("RequestFiles", {
           if (!response.ok)
             return failed("Could not upload the file. Try again.");
           return Message.Uploaded({
+            ...receipt(response),
             request,
             file: Schema.decodeUnknownSync(StoredFile)(await response.json()),
           });
@@ -545,6 +563,7 @@ const Request = Command.define("RequestFiles", {
           const conflict = response.status === 409;
           if (!response.ok && !conflict) return failed(failureMessages.Rename);
           return Message.Renamed({
+            ...receipt(response),
             request,
             conflict,
             file: Schema.decodeUnknownSync(StoredFile)(await response.json()),
@@ -577,6 +596,7 @@ const Request = Command.define("RequestFiles", {
           if (!response.ok && !conflict)
             return failed("Could not save the file tags. Try again.");
           return Message.SavedTags({
+            ...receipt(response),
             request,
             tag,
             conflict,
@@ -637,24 +657,14 @@ const UploadDocumentImage = Command.define("UploadFileDocumentImage", {
   },
 });
 
-const CheckVersion = Command.define("CheckFileVersion", {
-  args: { session: Session, check: ItemId, version: FileIndex.fields.version },
-  messages: [Message.RefreshCompleted],
-  execute: ({ session, check, version }) =>
-    Effect.tryPromise((signal) =>
-      checkIndex(
-        filesApi,
-        version,
-        FileIndex,
-        AbortSignal.any([sessionSignal(session), signal]),
-        { [filesAccountHeader]: session.accountId },
-      ),
-    ).pipe(
-      Effect.map((result) => Message.RefreshCompleted({ check, result })),
-      Effect.orElseSucceed(() =>
-        Message.RefreshCompleted({ check, result: "unchanged" }),
-      ),
-    ),
+const RefreshItems = Command.define("RefreshFileItems", {
+  args: { accountId: Schema.String },
+  messages: [Message.FocusUpdated],
+  execute: ({ accountId }) =>
+    Effect.sync(() => {
+      refreshItems(accountId);
+      return Message.FocusUpdated();
+    }),
 });
 
 const CacheDocument = Command.define("CacheFileDocument", {
@@ -750,10 +760,26 @@ export const matchesFileCategory = (
 
 export const matchesFileFilter = (
   file: StoredFile,
-  { category, tagFilter }: Pick<Model, "category" | "tagFilter">,
+  {
+    category,
+    tagFilter,
+    relatedTo,
+    relationMembers,
+  }: Pick<Model, "category" | "tagFilter"> &
+    Partial<Pick<Model, "relatedTo" | "relationMembers">>,
 ) =>
+  matchesRelation(file.id, relatedTo, relationMembers) &&
   matchesFileCategory(file, category) &&
   (tagFilter === null || file.tagIds.includes(tagFilter));
+
+// The file index already arrives in descending date-added order.
+export const fileOrder = {
+  default: undefined,
+  title: (a: StoredFile, b: StoredFile) =>
+    compareItemTitles(a.name, b.name) || compareBinary(a.id, b.id),
+  updated: (a: StoredFile, b: StoredFile) =>
+    b.updatedAt - a.updatedAt || compareBinary(b.id, a.id),
+};
 
 const openFile = (file: StoredFile, category: FileCategory) =>
   OutMessage.OpenFile({
@@ -811,9 +837,6 @@ const start = (model: Model, operation: Operation) => {
     model: {
       ...model,
       request: { id, operation },
-      // Discard a snapshot taken before this operation and check again afterward.
-      refreshRequest: null,
-      refreshPending: model.refreshPending || model.refreshRequest !== null,
       error: null,
     },
     commands: [
@@ -932,7 +955,11 @@ const retainsDraft = (draft: Edits.Draft) =>
   draft.timer;
 
 const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
-  if (model.index && index.version < model.index.version) return model;
+  if (
+    index.version < model.minimumVersion ||
+    (model.index && index.version < model.index.version)
+  )
+    return model;
   const files = new Map(index.files.map((file) => [file.id, file]));
   const pending = model.request?.operation;
   const failed = model.documentLoadFailed;
@@ -999,10 +1026,44 @@ const openDocument = (model: Model, document: FileDocument) => {
   );
 };
 
+const closeListMenus = (model: Model): Model => ({
+  ...model,
+  filterMenu,
+  actions: closedActions,
+  collectionView: { ...model.collectionView, open: false },
+});
+
+type FileView = Extract<SavedViewDefinition, { source: "files" }>;
+export const definition = ({
+  category,
+  tagFilter,
+  relatedTo,
+  collectionView,
+}: Model): FileView => ({
+  source: "files",
+  query: { category, tagFilter, ...(relatedTo ? { relatedTo } : {}) },
+  layout: collectionView.layout,
+  sort: collectionView.sort,
+  grouped: collectionView.grouped,
+  columns: CollectionView.visibleColumns(collectionView, fileColumns),
+});
+
+export const applyView = (model: Model, saved: FileView): Model => ({
+  ...closeListMenus(model),
+  category: saved.query.category,
+  relatedTo: saved.query.relatedTo ?? null,
+  tagFilter:
+    !model.index ||
+    model.index.tags.some(({ id }) => id === saved.query.tagFilter)
+      ? saved.query.tagFilter
+      : null,
+  collectionView: CollectionView.fromDefinition(saved, fileColumns),
+});
+
 const withLayout = (model: Model, layout: Model["layout"]): Model => {
   const next = { ...model, layout };
   return isListVisible(model) && !isListVisible(next)
-    ? { ...next, ...closedFilterMenu, actions: closedActions }
+    ? closeListMenus(next)
     : next;
 };
 
@@ -1036,7 +1097,7 @@ const transition = (
       DocumentCacheUpdated: () => ({ model }),
       Left: () => ({
         model: {
-          ...model,
+          ...closeListMenus(model),
           selectedId: null,
           documentLoadFailed: null,
           deleteDialogOpen: false,
@@ -1047,10 +1108,8 @@ const transition = (
         const current =
           refresh || id !== model.selectedId || category !== model.category
             ? {
-                ...model,
+                ...closeListMenus(model),
                 category,
-                ...closedFilterMenu,
-                actions: closedActions,
                 rename: null,
               }
             : model;
@@ -1077,27 +1136,34 @@ const transition = (
       Retried: () => {
         if (model.documentLoadFailed)
           return { model: { ...model, documentLoadFailed: null, error: null } };
-        const result = start(model, { _tag: "Load" });
-        return result.commands
-          ? { ...result, commands: [FocusFileHeader(), ...result.commands] }
-          : result;
+        return model.session
+          ? {
+              model: { ...model, error: null },
+              commands: [
+                FocusFileHeader(),
+                RefreshItems({ accountId: model.session.accountId }),
+              ],
+            }
+          : { model };
       },
       GotCategorySheetMessage: ({ message }) =>
         foldCategorySheet(model, message),
-      ReplicaChanged: ({ index }) => {
-        if (model.index && index.version <= model.index.version)
+      IndexChanged: ({ accountId, index }) => {
+        if (
+          accountId !== model.session?.accountId ||
+          (model.index && index.version <= model.index.version)
+        )
           return { model };
+        // The parent keeps the latest confirmed snapshot. Reconcile it once
+        // a pending write returns its version, preserving local drafts.
         const operation = model.request?.operation._tag;
-        // A write response updates the view immediately. Follow it with an
-        // authoritative version check if a snapshot arrived during the write.
         if (
           model.index &&
           operation &&
-          operation !== "Load" &&
           operation !== "ReadDocument" &&
           operation !== "SaveDocument"
         )
-          return { model: { ...model, refreshPending: true } };
+          return { model };
         return {
           model: applyIndex(
             model.index ? model : { ...model, error: null },
@@ -1105,44 +1171,47 @@ const transition = (
           ),
         };
       },
-      ReplicaUnavailable: () => ({
-        model: model.index
-          ? model
-          : { ...model, error: "Could not load files. Try again." },
-      }),
-      ReplicaDenied: () => ({
-        model: initial,
-        outMessage: OutMessage.SessionExpired(),
-      }),
-      RefreshRequested: () => ({
+      IndexUnavailable: ({ accountId }) => ({
         model:
-          model.index || model.request?.operation._tag === "Load"
-            ? { ...model, refreshPending: true }
-            : model,
+          model.index || accountId !== model.session?.accountId
+            ? model
+            : { ...model, error: "Could not load files. Try again." },
       }),
-      RefreshCompleted: ({ check, result }) => {
-        if (check !== model.refreshRequest) return { model };
-        const next = { ...model, refreshRequest: null };
-        if (result === "expired")
-          return { model: next, outMessage: OutMessage.SessionExpired() };
-        return {
-          model: result === "unchanged" ? next : applyIndex(next, result),
-        };
-      },
       FocusUpdated: () => ({ model }),
       GotActionMenu: ({ message }) => foldActionMenu(model, message),
-      Unmounted: () => ({ model: { ...model, actions: closedActions } }),
+      Unmounted: () => ({ model: closeListMenus(model) }),
       ActivatedFileAction: () => ({ model }),
       PickedFile: ({ selected }) =>
         selected ? start(model, { _tag: "Upload" }) : { model },
       ChangedFilterMenu: ({ open }) => ({
-        model: { ...model, filterMenu: { ...model.filterMenu, isOpen: open } },
+        model: {
+          ...(open ? closeListMenus(model) : model),
+          filterMenu: { ...model.filterMenu, isOpen: open },
+        },
+      }),
+      GotCollectionView: ({ message }) => {
+        const collectionView = CollectionView.update(
+          model.collectionView,
+          message,
+        );
+        return {
+          model: {
+            ...(collectionView.open ? closeListMenus(model) : model),
+            collectionView,
+          },
+        };
+      },
+      UpdatedRelationMembers: ({ members }) => ({
+        model: { ...model, relationMembers: members },
+      }),
+      SelectedRelation: ({ id }) => ({
+        model: { ...closeListMenus(model), relatedTo: id },
       }),
       SelectedTagFilter: ({ value }) => ({
         model: { ...model, tagFilter: value },
       }),
       ClearedTagFilter: () => ({
-        model: { ...model, ...closedFilterMenu, tagFilter: null },
+        model: { ...model, filterMenu, tagFilter: null },
         ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
       }),
       ChangedTagPicker: ({ id, open }) => changeTagPicker(model, id, open),
@@ -1171,15 +1240,11 @@ const transition = (
           ? { model, outMessage: OutMessage.SessionExpired() }
           : { model },
       ImagePreviewRemoved: () => ({ model }),
-      Loaded: ({ index }) => ({
-        model: applyIndex({ ...model, request: null }, index),
-      }),
       OpenedCreate: () => {
         if (model.creation || model.deletion) return { model };
         const next = {
           ...model,
           tagPicker: null,
-          refreshPending: model.refreshPending || model.index !== null,
           creation: {
             id: crypto.randomUUID(),
             title: "",
@@ -1188,7 +1253,7 @@ const transition = (
             error: null,
           },
         };
-        return model.index ? { model: next } : start(next, { _tag: "Load" });
+        return { model: next };
       },
       ClosedCreate: () => ({
         model:
@@ -1281,8 +1346,12 @@ const transition = (
             const result = failed();
             return {
               ...result,
-              model: { ...result.model, refreshPending: true },
-              commands,
+              commands: model.session
+                ? [
+                    ...commands,
+                    RefreshItems({ accountId: model.session.accountId }),
+                  ]
+                : commands,
             };
           }
           return {
@@ -1516,7 +1585,6 @@ const transition = (
             files: model.index.files.filter((file) => file.id !== id),
           },
           request: null,
-          refreshPending: true,
         };
         const result: Update.ReturnWithOutMessage<Model, Message, OutMessage> =
           model.deletion?.id === id && model.deleteDialogOpen
@@ -1545,10 +1613,7 @@ const transition = (
           : result;
       },
       DeleteConflict: ({ file }) => ({
-        model: replaceFile(
-          { ...model, request: null, refreshPending: true },
-          file,
-        ),
+        model: replaceFile({ ...model, request: null }, file),
       }),
       Uploaded: ({ file }) => {
         const operation = model.request?.operation;
@@ -1630,10 +1695,7 @@ const transition = (
             },
       Renamed: ({ file, conflict }) => {
         const { rename } = model;
-        const next = replaceFile(
-          { ...model, request: null, refreshPending: true },
-          file,
-        );
+        const next = replaceFile({ ...model, request: null }, file);
         if (rename?.id !== file.id) return { model: next };
         if (conflict && file.name !== rename.name)
           return {
@@ -1733,8 +1795,35 @@ export const documentLoadFailed = (model: Model, file: StoredFile) =>
   model.documentLoadFailed?.id === file.id &&
   model.documentLoadFailed.revision === file.revision;
 
-export const update = (model: Model, message: Message) => {
-  const step = transition(model, message);
+export const update = (
+  model: Model,
+  message: Message,
+  confirmed?: typeof FileIndex.Type | null,
+) => {
+  const operation = model.request?.operation._tag;
+  const finishedWrite =
+    "request" in message &&
+    message.request === model.request?.id &&
+    operation !== "ReadDocument" &&
+    message._tag !== "SessionExpired";
+  const version =
+    finishedWrite && "filesVersion" in message
+      ? message.filesVersion
+      : undefined;
+  const currentModel =
+    version !== undefined && version > model.minimumVersion
+      ? { ...model, minimumVersion: version }
+      : model;
+  const change = transition(currentModel, message);
+  // A notification can arrive before its HTTP response. Accept a newer
+  // confirmed snapshot, never one predating a write we have just displayed.
+  const step =
+    finishedWrite &&
+    confirmed &&
+    confirmed.version > (change.model.index?.version ?? -1) &&
+    (version !== undefined || message._tag === "Failed")
+      ? { ...change, model: applyIndex(change.model, confirmed) }
+      : change;
   const previous = selectedFile(model);
   const current = selectedFile(step.model);
   const transitioned =
@@ -1829,27 +1918,5 @@ export const update = (model: Model, message: Message) => {
       };
     }
   }
-  if (
-    !next.session ||
-    !next.refreshPending ||
-    !next.index ||
-    next.request ||
-    next.refreshRequest ||
-    result.outMessage?._tag === "SessionExpired"
-  )
-    return result;
-
-  const check = crypto.randomUUID();
-  return {
-    ...result,
-    model: { ...next, refreshRequest: check, refreshPending: false },
-    commands: [
-      ...(result.commands ?? []),
-      CheckVersion({
-        session: next.session,
-        check,
-        version: next.index.version,
-      }),
-    ],
-  };
+  return result;
 };

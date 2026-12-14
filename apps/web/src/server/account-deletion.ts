@@ -152,12 +152,11 @@ const beginDeletion = (db: D1Database, account: string) => {
     remove("contact_deletions", "directory_owner_id = ?1"),
     remove("people", "account_id = ?1 OR directory_owner_id = ?1"),
     remove("task_attachment_drafts", "account_id = ?1"),
-    remove("task_views", "account_id = ?1"),
     remove("file_objects", "account_id = ?1"),
 
     // Account cascades cover Vault and device credentials, Calendar and
-    // reminders, Items (Files, Tasks, runs, and attachments), tags, replica
-    // outboxes, and per-reader mail state and grants.
+    // reminders, Items (files, tasks, projects, views, runs and attachments),
+    // tags, replica outboxes, and per-reader mail state and grants.
     remove("accounts", "id = ?1"),
     // The cascades just queued deletions for these objects. The manifest and
     // account-scoped prefixes now own the work.

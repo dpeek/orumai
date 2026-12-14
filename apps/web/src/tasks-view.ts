@@ -5,6 +5,11 @@ import {
   button,
   circleXIconPaths,
   cloudIconPaths,
+  collection,
+  collectionLink,
+  type CollectionColumn,
+  detailSection,
+  squareChartGanttIconPaths,
   Dialog,
   DropdownMenu,
   empty,
@@ -22,13 +27,14 @@ import {
   Tooltip,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option } from "effect";
-import { Mount, Submodel } from "foldkit";
+import { Option } from "effect";
+import { Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import * as Attachments from "./task-attachments.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { taskDescriptionView } from "./task-description-view.ts";
 import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
+import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import {
@@ -68,6 +74,7 @@ import {
   Message,
   selectedTask,
   selectedProject,
+  recentProjectRuns,
   toProjectMessage,
   selectedView,
   taskRunActivity,
@@ -80,6 +87,8 @@ import {
   visibleTasks,
   type Model,
 } from "./tasks.ts";
+import { projectDetail } from "./project-detail.ts";
+import * as Projects from "./task-projects.ts";
 import { filterMenu } from "./filter-menu.ts";
 import {
   type ScreenSwitcherInputs,
@@ -187,22 +196,33 @@ const latestRunDetails = (
 ) => {
   const reason = runReason(run, now);
   const resultUrl = run.reviewUrl ?? run.deploymentUrl;
-  return h.section(
-    [h.Class("task-latest-run"), h.AriaLabel("Latest run")],
-    [
-      h.h2([], ["Latest run"]),
-      h.div([h.Role("status")], [runActivity(run, now, h)]),
-      ...(run.summary ? [h.p([], [run.summary])] : []),
-      ...(reason ? [h.p([], [reason])] : []),
-      ...(resultUrl
-        ? [
-            h.a(
-              [h.Href(resultUrl), h.Target("_blank"), h.Rel("noreferrer")],
-              [run.reviewUrl ? "View review branch" : "View deployment"],
-            ),
-          ]
-        : []),
-    ],
+  return detailSection(
+    {
+      title: "Latest run",
+      content: [
+        h.div(
+          [h.Class("task-latest-run")],
+          [
+            h.div([h.Role("status")], [runActivity(run, now, h)]),
+            ...(run.summary ? [h.p([], [run.summary])] : []),
+            ...(reason ? [h.p([], [reason])] : []),
+            ...(resultUrl
+              ? [
+                  h.a(
+                    [
+                      h.Href(resultUrl),
+                      h.Target("_blank"),
+                      h.Rel("noreferrer"),
+                    ],
+                    [run.reviewUrl ? "View review branch" : "View deployment"],
+                  ),
+                ]
+              : []),
+          ],
+        ),
+      ],
+    },
+    h,
   );
 };
 const taskListLabels = {
@@ -216,53 +236,63 @@ const rowPropertyFields = [
   "tagIds",
 ] as const satisfies readonly Property[];
 
-const taskRow = (
-  saved: Task,
+const taskColumns = (
   model: Model,
   tags: readonly Tag[],
   viewInputs: ViewInputs,
-  now: number,
   h: HtmlBuilder<Message>,
-) => {
-  const task = editedTask(model, saved);
-  const run = taskRunActivity(model, task);
-  return h.tr(
-    [h.Key(task.id), h.Class("task-row")],
-    [
-      h.td(
-        [h.Class("task-activity-cell")],
-        run ? [runActivity(run, model.runActivityTime, h, true)] : [],
-      ),
-      h.td(
-        [],
-        [
-          h.a(
-            [
-              h.Class("task-row-link"),
-              h.Href(
-                model.projectId
-                  ? taskProjectPath(model.projectId, task.id)
-                  : model.viewId
-                    ? taskViewPath(model.viewId, task.id)
-                    : taskPath(task.id),
-              ),
-              h.DataAttribute("task-id", task.id),
-              ...(model.selectedId === task.id ? [h.AriaCurrent("page")] : []),
-              h.Title(task.title),
+): readonly CollectionColumn<Task>[] => {
+  const now = Date.now();
+  return [
+    {
+      key: "activity",
+      label: "Activity",
+      hideLabel: true,
+      className: "task-activity-cell",
+      cell: (task) => {
+        const run = taskRunActivity(model, task);
+        return run ? runActivity(run, model.runActivityTime, h, true) : h.empty;
+      },
+      placeholder: () => h.empty,
+    },
+    {
+      key: "title",
+      label: "Task",
+      className: "task-title-cell",
+      cell: ({ id, title }) =>
+        collectionLink(
+          {
+            href: model.projectId
+              ? taskProjectPath(model.projectId, id)
+              : model.viewId
+                ? taskViewPath(model.viewId, id)
+                : taskPath(id),
+            title,
+            className: "task-row-link",
+            attributes: [
+              h.DataAttribute("task-id", id),
+              ...(model.selectedId === id ? [h.AriaCurrent("page")] : []),
             ],
-            [h.span([h.Class("task-row-title")], [task.title])],
-          ),
-        ],
-      ),
-      ...rowPropertyFields.map((field) =>
-        h.td(
-          [h.Key(field), h.Class(`task-property-cell task-cell-${field}`)],
-          [taskProperty(model, task, field, "row", tags, viewInputs, h)],
+          },
+          h,
         ),
-      ),
-      h.td([h.Class("task-updated-cell")], [timestamp(task.updatedAt, now, h)]),
-    ],
-  );
+      placeholder: (index) => skeleton(index % 2 ? "md" : "lg", h),
+    },
+    ...rowPropertyFields.map((field): CollectionColumn<Task> => ({
+      key: field,
+      label: propertyLabels[field],
+      className: `task-property-cell task-cell-${field}`,
+      cell: (task) =>
+        taskProperty(model, task, field, "row", tags, viewInputs, h),
+      placeholder: () => skeleton("sm", h),
+    })),
+    {
+      key: "updated",
+      label: "Updated",
+      className: "task-updated-cell",
+      cell: (task) => timestamp(task.updatedAt, now, h),
+    },
+  ];
 };
 
 const taskFilters = (
@@ -314,6 +344,24 @@ const taskFilters = (
           })),
         },
         {
+          id: "dependencies",
+          label: "Dependencies",
+          radio: true,
+          items: (
+            [
+              [null, "Any"],
+              ["ready", "Ready to start"],
+              ["blocked", "Blocked"],
+              ["blocking", "Blocking active work"],
+            ] as const
+          ).map(([value, label]) => ({
+            id: value ?? "any",
+            label,
+            checked: (filters.dependencyState ?? null) === value,
+            message: Message.SelectedDependencyState({ value }),
+          })),
+        },
+        {
           id: "tags",
           label: "Tags",
           searchLabel: "Search tags",
@@ -347,111 +395,81 @@ const taskSort = (model: Model, h: HtmlBuilder<Message>) =>
     h,
   );
 
-const taskTable = (
-  rows: readonly Html[],
-  label: string,
-  loading: boolean,
-  h: HtmlBuilder<Message>,
-) =>
-  h.table(
-    [
-      h.Class("task-table"),
-      ...(loading ? [h.AriaHidden(true)] : [h.AriaLabel(label)]),
-    ],
-    [
-      h.thead(
-        [],
-        [
-          h.tr(
-            [],
-            [
-              h.th(
-                [h.Key("Activity"), h.Scope("col"), h.AriaLabel("Activity")],
-                [],
-              ),
-              h.th([h.Key("Task"), h.Scope("col")], ["Task"]),
-              ...rowPropertyFields.map((field) =>
-                h.th(
-                  [
-                    h.Key(field),
-                    h.Scope("col"),
-                    h.Class(`task-property-cell task-cell-${field}`),
-                  ],
-                  [propertyLabels[field]],
-                ),
-              ),
-              h.th(
-                [
-                  h.Key("Updated"),
-                  h.Scope("col"),
-                  h.Class("task-updated-cell"),
-                ],
-                ["Updated"],
-              ),
-            ],
-          ),
-        ],
-      ),
-      h.tbody([], [...rows]),
-    ],
-  );
+const loadingViews = ({ savedViews }: Model) =>
+  !!savedViews.load || (!savedViews.views && !savedViews.loadError);
 
-const taskPlaceholders = (h: HtmlBuilder<Message>) =>
-  Array.from({ length: 4 }, (_, index) =>
-    h.tr(
-      [h.Key(String(index))],
-      [
-        h.td([], []),
-        h.td([], [skeleton(index % 2 ? "md" : "lg", h)]),
-        ...rowPropertyFields.map((field) =>
-          h.td(
-            [h.Key(field), h.Class(`task-property-cell task-cell-${field}`)],
-            [skeleton("sm", h)],
-          ),
+const projectActivity = (model: Model, h: HtmlBuilder<Message>) => {
+  const projectId = model.projectId;
+  if (!projectId) return h.empty;
+  const rows = recentProjectRuns(model);
+  if (!rows.length) return h.empty;
+  const now = Date.now();
+  return detailSection(
+    {
+      title: "Recent task runs",
+      content: [
+        collection(
+          {
+            layout: "list",
+            rows,
+            key: ({ run }) => `run-${run.id}`,
+            row: ({ task, run }) => ({
+              title: task.title,
+              href: taskProjectPath(projectId, task.id),
+              description: runActivity(run, model.runActivityTime, h),
+            }),
+            action: ({ run }) => timestamp(run.updatedAt, now, h),
+          },
+          h,
         ),
-        h.td([h.Class("task-updated-cell")], [skeleton("md", h)]),
       ],
-    ),
+    },
+    h,
   );
+};
 
 const taskList = (
   model: Model,
   tags: ReadonlyArray<Tag>,
-  viewInputs: ViewInputs,
+  viewInputs: ViewInputs &
+    ItemDetailInputs & { viewRelated: () => Html; itemSyncFailed: boolean },
+  controls: readonly Html[],
   h: HtmlBuilder<Message>,
 ) => {
   const allTasks = model.index?.tasks ?? [];
   const view = selectedView(model);
   const project = selectedProject(model);
+  const embedded = project && !isWorkspaceSplit(model.layout);
   const waitingForView =
     (model.viewId !== null && !view) || (model.projectId !== null && !project);
   const tasks = waitingForView ? [] : visibleTasks(model);
   const label = project?.name ?? view?.name ?? taskListLabels[model.list];
+  const usesRelationships = !!(
+    model.filters.dependencyState || model.filters.relatedTo
+  );
+  const waitingForRelationships =
+    usesRelationships && model.dependencyEdges === null;
   const loading =
-    (waitingForView && (model.savedViews.load || model.projects.load)) ||
+    (waitingForRelationships && !viewInputs.itemSyncFailed) ||
+    (waitingForView && (loadingViews(model) || model.projects.load)) ||
     (!model.index && !model.error);
   const canClear = project
     ? taskFilterCount(model.filters) > 0
     : allTasks.length > 0;
   const emptyTitle =
-    waitingForView || !model.index || tasks.length
+    waitingForView || !model.index || tasks.length || loading
       ? null
-      : canClear
-        ? "No tasks match these filters"
-        : project
-          ? "No active tasks"
-          : "No tasks yet";
-  let results: Html = h.empty;
-  if (tasks.length) {
-    const now = Date.now();
-    results = taskTable(
-      tasks.map((task) => taskRow(task, model, tags, viewInputs, now, h)),
-      label,
-      false,
-      h,
-    );
-  } else if (loading) results = taskTable(taskPlaceholders(h), label, true, h);
-  else if (emptyTitle) {
+      : waitingForRelationships
+        ? "Task relationships are unavailable"
+        : model.filters.relatedTo && !model.filters.relationType
+          ? "No matching related tasks"
+          : canClear
+            ? "No tasks match these filters"
+            : project
+              ? "No active tasks"
+              : "No tasks yet";
+  let emptyState: Html = h.empty;
+  if (emptyTitle) {
     const action = canClear
       ? button(
           {
@@ -463,37 +481,107 @@ const taskList = (
           h,
         )
       : undefined;
-    results = empty(
-      {
-        title: emptyTitle,
-        icon: outlineIcon(h, taskIconPaths),
-        ...(action ? { action } : {}),
-      },
-      h,
-    );
+    emptyState = embedded
+      ? h.div(
+          [h.Class("project-task-empty")],
+          [emptyTitle, ...(action ? [action] : [])],
+        )
+      : empty(
+          {
+            title: emptyTitle,
+            icon: outlineIcon(h, taskIconPaths),
+            ...(action ? { action } : {}),
+          },
+          h,
+        );
   }
+  const results = collection<Task, Message>(
+    {
+      layout: "table",
+      label,
+      className: "task-table",
+      rowClassName: "task-row",
+      rows: tasks.map((task) => editedTask(model, task)),
+      key: (task) => task.id,
+      columns: taskColumns(model, tags, viewInputs, h),
+      loading: Boolean(loading),
+      empty: emptyState,
+    },
+    h,
+  );
+  const table = h.div(
+    [
+      h.Class(
+        embedded ? "task-table-scroll" : "workspace-results task-table-scroll",
+      ),
+      ...(tasks.length && !embedded
+        ? [h.Role("group"), h.AriaLabel("Scrollable task table"), h.Tabindex(0)]
+        : []),
+    ],
+    [results],
+  );
+  const unavailable = model.projectId && !project && !model.projects.load;
   return h.section(
     [
       h.Class("workspace-list task-list"),
-      h.AriaLabel("Task list"),
+      h.AriaLabel(embedded ? "Project" : "Task list"),
       h.Inert(!isListVisible(model)),
       h.Tabindex(-1),
     ],
     [
+      ...(view ? [viewInputs.viewRelated()] : []),
       visuallyHiddenStatus(emptyTitle, h),
-      h.div(
-        [
-          h.Class("workspace-results task-table-scroll"),
-          ...(tasks.length
-            ? [
-                h.Role("group"),
-                h.AriaLabel("Scrollable task table"),
-                h.Tabindex(0),
-              ]
-            : []),
-        ],
-        [results],
-      ),
+      usesRelationships && viewInputs.itemSyncFailed && !waitingForRelationships
+        ? alert(
+            {
+              message:
+                "Showing saved relationships. Changes will appear when sync resumes.",
+              severity: "error",
+              announcement: "status",
+            },
+            h,
+          )
+        : h.empty,
+      unavailable
+        ? alert(
+            {
+              message: "Could not load this project.",
+              severity: "error",
+              announcement: "status",
+              action: button(
+                {
+                  variant: "outline",
+                  size: "sm",
+                  onClick: toProjectMessage(
+                    Projects.Message.Load({ refresh: true }),
+                  ),
+                  children: ["Retry"],
+                },
+                h,
+              ),
+            },
+            h,
+          )
+        : embedded
+          ? projectDetail(
+              model,
+              project,
+              {
+                tasks: detailSection(
+                  {
+                    title: "Active tasks",
+                    count: model.index ? tasks.length : undefined,
+                    actions: controls,
+                    content: [table],
+                  },
+                  h,
+                ),
+                activity: projectActivity(model, h),
+                related: viewInputs.related,
+              },
+              h,
+            )
+          : table,
     ],
   );
 };
@@ -617,16 +705,6 @@ export const createView = Submodel.defineView(
     );
   },
 );
-
-const FocusDetail = Mount.define("FocusTaskDetail", {
-  messages: [Message.FocusUpdated],
-  execute: ({ element }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLElement)
-        element.focus({ preventScroll: true });
-      return Message.FocusUpdated();
-    }),
-});
 
 const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const { deletion } = model;
@@ -908,11 +986,15 @@ const editFeedback = (model: Model, h: HtmlBuilder<Message>) =>
     ];
   });
 
+type TaskDetailInputs = ItemDetailInputs & {
+  dependencies: (id: string) => Html;
+};
+
 const taskDetail = (
   id: string,
   model: Model,
   tags: readonly Tag[],
-  viewInputs: ViewInputs,
+  viewInputs: ViewInputs & TaskDetailInputs,
   h: HtmlBuilder<Message>,
   header?: Html,
 ) => {
@@ -920,43 +1002,33 @@ const taskDetail = (
   const task = saved && editedTask(model, saved);
   const run = task && taskRunActivity(model, task);
   const busy = !model.index && !model.error;
-  return h.section(
-    [
-      h.Key(id),
-      h.Class("workspace-detail task-detail"),
-      h.AriaLabel("Task details"),
-      h.Tabindex(-1),
-      h.OnMount(FocusDetail()),
-    ],
-    [
-      header ?? h.empty,
-      ...(!task
-        ? [
-            h.p(
-              model.error || (busy && !model.index) ? [] : [h.Role("status")],
-              [
-                !model.index
-                  ? busy
-                    ? "Loading task…"
-                    : "Task details are unavailable."
-                  : "Task not found.",
-              ],
-            ),
-          ]
-        : [
-            h.div(
-              [h.Key(task.id), h.Class("task-editor")],
-              [
-                ...taskDocument(model, task, tags, viewInputs, h),
-                taskMailSources(task.description, h),
-                ...(run
-                  ? [latestRunDetails(run, model.runActivityTime, h)]
-                  : []),
-              ],
-            ),
-          ]),
-      deleteTaskDialog(model, h),
-    ],
+  return itemDetail(
+    {
+      id,
+      kind: "task",
+      header,
+      body: task
+        ? {
+            sections: [
+              ...taskDocument(model, task, tags, viewInputs, h),
+              taskMailSources(task.description, h),
+              ...(run ? [latestRunDetails(run, model.runActivityTime, h)] : []),
+              viewInputs.dependencies(id),
+            ],
+            related: viewInputs.related,
+          }
+        : {
+            status: h.p(model.error || busy ? [] : [h.Role("status")], [
+              !model.index
+                ? busy
+                  ? "Loading task…"
+                  : "Task details are unavailable."
+                : "Task not found.",
+            ]),
+          },
+      dialog: deleteTaskDialog(model, h),
+    },
+    h,
   );
 };
 
@@ -990,39 +1062,42 @@ const taskEditStatus = (model: Model, h: HtmlBuilder<Message>) => [
   ...editFeedback(model, h),
 ];
 
-export const detailView = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, viewInputs, h) =>
-    model.selectedId
-      ? taskDetail(
-          model.selectedId,
-          model,
-          sortedTags(model),
-          viewInputs,
+export const detailView = Submodel.defineView<
+  Model,
+  Message,
+  ViewInputs & TaskDetailInputs
+>((model, viewInputs, h) =>
+  model.selectedId
+    ? taskDetail(
+        model.selectedId,
+        model,
+        sortedTags(model),
+        viewInputs,
+        h,
+        screenHeader(
+          {
+            pane: "detail",
+            endControls: [taskDeleteAction(model, h)],
+            feedback: [
+              ...taskEditStatus(model, h),
+              alert(
+                {
+                  message: model.error?.message ?? null,
+                  severity: "error",
+                  announcement: "status",
+                  action:
+                    model.error && !model.index
+                      ? retryTasksButton(h)
+                      : undefined,
+                },
+                h,
+              ),
+            ],
+          },
           h,
-          screenHeader(
-            {
-              pane: "detail",
-              endControls: [taskDeleteAction(model, h)],
-              feedback: [
-                ...taskEditStatus(model, h),
-                alert(
-                  {
-                    message: model.error?.message ?? null,
-                    severity: "error",
-                    announcement: "status",
-                    action:
-                      model.error && !model.index
-                        ? retryTasksButton(h)
-                        : undefined,
-                  },
-                  h,
-                ),
-              ],
-            },
-            h,
-          ),
-        )
-      : h.empty,
+        ),
+      )
+    : h.empty,
 );
 
 const taskNavigation = (
@@ -1114,7 +1189,13 @@ const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
 
 export const view = Submodel.defineView(function tasksView(
   model: Model,
-  viewInputs: ViewInputs & ScreenSwitcherInputs,
+  viewInputs: ViewInputs &
+    TaskDetailInputs &
+    ScreenSwitcherInputs & {
+      viewRelated: () => Html;
+      itemSyncFailed: boolean;
+      relationFilter: () => Html;
+    },
   h: HtmlBuilder<Message>,
 ) {
   const { screenSwitcher } = viewInputs;
@@ -1122,8 +1203,10 @@ export const view = Submodel.defineView(function tasksView(
   const { selectedId, folderSheet, list, savedViews } = model;
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
+  const project = selectedProject(model);
+  const embedded = project && !split;
   const label =
-    selectedProject(model)?.name ??
+    project?.name ??
     selectedView(model)?.name ??
     (model.projectId
       ? "Project"
@@ -1137,6 +1220,21 @@ export const view = Submodel.defineView(function tasksView(
     (!model.index && model.creation) || model.error?.announcedInCreation;
   const deleteAction = taskDeleteAction(model, h);
   const editStatus = taskEditStatus(model, h);
+  const controls =
+    listVisible &&
+    (model.viewId === null || selectedView(model)) &&
+    (model.projectId === null || project)
+      ? [
+          taskFilters(model, tags, h),
+          viewInputs.relationFilter(),
+          taskSort(model, h),
+          ...taskViewSaveActions(model, h),
+        ]
+      : undefined;
+  const projectLabel = h.span(
+    [h.Class("project-label")],
+    [outlineIcon(h, squareChartGanttIconPaths), "Project"],
+  );
   return workspace(
     {
       className: "tasks-workspace",
@@ -1145,7 +1243,13 @@ export const view = Submodel.defineView(function tasksView(
       header: screenHeader(
         {
           screenSwitcher,
-          title: listVisible ? label : undefined,
+          title:
+            listVisible && !embedded
+              ? project && !selectedId
+                ? "Active tasks"
+                : label
+              : undefined,
+          controls: listVisible && embedded ? [projectLabel] : undefined,
           navigation: [
             ...(!listVisible
               ? [
@@ -1174,16 +1278,7 @@ export const view = Submodel.defineView(function tasksView(
               ],
             ),
           ],
-          viewControls:
-            listVisible &&
-            (model.viewId === null || selectedView(model)) &&
-            (model.projectId === null || selectedProject(model))
-              ? [
-                  taskFilters(model, tags, h),
-                  taskSort(model, h),
-                  ...taskViewSaveActions(model, h),
-                ]
-              : undefined,
+          viewControls: embedded ? undefined : controls,
           endControls: [
             workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
             ...(split ? [] : [deleteAction]),
@@ -1193,7 +1288,7 @@ export const view = Submodel.defineView(function tasksView(
             visuallyHiddenStatus(
               model.projectId && model.projects.load
                 ? "Loading project…"
-                : model.viewId && savedViews.load
+                : model.viewId && loadingViews(model)
                   ? "Loading saved view…"
                   : loadStatus,
               h,
@@ -1216,6 +1311,19 @@ export const view = Submodel.defineView(function tasksView(
         ? screenHeader(
             {
               pane: "detail",
+              navigation: project
+                ? [
+                    selectedId
+                      ? screenHeaderBack(
+                          {
+                            href: taskProjectPath(project.id),
+                            label: `Back to ${project.name}`,
+                          },
+                          h,
+                        )
+                      : projectLabel,
+                  ]
+                : undefined,
               endControls: [deleteAction],
               feedback: editStatus,
             },
@@ -1226,11 +1334,23 @@ export const view = Submodel.defineView(function tasksView(
         switcher: screenSwitcher,
         content: taskNavigation(model, "sidebar", h),
       },
-      list: taskList(model, tags, viewInputs, h),
+      list: taskList(model, tags, viewInputs, controls ?? [], h),
       hasSelection: selectedId !== null,
       ...(selectedId
         ? { detail: taskDetail(selectedId, model, tags, viewInputs, h) }
-        : {}),
+        : project && split
+          ? {
+              detail: projectDetail(
+                model,
+                project,
+                {
+                  activity: projectActivity(model, h),
+                  related: viewInputs.related,
+                },
+                h,
+              ),
+            }
+          : {}),
       sheet: Sheet.sheet(
         {
           model: folderSheet,

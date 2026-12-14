@@ -222,14 +222,27 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     seed(
       "INSERT INTO task_projects (account_id, id, name, repository_url, base_branch, created_at) VALUES ($member, 'project', 'Project', 'https://example.net/', 'main', 1)",
     );
+    seed("INSERT INTO item_relations VALUES ($member, 'file', 'project')");
+    seed(
+      "INSERT INTO items VALUES ($member, 'prerequisite', 'task', 'Prepare', 'r', 1, 1)",
+    );
+    seed(
+      "INSERT INTO tasks (account_id, item_id, status) VALUES ($member, 'prerequisite', 'not-started')",
+    );
     seed(
       "INSERT INTO tasks (account_id, item_id, description, status, priority, author, project_id) VALUES ($member, 'task', '', 'not-started', 'working', 'Member', 'project')",
+    );
+    seed(
+      "INSERT INTO item_edges VALUES ($member, 'dependency', 'task', 'prerequisite')",
     );
     seed(
       "INSERT INTO task_runs (account_id, task_id, id, claim_revision, phase, started_at, updated_at) VALUES ($member, 'task', 'run', 'v', 'running', 1, 1)",
     );
     seed(
-      "INSERT INTO task_views (account_id, id, name, created_at, filters, sort) VALUES ($member, 'view', 'View', 1, '{}', '{}')",
+      "INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at) VALUES ($member, 'view', 'view', 'View', 'v', 1, 1)",
+    );
+    seed(
+      "INSERT INTO saved_views (account_id, item_id, definition) VALUES ($member, 'view', '{}')",
     );
     seed(
       "INSERT INTO task_attachments (account_id, task_id, id, name, media_type, size, created_at, state) VALUES ($member, 'task', 'shot', 'Shot', 'image/png', 1, 1, 'ready')",
@@ -400,9 +413,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     "account_deletion_objects",
     "account_object_writes",
     "items",
+    "item_relations",
+    "item_edges",
+    "item_changes",
     "tags",
     "task_projects",
-    "task_views",
+    "saved_views",
     "task_runs",
     "task_attachments",
     "task_attachment_drafts",

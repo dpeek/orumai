@@ -1,21 +1,53 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import {
+  itemKinds,
   normalizeTagName,
   tagNameKey,
   TagName,
   type Tag,
 } from "../items-contract.ts";
 
+// Scope items i to the reader's account before applying this predicate.
+// Mail requires mailbox grants, and deleted task views can still be undone.
+const visibleKinds = itemKinds.map((kind) => `'${kind}'`).join(", ");
+export const ownedLink = `EXISTS (
+  SELECT 1 FROM links l WHERE l.id = i.id AND l.owner_id = i.account_id
+)`;
+export const visibleItem = `(i.kind IN (${visibleKinds}) AND (i.kind <> 'link' OR ${ownedLink}) AND (i.kind <> 'view' OR EXISTS (
+  SELECT 1 FROM saved_views v WHERE v.account_id = i.account_id AND v.item_id = i.id
+    AND v.deleted_receipt IS NULL
+)))`;
+
+// Legacy IDs remain in their source tables. Mirror the ItemId UUID v4
+// constraint when reading older rows and their membership references.
+export const validItemId = (column: string) => `(
+  length(CAST(${column} AS BLOB)) = 36
+  AND ${column} GLOB '????????-????-4???-[89aAbB]???-????????????'
+  AND length(replace(${column}, '-', '')) = 32
+  AND replace(${column}, '-', '') NOT GLOB '*[^0-9a-fA-F]*'
+)`;
+
 export const itemTagIdsColumn = `(
   SELECT json_group_array(tag_id)
   FROM item_tags WHERE account_id = i.account_id AND item_id = i.id
+    AND ${validItemId("tag_id")}
 ) AS tagIds`;
 
 const tagSource = "FROM tags WHERE account_id = ?1";
 const tagProjection = `SELECT id, name ${tagSource}`;
 export const tagCatalog = (db: D1Database, account: string) =>
-  db.prepare(`${tagProjection} ORDER BY name_key`).bind(account);
+  db
+    .prepare(`${tagProjection} AND ${validItemId("id")} ORDER BY name_key`)
+    .bind(account);
+
+// Read the tag's own key after its triggers, in the same batch as the
+// write. A concurrent rename must not advance another client's receipt.
+const tagItemVersion = (id: "tags.id" | "?2") => `(
+  SELECT version FROM item_changes
+  WHERE account_id = ?1 AND resource = 'item' AND id = ${id} AND second_id = ''
+) AS itemVersion`;
+type TagReceipt = { itemVersion: number | null };
 
 export const tagsByIdsStatement = (
   db: D1Database,
@@ -40,11 +72,11 @@ export const tagPageStatement = (
     )
     .bind(...(after === null ? [account, limit] : [account, limit, after]));
 
-type ItemKind = "task" | "file";
+type ContentReplicaKind = "task" | "file";
 
 export const itemVersionStatement = (
   db: D1Database,
-  kind: ItemKind,
+  kind: ContentReplicaKind,
   account: string,
 ) =>
   db
@@ -53,7 +85,7 @@ export const itemVersionStatement = (
 
 export const incrementItemVersion = (
   db: D1Database,
-  kind: ItemKind,
+  kind: ContentReplicaKind,
   condition: string,
 ) =>
   db.prepare(
@@ -127,7 +159,9 @@ export const createTag = async (
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return null;
   const nameKey = tagNameKey(name);
-  const [inserted, , , result] = await db.batch<Tag & { version: number }>([
+  const [inserted, , , result] = await db.batch<
+    Tag & TagReceipt & { version: number; filesVersion: number }
+  >([
     db
       .prepare(
         `INSERT INTO tags (account_id, id, name, name_key) VALUES (?, ?, ?, ?)
@@ -137,14 +171,21 @@ export const createTag = async (
     ...recordTagChange(db, account),
     db
       .prepare(
-        `SELECT id, name,
+        `SELECT id, name, ${tagItemVersion("tags.id")},
+          coalesce((SELECT version FROM file_changes WHERE account_id = ?1), 0) AS filesVersion,
           coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
          FROM tags WHERE account_id = ?1 AND name_key = ?2`,
       )
       .bind(account, nameKey),
   ]);
-  const { version, ...tag } = result!.results[0]!;
-  return { tag, changed: inserted!.meta.changes > 0, version };
+  const { version, itemVersion, filesVersion, ...tag } = result!.results[0]!;
+  return {
+    tag,
+    changed: inserted!.meta.changes > 0,
+    version,
+    itemVersion,
+    filesVersion,
+  };
 };
 
 export const renameTag = async (
@@ -155,7 +196,7 @@ export const renameTag = async (
 ) => {
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return "invalid";
-  const [updated, , , existing] = await db.batch<Tag>([
+  const [updated, , , existing] = await db.batch<Tag & TagReceipt>([
     db
       .prepare(
         `UPDATE tags SET name = ?3, name_key = ?4
@@ -167,9 +208,17 @@ export const renameTag = async (
       )
       .bind(account, id, name, tagNameKey(name)),
     ...recordTagChange(db, account),
-    db.prepare(`${tagProjection} AND id = ?2`).bind(account, id),
+    db
+      .prepare(
+        `SELECT id, name, ${tagItemVersion("tags.id")} ${tagSource} AND id = ?2`,
+      )
+      .bind(account, id),
   ]);
-  return updated!.results[0] ?? (existing!.results.length ? "conflict" : null);
+  const current = existing!.results[0];
+  if (!current) return null;
+  if (!updated!.results.length) return "conflict";
+  const { itemVersion, ...tag } = current;
+  return { tag, itemVersion };
 };
 
 export const removeTag = async (
@@ -177,11 +226,12 @@ export const removeTag = async (
   account: string,
   id: string,
 ) => {
-  const [removed] = await db.batch<{ id: string }>([
+  const [removed, , , receipt] = await db.batch<TagReceipt>([
     db
       .prepare("DELETE FROM tags WHERE account_id = ? AND id = ? RETURNING id")
       .bind(account, id),
     ...recordTagChange(db, account),
+    db.prepare(`SELECT ${tagItemVersion("?2")}`).bind(account, id),
   ]);
-  return removed!.results[0];
+  return removed!.results.length ? receipt!.results[0] : undefined;
 };

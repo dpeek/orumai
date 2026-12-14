@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { normalizeLinkUrl, type Link } from "@orumai/core/links";
 import { Context } from "effect";
 import type { LinkChange, LinksSnapshot } from "../links-sync-contract.ts";
+import { itemCursorCondition } from "./item-sync.ts";
 
 export const notifySavedLinks = Context.Reference<(accountId: string) => void>(
   "NotifySavedLinks",
@@ -10,18 +11,23 @@ export const notifySavedLinks = Context.Reference<(accountId: string) => void>(
 
 type LinkRow = typeof Link.Type;
 type SequenceRow = { sequence: number };
-const latestSequence = `
-  SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'link_changes'), 0)
-    AS sequence
+export type LinkVersions = SequenceRow & { itemVersion: number };
+
+// Read both cursors in the same D1 transaction as the collection or write.
+// Unlike the old outbox sequence, the item cursor is local to this account
+// and must be reachable through the item feed, even with legacy keys.
+const latestVersions = `
+  SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'link_changes'), 0) AS sequence,
+    COALESCE((SELECT version FROM item_changes WHERE account_id = ? AND ${itemCursorCondition}
+      ORDER BY version DESC LIMIT 1), 0) AS itemVersion
 `;
 
-export const readLinksSnapshot = async (
+export const readLinksWithVersions = async (
   db: D1Database,
   accountId: string,
-): Promise<LinksSnapshot> => {
-  // The D1 batch observes both the collection and its watermark in one transaction.
-  const [watermark, links] = await db.batch<SequenceRow | LinkRow>([
-    db.prepare(latestSequence),
+): Promise<LinksSnapshot & LinkVersions> => {
+  const [watermark, links] = await db.batch<LinkVersions | LinkRow>([
+    db.prepare(latestVersions).bind(accountId),
     db
       .prepare(
         `
@@ -32,7 +38,7 @@ export const readLinksSnapshot = async (
       .bind(accountId),
   ]);
   return {
-    sequence: (watermark!.results[0]! as SequenceRow).sequence,
+    ...(watermark!.results[0]! as LinkVersions),
     links: (links!.results as LinkRow[]).map((link) => ({
       ...link,
       url: normalizeLinkUrl(link.url),
@@ -40,12 +46,20 @@ export const readLinksSnapshot = async (
   };
 };
 
+export const readLinksSnapshot = async (
+  db: D1Database,
+  accountId: string,
+): Promise<LinksSnapshot> => {
+  const { links, sequence } = await readLinksWithVersions(db, accountId);
+  return { links, sequence };
+};
+
 export const recordLinkInsert = async (
   db: D1Database,
   accountId: string,
   link: LinkRow,
 ) => {
-  const [, change] = await db.batch<SequenceRow>([
+  const [, , watermark] = await db.batch<LinkVersions>([
     db
       .prepare(
         "INSERT INTO links (id, owner_id, url, saved_at) VALUES (?, ?, ?, ?)",
@@ -55,12 +69,12 @@ export const recordLinkInsert = async (
       .prepare(
         `
       INSERT INTO link_changes (owner_id, link_id, url, saved_at) VALUES (?, ?, ?, ?)
-      RETURNING sequence
     `,
       )
       .bind(accountId, link.id, link.url, link.savedAt),
+    db.prepare(latestVersions).bind(accountId),
   ]);
-  return change!.results[0]!.sequence;
+  return watermark!.results[0]!;
 };
 
 export const recordLinkDelete = async (
@@ -68,7 +82,7 @@ export const recordLinkDelete = async (
   accountId: string,
   id: string,
 ) => {
-  const [change, , watermark] = await db.batch<SequenceRow>([
+  const [change, , watermark] = await db.batch<SequenceRow | LinkVersions>([
     db
       .prepare(
         `
@@ -81,11 +95,11 @@ export const recordLinkDelete = async (
     db
       .prepare("DELETE FROM links WHERE owner_id = ? AND id = ?")
       .bind(accountId, id),
-    db.prepare(latestSequence),
+    db.prepare(latestVersions).bind(accountId),
   ]);
   return {
     removed: change!.results.length > 0,
-    sequence: watermark!.results[0]!.sequence,
+    ...(watermark!.results[0]! as LinkVersions),
   };
 };
 

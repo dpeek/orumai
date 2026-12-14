@@ -1,5 +1,9 @@
 @import "@orumai/ui/theme.css";
 @import "./tasks.css";
+@import "./files-collection.css";
+@import "./saved-views.css";
+@import "./tag-link-detail.css";
+@import "./relation-filter.css";
 @import "./chat.css";
 @import "./component-gallery.css";
 
@@ -181,6 +185,7 @@ body:has(.app-shell, .session-check-loading) {
 :where(
   a:not(
     [data-slot="item-link"],
+    [data-slot="collection-link"],
     [data-slot="navigation-link"],
     [data-slot="tooltip-trigger"],
     [data-slot="dropdown-menu-item"]
@@ -204,7 +209,7 @@ body:has(.app-shell, .session-check-loading) {
   box-sizing: border-box;
 }
 
-.page h1 {
+.page h1:where(:not([data-slot="detail-title"])) {
   margin: 0 0 1.25rem;
   font-size: 1.875rem;
   line-height: 1.2;
@@ -429,7 +434,11 @@ orumai-vault-reader {
   flex-direction: column;
 }
 
-.workspace-results > [data-slot="item-group"],
+.workspace-results
+  > :is([data-slot="item-group"], [data-slot="collection-groups"]),
+:is(.file-list, .search-workspace)
+  .workspace-results
+  > [data-slot="collection-table"],
 .workspace-results > .workspace-list-skeleton,
 .inbox-list > .workspace-results > [data-slot="alert"],
 .people-list
@@ -447,7 +456,11 @@ orumai-vault-reader {
   margin-inline: auto;
 }
 
-.workspace-results > [data-slot="item-group"],
+.workspace-results
+  > :is([data-slot="item-group"], [data-slot="collection-groups"]),
+:is(.file-list, .search-workspace)
+  .workspace-results
+  > [data-slot="collection-table"],
 .workspace-results > .workspace-list-skeleton,
 .inbox-list > .workspace-results > [data-slot="alert"],
 .people-list
@@ -510,15 +523,24 @@ orumai-vault-reader {
   overflow-anchor: none;
 }
 
+.workspace-results > [data-slot="collection-groups"] [data-slot="item-group"] {
+  margin-block: 0.25rem 0;
+}
+
 .search-header > [data-slot="toolbar"] {
   max-inline-size: 48rem;
   margin-inline: auto;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .search-header [data-slot="toolbar-start"] {
-  flex: 1;
+  flex: 1 0 min(19rem, 100%);
   gap: 0.75rem;
+}
+
+.search-header [data-slot="toolbar-controls"] {
+  max-inline-size: 100%;
 }
 
 .search-header [data-slot="toolbar-start"] h1 {
@@ -531,6 +553,25 @@ orumai-vault-reader {
 
 .search-header [data-slot="toolbar-end"] {
   display: none;
+}
+
+.search-workspace .workspace-results {
+  container: search-results / inline-size;
+}
+
+.search-workspace [data-column="kind"] {
+  inline-size: 6rem;
+}
+
+.search-workspace [data-column="date"] {
+  inline-size: 9rem;
+  text-align: end;
+}
+
+@container search-results (width <= 32rem) {
+  .search-workspace [data-column="date"] {
+    display: none;
+  }
 }
 
 .search-feedback {
@@ -663,7 +704,7 @@ orumai-vault-reader {
   display: none;
 }
 
-.workspace-detail h2 {
+.workspace-detail h2:where(:not([data-slot="detail-section-title"])) {
   font-size: 1.25rem;
 }
 

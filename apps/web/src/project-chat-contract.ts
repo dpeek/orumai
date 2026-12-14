@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { FileName } from "./files-contract.ts";
 import { ItemId } from "./items-contract.ts";
-import { Project } from "./task-projects-contract.ts";
+import { ProjectSummary } from "./task-projects-contract.ts";
 
 export const ProjectChatId = ItemId;
 export const projectChatActionApi = (id: string) =>
@@ -80,7 +80,7 @@ export const ProjectChatClaimInput = Schema.Struct({
   ),
 });
 export const ProjectChatClaim = Schema.Struct({
-  project: Project,
+  project: ProjectSummary,
   sessionId: ItemId,
   leaseId: ItemId,
   sequence: Schema.Int,

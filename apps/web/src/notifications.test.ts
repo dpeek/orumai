@@ -19,7 +19,10 @@ import * as Notifications from "./notifications.ts";
 import * as Links from "./links.ts";
 
 const link = { id: "link-one", url: "https://example.com", savedAt: 1 };
-const ready = (): Links.Model => ({ ...Links.initial, records: [link] });
+const ready = (): Links.Model => ({
+  ...Links.initial,
+  fallback: { links: [link], itemVersion: 1 },
+});
 const editedCreation = (url: string) =>
   Links.update(
     Links.update(ready(), Links.Message.OpenedCreate()).model,
@@ -48,16 +51,19 @@ it("keeps validation and load failures inline without emitting a toast", () => {
   );
   expect(invalid.outMessage).toBeUndefined();
   expect(invalid.commands).toBeUndefined();
-  const loading = Links.update(Links.initial, Links.Message.Requested());
+  const loading = Links.update(
+    Links.initial,
+    Links.Message.Source({ failed: true }),
+  );
   const failed = Links.update(
     loading.model,
-    Links.Message.ReplicaUnavailable({ replica: loading.model.replica! }),
+    Links.Message.LoadedFallback({ load: loading.model.load!, snapshot: null }),
   );
   expect(failed.model.loadError).toBe("Could not load links. Try again.");
   expect(failed.outMessage).toBeUndefined();
   expect(
-    Links.update(failed.model, Links.Message.Retried()).model.replica,
-  ).not.toBe(loading.model.replica);
+    Links.update(failed.model, Links.Message.Retried()).model.load,
+  ).not.toBe(loading.model.load);
 });
 
 it("preserves the dialog draft and shows save failures without emitting a toast", () => {
@@ -80,7 +86,7 @@ it("preserves the dialog draft and shows save failures without emitting a toast"
     Links.Message.Saved({
       request: retry.model.request!.id,
       link,
-      sequence: 3,
+      itemVersion: 3,
     }),
   );
   expect(saved.model.creation).toBeNull();
@@ -95,7 +101,7 @@ it("retains a link on delete failure and only removes the matching target", () =
   expect(
     Links.update(
       deleting.model,
-      Links.Message.Deleted({ request, id: "another-link", sequence: 3 }),
+      Links.Message.Deleted({ request, id: "another-link", itemVersion: 3 }),
     ).model,
   ).toBe(deleting.model);
   const failed = Links.update(
@@ -105,7 +111,7 @@ it("retains a link on delete failure and only removes the matching target", () =
       error: "Could not delete the link. Try again.",
     }),
   );
-  expect(failed.model.records).toEqual([link]);
+  expect(Links.linksFor(failed.model, null)).toEqual([link]);
   expect(
     applyOutcome(failed.outMessage).model.toast.entries[0]?.payload.variant,
   ).toBe("Error");
@@ -118,10 +124,10 @@ it("retains a link on delete failure and only removes the matching target", () =
     Links.Message.Deleted({
       request: retried.model.request!.id,
       id: link.id,
-      sequence: 3,
+      itemVersion: 3,
     }),
   );
-  expect(deleted.model.records).toEqual([]);
+  expect(Links.linksFor(deleted.model, null)).toEqual([]);
   expect(applyOutcome(deleted.outMessage).model.toast.entries).toEqual([]);
   const cleared = applyOutcome(
     deleted.outMessage,
@@ -137,11 +143,11 @@ it("ignores stale successes, failures, loads, and expired sessions", () => {
   const request = old.model.request!.id;
   const current = submitting().model;
   for (const message of [
-    Links.Message.Saved({ request, link, sequence: 3 }),
-    Links.Message.Deleted({ request, id: link.id, sequence: 3 }),
-    Links.Message.ReplicaChanged({
-      replica: request,
-      snapshot: { sequence: 3, links: [] },
+    Links.Message.Saved({ request, link, itemVersion: 3 }),
+    Links.Message.Deleted({ request, id: link.id, itemVersion: 3 }),
+    Links.Message.LoadedFallback({
+      load: request,
+      snapshot: { itemVersion: 3, links: [] },
     }),
     Links.Message.Failed({ request, error: "Old failure" }),
     Links.Message.SessionExpired({ request }),

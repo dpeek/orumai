@@ -1,0 +1,23 @@
+.file-list .workspace-results {
+  container: file-results / inline-size;
+}
+
+.file-list [data-column="type"] {
+  inline-size: 7.5rem;
+}
+
+.file-list [data-column="updated"] {
+  inline-size: 9rem;
+}
+
+@container file-results (max-width: 32rem) {
+  .file-list [data-column="type"] {
+    display: none;
+  }
+}
+
+@container file-results (max-width: 24rem) {
+  .file-list [data-column="updated"] {
+    display: none;
+  }
+}

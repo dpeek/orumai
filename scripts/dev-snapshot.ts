@@ -48,13 +48,17 @@ const dataTables = [
   "calendars",
   "calendar_events",
   "calendar_moved_uids",
+  "task_projects",
+  "tags",
   "items",
   "mail_conversations",
   "tasks",
   "task_attachments",
   "files",
-  "tags",
+  "saved_views",
   "item_tags",
+  "item_relations",
+  "item_edges",
 ] as const;
 
 export const migrateSnapshot = async (db: Database) => {
@@ -160,15 +164,30 @@ const copyDatabase = async (source: Database, target: WorkerEnv["DB"]) => {
       columns.map(quote).join(", ") +
       ") VALUES ";
     const placeholders = "(" + columns.map(() => "?").join(", ") + ")";
+    // Projects, links and tags have already created their items. Only the
+    // tag creation time must be recovered from the item itself.
+    const mergeProjectedItems =
+      table === "items"
+        ? ` ON CONFLICT (account_id, id) DO UPDATE SET
+              revision = excluded.revision, created_at = excluded.created_at,
+              updated_at = excluded.updated_at
+            WHERE items.kind IN ('project', 'link', 'tag') AND items.kind = excluded.kind
+              AND items.title = excluded.title
+              AND (items.kind = 'tag' OR items.created_at = excluded.created_at)
+            RETURNING id`
+        : "";
     const batchSize = Math.max(1, Math.floor(100 / columns.length));
     let batch: Array<SQLQueryBindings | undefined> = [];
     const flush = async () => {
       const rows = batch.length / columns.length;
       const sql = insert + Array<string>(rows).fill(placeholders).join(", ");
-      await target
-        .prepare(sql)
-        .bind(...batch)
-        .run();
+      const statement = target
+        .prepare(sql + mergeProjectedItems)
+        .bind(...batch);
+      if (table === "items") {
+        if ((await statement.all()).results.length !== rows)
+          throw new Error("Conflicting item IDs in the snapshot.");
+      } else await statement.run();
       batch = [];
     };
     let count = 0;

@@ -5,6 +5,7 @@ import { ItemId, ItemTagIds, Tag } from "./items-contract.ts";
 
 export const filesPath = `${workspacePath}/files`;
 export const filesApi = "/api/files";
+export const filesAccountHeader = "x-orumai-files-account";
 export const filesChanged = "files.changed";
 export const FileCategory = Schema.Literals(["all", "image", "document"]);
 export type FileCategory = typeof FileCategory.Type;

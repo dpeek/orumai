@@ -83,6 +83,7 @@ const TaskListInput = Schema.Struct({
   assignee: Schema.optionalKey(TaskAssignee),
   projectId: Schema.optionalKey(TaskProjectId),
   tagId: Schema.optional(ItemId),
+  unblockedOnly: Schema.optionalKey(Schema.Boolean),
   dueOnOrAfter: Schema.optional(TaskDate),
   dueOnOrBefore: Schema.optional(TaskDate),
 });
@@ -155,7 +156,7 @@ export const registerTaskRunnerTools = (
     {
       title: "Claim a task for a runner attempt",
       description:
-        "Claim a not-started task at the supplied revision in its project. Supply the task's projectId. A projectless task cannot be claimed. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
+        "Claim a not-started task at the supplied revision in its project. Supply the task's projectId. A projectless task or a task with unfinished prerequisites cannot be claimed. Use source assignment to require an Oru assignee. Omitting source uses the ready tag.",
       inputSchema: standardSchema(TaskRunClaim),
       outputSchema: standardSchema(TaskRunClaimReceipt),
     },
@@ -230,7 +231,10 @@ export const registerTaskTools = (
       {
         title: "List tasks",
         description:
-          "List task summaries by most recently updated, including project, tags, actors, latest run, and screenshots. Filter by title query, status, priority, assignee kind, project ID, tag ID, or inclusive date-only due bounds (YYYY-MM-DD). Use null for projectless tasks or an unassigned assignee. Omit projectId to include tasks across projects and projectless tasks. Status defaults to active, which excludes completed and canceled tasks. Use all for every status. Use nextOffset to retrieve the next page.",
+          "List task summaries by most recently updated, including project, tags, actors, latest run, and screenshots. Filter by title query, status, priority, assignee kind, project ID, tag ID, or inclusive date-only due bounds (YYYY-MM-DD). Use null for projectless tasks or an unassigned assignee. Omit projectId to include tasks across projects and projectless tasks. Status defaults to active, which excludes completed and canceled tasks. Use all for every status. Set unblockedOnly to true to require all direct and indirect prerequisites to be completed. Use nextOffset to retrieve the next page." +
+          (actor.kind === "oru"
+            ? " Runner requests for not-started tasks default to unblockedOnly."
+            : ""),
         inputSchema: standardSchema(TaskListInput),
         outputSchema: standardSchema(McpTaskPage),
         annotations: readOnly,
@@ -239,6 +243,11 @@ export const registerTaskTools = (
         runTool("Could not list tasks.", async () => {
           const tasks = await listTasks(db, account, {
             ...filters,
+            // Existing runners also fetch just the first not-started task.
+            // A blocked first row would keep them from seeing ready work.
+            unblockedOnly:
+              filters.unblockedOnly ??
+              (actor.kind === "oru" && filters.status === "not-started"),
             query: query?.trim(),
             limit: limit + 1,
             offset,

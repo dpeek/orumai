@@ -19,6 +19,7 @@ import {
 } from "../task-attachment-contract.ts";
 import { Project, taskProjectsApi } from "../task-projects-contract.ts";
 import { Task, taskApi, TaskIndex, tasksApi } from "../tasks-contract.ts";
+import { setTaskDependency } from "./item-relations-store.ts";
 import { setupMcp } from "./mcp-test-fixture.ts";
 import {
   invitePilot,
@@ -358,7 +359,9 @@ it("uses scoped MCP tools to read and edit the same tasks and tags as the web ap
     tagIds: [crypto.randomUUID()],
   });
   expect(unknownTag.result?.isError).toBe(true);
-  expect(sqlite.query("SELECT id FROM items").all()).toHaveLength(2);
+  expect(
+    sqlite.query("SELECT id FROM items WHERE kind = 'task'").all(),
+  ).toHaveLength(2);
 });
 
 it("discovers projects and pages through task associations within the current account", async () => {
@@ -471,6 +474,27 @@ it("discovers projects and pages through task associations within the current ac
     returned.push(summary.id);
   }
   expect(returned.toSorted()).toEqual([first.id, second.id].toSorted());
+
+  // Backlog reads keep blocked work visible. Filtering happens before
+  // pagination, even if the prerequisite isn't in the requested project.
+  await setTaskDependency(
+    fixture.env.DB,
+    "owner",
+    second.id,
+    projectless.id,
+    true,
+  );
+  const filter = {
+    projectId: project.id,
+    tagId: tag.id,
+    status: "not-started",
+    limit: 1,
+  };
+  expect(await list(filter)).toMatchObject({ nextOffset: 1 });
+  expect(await list({ ...filter, unblockedOnly: true })).toMatchObject({
+    tasks: [{ id: first.id }],
+    nextOffset: null,
+  });
 
   const renamedProject = { ...project, name: "Documentation" };
   const renamedTag = { ...tag, name: "Docs review" };

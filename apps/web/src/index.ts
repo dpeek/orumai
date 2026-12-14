@@ -89,14 +89,44 @@ import {
   ReadableMailboxes,
 } from "./inbox-contract.ts";
 import * as Links from "./links.ts";
-import { filesReplica } from "./files-replica.ts";
-import { linksReplica } from "./links-replica.ts";
+import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
+import { filesFromItems } from "./item-files.ts";
 import * as Notifications from "./notifications.ts";
 import { activeModalSelector } from "./notification-host.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
+import { searchPath } from "./search-contract.ts";
+import * as SavedViews from "./saved-views.ts";
+import { control as savedViewsControl } from "./saved-views-view.ts";
+import {
+  SavedView,
+  savedViewPath,
+  sameDefinition,
+  viewsChanged,
+} from "./saved-views-contract.ts";
+import {
+  reconcileSavedView,
+  savedViewCatalog,
+  taskViewSnapshot,
+} from "./saved-view-selection.ts";
+import * as RelationFilter from "./relation-filter.ts";
+import { control as relationFilterControl } from "./relation-filter-view.ts";
+import { relationMembers } from "./item-membership.ts";
+import * as Dependencies from "./task-dependencies.ts";
+import { view as dependencyView } from "./task-dependencies-view.ts";
+import * as Related from "./related-items.ts";
+import { view as relatedItemsView } from "./related-items-view.ts";
+import { tagLinkDetail } from "./tag-link-detail.ts";
+import { linksChanged } from "./workspace-change-contract.ts";
+import { itemLabels, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  itemRelationsChanged,
+  taskDependenciesChanged,
+} from "./item-relations-contract.ts";
+import { ItemIndex } from "./item-sync-contract.ts";
+import { itemReplica } from "./item-replica.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -122,13 +152,15 @@ import {
   view as filesView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
+import { projectsChanged } from "./task-projects-contract.ts";
 import * as Projects from "./task-projects.ts";
 import {
   createProjectButton,
   projectDialog,
   projectNavigation,
 } from "./task-projects-view.ts";
-import { tasksReplica } from "./tasks-replica.ts";
+import { needsTaskFallback, taskIndexFallback } from "./task-index-fallback.ts";
+import { tasksFromItems } from "./item-tasks.ts";
 import * as Tasks from "./tasks.ts";
 import { TaskDeployment, TaskRunLeases } from "./task-run-contract.ts";
 import {
@@ -199,6 +231,12 @@ const Model = Schema.Struct({
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   search: Search.Model,
+  savedViews: SavedViews.Model,
+  relationFilter: RelationFilter.Model,
+  activeView: Schema.NullOr(SavedView),
+  itemSyncFailed: Schema.Boolean,
+  related: Schema.NullOr(Related.Model),
+  dependencies: Schema.NullOr(Dependencies.Model),
   home: Home.Model,
   people: People.Model,
   calendar: Calendar.Model,
@@ -218,8 +256,6 @@ const Model = Schema.Struct({
   error: Schema.NullOr(Schema.String),
 });
 type Model = typeof Model.Type;
-
-const FilesReplicaConsumer = Schema.Literals(["files", "home", "search"]);
 
 const Message = defineMessageUnion({
   RequestedUrl: { request: Navigation.UrlRequest },
@@ -280,43 +316,49 @@ const Message = defineMessageUnion({
   GotInboxMessage: { message: Inbox.Message },
   GotHomeMessage: { message: Home.Message },
   GotSearchMessage: { message: Search.Message },
+  GotSavedViewsMessage: { message: SavedViews.Message },
+  GotRelationFilterMessage: { message: RelationFilter.Message },
+  GotItemReplicaMessage: {
+    accountId: Schema.String,
+    generation: Schema.Int,
+    change: Schema.Union([
+      ItemIndex,
+      Schema.Literals(["session-expired", "unavailable"]),
+    ]),
+  },
+  GotRelatedMessage: { message: Related.Message },
+  GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
   GotComponentGalleryMessage: { message: ComponentGallery.Message },
   GotChatMessage: { message: Chat.Message },
   GotTasksMessage: { message: Tasks.Message },
-  GotTasksReplicaMessage: {
+  GotTaskFallback: {
     accountId: Schema.String,
     generation: Schema.Int,
-    attempt: Schema.Int,
     change: Schema.Union([
-      Schema.Struct({
-        kind: Schema.Literal("snapshot"),
-        snapshot: TaskSnapshot,
-      }),
-      Schema.Struct({
-        kind: Schema.Literals(["cache-miss", "denied", "unavailable"]),
-      }),
+      TaskSnapshot,
+      Schema.Literals(["session-expired", "unavailable"]),
     ]),
   },
   GotFilesMessage: { message: Files.Message },
-  GotFilesReplicaMessage: {
+  GotFileFallback: {
     generation: Schema.Int,
-    consumer: FilesReplicaConsumer,
     accountId: Schema.String,
     change: Schema.Union([
-      Schema.Struct({ kind: Schema.Literal("snapshot"), snapshot: FileIndex }),
-      Schema.Struct({
-        kind: Schema.Literals(["cache-miss", "denied", "unavailable"]),
-      }),
+      FileIndex,
+      Schema.Literals(["session-expired", "unavailable"]),
     ]),
   },
   ItemViewsRefreshRequested: {
-    source: Schema.optionalKey(Schema.Literals(["tasks", "files"])),
+    source: Schema.optionalKey(
+      Schema.Literals(["tasks", "files", "items", "projects", "links"]),
+    ),
   },
   OpenedCreationMenu: {},
   GotCreationDialogMessage: { message: Dialog.Message },
   FocusedCreationField: {},
+  FocusUpdated: {},
   GotCreationMenuMessage: { message: CommandMenu.Message },
   GotLinksMessage: { message: Links.Message },
   GotNotificationMessage: { message: Notifications.Message },
@@ -533,13 +575,23 @@ const foldTagSettings = (
     update: (
       model: typeof TagSettings.Model.Type,
       message: typeof TagSettings.Message.Type,
-    ) => TagSettings.update(model, message, parent.settingsSection === "tags"),
+    ) =>
+      TagSettings.update(model, message, {
+        visible: parent.settingsSection === "tags",
+        index: parent.search.itemIndex,
+        failed: parent.itemSyncFailed,
+        accountId: parent.account!.id,
+      }),
     read: (model: Model) =>
       model.account ? Option.some(model.tagSettings) : Option.none(),
     write: (model, tagSettings) => ({ ...model, tagSettings }),
     toParentMessage: toTagSettingsMessage,
     foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
   })(parent, message);
+const receiveTagSettings: Update.Step<Model, Message> = (model) =>
+  model.settingsSection === "tags"
+    ? foldTagSettings(model, TagSettings.Message.Source())
+    : { model };
 const applyNotification = (
   model: Model,
   outcome: Inbox.OutMessage,
@@ -653,6 +705,99 @@ const toHomeMessage = (message: typeof Home.Message.Type) =>
   Message.GotHomeMessage({ message });
 const toSearchMessage = (message: typeof Search.Message.Type) =>
   Message.GotSearchMessage({ message });
+const toSavedViewsMessage = (message: SavedViews.Message) =>
+  Message.GotSavedViewsMessage({ message });
+const foldSavedViews = Update.foldChild({
+  update: SavedViews.update,
+  read: (model: Model) =>
+    model.account && (model.page === "search" || model.page === "files")
+      ? Option.some(model.savedViews)
+      : Option.none(),
+  write: (model, savedViews) => ({ ...model, savedViews }),
+  toParentMessage: toSavedViewsMessage,
+  foldOutMessage:
+    (out: SavedViews.OutMessage): Update.Step<Model, Message> =>
+    (model) => {
+      switch (out._tag) {
+        case "SessionExpired":
+          return expireReplicaSession(model);
+        case "Saved":
+          // A newer revision may have synced while the draft was open.
+          // Missing index entries can also mean the write is still syncing.
+          if (!out.created)
+            return syncSavedView({ ...model, activeView: out.view }, undefined);
+          return {
+            model: { ...model, activeView: out.view },
+            commands: [
+              Navigate({ href: savedViewPath(out.view.id), mode: "push" }),
+            ],
+          };
+        case "Deleted":
+          return {
+            model: { ...model, activeView: null },
+            commands: [
+              Navigate({
+                href:
+                  model.page === "files"
+                    ? fileListPath(model.files.category)
+                    : searchPath,
+                mode: "replace",
+              }),
+            ],
+          };
+      }
+    },
+});
+const toRelationFilterMessage = (message: RelationFilter.Message) =>
+  Message.GotRelationFilterMessage({ message });
+const foldRelationFilter = Update.foldChild({
+  update: RelationFilter.update,
+  read: (model: Model) =>
+    model.account &&
+    (model.page === "tasks" ||
+      model.page === "files" ||
+      model.page === "search")
+      ? Option.some(model.relationFilter)
+      : Option.none(),
+  write: (model, relationFilter) => ({ ...model, relationFilter }),
+  toParentMessage: toRelationFilterMessage,
+  foldOutMessage:
+    ({
+      id,
+      relationType,
+    }: RelationFilter.OutMessage): Update.Step<Model, Message> =>
+    (model) => {
+      if (model.page === "tasks")
+        return foldTasks(
+          model,
+          Tasks.Message.SelectedRelation({
+            id,
+            ...(relationType ? { relationType } : {}),
+          }),
+        );
+      if (model.page === "files")
+        return foldFiles(model, Files.Message.SelectedRelation({ id }));
+      return foldSearch(model, Search.Message.SelectedRelation({ id }));
+    },
+});
+const toRelatedMessage = (message: Related.Message) =>
+  Message.GotRelatedMessage({ message });
+const foldRelated = Update.foldChild({
+  update: Related.update,
+  read: (model: Model) => Option.fromNullishOr(model.related),
+  write: (model, related) => ({ ...model, related }),
+  toParentMessage: toRelatedMessage,
+  foldOutMessage: () => (model) => expireReplicaSession(model),
+});
+const toDependenciesMessage = (message: Dependencies.Message) =>
+  Message.GotDependenciesMessage({ message });
+const foldDependencies = Update.foldChild({
+  update: Dependencies.update,
+  read: (model: Model) => Option.fromNullishOr(model.dependencies),
+  write: (model, dependencies) => ({ ...model, dependencies }),
+  toParentMessage: toDependenciesMessage,
+  foldOutMessage: () => (model) => expireReplicaSession(model),
+});
 const foldSearch = Update.foldChild({
   update: Search.update,
   read: (model: Model) =>
@@ -680,31 +825,35 @@ const refreshHome = (model: Model) => {
     ? reconcileHomeSelection(result, "documents")
     : result;
 };
-const foldLinksFeature = Update.foldChild({
-  update: Links.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.links) : Option.none(),
-  write: (model, links) => ({ ...model, links }),
-  toParentMessage: toLinksMessage,
-  foldOutMessage:
-    (out: Links.OutMessage): Update.Step<Model, Message> =>
-    (model) => {
-      if (out._tag === "SessionExpired")
-        return update(model, Message.SessionDenied());
-      if (out._tag === "Created")
-        return model.page === "links" && model.links.records !== null
-          ? { model }
-          : applyNotification(model, {
-              _tag: "Notify",
-              notification: {
-                key: "links-create",
-                variant: "Success",
-                title: "Link saved.",
-              },
-            });
-      return applyNotification(model, out);
-    },
-});
+const foldLinksFeature = (index: ItemIndex | null) =>
+  Update.foldChild({
+    update: (model: Links.Model, message: Links.Message) =>
+      Links.update(model, message, index),
+    read: (model: Model) =>
+      model.account ? Option.some(model.links) : Option.none(),
+    write: (model, links) => ({ ...model, links }),
+    toParentMessage: toLinksMessage,
+    foldOutMessage:
+      (out: Links.OutMessage): Update.Step<Model, Message> =>
+      (model) => {
+        if (out._tag === "SessionExpired")
+          return update(model, Message.SessionDenied());
+        if (out._tag === "Created")
+          return model.page === "links" &&
+            !model.itemRoute &&
+            Links.linksFor(model.links, model.search.itemIndex) !== null
+            ? { model }
+            : applyNotification(model, {
+                _tag: "Notify",
+                notification: {
+                  key: "links-create",
+                  variant: "Success",
+                  title: "Link saved.",
+                },
+              });
+        return applyNotification(model, out);
+      },
+  });
 
 const toCalendarMessage = (message: typeof Calendar.Message.Type) =>
   Message.GotCalendarMessage({ message });
@@ -873,85 +1022,170 @@ const foldCreationEditor = (model: Model, step: Update.Step<Model, Message>) =>
 const foldTasks = (model: Model, message: Tasks.Message) =>
   foldCreationEditor(model, (next) => foldTaskFeature(next, message));
 
+const receiveTaskIndex = (
+  model: Model,
+  snapshot: typeof TaskSnapshot.Type,
+): Update.Return<Model, Message> => {
+  if (
+    (model.tasks.index?.version ?? -1) >= snapshot.version &&
+    (model.home.tasksVersion ?? -1) >= snapshot.version
+  )
+    return { model };
+  const result = Update.combine(model, [
+    (next) => foldTasks(next, Tasks.Message.IndexChanged({ index: snapshot })),
+    (next) => foldHome(next, Home.Message.TasksSnapshotChanged({ snapshot })),
+    (next) =>
+      model.home.tasksVersion === undefined
+        ? refreshHome(next)
+        : { model: next },
+  ]);
+  return result.model.home.tasksVersion !== model.home.tasksVersion
+    ? reconcileHomeSelection(result, "tasks")
+    : result;
+};
+const receiveItemTasks: Update.Step<Model, Message> = (model) => {
+  const snapshot = tasksFromItems(model.search.itemIndex);
+  return snapshot ? receiveTaskIndex(model, snapshot) : { model };
+};
+
 const foldCalendar = (model: Model, message: typeof Calendar.Message.Type) =>
   foldCreationEditor(model, (next) => foldCalendarFeature(next, message));
 
 const foldLinks = (model: Model, message: Links.Message) =>
   foldCreationEditor(model, (next) =>
-    Update.combine(next, [
-      (current) => foldLinksFeature(current, message),
-      // History navigation can reach Links while a global save holds the request slot.
-      (current) =>
-        model.links.request?.kind === "create" &&
-        current.links.request === null &&
-        current.page === "links"
-          ? foldLinksFeature(current, Links.Message.Requested())
-          : { model: current },
-    ]),
+    foldLinksFeature(next.search.itemIndex)(next, message),
   );
+
+const receiveLinks: Update.Step<Model, Message> = (model) =>
+  model.page === "links" && !model.itemRoute
+    ? foldLinks(model, Links.Message.Source({ failed: model.itemSyncFailed }))
+    : { model };
 
 const toFilesMessage = (message: Files.Message) =>
   Message.GotFilesMessage({ message });
 const fileUploadNotificationKey = "files-upload";
 const expireReplicaSession = (model: Model) =>
   update(model, Message.SessionDenied());
-const foldFilesFeature = Update.foldChild({
-  update: Files.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.files) : Option.none(),
-  write: (model, files) => ({ ...model, files }),
-  toParentMessage: toFilesMessage,
-  foldOutMessage:
-    (out: Files.OutMessage): Update.Step<Model, Message> =>
-    (model) => {
-      if (out._tag === "SessionExpired") return expireReplicaSession(model);
-      if (out._tag === "UploadFailed")
-        return model.page !== "files"
-          ? applyNotification(model, {
-              _tag: "Notify",
-              notification: {
-                key: fileUploadNotificationKey,
-                variant: "Error",
-                title: out.error,
-              },
-            })
-          : { model };
-      if (out._tag === "OpenList")
-        return model.page === "files"
-          ? {
-              model,
-              commands: [
-                Navigate({
-                  href: fileListPath(model.files.category),
-                  mode: out.mode,
-                }),
-              ],
-            }
-          : { model };
-      return Update.combine(model, [
-        (current) =>
-          applyNotification(current, {
-            _tag: "DismissNotification",
-            key: fileUploadNotificationKey,
-          }),
-        (current) => ({
-          model: current,
-          commands: [
-            Navigate({
-              href: filePath(
-                out.id,
-                current.page === "files" ? out.category : "all",
-              ),
-              mode: "push",
+const foldFilesFeature = (
+  confirmed: typeof FileIndex.Type | null | undefined,
+) =>
+  Update.foldChild({
+    update: (model: Files.Model, message: Files.Message) =>
+      Files.update(model, message, confirmed),
+    read: (model: Model) =>
+      model.account ? Option.some(model.files) : Option.none(),
+    write: (model, files) => ({ ...model, files }),
+    toParentMessage: toFilesMessage,
+    foldOutMessage:
+      (out: Files.OutMessage): Update.Step<Model, Message> =>
+      (model) => {
+        if (out._tag === "SessionExpired") return expireReplicaSession(model);
+        if (out._tag === "UploadFailed")
+          return model.page !== "files"
+            ? applyNotification(model, {
+                _tag: "Notify",
+                notification: {
+                  key: fileUploadNotificationKey,
+                  variant: "Error",
+                  title: out.error,
+                },
+              })
+            : { model };
+        if (out._tag === "OpenList")
+          return model.page === "files"
+            ? {
+                model,
+                commands: [
+                  Navigate({
+                    href: model.savedRoute
+                      ? savedViewPath(model.savedRoute.id)
+                      : fileListPath(model.files.category),
+                    mode: out.mode,
+                  }),
+                ],
+              }
+            : { model };
+        return Update.combine(model, [
+          (current) =>
+            applyNotification(current, {
+              _tag: "DismissNotification",
+              key: fileUploadNotificationKey,
             }),
-          ],
-        }),
-      ]);
-    },
-});
+          (current) => ({
+            model: current,
+            commands: [
+              Navigate({
+                href:
+                  current.savedRoute &&
+                  current.page === "files" &&
+                  current.files.category === out.category
+                    ? savedViewPath(current.savedRoute.id, out.id)
+                    : filePath(
+                        out.id,
+                        current.page === "files" ? out.category : "all",
+                      ),
+                mode: "push",
+              }),
+            ],
+          }),
+        ]);
+      },
+  });
 
 const foldFiles = (model: Model, message: Files.Message) =>
-  foldCreationEditor(model, (next) => foldFilesFeature(next, message));
+  foldCreationEditor(model, (next) =>
+    foldFilesFeature(next.home.filesIndex)(next, message),
+  );
+
+const receiveFileIndex = (
+  model: Model,
+  index: typeof FileIndex.Type,
+): Update.Return<Model, Message> => {
+  const accountId = model.account?.id;
+  if (
+    !accountId ||
+    (model.home.filesIndex &&
+      model.home.filesIndex.version >= index.version &&
+      model.files.index &&
+      model.files.index.version >= index.version)
+  )
+    return { model };
+  const result = Update.combine(model, [
+    (next) => foldHome(next, Home.Message.FilesIndexChanged({ index })),
+    (next) => {
+      const confirmed = next.home.filesIndex ?? index;
+      const selection = next.homeSelection;
+      const leftFeed =
+        model.page === "home" &&
+        selection?.source === "documents" &&
+        Home.selectionIncluded(selection, next.home.feed) === false;
+      return Update.combine(next, [
+        (current) =>
+          leftFeed && current.files.selectedId
+            ? foldFiles(current, Files.Message.Left())
+            : { model: current },
+        (current) =>
+          foldFiles(
+            current,
+            Files.Message.IndexChanged({ accountId, index: confirmed }),
+          ),
+      ]);
+    },
+    (next) =>
+      model.page === "home" && model.home.filesIndex === undefined
+        ? refreshHome(next)
+        : { model: next },
+  ]);
+  return model.page === "home" &&
+    result.model.home.filesIndex !== model.home.filesIndex
+    ? reconcileHomeSelection(result, "documents")
+    : result;
+};
+
+const receiveItemFiles: Update.Step<Model, Message> = (model) => {
+  const index = filesFromItems(model.search.itemIndex);
+  return index ? receiveFileIndex(model, index) : { model };
+};
 
 const Navigate = Command.define("Navigate", {
   args: {
@@ -1171,32 +1405,70 @@ const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
   !isEditable(event.target) &&
   !isEditable(document.activeElement);
 
-const searchesFiles = (model: Model) =>
-  model.page === "search" &&
-  (model.search.filters.type === "all" ||
-    model.search.filters.type === "files");
+const needsFiles = (model: Model) =>
+  model.page === "files" ||
+  model.page === "home" ||
+  model.files.creation !== null;
 
-const filesReplicaConsumer = (model: Model) =>
-  model.page === "files"
-    ? "files"
-    : model.page === "home"
-      ? "home"
-      : searchesFiles(model)
-        ? "search"
-        : null;
-
-const searchesTasks = (model: Model) =>
-  model.page === "search" &&
-  (model.search.filters.type === "all" ||
-    model.search.filters.type === "tasks");
-
-const usesTasksReplica = (model: Model) =>
+const needsTasks = (model: Model) =>
   model.page === "tasks" ||
   model.page === "home" ||
-  searchesTasks(model) ||
-  !!model.tasks.creation;
+  model.tasks.creation !== null;
+
+const usesItemIndex = (model: Model) =>
+  needsTasks(model) ||
+  needsFiles(model) ||
+  model.settingsSection === "tags" ||
+  model.related !== null ||
+  model.page === "links" ||
+  model.page === "search";
+
+const usesFileFallback = (model: Model) =>
+  needsFiles(model) &&
+  needsFileFallback(model.search.itemIndex, model.itemSyncFailed);
+
+const usesTaskFallback = (model: Model) =>
+  needsTasks(model) &&
+  needsTaskFallback(model.search.itemIndex, model.itemSyncFailed);
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
+  itemIndex: entry(
+    { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
+    {
+      modelToDependencies: (model) => ({
+        accountId: usesItemIndex(model) ? (model.account?.id ?? null) : null,
+        generation: model.notifications.generation,
+      }),
+      dependenciesToStream: ({ accountId, generation }) =>
+        accountId
+          ? itemReplica(accountId).pipe(
+              Stream.map((change) =>
+                Message.GotItemReplicaMessage({
+                  accountId,
+                  generation,
+                  change,
+                }),
+              ),
+            )
+          : Stream.empty,
+    },
+  ),
+  itemPicker: entry(Related.queryDependencies, {
+    modelToDependencies: (model) => {
+      const active = model.related?.search ? model.related : null;
+      return {
+        accountId: active?.accountId ?? "",
+        search: active?.search ?? null,
+        query: active?.picker.inputValue ?? "",
+        sourceId: active?.id ?? "",
+        kind: active?.kind ?? null,
+        excludeIds: active?.items?.map(({ id }) => id) ?? [],
+        index: active ? model.search.itemIndex : null,
+      };
+    },
+    dependenciesToStream: (args) =>
+      Related.searchItems(args).pipe(Stream.map(toRelatedMessage)),
+  }),
   browserSession: entry(
     {},
     {
@@ -1288,85 +1560,35 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
             ),
     },
   ),
-  tasksIndex: entry(
-    {
-      accountId: Schema.NullOr(Schema.String),
-      generation: Schema.Int,
-      attempt: Schema.Int,
-    },
+  taskFallback: entry(
+    { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
       modelToDependencies: (model) => ({
-        accountId: usesTasksReplica(model) ? model.tasks.accountId : null,
+        accountId: usesTaskFallback(model) ? (model.account?.id ?? null) : null,
         generation: model.notifications.generation,
-        attempt: model.tasks.replicaAttempt,
       }),
-      dependenciesToStream: ({ accountId, generation, attempt }) =>
+      dependenciesToStream: ({ accountId, generation }) =>
         accountId
-          ? tasksReplica(accountId).pipe(
+          ? taskIndexFallback(accountId).pipe(
               Stream.map((change) =>
-                Message.GotTasksReplicaMessage({
-                  accountId,
-                  generation,
-                  attempt,
-                  change,
-                }),
+                Message.GotTaskFallback({ accountId, generation, change }),
               ),
             )
           : Stream.empty,
     },
   ),
-  filesIndex: entry(
-    {
-      accountId: Schema.NullOr(Schema.String),
-      generation: Schema.Int,
-      consumer: Schema.NullOr(FilesReplicaConsumer),
-    },
+  fileFallback: entry(
+    { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
       modelToDependencies: (model) => ({
-        accountId: model.account?.id ?? null,
+        accountId: usesFileFallback(model) ? (model.account?.id ?? null) : null,
         generation: model.notifications.generation,
-        consumer: filesReplicaConsumer(model),
       }),
-      dependenciesToStream: ({ accountId, generation, consumer }) =>
-        accountId && consumer
-          ? filesReplica(accountId).pipe(
+      dependenciesToStream: ({ accountId, generation }) =>
+        accountId
+          ? fileIndexFallback(accountId).pipe(
               Stream.map((change) =>
-                Message.GotFilesReplicaMessage({
-                  generation,
-                  consumer,
-                  accountId,
-                  change,
-                }),
-              ),
-            )
-          : Stream.empty,
-    },
-  ),
-  savedLinks: entry(
-    {
-      accountId: Schema.NullOr(Schema.String),
-      replica: Schema.NullOr(Schema.String),
-    },
-    {
-      modelToDependencies: (model) => ({
-        accountId: model.account?.id ?? null,
-        replica: model.links.replica,
-      }),
-      dependenciesToStream: ({ accountId, replica }) =>
-        accountId && replica
-          ? linksReplica(accountId).pipe(
-              Stream.filter((change) => change.kind !== "cache-miss"),
-              Stream.map((change) =>
-                toLinksMessage(
-                  change.kind === "snapshot"
-                    ? Links.Message.ReplicaChanged({
-                        replica,
-                        snapshot: change.snapshot,
-                      })
-                    : change.kind === "denied"
-                      ? Links.Message.ReplicaDenied({ replica })
-                      : Links.Message.ReplicaUnavailable({ replica }),
-                ),
+                Message.GotFileFallback({ accountId, generation, change }),
               ),
             )
           : Stream.empty,
@@ -1500,6 +1722,20 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     return Message.ItemViewsRefreshRequested({
                       source: "files",
                     });
+                  case projectsChanged:
+                    return Message.ItemViewsRefreshRequested({
+                      source: "projects",
+                    });
+                  case linksChanged:
+                    return Message.ItemViewsRefreshRequested({
+                      source: "links",
+                    });
+                  case viewsChanged:
+                  case itemRelationsChanged:
+                  case taskDependenciesChanged:
+                    return Message.ItemViewsRefreshRequested({
+                      source: "items",
+                    });
                   default:
                     return Message.ItemViewsRefreshRequested({});
                 }
@@ -1515,8 +1751,10 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         active:
           model.account !== null &&
           (model.page === "home" ||
-            model.page === "files" ||
-            model.files.creation !== null),
+            (model.page === "links" && model.links.fallback !== null) ||
+            (model.settingsSection === "tags" &&
+              model.tagSettings.fallback !== null) ||
+            model.related !== null),
       }),
       dependenciesToStream: ({ active }) =>
         active
@@ -1636,6 +1874,109 @@ const reconcileHomeSelection = (
   return result;
 };
 
+const viewFor = (index: typeof ItemIndex.Type | null, id: string) =>
+  savedViewCatalog(index).find((view) => view.id === id);
+
+const currentDefinition = (model: Model) =>
+  model.page === "files"
+    ? Files.definition(model.files)
+    : Search.definition(model.search);
+
+const receiveTaskViews: Update.Step<Model, Message> = (model) => {
+  if (model.page !== "tasks") return { model };
+  if (model.itemSyncFailed)
+    return foldTasks(model, Tasks.toViewMessage(TaskViews.Message.Load()));
+  const index = model.search.itemIndex;
+  return index
+    ? foldTasks(
+        model,
+        Tasks.toViewMessage(TaskViews.Message.Synced(taskViewSnapshot(index))),
+      )
+    : { model };
+};
+
+const openSavedView = (
+  model: Model,
+  view: SavedView | null,
+  previousPage?: Page,
+): Update.Return<Model, Message> => {
+  const fileId = model.savedRoute?.fileId ?? null;
+  const unavailable = {
+    model: {
+      ...model,
+      page: "search" as const,
+      fileRoute: null,
+      activeView: null,
+    },
+  };
+  if (!view || (fileId && view.definition.source !== "files"))
+    return unavailable;
+  const { definition } = view;
+  if (definition.source === "tasks")
+    return {
+      ...unavailable,
+      commands: [Navigate({ href: taskViewPath(view.id), mode: "replace" })],
+    };
+  const sameView = model.activeView?.revision === view.revision;
+  if (definition.source === "files") {
+    const fileRoute = { id: fileId, category: definition.query.category };
+    const opened = foldFiles(
+      { ...model, activeView: view, page: "files", fileRoute },
+      Files.Message.Opened({ ...fileRoute, refresh: previousPage !== "files" }),
+    );
+    return sameView
+      ? opened
+      : {
+          ...opened,
+          model: {
+            ...opened.model,
+            files: Files.applyView(opened.model.files, definition),
+          },
+        };
+  }
+  if (definition.query.type === "mail" && !canReadMail(model))
+    return unavailable;
+  const next: Model = {
+    ...model,
+    activeView: view,
+    page: "search",
+    fileRoute: null,
+  };
+  if (sameView) return foldSearch(next, Search.Message.Opened());
+  const search = Search.applyView(next.search, definition);
+  return {
+    model: { ...next, search: search.model },
+    commands: Command.mapMessages(search.commands ?? [], toSearchMessage),
+  };
+};
+
+const syncSavedView = (
+  model: Model,
+  previous: SavedView | undefined,
+): Update.Return<Model, Message> => {
+  const { savedRoute, savedViews, activeView } = model;
+  if (
+    !savedRoute ||
+    savedViews.draft ||
+    (activeView && activeView.id !== savedRoute.id)
+  )
+    return { model };
+  const view = reconcileSavedView(
+    activeView,
+    currentDefinition(model),
+    previous,
+    viewFor(model.search.itemIndex, savedRoute.id),
+  );
+  if (view === activeView) return { model };
+  if (
+    view &&
+    activeView &&
+    sameDefinition(view.definition, activeView.definition)
+  )
+    return { model: { ...model, activeView: view } };
+  return openSavedView(model, view, model.page);
+};
+
 const loadPage = (
   model: Model,
   previousPage?: Page,
@@ -1684,6 +2025,15 @@ const loadPage = (
         ],
       };
   }
+  if (model.itemRoute) return { model };
+  if (model.savedRoute)
+    return openSavedView(
+      model,
+      model.activeView ??
+        viewFor(model.search.itemIndex, model.savedRoute.id) ??
+        null,
+      previousPage,
+    );
   if (model.page === "home")
     return Update.combine(model, [
       (next) => (previousPage === "home" ? { model: next } : refreshHome(next)),
@@ -1691,8 +2041,7 @@ const loadPage = (
     ]);
   if (model.page === "search")
     return foldSearch(model, Search.Message.Opened());
-  if (model.page === "links")
-    return foldLinks(model, Links.Message.Requested());
+  if (model.page === "links") return receiveLinks(model);
   const { chatRoute } = model;
   if (chatRoute)
     return Update.combine(model, [
@@ -1718,6 +2067,7 @@ const loadPage = (
     const opened = Tasks.Message.Opened({ ...model.taskRoute, refresh });
     return Update.combine(model, [
       (next) => foldTasks(next, opened),
+      receiveTaskViews,
       (next) =>
         refresh && isOwner(next)
           ? foldPeople(next, People.Message.RequestedSelf())
@@ -1830,6 +2180,12 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     search: Search.init(),
+    savedViews: SavedViews.initial,
+    relationFilter: RelationFilter.initial,
+    activeView: null,
+    itemSyncFailed: false,
+    related: null,
+    dependencies: null,
     home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
@@ -1872,7 +2228,18 @@ const update = (
           closeScreenSwitcher,
           closeFolderSheet,
         ]);
-        if (href === window.location.href) return from;
+        if (href === window.location.href) {
+          if (!route.savedRoute) return from;
+          // Selecting the current view again explicitly discards local filters.
+          return Update.combine(from.model, [
+            () => from,
+            (next) =>
+              loadPage(
+                { ...next, activeView: null, savedViews: SavedViews.initial },
+                model.page,
+              ),
+          ]);
+        }
         return {
           model: from.model,
           commands: [
@@ -1897,7 +2264,22 @@ const update = (
       };
     },
     ChangedUrl: ({ url }) => {
-      const route = routeForUrl(url) ?? homeRoute;
+      const requested = routeForUrl(url) ?? homeRoute;
+      const activeView =
+        requested.savedRoute?.id === model.activeView?.id
+          ? model.activeView
+          : null;
+      const route =
+        requested.savedRoute && activeView?.definition.source === "files"
+          ? {
+              ...requested,
+              page: "files" as const,
+              fileRoute: {
+                id: requested.savedRoute.fileId,
+                category: activeView.definition.query.category,
+              },
+            }
+          : requested;
       if (model.calendar.offlineAccount && route.page !== "calendar")
         return {
           model,
@@ -1928,7 +2310,8 @@ const update = (
             ? foldHome(next, Home.Message.Left())
             : { model: next },
         (next) =>
-          next.page === "search" && route.page !== "search"
+          next.page === "search" &&
+          (route.page !== "search" || route.itemRoute !== null)
             ? foldSearch(next, Search.Message.Left())
             : { model: next },
         (next) =>
@@ -1960,6 +2343,9 @@ const update = (
             {
               ...next,
               ...route,
+              activeView,
+              savedViews: SavedViews.initial,
+              relationFilter: RelationFilter.initial,
               chat: route.page === "chat" ? next.chat : Chat.initial,
               pendingCreateAction: null,
               error: null,
@@ -2113,7 +2499,12 @@ const update = (
         model.pausedNames?.accountId === account?.id ? model.pausedNames : null;
       const people = People.init();
       const next: Model = {
-        page: model.page,
+        page: model.savedRoute ? "search" : model.page,
+        savedRoute: model.savedRoute,
+        itemRoute: model.itemRoute,
+        activeView: null,
+        savedViews: SavedViews.initial,
+        relationFilter: RelationFilter.initial,
         navigation: AppNavigation.init(),
         account,
         appearance: AccountSettings.initialAppearance,
@@ -2139,6 +2530,9 @@ const update = (
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
+        related: null,
+        dependencies: null,
+        itemSyncFailed: false,
         search: Search.init(
           account?.id,
           model.page === "search" ? searchReturn : undefined,
@@ -2164,7 +2558,7 @@ const update = (
         chatRoute: model.chatRoute,
         tasks: Tasks.init(account?.id),
         files: Files.init(account?.id),
-        fileRoute: model.fileRoute,
+        fileRoute: model.savedRoute ? null : model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
         creationMenu: null,
         pendingCreateAction: null,
@@ -2541,143 +2935,157 @@ const update = (
       generation === model.notifications.generation
         ? foldTasks(model, Tasks.Message.RunLeasesRenewed({ leases }))
         : { model },
-    GotTasksReplicaMessage: ({ accountId, generation, attempt, change }) => {
+    GotTaskFallback: ({ accountId, generation, change }) => {
       if (
         accountId !== model.account?.id ||
         generation !== model.notifications.generation ||
-        attempt !== model.tasks.replicaAttempt ||
-        !usesTasksReplica(model)
+        !usesTaskFallback(model)
       )
         return { model };
-      if (change.kind === "denied") return expireReplicaSession(model);
-      if (change.kind === "cache-miss")
-        return model.home.tasksVersion === undefined
-          ? Update.combine(model, [
-              (next) => foldHome(next, Home.Message.TasksCacheMissed()),
-              refreshHome,
-            ])
-          : { model };
-      if (change.kind !== "snapshot")
-        return foldTasks(model, Tasks.Message.ReplicaUnavailable());
-      // Tasks may merge newer individual writes into its view of the replica.
-      const search = Search.receiveTaskSnapshot(
+      if (change === "session-expired") return expireReplicaSession(model);
+      if (change === "unavailable")
+        return Update.combine(model, [
+          (next) => foldTasks(next, Tasks.Message.IndexUnavailable()),
+          (next) =>
+            next.page === "home" && next.home.tasksVersion === undefined
+              ? Update.combine(next, [
+                  (current) =>
+                    foldHome(current, Home.Message.TasksCacheMissed()),
+                  refreshHome,
+                ])
+              : { model: next },
+        ]);
+      return receiveTaskIndex(model, change);
+    },
+    GotFileFallback: ({ generation, accountId, change }) => {
+      if (
+        generation !== model.notifications.generation ||
+        accountId !== model.account?.id ||
+        !usesFileFallback(model)
+      )
+        return { model };
+      if (change === "session-expired") return expireReplicaSession(model);
+      if (change === "unavailable")
+        return Update.combine(model, [
+          (next) =>
+            foldFiles(next, Files.Message.IndexUnavailable({ accountId })),
+          (next) =>
+            next.page === "home" && next.home.filesIndex === undefined
+              ? Update.combine(next, [
+                  (current) =>
+                    foldHome(current, Home.Message.FilesCacheMissed()),
+                  refreshHome,
+                ])
+              : { model: next },
+        ]);
+      return receiveFileIndex(model, change);
+    },
+    GotFilesMessage: ({ message }) => foldFiles(model, message),
+    ItemViewsRefreshRequested: ({ source }) => {
+      return Update.combine(model, [
+        // Older keys can change without advancing the item cursor.
+        (next) =>
+          !source && next.tagSettings.fallback
+            ? receiveTagSettings(next)
+            : { model: next },
+        (next) =>
+          (source === "links" || !source) && next.links.fallback
+            ? receiveLinks(next)
+            : { model: next },
+        (current) =>
+          source === "projects" &&
+          (current.page === "tasks" ||
+            current.page === "chat" ||
+            current.tasks.creation)
+            ? foldTasks(
+                current,
+                Tasks.toProjectMessage(
+                  Projects.Message.Load({ refresh: true }),
+                ),
+              )
+            : { model: current },
+        (current) =>
+          current.related && !current.related.load && current.itemSyncFailed
+            ? foldRelated(current, Related.Message.Refresh())
+            : { model: current },
+        (current) =>
+          source === "tasks" && current.page === "home"
+            ? foldHome(current, Home.Message.TasksRefreshRequested())
+            : { model: current },
+        (current) => (!source ? refreshHome(current) : { model: current }),
+      ]);
+    },
+    GotRelationFilterMessage: ({ message }) =>
+      foldRelationFilter(model, message),
+    GotSavedViewsMessage: ({ message }) => {
+      const result = foldSavedViews(model, message);
+      // A dialog owns its original revision. On cancel, pick up any sync
+      // event that arrived while it was open, preserving local query edits.
+      if (
+        (message._tag === "GotDialog" || message._tag === "Submit") &&
+        model.savedViews.draft &&
+        !result.model.savedViews.draft &&
+        model.activeView &&
+        model.search.itemIndex
+      )
+        return Update.combine(model, [
+          () => result,
+          (next) => syncSavedView(next, model.activeView ?? undefined),
+        ]);
+      return result;
+    },
+    GotItemReplicaMessage: ({ accountId, generation, change }) => {
+      if (
+        accountId !== model.account?.id ||
+        generation !== model.notifications.generation ||
+        !usesItemIndex(model)
+      )
+        return { model };
+      if (change === "session-expired") return expireReplicaSession(model);
+      if (change === "unavailable")
+        return Update.combine({ ...model, itemSyncFailed: true }, [
+          receiveLinks,
+          receiveTagSettings,
+          (next) => foldRelated(next, Related.Message.Refresh()),
+          receiveTaskViews,
+        ]);
+      const search = Search.receiveItemIndex(
         model.search,
-        change.snapshot,
-        searchesTasks(model),
+        change,
+        model.page === "search" &&
+          !model.itemRoute &&
+          (!model.savedRoute || !!model.activeView),
       );
-      const result = Update.combine({ ...model, search: search.model }, [
-        (next) => ({
-          model: next,
+      return Update.combine(model, [
+        () => ({
+          model: {
+            ...model,
+            search: search.model,
+            itemSyncFailed: false,
+            related: model.related
+              ? Related.receiveItemIndex(model.related, search.model.itemIndex!)
+              : null,
+          },
           commands: search.commands?.map((command) =>
             Command.mapMessage(command, toSearchMessage),
           ),
         }),
+        receiveLinks,
+        receiveItemFiles,
+        receiveItemTasks,
+        receiveTagSettings,
+        receiveTaskViews,
         (next) =>
-          foldTasks(
-            next,
-            Tasks.Message.ReplicaChanged({ index: change.snapshot }),
-          ),
-        (next) =>
-          foldHome(
-            next,
-            Home.Message.TasksSnapshotChanged({ snapshot: change.snapshot }),
-          ),
-        (next) =>
-          model.home.tasksVersion === undefined
-            ? refreshHome(next)
+          next.savedRoute
+            ? syncSavedView(
+                next,
+                viewFor(model.search.itemIndex, next.savedRoute.id),
+              )
             : { model: next },
       ]);
-      return result.model.home.tasksVersion !== model.home.tasksVersion
-        ? reconcileHomeSelection(result, "tasks")
-        : result;
     },
-    GotFilesReplicaMessage: ({ generation, consumer, accountId, change }) => {
-      if (
-        generation !== model.notifications.generation ||
-        consumer !== filesReplicaConsumer(model) ||
-        accountId !== model.account?.id
-      )
-        return { model };
-      if (change.kind === "denied") return expireReplicaSession(model);
-      if (change.kind === "cache-miss")
-        return consumer === "home" && model.home.filesIndex === undefined
-          ? Update.combine(model, [
-              (next) => foldHome(next, Home.Message.FilesCacheMissed()),
-              refreshHome,
-            ])
-          : { model };
-      if (change.kind !== "snapshot")
-        return consumer === "files" || showsHomeSource(model, "documents")
-          ? foldFiles(model, Files.Message.ReplicaUnavailable({ accountId }))
-          : { model };
-      const index = change.snapshot;
-      const result = Update.combine(model, [
-        (next) => foldHome(next, Home.Message.FilesIndexChanged({ index })),
-        (next) => {
-          const search = Search.receiveFileIndex(
-            next.search,
-            index,
-            searchesFiles(next),
-          );
-          return {
-            model: { ...next, search: search.model },
-            commands:
-              search.commands?.map((command) =>
-                Command.mapMessage(command, toSearchMessage),
-              ) ?? [],
-          };
-        },
-        (next) => {
-          if (consumer === "search") return { model: next };
-          const replica = next.home.filesIndex ?? index;
-          const selection = next.homeSelection;
-          const leftFeed =
-            consumer === "home" &&
-            selection?.source === "documents" &&
-            Home.selectionIncluded(selection, next.home.feed) === false;
-          return Update.combine(next, [
-            (current) =>
-              leftFeed && current.files.selectedId
-                ? foldFiles(current, Files.Message.Left())
-                : { model: current },
-            (current) =>
-              foldFiles(
-                current,
-                Files.Message.ReplicaChanged({ accountId, index: replica }),
-              ),
-          ]);
-        },
-        (next) =>
-          consumer === "home" && model.home.filesIndex === undefined
-            ? refreshHome(next)
-            : { model: next },
-      ]);
-      return consumer === "home" &&
-        result.model.home.filesIndex !== model.home.filesIndex
-        ? reconcileHomeSelection(result, "documents")
-        : result;
-    },
-    GotFilesMessage: ({ message }) => {
-      if (
-        message._tag === "RefreshRequested" &&
-        (model.page === "files" ||
-          (!showsHomeSource(model, "documents") && !model.files.creation))
-      )
-        return { model };
-      return foldFiles(model, message);
-    },
-    ItemViewsRefreshRequested: ({ source }) => {
-      if (source === "tasks")
-        return model.page === "home"
-          ? foldHome(model, Home.Message.TasksRefreshRequested())
-          : { model };
-      return Update.combine(model, [
-        (current) =>
-          source === "files" ? { model: current } : refreshHome(current),
-        (current) =>
-          update(current, toFilesMessage(Files.Message.RefreshRequested())),
-      ]);
-    },
+    GotRelatedMessage: ({ message }) => foldRelated(model, message),
+    GotDependenciesMessage: ({ message }) => foldDependencies(model, message),
     GotSearchMessage: ({ message }) =>
       message._tag === "SessionExpired" &&
       Search.matchesRequest(model.search, message.request)
@@ -2759,6 +3167,7 @@ const update = (
         : result;
     },
     FocusedCreationField: () => ({ model }),
+    FocusUpdated: () => ({ model }),
     GotCreationMenuMessage: ({ message }) => foldCreationMenu(model, message),
     GotLinksMessage: ({ message }) =>
       model.pending &&
@@ -3140,6 +3549,7 @@ const settingsView = (
         slotId: "tag-settings",
         view: TagSettings.view,
         model: model.tagSettings,
+        viewInputs: { index: model.search.itemIndex },
         toParentMessage: toTagSettingsMessage,
       }),
     ],
@@ -3369,19 +3779,21 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       }),
     };
   const error = h.p([h.Role("alert")], [model.error ?? ""]);
-  const title = {
-    search: "Search",
-    home: "Home",
-    links: "Links",
-    mail: "Mail",
-    chat: "Chat",
-    calendar: "Calendar",
-    tasks: "Tasks",
-    files: "Files",
-    vault: "Vault",
-    contacts: "Contacts",
-    settings: "Settings",
-  }[model.page];
+  const title = model.itemRoute
+    ? itemLabels[model.itemRoute.kind]
+    : {
+        search: "Search",
+        home: "Home",
+        links: "Links",
+        mail: "Mail",
+        chat: "Chat",
+        calendar: "Calendar",
+        tasks: "Tasks",
+        files: "Files",
+        vault: "Vault",
+        contacts: "Contacts",
+        settings: "Settings",
+      }[model.page];
   const menu = model.creationMenu;
   const editor = creationEditor(model);
   const compactSwitcher =
@@ -3403,7 +3815,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         )
       : h.empty;
   return {
-    title: `${title} · ${appName}`,
+    title: `${model.activeView?.name ?? title} · ${appName}`,
     body: h.div(
       [h.Class("app-shell")],
       [
@@ -3423,136 +3835,171 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         h.main(
           [h.Class("page"), h.AriaLabel(title)],
           [
-            {
-              search: () =>
-                Search.view(
-                  model.search,
-                  canReadMail(model),
-                  toSearchMessage,
+            model.itemRoute
+              ? tagLinkDetail(
+                  {
+                    ...model.itemRoute,
+                    index: model.search.itemIndex,
+                    failed: model.itemSyncFailed,
+                    related: relatedSlot(model, h),
+                    screenSwitcher,
+                    toLinksMessage,
+                  },
                   h,
-                ),
-              home: () =>
-                Home.view(
-                  model.home,
-                  model.homeSelection,
-                  homeDetail(model, h),
-                  toHomeMessage,
-                  h,
-                ),
-              links: () =>
-                h.submodel({
-                  slotId: "links",
-                  view: Links.view,
-                  model: model.links,
-                  viewInputs: {
-                    disabled: model.pending,
-                    screenSwitcher,
-                  },
-                  toParentMessage: toLinksMessage,
-                }),
-              mail: () =>
-                h.submodel({
-                  slotId: "inbox",
-                  view: Inbox.view,
-                  model: model.inbox,
-                  viewInputs: {
-                    screenSwitcher,
-                    mailboxes: model.sharedMailboxes,
-                    mailboxesError: "",
-                  },
-                  toParentMessage: toInboxMessage,
-                }),
-              calendar: () =>
-                h.submodel({
-                  slotId: "calendar",
-                  view: Calendar.view,
-                  model: model.calendar,
-                  viewInputs: { screenSwitcher },
-                  toParentMessage: toCalendarMessage,
-                }),
-              chat: () =>
-                h.submodel({
-                  slotId: "chat",
-                  view: Chat.view,
-                  model: model.chat,
-                  viewInputs: {
-                    accountId: model.account?.id ?? "",
-                    screenSwitcher,
-                    projectSection: () =>
-                      isOwner(model)
-                        ? sidebarGroup(
-                            {
-                              label: "Projects",
-                              className: "chat-conversation-list",
-                              action: createProjectButton(
-                                model.tasks.projects,
-                                toProjectMessage,
-                                h,
-                              ),
-                              content: projectNavigation(
-                                model.tasks.projects,
-                                model.chat.id,
-                                "chat",
-                                toProjectMessage,
-                                h,
-                              ),
-                            },
-                            h,
-                          )
-                        : h.empty,
-                    projectDialog: () =>
-                      isOwner(model)
-                        ? projectDialog(
-                            model.tasks.projects,
-                            toProjectMessage,
-                            h,
-                          )
-                        : h.empty,
-                  },
-                  toParentMessage: toChatMessage,
-                }),
-              tasks: () =>
-                h.submodel({
-                  slotId: "tasks",
-                  view: tasksView,
-                  model: model.tasks,
-                  viewInputs: {
-                    screenSwitcher,
-                    owner: model.people.self,
-                    ownerEmail: model.account?.email ?? "",
-                  },
-                  toParentMessage: toTasksMessage,
-                }),
-              files: () =>
-                h.submodel({
-                  slotId: "files",
-                  view: filesView,
-                  model: model.files,
-                  viewInputs: { screenSwitcher },
-                  toParentMessage: toFilesMessage,
-                }),
-              vault: () =>
-                h.submodel({
-                  slotId: "vault-setup",
-                  view: VaultSetup.view,
-                  model: model.vaultSetup,
-                  viewInputs: { autoLock: model.vaultAutoLock, screenSwitcher },
-                  toParentMessage: toVaultSetupMessage,
-                }),
-              contacts: () =>
-                h.submodel({
-                  slotId: "people-directory",
-                  view: PeopleDirectory.view,
-                  model: model.people.directory,
-                  viewInputs: {
-                    screenSwitcher,
-                    section: model.peopleRoute?.section ?? "person",
-                    isOwner: isOwner(model),
-                  },
-                  toParentMessage: toPeopleMessage,
-                }),
-              settings: () => settingsView(model, screenSwitcher, h),
-            }[model.page](),
+                )
+              : model.savedRoute && !model.activeView
+                ? savedViewStatus(model, h)
+                : {
+                    search: () =>
+                      Search.view(
+                        model.search,
+                        canReadMail(model),
+                        viewControl(model, h),
+                        viewRelated(model, h),
+                        relationFilter(model, h),
+                        toSearchMessage,
+                        h,
+                      ),
+                    home: () =>
+                      Home.view(
+                        model.home,
+                        model.homeSelection,
+                        homeDetail(model, h),
+                        toHomeMessage,
+                        h,
+                      ),
+                    links: () =>
+                      h.submodel({
+                        slotId: "links",
+                        view: Links.view,
+                        model: model.links,
+                        viewInputs: {
+                          index: model.search.itemIndex,
+                          disabled: model.pending,
+                          screenSwitcher,
+                        },
+                        toParentMessage: toLinksMessage,
+                      }),
+                    mail: () =>
+                      h.submodel({
+                        slotId: "inbox",
+                        view: Inbox.view,
+                        model: model.inbox,
+                        viewInputs: {
+                          screenSwitcher,
+                          mailboxes: model.sharedMailboxes,
+                          mailboxesError: "",
+                        },
+                        toParentMessage: toInboxMessage,
+                      }),
+                    calendar: () =>
+                      h.submodel({
+                        slotId: "calendar",
+                        view: Calendar.view,
+                        model: model.calendar,
+                        viewInputs: { screenSwitcher },
+                        toParentMessage: toCalendarMessage,
+                      }),
+                    chat: () =>
+                      h.submodel({
+                        slotId: "chat",
+                        view: Chat.view,
+                        model: model.chat,
+                        viewInputs: {
+                          accountId: model.account?.id ?? "",
+                          screenSwitcher,
+                          projectSection: () =>
+                            isOwner(model)
+                              ? sidebarGroup(
+                                  {
+                                    label: "Projects",
+                                    className: "chat-conversation-list",
+                                    action: createProjectButton(
+                                      model.tasks.projects,
+                                      toProjectMessage,
+                                      h,
+                                    ),
+                                    content: projectNavigation(
+                                      model.tasks.projects,
+                                      model.chat.id,
+                                      "chat",
+                                      toProjectMessage,
+                                      h,
+                                    ),
+                                  },
+                                  h,
+                                )
+                              : h.empty,
+                          projectDialog: () =>
+                            isOwner(model)
+                              ? projectDialog(
+                                  model.tasks.projects,
+                                  toProjectMessage,
+                                  h,
+                                )
+                              : h.empty,
+                        },
+                        toParentMessage: toChatMessage,
+                      }),
+                    tasks: () =>
+                      h.submodel({
+                        slotId: "tasks",
+                        view: tasksView,
+                        model: model.tasks,
+                        viewInputs: {
+                          screenSwitcher,
+                          related: relatedSlot(model, h),
+                          dependencies: dependencySlot(model, h),
+                          itemSyncFailed: model.itemSyncFailed,
+                          viewRelated: () => viewRelated(model, h),
+                          relationFilter: () => relationFilter(model, h),
+                          owner: model.people.self,
+                          ownerEmail: model.account?.email ?? "",
+                        },
+                        toParentMessage: toTasksMessage,
+                      }),
+                    files: () =>
+                      h.submodel({
+                        slotId: "files",
+                        view: filesView,
+                        model: model.files,
+                        viewInputs: {
+                          screenSwitcher,
+                          related: relatedSlot(model, h),
+                          viewRelated: () => viewRelated(model, h),
+                          relationFilter: () => relationFilter(model, h),
+                          savedViews: () => viewControl(model, h),
+                          ...(model.savedRoute
+                            ? { viewId: model.savedRoute.id }
+                            : {}),
+                        },
+                        toParentMessage: toFilesMessage,
+                      }),
+                    vault: () =>
+                      h.submodel({
+                        slotId: "vault-setup",
+                        view: VaultSetup.view,
+                        model: model.vaultSetup,
+                        viewInputs: {
+                          autoLock: model.vaultAutoLock,
+                          screenSwitcher,
+                        },
+                        toParentMessage: toVaultSetupMessage,
+                      }),
+                    contacts: () =>
+                      h.submodel({
+                        slotId: "people-directory",
+                        view: PeopleDirectory.view,
+                        model: model.people.directory,
+                        viewInputs: {
+                          screenSwitcher,
+                          section: model.peopleRoute?.section ?? "person",
+                          isOwner: isOwner(model),
+                        },
+                        toParentMessage: toPeopleMessage,
+                      }),
+                    settings: () => settingsView(model, screenSwitcher, h),
+                  }[model.page](),
             error,
           ],
         ),
@@ -3662,6 +4109,129 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   };
 };
 
+const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
+  const index = model.search.itemIndex;
+  const saved = model.savedRoute && viewFor(index, model.savedRoute.id);
+  const awaitingAccess =
+    saved?.definition.source === "search" &&
+    saved.definition.query.type === "mail" &&
+    model.sharedMailboxes === null;
+  const loading =
+    (!index && !model.itemSyncFailed) ||
+    (!model.savedRoute?.fileId &&
+      (awaitingAccess || saved?.definition.source === "tasks"));
+  return h.div(
+    [h.Class("saved-view-status")],
+    [
+      h.p(
+        [h.Role("status")],
+        [loading ? "Loading saved view…" : "This saved view is unavailable."],
+      ),
+      loading ? h.empty : h.a([h.Href(searchPath)], ["Go to Search"]),
+    ],
+  );
+};
+
+const relationFilter = (model: Model, h: HtmlBuilder<Message>) =>
+  relationFilterControl(
+    {
+      model: model.relationFilter,
+      ...(model.page === "tasks"
+        ? { taskRelation: model.tasks.filters.relationType ?? null }
+        : {}),
+      index: model.search.itemIndex,
+      failed: model.itemSyncFailed,
+      selected:
+        model.page === "tasks"
+          ? (model.tasks.filters.relatedTo ?? null)
+          : model.page === "files"
+            ? model.files.relatedTo
+            : (model.search.filters.relatedTo ?? null),
+      toParentMessage: toRelationFilterMessage,
+    },
+    h,
+  );
+
+const viewControl = (model: Model, h: HtmlBuilder<Message>) =>
+  model.account
+    ? savedViewsControl(
+        {
+          model: model.savedViews,
+          accountId: model.account.id,
+          source: model.page === "files" ? "files" : "search",
+          views: savedViewCatalog(model.search.itemIndex),
+          active: model.activeView,
+          definition: currentDefinition(model),
+          toParentMessage: toSavedViewsMessage,
+        },
+        h,
+      )
+    : h.empty;
+
+const currentCollectionId = (model: Model) =>
+  model.page === "tasks"
+    ? (Tasks.selectedView(model.tasks)?.id ??
+      Tasks.selectedProject(model.tasks)?.id)
+    : model.activeView?.id;
+
+const viewRelated = (model: Model, h: HtmlBuilder<Message>) => {
+  const id = currentCollectionId(model);
+  if (!id || model.related?.id !== id) return h.empty;
+  const count = model.related.items?.length;
+  const name = model.activeView?.name;
+  return h.details(
+    [h.Key(id), h.Class("view-related")],
+    [
+      h.summary(
+        [],
+        [
+          "Related to ",
+          ...(name
+            ? [
+                h.span([h.Class("view-related-label")], ["this view"]),
+                h.span([h.Class("view-related-name")], [name]),
+              ]
+            : ["this view"]),
+          ...(count ? [` (${count})`] : []),
+        ],
+      ),
+      relatedSlot(model, h)(id),
+    ],
+  );
+};
+
+const relatedSlot =
+  (model: Model, h: HtmlBuilder<Message>): ItemDetailInputs["related"] =>
+  (id, collections) =>
+    model.related?.id === id
+      ? h.submodel({
+          slotId: "related-items",
+          view: relatedItemsView,
+          model: model.related,
+          viewInputs: { collections },
+          toParentMessage: toRelatedMessage,
+        })
+      : h.empty;
+
+const noEdges = [] as const;
+const dependencySlot =
+  (model: Model, h: HtmlBuilder<Message>) => (id: string) =>
+    model.dependencies?.id === id
+      ? h.submodel({
+          slotId: "task-dependencies",
+          view: dependencyView,
+          model: model.dependencies,
+          viewInputs: {
+            tasks: model.tasks.index?.tasks ?? [],
+            edges: model.search.itemIndex
+              ? (model.search.itemIndex.edges ?? noEdges)
+              : null,
+            failed: model.itemSyncFailed,
+          },
+          toParentMessage: toDependenciesMessage,
+        })
+      : h.empty;
+
 const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
   if (
     !model.homeSelection ||
@@ -3675,6 +4245,8 @@ const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
         view: taskDetailView,
         model: model.tasks,
         viewInputs: {
+          related: relatedSlot(model, h),
+          dependencies: dependencySlot(model, h),
           owner: model.people.self,
           ownerEmail: model.account?.email ?? "",
         },
@@ -3685,6 +4257,7 @@ const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
         slotId: "home-document-detail",
         view: fileDetailView,
         model: model.files,
+        viewInputs: { related: relatedSlot(model, h) },
         toParentMessage: toFilesMessage,
       });
     case "mail":
@@ -3739,8 +4312,85 @@ const themeFor = (model: Model) =>
     ? AccountSettings.displayedTheme(model.account.theme, model.appearance)
     : "system";
 
+const selectRelated: Update.Step<Model, Message> = (model) => {
+  const id =
+    model.taskRoute?.id ??
+    model.fileRoute?.id ??
+    model.itemRoute?.id ??
+    currentCollectionId(model) ??
+    (model.homeSelection?.source === "mail" ? null : model.homeSelection?.id);
+  if (!model.account || !id)
+    return { model: model.related ? { ...model, related: null } : model };
+  if (id === model.related?.id && model.account.id === model.related.accountId)
+    return { model };
+  const related = Related.init(model.account.id, id);
+  const next = {
+    ...model,
+    related: model.search.itemIndex
+      ? Related.receiveItemIndex(related, model.search.itemIndex)
+      : related,
+  };
+  return model.itemSyncFailed
+    ? foldRelated(next, Related.Message.Refresh())
+    : { model: next };
+};
+
+const selectDependencies: Update.Step<Model, Message> = (model) => {
+  const id =
+    model.taskRoute?.id ??
+    (model.homeSelection?.source === "tasks" ? model.homeSelection.id : null);
+  if (
+    !model.account ||
+    !id ||
+    !model.tasks.index?.tasks.some((task) => task.id === id)
+  )
+    return {
+      model: model.dependencies ? { ...model, dependencies: null } : model,
+    };
+  if (
+    id === model.dependencies?.id &&
+    model.account.id === model.dependencies.accountId
+  )
+    return { model };
+  return {
+    model: { ...model, dependencies: Dependencies.init(model.account.id, id) },
+  };
+};
+
+// Keep the property editors and row action menus scoped to the same live
+// query as the rendered list, even when a link is removed in another tab.
+const selectMembers: Update.Step<Model, Message> = (model) => {
+  const index = model.search.itemIndex;
+  if (model.page === "files") {
+    const { relatedTo, relationMembers: previous } = model.files;
+    const members = relationMembers(index, relatedTo, previous);
+    if (members !== previous)
+      return foldFiles(
+        model,
+        Files.Message.UpdatedRelationMembers({ members }),
+      );
+  } else if (model.page === "tasks") {
+    const { filters, relationMembers: previous } = model.tasks;
+    const members = filters.relationType
+      ? null
+      : relationMembers(index, filters.relatedTo, previous);
+    const edges = index ? (index.edges ?? noEdges) : null;
+    if (members !== previous || edges !== model.tasks.dependencyEdges)
+      return foldTasks(
+        model,
+        Tasks.Message.UpdatedRelationMembers({ members, edges }),
+      );
+  }
+  return { model };
+};
+
 const updateWithTheme = (model: Model, message: Message) => {
-  const result = update(model, message);
+  const result = Update.combine(model, [
+    (current) => update(current, message),
+    selectRelated,
+    selectDependencies,
+    selectMembers,
+  ]);
   const theme = themeFor(result.model);
   // Project the preference before Foldkit renders the next workspace frame.
   if (theme !== themeFor(model)) AccountSettings.applyDocumentTheme(theme);

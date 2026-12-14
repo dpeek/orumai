@@ -11,12 +11,14 @@ import {
   plusIcon,
   sidebarClassNames,
   squareChartGanttIconPaths,
+  textarea,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
 import { chatConversationPath } from "./chat-contract.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import {
   baseBranchLimit,
+  projectDescriptionLimit,
   repositoryUrlLimit,
 } from "./task-projects-contract.ts";
 import * as Projects from "./task-projects.ts";
@@ -110,6 +112,11 @@ export const projectNavigation = <Message>(
 const fields = [
   { key: "name", label: "Project name", limit: taskTitleLimit },
   {
+    key: "description",
+    label: "Description (optional)",
+    limit: projectDescriptionLimit,
+  },
+  {
     key: "repositoryUrl",
     label: "Git repository URL",
     limit: repositoryUrlLimit,
@@ -146,34 +153,34 @@ export const projectDialog = <Message>(
                 ...fields.map(({ key, label, limit }) => {
                   const id = `task-project-${key}`;
                   const error = form.errors[key];
+                  const attributes = [
+                    h.Id(id),
+                    h.Maxlength(limit),
+                    h.Readonly(pending),
+                    h.Value(form.fields[key]),
+                    h.AriaInvalid(error !== null),
+                    ...(error ? [h.AriaDescribedBy(`${id}-error`)] : []),
+                    h.OnInput((value) =>
+                      toProjectMessage(
+                        Projects.Message.ChangedField({ field: key, value }),
+                      ),
+                    ),
+                  ];
                   return h.div(
                     [h.Key(key)],
                     [
                       field(
                         label,
-                        input<Message>(
-                          [
-                            ...(key === "name" ? initialFocus : []),
-                            h.Id(id),
-                            h.Type("text"),
-                            h.Maxlength(limit),
-                            h.Readonly(pending),
-                            h.Value(form.fields[key]),
-                            h.AriaInvalid(error !== null),
-                            ...(error
-                              ? [h.AriaDescribedBy(`${id}-error`)]
-                              : []),
-                            h.OnInput((value) =>
-                              toProjectMessage(
-                                Projects.Message.ChangedField({
-                                  field: key,
-                                  value,
-                                }),
-                              ),
+                        key === "description"
+                          ? textarea<Message>([...attributes, h.Rows(3)], h)
+                          : input<Message>(
+                              [
+                                ...(key === "name" ? initialFocus : []),
+                                h.Type("text"),
+                                ...attributes,
+                              ],
+                              h,
                             ),
-                          ],
-                          h,
-                        ),
                         h,
                       ),
                       ...(error

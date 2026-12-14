@@ -3,8 +3,7 @@ import { Effect } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { browserCacheStore, requestResult } from "./replica-cache.ts";
-import { filesIndexCache } from "./files-index-cache.ts";
-import { tasksCache } from "./tasks-cache.ts";
+import { itemCache } from "./item-cache.ts";
 
 const accounts = ["owner", "pilot"];
 const stores = {
@@ -13,6 +12,18 @@ const stores = {
   ],
   "orumai-files-index": (account: string) => [
     [account, { cacheVersion: 2, version: 1, files: [], tags: [] }],
+  ],
+  "orumai-item-index": (account: string) => [
+    [account, { cacheVersion: 4, version: 1, items: [], relations: [] }],
+    [
+      [account],
+      {
+        generation: "fixture",
+        version: 1,
+        entries: [{ taskId: "task", imageId: "image", body: new Blob() }],
+        invalidations: {},
+      },
+    ],
   ],
   "orumai-tasks": (account: string) => [
     [account, { cacheVersion: 1, version: 1, tasks: [], tags: [] }],
@@ -84,16 +95,55 @@ it("retains only the confirmed account and clears every partition at sign-out", 
     expect(await cachedKeys(name)).toEqual([]);
 });
 
-it("accepts a rebuilt Tasks and Files snapshot at the previous D1 version", async () => {
-  expect(await tasksCache.read("owner")).toBeNull();
-  expect(await filesIndexCache.read("owner")).toBeNull();
+const legacyIndexes = [
+  "orumai-saved-links-v1",
+  "orumai-files-index",
+  "orumai-tasks",
+] as const;
+
+it.each(legacyIndexes)(
+  "retains the signed-in account's %s without database enumeration",
+  async (name) => {
+    const legacy = browserCacheStore(name);
+    const snapshot = { cacheVersion: 100, privateData: "older tab" };
+    await legacy("readwrite", (store) =>
+      requestResult(store.put(snapshot, "owner")),
+    );
+    vi.spyOn(indexedDB, "databases").mockRejectedValue(
+      new Error("Unavailable"),
+    );
+    await Effect.runPromise(clearReplicaCaches("owner"));
+    expect(await cachedKeys(name)).toEqual(
+      stores[name]("owner").map(([key]) => key),
+    );
+    expect(
+      await legacy("readonly", (store) => requestResult(store.get("owner"))),
+    ).toEqual(snapshot);
+    await Effect.runPromise(clearReplicaCaches());
+    expect(await cachedKeys(name)).toEqual([]);
+  },
+);
+
+it("does not create retired stores on fresh installations", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  await Effect.runPromise(clearReplicaCaches("owner"));
+  await Effect.runPromise(clearReplicaCaches());
+  const names = (await indexedDB.databases()).map(({ name }) => name);
+  for (const name of legacyIndexes) expect(names).not.toContain(name);
+});
+
+it("rebuilds pre-Tasks item caches at the same cursor without altering the legacy Tasks store", async () => {
+  expect(await itemCache.read("owner")).toBeNull();
   const signal = new AbortController().signal;
-  const tasks = { version: 1, tasks: [], tags: [] };
-  const files = { version: 1, files: [], tags: [] };
-  await tasksCache.write("owner", tasks, signal);
-  await filesIndexCache.write("owner", files, signal);
-  expect(await tasksCache.read("owner")).toEqual(tasks);
-  expect(await filesIndexCache.read("owner")).toEqual(files);
+  const index = { version: 1, tasksVersion: 0, items: [], relations: [] };
+  await itemCache.write("owner", index, signal);
+  expect(await itemCache.read("owner")).toEqual(index);
+  expect(await cachedKeys("orumai-tasks")).toEqual([
+    "owner",
+    "pilot",
+    ["owner"],
+    ["pilot"],
+  ]);
 });
 
 it("still clears the other stores when opening the Files index rejects cleanup", async () => {

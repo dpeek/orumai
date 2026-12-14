@@ -72,6 +72,7 @@ import { mailboxParameter } from "../mail-settings-contract.ts";
 import { mailSettingsRoutes } from "./mail-settings.ts";
 import { webMailSenders, webSenderCapabilities } from "./mail-web-senders.ts";
 import {
+  linksChanged,
   mailboxAccessChanged,
   taskRunnerEventsPath,
   workspaceEventsPath,
@@ -346,8 +347,6 @@ export default {
       if (context) context.waitUntil(work);
       else void work;
     };
-    const notifyLinks = (accountId: string) =>
-      defer(deliverSavedLinks(env, accountId));
     const publishChange = async (account: string, change: WorkspaceChange) => {
       if (!env.INBOX_UPDATES) return;
       try {
@@ -361,11 +360,14 @@ export default {
     };
     const notifyItemChange: NotifyItemChange = (account, change) => {
       defer(publishChange(account, change));
+      if (change === linksChanged) defer(deliverSavedLinks(env, account));
       if (change === filesChanged || change === tagsChanged)
         defer(deliverFilesIndex(env, account));
       if (change === tasksChanged || change === tagsChanged)
         defer(deliverTasksReplica(env, account));
     };
+    const notifyLinks = (account: string) =>
+      notifyItemChange(account, linksChanged);
     const notifyMemberships = (account: string) =>
       defer(publishChange(account, chatMembershipsChanged));
     const notifyConversation = (conversationId: string) => {

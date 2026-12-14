@@ -16,18 +16,38 @@ import {
 } from "./inbox-contract.ts";
 import { tagsChanged } from "./items-contract.ts";
 import {
+  itemRelationsChanged,
+  taskDependenciesChanged,
+} from "./item-relations-contract.ts";
+import { projectsChanged } from "./task-projects-contract.ts";
+import { viewsChanged } from "./saved-views-contract.ts";
+import { refreshItems } from "./item-replica.ts";
+import {
   latestTaskDeploymentPath,
   TaskDeployment,
   type TaskRunLease,
   TaskRunLeaseChanged,
+  TaskRunLeases,
+  taskRunLeasesPath,
 } from "./task-run-contract.ts";
-import { tasksChanged } from "./tasks-contract.ts";
-import { readTaskRunLeases } from "./tasks-replica.ts";
+import { tasksChanged, tasksAccountHeader } from "./tasks-contract.ts";
 import {
+  linksChanged,
   mailboxAccessChanged,
   workspaceEventsPath,
   type WorkspaceChange,
 } from "./workspace-change-contract.ts";
+
+const decodeLeases = Schema.decodeUnknownSync(TaskRunLeases);
+
+const readTaskRunLeases = async (accountId: string, signal: AbortSignal) => {
+  const response = await fetch(taskRunLeasesPath, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    cache: "no-store",
+    headers: { [tasksAccountHeader]: accountId },
+  });
+  return response.ok ? decodeLeases(await response.json()) : [];
+};
 
 const decodeDeployment = Schema.decodeUnknownSync(
   Schema.NullOr(TaskDeployment),
@@ -67,6 +87,16 @@ type Update =
   | typeof ReadableMailboxes.Type
   | "session-expired";
 
+const isIndexChange = (change: unknown) =>
+  change === tasksChanged ||
+  change === filesChanged ||
+  change === linksChanged ||
+  change === tagsChanged ||
+  change === projectsChanged ||
+  change === viewsChanged ||
+  change === itemRelationsChanged ||
+  change === taskDependenciesChanged;
+
 export const changes = (accountId: string, isOwner: boolean) =>
   Stream.callback<Update>(
     (queue) =>
@@ -79,7 +109,9 @@ export const changes = (accountId: string, isOwner: boolean) =>
           let latestDeployment: TaskDeployment | null | undefined;
           const checks = new AbortController();
           const changed = (change: Update) => {
-            if (!stopped) Queue.offerUnsafe(queue, change);
+            if (stopped) return;
+            if (isIndexChange(change)) refreshItems(accountId);
+            Queue.offerUnsafe(queue, change);
           };
           const checkMail = coalescedCheck(checks.signal, async () => {
             const result = await checkIndex(
@@ -203,9 +235,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 }
                 if (isOwner && data === tasksChanged) checkDeployment();
                 if (
-                  data === tasksChanged ||
-                  data === filesChanged ||
-                  data === tagsChanged ||
+                  isIndexChange(data) ||
                   data === chatMembershipsChanged ||
                   data === chatHistoryInvalidated ||
                   isChatChannelChange(data)

@@ -17,6 +17,7 @@ const versionedDelivery = "apps/web/src/server/versioned-replica-delivery.ts";
 const inputs = {
   tasks: [
     "apps/web/src/tasks-sync-contract.ts",
+    "apps/web/src/task-page-contract.ts",
     "apps/web/src/tasks-contract.ts",
     "apps/web/src/items-contract.ts",
     "apps/web/src/server/tasks-sync-object.ts",
@@ -35,6 +36,7 @@ const inputs = {
   ],
   links: [
     "apps/web/src/links-sync-contract.ts",
+    "apps/web/src/links-contract.ts",
     "packages/core/src/links.ts",
     "apps/web/src/server/links-sync-object.ts",
     "apps/web/src/server/links-outbox.ts",

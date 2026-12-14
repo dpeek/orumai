@@ -1,5 +1,97 @@
-import { expect, it } from "@effect/vitest";
-import { parseLinkInput, webLinkHref } from "./links-client.ts";
+import { afterEach, expect, it, vi } from "@effect/vitest";
+import { Effect } from "effect";
+import {
+  deleteLink,
+  parseLinkInput,
+  readLinks,
+  saveLink,
+  webLinkHref,
+} from "./links-client.ts";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const link = {
+  id: crypto.randomUUID(),
+  url: "https://example.org",
+  savedAt: 1,
+};
+
+it("uses the item version on reads, saves, deletes and retried deletes independently of the Links sequence", async () => {
+  const headers = (version: number) => ({
+    "x-orumai-items-version": String(version),
+    "x-orumai-links-sequence": "741",
+  });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([], { headers: headers(0) }))
+    .mockResolvedValueOnce(
+      Response.json(link, { status: 201, headers: headers(4) }),
+    )
+    .mockResolvedValueOnce(
+      new Response(null, { status: 204, headers: headers(8) }),
+    )
+    .mockResolvedValueOnce(
+      new Response(null, { status: 404, headers: headers(11) }),
+    );
+  vi.stubGlobal("fetch", request);
+  expect(await Effect.runPromise(readLinks("pilot"))).toEqual({
+    links: [],
+    itemVersion: 0,
+  });
+  expect(await Effect.runPromise(saveLink("pilot", link.url))).toEqual({
+    link,
+    itemVersion: 4,
+  });
+  expect(await Effect.runPromise(deleteLink("pilot", link.id))).toEqual({
+    itemVersion: 8,
+  });
+  expect(await Effect.runPromise(deleteLink("pilot", link.id))).toEqual({
+    itemVersion: 11,
+  });
+  for (const [, init] of request.mock.calls)
+    expect(new Headers(init.headers).get("x-orumai-links-account")).toBe(
+      "pilot",
+    );
+});
+
+it("treats legacy responses and malformed versions as unversioned", async () => {
+  const headers = { "x-orumai-links-sequence": "99" };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([link], { headers }))
+      .mockResolvedValueOnce(Response.json(link, { headers }))
+      .mockResolvedValueOnce(new Response(null, { status: 204, headers })),
+  );
+  expect(await Effect.runPromise(readLinks("owner"))).toEqual({
+    links: [link],
+    itemVersion: null,
+  });
+  expect(await Effect.runPromise(saveLink("owner", link.url))).toEqual({
+    link,
+    itemVersion: null,
+  });
+  expect(await Effect.runPromise(deleteLink("owner", link.id))).toEqual({
+    itemVersion: null,
+  });
+  for (const version of ["", "-1", "1.5", "1e3", "9007199254740992"]) {
+    vi.stubGlobal("fetch", async () =>
+      Response.json([], { headers: { "x-orumai-items-version": version } }),
+    );
+    expect(await Effect.runPromise(readLinks("owner"))).toEqual({
+      links: [],
+      itemVersion: null,
+    });
+  }
+});
+
+it.each([401, 403])("invalidates a Links session on %s", async (status) => {
+  vi.stubGlobal("fetch", async () => new Response(null, { status }));
+  expect(await Effect.runPromise(readLinks("owner"))).toBeNull();
+  expect(await Effect.runPromise(saveLink("owner", link.url))).toBeNull();
+  expect(await Effect.runPromise(deleteLink("owner", link.id))).toBeNull();
+});
 
 it.each([
   [" example.com/path?q=one#two ", "https://example.com/path?q=one#two"],

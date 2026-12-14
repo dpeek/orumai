@@ -1,9 +1,16 @@
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from "@cloudflare/workers-types";
 import type { Project } from "../task-projects-contract.ts";
 
 const projectColumns =
   "id, name, repository_url AS repositoryUrl, base_branch AS baseBranch";
-const projectProjection = `SELECT ${projectColumns} FROM task_projects WHERE account_id = ?`;
+const projectSource = "FROM task_projects WHERE account_id = ?";
+const projectSummary = `SELECT ${projectColumns} ${projectSource}`;
+const projectDetails = `SELECT ${projectColumns}, description ${projectSource}`;
+const projectFromRow = ({ description, ...project }: Project): Project =>
+  description ? { ...project, description } : project;
 
 export const listTaskProjects = async (
   db: D1Database,
@@ -11,16 +18,20 @@ export const listTaskProjects = async (
   page?: { query: string; limit: number; offset: number },
 ) => {
   const query = page?.query.trim().toLowerCase();
+  // MCP catalog pages and embedded task references retain their summary
+  // projection. The project editor and detail pane read full records.
+  const projection = page ? projectSummary : projectDetails;
   const { results } = await db
-    .prepare(`${projectProjection} ORDER BY created_at, id LIMIT ? OFFSET ?`)
+    .prepare(`${projection} ORDER BY created_at, id LIMIT ? OFFSET ?`)
     .bind(
       account,
       query ? -1 : (page?.limit ?? -1),
       query ? 0 : (page?.offset ?? 0),
     )
     .all<Project>();
+  if (!page) return results.map(projectFromRow);
   // SQLite's lower() only folds ASCII. Project names can contain Unicode.
-  return query && page
+  return query
     ? results
         .filter(({ name }) => name.toLowerCase().includes(query))
         .slice(page.offset, page.offset + page.limit)
@@ -33,43 +44,65 @@ export const projectsByIdsStatement = (
   ids: readonly string[],
 ) =>
   db
-    .prepare(`${projectProjection} AND id IN (SELECT value FROM json_each(?))`)
+    .prepare(`${projectSummary} AND id IN (SELECT value FROM json_each(?))`)
     .bind(account, JSON.stringify(ids));
 
-export const createTaskProject = async (
+const writeProject = async (
   db: D1Database,
   account: string,
-  { id, name, repositoryUrl, baseBranch }: Project,
-  now: number,
+  id: string,
+  statement: D1PreparedStatement,
 ) => {
-  const [, read] = await db.batch<Project>([
-    db
-      .prepare(
-        `INSERT INTO task_projects (id, account_id, name, repository_url, base_branch, created_at)
-       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-      )
-      .bind(id, account, name, repositoryUrl, baseBranch, now),
-    db
-      .prepare(
-        `SELECT ${projectColumns} FROM task_projects WHERE account_id = ? AND id = ?`,
-      )
-      .bind(account, id),
+  const [write, read] = await db.batch<Project>([
+    statement,
+    db.prepare(`${projectDetails} AND id = ?`).bind(account, id),
   ]);
-  return read!.results[0] ?? null;
+  const project = read!.results[0];
+  return {
+    project: project ? projectFromRow(project) : null,
+    changed: write!.meta.changes > 0,
+  };
 };
+
+export const createTaskProject = (
+  db: D1Database,
+  account: string,
+  { id, name, repositoryUrl, baseBranch, description = "" }: Project,
+  now: number,
+) =>
+  writeProject(
+    db,
+    account,
+    id,
+    db
+      .prepare(
+        `INSERT INTO task_projects (id, account_id, name, repository_url, base_branch, created_at, description)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE NOT EXISTS (SELECT 1 FROM items WHERE account_id = ?2 AND id = ?1)
+         ON CONFLICT (id) DO NOTHING`,
+      )
+      .bind(id, account, name, repositoryUrl, baseBranch, now, description),
+  );
 
 export const updateTaskProject = (
   db: D1Database,
   account: string,
-  { id, name, repositoryUrl, baseBranch }: Project,
+  { id, name, repositoryUrl, baseBranch, description }: Project,
 ) =>
-  db
-    .prepare(
-      `UPDATE task_projects SET name = ?, repository_url = ?, base_branch = ?
-     WHERE account_id = ? AND id = ? RETURNING ${projectColumns}`,
-    )
-    .bind(name, repositoryUrl, baseBranch, account, id)
-    .first<Project>();
+  writeProject(
+    db,
+    account,
+    id,
+    db
+      .prepare(
+        `UPDATE task_projects SET name = ?1, repository_url = ?2, base_branch = ?3,
+           description = coalesce(?6, description)
+         WHERE account_id = ?4 AND id = ?5
+           AND (name <> ?1 OR repository_url <> ?2 OR base_branch <> ?3
+             OR (?6 IS NOT NULL AND description <> ?6))`,
+      )
+      .bind(name, repositoryUrl, baseBranch, account, id, description ?? null),
+  );
 
 export const projectIsAvailable = (parameter: string) =>
   `(${parameter} IS NULL OR EXISTS (

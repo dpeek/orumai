@@ -3,9 +3,13 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
+import { ItemEdge } from "./item-relations-contract.ts";
+import { TaskRelation } from "./item-relationships.ts";
+import { RelationMembers } from "./item-membership.ts";
 import { ItemId, Tag, TagCreate, tagsApi } from "./items-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { mergeById } from "./replica-records.ts";
+import { refreshItems } from "./item-replica.ts";
 import * as Edits from "./task-edits.ts";
 import * as Views from "./task-views.ts";
 import * as Projects from "./task-projects.ts";
@@ -55,7 +59,8 @@ import {
 import {
   emptyFilters,
   Filters,
-  matchesTaskFilters,
+  taskPredicate,
+  DependencyState,
   taskListFilters,
   toggleFilter,
 } from "./tasks-filters.ts";
@@ -121,7 +126,6 @@ const emptyWriteVersions = { tasks: {}, tags: {} };
 const loadError = "Could not load tasks. Try again.";
 export const Model = Schema.Struct({
   accountId: Schema.NullOr(Schema.String),
-  replicaAttempt: Schema.Int,
   writeVersions: Schema.Struct({ tasks: WriteVersions, tags: WriteVersions }),
   index: Schema.NullOr(TaskSnapshot),
   layout: WorkspaceLayout,
@@ -149,6 +153,8 @@ export const Model = Schema.Struct({
   ),
   filterMenu: DropdownMenu.Model,
   filters: Filters,
+  relationMembers: Schema.NullOr(RelationMembers),
+  dependencyEdges: Schema.NullOr(Schema.Array(ItemEdge)),
   sort: TaskSort,
   sortMenu: DropdownMenu.SingleSelect.Model,
   request: Schema.NullOr(
@@ -201,7 +207,6 @@ export const hasUnsavedChanges = (model: Model) => {
 };
 export const initial: Model = {
   accountId: null,
-  replicaAttempt: 0,
   writeVersions: emptyWriteVersions,
   index: null,
   layout: { wide: false, split: false },
@@ -221,6 +226,8 @@ export const initial: Model = {
   deletion: null,
   ...closedTaskMenus,
   filters: taskListFilters[defaultTaskList],
+  relationMembers: null,
+  dependencyEdges: null,
   sort: defaultTaskSort,
   request: null,
   runActivityTime: 0,
@@ -245,8 +252,8 @@ export const Message = defineMessageUnion({
   GotAttachmentsMessage: { message: Attachments.Message },
   FocusUpdated: {},
   Retried: {},
-  ReplicaChanged: { index: TaskSnapshot },
-  ReplicaUnavailable: {},
+  IndexChanged: { index: TaskSnapshot },
+  IndexUnavailable: {},
   RunExpired: { at: Schema.Number },
   RunLeasesRenewed: { leases: TaskRunLeases },
   OpenedCreate: { projectId: Schema.optionalKey(ItemId) },
@@ -261,6 +268,15 @@ export const Message = defineMessageUnion({
   ToggledPriorityFilter: { value: TaskPriority },
   ToggledAssigneeFilter: { value: TaskAssignee },
   ToggledTagFilter: { value: ItemId },
+  UpdatedRelationMembers: {
+    members: Schema.NullOr(RelationMembers),
+    edges: Schema.NullOr(Schema.Array(ItemEdge)),
+  },
+  SelectedRelation: {
+    id: Schema.NullOr(ItemId),
+    relationType: Schema.optionalKey(TaskRelation),
+  },
+  SelectedDependencyState: { value: Schema.NullOr(DependencyState) },
   ClearedFilters: {},
   GotSortMenuMessage: { message: DropdownMenu.SingleSelect.Message },
   GotViewMessage: { message: Views.Message },
@@ -361,15 +377,22 @@ const foldProjects = (model: Model, message: Projects.Message) => {
 export const toViewMessage = (message: Views.Message) =>
   Message.GotViewMessage({ message });
 
-const foldSavedViews = Update.foldChild({
+const applySavedViews = Update.foldChild({
   update: Views.update,
   read: (model: Model) => Option.some(model.savedViews),
   write: (model, savedViews) => {
     const next = { ...model, savedViews };
-    if (model.savedViews.views !== null || savedViews.views === null)
+    if (model.savedViews.views === savedViews.views) return next;
+    const previous = selectedView(model);
+    if (
+      previous &&
+      (Views.changed(previous, model) || model.savedViews.writes[previous.id])
+    )
       return next;
     const view = selectedView(next);
-    return view ? { ...next, filters: view.filters, sort: view.sort } : next;
+    return view && Views.changed(view, model)
+      ? { ...next, filters: view.filters, sort: view.sort }
+      : next;
   },
   toParentMessage: toViewMessage,
   foldOutMessage:
@@ -387,6 +410,15 @@ const foldSavedViews = Update.foldChild({
       return { ...result, outMessage: OutMessage.ViewOutcome({ outcome }) };
     },
 });
+
+const foldSavedViews = (model: Model, message: Views.Message) =>
+  model.accountId
+    ? applySavedViews(model, {
+        accountId: model.accountId,
+        viewId: model.viewId,
+        message,
+      })
+    : { model };
 
 export const toAttachmentsMessage = (
   message: typeof Attachments.Message.Type,
@@ -501,16 +533,24 @@ const FocusCreateSubmit = Command.define("FocusTaskCreateSubmit", {
   ),
 });
 
-const FocusRetryTarget = Command.define("FocusTaskRetryTarget", {
-  args: { inCreation: Schema.Boolean },
+const RetryTaskIndex = Command.define("RetryTaskIndex", {
+  args: { accountId: Schema.NullOr(Schema.String), inCreation: Schema.Boolean },
   messages: [Message.FocusUpdated],
-  execute: ({ inCreation }) =>
-    focus(
-      inCreation
-        ? `#${creationTitleId}`
-        : ".tasks-workspace.workspace-stacked > .workspace-header",
-      { preventScroll: true },
-    ).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
+  execute: ({ accountId, inCreation }) =>
+    Effect.sync(() => {
+      if (accountId) refreshItems(accountId);
+    }).pipe(
+      Effect.andThen(
+        focus(
+          inCreation
+            ? `#${creationTitleId}`
+            : ".tasks-workspace.workspace-stacked > .workspace-header",
+          { preventScroll: true },
+        ),
+      ),
+      Effect.ignore,
+      Effect.as(Message.FocusUpdated()),
+    ),
 });
 
 const DebounceText = Command.define("DebounceTaskText", {
@@ -589,6 +629,9 @@ const Request = Command.define("RequestTasks", {
         ? Message.TaskCreated({ request, task, version })
         : Message.TaskSaved({ request, task, conflict, version });
     }).pipe(
+      // The write and workspace notification may arrive in either order.
+      // Check the shared feed after conflicts and interrupted responses too.
+      Effect.ensuring(Effect.sync(() => refreshItems(accountId))),
       Effect.catch(() =>
         Effect.succeed(
           Message.Failed({
@@ -629,14 +672,28 @@ export const selectedTask = (model: Model) =>
   model.index?.tasks.find((task) => task.id === model.selectedId) ?? null;
 
 const priorityRank = { "": 0, low: 1, medium: 2, high: 3, urgent: 4 };
-export const visibleTasks = ({ index, filters, sort, projectId }: Model) =>
-  (index?.tasks ?? [])
+export const visibleTasks = ({
+  index,
+  filters,
+  sort,
+  projectId,
+  relationMembers,
+  dependencyEdges,
+}: Model) => {
+  const tasks = index?.tasks ?? [];
+  const matches = taskPredicate(
+    filters,
+    tasks,
+    relationMembers,
+    dependencyEdges,
+  );
+  return tasks
     .filter(
       (task) =>
         (!projectId ||
           (task.projectId === projectId &&
             activeTaskStatuses.some((status) => status === task.status))) &&
-        matchesTaskFilters(task, filters),
+        matches(task),
     )
     .sort((left, right) => {
       if (sort === "priority") {
@@ -655,6 +712,7 @@ export const visibleTasks = ({ index, filters, sort, projectId }: Model) =>
         right.updatedAt - left.updatedAt || right.id.localeCompare(left.id)
       );
     });
+};
 
 export const writingCreation = (model: Model) =>
   !!model.creation?.upload || isCreationWrite(model, model.request?.operation);
@@ -817,7 +875,7 @@ type Collection = "tasks" | "tags";
 type Snapshot = typeof TaskSnapshot.Type;
 
 // A write confirms one record at its D1 version. Keep it visible while the
-// complete replica catches up, without advancing the collection watermark.
+// shared item feed catches up, without advancing the collection version.
 const applyWrite = <K extends Collection>(
   model: Model,
   key: K,
@@ -836,8 +894,6 @@ const applyWrite = <K extends Collection>(
     return model;
   return {
     ...model,
-    replicaAttempt:
-      version === null ? model.replicaAttempt + 1 : model.replicaAttempt,
     index: {
       ...index,
       [key]: mergeById<Snapshot[K][number]>(
@@ -934,6 +990,19 @@ export const taskRunActivity = (model: Model, task: Task) => {
   return expiresAt !== undefined && expiresAt > run.expiresAt
     ? { ...run, expiresAt }
     : run;
+};
+
+// A project can still have recent activity after every task is completed.
+export const recentProjectRuns = (model: Model) => {
+  if (!model.projectId || !model.index) return [];
+  return model.index.tasks
+    .flatMap((task) => {
+      if (task.projectId !== model.projectId) return [];
+      const run = taskRunActivity(model, task);
+      return run ? [{ task, run }] : [];
+    })
+    .sort((a, b) => b.run.updatedAt - a.run.updatedAt)
+    .slice(0, 5);
 };
 
 const renewRunLeases = (
@@ -1178,32 +1247,21 @@ const transition = (
             sort: saved?.sort ?? defaultTaskSort,
           };
         }
-        return Update.combine<Model, Message>(next, [
-          (next) => {
-            const { model, commands } = foldSavedViews(
-              next,
-              Views.Message.Load(),
-            );
-            return { model, commands };
-          },
-          (next) => {
-            const loaded = foldProjects(
-              next,
-              Projects.Message.Load({ refresh: false }),
-            );
-            return {
-              model: loaded.model,
-              commands: "commands" in loaded ? loaded.commands : [],
-            };
-          },
-          (next) => ({
-            model: next,
-            commands:
-              !refresh && !listChanged && id === null && model.selectedId
-                ? [FocusList({ id: model.selectedId })]
-                : [],
+        const opened = foldProjects(
+          next,
+          Projects.Message.Load({
+            refresh: refresh || (!!nextProjectId && !selectedProject(next)),
           }),
-        ]);
+        );
+        if (refresh || listChanged || id !== null || !model.selectedId)
+          return opened;
+        return {
+          ...opened,
+          commands: [
+            ...("commands" in opened ? opened.commands : []),
+            FocusList({ id: model.selectedId }),
+          ],
+        };
       },
       GotFolderSheetMessage: ({ message }) => foldFolderSheet(model, message),
       GotAttachmentsMessage: ({ message }) =>
@@ -1221,8 +1279,8 @@ const transition = (
           runActivityTime: Math.max(model.runActivityTime, at),
         },
       }),
-      ReplicaChanged: ({ index }) => ({ model: applyIndex(model, index) }),
-      ReplicaUnavailable: () => ({
+      IndexChanged: ({ index }) => ({ model: applyIndex(model, index) }),
+      IndexUnavailable: () => ({
         model: model.index
           ? model
           : {
@@ -1237,9 +1295,13 @@ const transition = (
         model: {
           ...model,
           error: null,
-          replicaAttempt: model.replicaAttempt + 1,
         },
-        commands: [FocusRetryTarget({ inCreation: model.creation !== null })],
+        commands: [
+          RetryTaskIndex({
+            accountId: model.accountId,
+            inCreation: model.creation !== null,
+          }),
+        ],
       }),
       OpenedCreate: ({ projectId }) => {
         if (model.creation || model.deletion) return { model };
@@ -1380,6 +1442,36 @@ const transition = (
           },
         },
       }),
+      UpdatedRelationMembers: ({ members, edges }) => ({
+        model: { ...model, relationMembers: members, dependencyEdges: edges },
+      }),
+      SelectedDependencyState: ({ value }) => {
+        const { dependencyState, ...filters } = model.filters;
+        if ((dependencyState ?? null) === value) return { model };
+        return {
+          model: {
+            ...model,
+            filters: value ? { ...filters, dependencyState: value } : filters,
+          },
+        };
+      },
+      SelectedRelation: ({ id, relationType }) => {
+        const { relatedTo, relationType: previous, ...filters } = model.filters;
+        if ((relatedTo ?? null) === id && previous === relationType)
+          return { model };
+        return {
+          model: {
+            ...model,
+            filters: id
+              ? {
+                  ...filters,
+                  relatedTo: id,
+                  ...(relationType ? { relationType } : {}),
+                }
+              : filters,
+          },
+        };
+      },
       ClearedFilters: () => ({
         model: { ...model, filterMenu, filters: emptyFilters },
         ...(model.filterMenu.isOpen
@@ -1662,7 +1754,6 @@ const transition = (
         model: {
           ...model,
           request: null,
-          replicaAttempt: model.replicaAttempt + 1,
           deletion: model.deletion && {
             ...model.deletion,
             revision: null,
@@ -1760,7 +1851,7 @@ const transition = (
           const [id, draft] = edit;
           return {
             model: setDraft(
-              { ...model, replicaAttempt: model.replicaAttempt + 1 },
+              model,
               id,
               Edits.rejected(
                 draft,
@@ -1861,7 +1952,12 @@ const drainEdits = (model: Model): Update.Return<Model, Message> => {
 export const update = (model: Model, message: Message) => {
   let result = transition(model, message);
   const before = result.model;
-  if (before.index !== model.index || before.filters !== model.filters) {
+  if (
+    before.index !== model.index ||
+    before.filters !== model.filters ||
+    before.relationMembers !== model.relationMembers ||
+    before.dependencyEdges !== model.dependencyEdges
+  ) {
     const visible = visibleTasks(before);
     const isVisible = (id: string) => visible.some((task) => task.id === id);
     const picker = before.picker;
@@ -1891,17 +1987,20 @@ export const update = (model: Model, message: Message) => {
   if (
     !result.outMessage &&
     before.viewId &&
-    before.savedViews.views &&
-    (message._tag === "Opened" ||
-      (!model.savedViews.views && before.savedViews.views)) &&
+    message._tag === "GotViewMessage" &&
+    message.message._tag === "Loaded" &&
+    message.message.request === model.savedViews.load &&
+    message.message.views !== null &&
     !selectedView(before)
   )
     result = { ...result, outMessage: OutMessage.MissingView() };
   if (
     !result.outMessage &&
     before.projectId &&
-    before.projects.projects &&
-    (message._tag === "Opened" || !model.projects.projects) &&
+    message._tag === "GotProjectMessage" &&
+    message.message._tag === "Loaded" &&
+    message.message.request === model.projects.load &&
+    message.message.projects !== null &&
     !selectedProject(before)
   )
     result = { ...result, outMessage: OutMessage.MissingView() };

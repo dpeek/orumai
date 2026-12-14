@@ -1,43 +1,57 @@
 import {
   alert,
   button,
+  collection,
+  collectionLink,
   combobox,
-  filesIconPaths,
   input,
-  item,
-  itemGroup,
   mailIconPaths,
   nativeSelect,
   outlineIcon,
   spinnerIcon,
-  taskIconPaths,
+  timestamp,
   visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Mount, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
-import { FileIndex, filePath } from "./files-contract.ts";
-import { filesAccountHeader } from "./files-sync-contract.ts";
+import {
+  ItemIndex,
+  itemsAccountHeader,
+  mergeItemCoverage,
+} from "./item-sync-contract.ts";
+import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
+import { searchItemIndex } from "./item-query.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
-import { Tag, tagNameKey, tagsApi } from "./items-contract.ts";
+import * as CollectionView from "./collection-view.ts";
+import { itemKey, itemLabels, itemLink } from "./item-detail.ts";
+import {
+  itemCatalog,
+  itemKinds,
+  ItemId,
+  Tag,
+  tagNameKey,
+  tagsApi,
+} from "./items-contract.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import {
+  searchColumns,
+  type SavedViewDefinition,
+} from "./saved-views-contract.ts";
+import {
   rankSearchResults,
+  requested,
   searchApi,
-  searchExcludeFilesParam,
-  searchExcludeTasksParam,
-  searchFileIndex,
+  searchKinds,
   SearchFilters,
   searchLimit,
   searchQueryLimit,
   SearchResponse,
-  searchTaskSnapshot,
   SearchType,
   type SearchResult,
 } from "./search-contract.ts";
-import { taskPath, TaskSnapshot } from "./tasks-contract.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import { toggleFilter } from "./tasks-filters.ts";
 import { screenHeader, workspace } from "./workspace.ts";
@@ -66,8 +80,8 @@ export const takeMailReturn = () => {
 export const Model = Schema.Struct({
   accountId: Schema.String,
   mailAvailable: Schema.Boolean,
-  filesIndex: Schema.NullOr(FileIndex),
-  taskSnapshot: Schema.NullOr(TaskSnapshot),
+  itemIndex: Schema.NullOr(ItemIndex),
+  collectionView: CollectionView.Model,
   filters: SearchFilters,
   savedTagIds: SearchFilters.fields.tagIds,
   serverResponse: Schema.NullOr(SearchResponse),
@@ -85,8 +99,8 @@ export const init = (accountId = "", saved?: typeof MailReturn.Type): Model => {
     accountId,
     // Until mailbox access is known, HTTP can check it for a cold search.
     mailAvailable: true,
-    filesIndex: null,
-    taskSnapshot: null,
+    itemIndex: null,
+    collectionView: CollectionView.initial,
     filters: {
       query: resume?.query ?? "",
       type: resume ? "mail" : "all",
@@ -117,6 +131,8 @@ export const Message = defineMessageUnion({
   FocusedInput: {},
   Typed: { query: Schema.String },
   SelectedType: { type: SearchType },
+  SelectedRelation: { id: Schema.NullOr(ItemId) },
+  GotCollectionView: { message: CollectionView.Message },
   RetriedSearch: {},
   RequestedTags: {},
   Debounced: { request: Schema.String },
@@ -156,24 +172,23 @@ const Load = Command.define("LoadSearchResults", {
     request: Schema.String,
     accountId: Schema.String,
     filters: SearchFilters,
-    excludeFiles: Schema.Boolean,
-    excludeTasks: Schema.Boolean,
   },
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ request, accountId, filters, excludeFiles, excludeTasks }) =>
+  execute: ({ request, accountId, filters }) =>
     Effect.tryPromise(async (signal) => {
       const params = new URLSearchParams({
         q: filters.query,
         type: filters.type,
       });
-      if (excludeFiles) params.set(searchExcludeFilesParam, "1");
-      if (excludeTasks) params.set(searchExcludeTasksParam, "1");
-      if (filters.type !== "mail")
+      if (filters.sort) params.set("sort", filters.sort);
+      if (filters.type !== "mail") {
         for (const id of filters.tagIds) params.append("tag", id);
+        if (filters.relatedTo) params.set("relatedTo", filters.relatedTo);
+      }
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
         cache: "no-store",
-        headers: { [filesAccountHeader]: accountId },
+        headers: { [itemsAccountHeader]: accountId },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
@@ -197,7 +212,7 @@ const LoadTags = Command.define("LoadSearchTags", {
       const response = await fetch(tagsApi, {
         signal,
         cache: "no-store",
-        headers: { [filesAccountHeader]: accountId },
+        headers: { [itemsAccountHeader]: accountId },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
@@ -211,60 +226,56 @@ const LoadTags = Command.define("LoadSearchTags", {
     ),
 });
 
-const requested = ({ query, tagIds }: SearchFilters) =>
-  Boolean(query.trim() || tagIds.length);
+const supportsTags = (type: SearchFilters["type"]) =>
+  searchKinds(type).some((kind) => itemCatalog[kind].taggable);
+
+// Keep the control available to clear a filter in an older saved view.
+const showTags = ({ filters }: Model) =>
+  supportsTags(filters.type) || filters.tagIds.length > 0;
 
 const restoringTags = (model: Model) =>
-  model.filters.type !== "mail" && model.savedTagIds.length > 0;
+  supportsTags(model.filters.type) && model.savedTagIds.length > 0;
 
-const localFileIndex = (model: Model) =>
-  model.filters.type === "all" || model.filters.type === "files"
-    ? model.filesIndex
+const localTags = ({ filters, itemIndex }: Model) =>
+  filters.type !== "mail" && itemIndex && itemTagCatalogComplete(itemIndex)
+    ? itemTagCatalog(itemIndex)
     : null;
-
-const localTaskSnapshot = (model: Model) =>
-  model.filters.type === "all" || model.filters.type === "tasks"
-    ? model.taskSnapshot
-    : null;
-
-const localTags = (model: Model) =>
-  localFileIndex(model)?.tags ?? localTaskSnapshot(model)?.tags ?? null;
 
 const remoteKinds = (model: Model): SearchResult["kind"][] => {
-  const { type, tagIds } = model.filters;
-  const kinds: SearchResult["kind"][] = [];
-  if ((type === "all" || type === "files") && !model.filesIndex)
-    kinds.push("file");
-  if ((type === "all" || type === "tasks") && !model.taskSnapshot)
-    kinds.push("task");
+  const { type, tagIds, relatedTo } = model.filters;
+  const kinds: SearchResult["kind"][] = model.itemIndex
+    ? []
+    : searchKinds(type);
   if (
     model.mailAvailable &&
+    !relatedTo &&
     (type === "mail" || (type === "all" && !tagIds.length))
   )
     kinds.push("mail");
   return kinds;
 };
 
+const queryFilters = (model: Model): SearchFilters =>
+  model.collectionView.sort === "title"
+    ? { ...model.filters, sort: "title" }
+    : model.filters;
+
 export const resultsFor = (model: Model) => {
   if (restoringTags(model)) return [];
-  const { filters } = model;
-  const index = localFileIndex(model);
-  const snapshot = localTaskSnapshot(model);
-  const remote = model.serverResponse?.results ?? [];
-  const files = index
-    ? searchFileIndex(index, filters).results
-    : remote.filter(({ kind }) => kind === "file");
-  const tasks = snapshot
-    ? searchTaskSnapshot(snapshot, filters).results
-    : remote.filter(({ kind }) => kind === "task");
-  return rankSearchResults([
-    ...files,
-    ...tasks,
-    ...remote.filter(({ kind }) => kind === "mail"),
-  ]);
+  const kinds = remoteKinds(model);
+  const remote =
+    model.serverResponse?.results.filter(({ kind }) => kinds.includes(kind)) ??
+    [];
+  if (!model.itemIndex) return remote;
+  const filters = queryFilters(model);
+  return rankSearchResults(
+    [...searchItemIndex(model.itemIndex, filters), ...remote],
+    filters.sort,
+  );
 };
 
 const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
+  if (!filters.tagIds.length) return filters;
   const available = new Set(tags.map(({ id }) => id));
   const tagIds = filters.tagIds.filter((id) => available.has(id));
   return tagIds.length === filters.tagIds.length
@@ -272,14 +283,22 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
     : { ...filters, tagIds };
 };
 
-const loadResults = (model: Model, request: string) =>
-  Load({
+const loadResults = (model: Model, request: string) => {
+  const { filters, itemIndex, mailAvailable } = model;
+  const type =
+    filters.type !== "all"
+      ? filters.type
+      : !mailAvailable || filters.relatedTo
+        ? "items"
+        : itemIndex
+          ? "mail"
+          : "all";
+  return Load({
     request,
-    filters: model.filters,
+    filters: { ...queryFilters(model), type },
     accountId: model.accountId,
-    excludeFiles: model.filters.type === "all" && model.filesIndex !== null,
-    excludeTasks: model.filters.type === "all" && model.taskSnapshot !== null,
   });
+};
 
 const requestResults = (
   model: Model,
@@ -299,17 +318,23 @@ const requestResults = (
   };
 };
 
+const reconcileTags = (model: Model, tags: readonly Tag[] | null): Model => {
+  const restore = restoringTags(model);
+  const filters = restore
+    ? { ...model.filters, tagIds: model.savedTagIds }
+    : model.filters;
+  return {
+    ...model,
+    filters: tags ? availableTags(filters, tags) : filters,
+    savedTagIds: restore ? [] : model.savedTagIds,
+    tagsRequest: null,
+  };
+};
+
 const runSearch = (model: Model, debounce = false) => {
-  const tags = restoringTags(model) ? null : localTags(model);
-  return requestResults(
-    {
-      ...model,
-      filters: tags ? availableTags(model.filters, tags) : model.filters,
-      tagsRequest: tags ? null : model.tagsRequest,
-      serverResponse: null,
-    },
-    debounce,
-  );
+  const tags = localTags(model);
+  const next = tags ? reconcileTags(model, tags) : model;
+  return requestResults({ ...next, serverResponse: null }, debounce);
 };
 
 const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
@@ -323,22 +348,8 @@ const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
     : { model };
 };
 
-const reconcileIndex = (model: Model): Update.Return<Model, Message> => {
-  if (restoringTags(model)) return { model };
-  const tags = localTags(model);
-  if (!tags) return { model };
-  const filters = availableTags(model.filters, tags);
-  const next = { ...model, filters, tagsRequest: null };
-  return filters !== model.filters || !remoteKinds(next).length
-    ? runSearch(next)
-    : refillRemoteResults(next);
-};
-
 const requestTags = (model: Model) => {
-  if (
-    model.filters.type === "mail" ||
-    (restoringTags(model) ? model.tagsRequest !== null : localTags(model))
-  )
+  if (model.filters.type === "mail" || localTags(model) || model.tagsRequest)
     return { model };
   const request = crypto.randomUUID();
   return {
@@ -347,15 +358,29 @@ const requestTags = (model: Model) => {
   };
 };
 
+const restoreFilters = (model: Model) =>
+  restoringTags(model) || model.filters.tagIds.length
+    ? requestTags(model)
+    : { model };
+
+const mailFilters = (query: string): SearchFilters => ({
+  type: "mail",
+  query,
+  tagIds: [],
+});
+
 const selectType = (
   model: Model,
   type: SearchFilters["type"],
 ): Update.Return<Model, Message> => {
   if (type === model.filters.type) return { model };
-  if (type === "mail")
+  if (!supportsTags(type))
     return runSearch({
       ...model,
-      filters: { ...model.filters, type, tagIds: [] },
+      filters:
+        type === "mail"
+          ? mailFilters(model.filters.query)
+          : { ...model.filters, type, tagIds: [] },
       savedTagIds: model.savedTagIds.length
         ? model.savedTagIds
         : model.filters.tagIds,
@@ -365,33 +390,37 @@ const selectType = (
   const next: Model = { ...model, filters: { ...model.filters, type } };
   return Update.combine(next, [
     (next) => runSearch(next, type === "files"),
-    (next) =>
-      restoringTags(next) || next.tagsRequest || next.tags === null
-        ? requestTags(next)
-        : { model: next },
+    restoreFilters,
   ]);
 };
 
-export const receiveTaskSnapshot = (
+export const receiveItemIndex = (
   model: Model,
-  snapshot: typeof TaskSnapshot.Type,
+  index: ItemIndex,
   searchActive: boolean,
 ): Update.Return<Model, Message> => {
-  if (model.taskSnapshot && model.taskSnapshot.version >= snapshot.version)
-    return { model };
-  const next = { ...model, taskSnapshot: snapshot };
-  return searchActive ? reconcileIndex(next) : { model: next };
-};
-
-export const receiveFileIndex = (
-  model: Model,
-  index: typeof FileIndex.Type,
-  searchActive: boolean,
-): Update.Return<Model, Message> => {
-  if (model.filesIndex && model.filesIndex.version >= index.version)
-    return { model };
-  const next = { ...model, filesIndex: index };
-  return searchActive ? reconcileIndex(next) : { model: next };
+  const previous = model.itemIndex;
+  if (previous && previous.version > index.version) return { model };
+  if (previous?.version === index.version) {
+    index = mergeItemCoverage(previous, index);
+    if (previous === index) return { model };
+    const tags = previous.tagsComplete !== index.tagsComplete;
+    if (!tags) return { model: { ...model, itemIndex: index } };
+  }
+  const next = { ...model, itemIndex: index, tags: null, tagsRequest: null };
+  if (!searchActive || model.filters.type === "mail") return { model: next };
+  const tags = localTags(next);
+  const reconciled = tags ? reconcileTags(next, tags) : next;
+  const results =
+    reconciled.filters !== model.filters || !remoteKinds(reconciled).length
+      ? requestResults({ ...reconciled, serverResponse: null })
+      : refillRemoteResults(reconciled);
+  return tags
+    ? results
+    : Update.combine(next, [
+        () => results,
+        next.tagPicker.open ? requestTags : restoreFilters,
+      ]);
 };
 
 export const update = (
@@ -400,10 +429,11 @@ export const update = (
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
     Opened: () =>
-      Update.combine(model, [(next) => runSearch(next), requestTags]),
+      Update.combine(model, [(next) => runSearch(next), restoreFilters]),
     Left: () => ({
       model: {
         ...model,
+        collectionView: { ...model.collectionView, open: false },
         request: null,
         tagsRequest: null,
         tagPicker,
@@ -413,6 +443,25 @@ export const update = (
     Typed: ({ query }) =>
       runSearch({ ...model, filters: { ...model.filters, query } }, true),
     SelectedType: ({ type }) => selectType(model, type),
+    SelectedRelation: ({ id }) => {
+      const { relatedTo, ...filters } = model.filters;
+      if (filters.type === "mail" || (relatedTo ?? null) === id)
+        return { model };
+      return runSearch({
+        ...model,
+        filters: id === null ? filters : { ...filters, relatedTo: id },
+      });
+    },
+    GotCollectionView: ({ message }) => {
+      const collectionView = CollectionView.update(
+        model.collectionView,
+        message,
+      );
+      const next = { ...model, collectionView };
+      return collectionView.sort === model.collectionView.sort
+        ? { model: next }
+        : runSearch(next);
+    },
     RetriedSearch: () => requestResults(model),
     RequestedTags: () => requestTags(model),
     Debounced: ({ request }) =>
@@ -427,7 +476,13 @@ export const update = (
       const next = {
         ...model,
         request: null,
-        serverResponse: response ?? model.serverResponse,
+        serverResponse:
+          model.filters.relatedTo && response
+            ? {
+                results: response.results.filter((row) => row.kind !== "mail"),
+                mailIncomplete: false,
+              }
+            : (response ?? model.serverResponse),
         failed: response === null,
       };
       return refillRemoteResults(next);
@@ -435,27 +490,20 @@ export const update = (
     LoadedTags: ({ request, tags }) => {
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
-      if (restoringTags(model)) {
-        const filters = availableTags(
-          { ...model.filters, tagIds: model.savedTagIds },
-          tags ?? [],
-        );
-        return requestResults(
-          { ...next, filters, savedTagIds: [] },
-          filters.type === "files",
-        );
-      }
-      if (!tags || !model.filters.tagIds.length) return { model: next };
-      const filters = availableTags(model.filters, tags);
-      return filters === model.filters
-        ? { model: next }
-        : runSearch({ ...next, filters });
+      // Failed loads and incomplete snapshots cannot confirm tag deletions.
+      const reconciled = reconcileTags(next, model.itemIndex ? null : tags);
+      return reconciled.filters === model.filters
+        ? { model: reconciled }
+        : runSearch(
+            reconciled,
+            restoringTags(model) && next.filters.type === "files",
+          );
     },
     SessionExpired: () => ({ model }),
     ChangedTagPicker: ({ open }) => {
-      if (model.filters.type === "mail") return { model };
+      if (!showTags(model)) return { model };
       const next = { ...model, tagPicker: { open, query: "" } };
-      return open && !next.tagsRequest ? requestTags(next) : { model: next };
+      return open ? requestTags(next) : { model: next };
     },
     QueriedTagPicker: ({ query }) => ({
       model: model.tagPicker.open
@@ -489,32 +537,131 @@ export const update = (
     },
   });
 
+type SearchView = Extract<SavedViewDefinition, { source: "search" }>;
+export const definition = ({ filters, collectionView }: Model): SearchView => ({
+  source: "search",
+  query: {
+    type: filters.type === "items" ? "all" : filters.type,
+    query: filters.query,
+    tagIds: filters.tagIds,
+    ...(filters.relatedTo ? { relatedTo: filters.relatedTo } : {}),
+  },
+  layout: collectionView.layout,
+  grouped: collectionView.grouped,
+  sort: collectionView.sort === "title" ? "title" : "default",
+  columns: CollectionView.visibleColumns(collectionView, searchColumns),
+});
+
+export const applyView = (
+  model: Model,
+  saved: SearchView,
+): Update.Return<Model, Message> =>
+  update(
+    {
+      ...init(model.accountId),
+      mailAvailable: model.mailAvailable,
+      itemIndex: model.itemIndex,
+      filters:
+        saved.query.type === "mail"
+          ? mailFilters(saved.query.query)
+          : saved.query,
+      collectionView: CollectionView.fromDefinition(saved, searchColumns),
+    },
+    Message.Opened(),
+  );
+
 const types = [
   { value: "all", label: "All" },
-  { value: "files", label: "Files" },
-  { value: "tasks", label: "Tasks" },
+  ...itemKinds.map((kind) => ({
+    value: itemCatalog[kind].search,
+    label: `${itemCatalog[kind].label}s`,
+  })),
   { value: "mail", label: "Mail" },
 ] as const;
 
-const icons = {
-  file: filesIconPaths,
-  task: taskIconPaths,
-  mail: mailIconPaths,
-};
-const labels = { file: "File", task: "Task", mail: "Mail" };
+const labels = { ...itemLabels, mail: "Mail" };
 const resultKinds = new Intl.ListFormat("en");
-const resultLink = (result: SearchResult) => {
-  switch (result.kind) {
-    case "file":
-      return { href: filePath(result.id), key: `file-${result.id}` };
-    case "task":
-      return { href: taskPath(result.id), key: `task-${result.id}` };
-    case "mail":
-      return {
+const resultLink = <ParentMessage>(
+  result: SearchResult,
+  h: HtmlBuilder<ParentMessage>,
+) =>
+  result.kind === "mail"
+    ? {
         href: mailboxUrl(mailMessageLink(result.id), result.mailboxId),
-        key: `mail-${result.mailboxId}-${result.id}`,
-      };
-  }
+        title: result.title,
+        media: outlineIcon(h, mailIconPaths),
+      }
+    : itemLink(result, h);
+
+const resultDate = <Message>(
+  row: SearchResult,
+  now: number,
+  h: HtmlBuilder<Message>,
+) =>
+  row.kind === "tag" && row.timestamp === 0
+    ? h.empty
+    : timestamp(row.timestamp, now, h);
+
+const optionalColumns = (grouped: boolean) => [
+  ...(grouped ? [] : [{ key: "kind", label: "Type" }]),
+  { key: "date", label: "Date" },
+];
+const resultCollection = <ParentMessage>(
+  rows: readonly SearchResult[],
+  view: CollectionView.Model,
+  h: HtmlBuilder<ParentMessage>,
+) => {
+  const common = {
+    rows,
+    key: (row: SearchResult) =>
+      row.kind === "mail" ? `mail-${row.mailboxId}-${row.id}` : itemKey(row),
+    groupBy: view.grouped
+      ? ({ kind }: SearchResult) => ({
+          key: kind,
+          label: kind === "mail" ? "Mail" : `${itemLabels[kind]}s`,
+        })
+      : undefined,
+  };
+  const now = Date.now();
+  if (view.layout === "list")
+    return collection(
+      {
+        ...common,
+        layout: "list",
+        row: (row) => ({
+          ...resultLink(row, h),
+          description: view.grouped
+            ? resultDate(row, now, h)
+            : h.span([], [labels[row.kind]]),
+        }),
+      },
+      h,
+    );
+  return collection(
+    {
+      ...common,
+      layout: "table",
+      label: "Search results",
+      columns: [
+        {
+          key: "title",
+          label: "Title",
+          cell: (row) => collectionLink(resultLink(row, h), h),
+        },
+        ...optionalColumns(view.grouped)
+          .filter(({ key }) => !view.hiddenColumns.includes(key))
+          .map(({ key, label }) => ({
+            key,
+            label,
+            cell: (row: SearchResult) =>
+              key === "kind"
+                ? h.span([], [labels[row.kind]])
+                : resultDate(row, now, h),
+          })),
+      ],
+    },
+    h,
+  );
 };
 
 const retryButton = <ParentMessage>(
@@ -592,13 +739,15 @@ const searchResults = <ParentMessage>(
     : !requested(model.filters)
       ? model.filters.type === "mail"
         ? "Enter a search term."
-        : "Enter a search term or select tags."
+        : "Enter a search term, select tags, or choose a related item."
       : model.request
         ? "Searching…"
         : !results.length &&
             !model.failed &&
             (model.serverResponse || !remaining.length)
-          ? "No results found."
+          ? model.filters.relatedTo
+            ? "No matching related items."
+            : "No results found."
           : null;
   return h.div(
     [h.Class("workspace-results")],
@@ -637,22 +786,7 @@ const searchResults = <ParentMessage>(
           : null,
         h,
       ),
-      results.length
-        ? itemGroup(
-            results.map((result) =>
-              item(
-                {
-                  ...resultLink(result),
-                  title: result.title,
-                  media: outlineIcon(h, icons[result.kind]),
-                  description: h.span([], [labels[result.kind]]),
-                },
-                h,
-              ),
-            ),
-            h,
-          )
-        : h.empty,
+      resultCollection(results, model.collectionView, h),
     ],
   );
 };
@@ -660,6 +794,9 @@ const searchResults = <ParentMessage>(
 export const view = <ParentMessage>(
   model: Model,
   canReadMail: boolean,
+  savedViews: Html,
+  viewRelated: Html,
+  relationFilter: Html,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) =>
@@ -679,9 +816,11 @@ export const view = <ParentMessage>(
                 h.Type("search"),
                 h.AriaLabel("Search workspace"),
                 h.Placeholder(
-                  canReadMail
-                    ? "Search files, tasks, and mail"
-                    : "Search files and tasks",
+                  model.filters.type !== "all"
+                    ? `Search ${model.filters.type}`
+                    : model.filters.relatedTo
+                      ? "Search related items"
+                      : "Search workspace",
                 ),
                 h.Autocomplete("off"),
                 h.Maxlength(searchQueryLimit),
@@ -711,16 +850,34 @@ export const view = <ParentMessage>(
               },
               h,
             ),
-            ...(model.filters.type === "mail"
-              ? []
-              : [tagsFilter(model, toParent, h)]),
+            ...(showTags(model) ? [tagsFilter(model, toParent, h)] : []),
+            ...(model.filters.type === "mail" ? [] : [relationFilter]),
+            CollectionView.control(
+              {
+                id: "search-view",
+                model: model.collectionView,
+                toParent: (message) =>
+                  toParent(Message.GotCollectionView({ message })),
+                groupLabel: "Group by type",
+                columns: optionalColumns(model.collectionView.grouped),
+                sorts: [
+                  { value: "default", label: "Newest first" },
+                  { value: "title", label: "Title" },
+                ],
+              },
+              h,
+            ),
+            savedViews,
           ],
         },
         h,
       ),
       list: h.div(
         [h.Class("workspace-list")],
-        [searchResults(model, toParent(Message.RetriedSearch()), h)],
+        [
+          viewRelated,
+          searchResults(model, toParent(Message.RetriedSearch()), h),
+        ],
       ),
     },
     h,

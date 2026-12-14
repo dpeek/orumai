@@ -5,7 +5,8 @@ import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
-import { linksPage } from "./links-client.ts";
+import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
+import { savedViewsPath } from "./saved-views-contract.ts";
 import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
 import { searchPath } from "./search-contract.ts";
 import {
@@ -35,6 +36,12 @@ export type Page = typeof Page.Type;
 
 export const WorkspaceRoute = Schema.Struct({
   page: Page,
+  itemRoute: Schema.NullOr(
+    Schema.Struct({ kind: Schema.Literals(["tag", "link"]), id: ItemId }),
+  ),
+  savedRoute: Schema.NullOr(
+    Schema.Struct({ id: ItemId, fileId: Schema.NullOr(ItemId) }),
+  ),
   homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsTeamId: Schema.NullOr(TeamId),
@@ -52,6 +59,8 @@ const componentsPath = `${workspacePath}/components`;
 
 export const homeRoute: WorkspaceRoute = {
   page: "home",
+  itemRoute: null,
+  savedRoute: null,
   homeSelection: null,
   settingsSection: null,
   settingsTeamId: null,
@@ -90,6 +99,30 @@ export const workspaceRouteFor = (
       settingsUserId: settingsUserFor(pathname),
     };
   const path = pathname.replace(/\/$/u, "");
+  for (const [base, page, kind] of [
+    [tagsPage, "search", "tag"],
+    [linksPage, "links", "link"],
+  ] as const) {
+    if (!path.startsWith(`${base}/`)) continue;
+    const id = path.slice(base.length + 1);
+    return Schema.is(ItemId)(id)
+      ? { ...homeRoute, page, itemRoute: { id, kind } }
+      : null;
+  }
+  if (path.startsWith(`${savedViewsPath}/`)) {
+    const [id, fileId, ...extra] = path
+      .slice(savedViewsPath.length + 1)
+      .split("/");
+    const isId = Schema.is(ItemId);
+    if (!isId(id) || (fileId !== undefined && !isId(fileId)) || extra.length)
+      return null;
+    // The synced definition determines which collection the route will open.
+    return {
+      ...homeRoute,
+      page: "search",
+      savedRoute: { id, fileId: fileId ?? null },
+    };
+  }
   if (path === searchPath) return { ...homeRoute, page: "search" };
   if (path === vaultPath) return { ...homeRoute, page: "vault" };
   if (path === linksPage) return { ...homeRoute, page: "links" };

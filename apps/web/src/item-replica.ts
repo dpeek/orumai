@@ -1,0 +1,239 @@
+import { Effect, Queue, Schema, Stream } from "effect";
+import { readSessionChange } from "./browser-session-change.ts";
+import type { ItemEdge } from "./item-relations-contract.ts";
+import {
+  itemChangesApi,
+  type ItemIndex,
+  ItemPage,
+  type ItemPair,
+  itemsAccountHeader,
+  itemsFormat,
+  itemsFormatHeader,
+  mergeCollectionVersion,
+} from "./item-sync-contract.ts";
+import { itemCache } from "./item-cache.ts";
+import { filesFromItems } from "./item-files.ts";
+import { reconcileFileCaches } from "./file-item-caches.ts";
+export { itemCache };
+
+const decodePage = Schema.decodeUnknownSync(ItemPage);
+const pairKey = ({ firstId, secondId }: ItemPair) => `${firstId}:${secondId}`;
+const edgeKey = ({ kind, sourceId, targetId }: ItemEdge) =>
+  `${kind}:${sourceId}:${targetId}`;
+const copyIndex = (index: ItemIndex | null) => ({
+  items: new Map(index?.items.map((item) => [item.id, item])),
+  relations: new Map(index?.relations.map((pair) => [pairKey(pair), pair])),
+  edges: new Map(index?.edges?.map((edge) => [edgeKey(edge), edge])),
+});
+
+const readChanges = async (
+  accountId: string,
+  confirmed: ItemIndex | null,
+  signal: AbortSignal,
+): Promise<ItemIndex | "session-expired"> => {
+  let version = confirmed?.version ?? 0;
+  let linksComplete: boolean | undefined;
+  let tagsComplete: boolean | undefined;
+  let filesVersion: number | null | undefined;
+  let tasksVersion: number | null | undefined;
+  let currentFormat: boolean | undefined;
+  // Old workers can still send a tag and its item on separate pages. Check
+  // for disagreement only after the whole download. Only items own data.
+  const legacyTags = new Map<string, string | null>();
+  let draft: ReturnType<typeof copyIndex> | undefined;
+  while (true) {
+    const response = await fetch(`${itemChangesApi}?after=${version}`, {
+      headers: {
+        [itemsAccountHeader]: accountId,
+        [itemsFormatHeader]: itemsFormat,
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      cache: "no-store",
+    });
+    if (response.status === 401 || response.status === 403)
+      return "session-expired";
+    if (!response.ok) throw new Error("Could not sync items");
+    // During a rolling update an earlier page can contain only summaries.
+    // Never certify it with the counters from a newer worker's final page.
+    const current = response.headers.get(itemsFormatHeader) === itemsFormat;
+    if (currentFormat !== undefined && current !== currentFormat)
+      throw new Error("Item format changed between pages");
+    currentFormat = current;
+    const page = decodePage(await response.json());
+    signal.throwIfAborted();
+    if (!page.more) {
+      linksComplete = page.linksComplete;
+      tagsComplete = page.tagsComplete;
+      filesVersion = page.filesVersion;
+      tasksVersion = page.tasksVersion;
+      // An older worker omitted task or file details. Rebuild once when a
+      // current worker becomes available, including on an idle poll.
+      if (
+        confirmed &&
+        confirmed.version > 0 &&
+        ((confirmed.filesVersion === undefined &&
+          (current || filesVersion !== undefined)) ||
+          (confirmed.tasksVersion === undefined &&
+            (current || tasksVersion !== undefined)))
+      )
+        return readChanges(accountId, null, signal);
+    }
+    if (!page.changes.length && !page.more && page.version === version) {
+      if (!draft && confirmed && version > 0) {
+        // Idle counters can advance a complete snapshot but cannot repair gaps.
+        filesVersion = mergeCollectionVersion(
+          confirmed.filesVersion,
+          filesVersion,
+        );
+        tasksVersion = mergeCollectionVersion(
+          confirmed.tasksVersion,
+          tasksVersion,
+        );
+      }
+      if (
+        confirmed &&
+        !draft &&
+        confirmed.filesVersion === filesVersion &&
+        confirmed.tasksVersion === tasksVersion &&
+        (tagsComplete === undefined ||
+          confirmed.tagsComplete === tagsComplete) &&
+        (linksComplete === undefined ||
+          confirmed.linksComplete === linksComplete)
+      )
+        return confirmed;
+      if (!draft) {
+        tagsComplete ??= confirmed?.tagsComplete;
+        linksComplete ??= confirmed?.linksComplete;
+      }
+      draft ??= copyIndex(confirmed);
+      break;
+    }
+    if (!page.changes.length || page.version <= version)
+      throw new Error("Invalid item change cursor");
+
+    // Copy only on a real change. A failed page discards the whole draft.
+    draft ??= copyIndex(confirmed);
+    for (const change of page.changes) {
+      if (change.kind === "related") {
+        const { firstId, secondId } = change;
+        if (change.linked)
+          draft.relations.set(pairKey(change), { firstId, secondId });
+        else draft.relations.delete(pairKey(change));
+      } else if (change.kind === "dependency") {
+        const { linked, ...edge } = change;
+        if (linked) draft.edges.set(edgeKey(edge), edge);
+        else draft.edges.delete(edgeKey(edge));
+      } else if (change.kind === "item") {
+        if (change.value) draft.items.set(change.id, change.value);
+        else draft.items.delete(change.id);
+      } else {
+        legacyTags.set(change.id, change.value?.name ?? null);
+      }
+    }
+    version = page.version;
+    if (!page.more) break;
+  }
+  if (!draft) return confirmed ?? { version, items: [], relations: [] };
+  for (const [id, name] of legacyTags) {
+    const item = draft.items.get(id);
+    if ((item?.kind === "tag" ? item.title : null) !== name) {
+      tagsComplete = false;
+      break;
+    }
+  }
+  return {
+    version,
+    ...(linksComplete === undefined ? {} : { linksComplete }),
+    ...(tagsComplete === undefined ? {} : { tagsComplete }),
+    ...(filesVersion === undefined ? {} : { filesVersion }),
+    ...(tasksVersion === undefined ? {} : { tasksVersion }),
+    items: [...draft.items.values()],
+    relations: [...draft.relations.values()],
+    ...(draft.edges.size ? { edges: [...draft.edges.values()] } : {}),
+  };
+};
+
+const refreshes = new EventTarget();
+export const refreshItems = (accountId: string): void => {
+  refreshes.dispatchEvent(new Event(accountId));
+};
+
+export const itemChecks = (accountId: string) =>
+  Stream.callback<void>(
+    (queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          // A write response and its WebSocket notification often arrive
+          // together. Group them without postponing checks on a busy account.
+          let pending: ReturnType<typeof setTimeout> | undefined;
+          const check = () => {
+            pending ??= setTimeout(() => {
+              pending = undefined;
+              Queue.offerUnsafe(queue, undefined);
+            }, 32);
+          };
+          refreshes.addEventListener(accountId, check);
+          const timer = window.setInterval(() => {
+            if (document.visibilityState === "visible") check();
+          }, 30_000);
+          check();
+          return () => {
+            refreshes.removeEventListener(accountId, check);
+            clearTimeout(pending);
+            window.clearInterval(timer);
+          };
+        }),
+        (stop) => Effect.sync(stop),
+      ),
+    // During a download we only need to remember that another check is due.
+    { bufferSize: 1, strategy: "dropping" },
+  );
+
+type Update = ItemIndex | "session-expired" | "unavailable";
+
+export const itemReplica = (accountId: string): Stream.Stream<Update> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const session = readSessionChange();
+      const current = () => session === readSessionChange();
+      let confirmed = yield* Effect.promise(() =>
+        itemCache.read(accountId).catch(() => null),
+      );
+      if (!current()) return Stream.empty;
+      let files = filesFromItems(confirmed);
+      if (files)
+        void reconcileFileCaches(accountId, null, files, current).catch(
+          () => {},
+        );
+      return itemChecks(accountId).pipe(
+        Stream.mapEffect(() =>
+          Effect.promise(async (signal): Promise<Update | null> => {
+            if (!current()) return null;
+            const next = await readChanges(accountId, confirmed, signal).catch(
+              () => "unavailable" as const,
+            );
+            if (!current() || signal.aborted) return null;
+            if (typeof next === "string" || next === confirmed) return next;
+            await itemCache
+              .write(accountId, next, signal, current)
+              .catch(() => {});
+            if (!current() || signal.aborted) return null;
+            const after = filesFromItems(next);
+            if (after && (!files || files.version < after.version)) {
+              const before = files;
+              files = after;
+              void reconcileFileCaches(accountId, before, after, current).catch(
+                () => {},
+              );
+            }
+            confirmed = next;
+            return next;
+          }),
+        ),
+        Stream.prepend([confirmed]),
+        Stream.filter((update) => update !== null),
+        Stream.changesWith((previous, next) => previous === next),
+        Stream.takeUntil((update) => update === "session-expired"),
+      );
+    }),
+  );

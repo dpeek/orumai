@@ -1,4 +1,3 @@
-import { workspacePath } from "@orumai/core";
 import {
   Link,
   LinkList,
@@ -9,12 +8,10 @@ import {
 } from "@orumai/core/links";
 import { Effect, Schema } from "effect";
 
-import {
-  linksAccountHeader,
-  linksSequenceHeader,
-} from "./links-sync-contract.ts";
+import { itemVersionOf } from "./item-sync-contract.ts";
+import { linksAccountHeader } from "./links-contract.ts";
 
-export const linksPage = `${workspacePath}/links`;
+export { linksPage } from "./items-contract.ts";
 
 const isSaveLink = Schema.is(SaveLink);
 const bareWebAddress =
@@ -39,9 +36,6 @@ export const parseLinkInput = (value: string): typeof SaveLink.Type | null => {
   return isSaveLink(input) ? { url: normalizeLinkUrl(input.url) } : null;
 };
 
-const sequenceOf = (response: Response) =>
-  Number(response.headers.get(linksSequenceHeader) ?? 0);
-
 export const readLinks = (accountId: string) =>
   Effect.tryPromise(async (signal) => {
     const response = await fetch(linksPath, {
@@ -52,7 +46,7 @@ export const readLinks = (accountId: string) =>
     if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error("Could not load links");
     return {
-      sequence: sequenceOf(response),
+      itemVersion: itemVersionOf(response),
       links: Schema.decodeUnknownSync(LinkList)(await response.json()),
     };
   });
@@ -69,11 +63,11 @@ export const saveLink = (accountId: string, url: string) =>
       body: JSON.stringify({ url }),
       signal,
     });
-    if (response.status === 401) return null;
+    if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error("Could not save link");
     return {
       link: Schema.decodeUnknownSync(Link)(await response.json()),
-      sequence: sequenceOf(response),
+      itemVersion: itemVersionOf(response),
     };
   });
 
@@ -87,8 +81,8 @@ export const deleteLink = (accountId: string, id: string) =>
       },
       signal,
     });
-    if (response.status === 401) return null;
+    if (response.status === 401 || response.status === 403) return null;
     if (response.status !== 204 && response.status !== 404)
       throw new Error("Could not delete link");
-    return sequenceOf(response);
+    return { itemVersion: itemVersionOf(response) };
   });

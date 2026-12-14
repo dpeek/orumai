@@ -38,6 +38,7 @@ export const taskProjects = sqliteTable(
     repositoryUrl: text("repository_url").notNull(),
     baseBranch: text("base_branch").notNull(),
     createdAt: integer("created_at").notNull(),
+    description: text().notNull().default(""),
   },
   (table) => [
     index("task_projects_account").on(
@@ -162,6 +163,7 @@ export const deletedTaskAttachments = sqliteTable(
   ],
 );
 
+// Kept while the previous Worker can still edit task views during rollout.
 export const taskViews = sqliteTable(
   "task_views",
   {

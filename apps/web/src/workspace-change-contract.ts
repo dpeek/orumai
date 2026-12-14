@@ -6,7 +6,13 @@ import {
 import type { filesChanged } from "./files-contract.ts";
 import type { inboxChanged } from "./inbox-contract.ts";
 import { tagsChanged } from "./items-contract.ts";
+import {
+  type itemRelationsChanged,
+  taskDependenciesChanged,
+} from "./item-relations-contract.ts";
 import { projectChatQueued } from "./project-chat-contract.ts";
+import type { viewsChanged } from "./saved-views-contract.ts";
+import type { projectsChanged } from "./task-projects-contract.ts";
 import type { TaskRunLeaseChanged } from "./task-run-contract.ts";
 import { tasksChanged } from "./tasks-contract.ts";
 
@@ -14,15 +20,23 @@ export const workspaceEventsPath = "/api/workspace/events";
 export const taskRunnerEventsPath = `${workspaceEventsPath}/tasks`;
 
 export const mailboxAccessChanged = "mailbox-access-changed";
+export const linksChanged = "links.changed";
 
 export const isTaskQueueChange = (change: unknown) =>
-  change === tasksChanged || change === tagsChanged;
+  change === tasksChanged ||
+  change === tagsChanged ||
+  change === taskDependenciesChanged;
 
 export const isRunnerWake = (change: unknown) =>
   isTaskQueueChange(change) || change === projectChatQueued;
 
 export type ItemChange =
+  | typeof projectsChanged
+  | typeof viewsChanged
+  | typeof itemRelationsChanged
+  | typeof taskDependenciesChanged
   | typeof filesChanged
+  | typeof linksChanged
   | typeof tagsChanged
   | typeof tasksChanged
   | typeof TaskRunLeaseChanged.Type;

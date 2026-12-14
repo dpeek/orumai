@@ -39,8 +39,8 @@ const refreshItem = (
       ON CONFLICT (account_id, id) DO UPDATE SET
         title = excluded.title, revision = excluded.revision,
         created_at = excluded.created_at, updated_at = excluded.updated_at
-      WHERE items.title <> excluded.title OR items.created_at <> excluded.created_at
-        OR items.updated_at <> excluded.updated_at`,
+      WHERE items.kind = 'mail-conversation' AND (items.title <> excluded.title
+        OR items.created_at <> excluded.created_at OR items.updated_at <> excluded.updated_at)`,
     )
     .bind(messageIds, newId, crypto.randomUUID());
 };
@@ -55,7 +55,7 @@ export const indexConversationItem = (db: MailDatabase, messageId: string) => {
         `INSERT INTO mail_conversations (mailbox_id, thread_id, account_id, item_id)
         SELECT b.id, (SELECT thread_id FROM mail_index_messages WHERE mailbox_id = b.id AND id = ?1), b.owner_account_id, i.id
         FROM mailboxes b JOIN items i ON i.account_id = b.owner_account_id AND i.id = ?2
-        WHERE b.id = ${mailbox}`,
+        WHERE b.id = ${mailbox} AND i.kind = 'mail-conversation'`,
       )
       .bind(messageId, itemId),
   ];

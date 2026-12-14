@@ -120,7 +120,7 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   const projectId = crypto.randomUUID();
   const ineligible = crypto.randomUUID();
   db.run(
-    `INSERT INTO task_projects VALUES
+    `INSERT INTO task_projects (id, account_id, name, repository_url, base_branch, created_at) VALUES
     (?, 'owner', 'Lantern', 'https://github.com/example/lantern', 'main', 1),
     (?, 'owner', 'Other', 'https://example.net/repo', 'main', 2)`,
     [projectId, ineligible],

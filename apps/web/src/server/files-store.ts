@@ -2,7 +2,11 @@ import {
   putImmutableFileObject,
   withAccountObjectWrite,
 } from "./account-object-writes.ts";
-import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+  R2Bucket,
+} from "@cloudflare/workers-types";
 import {
   fileImageKey,
   fileImagesApi,
@@ -157,14 +161,33 @@ export const fileIndex = async (db: D1Database, account: string) => {
   };
 };
 
-export const createFile = async (
+// Read the result and its account cursor together, before any other write can
+// advance the cursor. An empty batch of writes also covers idempotent retries.
+const fileBatch = async (
+  db: D1Database,
+  account: string,
+  id: string,
+  writes: D1PreparedStatement[] = [],
+) => {
+  const results = await db.batch<FileRow | { version: number }>([
+    ...writes,
+    fileStatement(db, account, id),
+    versionStatement(db, account),
+  ]);
+  const row = results[writes.length]!.results[0] as FileRow | undefined;
+  const clock = results[writes.length + 1]!.results[0] as
+    { version: number } | undefined;
+  return { results, row, version: clock?.version ?? 0 };
+};
+
+export const createFileWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
   account: string,
   metadata: Pick<StoredFile, "name" | "mediaType" | "previewType">,
   bytes: ArrayBuffer,
   now: number,
-): Promise<StoredFile> => {
+) => {
   const id = crypto.randomUUID();
   const revision = crypto.randomUUID();
   const key = fileObjectKey(account, id);
@@ -173,8 +196,9 @@ export const createFile = async (
     bucket.put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } }),
   );
   if (!stored) throw new Error("Could not reserve an upload key.");
+  let snapshot;
   try {
-    await db.batch([
+    snapshot = await fileBatch(db, account, id, [
       db
         .prepare(
           `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
@@ -191,24 +215,17 @@ export const createFile = async (
     ]);
   } catch (error) {
     // An interrupted response can leave a committed batch. Check before deleting its bytes.
-    const saved = await getFile(db, account, id);
-    if (saved) return saved;
-    await bucket.delete(key);
-    throw error;
+    snapshot = await fileBatch(db, account, id);
+    if (!snapshot.row) {
+      await bucket.delete(key);
+      throw error;
+    }
   }
-  return {
-    ...metadata,
-    id,
-    revision,
-    size,
-    createdAt: now,
-    updatedAt: now,
-    tagIds: [],
-    authored: false,
-  };
+  if (!snapshot.row) throw new Error("The uploaded file is unavailable.");
+  return { value: decodeFile(snapshot.row), version: snapshot.version };
 };
 
-export const renameFile = async (
+export const renameFileWithVersion = async (
   db: D1Database,
   account: string,
   id: string,
@@ -216,7 +233,11 @@ export const renameFile = async (
   now: number,
 ) => {
   const revision = crypto.randomUUID();
-  const [item, , file] = await db.batch<FileRow>([
+  const {
+    results: [item],
+    row,
+    version,
+  } = await fileBatch(db, account, id, [
     db
       .prepare(
         `UPDATE items SET revision = ?4, title = ?5, updated_at = ?6
@@ -227,16 +248,17 @@ export const renameFile = async (
       )
       .bind(account, id, input.revision, revision, input.name, now),
     incrementItemVersion(db, "file", "changes() = 1").bind(account),
-    fileStatement(db, account, id),
   ]);
-  const row = file!.results[0];
   return {
-    changed: item!.meta.changes > 0,
-    file: row?.documentKey === null ? decodeFile(row) : null,
+    version,
+    value: {
+      changed: item!.meta.changes > 0,
+      file: row?.documentKey === null ? decodeFile(row) : null,
+    },
   };
 };
 
-export const updateFileTags = async (
+export const updateFileTagsWithVersion = async (
   db: D1Database,
   account: string,
   id: string,
@@ -245,7 +267,11 @@ export const updateFileTags = async (
 ) => {
   const revision = crypto.randomUUID();
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
-  const [item, , , , file] = await db.batch<FileRow>([
+  const {
+    results: [item],
+    row,
+    version,
+  } = await fileBatch(db, account, id, [
     db
       .prepare(
         `UPDATE items SET revision = ?4, updated_at = ?5
@@ -257,12 +283,13 @@ export const updateFileTags = async (
     deleteTags(db, account, id, revision),
     insertTags(db, account, id, revision, tagIds),
     incrementItemVersion(db, "file", claimed).bind(account, id, revision),
-    fileStatement(db, account, id),
   ]);
-  const row = file!.results[0];
   return {
-    changed: item!.meta.changes > 0,
-    file: row ? decodeFile(row) : null,
+    version,
+    value: {
+      changed: item!.meta.changes > 0,
+      file: row ? decodeFile(row) : null,
+    },
   };
 };
 
@@ -306,7 +333,7 @@ const reserveObject = async (
   return true;
 };
 
-export const createDocument = async (
+export const createDocumentWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
   account: string,
@@ -318,8 +345,10 @@ export const createDocument = async (
   }: typeof FileDocumentCreate.Type,
   now: number,
 ) => {
-  const existing = await readDocument(db, bucket, account, id);
-  if (existing) return { document: existing, changed: false };
+  const existing = await fileBatch(db, account, id);
+  const document = await documentFromRow(bucket, existing.row);
+  if (document)
+    return { value: { document, changed: false }, version: existing.version };
   const revision = crypto.randomUUID();
   const key = documentKey(account, id, revision);
   const bytes = new TextEncoder().encode(markdown);
@@ -338,7 +367,7 @@ export const createDocument = async (
     ))
   )
     throw new Error("Could not reserve the document body.");
-  const [, , , , , saved] = await db.batch<FileRow>([
+  const { row, version } = await fileBatch(db, account, id, [
     db
       .prepare(
         `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
@@ -362,21 +391,18 @@ export const createDocument = async (
       )
       .bind(account, id, revision, key),
     incrementItemVersion(db, "file", claimed).bind(account, id, revision),
-    fileStatement(db, account, id),
   ]);
-  const row = saved!.results[0];
-  return row?.revision === revision
-    ? { document: { file: decodeFile(row), markdown }, changed: true }
-    : { document: await readDocument(db, bucket, account, id), changed: false };
+  const value =
+    row?.revision === revision
+      ? { document: { file: decodeFile(row), markdown }, changed: true }
+      : { document: await documentFromRow(bucket, row), changed: false };
+  return { value, version };
 };
 
-export const readDocument = async (
-  db: D1Database,
+const documentFromRow = async (
   bucket: R2Bucket,
-  account: string,
-  id: string,
+  row: FileRow | undefined | null,
 ): Promise<FileDocument | null> => {
-  const row = await fileStatement(db, account, id).first<FileRow>();
   if (!row?.documentKey) return null;
   const object = await bucket.get(row.documentKey);
   if (!object) throw new Error("The document body is unavailable.");
@@ -386,7 +412,18 @@ export const readDocument = async (
   return { file: decodeFile(row), markdown };
 };
 
-export const updateDocument = async (
+export const readDocument = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  account: string,
+  id: string,
+) =>
+  documentFromRow(
+    bucket,
+    await fileStatement(db, account, id).first<FileRow>(),
+  );
+
+export const updateDocumentWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
   account: string,
@@ -394,9 +431,16 @@ export const updateDocument = async (
   input: typeof FileDocumentUpdate.Type,
   now: number,
 ) => {
-  const row = await fileStatement(db, account, id).first<FileRow>();
-  if (!row?.documentKey) return "missing";
-  if (row.revision !== input.revision) return "conflict";
+  const conflict = (row: FileRow, version: number) => ({
+    value: "conflict" as const,
+    version,
+    readCurrent: () => documentFromRow(bucket, row),
+  });
+  const initial = await fileBatch(db, account, id);
+  if (!initial.row?.documentKey)
+    return { value: "missing" as const, version: initial.version };
+  if (initial.row.revision !== input.revision)
+    return conflict(initial.row, initial.version);
 
   const revision = crypto.randomUUID();
   const key = documentKey(account, id, revision);
@@ -421,7 +465,11 @@ export const updateDocument = async (
   )
     throw new Error("Could not reserve the document body.");
 
-  const [item, , , , , saved] = await db.batch<FileRow>([
+  const {
+    results: [item],
+    row: current,
+    version,
+  } = await fileBatch(db, account, id, [
     db
       .prepare(
         `UPDATE items SET revision = ?4, title = ?5, updated_at = ?6
@@ -467,15 +515,16 @@ export const updateDocument = async (
       )
       .bind(account, id, revision, key, linked, now + objectLifetime),
     incrementItemVersion(db, "file", claimed).bind(account, id, revision),
-    fileStatement(db, account, id),
   ]);
-  const current = saved!.results[0];
-  if (!current) return "missing";
+  if (!current) return { value: "missing" as const, version };
   if (!item!.meta.changes)
     return current.revision === input.revision
-      ? "image_unavailable"
-      : "conflict";
-  return { file: decodeFile(current), markdown: input.markdown };
+      ? { value: "image_unavailable" as const, version }
+      : conflict(current, version);
+  return {
+    value: { file: decodeFile(current), markdown: input.markdown },
+    version,
+  };
 };
 
 export const createDocumentImage = async (
@@ -565,7 +614,7 @@ const purgeFileObjects = async (
 export const collectFileObjects = (db: D1Database, bucket: R2Bucket) =>
   purgeFileObjects(db, bucket, Date.now());
 
-export const deleteFile = async (
+export const deleteFileWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
   account: string,
@@ -573,7 +622,11 @@ export const deleteFile = async (
   revision: string,
   now: number,
 ) => {
-  const [, , removed, , current] = await db.batch<FileRow>([
+  const {
+    results: [, , removed],
+    row,
+    version,
+  } = await fileBatch(db, account, id, [
     db
       .prepare(
         `INSERT INTO file_objects (key, account_id, item_id, kind, state, expires_at)
@@ -595,14 +648,27 @@ export const deleteFile = async (
       )
       .bind(account, id, revision),
     incrementItemVersion(db, "file", "changes() = 1").bind(account),
-    fileStatement(db, account, id),
   ]);
   if (!removed!.meta.changes) {
-    const row = current!.results[0];
-    return row ? decodeFile(row) : null;
+    return { value: row ? decodeFile(row) : null, version };
   }
   await purgeFileObjects(db, bucket, now, { account, id }).catch(() =>
     console.warn("Could not collect deleted file objects"),
   );
-  return "deleted";
+  return { value: "deleted" as const, version };
 };
+
+// Keep the original result types for callers that don't need a sync receipt.
+const withoutVersion =
+  <Args extends unknown[], Result extends { value: unknown; version: number }>(
+    write: (...args: Args) => Promise<Result>,
+  ) =>
+  async (...args: Args): Promise<Result["value"]> =>
+    (await write(...args)).value;
+
+export const createFile = withoutVersion(createFileWithVersion);
+export const renameFile = withoutVersion(renameFileWithVersion);
+export const updateFileTags = withoutVersion(updateFileTagsWithVersion);
+export const createDocument = withoutVersion(createDocumentWithVersion);
+export const updateDocument = withoutVersion(updateDocumentWithVersion);
+export const deleteFile = withoutVersion(deleteFileWithVersion);

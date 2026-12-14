@@ -43,11 +43,9 @@ type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
   tagIds: string;
   latestRun: string | null;
 };
-const taskColumns = `
-  i.id, i.title, i.revision, i.created_at AS createdAt,
-    i.updated_at AS updatedAt, t.status, t.priority, t.due_on AS dueOn,
-    t.author, t.assignee, t.project_id AS projectId,
-    CASE WHEN r.id IS NOT NULL THEN json_patch(json_object(
+// Public fields only. Both the item feed and the Tasks API use this
+// expression with task_runs r scoped by account and task.
+export const latestRunExpression = `CASE WHEN r.id IS NOT NULL THEN json_patch(json_object(
       'id', r.id, 'phase', r.phase, 'startedAt', r.started_at,
       'updatedAt', r.updated_at, 'expiresAt', r.expires_at,
       'finishedAt', r.finished_at, 'outcome', r.outcome, 'summary', r.summary,
@@ -56,7 +54,12 @@ const taskColumns = `
     ), CASE WHEN r.outcome = 'published'
       THEN json_object('reviewUrl', r.deployment_url)
       ELSE '{}' END
-    ) END AS latestRun,
+    ) END`;
+const taskColumns = `
+  i.id, i.title, i.revision, i.created_at AS createdAt,
+    i.updated_at AS updatedAt, t.status, t.priority, t.due_on AS dueOn,
+    t.author, t.assignee, t.project_id AS projectId,
+    ${latestRunExpression} AS latestRun,
     ${itemTagIdsColumn}`;
 const taskSource = `
   FROM items i JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id
@@ -260,6 +263,22 @@ export const taskPage = async (
   );
 };
 
+// Both the runner queue and a new claim scope task t to account ?1. Walk
+// through completed tasks too, since a prerequisite may have reopened.
+// UNION visits each prerequisite once even when several paths reach it.
+export const taskIsUnblocked = `NOT EXISTS (
+  WITH RECURSIVE prerequisites(id) AS (
+    SELECT target_id FROM item_edges
+    WHERE account_id = ?1 AND source_id = t.item_id AND kind = 'dependency'
+    UNION
+    SELECT e.target_id FROM prerequisites p JOIN item_edges e
+      ON e.account_id = ?1 AND e.source_id = p.id AND e.kind = 'dependency'
+  )
+  SELECT 1 FROM prerequisites p LEFT JOIN tasks required
+    ON required.account_id = ?1 AND required.item_id = p.id
+  WHERE required.status IS NOT 'completed'
+)`;
+
 type TaskFilters = {
   query?: string | undefined;
   status?: "active" | "all" | Task["status"] | undefined;
@@ -267,6 +286,7 @@ type TaskFilters = {
   assignee?: Task["assignee"] | undefined;
   projectId?: Task["projectId"];
   tagId?: string | undefined;
+  unblockedOnly?: boolean | undefined;
   dueOnOrAfter?: string | undefined;
   dueOnOrBefore?: string | undefined;
   limit: number;
@@ -283,6 +303,7 @@ export const listTasks = async (
     assignee,
     projectId,
     tagId,
+    unblockedOnly,
     dueOnOrAfter,
     dueOnOrBefore,
     limit,
@@ -313,6 +334,7 @@ export const listTasks = async (
     );
   if (dueOnOrAfter) filter("t.due_on >= ?", dueOnOrAfter);
   if (dueOnOrBefore) filter("t.due_on <= ?", dueOnOrBefore);
+  if (unblockedOnly) filters.push(taskIsUnblocked);
   const conditions = filters.map((clause) => `AND ${clause}`).join("\n");
   const { results } = await db
     .prepare(
