@@ -70,6 +70,51 @@ focus treatment as part of that migration.
   focus for a control group that implements the full toolbar keyboard pattern
   and keeps arrow keys inside nested menus while they're in use.
 
+## Item details
+
+Use [detailHeader, detailProperties and detailSection](src/detail.ts) for
+record pages. A header accepts a title or an editable title control and
+optional actions. Supply properties in reading order as label and value
+pairs. A section names a region, keeps its actions next to the heading and
+can show the number of matching rows. Omit the count while loading.
+
+In the web app, [itemDetail](../../apps/web/src/item-detail.ts) binds the
+sections to one item ID. Its default mode focuses a new detail pane. Use
+`embedded: true` inside an existing workspace pane to leave focus with the
+surrounding screen. Use the existing `collection` for lists and tables.
+
+The [project renderer](../../apps/web/src/project-detail.ts) passes
+`collections: ["file"]` alongside the Related slot. The slot reads the
+current record's links, shows a dedicated Files section with a file picker,
+and places remaining items under Related. Omit `collections` for a single
+Related list. A project task table uses task assignment independently of
+these explicit links.
+
+## Collection views
+
+Use [collection](src/collection.ts) to present rows in a list or table. Supply
+the records the user can see and a stable key for each one. Include the source
+in that key when IDs can overlap across sources, as in
+[workspace Search](../../apps/web/src/search.ts).
+
+- Use `layout: "list"` with a `row` function returning Item props. Use
+  `layout: "table"` with an accessible label and ordered columns. Each column
+  supplies a key, label and cell renderer. A column with a hidden visual label
+  still needs a name. The table uses the same columns for loading placeholders.
+- Put the primary destination in `collectionLink` for tables. Keep interactive
+  cells above the stretched link. Pass a separate `action` function to use the
+  same control in the list and the trailing table cell. See
+  [Files](../../apps/web/src/files-view.ts) for the row menu and
+  [Tasks](../../apps/web/src/tasks-view.ts) for editable cells.
+- Apply filters and sort before limiting results. Use `compare` when all rows
+  are available locally. Omit it for an already ordered query. With `groupBy`,
+  groups appear in the order of their first row and show the number of rows
+  displayed. Keep the primary title visible as the pane narrows. Use container
+  queries targeting `data-column` for secondary columns.
+- Use [View options](../../apps/web/src/collection-view.ts) in the screen
+  header to offer layout, sort and grouping choices. Keep these choices on
+  the screen model so changing the presentation preserves the query.
+
 ## Item action menus
 
 - Keep page content selectable by default. Use `user-select: none` on menu

@@ -41,48 +41,345 @@ The runner opens Tasks in its signed-in browser. Automation that needs to sign i
 
 The runner closes the managed browser and dev server when the task ends. For a dev server you launched locally, stop it with Ctrl+C. An automation that starts its own dev server should keep its supervisor alive, send `SIGINT` to the process group, and wait for Alchemy to stop its children.
 
-## Saved Links Sync pilot
+## Project details
 
-D1 commits each link mutation and its change record in one batch. An account's
-SQLite Durable Object seeds from a consistent D1 snapshot and acknowledges the
-outbox after committing changes. The Worker retries unacknowledged changes on
-its minute schedule. Tabs use independent read-only Sync connections and share
-the last confirmed collection in IndexedDB. Browser saves and deletes still use
-the Links HTTP API, which also serves as a read fallback.
+Select a project in Tasks to see its description, repository, base branch,
+active tasks and linked items. Choose **Edit project** to update the overview.
+The optional description supports up to 8,000 characters of plain text.
+For GitHub projects that support the runner, the instance owner can open
+the existing conversation with **Project chat**.
 
-The pilot pins Yielded Sync and its Cloudflare and Alchemy adapters to
-`0.1.0-beta.5`, verified with Effect `4.1.4` and Alchemy `2.0.0-beta.85`.
-The Alchemy adapter patch exposes the storage layer separately so the Worker
-can load it without pulling in deployment code.
+Use **Create → Task** from a project to preselect it on the new task.
+Filtering and sorting affect the active task table. **Recent task runs**
+shows up to five of the project's most recently updated runs, taking the
+latest run from each task, including completed tasks. In split view, selecting
+a task opens it beside the table. Use the back arrow to return to the overview.
 
-The Sync client patch lets Links resume a dropped connection from its confirmed
-cursor and request a snapshot when the replay history has a gap. Its idle
-connection uses WebSocket keepalives and a bodyless authorization check. A
-fresh browser session still loads a server snapshot while IndexedDB supplies
-the initial view.
+Choose **Link file** to link an existing document or uploaded file to the project.
+**Link item** searches all supported types. Files appear once under **Files**
+and other explicit links appear under **Related**.
 
-The browser cache has its own format version in `links-cache.ts`. Bump it for
-incompatible changes to the cached Links collection. The browser evicts the
-affected account's outdated or invalid entry and stores the next confirmed
-snapshot. Untagged snapshots from the original pilot count as version 1.
+## Related items
 
-In the original local Chromium pilot with 128 fixture links, the initial Sync
-snapshot and the fresh-session reconnect snapshot were about 16.1 KB each. A
-warm reload showed 129 cached rows within 402 ms of navigation with the Sync
-socket and list GET blocked. Filtering those rows made zero requests. The live
-socket exchanged 15-byte ping and pong payloads about every five seconds.
-Before the client patch, the default Sync heartbeat sent a roughly 239-byte
-request and received a roughly 16.1 KB snapshot every 30 seconds. These numbers
-count application payload bytes.
+Open a project, task, document, uploaded file, tag or saved link and choose
+**Link item**.
+On a saved view, expand **Related to this view** to find the same action.
+Pick a recent item or search by title.
+Each item appears under **Related** on the other.
+**Unlink** removes the connection from both sides and keeps both records.
+Linking works within a single account. Assigning a task to a project and
+linking it to that project are independent actions.
 
-## Files index replica
+Choose **Tags** or **Links** in Search to browse without typing. You can
+save either search as a view. Search by tag name or by words in a saved URL.
+The **Tags** filter applies to files and tasks. Search remembers that filter
+while you browse a type that can't carry tags.
 
-The Files view restores the account's cached file index on entry and subscribes
-to updates while open. Filename search and tag filtering run on metadata in the
-browser. D1 tracks pending projection work with the file index version and the
-last projected version. The SQLite Durable Object publishes changes to files and
-shared tags, and the scheduled Worker retries pending projections. Document
-bodies, previews, and downloads load on demand through the existing endpoints.
+Open a tag from Search or **Settings → Tags** to see every task and file
+carrying it under **Tagged items**. **Related** shows explicit links. For
+example, a Documentation tag can show the tasks that need documentation
+and a separate link to a writing guide. Unlinking the guide keeps the tasks
+tagged.
+
+In Links, the title opens the website. Choose **Details** to see the URL,
+save date and related items. Search and Related open this detail page,
+where you can copy the URL or open the website.
+
+## Task dependencies
+
+On a task, choose **Add dependency** under **Depends on** to pick a
+prerequisite. From the prerequisite, choose **Add blocked task** under
+**Blocks**. Either action creates one link that you
+can remove from either end. The picker excludes the current task, existing
+links in that direction and choices that would create a cycle.
+
+In Tasks, open the link icon and pick a relationship. Read the label from
+each result toward the selected item. For example, **Blocks** Publish finds
+its immediate prerequisites. **Upstream of** Publish includes every earlier
+step. **Depends on** Review finds tasks that directly need Review, and
+**Downstream of** Review follows the whole chain. **Belongs to** selects a
+project's assigned tasks. **Related to** still finds explicit links.
+
+Use **Filters → Dependencies** to narrow a task list or saved view.
+
+- **Ready to start** shows unstarted tasks with no unfinished prerequisites.
+- **Blocked** shows active tasks with unfinished prerequisites.
+- **Blocking active work** shows unfinished prerequisites of active tasks.
+
+These filters follow the full chain, including tasks outside the current
+view or project. A canceled prerequisite still blocks work. Remove the
+dependency if that step is no longer needed. The runner uses the same
+prerequisites when [choosing tasks](#run-tagged-tasks-with-codex).
+
+## Collection views
+
+Use **View options** in Files and Search to switch between a list and a table,
+choose table columns, change the order or group results by type. Files starts
+in date-added order and can also sort by name or last update. Search starts
+with the newest matches and can sort by title.
+
+Choose **Saved views → Save as new view…** to give the current query and
+presentation a name and a permanent link. Views are private to your account.
+Open the bookmark menu to return to a view, or choose **Views** in Search to
+browse saved views across Files, Tasks and Search. Opening a view shows live
+results and checks current access, including mailbox permissions.
+
+To see all files linked to a project, open Files, choose **Related to** (the
+link icon) and pick the project. Choose **Saved views → Save as new view…**
+to return to that list as links change. Search has the same filter. In Tasks,
+open or create a task view, choose **Related to** and select **Save**.
+
+The filter matches direct links to one item in either direction, together
+with the other filters on the view. It follows the selected item through
+renames. If that item disappears, the filter shows **Unavailable item**
+and matches nothing until you clear or change it, or the item returns.
+Choosing **Mail** in Search clears the relationship filter.
+
+In Files and Search, **Save changes** updates the current definition. If
+another tab has changed it, you can save a copy with your edits. Renaming
+leaves unsaved changes alone. Deleting a view removes its links and keeps all
+the records it displayed. Saving changes requires a connection.
+
+Tasks uses the same table with editable property cells, including in projects
+and saved views. Related uses the same list with an Unlink action on each row.
+See [Collection views in the style system](packages/ui/STYLE_SYSTEM.md#collection-views)
+for the shared components and examples.
+
+## Shared item index
+
+Workspace Search, Tasks, Files, Links, Home’s recent tasks and documents,
+Tags settings, the link picker, saved views and Related lists read the same
+per-account index of projects, tasks, files, views, tags and saved links.
+It includes titles, update times, saved view definitions, tag assignments
+and relationships. Search matches
+every word in the title and any selected tag. It applies
+the selected order before taking up to 50 matches, then groups the displayed
+rows if requested. The picker excludes the current item and its existing links
+before taking the 50 most recent matches. Related lists show all linked items
+in title order. Files and Tasks also check the full set of links, including
+matches beyond the Search limit.
+
+The browser restores a confirmed index from IndexedDB and requests changes
+from `GET /api/items/changes?after=<version>`. Each page holds at most 256
+changes and 192 KiB. The browser applies all pages before replacing the
+confirmed index. Workspace notifications, reconnects and a 30-second check
+while visible prompt another read. A failed download leaves the previous
+index available. The server can also answer individual searches and Related
+reads while the index is unavailable. Use `GET /api/search?relatedTo=<uuid>`
+for direct matches. Writes require a connection.
+
+D1 triggers keep one versioned key in `item_changes` for each item,
+unordered link pair or directed dependency. Editing a key moves it past
+the previous cursor. Deleting a key leaves a marker until account deletion
+so a returning device can remove stale entries. Changing a link leaves both
+item revisions unchanged. Only dependency links affect runner eligibility.
+Mail search checks mailbox access on the server. Mail results and Vault data
+stay outside this index.
+
+`item_edges` stores one dependency from a task to its prerequisite. Send
+`PUT` or `DELETE` to `/api/items/{taskId}/dependencies/{prerequisiteId}`.
+Both tasks must belong to the current account. D1 checks for cycles during
+the write, so even concurrent edits cannot create a loop. Cycle conflicts
+return HTTP 409. Deleting a task removes its incoming and outgoing edges.
+Project membership continues to come from the task's project assignment.
+
+Projects retain their original IDs. Triggers on `task_projects` maintain
+the corresponding `items` rows, including title changes and deletion.
+Descriptions, repository URLs and base branches stay in `task_projects`.
+Project descriptions are excluded from task summaries and runner requests.
+
+Tags and saved links retain their UUIDs and original write APIs. Triggers on
+`tags` and `links` maintain item titles from names and URLs. A saved link
+still updates the Links replica used by existing clients. Pre-existing tags have no recorded date,
+so their initial timestamp is zero and Search leaves the date blank. Legacy
+keys that aren't UUID v4 stay in the source tables. A duplicate item ID in
+the same account aborts the write or backfill.
+
+To add an account-readable kind, register its label, search type, empty
+query behavior and tag support in [the item catalog](apps/web/src/items-contract.ts).
+The catalog supplies the summary schema, server visibility allowlist, search
+options and saved search types. Provide the icon and detail path in
+[item-detail.ts](apps/web/src/item-detail.ts) and handle the route in the
+workspace. Maintain the item row and publish changes for the item and its
+relationships in D1. Test a backfill, updates, deletion, account isolation and
+agreement between local and server search. All registered kinds support
+**Related**. Task dependencies still require a task at each end. A record
+with additional read permissions needs its own access check before its
+summary can be exposed.
+
+Saved views have an `items` row of kind `view` and a `saved_views` row with
+the typed definition. Files and Search send revision-checked edits to
+`POST /api/views`. Existing Tasks URLs and `/api/task-views` use the same
+records and retain the Tasks table, filters, sort choices and deletion undo.
+
+During rollout the previous Worker still writes directly to `task_views`.
+The migration preserves that table, including hidden rows and undo receipts.
+Triggers mirror task views in both directions in the same transaction.
+Changes from the previous Worker advance the item revision and cursor.
+Files and Search views remain private to the new API.
+
+Retire the compatibility triggers and `task_views` together in a later
+migration once no running Worker or rollback target needs the old table.
+Before doing so, verify a restorable backup and compare both representations
+by account, ID, name, creation time, filters, sort and deletion receipt.
+
+## Tags in the shared item index
+
+Search and **Settings → Tags** derive the tag list from all tag items in
+the account, including tags outside the current search results. The browser
+stores each tag once, with assignments on the tagged items.
+
+The browser sends `x-orumai-items-format: 4` on every page of changes.
+Formats 2 through 4 skip historical tag catalog keys before paging. For older
+clients the server builds the extra catalog entry from the same change as the item
+and keeps both entries on one page. Historical keys remain available for
+deletions that predate tag items.
+
+The migration preserves `tags`, `item_tags` and existing change history.
+It repairs missing tag items, stale titles and missing publication keys.
+An ID collision or a tag item without a matching source tag stops the
+upgrade for inspection. The legacy Tasks and Files snapshots still include
+tags and their version counters continue to advance.
+
+Run `bun --no-env-file scripts/audit-tags.ts /path/to/snapshot.sqlite`
+before and after the single tag feed migration. Use a snapshot that already
+has tag items. Pass `--sql` instead of a path to print the read-only query
+for D1. The report contains counts only. Investigate collisions, orphan
+items and dangling assignments before rollout. Missing items, stale titles
+and missing keys should drop to zero after migration. Any of these findings
+returns exit code 1. Legacy source IDs are reported separately and left
+intact.
+
+The final page of a full or changed download reports `tagsComplete: false`
+if tag names, IDs or publication keys disagree. The browser also checks
+for dangling tag assignments. Search can fetch filter choices from
+`GET /api/tags` when the catalog is incomplete. Settings uses the same
+fallback if sync fails. A successful edit includes the tag's item version
+so Settings can display it immediately and accept a newer edit once sync
+catches up.
+
+## Saved links in the shared item index
+
+The web Links screen derives its entire collection from the account's
+confirmed item index. It orders links by their original save time and
+filters URLs locally. It opens no separate Links sync connection and
+writes no separate Links cache. The browser still clears legacy cached
+URLs on sign-out and account changes.
+
+On a full or changed download, the server checks both directions between
+`links` and the corresponding items. It compares ownership, IDs, normalized
+URLs, original save times and publication keys in the same database read.
+The final page carries `linksComplete`. An idle poll keeps the previous
+decision. For example, an existing non-UUID link makes the shared list
+incomplete for that account. The browser falls back to `GET /api/links`
+when coverage is incomplete or item sync fails. A missing item never
+initiates a delete. A successful sync can resume serving the list once
+it catches up with the HTTP response.
+
+Browser session responses from the Links HTTP API carry the account's
+`x-orumai-items-version` read in the same transaction. Confirmed writes
+remain visible while the item feed catches up. Scoped clients retain
+their original response format. Writes from the browser, CLI, extension
+and MCP continue to go through the existing Links service.
+
+### Retiring the old Links service
+
+The browser cutover leaves the original `links` table in place as the
+authoritative write store. The old `/api/links/sync/{accountId}` endpoint,
+SavedLinks Durable Object, change queue and delivery retries still serve
+older tabs. Redeploying the previous client can use them without a data
+restore.
+
+1. Check a migrated SQLite snapshot with
+   `bun --no-env-file scripts/audit-links.ts /path/to/database.sqlite`.
+   The script opens it read-only and reports aggregate counts. Use
+   `--sql` instead of a path to print the equivalent SELECT for D1.
+   It exits nonzero on incomplete accounts or queued deliveries.
+2. Resolve discrepancies against the original records. A count match alone
+   is insufficient. Recheck the live database before shutdown. Verify that
+   older clients have stopped opening or probing the sync endpoint in
+   Worker logs and that outstanding deliveries have drained.
+3. Retire the legacy transport and delivery jobs separately from any
+   storage removal. Keep the HTTP API for current clients. Before a later
+   storage migration, verify a restorable backup and preserve every ID or
+   an explicit mapping for legacy keys. Never drop the source table as
+   part of a client switch.
+
+## Files in the shared item index
+
+Files, the document creation dialog and Home’s recent documents share
+the same list. Format 3 added file revision, creation time, media
+type, size, preview type and whether the file is an authored document.
+The normal list sorts by creation time and then ID, both descending.
+Document bodies, object keys, images and pending uploads stay outside the
+item feed. Previews and downloads use the existing content APIs.
+
+Each complete download checks file metadata against same-account item rows
+and their change keys. The final page includes `filesVersion`, the existing
+`file_changes.version` used by document and preview caches. A null version,
+missing metadata, incomplete tags or an unavailable item feed makes the
+browser use `GET /api/files` while Files or Home needs it. A partial item
+download cannot delete a file or clear a cached body. A successful write
+returns `x-orumai-files-version` from the same D1 batch so a slower snapshot
+cannot replace the edit.
+
+The migration adds missing publication keys and publishes revision changes
+even when two writes have the same timestamp. It leaves files, documents,
+tag assignments and object storage intact. The web client no longer reads
+or writes `orumai-files-index` or connects to `/api/files/sync`. It still
+clears legacy account caches on sign-out and account changes.
+
+Run `bun --no-env-file scripts/audit-files.ts /path/to/snapshot.sqlite`
+on a migrated snapshot. Pass `--sql` to print the read-only query for D1.
+It reports counts only and exits with code 1 for incomplete accounts,
+invalid counters or pending deliveries. A missing counter alone is valid
+at version zero. This checks metadata only. Object storage needs separate
+backup and restore checks.
+
+The existing Files Durable Object and scheduled delivery remain available
+to older clients. Before retiring them, confirm that the live audit is
+clean and that older clients have stopped connecting to `/api/files/sync`.
+Keep the D1 source tables, version counter and object storage intact.
+
+## Tasks in the shared item index
+
+Tasks, the task editor and Home read the same confirmed task list. Format 4
+adds the description, revision, creation time, status, priority, due date,
+author, assignee, project ID and public details of the latest run. Runner
+claim credentials and attachment bytes stay outside the index. Lease
+renewals use workspace notifications and `GET /api/tasks/run-leases`.
+Changes to visible run progress publish the task again.
+
+The browser rebuilds the item cache once at version 5. It needs a connection
+to complete that first download. The server echoes the format 4 header on
+each page. If the format changes during a download the browser discards the
+partial result and retries from the last confirmed cursor. It also replays
+from zero when upgrading from a server that supplied only summaries.
+
+The final page carries `tasksVersion` from `task_changes`. The editor keeps
+confirmed writes visible until the list reaches the version returned with
+the write. A missing version, incomplete task or tag data, or a failed
+download activates `GET /api/tasks/collection` while a task list is needed.
+The fallback assembles pages from a single version in memory and stops when
+the shared feed recovers. The browser caches screenshots separately in the
+item database as they load. Only a complete task list can prune screenshots
+based on changed descriptions or removed tasks.
+
+The migration adds missing publication keys for valid task and project IDs
+and triggers for edits and run changes. It preserves tasks, projects, runs,
+attachments and version counters. Current browsers no longer open a Tasks
+sync connection or store task snapshots in `orumai-tasks`. Account cleanup
+still clears legacy data on sign-out and account changes.
+
+Run `bun --no-env-file scripts/audit-tasks.ts /path/to/snapshot.sqlite` on a
+migrated snapshot, or pass `--sql` to print the read-only query for D1.
+The report contains counts only. Incomplete accounts, invalid counters or
+undelivered versions give exit code 1. A missing counter at version zero
+and live runner leases are informational. Check attachments and backups
+separately. Keep the Tasks Durable Object and delivery retries until the
+live audit is clean and logs confirm that older clients have stopped using
+`/api/tasks/sync`. Retiring that transport must preserve the source records,
+the version counter and the paged HTTP API.
 
 ## iPhone Home Screen icon
 
@@ -461,7 +758,7 @@ For read-only access to both features, request the read scopes.
 codex mcp login orumai --scopes links:read,tasks:read
 ```
 
-`tasks:read` exposes `list_tasks`, `get_task`, `get_task_attachment`, `list_projects`, and `list_tags`. Search projects by name to find their IDs, repository URLs, and base branches. The task list defaults to active tasks and supports title, status, priority, assignee kind, project ID, tag ID, and due-date filters. Omit `projectId` to include tasks across projects and projectless tasks, or pass `null` for projectless tasks only. Both task reads include the project, tags, actors, latest run, and screenshot metadata. `get_task` also returns the Markdown description. Pass the task ID and attachment ID to `get_task_attachment` to view the screenshot as a native MCP image. List tools return `nextOffset` for paging.
+`tasks:read` exposes `list_tasks`, `get_task`, `get_task_attachment`, `list_projects`, and `list_tags`. Search projects by name to find their IDs, repository URLs, and base branches. The task list defaults to active tasks and supports title, status, priority, assignee kind, project ID, tag ID, and due-date filters. Combine `status: "not-started"` with `unblockedOnly: true` to match **Ready to start**. Ordinary backlog reads include blocked tasks by default. Omit `projectId` to include tasks across projects and projectless tasks, or pass `null` for projectless tasks only. Both task reads include the project, tags, actors, latest run, and screenshot metadata. `get_task` also returns the Markdown description. Pass the task ID and attachment ID to `get_task_attachment` to view the screenshot as a native MCP image. List tools return `nextOffset` for paging.
 
 `tasks:write` exposes `create_task`, `update_task`, `delete_task`, `create_tag`, and `upload_task_screenshot`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Set `projectId` to assign a project or pass `null` to clear it. Use `addTagIds` or `removeTagIds` to change tags on an existing task. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
 
@@ -544,7 +841,21 @@ The runner deploys to Cloudflare using the private production environment file. 
 
 Approve CLI login as the workspace owner. Run `oru auth login` again if you signed in before runner access was added. `oru auth login --no-browser` prints the approval URL for a machine without a browser. The runner uses the CLI's active server and saved token. Use `oru runner --server <origin>` to select a different saved credential. A service can supply an approved credential through `ORUMAI_RUNNER_TOKEN`, which uses `https://orumai.app` unless you pass `--server`. Revoke CLI credentials under **Settings → Clients**.
 
-Assign a **Not started** task to a project and either add the `ready` tag or assign it to **Oru**. The runner checks tagged tasks first. **Dry run** shows the next eligible task per project. **Once** attempts one task across all projects and waits for pending publications. Omit `--once` to run up to four implementation sessions per project with one queue subscription. Each claimed task gets a fresh clone of its base branch and runs Codex with GPT-6.2 Sol at high reasoning effort.
+Assign a **Not started** task to a project and either add the `ready` tag or assign it to **Oru**. The runner checks tagged tasks first and skips blocked work in both queues. **Dry run** shows the next eligible task per project. **Once** attempts one task across all projects and waits for pending publications. Omit `--once` to run up to four implementation sessions per project with one queue subscription. Each claimed task gets a fresh clone of its base branch and runs Codex with GPT-6.2 Sol at high reasoning effort.
+
+To run a sequence, opt in each step and use **Depends on** to connect it to
+the previous step. Every prerequisite must be **Complete**, including
+earlier steps in other projects. You can include a manual step by leaving it
+unassigned and without the `ready` tag. In continuous mode, completing work
+or removing a dependency wakes the project queues. Independent tasks can
+still run in parallel.
+
+The runner checks the chain again when claiming a task. Edits made after
+that claim affect future claims and leave the current run alone. A successful
+deployment releases the next step when it marks the task complete. Failures,
+cancellations and **Published for review** leave dependent work blocked.
+For a review branch, merge the changes and mark the task complete when
+the next step can start.
 
 The runner discovers the workspace's GitHub projects at startup. It uses each project's remote and base branch. For Orumai's repository, it uses the runner checkout's origin so existing Git authentication continues to work. Restart the runner to load new projects or changed project settings.
 
