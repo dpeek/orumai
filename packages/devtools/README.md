@@ -6,7 +6,8 @@ DevTools includes a TypeScript preset, Oxlint, Agent Browser and Agent Desktop.
 
 ## Start a project
 
-Use Bun 1.4.4 or later. The UI tools also need Node.js 22 or later.
+Use Bun 1.4.4 or later. The Void starter requires Node.js 24.22+ on the
+24.x line or Node.js 26.12+. The standalone UI tools require Node.js 22+.
 Install `oru` once, then initialise a project.
 
 ```sh
@@ -22,11 +23,32 @@ To start without a global installation, run
 `bun run oru verify` and `bun run oru commands --json`.
 
 `oru init [directory]` defaults to the current directory and runs
-`bun install`. In a new directory it creates a private Bun workspace with
-a small app in `apps/hello`, a library in `packages/shared`, a test, a
-TypeScript preset and shared agent instructions. The root pins Bun and
-one development dependency, `@orumai/devtools`. Commit `bun.lock` with the
-project. Use `--no-install` to review the files before running `bun install`.
+`bun install`. The CLI that runs `init` supplies the template. In this
+checkout, new projects start with a private Bun workspace, a Void web app
+in `apps/web` and a tested library in `packages/shared`. The root pins Bun
+and one development dependency, `@orumai/devtools`. The web app owns
+its Vite and Void dependencies. Use `--no-install` to review the files first.
+
+## Run and deploy the Void app
+
+`bun run dev` serves the page and its `/api/hello` route. `oru verify` runs
+the standard checks and builds both the client and Worker. Use
+`bun run preview` to test the production build locally. Commit `bun.lock`
+and `apps/web/void.lock.json`.
+
+From the workspace root, connect to your team's platform and choose an
+unused project name. Install `cloudflared` for Cloudflare Access sign-in.
+
+```sh
+bun run void connect --platform void
+bun run void project list
+bun run deploy --project my-project
+bun run void project zero-trust status --project my-project
+```
+
+The scripts run in `apps/web`. The connection stays in the ignored
+`.void/` directory. Deployment is manual. See the generated README for
+details and the [Void deployment guide](https://void.cloud/guide/deployment).
 
 ## Add to an existing project
 

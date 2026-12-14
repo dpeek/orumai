@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Oru · Void starter</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Oru</strong>
+      <span>Void starter</span>
+      <a href="https://void.cloud/guide/quickstart">Void docs ↗</a>
+    </header>
+    <main>
+      <section>
+        <h1 aria-live="polite">Hello, world!</h1>
+        <form>
+          <label for="visitor">Try a different greeting</label>
+          <div>
+            <input
+              id="visitor"
+              name="visitor"
+              placeholder="Your name"
+              maxlength="48"
+              autocomplete="given-name"
+            />
+            <button>Say hello <span aria-hidden="true">→</span></button>
+          </div>
+        </form>
+      </section>
+      <svg viewBox="0 0 440 440" fill="none" aria-hidden="true">
+        <circle cx="220" cy="220" r="158" fill="currentColor" />
+        <g transform="rotate(-32 220 220)" stroke="#faf9f5" stroke-width="2">
+          <ellipse id="orbit" cx="220" cy="220" rx="158" ry="47" />
+          <use href="#orbit" y="22" />
+          <use href="#orbit" y="-22" />
+          <use href="#orbit" y="44" />
+          <use href="#orbit" y="-44" />
+          <use href="#orbit" y="66" />
+          <use href="#orbit" y="-66" />
+          <use href="#orbit" y="88" />
+          <use href="#orbit" y="-88" />
+          <use href="#orbit" y="110" />
+          <use href="#orbit" y="-110" />
+          <use href="#orbit" y="132" />
+          <use href="#orbit" y="-132" />
+          <ellipse cx="220" cy="220" rx="242" ry="51" stroke="#20201d" />
+          <circle cx="432" cy="195" r="14" fill="#20201d" stroke="none" />
+        </g>
+      </svg>
+    </main>
+    <footer>
+      <span id="status" role="status">Connecting…</span>
+      <a href="/api/hello">GET /api/hello ↗</a>
+    </footer>
+  </body>
+</html>

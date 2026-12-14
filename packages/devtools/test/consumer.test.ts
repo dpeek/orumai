@@ -81,8 +81,8 @@ async function setupForRunner(root: string) {
 }
 
 it(
-  "initialises a runnable Bun workspace from the installed CLI",
-  { timeout: 30_000 },
+  "initialises a Void app and verifies its production build without deploying",
+  { timeout: 120_000 },
   async () => {
     using temp = mkdtempDisposableSync(join(tmpdir(), "oru-init-"));
     const oru = launcher(temp.path);
@@ -94,15 +94,45 @@ it(
     const manifest = JSON.parse(readFileSync(path, "utf8"));
     expect(manifest.workspaces).toEqual(["apps/*", "packages/*"]);
     expect(manifest.devDependencies).toEqual({ "@orumai/devtools": version });
-    expect(manifest.scripts["orumai:verify"]).toBe("oru verify");
+    expect(manifest.scripts).toMatchObject({
+      dev: expect.any(String),
+      build: expect.any(String),
+      preview: expect.any(String),
+      deploy: expect.stringContaining("void deploy --platform void"),
+      "orumai:verify": "oru verify",
+    });
+    const web = join(root, "apps/web");
+    const app = JSON.parse(readFileSync(join(web, "package.json"), "utf8"));
+    expect(app.devDependencies).toMatchObject({
+      void: "1.14.0",
+      vite: "8.4.2",
+    });
+    for (const file of [
+      "index.html",
+      "vite.config.ts",
+      "void.config.ts",
+      "void.lock.json",
+      "routes/api/hello.ts",
+    ])
+      expect(existsSync(join(web, file)), file).toBe(true);
+    expect(existsSync(join(root, "packages/shared/package.json"))).toBe(true);
 
     // Test the exact version under development without fetching it from npm.
     manifest.devDependencies["@orumai/devtools"] =
       "file:../launcher/devtools.tgz";
     writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n");
     const verify = await setupForRunner(root);
+    const cli = bun(root, ["--no-env-file", "run", "void", "--version"]);
+    expect(cli.stdout.trim()).toBe(app.devDependencies.void);
     const { log } = bun(root, verify);
     expect(log).toContain("[oru] test");
+    expect(log).toContain("[oru] bun run build");
+    expect(existsSync(join(web, "dist/client/index.html"))).toBe(true);
+    expect(existsSync(join(web, "dist/ssr/index.js"))).toBe(true);
+    // Void generates code and connection metadata under the app directory.
+    // The next verification must still pass after a production build.
+    bun(root, ["--no-env-file", "run", "oru", "format", "--check"]);
+    bun(root, ["--no-env-file", "run", "oru", "lint"]);
   },
 );
 

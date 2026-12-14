@@ -1,0 +1,142 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  color: #20201d;
+  background: #faf9f5;
+  font:
+    16px system-ui,
+    sans-serif;
+  width: min(86%, 1100px);
+  min-height: 100svh;
+  margin: auto;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+header,
+footer,
+form div {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+header,
+footer {
+  padding: 1.6rem 0;
+  font-size: 0.9rem;
+}
+header {
+  border-bottom: 1px solid #dad9d3;
+}
+strong {
+  font-size: 2rem;
+  letter-spacing: -0.045em;
+}
+header span {
+  border-left: 1px solid #cccac3;
+  padding-left: 1rem;
+  color: #66645e;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+  margin-left: auto;
+}
+a:hover {
+  text-decoration: underline;
+}
+main {
+  display: grid;
+  grid-template-columns: 1fr 0.94fr;
+  align-items: center;
+  gap: 3vw;
+  padding: 1.5rem 0;
+}
+h1 {
+  margin: 0 0 2.5rem;
+  font-size: clamp(4rem, min(10.5vw, 17svh), 8rem);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+form {
+  max-width: 26rem;
+}
+label {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+form div {
+  gap: 0.5rem;
+}
+input,
+button {
+  border-radius: 0.7rem;
+  padding: 0.95rem 1rem;
+  font: inherit;
+}
+input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid #cccac3;
+  background: white;
+}
+button {
+  background: #20201d;
+  border: 1px solid transparent;
+  color: white;
+  cursor: pointer;
+}
+button:hover {
+  background: #403f3b;
+}
+button:disabled {
+  opacity: 0.65;
+}
+button span {
+  margin-left: 0.5em;
+}
+svg {
+  width: min(100%, 64svh);
+  justify-self: center;
+  color: #ff572e;
+}
+footer {
+  border-top: 1px solid #dad9d3;
+}
+#status::before {
+  content: "";
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  margin-right: 0.55em;
+  border-radius: 50%;
+  background: #df6225;
+}
+#status.online::before {
+  background: #25864c;
+}
+footer a {
+  font: 0.85rem monospace;
+}
+@media (max-width: 700px) {
+  main {
+    grid-template-columns: 100%;
+    align-content: center;
+    gap: 2rem;
+    padding: 1.25rem 0 2.5rem;
+  }
+  svg {
+    grid-row: 1;
+    width: min(90%, 36svh);
+  }
+  h1 {
+    font-size: clamp(3rem, 15vw, 5rem);
+    margin-bottom: 1.6rem;
+  }
+  header,
+  footer {
+    padding: 1rem 0;
+  }
+}

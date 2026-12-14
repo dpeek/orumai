@@ -7,45 +7,12 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { starter, webScripts } from "./starter.ts";
 import { readManifest } from "./project.ts";
 import { name, version } from "../package.json";
 
 const usage = "oru init [directory] [--no-install]";
 const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
-
-const starter = {
-  ".gitignore":
-    "node_modules/\ndist/\ncoverage/\n.env\n.env.*\n!.env.example\n",
-  "AGENTS.md": `# Development
-
-- Use Bun at the workspace root. Keep apps in apps/ and shared code in packages/.
-- Run \`bun run oru commands --json\` for available commands and \`bun run oru verify\` before handing off.
-- For UI testing, read \`bun run oru browser guide\` or \`bun run oru desktop guide\`.
-`,
-  "apps/hello/package.json": json({
-    name: "@example/hello",
-    private: true,
-    dependencies: { "@example/shared": "workspace:*" },
-  }),
-  "apps/hello/index.ts": `import { greet } from "@example/shared";
-
-console.log(greet("world"));
-`,
-  "apps/hello/index.test.ts": `import { expect, test } from "bun:test";
-import { greet } from "@example/shared";
-
-test("greets a visitor", () => {
-  expect(greet("world")).toBe("Hello, world!");
-});
-`,
-  "packages/shared/package.json": json({
-    name: "@example/shared",
-    private: true,
-    exports: "./index.ts",
-  }),
-  "packages/shared/index.ts":
-    'export const greet = (name: string) => "Hello, " + name + "!";\n',
-};
 
 type Manifest = {
   scripts?: Record<string, string>;
@@ -68,7 +35,7 @@ function newWorkspace(root: string): Manifest {
     private: true,
     packageManager: "bun@" + Bun.version,
     workspaces: ["apps/*", "packages/*"],
-    scripts: { dev: "bun apps/hello/index.ts" },
+    scripts: { ...webScripts },
   };
 }
 
@@ -99,7 +66,7 @@ export async function init(args: string[]) {
   if (values.help) {
     console.log(`Usage: ${usage}
 
-Create a Bun workspace or add DevTools to an existing package.json.
+Create a Bun workspace with a Void web app or add DevTools to an existing package.json.
 Defaults to the current directory. Use --no-install to skip bun install.`);
     return;
   }
@@ -144,4 +111,8 @@ Defaults to the current directory. Use --no-install to skip bun install.`);
   if (values["no-install"])
     console.log("Run bun install to create or update bun.lock.");
   console.log("Verify from the project root with `bun run oru verify`.");
+  if (fresh)
+    console.log(
+      "Start with `bun run dev`. Choose a team platform with `bun run void connect --platform void`.",
+    );
 }
