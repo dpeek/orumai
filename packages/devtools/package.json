@@ -1,6 +1,6 @@
 {
   "name": "@orumai/devtools",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Shared checks, TypeScript settings and UI testing tools for Bun workspaces.",
   "license": "MIT",
   "publishConfig": {
