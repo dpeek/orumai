@@ -24,6 +24,7 @@ import { refreshItems } from "./item-replica.ts";
 import {
   type ItemIndex,
   itemsAccountHeader,
+  itemsFallbackHeader,
   itemVersionOf,
 } from "./item-sync-contract.ts";
 import {
@@ -176,7 +177,9 @@ const Request = Command.define("RequestTagSettings", {
           }[operation._tag],
           headers: {
             [itemsAccountHeader]: accountId,
-            ...(operation._tag === "Load" ? {} : { "x-effect-auth-csrf": "1" }),
+            ...(operation._tag === "Load"
+              ? { [itemsFallbackHeader]: "1" }
+              : { "x-effect-auth-csrf": "1" }),
             ...("name" in operation
               ? { "content-type": "application/json" }
               : {}),

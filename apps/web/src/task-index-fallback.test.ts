@@ -18,6 +18,7 @@ import {
   taskIndexFallback,
 } from "./task-index-fallback.ts";
 import { refreshItems } from "./item-replica.ts";
+import { itemsFallbackHeader } from "./item-sync-contract.ts";
 import {
   latestTaskDeploymentPath,
   taskRunLeasesPath,
@@ -123,6 +124,7 @@ it("loads bounded pages and restarts across concurrent writes and interrupted lo
   const edited = seeded[0]!;
   const removed = cached.tasks[0]!;
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get(itemsFallbackHeader)).toBe("1");
     const response = await page(path, init);
     if (response.ok)
       expect(
@@ -231,6 +233,7 @@ it("checks the paged fallback on the same invalidations and stops when access ex
   for (const [url, init] of request.mock.calls) {
     expect(url).toBe(tasksPageApi);
     expect(new Headers(init.headers).get(tasksAccountHeader)).toBe("owner");
+    expect(new Headers(init.headers).get(itemsFallbackHeader)).toBe("1");
     expect(init.cache).toBe("no-store");
   }
   expect(window.clearInterval).toHaveBeenCalledOnce();
@@ -287,6 +290,7 @@ it("reads active leases on initial workspace connection and reconnect without re
     paths.push(path);
     if (path !== taskRunLeasesPath) return new Response(null, { status: 503 });
     expect(new Headers(init.headers).get(tasksAccountHeader)).toBe("owner");
+    expect(new Headers(init.headers).has(itemsFallbackHeader)).toBe(false);
     return Response.json([persisted]);
   });
   const received: number[] = [];

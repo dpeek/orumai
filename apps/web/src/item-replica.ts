@@ -34,6 +34,7 @@ const readChanges = async (
   let version = confirmed?.version ?? 0;
   let linksComplete: boolean | undefined;
   let tagsComplete: boolean | undefined;
+  let projectsComplete: boolean | undefined;
   let filesVersion: number | null | undefined;
   let tasksVersion: number | null | undefined;
   let currentFormat: boolean | undefined;
@@ -64,15 +65,18 @@ const readChanges = async (
     if (!page.more) {
       linksComplete = page.linksComplete;
       tagsComplete = page.tagsComplete;
+      projectsComplete = page.projectsComplete;
       filesVersion = page.filesVersion;
       tasksVersion = page.tasksVersion;
-      // An older worker omitted task or file details. Rebuild once when a
+      // An older worker omitted collection details. Rebuild once when a
       // current worker becomes available, including on an idle poll.
       if (
         confirmed &&
         confirmed.version > 0 &&
-        ((confirmed.filesVersion === undefined &&
-          (current || filesVersion !== undefined)) ||
+        ((confirmed.projectsComplete === undefined &&
+          (current || projectsComplete !== undefined)) ||
+          (confirmed.filesVersion === undefined &&
+            (current || filesVersion !== undefined)) ||
           (confirmed.tasksVersion === undefined &&
             (current || tasksVersion !== undefined)))
       )
@@ -81,6 +85,10 @@ const readChanges = async (
     if (!page.changes.length && !page.more && page.version === version) {
       if (!draft && confirmed && version > 0) {
         // Idle counters can advance a complete snapshot but cannot repair gaps.
+        projectsComplete =
+          confirmed.projectsComplete === false
+            ? false
+            : (projectsComplete ?? confirmed.projectsComplete);
         filesVersion = mergeCollectionVersion(
           confirmed.filesVersion,
           filesVersion,
@@ -93,6 +101,7 @@ const readChanges = async (
       if (
         confirmed &&
         !draft &&
+        confirmed.projectsComplete === projectsComplete &&
         confirmed.filesVersion === filesVersion &&
         confirmed.tasksVersion === tasksVersion &&
         (tagsComplete === undefined ||
@@ -145,6 +154,7 @@ const readChanges = async (
     version,
     ...(linksComplete === undefined ? {} : { linksComplete }),
     ...(tagsComplete === undefined ? {} : { tagsComplete }),
+    ...(projectsComplete === undefined ? {} : { projectsComplete }),
     ...(filesVersion === undefined ? {} : { filesVersion }),
     ...(tasksVersion === undefined ? {} : { tasksVersion }),
     items: [...draft.items.values()],

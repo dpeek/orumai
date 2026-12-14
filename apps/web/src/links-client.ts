@@ -8,7 +8,7 @@ import {
 } from "@orumai/core/links";
 import { Effect, Schema } from "effect";
 
-import { itemVersionOf } from "./item-sync-contract.ts";
+import { itemsFallbackHeader, itemVersionOf } from "./item-sync-contract.ts";
 import { linksAccountHeader } from "./links-contract.ts";
 
 export { linksPage } from "./items-contract.ts";
@@ -41,7 +41,7 @@ export const readLinks = (accountId: string) =>
     const response = await fetch(linksPath, {
       signal,
       cache: "no-store",
-      headers: { [linksAccountHeader]: accountId },
+      headers: { [linksAccountHeader]: accountId, [itemsFallbackHeader]: "1" },
     });
     if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error("Could not load links");

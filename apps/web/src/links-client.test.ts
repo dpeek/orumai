@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "@effect/vitest";
 import { Effect } from "effect";
+import { itemsFallbackHeader } from "./item-sync-contract.ts";
 import {
   deleteLink,
   parseLinkInput,
@@ -48,10 +49,13 @@ it("uses the item version on reads, saves, deletes and retried deletes independe
   expect(await Effect.runPromise(deleteLink("pilot", link.id))).toEqual({
     itemVersion: 11,
   });
-  for (const [, init] of request.mock.calls)
-    expect(new Headers(init.headers).get("x-orumai-links-account")).toBe(
-      "pilot",
+  for (const [, init] of request.mock.calls) {
+    const headers = new Headers(init.headers);
+    expect(headers.get("x-orumai-links-account")).toBe("pilot");
+    expect(headers.get(itemsFallbackHeader)).toBe(
+      (init.method ?? "GET") === "GET" ? "1" : null,
     );
+  }
 });
 
 it("treats legacy responses and malformed versions as unversioned", async () => {

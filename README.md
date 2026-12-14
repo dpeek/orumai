@@ -148,8 +148,9 @@ for the shared components and examples.
 ## Shared item index
 
 Workspace Search, Tasks, Files, Links, Home’s recent tasks and documents,
-Tags settings, the link picker, saved views and Related lists read the same
-per-account index of projects, tasks, files, views, tags and saved links.
+project lists in Tasks and Chat, Tags settings, the link picker, saved views
+and Related lists read the same per-account index of projects, tasks, files,
+views, tags and saved links.
 It includes titles, update times, saved view definitions, tag assignments
 and relationships. Search matches
 every word in the title and any selected tag. It applies
@@ -185,8 +186,18 @@ Project membership continues to come from the task's project assignment.
 
 Projects retain their original IDs. Triggers on `task_projects` maintain
 the corresponding `items` rows, including title changes and deletion.
-Descriptions, repository URLs and base branches stay in `task_projects`.
-Project descriptions are excluded from task summaries and runner requests.
+Format 5 reads the description, repository URL, base branch and creation
+time from the project record into the account's item index. Task summaries,
+runner requests and chat channel records still exclude project descriptions.
+
+On upgrade the browser keeps the confirmed cache available offline and
+replays the feed from zero once a format 5 Worker responds. Only a complete
+download replaces the cache. When sync fails, a project is missing from a
+bookmarked URL or the index lacks complete details, the browser checks
+`GET /api/task-projects`. Project reads and writes return the item cursor
+in `x-orumai-items-version` so an older response cannot overwrite an edit.
+If an older Worker confirms a write without a cursor, the browser requests
+a fresh project list to reconcile it.
 
 Tags and saved links retain their UUIDs and original write APIs. Triggers on
 `tags` and `links` maintain item titles from names and URLs. A saved link
@@ -229,8 +240,8 @@ Search and **Settings → Tags** derive the tag list from all tag items in
 the account, including tags outside the current search results. The browser
 stores each tag once, with assignments on the tagged items.
 
-The browser sends `x-orumai-items-format: 4` on every page of changes.
-Formats 2 through 4 skip historical tag catalog keys before paging. For older
+The browser sends `x-orumai-items-format: 5` on every page of changes.
+Formats 2 through 5 skip historical tag catalog keys before paging. For older
 clients the server builds the extra catalog entry from the same change as the item
 and keeps both entries on one page. Historical keys remain available for
 deletions that predate tag items.
@@ -350,11 +361,11 @@ claim credentials and attachment bytes stay outside the index. Lease
 renewals use workspace notifications and `GET /api/tasks/run-leases`.
 Changes to visible run progress publish the task again.
 
-The browser rebuilds the item cache once at version 5. It needs a connection
-to complete that first download. The server echoes the format 4 header on
-each page. If the format changes during a download the browser discards the
-partial result and retries from the last confirmed cursor. It also replays
-from zero when upgrading from a server that supplied only summaries.
+The browser uses cache version 5 for both task and project details. The
+server echoes the requested format for formats 4 and 5 on each page. If
+the format changes during a download the browser discards the partial result
+and retries from the last confirmed cursor. It also replays from zero when
+upgrading from a server that supplied only summaries.
 
 The final page carries `tasksVersion` from `task_changes`. The editor keeps
 confirmed writes visible until the list reaches the version returned with
@@ -380,6 +391,42 @@ separately. Keep the Tasks Durable Object and delivery retries until the
 live audit is clean and logs confirm that older clients have stopped using
 `/api/tasks/sync`. Retiring that transport must preserve the source records,
 the version counter and the paged HTTP API.
+
+## Checking sync before retiring a replica
+
+Run the combined audit against a migrated SQLite snapshot or production D1.
+It checks Tasks, Files, Tags, Links, Projects and saved views in one read-only
+statement, including the task view mirrors and their deletion receipts.
+The output contains counts only. Use `--sql` to inspect the query.
+
+```sh
+bun --no-env-file scripts/audit-soup.ts /path/to/migrated.sqlite
+bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
+```
+
+Exit code 0 means all checks passed. Code 1 flags gaps or pending deliveries.
+Code 2 means the audit could not run. Verify backups, attachments and object
+storage separately.
+
+Use Workers Observability to count requests since a UTC timestamp. Add
+`--until` to close the window or `--version` to limit it to a Worker UUID.
+
+```sh
+bun --no-env-file --env-file=.env.production scripts/sync-usage.ts --since 2026-12-14T06:02:55Z
+```
+
+The report separates release probes, legacy sync checks, WebSocket upgrade
+attempts, item changes and HTTP list reads. New browsers mark fallback
+requests with `x-orumai-items-fallback: 1`. Unmarked reads can include older
+browsers and other API clients. An upgrade request alone cannot confirm a
+successful subscription.
+
+Repeat both checks over a period that includes returning clients. Zero
+logged requests can miss existing connections, gaps in retention and
+sampled traffic. Before removing any transport, check rollback requirements
+and update the corresponding release probes. Preserve the source data,
+counters and HTTP fallbacks. Retire the task view mirror separately once
+the previous Worker is outside the rollback window.
 
 ## iPhone Home Screen icon
 

@@ -638,8 +638,36 @@ it("filters direct links in both directions before sorting and limiting results"
       relatedTo: project.id,
     }).map((row) => row.id),
   ).toEqual([keys[0]]);
-  expect(JSON.stringify(projectSnapshot)).not.toContain(project.repositoryUrl);
-  expect(JSON.stringify(projectSnapshot)).not.toContain(project.baseBranch);
+  expect(
+    projectSnapshot.items.find((item) => item.id === project.id),
+  ).toMatchObject({
+    project: {
+      repositoryUrl: project.repositoryUrl,
+      baseBranch: project.baseBranch,
+    },
+  });
+  const projects = searchItemIndex(projectSnapshot, {
+    query: "",
+    type: "projects",
+    tagIds: [],
+  });
+  expect(projects).toEqual([
+    { id: project.id, kind: "project", title: project.name, timestamp: 1200 },
+  ]);
+  expect(
+    (
+      (await (
+        await search("type=projects")
+      ).json()) as typeof SearchResponse.Type
+    ).results,
+  ).toEqual(projects);
+  expect(
+    searchItemIndex(projectSnapshot, {
+      query: "private-project-path",
+      type: "projects",
+      tagIds: [],
+    }),
+  ).toEqual([]);
 
   // Even an existing edge must not make a mailbox record searchable.
   const mail = crypto.randomUUID();

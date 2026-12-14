@@ -1247,20 +1247,11 @@ const transition = (
             sort: saved?.sort ?? defaultTaskSort,
           };
         }
-        const opened = foldProjects(
-          next,
-          Projects.Message.Load({
-            refresh: refresh || (!!nextProjectId && !selectedProject(next)),
-          }),
-        );
         if (refresh || listChanged || id !== null || !model.selectedId)
-          return opened;
+          return { model: next };
         return {
-          ...opened,
-          commands: [
-            ...("commands" in opened ? opened.commands : []),
-            FocusList({ id: model.selectedId }),
-          ],
+          model: next,
+          commands: [FocusList({ id: model.selectedId })],
         };
       },
       GotFolderSheetMessage: ({ message }) => foldFolderSheet(model, message),
@@ -1330,7 +1321,7 @@ const transition = (
             upload: null,
           },
         };
-        return foldProjects(next, Projects.Message.Load({ refresh: false }));
+        return { model: next };
       },
       DismissedCreate: () =>
         model.picker?.surface === "creation" && model.picker.open
@@ -2001,6 +1992,8 @@ export const update = (model: Model, message: Message) => {
     message.message._tag === "Loaded" &&
     message.message.request === model.projects.load &&
     message.message.projects !== null &&
+    (message.message.itemVersion === null ||
+      message.message.itemVersion >= (model.projects.itemVersion ?? 0)) &&
     !selectedProject(before)
   )
     result = { ...result, outMessage: OutMessage.MissingView() };

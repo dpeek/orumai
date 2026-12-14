@@ -3,7 +3,12 @@ import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
-import { ItemPage } from "../item-sync-contract.ts";
+import {
+  ItemPage,
+  itemsAccountHeader,
+  itemsVersionHeader,
+  type IndexedProject,
+} from "../item-sync-contract.ts";
 import { ItemId } from "../items-contract.ts";
 import {
   type Project,
@@ -28,10 +33,15 @@ import {
   setupWorker,
 } from "./worker-test-fixture.ts";
 
-const projectChange = (id: string, title: string, updatedAt: number) => ({
+const projectChange = (
+  id: string,
+  title: string,
+  updatedAt: number,
+  project: IndexedProject,
+) => ({
   kind: "item",
   id,
-  value: { id, kind: "project", title, updatedAt, tagIds: [] },
+  value: { id, kind: "project", title, updatedAt, tagIds: [], project },
 });
 
 it("backfills project items without reassigning IDs or turning task membership into links", async () => {
@@ -78,7 +88,15 @@ it("backfills project items without reassigning IDs or turning task membership i
     sqlite.exec(await Bun.file(root + file).text());
   const page = await readItemPage(db, "owner", before);
   expect(page.version).toBe(backfilled);
-  expect(page.changes).toEqual([projectChange(id, "Roadmap", 123)]);
+  expect(page.projectsComplete).toBe(true);
+  expect(page.changes).toEqual([
+    projectChange(id, "Roadmap", 123, {
+      createdAt: 123,
+      repositoryUrl: "git@example.net:repo",
+      baseBranch: "develop",
+      description: "",
+    }),
+  ]);
   expect((await readItemPage(db, "other", 0)).changes).toMatchObject([
     { id, value: { kind: "file", title: "Other" } },
   ]);
@@ -101,7 +119,7 @@ it("backfills project items without reassigning IDs or turning task membership i
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
 });
 
-it("syncs project names and explicit links without publishing repository details or claiming other items", async () => {
+it("syncs complete projects and explicit links while keeping task references and older clients summary-only", async () => {
   using sqlite = new Database(":memory:");
   const publish = vi.fn(async () => {});
   const { call, cookies, env, signIn, request, origin } = await setupWorker(
@@ -127,6 +145,21 @@ it("syncs project names and explicit links without publishing repository details
   );
   const create = (id: string) =>
     call(taskProjectsApi, { ...project, id }, cookie);
+  for (const method of ["GET", "POST", "PUT"]) {
+    const denied = await request(taskProjectsApi, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        [itemsAccountHeader]: "other",
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      ...(method === "GET" ? {} : { body: JSON.stringify(project) }),
+    });
+    expect(denied.status).toBe(403);
+    expect(denied.headers.has(itemsVersionHeader)).toBe(false);
+  }
   expect((await create(file)).status).toBe(409);
   expect(() =>
     sqlite.run(
@@ -137,8 +170,10 @@ it("syncs project names and explicit links without publishing repository details
   expect(sqlite.query("SELECT * FROM task_projects").all()).toEqual([]);
   expect(publish).not.toHaveBeenCalled();
   const before = await readItemPage(env.DB, "owner", 0);
-  expect((await create(id)).status).toBe(201);
-  expect((await create(id)).status).toBe(201);
+  const response = await create(id);
+  expect(response.status).toBe(201);
+  const replay = await create(id);
+  expect(replay.status).toBe(201);
   expect(
     (await call(tasksApi, { id, title: "Collision" }, cookie)).status,
   ).toBe(409);
@@ -157,10 +192,35 @@ it("syncs project names and explicit links without publishing repository details
   expect(Schema.is(ItemId)(created.revision)).toBe(true);
   expect(created.updated_at).toBe(created.created_at);
   const page = await readItemPage(env.DB, "owner", before.version);
+  expect(response.headers.get(itemsVersionHeader)).toBe(String(page.version));
+  expect(replay.headers.get(itemsVersionHeader)).toBe(String(page.version));
+  const details = {
+    createdAt: created.created_at,
+    repositoryUrl: project.repositoryUrl,
+    baseBranch: project.baseBranch,
+    description: "",
+  };
   expect(Schema.is(ItemPage)(page)).toBe(true);
   expect(page.changes).toEqual([
-    projectChange(id, project.name, created.updated_at),
+    projectChange(id, project.name, created.updated_at, details),
   ]);
+  for (const format of ["4", "3", "2", ""]) {
+    const old = await readItemPage(env.DB, "owner", before.version, format);
+    expect(old).not.toHaveProperty("projectsComplete");
+    expect(old.changes).toEqual([
+      {
+        kind: "item",
+        id,
+        value: {
+          kind: "project",
+          id,
+          title: project.name,
+          tagIds: [],
+          updatedAt: created.updated_at,
+        },
+      },
+    ]);
+  }
   expect(await setItemRelation(env.DB, "owner", file, id, true)).toBe(true);
   expect(await listItemRelations(env.DB, "owner", id)).toEqual([
     { id: file, kind: "file", title: "Brief" },
@@ -170,6 +230,20 @@ it("syncs project names and explicit links without publishing repository details
   const pair = { kind: "related", firstId, secondId, linked: true };
   const linked = await readItemPage(env.DB, "owner", page.version);
   expect(linked.changes).toEqual([pair]);
+  // A historical catalog key must not strand a write at a cursor the
+  // modern item reader can never reach.
+  sqlite.run(
+    "INSERT INTO item_changes (account_id, resource, id, version) VALUES ('owner','tag',?,?)",
+    [crypto.randomUUID(), linked.version + 1],
+  );
+  const projects = await request(taskProjectsApi, {
+    headers: { cookie, [itemsAccountHeader]: "owner" },
+  });
+  expect(projects.headers.get(itemsVersionHeader)).toBe(String(linked.version));
+  expect(await projects.json()).toEqual([project]);
+  expect((await create(id)).headers.get(itemsVersionHeader)).toBe(
+    String(linked.version),
+  );
   const edit = (baseBranch = project.baseBranch, description?: string) =>
     request(taskProjectsApi, {
       method: "PUT",
@@ -195,7 +269,7 @@ it("syncs project names and explicit links without publishing repository details
   expect(updated.updated_at).toBeGreaterThan(created.updated_at);
   const renamed = await readItemPage(env.DB, "owner", linked.version);
   expect(renamed.changes).toEqual([
-    projectChange(id, "Released", updated.updated_at),
+    projectChange(id, "Released", updated.updated_at, details),
   ]);
   expect(await listItemRelations(env.DB, "owner", file)).toEqual([
     { id, kind: "project", title: "Released" },
@@ -204,7 +278,10 @@ it("syncs project names and explicit links without publishing repository details
   expect(publish).toHaveBeenCalledTimes(3);
   const changed = await readItemPage(env.DB, "owner", renamed.version);
   expect(changed.changes).toEqual([
-    projectChange(id, "Released", row().updated_at),
+    projectChange(id, "Released", row().updated_at, {
+      ...details,
+      baseBranch: "new-branch",
+    }),
   ]);
   const description = "Private plans\n\n<unformatted text>";
   const described = await edit("new-branch", description);
@@ -212,8 +289,15 @@ it("syncs project names and explicit links without publishing repository details
   expect(publish).toHaveBeenCalledTimes(4);
   expect(publish).toHaveBeenLastCalledWith(projectsChanged, "owner");
   const describedPage = await readItemPage(env.DB, "owner", changed.version);
+  expect(described.headers.get(itemsVersionHeader)).toBe(
+    String(describedPage.version),
+  );
   expect(describedPage.changes).toEqual([
-    projectChange(id, "Released", row().updated_at),
+    projectChange(id, "Released", row().updated_at, {
+      ...details,
+      baseBranch: "new-branch",
+      description,
+    }),
   ]);
   expect(
     await listTaskProjects(env.DB, "owner", { query: "", limit: 5, offset: 0 }),
@@ -307,7 +391,9 @@ it("validates projects and persists task associations within the current account
     vi.unstubAllGlobals();
   }
   const pilot = cookies(await signIn(pilotPassword, pilotEmail));
-  expect(await (await send(taskProjectsApi, "GET", pilot)).json()).toEqual([]);
+  const otherProjects = await send(taskProjectsApi, "GET", pilot);
+  expect(otherProjects.headers.get(itemsVersionHeader)).toBe("0");
+  expect(await otherProjects.json()).toEqual([]);
   expect(
     (
       await send(taskProjectsApi, "PUT", pilot, {

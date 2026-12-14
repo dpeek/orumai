@@ -64,7 +64,7 @@ import { listTaskViews, writeTaskView } from "./task-views-store.ts";
 import { writeSavedView } from "./saved-views-store.ts";
 import {
   createTaskProject,
-  listTaskProjects,
+  readProjectsWithVersion,
   updateTaskProject,
 } from "./task-projects-store.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
@@ -160,7 +160,7 @@ export const tasksRoutes = (
   const attachmentsPath = taskAttachmentsApi(":taskId");
   const tagPath = tagApi(":id");
   const tagsUnavailable = "Tags are unavailable. Try again.";
-  const tagResponse = (
+  const itemResponse = (
     version: number | null,
     response: HttpServerResponse.HttpServerResponse,
   ) =>
@@ -260,17 +260,20 @@ export const tasksRoutes = (
               if (input._tag === "None")
                 return yield* jsonError(400, "Check the project details.");
               const now = yield* Clock.currentTimeMillis;
-              const { project, changed } = yield* Effect.tryPromise(() =>
+              const result = yield* Effect.tryPromise(() =>
                 method === "POST"
                   ? createTaskProject(db, account, input.value, now)
                   : updateTaskProject(db, account, input.value),
               );
-              if (!project)
+              if (!result.project)
                 return yield* method === "POST"
                   ? jsonError(409, "Project ID is already in use.")
                   : jsonError(404, "Project not found.");
-              if (changed) notifyItemChange(account, projectsChanged);
-              return yield* json(project, method === "POST" ? 201 : 200);
+              if (result.changed) notifyItemChange(account, projectsChanged);
+              return itemResponse(
+                result.itemVersion,
+                yield* json(result.project, method === "POST" ? 201 : 200),
+              );
             }),
           ),
         ),
@@ -301,8 +304,8 @@ export const tasksRoutes = (
             );
             return yield* HttpServerResponse.json(page, {
               headers:
-                format === itemsFormat
-                  ? { ...privateHeaders, [itemsFormatHeader]: itemsFormat }
+                format === itemsFormat || format === "4"
+                  ? { ...privateHeaders, [itemsFormatHeader]: format }
                   : privateHeaders,
             });
           }),
@@ -357,9 +360,12 @@ export const tasksRoutes = (
       taskProjectsApi,
       handle(
         authenticated((account) =>
-          Effect.tryPromise(() => listTaskProjects(db, account)).pipe(
-            Effect.flatMap((projects) => json(projects)),
-          ),
+          Effect.gen(function* () {
+            const { projects, itemVersion } = yield* Effect.tryPromise(() =>
+              readProjectsWithVersion(db, account),
+            );
+            return itemResponse(itemVersion, yield* json(projects));
+          }),
         ),
         "Projects are unavailable. Try again.",
       ),
@@ -714,7 +720,7 @@ export const tasksRoutes = (
               );
               if (!created) return yield* jsonError(400, "Enter a tag name.");
               if (created.changed) notifyItemChange(account, tagsChanged);
-              return tagResponse(
+              return itemResponse(
                 created.itemVersion,
                 HttpServerResponse.setHeader(
                   yield* json(created.tag, 200, created.version),
@@ -752,7 +758,10 @@ export const tasksRoutes = (
                 );
               if (!renamed) return yield* jsonError(404, "Tag not found.");
               notifyItemChange(account, tagsChanged);
-              return tagResponse(renamed.itemVersion, yield* json(renamed.tag));
+              return itemResponse(
+                renamed.itemVersion,
+                yield* json(renamed.tag),
+              );
             }),
           ),
         ),
@@ -773,7 +782,7 @@ export const tasksRoutes = (
               );
               if (!removed) return yield* jsonError(404, "Tag not found.");
               notifyItemChange(account, tagsChanged);
-              return tagResponse(
+              return itemResponse(
                 removed.itemVersion,
                 HttpServerResponse.empty({
                   status: 204,

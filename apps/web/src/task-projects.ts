@@ -6,6 +6,12 @@ import { instanceOwnerId } from "./auth-contract.ts";
 import { chatConversationPath } from "./chat-contract.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { refreshItems } from "./item-replica.ts";
+import { projectsFromItems } from "./item-projects.ts";
+import {
+  type ItemIndex,
+  itemVersionOf,
+  itemsFallbackHeader,
+} from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   Project,
@@ -61,9 +67,17 @@ const fieldErrors = {
 export const menu = ItemActionMenu.create<"edit">();
 export const Model = Schema.Struct({
   projects: Schema.NullOr(Projects),
+  // The list, fallback reads and individual edits share the item cursor.
+  itemVersion: Schema.NullOr(Schema.Natural),
+  unversioned: Schema.Boolean,
   load: Schema.NullOr(ItemId),
   loadError: Schema.Boolean,
-  save: Schema.NullOr(ItemId),
+  save: Schema.NullOr(
+    Schema.Struct({
+      request: ItemId,
+      startedAt: Schema.NullOr(Schema.Natural),
+    }),
+  ),
   menus: Schema.Struct({
     sidebar: ItemActionMenu.Model,
     sheet: ItemActionMenu.Model,
@@ -75,6 +89,8 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const initial: Model = {
   projects: null,
+  itemVersion: null,
+  unversioned: false,
   load: null,
   loadError: false,
   save: null,
@@ -91,17 +107,48 @@ export const find = (model: Model, id: string | null) =>
 
 export const Message = defineMessageUnion({
   Load: { refresh: Schema.Boolean },
-  Loaded: { request: ItemId, projects: Schema.NullOr(Projects) },
+  Synced: { version: Schema.Natural, projects: Projects },
+  Loaded: {
+    request: ItemId,
+    projects: Schema.NullOr(Projects),
+    itemVersion: Schema.NullOr(Schema.Natural),
+  },
   OpenedCreate: {},
   OpenedEdit: { id: ItemId },
   ChangedField: { field: Field, value: Schema.String },
   Submitted: {},
-  Saved: { request: ItemId, project: Schema.NullOr(Project) },
+  Saved: {
+    request: ItemId,
+    project: Schema.NullOr(Project),
+    itemVersion: Schema.NullOr(Schema.Natural),
+  },
   SessionExpired: { request: ItemId },
   GotDialog: { message: Dialog.Message },
   GotMenu: { surface: Surface, message: ItemActionMenu.Message },
 });
 export type Message = typeof Message.Type;
+
+export const projectSource = (
+  index: ItemIndex | null,
+  failed: boolean,
+  selectedId: string | null,
+): Message | null => {
+  if (!index && !failed) return null;
+  const projects = projectsFromItems(index);
+  // A bookmarked project can be newer than the last confirmed sidebar.
+  // Check the server before redirecting away from a missing project.
+  if (
+    !index ||
+    failed ||
+    !projects ||
+    (selectedId && !projects.some(({ id }) => id === selectedId))
+  )
+    return Message.Load({ refresh: true });
+  return Message.Synced({ version: index.version, projects });
+};
+
+export const loading = (model: Model) =>
+  !!model.load || (model.projects === null && !model.loadError);
 export const OutMessage = defineMessageUnion({ Saved: {}, SessionExpired: {} });
 type Result = Update.ReturnWithOutMessage<
   Model,
@@ -118,17 +165,23 @@ const Load = Command.define("LoadTaskProjects", {
       const response = await fetch(taskProjectsApi, {
         signal,
         cache: "no-store",
-        headers: { [tasksAccountHeader]: accountId },
+        headers: {
+          [tasksAccountHeader]: accountId,
+          [itemsFallbackHeader]: "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Project list request failed");
       return Message.Loaded({
         request,
+        itemVersion: itemVersionOf(response),
         projects: Schema.decodeUnknownSync(Projects)(await response.json()),
       });
     }).pipe(
-      Effect.orElseSucceed(() => Message.Loaded({ request, projects: null })),
+      Effect.orElseSucceed(() =>
+        Message.Loaded({ request, projects: null, itemVersion: null }),
+      ),
     ),
 });
 const Save = Command.define("SaveTaskProject", {
@@ -152,10 +205,13 @@ const Save = Command.define("SaveTaskProject", {
       refreshItems(accountId);
       return Message.Saved({
         request,
+        itemVersion: itemVersionOf(response),
         project: Schema.decodeUnknownSync(Project)(await response.json()),
       });
     }).pipe(
-      Effect.orElseSucceed(() => Message.Saved({ request, project: null })),
+      Effect.orElseSucceed(() =>
+        Message.Saved({ request, project: null, itemVersion: null }),
+      ),
     ),
 });
 
@@ -192,32 +248,67 @@ const edit = (model: Model, id: string | null): Result => {
   return project && !model.form ? open(model, project) : { model };
 };
 
+const sameProjects = Schema.toEquivalence(Projects);
+const loadProjects = (model: Model, accountId: string): Result => {
+  if (model.load || model.save) return { model };
+  const request = crypto.randomUUID();
+  return {
+    model: { ...model, load: request, loadError: false },
+    commands: [Load({ accountId, request })],
+  };
+};
+
 export const update = (
   model: Model,
   message: Message,
   accountId: string,
 ): Result =>
   Message.match(message, {
-    Load: ({ refresh }) => {
-      if (model.load || model.save || (model.projects && !refresh))
+    Synced: ({ version, projects }) => {
+      if (model.itemVersion !== null && model.itemVersion > version)
         return { model };
-      const request = crypto.randomUUID();
+      // An old Worker can confirm a write without a cursor. A cached list
+      // cannot supersede it until the values agree or a fresh read decides.
+      if (
+        model.unversioned &&
+        model.projects &&
+        !sameProjects(model.projects, projects)
+      )
+        return loadProjects(model, accountId);
       return {
-        model: { ...model, load: request, loadError: false },
-        commands: [Load({ accountId, request })],
+        model: {
+          ...model,
+          projects,
+          itemVersion: version,
+          unversioned: false,
+          load: null,
+          loadError: false,
+        },
       };
     },
-    Loaded: ({ request, projects }) =>
-      model.load === request
-        ? {
-            model: {
-              ...model,
-              projects: projects ?? model.projects,
-              load: null,
-              loadError: projects === null && model.projects === null,
-            },
-          }
-        : { model },
+    Load: ({ refresh }) =>
+      model.projects && !refresh ? { model } : loadProjects(model, accountId),
+    Loaded: ({ request, projects, itemVersion }) => {
+      if (model.load !== request) return { model };
+      const next = {
+        ...model,
+        load: null,
+        loadError: !projects && !model.projects,
+      };
+      if (
+        !projects ||
+        (itemVersion !== null && itemVersion < (model.itemVersion ?? 0))
+      )
+        return { model: next };
+      return {
+        model: {
+          ...next,
+          projects,
+          itemVersion: itemVersion ?? model.itemVersion,
+          unversioned: itemVersion === null,
+        },
+      };
+    },
     OpenedCreate: () =>
       model.projects && !model.form ? open(model) : { model },
     OpenedEdit: ({ id }) => edit(model, id),
@@ -282,15 +373,19 @@ export const update = (
         return { model: { ...model, form: { ...form, errors } } };
       const request = crypto.randomUUID();
       return {
-        model: { ...model, load: null, save: request },
+        model: {
+          ...model,
+          load: null,
+          save: { request, startedAt: model.itemVersion },
+        },
         commands: [
           Save({ accountId, request, project, editing: form.editing }),
         ],
       };
     },
-    Saved: ({ request, project }) => {
+    Saved: ({ request, project, itemVersion }) => {
       const form = model.form;
-      if (model.save !== request || !model.projects) return { model };
+      if (model.save?.request !== request || !model.projects) return { model };
       const next = { ...model, save: null };
       if (!project)
         return {
@@ -302,18 +397,39 @@ export const update = (
             },
           },
         };
-      const projects = find(model, project.id)
-        ? model.projects.map((item) =>
-            item.id === project.id ? project : item,
-          )
-        : [...model.projects, project];
+      const stale =
+        itemVersion === null
+          ? model.save.startedAt !== model.itemVersion
+          : itemVersion < (model.itemVersion ?? 0);
+      const projects = stale
+        ? model.projects
+        : find(model, project.id)
+          ? model.projects.map((item) =>
+              item.id === project.id ? project : item,
+            )
+          : [...model.projects, project];
+      const closed = foldDialog(
+        {
+          ...next,
+          projects,
+          itemVersion: stale
+            ? model.itemVersion
+            : (itemVersion ?? model.itemVersion),
+          unversioned: stale ? model.unversioned : itemVersion === null,
+        },
+        Dialog.Message.RequestedClose(),
+      );
+      if (itemVersion !== null)
+        return { ...closed, outMessage: OutMessage.Saved() };
+      const checked = loadProjects(closed.model, accountId);
       return {
-        ...foldDialog({ ...next, projects }, Dialog.Message.RequestedClose()),
+        ...checked,
+        commands: [...(closed.commands ?? []), ...(checked.commands ?? [])],
         outMessage: OutMessage.Saved(),
       };
     },
     SessionExpired: ({ request }) =>
-      request === model.load || request === model.save
+      request === model.load || request === model.save?.request
         ? { model, outMessage: OutMessage.SessionExpired() }
         : { model },
   });

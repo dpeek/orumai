@@ -4,7 +4,8 @@ import { taskImageSidecar } from "./task-image-sidecar.ts";
 
 export const itemCache = createReplicaCache({
   databaseName: "orumai-item-index",
-  // Replay once to load full details for unchanged tasks.
+  // Project fields are optional on old caches. Keep confirmed data available
+  // offline until the first format 5 replay can replace it atomically.
   cacheVersion: 5,
   schema: ItemIndex,
   mergeEqualVersion: mergeItemCoverage,

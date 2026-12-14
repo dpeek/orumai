@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { FileIndex, filesApi, filesAccountHeader } from "./files-contract.ts";
 import { filesFromItems } from "./item-files.ts";
 import { collectionFallback } from "./item-index-fallback.ts";
-import type { ItemIndex } from "./item-sync-contract.ts";
+import { type ItemIndex, itemsFallbackHeader } from "./item-sync-contract.ts";
 
 // Wait for the shared cache or first download before requesting a fallback.
 // An older worker may serve summary-only items for the whole session.
@@ -18,7 +18,10 @@ export const fileIndexFallback = (accountId: string) =>
       {
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
         cache: "no-store",
-        headers: { [filesAccountHeader]: accountId },
+        headers: {
+          [filesAccountHeader]: accountId,
+          [itemsFallbackHeader]: "1",
+        },
       },
     );
     if (response.status === 401 || response.status === 403)

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { vi } from "vitest";
 import { refreshItems } from "./item-replica.ts";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
+import {
+  itemsAccountHeader,
+  itemsFallbackHeader,
+} from "./item-sync-contract.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import { type TaskView, taskViewsApi } from "./task-views-contract.ts";
 import * as Projects from "./task-projects.ts";
@@ -164,7 +167,9 @@ it("retains confirmed views when the fallback GET fails and accepts a successful
   );
   expect(get).toHaveBeenCalledWith(
     taskViewsApi,
-    expect.objectContaining({ headers: { [itemsAccountHeader]: "owner" } }),
+    expect.objectContaining({
+      headers: { [itemsAccountHeader]: "owner", [itemsFallbackHeader]: "1" },
+    }),
   );
   expect(Tasks.selectedView(failed.model)).toEqual(view);
   expect(failed.model.savedViews.loadError).toBe(false);
@@ -466,7 +471,7 @@ it("checks a project link missing from an old sidebar before redirecting", () =>
     ...open(),
     projects: { ...Projects.initial, projects: [] },
   };
-  const pending = update(
+  const opened = update(
     initial,
     Message.Opened({
       id: null,
@@ -475,6 +480,13 @@ it("checks a project link missing from an old sidebar before redirecting", () =>
       refresh: false,
     }),
   );
+  expect(opened.commands ?? []).toHaveLength(0);
+  const source = Projects.projectSource(
+    { version: 4, projectsComplete: true, items: [], relations: [] },
+    false,
+    project.id,
+  );
+  const pending = update(opened.model, Tasks.toProjectMessage(source!));
   expect(pending.outMessage).toBeUndefined();
   expect(pending.model.projects.load).toBeTruthy();
   const loaded = (projects: readonly (typeof project)[]) =>
@@ -484,6 +496,7 @@ it("checks a project link missing from an old sidebar before redirecting", () =>
         Projects.Message.Loaded({
           request: pending.model.projects.load!,
           projects,
+          itemVersion: 5,
         }),
       ),
     );

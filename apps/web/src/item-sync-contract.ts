@@ -3,13 +3,18 @@ import { StoredFile } from "./files-contract.ts";
 import { ItemEdge } from "./item-relations-contract.ts";
 import { ItemId, ItemSummary, ItemTagIds, Tag } from "./items-contract.ts";
 import { SavedView } from "./saved-views-contract.ts";
+import {
+  ProjectFields,
+  projectDescriptionLimit,
+} from "./task-projects-contract.ts";
 import { Task } from "./tasks-contract.ts";
 
 export const itemChangesApi = "/api/items/changes";
 export const filesVersionHeader = "x-orumai-files-version";
 export const itemsVersionHeader = "x-orumai-items-version";
 export const itemsFormatHeader = "x-orumai-items-format";
-export const itemsFormat = "4";
+export const itemsFormat = "5";
+export const itemsFallbackHeader = "x-orumai-items-fallback";
 export const itemsAccountHeader = "x-orumai-items-account";
 export const itemPageRecords = 256;
 export const itemPageBytes = 192 * 1024;
@@ -52,6 +57,16 @@ export const IndexedTask = Schema.Struct({
 });
 export type IndexedTask = typeof IndexedTask.Type;
 
+// A missing description means a summary-only row. An empty description is
+// valid and must be distinguishable from an incomplete project download.
+export const IndexedProject = Schema.Struct({
+  createdAt: Schema.Int,
+  repositoryUrl: ProjectFields.fields.repositoryUrl,
+  baseBranch: ProjectFields.fields.baseBranch,
+  description: Schema.String.check(Schema.isMaxLength(projectDescriptionLimit)),
+});
+export type IndexedProject = typeof IndexedProject.Type;
+
 // Only account-readable fields belong here.
 export const IndexedItem = Schema.Struct({
   ...ItemSummary.fields,
@@ -60,9 +75,13 @@ export const IndexedItem = Schema.Struct({
   view: Schema.optionalKey(SavedView),
   file: Schema.optionalKey(IndexedFile),
   task: Schema.optionalKey(IndexedTask),
+  project: Schema.optionalKey(IndexedProject),
   savedAt: Schema.optionalKey(Schema.Int),
 }).check(
   Schema.makeFilter((item) => item.kind === "task" || item.task === undefined),
+  Schema.makeFilter(
+    (item) => item.kind === "project" || item.project === undefined,
+  ),
   Schema.makeFilter((item) => item.kind === "file" || item.file === undefined),
   Schema.makeFilter((item) =>
     item.kind === "view"
@@ -79,6 +98,7 @@ export type ItemPair = typeof ItemPair.Type;
 
 export const ItemIndex = Schema.Struct({
   version: Schema.Natural,
+  projectsComplete: Schema.optionalKey(Schema.Boolean),
   linksComplete: Schema.optionalKey(Schema.Boolean),
   tagsComplete: Schema.optionalKey(Schema.Boolean),
   filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
@@ -109,6 +129,10 @@ export const mergeItemCoverage = (
   const links =
     index.linksComplete === false && previous.linksComplete !== false;
   const tags = index.tagsComplete === false && previous.tagsComplete !== false;
+  const projectsComplete =
+    previous.projectsComplete === false
+      ? false
+      : (index.projectsComplete ?? previous.projectsComplete);
   const filesVersion = mergeCollectionVersion(
     previous.filesVersion,
     index.filesVersion,
@@ -120,17 +144,20 @@ export const mergeItemCoverage = (
   if (
     !links &&
     !tags &&
+    previous.projectsComplete === projectsComplete &&
     previous.filesVersion === filesVersion &&
     previous.tasksVersion === tasksVersion
   )
     return previous;
   const backfill =
+    (previous.projectsComplete === undefined && projectsComplete === true) ||
     (previous.filesVersion === undefined && filesVersion != null) ||
     (previous.tasksVersion === undefined && tasksVersion != null);
   return {
     ...previous,
     ...(links ? { linksComplete: false } : {}),
     ...(tags ? { tagsComplete: false } : {}),
+    ...(projectsComplete !== undefined ? { projectsComplete } : {}),
     ...(filesVersion !== undefined ? { filesVersion } : {}),
     ...(tasksVersion !== undefined ? { tasksVersion } : {}),
     ...(backfill ? { items: index.items } : {}),
@@ -160,6 +187,7 @@ export type ItemChange = typeof ItemChange.Type;
 
 export const ItemPage = Schema.Struct({
   version: Schema.Natural,
+  projectsComplete: Schema.optionalKey(Schema.Boolean),
   linksComplete: Schema.optionalKey(Schema.Boolean),
   tagsComplete: Schema.optionalKey(Schema.Boolean),
   filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),

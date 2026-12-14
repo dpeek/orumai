@@ -15,7 +15,7 @@ import {
   itemsFormatHeader,
   itemsVersionHeader,
 } from "../item-sync-contract.ts";
-import { Tag, tagApi, tagsApi } from "../items-contract.ts";
+import { itemTagLimit, Tag, tagApi, tagsApi } from "../items-contract.ts";
 import { taskDescriptionLimit, tasksVersionHeader } from "../tasks-contract.ts";
 import { isRunnerWake, linksChanged } from "../workspace-change-contract.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
@@ -42,10 +42,9 @@ const pageReader =
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
+    const format = new Headers(headers).get(itemsFormatHeader);
     expect(response.headers.get(itemsFormatHeader)).toBe(
-      new Headers(headers).get(itemsFormatHeader) === itemsFormat
-        ? itemsFormat
-        : null,
+      format === itemsFormat || format === "4" ? format : null,
     );
     const bytes = await response.arrayBuffer();
     expect(bytes.byteLength).toBeLessThanOrEqual(itemPageBytes);
@@ -161,6 +160,7 @@ it("backfills only visible keys per account, then discards them on account delet
     version: 0,
     filesVersion: 0,
     tasksVersion: 0,
+    projectsComplete: true,
     more: false,
     linksComplete: true,
     changes: [],
@@ -200,6 +200,7 @@ it("syncs scoped changes while preserving item revisions and existing task count
     version: 0,
     filesVersion: 0,
     tasksVersion: 0,
+    projectsComplete: true,
     more: false,
     linksComplete: true,
     changes: [],
@@ -273,7 +274,9 @@ it("syncs scoped changes while preserving item revisions and existing task count
     { ...pair, linked: true },
   ]);
   expect(await readItemPage(db, "owner", 0)).toEqual(snapshot);
-  const { filesVersion, tasksVersion, ...oldSnapshot } = snapshot;
+  const { filesVersion, tasksVersion, projectsComplete, ...oldSnapshot } =
+    snapshot;
+  expect(projectsComplete).toBe(true);
   expect(filesVersion).toBeNull();
   expect(tasksVersion).toBe(2);
   const v3 = await pageReader(request, {
@@ -320,8 +323,10 @@ it("syncs scoped changes while preserving item revisions and existing task count
   const {
     filesVersion: editedVersion,
     tasksVersion: editedTasks,
+    projectsComplete: editedProjects,
     ...oldEdits
   } = edits;
+  expect(editedProjects).toBe(true);
   expect(editedVersion).toBeNull();
   expect(editedTasks).toBe(3);
   expect(await legacy(snapshot.version)).toEqual({
@@ -469,7 +474,8 @@ it("skips historical catalog keys before paging but lets old tabs remove pre-bac
     id: id(itemPageRecords),
     value: null,
   });
-  const { filesVersion, tasksVersion, ...older } = modern;
+  const { filesVersion, tasksVersion, projectsComplete, ...older } = modern;
+  expect(projectsComplete).toBe(true);
   expect(filesVersion).toBeNull();
   expect(tasksVersion).toBe(0);
   expect(await legacy(first.version)).toEqual(older);
@@ -712,13 +718,113 @@ it("publishes saved link changes from web, CLI, extension and MCP to both replic
   );
 });
 
+it("withholds unverified project details without interrupting the rest of the index", async () => {
+  using sqlite = new Database(":memory:");
+  const { page, db } = await setup(sqlite);
+  sqlite.exec(`
+    INSERT INTO accounts (id, active, security_revision) VALUES ('other',1,'1');
+    INSERT INTO task_projects VALUES
+      ('${id(1)}','owner','Owned','ssh://git@example.net/repo','main',1,'Plan'),
+      ('${id(2)}','other','Private','git@example.net:repo','main',1,'Private notes');
+  `);
+  const valid = await page();
+  expect(valid.projectsComplete).toBe(true);
+  expect(valid.changes).toHaveLength(1);
+  expect((await page(valid.version)).projectsComplete).toBeUndefined();
+  // A summary dropped by the page reader cannot certify an empty project list.
+  sqlite.exec("SAVEPOINT excess_tags");
+  for (let n = 0; n <= itemTagLimit; n++) {
+    sqlite.exec(`
+      INSERT INTO tags VALUES ('owner','${id(10 + n)}','Tag ${n}','tag ${n}');
+      INSERT INTO item_tags VALUES ('owner','${id(1)}','${id(10 + n)}');
+    `);
+  }
+  expect((await page()).projectsComplete).toBe(false);
+  sqlite.exec("ROLLBACK TO excess_tags; RELEASE excess_tags");
+  for (const update of [
+    "UPDATE items SET title = 'Outdated' WHERE account_id='owner'",
+    "UPDATE items SET created_at = 0 WHERE account_id='owner'",
+    "UPDATE task_projects SET repository_url='https://name:secret@example.org/repo' WHERE account_id='owner'",
+    "UPDATE task_projects SET base_branch='branch..name' WHERE account_id='owner'",
+    `UPDATE task_projects SET description=hex(zeroblob(${itemPageBytes})) WHERE account_id='owner'`,
+  ]) {
+    sqlite.exec("SAVEPOINT malformed");
+    sqlite.exec(update);
+    const invalid = await page();
+    expect(invalid.projectsComplete).toBe(false);
+    expect(invalid.changes[0]).not.toHaveProperty("value.project");
+    sqlite.exec("ROLLBACK TO malformed; RELEASE malformed");
+  }
+  sqlite.exec(
+    `INSERT INTO items VALUES ('owner','${id(2)}','project','Unmatched','r',1,1)`,
+  );
+  const extra = await page(valid.version);
+  expect(extra.projectsComplete).toBe(false);
+  expect(extra.changes).toHaveLength(1);
+  expect(extra.changes[0]).not.toHaveProperty("value.project");
+  expect((await readItemPage(db, "other", 0)).projectsComplete).toBe(true);
+  sqlite.exec(`DELETE FROM items WHERE account_id='owner' AND id='${id(2)}'`);
+  expect((await page()).projectsComplete).toBe(true);
+  sqlite.exec(
+    `DELETE FROM item_changes WHERE account_id='owner' AND id='${id(1)}'`,
+  );
+  expect((await page()).projectsComplete).toBe(false);
+  sqlite.exec(
+    `INSERT INTO item_changes(account_id,resource,id,version) VALUES ('owner','item','${id(1)}',100)`,
+  );
+  expect((await page()).projectsComplete).toBe(true);
+  sqlite.exec(`DELETE FROM items WHERE account_id='owner' AND id='${id(1)}'`);
+  expect((await page()).projectsComplete).toBe(false);
+  sqlite.exec("DELETE FROM task_projects WHERE account_id='owner'");
+  const cleared = await page();
+  expect(cleared.projectsComplete).toBe(true);
+  sqlite.exec(
+    "INSERT INTO task_projects VALUES ('old-id','owner','Old','git@example.org:repo','main',1,'Old')",
+  );
+  expect((await page()).projectsComplete).toBe(false);
+  expect(await page(cleared.version)).toMatchObject({
+    projectsComplete: false,
+    changes: [],
+  });
+});
+
+it("bounds mixed task and project pages without losing project descriptions", async () => {
+  using sqlite = new Database(":memory:");
+  const { page } = await setup(sqlite);
+  const description = "界".repeat(8_000);
+  sqlite.exec(
+    `INSERT INTO items VALUES ('owner','${id(1)}','task','Task','${id(11)}',1,1)`,
+  );
+  sqlite.run(
+    "INSERT INTO tasks (account_id,item_id,description) VALUES ('owner',?,?)",
+    [id(1), "界".repeat(taskDescriptionLimit)],
+  );
+  const insert = sqlite.query(
+    "INSERT INTO task_projects VALUES (?,'owner','Project','https://example.net/repo','main',1,?)",
+  );
+  for (let n = 2; n <= 10; n++) insert.run(id(n), description);
+  const first = await page();
+  expect(first.more).toBe(true);
+  expect(first.projectsComplete).toBeUndefined();
+  const last = await page(first.version);
+  expect(last.more).toBe(false);
+  expect(last.projectsComplete).toBe(true);
+  const changes = [...first.changes, ...last.changes];
+  expect(changes).toHaveLength(10);
+  for (const [n, change] of changes.slice(1).entries())
+    expect(change).toMatchObject({
+      id: id(n + 2),
+      value: { project: { description } },
+    });
+});
+
 it("matches the Tasks index including projects, assignments and public run fields", async () => {
   using sqlite = new Database(":memory:");
   const { db, page, request, headers } = await setup(sqlite);
   sqlite.exec(`
     INSERT INTO accounts (id, active, security_revision) VALUES ('other',1,'1');
     INSERT INTO task_projects (id,account_id,name,repository_url,base_branch,created_at)
-      VALUES ('${id(20)}','owner','Plan','private-repository','main',1);
+      VALUES ('${id(20)}','owner','Plan','git@example.org:private-repository','main',1);
     INSERT INTO items VALUES
       ('owner','${id(1)}','task','Release','${id(11)}',1,3),
       ('owner','${id(2)}','task','Review','${id(12)}',2,2),
@@ -739,6 +845,17 @@ it("matches the Tasks index including projects, assignments and public run field
   `);
   const source = await taskIndex(db, "owner");
   const current = await page();
+  expect(current.projectsComplete).toBe(true);
+  expect(current.changes[0]).toMatchObject({
+    value: {
+      project: {
+        createdAt: 1,
+        repositoryUrl: "git@example.org:private-repository",
+        baseBranch: "main",
+        description: "",
+      },
+    },
+  });
   expect(current.tasksVersion).toBe(source.version);
   expect(current.changes.slice(1)).toEqual(
     source.tasks.map(({ id, title, updatedAt, tagIds, ...task }) => ({
@@ -751,6 +868,14 @@ it("matches the Tasks index including projects, assignments and public run field
     headers: { ...headers, [itemsFormatHeader]: itemsFormat },
   });
   expect(await raw.json()).toEqual(current);
+  const v4 = await pageReader(request, {
+    ...headers,
+    [itemsFormatHeader]: "4",
+  })();
+  expect(v4).not.toHaveProperty("projectsComplete");
+  expect(v4.changes[0]).not.toHaveProperty("value.project");
+  expect(v4.changes.slice(1)).toEqual(current.changes.slice(1));
+  expect(v4.tasksVersion).toBe(source.version);
   for (const format of ["2", "3"]) {
     const old = await pageReader(request, {
       ...headers,
@@ -912,7 +1037,8 @@ it("publishes the same account's Files metadata and version only to current clie
   const index = await fileIndex(db, "owner");
   const modern = await page();
   expect(modern.filesVersion).toBe(index.version);
-  const { tasksVersion, ...filesPage } = modern;
+  const { tasksVersion, projectsComplete, ...filesPage } = modern;
+  expect(projectsComplete).toBe(true);
   expect(tasksVersion).toBe(1);
   expect(
     await pageReader(request, { ...headers, [itemsFormatHeader]: "3" })(),

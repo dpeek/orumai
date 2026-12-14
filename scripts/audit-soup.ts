@@ -1,0 +1,219 @@
+import { Database } from "bun:sqlite";
+import {
+  projectProjectionSource,
+  projectsCoverAccount,
+  validProject,
+} from "../apps/web/src/server/item-sync.ts";
+import { validItemId } from "../apps/web/src/server/items-store.ts";
+import { countAudit } from "./audit-counts.ts";
+import { filesAudit } from "./audit-files.ts";
+import { linksAudit } from "./audit-links.ts";
+import { tagsAudit } from "./audit-tags.ts";
+import { tasksAudit } from "./audit-tasks.ts";
+import { openSource } from "./backup/cloudflare.ts";
+import { cloudflareEnvironment } from "./cloudflare-env.ts";
+
+const projectsAudit = countAudit(
+  `WITH owners(account_id) AS (
+    SELECT account_id FROM task_projects
+    UNION SELECT account_id FROM items WHERE kind = 'project'
+  ), projections AS (
+    SELECT i.id IS NULL AS missingItem, c.id IS NULL AS missingKey,
+      ${validItemId("p.id")} AS validId, ${validProject} AS validMetadata
+    ${projectProjectionSource}
+  )
+  SELECT count(*) AS accounts,
+    (SELECT count(*) FROM task_projects) AS projects,
+    (SELECT count(*) FROM items WHERE kind = 'project') AS items,
+    count(*) FILTER (WHERE NOT (${projectsCoverAccount("owners.account_id")})) AS incompleteAccounts,
+    (SELECT count(*) FROM projections WHERE missingItem) AS missingItems,
+    (SELECT count(*) FROM items i WHERE i.kind = 'project' AND NOT EXISTS (
+      SELECT 1 FROM task_projects p WHERE p.account_id = i.account_id AND p.id = i.id
+    )) AS orphanItems,
+    (SELECT count(*) FROM projections WHERE NOT missingItem AND missingKey) AS missingItemKeys,
+    (SELECT count(*) FROM projections WHERE NOT validId) AS legacyIds,
+    (SELECT count(*) FROM projections WHERE NOT missingItem AND NOT validMetadata) AS invalidMetadata
+  FROM owners;`,
+  ["accounts", "projects", "items"],
+  [
+    "incompleteAccounts",
+    "missingItems",
+    "orphanItems",
+    "missingItemKeys",
+    "legacyIds",
+    "invalidMetadata",
+  ],
+);
+
+// Hidden task views migrated from the original table may never have had
+// a published item key. They still need a mirror with the same receipt.
+const viewsAudit = countAudit(
+  `WITH definitions AS (
+    SELECT account_id, item_id, deleted_receipt,
+      CASE WHEN json_valid(definition) THEN definition END AS doc
+    FROM saved_views
+  ), views AS (
+    SELECT *, json_extract(doc, '$.source') AS source FROM definitions
+  )
+  SELECT count(*) AS views,
+    (SELECT count(*) FROM items WHERE kind = 'view') AS items,
+    count(*) FILTER (WHERE v.source = 'tasks') AS taskViews,
+    (SELECT count(*) FROM task_views) AS mirrors,
+    count(*) FILTER (WHERE v.deleted_receipt IS NOT NULL) AS hiddenViews,
+    count(*) FILTER (WHERE i.id IS NULL) AS missingItems,
+    (SELECT count(*) FROM items x WHERE x.kind = 'view' AND NOT EXISTS (
+      SELECT 1 FROM saved_views s WHERE s.account_id = x.account_id AND s.item_id = x.id
+    )) AS orphanItems,
+    count(*) FILTER (WHERE v.deleted_receipt IS NULL AND c.id IS NULL) AS missingItemKeys,
+    count(*) FILTER (WHERE NOT ${validItemId("v.item_id")}) AS legacyIds,
+    count(*) FILTER (WHERE v.source IS NULL OR v.source NOT IN ('tasks','files','search')
+      OR (v.source <> 'tasks' AND v.deleted_receipt IS NOT NULL)
+      OR (i.id IS NOT NULL AND (NOT ${validItemId("i.revision")}
+        OR typeof(i.updated_at) <> 'integer' OR typeof(i.created_at) <> 'integer'))) AS invalidMetadata,
+    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NULL) AS missingMirrors,
+    (SELECT count(*) FROM task_views m WHERE NOT EXISTS (
+      SELECT 1 FROM views s WHERE s.account_id = m.account_id AND s.item_id = m.id AND s.source = 'tasks'
+    )) AS orphanMirrors,
+    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NOT NULL AND (
+      t.name IS NOT i.title OR t.created_at IS NOT i.created_at
+      OR t.deleted_receipt IS NOT v.deleted_receipt
+      OR t.sort IS NOT json_extract(v.doc, '$.sort')
+      OR CASE WHEN json_valid(t.filters) THEN json(t.filters) IS NOT json_extract(v.doc,'$.query.filters') ELSE 1 END
+    )) AS mismatchedMirrors
+  FROM views v
+  LEFT JOIN items i ON i.account_id = v.account_id AND i.id = v.item_id AND i.kind = 'view'
+  LEFT JOIN item_changes c ON c.account_id = v.account_id AND c.id = v.item_id
+    AND c.resource = 'item' AND c.second_id = ''
+    AND typeof(c.version) = 'integer' AND c.version BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+  LEFT JOIN task_views t ON t.account_id = v.account_id AND t.id = v.item_id;`,
+  ["views", "items", "taskViews", "mirrors", "hiddenViews"],
+  [
+    "missingItems",
+    "orphanItems",
+    "missingItemKeys",
+    "legacyIds",
+    "invalidMetadata",
+    "missingMirrors",
+    "orphanMirrors",
+    "mismatchedMirrors",
+  ],
+);
+
+const audits = {
+  tasks: tasksAudit,
+  files: filesAudit,
+  tags: tagsAudit,
+  links: linksAudit,
+  projects: projectsAudit,
+  views: viewsAudit,
+};
+
+type Report = {
+  [K in keyof typeof audits]: ReturnType<(typeof audits)[K]["read"]>;
+};
+const groups = Object.entries(audits);
+
+// A single statement gives all six counts the same snapshot, even while
+// writers are active. Only fixed, aggregate columns can leave the database.
+export const soupAuditSql = `SELECT ${groups
+  .flatMap(([name, audit]) =>
+    audit.fields.map((key) => `${name}.${key} AS ${name}_${key}`),
+  )
+  .join(",\n  ")}
+FROM ${groups.map(([name, audit]) => `(${audit.sql.replace(/;$/, "")}) AS ${name}`).join("\nCROSS JOIN ")};`;
+
+const counts = (row: unknown) => {
+  if (!row || typeof row !== "object")
+    throw new Error("Missing aggregate counts.");
+  return Object.fromEntries(
+    groups.map(([name, audit]) => [
+      name,
+      Object.fromEntries(
+        audit.fields.map((key) => {
+          const value = (row as Record<string, unknown>)[name + "_" + key];
+          if (
+            typeof value !== "number" ||
+            !Number.isSafeInteger(value) ||
+            value < 0
+          )
+            throw new Error("Invalid aggregate counts.");
+          return [key, value];
+        }),
+      ),
+    ]),
+  ) as Report;
+};
+
+export const auditSoup = (db: Database) => counts(db.query(soupAuditSql).get());
+export const soupHasGaps = (report: Report) =>
+  report.tags.legacyIds > 0 ||
+  groups.some(([name, audit]) => {
+    const section: Record<string, number> = report[name as keyof Report];
+    return audit.gaps.some((key) => section[key]! > 0);
+  });
+
+const productionCounts = async () => {
+  const { account, database } = await openSource("orumai");
+  const env = await cloudflareEnvironment();
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(database)}/query`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + env.CLOUDFLARE_API_TOKEN,
+        "Content-Type": "application/json",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
+      body: JSON.stringify({ sql: soupAuditSql }),
+    },
+  );
+  if (!response.ok) throw new Error("D1 query failed.");
+  const data = (await response.json()) as {
+    success: boolean;
+    result: { success: boolean; results: unknown[] }[];
+  };
+  if (
+    data.success !== true ||
+    !Array.isArray(data.result) ||
+    data.result.length !== 1 ||
+    data.result[0]?.success !== true ||
+    !Array.isArray(data.result[0].results) ||
+    data.result[0].results.length !== 1
+  )
+    throw new Error("Invalid D1 query result.");
+  return counts(data.result[0].results[0]);
+};
+
+export const runSoupAudit = async (args: readonly string[]) => {
+  const arg = args[0];
+  if (
+    args.length !== 1 ||
+    !arg ||
+    (arg.startsWith("-") && arg !== "--sql" && arg !== "--production")
+  ) {
+    return {
+      code: 2,
+      output: "Pass a migrated SQLite snapshot path, --sql or --production.",
+    };
+  }
+  if (arg === "--sql") return { code: 0, output: soupAuditSql };
+  try {
+    using db =
+      arg === "--production" ? null : new Database(arg, { readonly: true });
+    const report = db ? auditSoup(db) : await productionCounts();
+    return {
+      code: soupHasGaps(report) ? 1 : 0,
+      output: JSON.stringify(report, null, 2),
+    };
+  } catch {
+    return { code: 2, output: "Could not read all Soup audit counts." };
+  }
+};
+
+if (import.meta.main) {
+  const { code, output } = await runSoupAudit(Bun.argv.slice(2));
+  if (code === 2) console.error(output);
+  else console.log(output);
+  process.exitCode = code;
+}

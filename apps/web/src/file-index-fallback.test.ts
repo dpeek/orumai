@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesAccountHeader, filesApi } from "./files-contract.ts";
 import { refreshItems } from "./item-replica.ts";
+import { itemsFallbackHeader } from "./item-sync-contract.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 const empty = { version: 4, items: [], relations: [], filesVersion: 0 };
@@ -38,6 +39,7 @@ it("checks the fallback on the same invalidations, scopes it to the account and 
   ]);
   for (const [, init] of request.mock.calls) {
     expect(new Headers(init.headers).get(filesAccountHeader)).toBe("owner");
+    expect(new Headers(init.headers).get(itemsFallbackHeader)).toBe("1");
     expect(init.cache).toBe("no-store");
   }
   expect(window.clearInterval).toHaveBeenCalledOnce();

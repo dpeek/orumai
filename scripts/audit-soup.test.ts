@@ -1,0 +1,262 @@
+import { expect, it, vi } from "@effect/vitest";
+import { Database } from "bun:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { emptyFilters } from "../apps/web/src/tasks-filters.ts";
+import { auditFiles } from "./audit-files.ts";
+import { auditLinks } from "./audit-links.ts";
+import {
+  auditSoup,
+  runSoupAudit,
+  soupAuditSql,
+  soupHasGaps,
+} from "./audit-soup.ts";
+import { auditTags } from "./audit-tags.ts";
+import { auditTasks } from "./audit-tasks.ts";
+
+const fixture = async (db: Database) => {
+  const root = new URL("../apps/web/drizzle/", import.meta.url).pathname;
+  for (const file of Array.from(
+    new Bun.Glob("*/migration.sql").scanSync(root),
+  ).sort())
+    db.exec(await Bun.file(root + file).text());
+  const project = crypto.randomUUID();
+  const view = crypto.randomUUID();
+  const filters = JSON.stringify(emptyFilters);
+  db.exec(`
+    PRAGMA foreign_keys=ON;
+    INSERT INTO accounts (id,active,security_revision) VALUES ('owner',1,'r'),('other',1,'r');
+    INSERT INTO task_projects VALUES ('${project}','owner','Private project','https://example.org/private','main',1,'Private notes');
+    INSERT INTO items VALUES
+      ('owner','${crypto.randomUUID()}','task','Private task','${crypto.randomUUID()}',1,1),
+      ('owner','${crypto.randomUUID()}','file','Private file','${crypto.randomUUID()}',1,1);
+    INSERT INTO tasks (account_id,item_id,project_id) SELECT account_id,id,'${project}' FROM items WHERE kind='task';
+    INSERT INTO files SELECT account_id,id,'image/png',7,NULL,NULL FROM items WHERE kind='file';
+    INSERT INTO tags VALUES ('owner','${crypto.randomUUID()}','Private tag','private tag');
+    INSERT INTO links VALUES ('${crypto.randomUUID()}','owner','https://private.example.org/',1);
+    INSERT INTO task_views VALUES
+      ('owner','${view}','Private view',1,'${filters}','priority',NULL),
+      ('other','${view}','Private hidden',2,'${filters}','due','${crypto.randomUUID()}');
+  `);
+  return { project, view };
+};
+
+it("reads all six projections in one statement and fails on unpublished keys and pending deliveries", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  const clean = auditSoup(db);
+  expect(clean.tasks).toEqual(auditTasks(db));
+  expect(clean.files).toEqual(auditFiles(db));
+  expect(clean.tags).toEqual(auditTags(db));
+  expect(clean.links).toEqual(auditLinks(db));
+  expect(clean.projects).toMatchObject({ projects: 1, items: 1 });
+  expect(clean.views).toMatchObject({
+    views: 2,
+    taskViews: 2,
+    mirrors: 2,
+    hiddenViews: 1,
+  });
+  expect(soupHasGaps(clean)).toBe(false);
+  expect(JSON.stringify(clean)).not.toContain("Private");
+
+  db.exec(`
+    INSERT INTO task_changes VALUES ('owner',2,1);
+    INSERT INTO file_changes VALUES ('owner',1,0);
+    INSERT INTO link_changes (owner_id,link_id) SELECT owner_id,id FROM links;
+  `);
+  const pending = auditSoup(db);
+  expect(pending.tasks.pendingProjections).toBe(1);
+  expect(pending.files.pendingProjections).toBe(1);
+  expect(pending.links.pendingDeliveries).toBe(1);
+  expect(soupHasGaps(pending)).toBe(true);
+
+  db.exec(`
+    DELETE FROM task_changes;
+    DELETE FROM file_changes;
+    DELETE FROM link_changes;
+    DELETE FROM item_changes WHERE resource='item';
+    PRAGMA query_only=ON;
+  `);
+  const missing = auditSoup(db);
+  for (const key of ["projects", "views", "tasks", "files", "tags"] as const)
+    expect(missing[key].missingItemKeys).toBe(1);
+  expect(missing.links.incompleteAccounts).toBe(1);
+  expect(soupHasGaps(missing)).toBe(true);
+});
+
+it("compares project and mirror records within the same account even when global counts balance", async () => {
+  using db = new Database(":memory:");
+  const { project, view } = await fixture(db);
+  // Simulate an interrupted rollout with a missing and an orphaned mirror.
+  db.exec(`
+    DELETE FROM items WHERE id='${project}';
+    INSERT INTO items VALUES ('other','${project}','project','Private project','${crypto.randomUUID()}',1,1);
+    DROP TRIGGER legacy_task_views_delete;
+    DROP TRIGGER legacy_task_views_insert;
+    DROP TRIGGER legacy_task_views_update;
+    DELETE FROM task_views WHERE account_id='owner';
+    INSERT INTO task_views VALUES ('owner','${crypto.randomUUID()}','Private view',1,'{}','due',NULL);
+    UPDATE task_views SET deleted_receipt = NULL WHERE id='${view}';
+    PRAGMA query_only=ON;
+  `);
+  const report = auditSoup(db);
+  expect(report.projects).toMatchObject({
+    projects: 1,
+    items: 1,
+    incompleteAccounts: 2,
+    missingItems: 1,
+    orphanItems: 1,
+  });
+  expect(report.views).toMatchObject({
+    taskViews: 2,
+    mirrors: 2,
+    missingMirrors: 1,
+    orphanMirrors: 1,
+    mismatchedMirrors: 1,
+  });
+  expect(soupHasGaps(report)).toBe(true);
+});
+
+it("flags omitted legacy tags and item keys unreachable from a fresh cursor", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  db.exec("INSERT INTO tags VALUES ('owner','legacy','Old','old')");
+  const legacy = auditSoup(db);
+  expect(legacy.tags.legacyIds).toBe(1);
+  expect(soupHasGaps(legacy)).toBe(true);
+  db.exec(`
+    DELETE FROM tags WHERE id='legacy';
+    UPDATE item_changes SET version=0 WHERE id IN (SELECT id FROM links);
+    UPDATE item_changes SET version=-1 WHERE resource='item' AND id IN (SELECT id FROM tags);
+    PRAGMA query_only=ON;
+  `);
+  const report = auditSoup(db);
+  expect(report.links.incompleteAccounts).toBe(1);
+  expect(report.tags.missingItemKeys).toBe(1);
+  expect(soupHasGaps(report)).toBe(true);
+});
+
+it("detects project metadata drift and malformed view JSON without returning record contents", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  db.exec(`
+    UPDATE items SET title = 'Stale' WHERE kind='project';
+    DROP TRIGGER legacy_task_views_update;
+    DROP TRIGGER saved_views_legacy_update;
+    UPDATE task_views SET filters='Private invalid JSON' WHERE account_id='owner';
+    UPDATE saved_views SET definition='Private invalid JSON' WHERE account_id='other';
+    PRAGMA query_only=ON;
+  `);
+  const report = auditSoup(db);
+  expect(report.projects.invalidMetadata).toBe(1);
+  expect(report.views.invalidMetadata).toBe(1);
+  expect(report.views.mismatchedMirrors).toBe(1);
+  expect(soupHasGaps(report)).toBe(true);
+  expect(JSON.stringify(report)).not.toContain("Private");
+});
+
+it("opens snapshots read-only and prints the same fixed statement for D1", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "soup-audit-"));
+  const path = join(directory, "private.sqlite");
+  try {
+    const missing = await runSoupAudit([path]);
+    expect(missing.code).toBe(2);
+    expect(missing.output).not.toContain(path);
+    expect(await Bun.file(path).exists()).toBe(false);
+    using db = new Database(path);
+    await fixture(db);
+    const before = Bun.hash(await Bun.file(path).bytes());
+    const report = await runSoupAudit([path]);
+    expect(report.code).toBe(0);
+    expect(JSON.parse(report.output)).toEqual(auditSoup(db));
+    expect(Bun.hash(await Bun.file(path).bytes())).toBe(before);
+    db.exec("INSERT INTO task_changes VALUES ('owner',1,0)");
+    expect((await runSoupAudit([path])).code).toBe(1);
+    expect(await runSoupAudit(["--sql"])).toEqual({
+      code: 0,
+      output: soupAuditSql,
+    });
+    expect(new TextEncoder().encode(soupAuditSql).length).toBeLessThan(100_000);
+    expect(soupAuditSql).toMatch(/^SELECT [^;]+;$/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("only sends the built-in aggregate query and suppresses raw D1 responses and credentials", async () => {
+  using db = new Database(":memory:");
+  await fixture(db);
+  const directory = await mkdtemp(join(tmpdir(), "soup-audit-auth-"));
+  const row = db.query(soupAuditSql).get()!;
+  let data: unknown = {
+    success: true,
+    result: [{ success: true, results: [{ ...row, extra: "private body" }] }],
+  };
+  const requests: Request[] = [];
+  vi.stubEnv("ALCHEMY_HOME", directory);
+  vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "fixture");
+  vi.stubEnv("CLOUDFLARE_API_TOKEN", "fixture-secret");
+  vi.stubEnv("CLOUDFLARE_AUTH_PROFILE", "");
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    requests.push(new Request(url, init));
+    if (url.endsWith("/settings"))
+      return Response.json({
+        success: true,
+        result: {
+          bindings: [
+            { name: "DB", type: "d1", id: "fixture-db" },
+            ...[
+              "INBOX_MESSAGES",
+              "SENT_MESSAGES",
+              "PROFILE_PHOTOS",
+              "VAULT_FILES",
+            ].map((name) => ({ name, type: "r2_bucket", bucket_name: name })),
+          ],
+        },
+      });
+    return Response.json(data);
+  });
+  try {
+    for (const args of [
+      [],
+      ["--production", "arg"],
+      ["--sql", "--production"],
+      ["--production=arg"],
+    ])
+      expect((await runSoupAudit(args)).code).toBe(2);
+    expect(requests).toHaveLength(0);
+    const result = await runSoupAudit(["--production"]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.output)).toEqual(auditSoup(db));
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.url).toMatch(/\/workers\/scripts\/orumai\/settings$/);
+    const request = requests[1]!;
+    expect(request.method).toBe("POST");
+    expect(request.url).toMatch(
+      /\/accounts\/fixture\/d1\/database\/fixture-db\/query$/,
+    );
+    expect(request.redirect).toBe("error");
+    expect(await request.json()).toEqual({ sql: soupAuditSql });
+    for (const invalid of [
+      { success: false, errors: ["private failure"] },
+      {
+        success: true,
+        result: [
+          { success: true, results: [{ ...row, tasks_tasks: "private data" }] },
+        ],
+      },
+      { success: true, result: [{ success: false, results: [row] }] },
+      { success: true, result: [{ success: true, results: [row, row] }] },
+    ]) {
+      data = invalid;
+      const failure = await runSoupAudit(["--production"]);
+      expect(failure.code).toBe(2);
+      expect(failure.output).not.toMatch(/private|fixture-secret/);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

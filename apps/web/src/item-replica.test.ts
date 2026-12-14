@@ -703,6 +703,7 @@ it("replays a pre-Tasks cache and commits the Tasks version only after all pages
 it("discards a download that switches formats between pages, then retries from the confirmed cursor", async () => {
   const first = {
     version: 3,
+    projectsComplete: true,
     items: [],
     relations: [],
     tasksVersion: 0,
@@ -714,6 +715,7 @@ it("discards a download that switches formats between pages, then retries from t
       {
         version: 5,
         more: false,
+        projectsComplete: true,
         filesVersion: 1,
         tasksVersion: 1,
         changes,
@@ -738,6 +740,7 @@ it("discards a download that switches formats between pages, then retries from t
   expect(await itemCache.read("owner")).toEqual(first);
   const next = {
     version: 5,
+    projectsComplete: true,
     items: [taskWithDetails, indexedFile],
     relations: [],
     tasksVersion: 1,
@@ -757,7 +760,7 @@ it("recognizes an upgraded worker on an idle account with no collection counters
   await itemCache.write("owner", first, new AbortController().signal);
   const headers = { [itemsFormatHeader]: itemsFormat };
   const idle = { version: 3, more: false, changes: [] };
-  const counters = { tasksVersion: 0, filesVersion: 0 };
+  const counters = { tasksVersion: 0, filesVersion: 0, projectsComplete: true };
   const request = vi
     .fn()
     .mockResolvedValueOnce(Response.json(idle, { headers }))
@@ -863,4 +866,97 @@ it("keeps a Tasks coverage gap on idle polls and only recovers on a changed snap
     idle,
     { ...gap, version: 4, tasksVersion: 6 },
   ]);
+});
+
+it("restores the previous cache offline and replays project details once the worker upgrades", async () => {
+  const summary = { ...task, kind: "project" as const, tagIds: [] };
+  const project = {
+    ...summary,
+    project: {
+      createdAt: 1,
+      repositoryUrl: "https://example.com/work/launch",
+      baseBranch: "main",
+      description: "Launch",
+    },
+  };
+  const before = {
+    version: 12,
+    items: [summary, indexedFile],
+    relations: [],
+    tasksVersion: 3,
+    filesVersion: 2,
+  };
+  await itemCache.write("owner", before, new AbortController().signal);
+  const headers = { [itemsFormatHeader]: itemsFormat };
+  const idle = { version: 12, more: false, changes: [] };
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json(idle, { headers }))
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          ...idle,
+          projectsComplete: true,
+          tasksVersion: 3,
+          filesVersion: 2,
+          changes: [project, indexedFile].map((value) => ({
+            kind: "item",
+            id: value.id,
+            value,
+          })),
+        },
+        { headers },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ ...idle, tasksVersion: 4 }, { headers }),
+    );
+  vi.stubGlobal("fetch", request);
+  expect(await download(2)).toEqual([before, "unavailable"]);
+  const after = {
+    ...before,
+    projectsComplete: true,
+    items: [project, indexedFile],
+  };
+  expect(await download(2)).toEqual([before, after]);
+  expect(await itemCache.read("owner")).toEqual(after);
+  expect(await download(2)).toEqual([after, { ...after, tasksVersion: 4 }]);
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    path(12),
+    path(12),
+    path(0),
+    path(12),
+  ]);
+});
+
+it("holds a project coverage gap until a later cursor confirms a complete list", async () => {
+  const before = {
+    version: 3,
+    items: [],
+    relations: [],
+    projectsComplete: true,
+  };
+  const gap = { ...before, projectsComplete: false };
+  await itemCache.write("owner", before, new AbortController().signal);
+  const idle = { version: 3, more: false, changes: [] };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ ...idle, projectsComplete: false }))
+    .mockResolvedValueOnce(
+      Response.json({ ...idle, projectsComplete: true, linksComplete: false }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...idle,
+        version: 4,
+        projectsComplete: true,
+        changes: [{ kind: "item", id: task.id, value: null }],
+      }),
+    );
+  vi.stubGlobal("fetch", request);
+  expect(await download(2)).toEqual([before, gap]);
+  const second = { ...gap, linksComplete: false };
+  expect(await download(2)).toEqual([gap, second]);
+  expect(await download(2)).toEqual([second, { ...before, version: 4 }]);
 });

@@ -451,7 +451,10 @@ const taskList = (
     usesRelationships && model.dependencyEdges === null;
   const loading =
     (waitingForRelationships && !viewInputs.itemSyncFailed) ||
-    (waitingForView && (loadingViews(model) || model.projects.load)) ||
+    (waitingForView &&
+      (model.projectId
+        ? Projects.loading(model.projects)
+        : loadingViews(model))) ||
     (!model.index && !model.error);
   const canClear = project
     ? taskFilterCount(model.filters) > 0
@@ -520,7 +523,8 @@ const taskList = (
     ],
     [results],
   );
-  const unavailable = model.projectId && !project && !model.projects.load;
+  const unavailable =
+    model.projectId && !project && !Projects.loading(model.projects);
   return h.section(
     [
       h.Class("workspace-list task-list"),
@@ -1286,7 +1290,7 @@ export const view = Submodel.defineView(function tasksView(
           feedback: [
             ...(split ? [] : editStatus),
             visuallyHiddenStatus(
-              model.projectId && model.projects.load
+              model.projectId && Projects.loading(model.projects)
                 ? "Loading project…"
                 : model.viewId && loadingViews(model)
                   ? "Loading saved view…"

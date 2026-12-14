@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
 import {
   taskProjectionSource,
   tasksCoverAccount,
   validTask,
 } from "../apps/web/src/server/item-sync.ts";
 import { validItemId } from "../apps/web/src/server/items-store.ts";
+import { countAudit } from "./audit-counts.ts";
 
 // Count live leases at audit time. A pending legacy delivery may remain even
 // after the last task has been deleted. An absent counter means version 0.
@@ -38,40 +38,20 @@ SELECT count(*) AS accounts,
   count(*) FILTER (WHERE tc.projected_version < tc.version) AS pendingProjections
 FROM owners LEFT JOIN task_changes tc ON tc.account_id = owners.account_id;`;
 
-type Report = {
-  accounts: number;
-  tasks: number;
-  items: number;
-  runs: number;
-  activeRuns: number;
-  incompleteAccounts: number;
-  missingItems: number;
-  orphanItems: number;
-  missingItemKeys: number;
-  legacyIds: number;
-  invalidMetadata: number;
-  missingCounters: number;
-  invalidCounters: number;
-  pendingProjections: number;
-};
+export const tasksAudit = countAudit(
+  audit,
+  ["accounts", "tasks", "items", "runs", "activeRuns", "missingCounters"],
+  [
+    "incompleteAccounts",
+    "missingItems",
+    "orphanItems",
+    "missingItemKeys",
+    "legacyIds",
+    "invalidMetadata",
+    "invalidCounters",
+    "pendingProjections",
+  ],
+);
+export const auditTasks = tasksAudit.read;
 
-export const auditTasks = (db: Database) => db.query<Report, []>(audit).get()!;
-
-if (import.meta.main) {
-  const args = Bun.argv.slice(2);
-  if (args.length !== 1)
-    throw new Error("Pass a migrated SQLite snapshot path or --sql.");
-  const file = args[0]!;
-  if (file === "--sql") console.log(audit);
-  else {
-    using db = new Database(file, { readonly: true });
-    const report = auditTasks(db);
-    console.log(JSON.stringify(report, null, 2));
-    if (
-      report.incompleteAccounts ||
-      report.invalidCounters ||
-      report.pendingProjections
-    )
-      process.exitCode = 1;
-  }
-}
+if (import.meta.main) tasksAudit.run();

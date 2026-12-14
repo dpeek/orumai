@@ -20,6 +20,7 @@ import { mapMessage } from "foldkit/mount";
 import {
   ItemIndex,
   itemsAccountHeader,
+  itemsFallbackHeader,
   mergeItemCoverage,
 } from "./item-sync-contract.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
@@ -212,7 +213,10 @@ const LoadTags = Command.define("LoadSearchTags", {
       const response = await fetch(tagsApi, {
         signal,
         cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
+        headers: {
+          [itemsAccountHeader]: accountId,
+          [itemsFallbackHeader]: "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });

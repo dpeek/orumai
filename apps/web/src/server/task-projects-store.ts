@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
 } from "@cloudflare/workers-types";
 import type { Project } from "../task-projects-contract.ts";
+import { itemCursorCondition } from "./item-cursor.ts";
 
 const projectColumns =
   "id, name, repository_url AS repositoryUrl, base_branch AS baseBranch";
@@ -11,6 +12,33 @@ const projectSummary = `SELECT ${projectColumns} ${projectSource}`;
 const projectDetails = `SELECT ${projectColumns}, description ${projectSource}`;
 const projectFromRow = ({ description, ...project }: Project): Project =>
   description ? { ...project, description } : project;
+
+type Receipt = { itemVersion: number };
+// Read the reachable cursor in the same transaction as the project data.
+// A later write must not make this snapshot appear newer than it is.
+const itemVersion = (db: D1Database, account: string) =>
+  db
+    .prepare(
+      `SELECT coalesce((
+    SELECT version FROM item_changes WHERE account_id = ? AND ${itemCursorCondition}
+      ORDER BY version DESC LIMIT 1
+  ), 0) AS itemVersion`,
+    )
+    .bind(account);
+
+export const readProjectsWithVersion = async (
+  db: D1Database,
+  account: string,
+) => {
+  const [read, receipt] = await db.batch<Project | Receipt>([
+    db.prepare(`${projectDetails} ORDER BY created_at, id`).bind(account),
+    itemVersion(db, account),
+  ]);
+  return {
+    projects: (read!.results as Project[]).map(projectFromRow),
+    itemVersion: (receipt!.results[0]! as Receipt).itemVersion,
+  };
+};
 
 export const listTaskProjects = async (
   db: D1Database,
@@ -53,14 +81,17 @@ const writeProject = async (
   id: string,
   statement: D1PreparedStatement,
 ) => {
-  const [write, read] = await db.batch<Project>([
+  const [write, read, receipt] = await db.batch<Project | Receipt>([
     statement,
     db.prepare(`${projectDetails} AND id = ?`).bind(account, id),
+    itemVersion(db, account),
   ]);
-  const project = read!.results[0];
+  const project = read!.results[0] as Project | undefined;
+  if (!project) return { project: null, changed: false };
   return {
-    project: project ? projectFromRow(project) : null,
+    project: projectFromRow(project),
     changed: write!.meta.changes > 0,
+    itemVersion: (receipt!.results[0]! as Receipt).itemVersion,
   };
 };
 

@@ -8,10 +8,17 @@ import {
   itemsFormat,
   type IndexedFile,
   type IndexedItem,
+  type IndexedProject,
   type IndexedTask,
   type ItemChange,
   type ItemPage,
 } from "../item-sync-contract.ts";
+import {
+  Project,
+  baseBranchLimit,
+  projectDescriptionLimit,
+  repositoryUrlLimit,
+} from "../task-projects-contract.ts";
 import { TaskRunOutcome, taskRunPhases } from "../task-run-contract.ts";
 import {
   Task,
@@ -28,26 +35,9 @@ import {
   visibleItem,
 } from "./items-store.ts";
 import { latestRunExpression } from "./tasks-store.ts";
+import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
 
-// Deleted items and hidden views still need tombstones. Other non-visible
-// items (including orphaned links and mail) must not disclose even an ID.
-const visibleEndpoint = (column: "id" | "second_id") => `NOT EXISTS (
-  SELECT 1 FROM items i WHERE i.account_id = item_changes.account_id
-    AND i.id = item_changes.${column} AND i.kind <> 'view' AND NOT ${visibleItem}
-)`;
-
-const visibleKey = `(${validItemId("id")} AND ${visibleEndpoint("id")}
-  AND (second_id = '' OR (${validItemId("second_id")} AND ${visibleEndpoint("second_id")})))`;
-
-// Filter before LIMIT. Write receipts use the same reachable cursor.
-export const itemCursorCondition = `(resource <> 'tag' AND ${visibleKey})`;
-
-// Tags deleted before the item backfill can have only a catalog tombstone.
-// All other catalog events are synthesized from the item row below.
-const legacyCursorCondition = `((resource <> 'tag' OR NOT EXISTS (
-  SELECT 1 FROM item_changes c WHERE c.account_id = item_changes.account_id
-    AND c.resource = 'item' AND c.id = item_changes.id AND c.second_id = ''
-)) AND ${visibleKey})`;
+export { itemCursorCondition };
 
 const tagsComplete = `NOT EXISTS (
   SELECT 1 FROM tags t
@@ -124,6 +114,58 @@ const textWithin = (
   limit: number,
 ) => `(typeof(${column}) = 'text'
   AND length(CAST(${column} AS BLOB)) <= ${limit * 3} AND length(${column}) <= ${limit})`;
+
+// Malformed details can still leave a useful title in the index. If the
+// summary itself cannot fit on the wire, send only the removal for its ID.
+const readableSummary = `(typeof(i.title) = 'text'
+  AND length(CAST(i.title AS BLOB)) * 6 + 4096 <= ${itemPageBytes}
+  AND typeof(i.updated_at) = 'integer'
+  AND NOT EXISTS (
+    SELECT 1 FROM item_tags it WHERE it.account_id = i.account_id AND it.item_id = i.id
+      AND ${validItemId("it.tag_id")} LIMIT 1 OFFSET ${itemTagLimit}
+  ))`;
+
+// Accept both URL and scp-style repository paths. The Project schema also
+// validates the parsed URL and branch before serializing any project data.
+const repositoryPath = `substr(p.repository_url, instr(p.repository_url, '://') + 3)`;
+const repositoryHost = `substr(${repositoryPath}, 1, instr(${repositoryPath}, '/') - 1)`;
+const validRepository = `(${textWithin("p.repository_url", repositoryUrlLimit)}
+  AND p.repository_url NOT GLOB '*[ ?#\\]*'
+  AND CASE WHEN instr(p.repository_url, '://') = 0
+    THEN p.repository_url GLOB '?*:?*' AND p.repository_url NOT GLOB '*:*:*'
+    ELSE (p.repository_url GLOB 'https://?*/?*' OR p.repository_url GLOB 'http://?*/?*'
+      OR p.repository_url GLOB 'ssh://?*/?*' OR p.repository_url GLOB 'git://?*/?*')
+      AND (instr(${repositoryHost}, '@') = 0 OR (p.repository_url GLOB 'ssh://*'
+        AND ${repositoryHost} NOT GLOB '*:*@*'))
+    END)`;
+const validProjectDetails = `(i.title IS p.name AND i.created_at IS p.created_at
+  AND typeof(p.created_at) = 'integer' AND p.created_at BETWEEN -${maxDate} AND ${maxDate}
+  AND ${textWithin("p.name", taskTitleLimit)}
+  AND trim(p.name) = p.name AND p.name <> '' AND ${validRepository}
+  AND ${textWithin("p.base_branch", baseBranchLimit)}
+  AND p.base_branch NOT IN ('','HEAD') AND p.base_branch NOT GLOB '[-./]*'
+  AND p.base_branch NOT GLOB '*[./]' AND p.base_branch NOT GLOB '*[ ~^:?*\\[]*'
+  AND instr(p.base_branch, '..') = 0 AND instr(p.base_branch, '@{') = 0
+  AND instr(p.base_branch, '/.') = 0 AND instr(p.base_branch, '//') = 0
+  AND instr(p.base_branch || '/', '.lock/') = 0
+  AND ${textWithin("p.description", projectDescriptionLimit)})`;
+export const validProject = `(${readableSummary} AND ${validProjectDetails})`;
+export const projectProjectionSource = `FROM task_projects p
+  LEFT JOIN items i ON i.account_id = p.account_id AND i.id = p.id AND i.kind = 'project'
+  LEFT JOIN item_changes c ON c.account_id = p.account_id AND c.resource = 'item'
+    AND c.id = p.id AND c.second_id = ''
+    AND typeof(c.version) = 'integer' AND c.version BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}`;
+export const projectsCoverAccount = (
+  account: "?1" | "owners.account_id",
+) => `NOT EXISTS (
+  SELECT 1 ${projectProjectionSource}
+  WHERE p.account_id = ${account} AND (i.id IS NULL OR c.id IS NULL
+    OR NOT ${validItemId("p.id")} OR NOT ${validProject})
+) AND NOT EXISTS (
+  SELECT 1 FROM items i WHERE i.account_id = ${account} AND i.kind = 'project'
+    AND NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.account_id = i.account_id AND p.id = i.id)
+)`;
+
 const literals = (values: readonly string[]) =>
   values.map((value) => `'${value}'`).join(", ");
 const validTaskRun = `(r.id IS NULL OR (
@@ -137,15 +179,6 @@ const validTaskRun = `(r.id IS NULL OR (
   AND (r.deployment_url IS NULL OR (${textWithin("r.deployment_url", 2048)}
     AND ltrim(r.deployment_url) LIKE 'https:%'))
 ))`;
-// Malformed details can still leave a useful title in the index. If the
-// summary itself cannot fit on the wire, send only the removal for its ID.
-const readableTaskSummary = `(typeof(i.title) = 'text'
-  AND length(CAST(i.title AS BLOB)) * 6 + 4096 <= ${itemPageBytes}
-  AND typeof(i.updated_at) = 'integer'
-  AND NOT EXISTS (
-    SELECT 1 FROM item_tags it WHERE it.account_id = i.account_id AND it.item_id = i.id
-      AND ${validItemId("it.tag_id")} LIMIT 1 OFFSET ${itemTagLimit}
-  ))`;
 const validTaskDetails = `(typeof(i.revision) = 'text' AND ${validItemId("i.revision")}
   AND ${textWithin("i.title", taskTitleLimit)} AND trim(i.title) = i.title AND i.title <> ''
   AND typeof(i.created_at) = 'integer'
@@ -159,7 +192,7 @@ const validTaskDetails = `(typeof(i.revision) = 'text' AND ${validItemId("i.revi
   AND (t.project_id IS NULL OR (typeof(t.project_id) = 'text' AND ${validItemId("t.project_id")}
     AND EXISTS (SELECT 1 FROM task_projects p WHERE p.id = t.project_id AND p.account_id = t.account_id)))
   AND ${validTaskRun})`;
-export const validTask = `(${readableTaskSummary} AND ${validTaskDetails})`;
+export const validTask = `(${readableSummary} AND ${validTaskDetails})`;
 export const taskProjectionSource = `FROM tasks t
   LEFT JOIN items i ON i.account_id = t.account_id AND i.id = t.item_id AND i.kind = 'task'
   LEFT JOIN task_runs r ON r.account_id = t.account_id AND r.task_id = t.item_id
@@ -177,14 +210,21 @@ export const tasksCoverAccount = (
     AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.account_id = i.account_id AND t.item_id = i.id)
 )`;
 
-const taskBodyBytes = [
+const bodyBytes = (columns: readonly string[]) =>
+  columns
+    .map((column) => `coalesce(length(CAST(${column} AS BLOB)),0)`)
+    .join(" + ");
+const projectBodyBytes = bodyBytes([
+  "pr.repository_url",
+  "pr.base_branch",
+  "pr.description",
+]);
+const taskBodyBytes = bodyBytes([
   "t.description",
   "r.summary",
   "r.reason",
   "r.deployment_url",
-]
-  .map((column) => `coalesce(length(CAST(${column} AS BLOB)),0)`)
-  .join(" + ");
+]);
 const taskJoins = `LEFT JOIN tasks t ON p.resource = 'item'
     AND t.account_id = p.account_id AND t.item_id = p.id
   LEFT JOIN task_runs r ON r.account_id = t.account_id AND r.task_id = t.item_id`;
@@ -194,13 +234,14 @@ const taskColumn = `CASE WHEN t.item_id IS NOT NULL AND ${validTaskDetails} THEN
   'assignee', t.assignee, 'projectId', t.project_id, 'latestRun', json(${latestRunExpression})
 ) END AS task`;
 
-const excludedItem = (kind: "file" | "link" | "task") => `EXISTS (
+const excludedItem = (kind: "file" | "link" | "task" | "project") => `EXISTS (
   SELECT 1 FROM item_changes c JOIN items i ON i.account_id = c.account_id AND i.id = c.id
   WHERE c.account_id = ?1 AND c.version > ?2 AND c.resource = 'item' AND i.kind = '${kind}'
 )`;
 
 type Status = {
   linksComplete: number | null;
+  projectsComplete?: number | null;
   tagsComplete: number | null;
   filesComplete?: number | null;
   filesVersion?: number | null;
@@ -231,6 +272,9 @@ type Row = {
   createdAt: number;
   revision: string;
   task?: string | null;
+  repositoryUrl?: string | null;
+  baseBranch: string;
+  description: string;
   deferred: number;
   mediaType?: string | null;
   size: number;
@@ -250,6 +294,7 @@ const catalogChange = ({ id, name }: Row): ItemChange => ({
 });
 
 const isTask = Schema.is(Task);
+const isProject = Schema.is(Project);
 
 const changeFor = (row: Row): ItemChange => {
   const { resource: kind, id, secondId, title, updatedAt } = row;
@@ -296,6 +341,15 @@ const changeFor = (row: Row): ItemChange => {
         row.kind === "task" && row.task
           ? (JSON.parse(row.task) as IndexedTask)
           : undefined;
+      const project: IndexedProject | undefined =
+        row.kind === "project" && row.repositoryUrl != null
+          ? {
+              createdAt: row.createdAt,
+              repositoryUrl: row.repositoryUrl,
+              baseBranch: row.baseBranch,
+              description: row.description,
+            }
+          : undefined;
       return {
         kind,
         id,
@@ -304,6 +358,9 @@ const changeFor = (row: Row): ItemChange => {
           kind: row.kind,
           title,
           updatedAt,
+          ...(project && isProject({ id, name: title, ...project })
+            ? { project }
+            : {}),
           ...(task && isTask({ id, title, updatedAt, tagIds, ...task })
             ? { task }
             : {}),
@@ -336,6 +393,7 @@ const envelopeBytes = encoder.encode(
     version: Number.MAX_SAFE_INTEGER,
     more: false,
     linksComplete: false,
+    projectsComplete: false,
     tagsComplete: false,
     filesVersion: Number.MAX_SAFE_INTEGER,
     tasksVersion: Number.MAX_SAFE_INTEGER,
@@ -349,12 +407,13 @@ export const readItemPage = async (
   after: number,
   format: string = itemsFormat,
 ): Promise<ItemPage> => {
-  const taskMetadata = format === itemsFormat;
+  const projectMetadata = format === itemsFormat;
+  const taskMetadata = projectMetadata || format === "4";
   const fileMetadata = taskMetadata || format === "3";
   const legacyTags = !fileMetadata && format !== "2";
   // Resolve keys and values in the same read. A subsequent write moves its
   // key past the cursor, even if this page already included its old value.
-  // Bound view definitions, task descriptions and run text together before
+  // Bound view definitions, project and task descriptions and run text before
   // transferring them from D1. Check the exact encoded bytes again below.
   // The one-row status CTE checks parity in this same snapshot. Skip the
   // account scan on intermediate pages and idle polls. If the only change
@@ -367,11 +426,18 @@ export const readItemPage = async (
          ORDER BY version LIMIT ?3
        ), measured AS (
          SELECT p.*, sum(coalesce(length(CAST(v.definition AS BLOB)), 0)
+           ${projectMetadata ? `+ min(?4, ${projectBodyBytes})` : ""}
            ${taskMetadata ? `+ min(?4, ${taskBodyBytes})` : ""})
            OVER (ORDER BY p.version) AS payloadBytes
          FROM pending p LEFT JOIN saved_views v ON p.resource = 'item'
            AND v.account_id = p.account_id AND v.item_id = p.id AND v.deleted_receipt IS NULL
          ${taskMetadata ? taskJoins : ""}
+         ${
+           projectMetadata
+             ? `LEFT JOIN task_projects pr ON p.resource = 'item'
+           AND pr.account_id = p.account_id AND pr.id = p.id`
+             : ""
+         }
        ), status AS (
          SELECT CASE
            WHEN count(*) = ?3 OR max(payloadBytes) > ?4 THEN NULL
@@ -380,6 +446,16 @@ export const readItemPage = async (
          END AS linksComplete,
          CASE WHEN count(*) < ?3 AND coalesce(max(payloadBytes),0) <= ?4 AND (count(*) > 0 OR ?2 = 0)
            THEN ${tagsComplete} END AS tagsComplete
+         ${
+           projectMetadata
+             ? `,
+         CASE
+           WHEN count(*) = ?3 OR max(payloadBytes) > ?4 THEN NULL
+           WHEN count(*) = 0 AND ?2 > 0 THEN CASE WHEN ${excludedItem("project")} THEN 0 END
+           ELSE ${projectsCoverAccount("?1")}
+         END AS projectsComplete`
+             : ""
+         }
          ${
            fileMetadata
              ? `,
@@ -407,6 +483,7 @@ export const readItemPage = async (
        SELECT s.*, c.version, c.resource, c.id, c.second_id AS secondId, (c.payloadBytes > ?4) AS deferred,
         i.kind, i.title, i.updated_at AS updatedAt, i.created_at AS createdAt,
         i.revision, v.definition, ${itemTagIdsColumn},
+        ${projectMetadata ? `p.repository_url AS repositoryUrl, p.base_branch AS baseBranch, p.description,` : ""}
         ${taskMetadata ? `${taskColumn},` : ""}
         ${
           fileMetadata
@@ -426,7 +503,13 @@ export const readItemPage = async (
        FROM status s LEFT JOIN measured c ON 1
        LEFT JOIN items i ON c.resource = 'item' AND i.account_id = c.account_id
          AND i.id = c.id AND ${visibleItem}
-         ${taskMetadata ? `AND (i.kind <> 'task' OR ${readableTaskSummary})` : ""}
+         ${taskMetadata ? `AND (i.kind NOT IN (${projectMetadata ? "'task','project'" : "'task'"}) OR ${readableSummary})` : ""}
+       ${
+         projectMetadata
+           ? `LEFT JOIN task_projects p ON i.kind = 'project' AND p.account_id = i.account_id
+         AND p.id = i.id AND c.payloadBytes <= ?4 AND ${validProjectDetails}`
+           : ""
+       }
        ${
          taskMetadata
            ? `LEFT JOIN tasks t ON i.kind = 'task' AND t.account_id = i.account_id
@@ -501,6 +584,18 @@ export const readItemPage = async (
     changes,
     ...(!more && status.linksComplete != null
       ? { linksComplete: status.linksComplete === 1 }
+      : {}),
+    ...(!more && status.projectsComplete != null
+      ? {
+          projectsComplete:
+            status.projectsComplete === 1 &&
+            !changes.some(
+              (change) =>
+                change.kind === "item" &&
+                change.value?.kind === "project" &&
+                !change.value.project,
+            ),
+        }
       : {}),
     ...(!more && status.tagsComplete === 0 ? { tagsComplete: false } : {}),
     ...(filesVersion !== undefined ? { filesVersion } : {}),

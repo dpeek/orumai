@@ -1,7 +1,12 @@
 import { expect, it } from "@effect/vitest";
+import { Effect } from "effect";
 import { vi } from "vitest";
 import { initial, Message, tagsFor, update } from "./tag-settings.ts";
-import type { ItemIndex } from "./item-sync-contract.ts";
+import {
+  type ItemIndex,
+  itemsAccountHeader,
+  itemsFallbackHeader,
+} from "./item-sync-contract.ts";
 import { itemTagCatalog } from "./item-tag-catalog.ts";
 
 // Render the shared Foldkit controls in Vitest without compiling StyleX.
@@ -37,6 +42,39 @@ const context = {
   failed: false,
 };
 const requested = Message.Requested();
+
+it("marks only fallback catalog reads and keeps the account header on writes", async () => {
+  const read = update(initial, requested, { ...context, failed: true });
+  const create = update(
+    { ...initial, name: "First" },
+    Message.SubmittedCreate(),
+    context,
+  );
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await Effect.runPromise(read.commands![0]!.effect);
+    await Effect.runPromise(create.commands![0]!.effect);
+    const [, get] = fetch.mock.calls[0]!;
+    const [, post] = fetch.mock.calls[1]!;
+    expect(get.method).toBe("GET");
+    expect(get.headers).toMatchObject({
+      [itemsAccountHeader]: "owner",
+      [itemsFallbackHeader]: "1",
+    });
+    expect(post.method).toBe("POST");
+    expect(post.headers).toMatchObject({
+      [itemsAccountHeader]: "owner",
+      "x-effect-auth-csrf": "1",
+    });
+    expect(new Headers(post.headers).has(itemsFallbackHeader)).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("reads live tag items directly and keeps unsaved text while another tab edits tags", () => {
   const opened = update(initial, requested, context);

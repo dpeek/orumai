@@ -984,12 +984,17 @@ const threadContent = (
 
 type ViewInputs = ScreenSwitcherInputs & {
   accountId: string;
+  projectName: string | null;
   projectSection: () => Html;
   projectDialog: () => Html;
 };
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { accountId, projectSection, projectDialog, screenSwitcher }, h) => {
+  (
+    model,
+    { accountId, projectName, projectSection, projectDialog, screenSwitcher },
+    h,
+  ) => {
     const channel = model.channels?.find(({ id }) => id === model.id);
     const peer =
       model.id === newChatDirectMessage
@@ -997,7 +1002,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
         : model.directMessages?.find(({ id }) => id === model.id)?.peer;
     const title = channel
       ? channel.role === "project"
-        ? channel.name
+        ? (projectName ?? channel.name)
         : `#${channel.name}`
       : peer
         ? peerLabel(peer)

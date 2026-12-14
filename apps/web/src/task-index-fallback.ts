@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { collectionFallback } from "./item-index-fallback.ts";
-import type { ItemIndex } from "./item-sync-contract.ts";
+import { type ItemIndex, itemsFallbackHeader } from "./item-sync-contract.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import type { Tag } from "./items-contract.ts";
 import { TaskPage, tasksPageApi } from "./task-page-contract.ts";
@@ -34,7 +34,10 @@ export const readTaskSnapshot = async (
       const response = await fetch(tasksPageApi + query, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
         cache: "no-store",
-        headers: { [tasksAccountHeader]: accountId },
+        headers: {
+          [tasksAccountHeader]: accountId,
+          [itemsFallbackHeader]: "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return "session-expired";

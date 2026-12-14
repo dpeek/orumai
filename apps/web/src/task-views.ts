@@ -3,7 +3,10 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { refreshItems } from "./item-replica.ts";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
+import {
+  itemsAccountHeader,
+  itemsFallbackHeader,
+} from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { Action, Notification } from "./notifications.ts";
 import { mergeById } from "./replica-records.ts";
@@ -120,7 +123,10 @@ const Load = Command.define("LoadTaskViews", {
       const response = await fetch(taskViewsApi, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
+        headers: {
+          [itemsAccountHeader]: accountId,
+          [itemsFallbackHeader]: "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });

@@ -1415,8 +1415,15 @@ const needsTasks = (model: Model) =>
   model.page === "home" ||
   model.tasks.creation !== null;
 
+const needsProjects = (model: Model) =>
+  model.page === "tasks" ||
+  model.tasks.creation !== null ||
+  model.homeSelection?.source === "tasks" ||
+  (model.page === "chat" && isOwner(model));
+
 const usesItemIndex = (model: Model) =>
   needsTasks(model) ||
+  needsProjects(model) ||
   needsFiles(model) ||
   model.settingsSection === "tags" ||
   model.related !== null ||
@@ -2043,17 +2050,7 @@ const loadPage = (
     return foldSearch(model, Search.Message.Opened());
   if (model.page === "links") return receiveLinks(model);
   const { chatRoute } = model;
-  if (chatRoute)
-    return Update.combine(model, [
-      (next) => foldChat(next, Chat.Message.Opened(chatRoute)),
-      (next) =>
-        isOwner(next)
-          ? foldTasks(
-              next,
-              Tasks.toProjectMessage(Projects.Message.Load({ refresh: true })),
-            )
-          : { model: next },
-    ]);
+  if (chatRoute) return foldChat(model, Chat.Message.Opened(chatRoute));
   if (model.calendarRoute)
     return foldCalendar(
       model,
@@ -2993,18 +2990,6 @@ const update = (
             ? receiveLinks(next)
             : { model: next },
         (current) =>
-          source === "projects" &&
-          (current.page === "tasks" ||
-            current.page === "chat" ||
-            current.tasks.creation)
-            ? foldTasks(
-                current,
-                Tasks.toProjectMessage(
-                  Projects.Message.Load({ refresh: true }),
-                ),
-              )
-            : { model: current },
-        (current) =>
           current.related && !current.related.load && current.itemSyncFailed
             ? foldRelated(current, Related.Message.Refresh())
             : { model: current },
@@ -3907,6 +3892,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         model: model.chat,
                         viewInputs: {
                           accountId: model.account?.id ?? "",
+                          projectName: isOwner(model)
+                            ? (Projects.find(
+                                model.tasks.projects,
+                                model.chat.id,
+                              )?.name ?? null)
+                            : null,
                           screenSwitcher,
                           projectSection: () =>
                             isOwner(model)
@@ -4384,9 +4375,35 @@ const selectMembers: Update.Step<Model, Message> = (model) => {
   return { model };
 };
 
+// The sidebar, project links, chat and task creation all use the same
+// collection. Recheck HTTP only when that collection is unavailable.
+const selectProjects =
+  (previous: Model, message: Message): Update.Step<Model, Message> =>
+  (model) => {
+    if (!needsProjects(model) || !model.account) return { model };
+    const refresh =
+      (message._tag === "ItemViewsRefreshRequested" &&
+        (!message.source || message.source === "projects")) ||
+      (previous.tasks.projects.save !== null && !model.tasks.projects.save);
+    const changed =
+      !needsProjects(previous) ||
+      previous.search.itemIndex !== model.search.itemIndex ||
+      previous.itemSyncFailed !== model.itemSyncFailed ||
+      previous.taskRoute?.projectId !== model.taskRoute?.projectId;
+    if (!changed && !refresh) return { model };
+    const update = Projects.projectSource(
+      model.search.itemIndex,
+      model.itemSyncFailed,
+      model.taskRoute?.projectId ?? null,
+    );
+    if (!update || (!changed && update._tag !== "Load")) return { model };
+    return foldTasks(model, Tasks.toProjectMessage(update));
+  };
+
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
+    selectProjects(model, message),
     selectRelated,
     selectDependencies,
     selectMembers,

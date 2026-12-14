@@ -6,6 +6,7 @@ import * as CollectionView from "./collection-view.ts";
 import { itemLink } from "./item-detail.ts";
 import {
   itemsAccountHeader,
+  itemsFallbackHeader,
   type IndexedItem,
   type ItemIndex,
 } from "./item-sync-contract.ts";
@@ -176,6 +177,9 @@ it("scopes a cold relation query to items and keeps mail isolated when switching
   vi.stubGlobal("fetch", fetchSearch);
   try {
     const loaded = await Effect.runPromise(selected.commands![0]!.effect);
+    expect(fetchSearch.mock.lastCall![1].headers).toEqual({
+      [itemsAccountHeader]: "owner",
+    });
     const params = new URL(
       fetchSearch.mock.lastCall![0],
       "https://example.test",
@@ -395,12 +399,25 @@ it("changes layout and grouping locally, invalidating only requests with a diffe
   expect(Search.init("other").collectionView).toEqual(CollectionView.initial);
 });
 
-it("lets the index supply tags unless a cold search needs the filter first", () => {
+it("lets the index supply tags unless a cold search needs the filter first", async () => {
   const opened = Search.update(Search.init("owner"), Search.Message.Opened());
   expect(opened.commands ?? []).toEqual([]);
   const openTags = Search.Message.ChangedTagPicker({ open: true });
   const cold = Search.update(opened.model, openTags);
   expect(cold.model.tagsRequest).toBeTruthy();
+  const fetchTags = vi.fn(async () => Response.json([]));
+  vi.stubGlobal("fetch", fetchTags);
+  try {
+    await Effect.runPromise(cold.commands![0]!.effect);
+    expect(fetchTags).toHaveBeenCalledWith(
+      "/api/tags",
+      expect.objectContaining({
+        headers: { [itemsAccountHeader]: "owner", [itemsFallbackHeader]: "1" },
+      }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
   const warm = Search.receiveItemIndex(opened.model, index, true);
   expect(Search.update(warm.model, openTags).model.tagsRequest).toBeNull();
 });
