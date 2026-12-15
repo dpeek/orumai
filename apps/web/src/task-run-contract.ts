@@ -82,7 +82,10 @@ export const TaskRunClaimReceipt = Schema.Struct({
   revision: Schema.NullOr(ItemId),
 });
 export const TaskRunUpdate = Schema.Union([
-  Schema.Struct({ phase: Schema.Literal("implementation") }),
+  Schema.Struct({
+    phase: Schema.Literal("implementation"),
+    summary: Schema.optionalKey(TaskRunSummary),
+  }),
   Schema.Struct({ phase: Schema.Literal("waiting-to-publish") }),
   Schema.Struct({
     phase: Schema.Literal("checks"),

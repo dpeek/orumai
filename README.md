@@ -977,6 +977,189 @@ Install Chrome Headless Shell for your platform from [Chrome for Testing](https:
 
 The Codex sandbox allows writes to the runner account's Bun package cache, resolved with `bun pm cache`. Runner commands can reach localhost, the npm registry at `registry.npmjs.org`, and Node.js downloads at `nodejs.org`. Agents can use `bun add` and leave the updated manifest and lockfile for the runner's frozen-lockfile check.
 
+### On-demand local previews
+
+From a trusted checkout with dependencies installed, run
+
+```sh
+oru runner preview orumai=.
+```
+
+From the Orumai repository root, `bun run tasks:runner preview orumai=.`
+also works without the global CLI.
+
+Open [orumai.localhost:18374](http://orumai.localhost:18374/app/tasks) in Chrome.
+The first visit starts the checkout's `orumai:session` in the runner's Codex
+sandbox. Slow navigations show a waiting page that reloads the requested
+URL when the server is ready. Other tabs share the same server, including
+uncommitted edits and WebSocket updates. The proxy listens on 127.0.0.1
+and requires no Orumai runner login, DNS setup or tunnel.
+
+Register multiple checkouts by giving each one a distinct lowercase DNS label.
+For example, with two prepared projects, run
+
+```sh
+oru runner preview orumai=. pigment=../pigment --port 18080 --idle-seconds 60
+```
+
+#### Preview a Git revision
+
+Register the repository root once, then open a URL in your browser.
+Replace the example branch or commit with one in your project.
+
+| URL | Source |
+| --- | --- |
+| `http://orumai.localhost:18374/app/tasks` | Current working directory, including edits |
+| `http://orumai--main.localhost:18374/app/tasks` | Committed tip of the local main branch |
+| `http://orumai--a6ada76.localhost:18374/` | A local commit by unique prefix or full SHA |
+| `http://orumai.localhost:18374/app/tasks?oru-branch=feature/Sidebar` | Exact branch name, including case and slashes |
+| `http://orumai.localhost:18374/?oru-origin=main` | Current branch tip fetched directly from origin |
+| `http://orumai.localhost:18374/?oru-commit=a6ada76` | Explicit local commit selector |
+
+The hostname form accepts lowercase DNS labels up to 63 characters
+including the project and separator. A suffix of 7–40 hexadecimal digits
+selects a commit. Use `oru-branch` for a branch with a commit-like name.
+Branch lookup tries the local branch, then the locally cached
+`origin/<branch>`. Only `oru-origin` contacts the configured Git remote.
+It accepts a branch name or a full 40-digit commit SHA available from that
+remote. Git credentials must work without prompting. Query selectors
+redirect to a dedicated hostname, preserving the path and other query
+parameters. Bookmark the original selector URL to reuse it after a proxy restart.
+
+The runner creates a temporary detached checkout for each Git preview,
+runs the revision's optional `orumai:setup` and starts `orumai:session`.
+Both scripts run in the runner sandbox. Only open revisions you trust,
+and use seeded data. The session must report a loopback HTTP origin
+with a port in `env.ORUMAI_SESSION_URL` using the ready message below.
+Reload a branch URL to pick up new commits. When the tip changes, the
+runner replaces that preview and disconnects its existing clients.
+Commit URLs remain pinned. Check the runner output or the
+`X-Oru-Commit` response header for the exact SHA.
+
+After 15 minutes without an active request or WebSocket, the runner stops
+that preview's process group and removes its temporary checkout. The next
+request starts it again. Ctrl+C stops all sessions and removes the logs.
+For startup errors, check `setup.log` or `session.log` in the preview
+hostname's directory under the log path printed at startup, then reload to retry.
+
+#### Authenticated tunnel previews
+
+The dedicated Tunnel for `*.oru.run` forwards to a separate loopback proxy
+on port 18375. Cloudflare Access checks the visitor's identity. Both
+`cloudflared` and the proxy require a signed assertion for this application's
+audience. The proxy checks it before resolving Git refs or starting a session,
+then strips Access credentials before forwarding HTTP and WebSocket requests.
+Keep the local-only proxy on a different port.
+
+Use [orumai.oru.run](https://orumai.oru.run/app/tasks) for the working tree
+and [orumai--main.oru.run](https://orumai--main.oru.run/app/tasks) for local
+main. The same branch, commit and origin selectors work over HTTPS.
+Each preview keeps its own application login. The Mac must be online and
+the runner account logged in. Access to these links lets a reviewer start
+code from the registered repository, so limit the policy to trusted people.
+
+For Orumai, set `"orumaiFixtureLogin": "orumai"` in the gateway's private
+`access.json` to opt the `orumai=.` registration into automatic sign-in.
+Omit the setting to disable it. Every authorized visitor gets a separate
+browser session for the same development owner account in that preview.
+Only enable it on isolated development workspaces.
+
+On a visit to `/`, `/app` or a workspace deep link the gateway checks the
+existing session with `/api/me`. For a missing or expired session it calls
+the local `/api/auth/signIn` endpoint and returns the host-only session
+cookie with the page. Live runs advertise the session's `browser.fixtureLogin`
+flag through their private runner record. Restart an older task runner between
+jobs to pick up this support. Saved revisions use their own session declaration.
+For older project chats without the flag the gateway recognizes only the
+disposable checkout's private `.alchemy/runner.env` fixture. If login fails
+the ordinary sign-in form remains available.
+
+Signing out pauses automatic login for that host for the browser session.
+Use `/app?oru-login=manual` to pause it before testing sign-in, or
+`/app?oru-login=auto` to resume. Switching modes preserves existing app
+sessions and removes the control parameter from the URL.
+
+On the runner Mac, the `run.oru.preview` and `run.oru.tunnel` user LaunchAgents
+start at login and restart on exit. Their plists live in `~/Library/LaunchAgents`.
+The private directory `~/.oru/runner-preview` holds the installed CLI,
+`access.json` (domain, team and Access application audience `aud`),
+the tunnel credential `tunnel.token`, and `preview.log` and `tunnel.log`.
+Keep the token out of the checkout and shell arguments. To inspect the services
+or stop public traffic until the next login, use
+
+```sh
+launchctl print "gui/$(id -u)/run.oru.preview"
+launchctl print "gui/$(id -u)/run.oru.tunnel"
+launchctl bootout "gui/$(id -u)/run.oru.tunnel"
+```
+
+Resume the connector with `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/run.oru.tunnel.plist"`.
+The proxy runs a compiled copy so checkout changes do not replace the running
+gateway. After verifying CLI changes, install a new build from the repo root
+and restart the proxy when existing previews can be interrupted.
+
+```sh
+bun --no-env-file run --filter @orumai/cli build
+install -m 700 apps/cli/dist/oru "$HOME/.oru/runner-preview/oru.new"
+mv "$HOME/.oru/runner-preview/oru.new" "$HOME/.oru/runner-preview/oru"
+launchctl kill SIGTERM "gui/$(id -u)/run.oru.preview"
+```
+
+#### One URL per task run
+
+For repositories with an `orumai:session` HTTP server, add a `repositories`
+mapping to the existing `~/.oru/runner-preview/access.json`. For example,
+`"repositories": {"dpeek/orumai": "orumai"}` connects that GitHub repository
+to the proxy's `orumai=.` registration. Use a unique lowercase project name
+of at most 28 characters. Run the gateway and task runner as the same user.
+Only the Access-protected gateway serves these URLs.
+
+Each task attempt gets `https://orumai--r<run-id-without-hyphens>.oru.run/`.
+The runner gives the agent this URL in `ORUMAI_PREVIEW_URL` and the prompt.
+Use `ORUMAI_SESSION_URL` for local browser checks. To show a specific page
+under **Latest run → Preview**, put its full preview URL on the last line of
+the publish summary. Omit credentials and transient fixture identifiers.
+The runner includes the root URL when no deep link is supplied.
+
+- During implementation the URL connects to the running session, including
+  uncommitted edits and hot reloads. Reviewers share its local fixture state.
+- When the session ends, the same URL starts a fresh environment on demand
+  from the published commit. If the runner publishes a deployment repair
+  during that run, the URL follows the repair. A new task attempt gets a new URL.
+- On a clean stop before publication, the runner saves tracked changes when
+  possible. Untracked files are excluded. An abrupt exit falls back to the
+  latest candidate submitted for verification or the initial checkout.
+
+The runner retains Git objects and run records under
+`~/.oru/runner-preview/runs` independently of disposable checkouts. Deleting
+that directory breaks saved links. Only the source revision persists across
+cold starts. Database contents and browser sessions can change.
+
+#### Editing in project chat
+
+Ask Oru to change the project, then open the preview link in its reply.
+For Orumai, keep [orumai--chat.oru.run](https://orumai--chat.oru.run/) open
+while you iterate. Each saved edit reaches the running dev server through
+its file watcher. An idle preview starts from the latest saved draft.
+Dependency manifest or lockfile changes require a fresh setup. Reload if
+the browser does not reconnect. Use `?oru-branch=chat` to visit a Git
+branch literally named `chat`.
+
+The displayed commit is the draft's base. Chat can read, search, create,
+edit and delete files and review the diff. Edits use exact text matches
+and support UTF-8 files up to 256,000 bytes. The runner records each edit
+on the local `orumai-chat` branch in that session's private checkout.
+It does not push changes, modify your working tree or give chat shell access.
+Only registered projects get an authenticated preview. The preview runs
+the project's setup and dev scripts in a separate sandboxed checkout.
+
+**Stop** preserves edits already saved. **Refresh repository** starts a new
+draft at the current base branch and moves the preview to it. Older checkouts
+remain under `$XDG_STATE_HOME/orumai-task-runner/project-chat/<project-id>/<session-id>/repository`
+(default state directory `~/.local/state`). The first message in a previously
+read-only chat carries over up to 32,000 characters of recent conversation
+text. Previous screenshots must be attached again if needed.
+
 ### Project sessions
 
 Add an optional `orumai:session` script to the project’s published base branch for services the implementation agent needs. The runner runs it in the task sandbox after `orumai:setup`, with a private writable path in `ORUMAI_SESSION_DIR`. Keep the script and its children alive during implementation, write diagnostics to stderr, and print one line of JSON to stdout when service checks pass.

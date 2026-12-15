@@ -19,8 +19,7 @@ const server = Bun.spawn(
   [
     process.execPath,
     "--no-env-file",
-    "run",
-    "dev",
+    "scripts/dev.ts",
     "--stage",
     stage,
     "--port",

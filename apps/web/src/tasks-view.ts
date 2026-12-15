@@ -37,6 +37,7 @@ import { taskDescriptionView } from "./task-description-view.ts";
 import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
+import { previewDetails } from "./task-run-preview.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
 import {
   type Task,
@@ -158,7 +159,7 @@ const runActivity = (
         ? cloudIconPaths
         : circleXIconPaths;
   if (showTooltip) {
-    const description = [runReason(run, now), run.summary]
+    const description = [runReason(run, now), previewDetails(run).summary]
       .filter(Boolean)
       .join(" · ");
     return Tooltip.iconTooltip(
@@ -196,6 +197,7 @@ const latestRunDetails = (
   h: HtmlBuilder<Message>,
 ) => {
   const reason = runReason(run, now);
+  const { summary, previewUrl } = previewDetails(run);
   const resultUrl = run.reviewUrl ?? run.deploymentUrl;
   return detailSection(
     {
@@ -205,8 +207,20 @@ const latestRunDetails = (
           [h.Class("task-latest-run")],
           [
             h.div([h.Role("status")], [runActivity(run, now, h)]),
-            ...(run.summary ? [h.p([], [run.summary])] : []),
+            ...(summary ? [h.p([], [summary])] : []),
             ...(reason ? [h.p([], [reason])] : []),
+            ...(previewUrl
+              ? [
+                  h.a(
+                    [
+                      h.Href(previewUrl),
+                      h.Target("_blank"),
+                      h.Rel("noreferrer"),
+                    ],
+                    ["Preview"],
+                  ),
+                ]
+              : []),
             ...(resultUrl
               ? [
                   h.a(

@@ -18,6 +18,7 @@ import { githubRepository } from "./git.ts";
 import { runProjectChatCodex } from "./project-chat-codex.ts";
 import { projectChatCheckout } from "./project-chat-repository.ts";
 import type { ProjectTarget } from "./project-runner.ts";
+import { previewFor } from "./run-preview.ts";
 import type { QueueConnection } from "./queue.ts";
 
 export function projectChatWorker(
@@ -128,6 +129,18 @@ export function projectChatWorker(
         AbortSignal.any([work, stopped.signal]),
       );
       revision = workspace.revision;
+      let previewUrl: string | undefined;
+      let publishDraft: ((sha: string) => Promise<void>) | undefined;
+      try {
+        const preview = await previewFor(repository, "chat");
+        if (preview) {
+          publishDraft = async (sha) => preview.pin(workspace.checkout, sha);
+          await publishDraft(workspace.draft);
+          previewUrl = preview.url;
+        }
+      } catch (error) {
+        failed(error);
+      }
       const imageUrls = [];
       for (const imageId of claim.imageIds ?? []) {
         const response = await request(
@@ -154,7 +167,7 @@ export function projectChatWorker(
         claim.body === "" && !imageUrls.length
           ? ""
           : await runProjectChatCodex(
-              workspace,
+              { ...workspace, previewUrl, publishDraft },
               { ...claim, imageUrls },
               {
                 signal: work,

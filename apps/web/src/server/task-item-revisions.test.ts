@@ -174,7 +174,11 @@ it("advances the task key on visible run changes but not on lease renewals or pr
     false,
   );
   expect(lease.lease?.runId).toBe(runId);
+  const preview = "https://one--r" + runId.replaceAll("-", "") + ".oru.run/";
+  await change({ phase: "implementation", summary: preview });
+  await change({ phase: "checks" });
   await change({ phase: "implementation" });
+  expect((await read()).latestRun?.summary).toBe(preview);
   await change({ phase: "checks", summary: "First" });
   await change({ phase: "checks", summary: "Second" });
   await change({ phase: "deployment" });

@@ -14,6 +14,7 @@ import {
   type TaskQueue,
 } from "./queue.ts";
 import { gitOrigin, recoverDeployment, runNext } from "./run.ts";
+import { previewHome } from "./run-preview.ts";
 import { remoteBranchMatches } from "./workflow.ts";
 
 export const runnerStateDirectory = join(
@@ -140,6 +141,8 @@ export async function openProjectRunner(
   ) => withTaskQueue({ ...connection, signal }, project, use);
   const privatePaths = [
     ...new Set([
+      previewHome,
+      join(homedir(), ".cloudflared"),
       productionEnvFile(source),
       join(source, ".env"),
       join(source, ".alchemy"),

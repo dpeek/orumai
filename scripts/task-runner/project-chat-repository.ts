@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { GitSha, githubRepository } from "./git.ts";
@@ -16,14 +16,24 @@ const isolatedGitConfig = {
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_OPTIONAL_LOCKS: "0",
 };
-const git = async (args: string[], directory: string, signal: AbortSignal) => {
+const draftBranch = "orumai-chat";
+const git = async (
+  args: string[],
+  directory: string,
+  signal: AbortSignal,
+  index?: string,
+) => {
   const result = await captureCommand(
     ["git", "-c", "core.hooksPath=/dev/null", ...args],
     directory,
     signal,
     args[0] === "fetch"
       ? { ...commandEnv, ...gitEnv }
-      : { ...commandEnv, ...gitEnv, ...isolatedGitConfig },
+      : {
+          ...commandEnv,
+          ...isolatedGitConfig,
+          ...(index && { GIT_INDEX_FILE: index }),
+        },
   );
   signal.throwIfAborted();
   if (result.exitCode !== 0)
@@ -46,8 +56,6 @@ export async function projectChatCheckout(
   const sha = await (async () => {
     if (await marker.exists()) {
       const saved = Schema.decodeUnknownSync(GitSha)(await marker.json());
-      if ((await git(["rev-parse", "HEAD"], checkout, signal)) !== saved)
-        throw new Error("The project chat checkout changed.");
       return saved;
     }
     if (claim.revision || claim.previousSequence !== null)
@@ -85,7 +93,19 @@ export async function projectChatCheckout(
     throw new Error(
       "The inspected revision differs from the saved project chat session.",
     );
+  const draft = Schema.decodeUnknownSync(GitSha)(
+    await git(["rev-parse", "HEAD"], checkout, signal),
+  );
+  if (draft !== sha) {
+    if (
+      (await git(["branch", "--show-current"], checkout, signal)) !==
+        draftBranch ||
+      (await git(["merge-base", sha, draft], checkout, signal)) !== sha
+    )
+      throw new Error("The project chat checkout changed.");
+  }
   return {
+    draft,
     directory: await realpath(directory),
     checkout: await realpath(checkout),
     revision: { branch, commit: sha } satisfies Revision,
@@ -94,7 +114,7 @@ export async function projectChatCheckout(
   };
 }
 
-type Inspection = { checkout: string; revision: Revision };
+type Inspection = { checkout: string; revision: Revision; draft?: string };
 const field = (description: string) => ({ type: "string", description });
 const tool = (
   name: string,
@@ -116,13 +136,13 @@ const pathField = field("Repository-relative path");
 export const repositoryTools = [
   tool(
     "list_files",
-    "List tracked files and directories at the given path in the inspected revision.",
+    "List tracked files and directories at the given path in the current chat draft.",
     { path: pathField },
     [],
   ),
   tool(
     "read_file",
-    "Read a tracked text file at the inspected revision. Use startLine to continue a long file.",
+    "Read a tracked text file in the current chat draft. Use startLine to continue a long file.",
     {
       path: pathField,
       startLine: { type: "integer", minimum: 1 },
@@ -131,12 +151,40 @@ export const repositoryTools = [
   ),
   tool(
     "search_repository",
-    "Find literal, case-sensitive text in tracked files at the inspected revision.",
+    "Find literal, case-sensitive text in tracked files in the current chat draft.",
     {
       text: field("Literal text to find"),
       path: pathField,
     },
     ["text"],
+  ),
+  tool(
+    "edit_file",
+    "Replace one unique, exact occurrence of oldText in a draft text file. Include enough context for a unique match.",
+    {
+      path: pathField,
+      oldText: field("Existing text"),
+      newText: field("Replacement text"),
+    },
+    ["path", "oldText", "newText"],
+  ),
+  tool(
+    "create_file",
+    "Create a new text file in the draft, including any missing parent directories.",
+    { path: pathField, content: field("Full file contents") },
+    ["path", "content"],
+  ),
+  tool(
+    "delete_file",
+    "Delete an existing regular file from the draft.",
+    { path: pathField },
+    ["path"],
+  ),
+  tool(
+    "draft_diff",
+    "Show the draft changes since the pinned base commit, optionally for one path.",
+    { path: pathField },
+    [],
   ),
 ];
 
@@ -206,7 +254,7 @@ const isRelativePath = (value: unknown): value is string =>
       ));
 
 export async function inspectRepository(
-  { checkout, revision }: Inspection,
+  { checkout, revision, draft }: Inspection,
   name: string,
   args: unknown,
   signal: AbortSignal,
@@ -216,7 +264,24 @@ export async function inspectRepository(
   const { path = "", startLine = 1, text } = args as Record<string, unknown>;
   if (!isRelativePath(path))
     throw new Error("Enter a repository-relative path.");
-  const commit = revision.commit;
+  const commit = draft ?? revision.commit;
+  if (name === "draft_diff") {
+    const result = await inspectGit(checkout, signal, [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      revision.commit,
+      commit,
+      "--",
+      ...(path ? [path] : []),
+    ]);
+    if (result.code && !result.truncated)
+      throw new Error("Could not read the draft changes.");
+    return (
+      (result.output || "No changes.") +
+      (result.truncated ? "\nDiff truncated. Narrow the path." : "")
+    );
+  }
   if (name === "read_file") {
     if (
       !path ||
@@ -288,4 +353,133 @@ export async function inspectRepository(
       ? "\nOutput truncated. Narrow the path or search text."
       : "")
   );
+}
+
+type Workspace = Awaited<ReturnType<typeof projectChatCheckout>>;
+
+// Only Git materializes user-selected paths. Build a tree in a temporary
+// index first, so failed edits cannot leave partial files in the checkout.
+export async function projectChatTool(
+  workspace: Workspace,
+  name: string,
+  args: unknown,
+  signal: AbortSignal,
+  publishDraft?: (sha: string) => Promise<void>,
+) {
+  if (!["edit_file", "create_file", "delete_file"].includes(name))
+    return inspectRepository(workspace, name, args, signal);
+  if (!args || typeof args !== "object")
+    throw new Error("Invalid file arguments.");
+  const { path, oldText, newText, content } = args as Record<string, unknown>;
+  if (
+    !isRelativePath(path) ||
+    !path ||
+    path.split("/").some((part) => part.toLowerCase() === ".git")
+  )
+    throw new Error("Enter a repository-relative file path outside .git.");
+  const { checkout, directory, draft } = workspace;
+  const call = (args: string[], index?: string) =>
+    git(args, checkout, signal, index);
+  const entry = await call([
+    "--literal-pathspecs",
+    "ls-tree",
+    draft,
+    "--",
+    path,
+  ]);
+  if (name === "create_file" && entry)
+    throw new Error("The path already exists.");
+  if (name !== "create_file" && !/^100(?:644|755) blob /u.test(entry))
+    throw new Error("Choose an existing regular file.");
+  let value = content;
+  if (name === "edit_file") {
+    if (typeof oldText !== "string" || !oldText || typeof newText !== "string")
+      throw new Error("Provide non-empty oldText and a replacement.");
+    const file = await inspectGit(
+      checkout,
+      signal,
+      ["cat-file", "blob", draft + ":" + path],
+      sourceLimit,
+    );
+    if (file.code || file.truncated || /[\0\uFFFD]/u.test(file.output))
+      throw new Error("Choose a UTF-8 text file under 256 KB.");
+    const offset = file.output.indexOf(oldText);
+    if (offset < 0 || offset !== file.output.lastIndexOf(oldText))
+      throw new Error(
+        "oldText must match exactly once. Read the draft again and provide unique context.",
+      );
+    value =
+      file.output.slice(0, offset) +
+      newText +
+      file.output.slice(offset + oldText.length);
+  }
+  const temporary = await mkdtemp(join(directory, "edit-"));
+  try {
+    const index = join(temporary, "index");
+    await call(["read-tree", draft], index);
+    if (name === "delete_file")
+      await call(["update-index", "--force-remove", "--", path], index);
+    else {
+      if (
+        typeof value !== "string" ||
+        value.includes("\0") ||
+        Buffer.byteLength(value) > sourceLimit
+      )
+        throw new Error("Provide text under 256 KB.");
+      const file = join(temporary, "content");
+      await writeFile(file, value, { mode: 0o600 });
+      const blob = await call([
+        "hash-object",
+        "-w",
+        "--no-filters",
+        "--",
+        file,
+      ]);
+      await call(
+        [
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          entry.slice(0, 6) || "100644",
+          blob,
+          path,
+        ],
+        index,
+      );
+    }
+    const tree = await call(["write-tree"], index);
+    if (tree === (await call(["rev-parse", draft + "^{tree}"])))
+      return "No changes.";
+    const sha = await call([
+      "-c",
+      "user.name=Oru",
+      "-c",
+      "user.email=oru@localhost",
+      "commit-tree",
+      tree,
+      "-p",
+      draft,
+      "-m",
+      "Project chat draft",
+    ]);
+    if ((await call(["rev-parse", "HEAD"])) !== draft)
+      throw new Error("The draft changed. Reload the chat.");
+    signal.throwIfAborted();
+    await git(
+      ["checkout", "--quiet", "-B", draftBranch, sha],
+      checkout,
+      AbortSignal.timeout(10000),
+    );
+    workspace.draft = sha;
+    if (publishDraft) {
+      try {
+        await publishDraft(sha);
+      } catch {
+        return "Saved the draft, but the preview could not be updated. Tell the user.";
+      }
+    }
+    return "Saved " + path + " in the local draft.";
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 }

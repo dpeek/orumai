@@ -1,8 +1,9 @@
 import { defaultServerUrl } from "@orumai/core";
 import { CliTokenSecret } from "@orumai/core/cli-auth";
 import { Console, Effect, Option, Redacted, Schema } from "effect";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { runTaskRunner } from "../../../scripts/task-runner.ts";
+import { runLocalPreviews } from "../../../scripts/task-runner/preview.ts";
 import { configureBrowser } from "../../../scripts/task-runner/settings.ts";
 import { credentialsFor, serverOrigin } from "./credentials.ts";
 import { CliError } from "./errors.ts";
@@ -19,6 +20,42 @@ const runnerEffect = <A>(tryRun: () => Promise<A>) =>
 // Let the runner finish closing workers and releasing its locks on shutdown.
 const run = (options: Parameters<typeof runTaskRunner>[0]) =>
   runnerEffect(() => runTaskRunner(options)).pipe(Effect.uninterruptible);
+
+const preview = Command.make(
+  "preview",
+  {
+    projects: Argument.String("name=directory").pipe(
+      Argument.variadic({ min: 1 }),
+    ),
+    access: Flag.String("access-config").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Serve HTTPS preview hosts through Cloudflare Access using a local JSON config",
+      ),
+    ),
+    port: Flag.Int("port").pipe(
+      Flag.withDefault(18374),
+      Flag.withDescription("Loopback port for all previews (default 18374)"),
+    ),
+    idleSeconds: Flag.Int("idle-seconds").pipe(
+      Flag.withDefault(900),
+      Flag.withDescription(
+        "Stop unused sessions after this many seconds (default 900)",
+      ),
+    ),
+  },
+  ({ access, ...options }) =>
+    runnerEffect(() =>
+      runLocalPreviews({
+        ...options,
+        accessConfig: Option.getOrUndefined(access),
+      }),
+    ).pipe(Effect.uninterruptible),
+).pipe(
+  Command.withDescription(
+    "Serve trusted checkouts at <name>.localhost and Git revisions at <name>--<branch-or-sha>.localhost",
+  ),
+);
 
 export const runner = Command.make(
   "runner",
@@ -105,4 +142,7 @@ export const runner = Command.make(
       token: Redacted.value(credential.token),
     });
   }),
-).pipe(Command.withDescription("Run eligible Orumai tasks across projects"));
+).pipe(
+  Command.withDescription("Run eligible Orumai tasks across projects"),
+  Command.withSubcommands([preview]),
+);

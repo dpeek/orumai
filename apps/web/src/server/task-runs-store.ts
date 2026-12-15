@@ -200,9 +200,7 @@ export const updateTaskRun = async (
       from ?? null,
       alsoFrom ?? null,
       thirdFrom ?? null,
-      update.phase === "checks" || update.phase === "deployment"
-        ? (update.summary ?? null)
-        : null,
+      "summary" in update ? (update.summary ?? null) : null,
       deployment?.deploymentUrl ?? null,
       deployment?.reason ?? null,
     ];
