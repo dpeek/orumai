@@ -173,6 +173,8 @@ export const control = <ParentMessage>(
     model,
     accountId,
     source,
+    collectionType,
+    workspaceId,
     views,
     active,
     definition,
@@ -181,6 +183,8 @@ export const control = <ParentMessage>(
     model: Model;
     accountId: string;
     source: "search" | "files";
+    collectionType: "tasks" | "files" | "links" | null;
+    workspaceId?: string;
     views: readonly SavedView[];
     active: SavedView | null;
     definition: SavedViewDefinition;
@@ -193,7 +197,15 @@ export const control = <ParentMessage>(
     dirty && isPersonalView(active.definition) === isPersonalView(definition);
   const saving =
     model.pending !== null && !model.dialog.isOpen && !model.deleteDialogOpen;
-  const saved = views.filter((view) => view.definition.source === source);
+  const saved = views.filter((view) => {
+    const definition = view.definition;
+    if (collectionType === "tasks" && definition.source === "tasks")
+      return true;
+    if (collectionType === "files" && definition.source === "files")
+      return true;
+    return definition.source === source;
+  });
+  const hrefFor = (view: SavedView) => savedViewHref(view, workspaceId);
   const select = (action: string): Message => {
     if (action === "create") return Message.Create({ accountId, definition });
     if (active) {
@@ -234,12 +246,12 @@ export const control = <ParentMessage>(
           groups: [{ id: "views", label: "Saved views" }],
           items: [
             ...saved.map((view) => ({
-              action: savedViewHref(view),
+              action: hrefFor(view),
               label: view.name,
-              href: savedViewHref(view),
+              href: hrefFor(view),
               group: "views",
               closeOnClick: true,
-              ...(active && savedViewHref(active) === savedViewHref(view)
+              ...(active && hrefFor(active) === hrefFor(view)
                 ? { iconPaths: check }
                 : {}),
             })),

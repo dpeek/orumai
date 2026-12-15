@@ -1,4 +1,6 @@
 import { expect, it } from "@effect/vitest";
+import { collectionHref, collectionReturnFor } from "./collection-location.ts";
+import { workspaceViewPath } from "./saved-views-contract.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
 import { legacyWorkspaceRedirect, userSettingsPath } from "./settings-route.ts";
 import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
@@ -10,7 +12,7 @@ const mailKey = `0-8199999999990-${item}`;
 const received = `${mailKey}.eml`;
 const routeFor = (href: string) => {
   const url = new URL(href, "https://orumai.app");
-  return workspaceRouteFor(url.pathname, url.hash.slice(1));
+  return workspaceRouteFor(url.pathname, url.hash.slice(1), url.search);
 };
 const route = (href: string) => {
   const result = routeFor(href);
@@ -206,4 +208,42 @@ it("redirects legacy Teams list and detail bookmarks to the same Settings select
     expect(legacyWorkspaceRedirect(canonical)).toBeNull();
     expect(sameWorkspaceRoute(route(legacy), route(canonical))).toBe(true);
   }
+});
+
+it("keeps collection filters in the URL and scopes canonical records independently", () => {
+  const location = {
+    filters: {
+      type: "tasks",
+      query: "Shared title",
+      tagIds: [],
+      workspaceIds: [item, otherItem],
+    },
+    view: {
+      layout: "table",
+      grouped: false,
+      sort: "workspace",
+      hiddenColumns: ["date"],
+    },
+    offset: 50,
+  } as const;
+  const filtered = collectionHref("/app/tasks?existing=1", location);
+  expect(route(filtered)).toMatchObject({ collectionLocation: location });
+  expect(route("/app/tasks").collectionLocation).toBeNull();
+  expect(sameWorkspaceRoute(route(filtered), route("/app/tasks"))).toBe(false);
+  expect(collectionReturnFor(filtered)).toBe(filtered);
+  expect(collectionReturnFor("//example.test/app/tasks")).toBeNull();
+  expect(collectionReturnFor("/app/settings")).toBeNull();
+  expect(route(`/app/workspace-items/${item}/${otherItem}`).scopedItem).toEqual(
+    { workspaceId: item, id: otherItem },
+  );
+  expect(route(workspaceViewPath(item, otherItem)).savedRoute).toEqual({
+    workspaceId: item,
+    id: otherItem,
+    fileId: null,
+  });
+  expect(route(`/app/views/${otherItem}`).savedRoute).toEqual({
+    id: otherItem,
+    fileId: null,
+  });
+  expect(routeFor(`/app/workspace-views/invalid/${otherItem}`)).toBeNull();
 });

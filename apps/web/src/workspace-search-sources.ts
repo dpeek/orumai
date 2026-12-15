@@ -26,6 +26,23 @@ export const SearchFallback = Schema.Struct({
   source: Schema.optionalKey(ItemSource),
 });
 
+export const readableSource = (source: ItemSource, sync?: WorkspaceItemSync) =>
+  sync?.status !== "access-lost" || !sameItemSource(sync.source, source);
+
+export const sourceSnapshot = (
+  source: ItemSource,
+  sync?: WorkspaceItemSync,
+) => {
+  const snapshot = sync?.snapshot;
+  return snapshot &&
+    readableSource(source, sync) &&
+    sameItemSource(sync.source, source) &&
+    (sameItemSource(snapshot.source, source) ||
+      (source.initial && !snapshot.source))
+    ? snapshot
+    : null;
+};
+
 export const workspaceQuery = (
   catalog: readonly SearchWorkspace[],
   sources: readonly ItemSource[],
@@ -33,12 +50,9 @@ export const workspaceQuery = (
   filters: SearchFilters,
   mailAvailable: boolean,
 ) => {
-  const available = sources.filter((source) => {
-    const status = sync[source.workspaceId];
-    return (
-      status?.status !== "access-lost" || !sameItemSource(status.source, source)
-    );
-  });
+  const available = sources.filter((source) =>
+    readableSource(source, sync[source.workspaceId]),
+  );
   const authorized = new Set(available.map(({ workspaceId }) => workspaceId));
   const unavailable = [
     ...(filters.workspaceIds ?? []),
@@ -56,15 +70,9 @@ export const workspaceQuery = (
       initial: source.initial,
       name: source.name ?? (source.initial ? "Personal" : id),
     };
-    const snapshot = status?.snapshot;
     const rows = searchWorkspaceIndex(
       workspace,
-      snapshot &&
-        sameItemSource(status?.source, source) &&
-        (sameItemSource(snapshot.source, source) ||
-          (source.initial && !snapshot.source))
-        ? snapshot
-        : undefined,
+      sourceSnapshot(source, status) ?? undefined,
       filters,
     );
     if (rows) {

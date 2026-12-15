@@ -7,6 +7,7 @@ import {
   itemKinds,
   ItemId,
   ItemSummary,
+  Tag,
 } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
@@ -24,6 +25,11 @@ export const workspaceItemApi = <W extends string, I extends string>(
   workspaceId: W,
   id: I,
 ) => `/api/workspace-items/${workspaceId}/${id}` as const;
+export const workspaceFileContentApi = <W extends string, I extends string>(
+  workspaceId: W,
+  id: I,
+) => `${workspaceItemApi(workspaceId, id)}/content` as const;
+
 export const WorkspaceItemRef = Schema.Struct({
   workspaceId: WorkspaceId,
   id: ItemId,
@@ -107,6 +113,9 @@ export type WorkspaceItemSearchResult = typeof WorkspaceItemSearchResult.Type;
 export const WorkspaceItemDetail = Schema.Struct({
   item: WorkspaceItemSearchResult,
   initial: Schema.Boolean,
+  canEdit: Schema.optionalKey(Schema.Boolean),
+  downloadable: Schema.optionalKey(Schema.Boolean),
+  tags: Schema.optionalKey(Schema.Array(Tag)),
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   related: Schema.Array(WorkspaceItemSearchResult),

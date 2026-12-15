@@ -100,7 +100,13 @@ import {
 } from "./item-relations-store.ts";
 import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
-import { createTag, removeTag, renameTag, tagCatalog } from "./items-store.ts";
+import {
+  changeWorkspaceItemTag,
+  createTag,
+  removeTag,
+  renameTag,
+  tagCatalog,
+} from "./items-store.ts";
 import {
   activeTaskRunLeases,
   latestTaskDeployment,
@@ -393,7 +399,7 @@ export const tasksRoutes = (
       const target = { workspaceId: targetWorkspaceId, id: targetId };
       if (
         !Schema.is(WorkspaceItemRef)(target) ||
-        (kind !== "related" && kind !== "dependency")
+        (kind !== "related" && kind !== "dependency" && kind !== "tag")
       )
         return yield* jsonError(404, "Item not found.");
       if (item.workspaceId !== target.workspaceId || item.id === target.id)
@@ -401,25 +407,42 @@ export const tasksRoutes = (
           400,
           "Choose a different item in this workspace.",
         );
-      const write = kind === "related" ? setItemRelation : setTaskDependency;
-      const changed = yield* Effect.tryPromise(() =>
-        write(
+      const add = method === "PUT";
+      const changed = yield* Effect.tryPromise(() => {
+        if (kind === "tag")
+          return scope
+            ? changeWorkspaceItemTag(
+                db,
+                actor,
+                item.workspaceId,
+                item.id,
+                target.id,
+                scope.accessRevision,
+                add,
+              )
+            : Promise.resolve(null);
+        const write = kind === "related" ? setItemRelation : setTaskDependency;
+        return write(
           db,
           { workspaceId: item.workspaceId },
           item.id,
           target.id,
-          method === "PUT",
+          add,
           actor,
           scope?.accessRevision,
-        ),
-      );
+        );
+      });
       if (changed === null) return yield* jsonError(404, "Item not found.");
       if (changed === "cycle")
         return yield* jsonError(409, "This dependency would create a cycle.");
       if (changed) {
         notifyItemChange(
           actor.accountId,
-          kind === "related" ? itemRelationsChanged : taskDependenciesChanged,
+          kind === "tag"
+            ? tagsChanged
+            : kind === "related"
+              ? itemRelationsChanged
+              : taskDependenciesChanged,
         );
         defer(
           otherItemReaders(db, item.workspaceId, actor.accountId)

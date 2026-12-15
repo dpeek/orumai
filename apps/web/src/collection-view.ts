@@ -3,16 +3,13 @@ import { Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 
-const Layout = Schema.Literals(["list", "table"]);
-const Sort = Schema.Literals(["default", "title", "updated", "workspace"]);
+import { CollectionPresentation } from "./collection-location.ts";
+
+const { layout: Layout, sort: Sort } = CollectionPresentation.fields;
 
 export const Model = Schema.Struct({
-  layout: Layout,
-  grouped: Schema.Boolean,
-  groupByWorkspace: Schema.optionalKey(Schema.Boolean),
-  sort: Sort,
+  ...CollectionPresentation.fields,
   open: Schema.Boolean,
-  hiddenColumns: Schema.Array(Schema.String),
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {

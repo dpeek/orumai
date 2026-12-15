@@ -3,6 +3,12 @@ import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { collectionHref } from "./collection-location.ts";
+import * as CollectionView from "./collection-view.ts";
+import { workspaceViewPath } from "./saved-views-contract.ts";
+import { tasksPath } from "./tasks-contract.ts";
+import { itemCatalog } from "./items-contract.ts";
+import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
 import { itemLabels, itemLink } from "./item-detail.ts";
 import { queryItems } from "./item-query.ts";
 import { readSessionChange } from "./browser-session-change.ts";
@@ -22,12 +28,13 @@ import {
   SearchWorkspace,
   searchApi,
   searchPath,
+  workspaceFileContentApi,
   workspaceItemApi,
   workspaceItemPath,
   workspaceSearchParams,
 } from "./search-contract.ts";
 
-const Kind = Schema.Literals(["related", "dependency"]);
+const Kind = Schema.Literals(["related", "dependency", "tag"]);
 const Choices = Schema.Array(ItemSearchResult);
 export const Model = Schema.Struct({
   item: WorkspaceItemRef,
@@ -53,7 +60,7 @@ export const Message = defineMessageUnion({
   Retry: {},
   ChangedPicker: { kind: Kind, open: Schema.Boolean },
   Queried: { query: Schema.String },
-  Picked: { workspaceId: Schema.String, id: Schema.String },
+  Picked: { source: WorkspaceItemRef, target: WorkspaceItemRef },
   Removed: { kind: Kind, source: WorkspaceItemRef, target: WorkspaceItemRef },
 });
 type Message = typeof Message.Type;
@@ -63,6 +70,7 @@ const Edit = Schema.Struct({
   target: WorkspaceItemRef,
   remove: Schema.Boolean,
 });
+const sameItem = Schema.toEquivalence(WorkspaceItemRef);
 
 const Load = Command.define("LoadWorkspaceItemDetail", {
   args: {
@@ -154,17 +162,19 @@ const Find = Command.define("FindWorkspaceItemRelationships", {
     request: Schema.String,
     accountId: Schema.String,
     item: WorkspaceItemRef,
+    source: ItemSource,
     workspace: SearchWorkspace,
     kind: Kind,
     query: Schema.String,
   },
   messages: [Message.LoadedChoices],
-  execute: ({ request, accountId, item, kind, query, workspace }) =>
+  execute: ({ request, accountId, item, kind, query, source, workspace }) =>
     Effect.tryPromise(async (signal) => {
       if (kind === "related") {
         const choices = await queryItems({
           accountId,
           workspace,
+          access: source,
           sourceId: item.id,
           query,
           index: null,
@@ -177,13 +187,16 @@ const Find = Command.define("FindWorkspaceItemRelationships", {
         query,
         tagIds: [],
         workspaceIds: [item.workspaceId],
-        type: "tasks",
+        type: kind === "tag" ? "tags" : "tasks",
         sort: "title",
       });
       const response = await fetch(`${searchApi}?${params}`, {
         signal,
         cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
+        headers: {
+          [itemsAccountHeader]: accountId,
+          [itemsAccessHeader]: itemCursor(source, 0),
+        },
       });
       if (!response.ok) throw new Error("Choices unavailable");
       const page = decodeWorkspaceSearchPage(await response.json());
@@ -255,7 +268,12 @@ export const unavailable = (model: Model): Model => ({
 });
 
 const find = (model: Model, kind: typeof Kind.Type, query: string) => {
-  if (!model.detail) return { model };
+  if (
+    !model.detail?.canEdit ||
+    !model.source ||
+    (kind === "tag" && model.detail.initial)
+  )
+    return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, picker: kind, choices: null, choiceRequest: request },
@@ -264,6 +282,7 @@ const find = (model: Model, kind: typeof Kind.Type, query: string) => {
         request,
         accountId: model.accountId,
         item: model.item,
+        source: model.source,
         workspace: {
           id: model.detail.item.workspaceId,
           name: model.detail.item.workspaceName,
@@ -301,35 +320,74 @@ export const update = (
               : { model },
         Queried: ({ query }) =>
           model.picker ? find(model, model.picker, query) : { model },
-        Picked: ({ workspaceId, id }) =>
+        Picked: ({ source, target }) =>
           model.source &&
+          model.detail?.canEdit &&
           model.picker &&
           !model.request &&
+          sameItem(source, model.item) &&
+          target.workspaceId === source.workspaceId &&
           model.choices?.some(
-            (choice) => choice.workspaceId === workspaceId && choice.id === id,
+            (choice) =>
+              choice.workspaceId === target.workspaceId &&
+              choice.id === target.id,
           )
             ? load(
                 { ...model, picker: null, choiceRequest: null },
-                {
-                  kind: model.picker,
-                  source: model.item,
-                  target: { workspaceId, id },
-                  remove: false,
-                },
+                { kind: model.picker, source, target, remove: false },
               )
             : { model },
-        Removed: (edit) =>
-          model.request || !model.source || !model.detail
-            ? { model }
-            : load(model, { ...edit, remove: true }),
+        Removed: (edit) => {
+          if (
+            model.request ||
+            !model.source ||
+            !model.detail?.canEdit ||
+            edit.source.workspaceId !== model.item.workspaceId ||
+            edit.target.workspaceId !== model.item.workspaceId
+          )
+            return { model };
+          const source = sameItem(edit.source, model.item);
+          const target = sameItem(edit.target, model.item);
+          const confirmed =
+            edit.kind === "tag"
+              ? source &&
+                model.detail.tags?.some(({ id }) => id === edit.target.id)
+              : edit.kind === "related"
+                ? source &&
+                  model.detail.related.some(({ id }) => id === edit.target.id)
+                : (source &&
+                    model.detail.dependsOn.some(
+                      ({ id }) => id === edit.target.id,
+                    )) ||
+                  (target &&
+                    model.detail.blocks.some(
+                      ({ id }) => id === edit.source.id,
+                    ));
+          return confirmed ? load(model, { ...edit, remove: true }) : { model };
+        },
       });
 
 export const view = <ParentMessage>(
   model: Model,
+  returnTo: string | null,
+  showWorkspace: boolean,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { detail } = model;
+  const canEdit = Boolean(model.source && detail?.canEdit);
+  const projectTasks = collectionHref(tasksPath, {
+    filters: {
+      type: "tasks",
+      tagIds: [],
+      query: "",
+      workspaceIds: [],
+      workspaceProjects: [model.item],
+    },
+    view: CollectionView.initial,
+    offset: 0,
+  });
+
   const section = (
     title: string,
     kind: typeof Kind.Type,
@@ -337,6 +395,7 @@ export const view = <ParentMessage>(
     incoming = false,
   ) => {
     const existing = new Set(rows.map(({ id }) => id));
+    const editable = canEdit && !(kind === "tag" && detail?.initial);
     return h.section(
       [],
       [
@@ -353,33 +412,41 @@ export const view = <ParentMessage>(
                         [h.Href(workspaceItemPath(row.workspaceId, row.id))],
                         [row.title],
                       ),
-                      button(
-                        {
-                          variant: "ghost",
-                          size: "sm",
-                          children: [`Remove ${row.title}`],
-                          disabled: Boolean(model.request),
-                          onClick: toParent(
-                            Message.Removed({
-                              kind,
-                              source: incoming
-                                ? { workspaceId: row.workspaceId, id: row.id }
-                                : model.item,
-                              target: incoming
-                                ? model.item
-                                : { workspaceId: row.workspaceId, id: row.id },
-                            }),
-                          ),
-                        },
-                        h,
-                      ),
+                      editable
+                        ? button(
+                            {
+                              variant: "ghost",
+                              size: "sm",
+                              children: [`Remove ${row.title}`],
+                              disabled: Boolean(model.request),
+                              onClick: toParent(
+                                Message.Removed({
+                                  kind,
+                                  source: incoming
+                                    ? {
+                                        workspaceId: row.workspaceId,
+                                        id: row.id,
+                                      }
+                                    : model.item,
+                                  target: incoming
+                                    ? model.item
+                                    : {
+                                        workspaceId: row.workspaceId,
+                                        id: row.id,
+                                      },
+                                }),
+                              ),
+                            },
+                            h,
+                          )
+                        : h.empty,
                     ],
                   ),
                 ]
               : [],
           ),
         ),
-        incoming
+        incoming || !editable
           ? h.empty
           : combobox(
               {
@@ -412,7 +479,10 @@ export const view = <ParentMessage>(
                 onQuery: (query) => toParent(Message.Queried({ query })),
                 onPick: (id) =>
                   toParent(
-                    Message.Picked({ workspaceId: model.item.workspaceId, id }),
+                    Message.Picked({
+                      source: model.item,
+                      target: { workspaceId: model.item.workspaceId, id },
+                    }),
                   ),
               },
               h,
@@ -420,58 +490,151 @@ export const view = <ParentMessage>(
       ],
     );
   };
-  return h.section(
-    [h.Class("saved-view-status")],
-    [
-      h.a([h.Href(searchPath)], ["Search"]),
-      model.error ? h.p([h.Role("alert")], [model.error]) : h.empty,
-      !detail
-        ? model.request
-          ? h.p([h.Role("status")], ["Loading workspace item…"])
-          : button(
-              {
-                variant: "outline",
-                size: "sm",
-                children: ["Try again"],
-                onClick: toParent(Message.Retry()),
-              },
-              h,
-            )
-        : h.div(
-            [],
+  const back = screenHeaderBack(
+    {
+      href: returnTo ?? searchPath,
+      label: returnTo ? "Back to results" : "Back to Search",
+    },
+    h,
+  );
+  return workspace(
+    {
+      className: "search-workspace",
+      layout: "stacked",
+      hasSelection: false,
+      header: screenHeader(
+        {
+          title: detail?.item.title ?? "Workspace item",
+          navigation: [back],
+        },
+        h,
+      ),
+      list: h.div(
+        [h.Class("workspace-list")],
+        [
+          h.div(
+            [h.Class("workspace-results item-detail-content")],
             [
-              h.h1([], [detail.item.title]),
-              h.p(
-                [],
-                [
-                  `${itemLabels[detail.item.kind]} · ${detail.item.workspaceName ?? ""}`,
-                ],
-              ),
-              detail.description ? h.p([], [detail.description]) : h.empty,
-              detail.initial
-                ? h.a([h.Href(itemLink(detail.item, h).href)], ["Open item"])
-                : h.empty,
-              detail.url && /^https?:\/\//iu.test(detail.url)
-                ? h.a([h.Href(detail.url)], [detail.url])
-                : h.empty,
-              section("Related items", "related", detail.related),
-              ...(detail.item.kind === "task"
-                ? [
-                    section(
-                      "Prerequisite tasks",
-                      "dependency",
-                      detail.dependsOn,
-                    ),
-                    section(
-                      "Dependent tasks",
-                      "dependency",
-                      detail.blocks,
-                      true,
-                    ),
-                  ]
-                : []),
+              model.error ? h.p([h.Role("alert")], [model.error]) : h.empty,
+              !detail
+                ? model.request
+                  ? h.p([h.Role("status")], ["Loading workspace item…"])
+                  : button(
+                      {
+                        variant: "outline",
+                        size: "sm",
+                        children: ["Try again"],
+                        onClick: toParent(Message.Retry()),
+                      },
+                      h,
+                    )
+                : h.div(
+                    [],
+                    [
+                      h.p(
+                        [],
+                        [
+                          itemLabels[detail.item.kind],
+                          ...(showWorkspace || !detail.initial
+                            ? [` · ${detail.item.workspaceName}`]
+                            : []),
+                        ],
+                      ),
+                      detail.description
+                        ? h.p([], [detail.description])
+                        : h.empty,
+                      detail.item.kind === "project"
+                        ? h.p(
+                            [],
+                            [
+                              h.a(
+                                [h.Href(projectTasks)],
+                                ["View project tasks"],
+                              ),
+                            ],
+                          )
+                        : h.empty,
+                      detail.initial
+                        ? h.p(
+                            [],
+                            [
+                              h.a(
+                                [
+                                  h.Href(
+                                    detail.item.kind === "view"
+                                      ? workspaceViewPath(
+                                          detail.item.workspaceId,
+                                          detail.item.id,
+                                        )
+                                      : itemLink(detail.item, h).href,
+                                  ),
+                                ],
+                                ["Open item"],
+                              ),
+                            ],
+                          )
+                        : h.empty,
+                      !detail.initial && detail.downloadable
+                        ? h.p(
+                            [],
+                            [
+                              h.a(
+                                [
+                                  h.Href(
+                                    workspaceFileContentApi(
+                                      model.item.workspaceId,
+                                      model.item.id,
+                                    ),
+                                  ),
+                                  h.Attribute("download", ""),
+                                ],
+                                ["Download file"],
+                              ),
+                            ],
+                          )
+                        : h.empty,
+                      detail.url && /^https?:\/\//iu.test(detail.url)
+                        ? h.a([h.Href(detail.url)], [detail.url])
+                        : h.empty,
+                      ...(itemCatalog[detail.item.kind].taggable &&
+                      ((canEdit && !detail.initial) || detail.tags?.length)
+                        ? [
+                            section(
+                              "Tags",
+                              "tag",
+                              (detail.tags ?? []).map(({ id, name }) => ({
+                                id,
+                                title: name,
+                                kind: "tag",
+                                timestamp: 0,
+                                workspaceId: detail.item.workspaceId,
+                              })),
+                            ),
+                          ]
+                        : []),
+                      section("Related items", "related", detail.related),
+                      ...(detail.item.kind === "task"
+                        ? [
+                            section(
+                              "Prerequisite tasks",
+                              "dependency",
+                              detail.dependsOn,
+                            ),
+                            section(
+                              "Dependent tasks",
+                              "dependency",
+                              detail.blocks,
+                              true,
+                            ),
+                          ]
+                        : []),
+                    ],
+                  ),
             ],
           ),
-    ],
+        ],
+      ),
+    },
+    h,
   );
 };

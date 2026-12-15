@@ -79,6 +79,11 @@ import {
   chatMembershipsChanged,
   isChatChannelChange,
 } from "./chat-contract.ts";
+import {
+  collectionHref,
+  collectionReturnFor,
+  sameCollectionLocation,
+} from "./collection-location.ts";
 import * as ComponentGallery from "./component-gallery.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as Home from "./home.ts";
@@ -109,6 +114,7 @@ import {
   personalViewsApi,
   savedViewHref,
   savedViewPath,
+  workspaceViewPath,
   sameDefinition,
   viewsChanged,
 } from "./saved-views-contract.ts";
@@ -430,8 +436,19 @@ const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 
 const initialUrl = new URL(window.location.href);
-const routeForUrl = (url: Url.Url) =>
-  workspaceRouteFor(url.pathname, Option.getOrUndefined(url.hash));
+const routeForUrl = (url: Url.Url, historyEntry = false) => {
+  const route = workspaceRouteFor(
+    url.pathname,
+    Option.getOrUndefined(url.hash),
+    Option.getOrUndefined(url.search),
+  );
+  return historyEntry && route?.scopedItem
+    ? {
+        ...route,
+        collectionReturn: collectionReturnFor(history.state?.collectionReturn),
+      }
+    : route;
+};
 
 const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
@@ -677,11 +694,22 @@ const warnBeforeReload = (event: BeforeUnloadEvent) => {
   event.returnValue = true;
 };
 
+const hasUnsavedFileEditor = (model: Model) =>
+  Files.hasUnsavedSelectedFile(model.files) &&
+  (model.page === "files" || model.homeSelection?.source === "documents");
+
+const hasUnsavedTaskEditor = (model: Model) =>
+  Boolean(
+    (model.taskRoute?.id || model.homeSelection?.source === "tasks") &&
+    Tasks.hasUnsavedChanges(model.tasks),
+  );
+
 const hasUnsavedChanges = (model: Model) => {
   const { compose, quickReply } = model.inbox;
   const tagAction = model.tagSettings.action;
   return (
     Tasks.hasUnsavedChanges(model.tasks) ||
+    Files.hasUnsavedSelectedFile(model.files) ||
     hasUnsavedNames(model) ||
     Boolean(model.links.creation?.url) ||
     Boolean(quickReply.text || quickReply.html || quickReply.request) ||
@@ -759,10 +787,51 @@ const toWorkspaceItemMessage = (message: typeof WorkspaceItem.Message.Type) =>
   Message.GotWorkspaceItemMessage({ message });
 const toSavedViewsMessage = (message: SavedViews.Message) =>
   Message.GotSavedViewsMessage({ message });
+const collectionType = (model: Model) => {
+  if (
+    model.savedRoute ||
+    model.scopedItem ||
+    model.itemRoute ||
+    (!model.collectionLocation &&
+      !model.search.sources?.some(({ initial }) => !initial))
+  )
+    return null;
+  if (model.page === "tasks" && model.taskRoute?.list) return "tasks";
+  if (
+    model.page === "files" &&
+    model.fileRoute?.category === "all" &&
+    !model.fileRoute.id
+  )
+    return "files";
+  return model.page === "links" ? "links" : null;
+};
+
+const showsSearchCollection = (model: Model) =>
+  !model.itemRoute &&
+  !model.scopedItem &&
+  (collectionType(model) !== null ||
+    (model.page === "search" && (!model.savedRoute || !!model.activeView)));
+
+const openCollection = (
+  model: Model,
+  resumeMail = false,
+): Update.Return<Model, Message> => {
+  const search = Search.openCollection(
+    model.search,
+    collectionType(model),
+    model.collectionLocation,
+    resumeMail,
+  );
+  return {
+    model: { ...model, search: search.model },
+    commands: Command.mapMessages(search.commands ?? [], toSearchMessage),
+  };
+};
+
 const foldSavedViews = Update.foldChild({
   update: SavedViews.update,
   read: (model: Model) =>
-    model.account && (model.page === "search" || model.page === "files")
+    model.account && (showsSearchCollection(model) || model.page === "files")
       ? Option.some(model.savedViews)
       : Option.none(),
   write: (model, savedViews) => ({ ...model, savedViews }),
@@ -886,9 +955,7 @@ const foldDependencies = Update.foldChild({
 const foldSearch = Update.foldChild({
   update: Search.update,
   read: (model: Model) =>
-    model.account && model.page === "search"
-      ? Option.some(model.search)
-      : Option.none(),
+    model.account ? Option.some(model.search) : Option.none(),
   write: (model, search) => ({ ...model, search }),
   toParentMessage: toSearchMessage,
   foldOutMessage: () => (model) => ({ model }),
@@ -1183,7 +1250,7 @@ const foldFilesFeature = (
                 commands: [
                   Navigate({
                     href: model.savedRoute
-                      ? savedViewPath(model.savedRoute.id)
+                      ? selectedSavedViewHref(model.savedRoute)
                       : fileListPath(model.files.category),
                     mode: out.mode,
                   }),
@@ -1204,7 +1271,7 @@ const foldFilesFeature = (
                   current.savedRoute &&
                   current.page === "files" &&
                   current.files.category === out.category
-                    ? savedViewPath(current.savedRoute.id, out.id)
+                    ? selectedSavedViewHref(current.savedRoute, out.id)
                     : filePath(
                         out.id,
                         current.page === "files" ? out.category : "all",
@@ -1277,9 +1344,16 @@ const Navigate = Command.define("Navigate", {
     href: Schema.String,
     mode: Schema.Literals(["push", "replace", "load"]),
     searchReturn: Schema.optionalKey(Search.MailReturn),
+    collectionReturn: Schema.optionalKey(Schema.String),
   },
   messages: [Message.NavigationFinished],
-  execute: ({ href, mode, searchReturn }) => {
+  execute: ({ href, mode, searchReturn, collectionReturn }) => {
+    if (mode === "push" && collectionReturn)
+      return Effect.sync(() => {
+        history.pushState({ collectionReturn }, "", href);
+        window.dispatchEvent(new CustomEvent("foldkit:urlchange"));
+        return Message.NavigationFinished();
+      });
     const navigate = {
       push: Navigation.pushUrl,
       replace: Navigation.replaceUrl,
@@ -1320,7 +1394,9 @@ const pickCreationOption = (
       return foldTasks(
         model,
         Tasks.Message.OpenedCreate(
-          model.page === "tasks" && model.tasks.projectId
+          model.page === "tasks" &&
+            model.taskRoute?.projectId &&
+            model.tasks.projectId
             ? { projectId: model.tasks.projectId }
             : {},
         ),
@@ -1965,8 +2041,28 @@ const reconcileHomeSelection = (
 const viewFor = (index: typeof ItemIndex.Type | null, id: string) =>
   savedViewCatalog(index).find((view) => view.id === id);
 
+const selectedSavedView = (model: Model) => {
+  const route = model.savedRoute;
+  const index = model.search.initialIndex;
+  if (
+    !route ||
+    route.personal ||
+    (route.workspaceId && route.workspaceId !== index?.source?.workspaceId)
+  )
+    return undefined;
+  return viewFor(index, route.id);
+};
+
+const selectedSavedViewHref = (
+  route: NonNullable<Model["savedRoute"]>,
+  fileId?: string,
+) =>
+  route.workspaceId
+    ? workspaceViewPath(route.workspaceId, route.id, fileId)
+    : savedViewPath(route.id, fileId);
+
 const currentDefinition = (model: Model) =>
-  model.page === "files"
+  model.page === "files" && !collectionType(model)
     ? Files.definition(model.files)
     : Search.definition(model.search);
 
@@ -2063,6 +2159,7 @@ const openSavedView = (
     page: "search",
     fileRoute: null,
   };
+  if (next.collectionLocation) return openCollection(next);
   if (sameView) return foldSearch(next, Search.Message.Opened());
   const search = Search.applyView(next.search, definition);
   return {
@@ -2087,7 +2184,7 @@ const syncSavedView = (
     activeView,
     currentDefinition(model),
     previous,
-    viewFor(model.search.initialIndex, savedRoute.id),
+    selectedSavedView(model),
   );
   if (view === activeView) return { model };
   if (
@@ -2169,9 +2266,7 @@ const loadPage = (
       ? loadPersonalViews(model)
       : openSavedView(
           model,
-          model.activeView ??
-            viewFor(model.search.initialIndex, model.savedRoute.id) ??
-            null,
+          model.activeView ?? selectedSavedView(model) ?? null,
           previousPage,
         );
   if (model.page === "home")
@@ -2179,9 +2274,13 @@ const loadPage = (
       (next) => (previousPage === "home" ? { model: next } : refreshHome(next)),
       loadHomeSelection,
     ]);
-  if (model.page === "search")
+  if (model.page === "search" || collectionType(model))
     return Update.combine(model, [
-      (next) => foldSearch(next, Search.Message.Opened()),
+      (next) =>
+        openCollection(
+          next,
+          previousPage === undefined && next.page === "search",
+        ),
       loadPersonalViews,
     ]);
   if (model.page === "links") return receiveLinks(model);
@@ -2309,7 +2408,7 @@ const loadPage = (
 
 const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
   const model: Model = {
-    ...(routeForUrl(url) ?? homeRoute),
+    ...(routeForUrl(url, true) ?? homeRoute),
     navigation: AppNavigation.init(),
     account: null,
     appearance: AccountSettings.initialAppearance,
@@ -2371,6 +2470,12 @@ const update = (
       const route =
         request._tag === "Internal" ? routeForUrl(request.url) : null;
       if (
+        href !== window.location.href &&
+        (hasUnsavedFileEditor(model) || hasUnsavedTaskEditor(model)) &&
+        !window.confirm("Leave this item with unsaved changes?")
+      )
+        return { model };
+      if (
         request._tag === "Internal" &&
         route &&
         mailboxFromSearch(Option.getOrElse(request.url.search, () => "")) ===
@@ -2393,11 +2498,21 @@ const update = (
               ),
           ]);
         }
+        const collectionReturn = route.scopedItem
+          ? (model.collectionReturn ??
+            collectionReturnFor(
+              window.location.pathname + window.location.search,
+            ))
+          : null;
         return {
           model: from.model,
           commands: [
             ...(from.commands ?? []),
-            Navigate({ href, mode: "push" }),
+            Navigate({
+              href,
+              mode: "push",
+              ...(collectionReturn ? { collectionReturn } : {}),
+            }),
           ],
         };
       }
@@ -2417,9 +2532,12 @@ const update = (
       };
     },
     ChangedUrl: ({ url }) => {
-      const requested = routeForUrl(url) ?? homeRoute;
+      const requested = routeForUrl(url, true) ?? homeRoute;
       const activeView =
         requested.savedRoute?.id === model.activeView?.id &&
+        (requested.savedRoute?.workspaceId === model.savedRoute?.workspaceId ||
+          requested.savedRoute?.workspaceId ===
+            model.search.initialIndex?.source?.workspaceId) &&
         Boolean(requested.savedRoute?.personal) ===
           Boolean(
             model.activeView && isPersonalView(model.activeView.definition),
@@ -2468,10 +2586,7 @@ const update = (
             ? foldHome(next, Home.Message.Left())
             : { model: next },
         (next) =>
-          next.page === "search" &&
-          (route.page !== "search" ||
-            route.itemRoute !== null ||
-            route.scopedItem != null)
+          showsSearchCollection(next)
             ? foldSearch(next, Search.Message.Left())
             : { model: next },
         (next) =>
@@ -2504,17 +2619,6 @@ const update = (
               ...next,
               ...route,
               workspaceItem: null,
-              search:
-                route.page === "search" && !route.savedRoute && next.savedRoute
-                  ? {
-                      ...Search.init(next.account?.id, undefined, true),
-                      initialIndex: next.search.initialIndex,
-                      sources: next.search.sources,
-                      workspaceSync: next.search.workspaceSync,
-                      workspaceCatalog: next.search.workspaceCatalog,
-                      mailAvailable: next.search.mailAvailable,
-                    }
-                  : next.search,
               activeView,
               savedViews: SavedViews.initial,
               relationFilter: RelationFilter.initial,
@@ -2674,6 +2778,8 @@ const update = (
         page: model.savedRoute ? "search" : model.page,
         savedRoute: model.savedRoute,
         scopedItem: model.scopedItem,
+        collectionLocation: model.collectionLocation,
+        collectionReturn: model.collectionReturn,
         itemRoute: model.itemRoute,
         activeView: null,
         savedViews: SavedViews.initial,
@@ -3231,35 +3337,42 @@ const update = (
           (next) => foldRelated(next, Related.Message.Refresh()),
           receiveTaskViews,
         ]);
-      const searchActive =
-        model.page === "search" &&
-        !model.itemRoute &&
-        !model.scopedItem &&
-        (!model.savedRoute || !!model.activeView);
+      const searchActive = showsSearchCollection(model);
       if ("sources" in change) {
         const search = Search.receiveWorkspaceSources(
           model.search,
           change.sources,
           searchActive,
         );
-        return {
-          model: change.sources.some(({ initial }) => initial)
-            ? { ...model, search: search.model }
-            : {
-                ...model,
-                search: {
-                  ...search.model,
-                  initialIndex: null,
-                  tags: null,
-                  tagsRequest: null,
-                },
-                files: Files.init(),
-                tasks: Tasks.init(),
-                related: null,
+        const next = change.sources.some(({ initial }) => initial)
+          ? { ...model, search: search.model }
+          : {
+              ...model,
+              search: {
+                ...search.model,
+                initialIndex: null,
+                tags: null,
+                tagsRequest: null,
               },
-          commands: search.commands?.map((command) =>
-            Command.mapMessage(command, toSearchMessage),
-          ),
+              files: Files.init(),
+              tasks: Tasks.init(),
+              home: Home.withoutInitialItems(model.home),
+              activeView: model.savedRoute?.personal ? model.activeView : null,
+              related: null,
+            };
+        if (next.workspaceItem) {
+          const item = next.workspaceItem;
+          const source = change.sources.find(
+            ({ workspaceId }) => workspaceId === item.item.workspaceId,
+          );
+          if (!source) next.workspaceItem = WorkspaceItem.unavailable(item);
+          else if (!sameItemSource(item.source, source)) return loadPage(next);
+        }
+        if (collectionType(model) !== collectionType(next))
+          return loadPage(next);
+        return {
+          model: next,
+          commands: Command.mapMessages(search.commands ?? [], toSearchMessage),
         };
       }
       if ("status" in change) {
@@ -3285,7 +3398,9 @@ const update = (
           next.related = null;
           next.files = Files.init();
           next.tasks = Tasks.init();
+          next.home = Home.withoutInitialItems(next.home);
           next.itemSyncFailed = true;
+          if (!next.savedRoute?.personal) next.activeView = null;
         }
         const detail = next.workspaceItem;
         if (detail?.item.workspaceId !== workspaceId)
@@ -3349,20 +3464,35 @@ const update = (
         receiveTaskViews,
         (next) =>
           next.savedRoute
-            ? syncSavedView(
-                next,
-                viewFor(next.search.initialIndex, next.savedRoute.id),
-              )
+            ? syncSavedView(next, selectedSavedView(next))
             : { model: next },
       ]);
     },
     GotRelatedMessage: ({ message }) => foldRelated(model, message),
     GotDependenciesMessage: ({ message }) => foldDependencies(model, message),
-    GotSearchMessage: ({ message }) =>
-      message._tag === "SessionExpired" &&
-      Search.matchesRequest(model.search, message.request)
-        ? update(model, Message.SessionDenied())
-        : foldSearch(model, message),
+    GotSearchMessage: ({ message }) => {
+      if (!showsSearchCollection(model)) return { model };
+      if (
+        message._tag === "SessionExpired" &&
+        Search.matchesRequest(model.search, message.request)
+      )
+        return update(model, Message.SessionDenied());
+      const result = foldSearch(model, message);
+      const before = Search.location(model.search);
+      const after = Search.location(result.model.search);
+      if (sameCollectionLocation(before, after)) return result;
+      const { pathname, search, hash } = window.location;
+      // The current history entry belongs to this screen even when its filters change.
+      history.replaceState(
+        history.state,
+        "",
+        collectionHref(pathname + search + hash, after),
+      );
+      return {
+        ...result,
+        model: { ...result.model, collectionLocation: after },
+      };
+    },
     GotWorkspaceItemMessage: ({ message }) => {
       if (!model.scopedItem || !model.workspaceItem) return { model };
       const result = WorkspaceItem.update(model.workspaceItem, message);
@@ -4066,6 +4196,13 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       }),
     };
   const error = h.p([h.Role("alert")], [model.error ?? ""]);
+  const origin =
+    model.collectionReturn &&
+    workspaceRouteFor(
+      new URL(model.collectionReturn, window.location.origin).pathname,
+    );
+  const displayPage =
+    origin && origin.page !== "components" ? origin.page : model.page;
   const title = model.itemRoute
     ? itemLabels[model.itemRoute.kind]
     : {
@@ -4080,7 +4217,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         vault: "Vault",
         contacts: "Contacts",
         settings: "Settings",
-      }[model.page];
+      }[displayPage];
   const menu = model.creationMenuOpen;
   const editor = creationEditor(model);
   const compactSwitcher =
@@ -4101,13 +4238,29 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           h,
         )
       : h.empty;
+  const browseType = collectionType(model);
+  const browse = () =>
+    Search.view(
+      model.search,
+      canReadMail(model),
+      viewControl(model, h),
+      viewRelated(model, h),
+      relationFilter(model, h),
+      {
+        title: model.activeView?.name ?? title,
+        ...(browseType ? { type: browseType } : {}),
+        screenSwitcher,
+      },
+      toSearchMessage,
+      h,
+    );
   return {
-    title: `${model.activeView?.name ?? title} · ${appName}`,
+    title: `${model.workspaceItem?.detail?.item.title ?? model.activeView?.name ?? title} · ${appName}`,
     body: h.div(
       [h.Class("app-shell")],
       [
         AppNavigation.navigationView(
-          model.page,
+          displayPage,
           Inbox.visibleUnreadCount(model.inbox),
           isOwner(model),
           canReadMail(model),
@@ -4126,6 +4279,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
               ? model.scopedItem && model.workspaceItem
                 ? WorkspaceItem.view(
                     model.workspaceItem,
+                    model.collectionReturn,
+                    model.search.workspaceCatalog.length > 1,
                     toWorkspaceItemMessage,
                     h,
                   )
@@ -4145,36 +4300,36 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
               : model.savedRoute && !model.activeView
                 ? savedViewStatus(model, h)
                 : {
-                    search: () =>
-                      Search.view(
-                        model.search,
-                        canReadMail(model),
-                        viewControl(model, h),
-                        viewRelated(model, h),
-                        relationFilter(model, h),
-                        toSearchMessage,
-                        h,
-                      ),
+                    search: browse,
                     home: () =>
                       Home.view(
                         model.home,
                         model.homeSelection,
                         homeDetail(model, h),
+                        Home.workspaceHome(
+                          model.home.feed,
+                          model.search.sources,
+                          model.search.workspaceSync,
+                          Date.now(),
+                        ),
                         toHomeMessage,
                         h,
                       ),
-                    links: () =>
-                      h.submodel({
-                        slotId: "links",
-                        view: Links.view,
-                        model: model.links,
-                        viewInputs: {
-                          index: model.search.initialIndex,
-                          disabled: model.pending,
-                          screenSwitcher,
-                        },
-                        toParentMessage: toLinksMessage,
-                      }),
+                    links:
+                      browseType === "links"
+                        ? browse
+                        : () =>
+                            h.submodel({
+                              slotId: "links",
+                              view: Links.view,
+                              model: model.links,
+                              viewInputs: {
+                                index: model.search.initialIndex,
+                                disabled: model.pending,
+                                screenSwitcher,
+                              },
+                              toParentMessage: toLinksMessage,
+                            }),
                     mail: () =>
                       h.submodel({
                         slotId: "inbox",
@@ -4242,40 +4397,46 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         },
                         toParentMessage: toChatMessage,
                       }),
-                    tasks: () =>
-                      h.submodel({
-                        slotId: "tasks",
-                        view: tasksView,
-                        model: model.tasks,
-                        viewInputs: {
-                          screenSwitcher,
-                          related: relatedSlot(model, h),
-                          dependencies: dependencySlot(model, h),
-                          itemSyncFailed: model.itemSyncFailed,
-                          viewRelated: () => viewRelated(model, h),
-                          relationFilter: () => relationFilter(model, h),
-                          owner: model.people.self,
-                          ownerEmail: model.account?.email ?? "",
-                        },
-                        toParentMessage: toTasksMessage,
-                      }),
-                    files: () =>
-                      h.submodel({
-                        slotId: "files",
-                        view: filesView,
-                        model: model.files,
-                        viewInputs: {
-                          screenSwitcher,
-                          related: relatedSlot(model, h),
-                          viewRelated: () => viewRelated(model, h),
-                          relationFilter: () => relationFilter(model, h),
-                          savedViews: () => viewControl(model, h),
-                          ...(model.savedRoute
-                            ? { viewId: model.savedRoute.id }
-                            : {}),
-                        },
-                        toParentMessage: toFilesMessage,
-                      }),
+                    tasks:
+                      browseType === "tasks"
+                        ? browse
+                        : () =>
+                            h.submodel({
+                              slotId: "tasks",
+                              view: tasksView,
+                              model: model.tasks,
+                              viewInputs: {
+                                screenSwitcher,
+                                related: relatedSlot(model, h),
+                                dependencies: dependencySlot(model, h),
+                                itemSyncFailed: model.itemSyncFailed,
+                                viewRelated: () => viewRelated(model, h),
+                                relationFilter: () => relationFilter(model, h),
+                                owner: model.people.self,
+                                ownerEmail: model.account?.email ?? "",
+                              },
+                              toParentMessage: toTasksMessage,
+                            }),
+                    files:
+                      browseType === "files"
+                        ? browse
+                        : () =>
+                            h.submodel({
+                              slotId: "files",
+                              view: filesView,
+                              model: model.files,
+                              viewInputs: {
+                                screenSwitcher,
+                                related: relatedSlot(model, h),
+                                viewRelated: () => viewRelated(model, h),
+                                relationFilter: () => relationFilter(model, h),
+                                savedViews: () => viewControl(model, h),
+                                ...(model.savedRoute
+                                  ? { viewId: model.savedRoute.id }
+                                  : {}),
+                              },
+                              toParentMessage: toFilesMessage,
+                            }),
                     vault: () =>
                       h.submodel({
                         slotId: "vault-setup",
@@ -4410,14 +4571,22 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
 
 const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
   const index = model.search.initialIndex;
-  const saved = model.savedRoute && viewFor(index, model.savedRoute.id);
+  const saved = selectedSavedView(model);
   const awaitingAccess =
     saved?.definition.source === "search" &&
     saved.definition.query.type === "mail" &&
     model.sharedMailboxes === null;
   const loading = model.savedRoute?.personal
     ? Boolean(model.personalViewsRequest)
-    : (!index && !model.itemSyncFailed) ||
+    : (!index &&
+        !model.itemSyncFailed &&
+        (!model.savedRoute?.workspaceId ||
+          !model.search.sources ||
+          model.search.sources.some(
+            (source) =>
+              source.initial &&
+              source.workspaceId === model.savedRoute?.workspaceId,
+          ))) ||
       (!model.savedRoute?.fileId &&
         (awaitingAccess || saved?.definition.source === "tasks"));
   return h.div(
@@ -4458,7 +4627,14 @@ const viewControl = (model: Model, h: HtmlBuilder<Message>) =>
         {
           model: model.savedViews,
           accountId: model.account.id,
-          source: model.page === "files" ? "files" : "search",
+          source:
+            model.page === "files" && !collectionType(model)
+              ? "files"
+              : "search",
+          collectionType: collectionType(model),
+          ...(model.search.initialIndex?.source
+            ? { workspaceId: model.search.initialIndex.source.workspaceId }
+            : {}),
           views: [
             ...savedViewCatalog(model.search.initialIndex),
             ...(model.personalViews ?? []),
@@ -4472,7 +4648,7 @@ const viewControl = (model: Model, h: HtmlBuilder<Message>) =>
     : h.empty;
 
 const currentCollectionId = (model: Model) =>
-  model.page === "tasks"
+  model.page === "tasks" && !collectionType(model)
     ? (Tasks.selectedView(model.tasks)?.id ??
       Tasks.selectedProject(model.tasks)?.id)
     : model.activeView && !isPersonalView(model.activeView.definition)
@@ -4725,8 +4901,12 @@ const updateWithTheme = (model: Model, message: Message) => {
   const theme = themeFor(result.model);
   // Project the preference before Foldkit renders the next workspace frame.
   if (theme !== themeFor(model)) AccountSettings.applyDocumentTheme(theme);
-  const unsaved = hasUnsavedNames(result.model);
-  if (unsaved !== hasUnsavedNames(model)) {
+  const warnUnsaved = (model: Model) =>
+    hasUnsavedNames(model) ||
+    hasUnsavedFileEditor(model) ||
+    hasUnsavedTaskEditor(model);
+  const unsaved = warnUnsaved(result.model);
+  if (unsaved !== warnUnsaved(model)) {
     if (unsaved) window.addEventListener("beforeunload", warnBeforeReload);
     else window.removeEventListener("beforeunload", warnBeforeReload);
   }

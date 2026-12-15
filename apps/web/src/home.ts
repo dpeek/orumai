@@ -2,6 +2,7 @@ import { workspacePath } from "@orumai/core";
 import {
   alert,
   button,
+  collection,
   empty,
   mailIconPaths,
   navigationLinks,
@@ -19,6 +20,7 @@ import { FileIndex } from "./files-contract.ts";
 import {
   homeApi,
   HomeFeed,
+  homeItemLimit,
   HomeRequestSource,
   HomeSelection,
   HomeSource,
@@ -26,6 +28,15 @@ import {
   projectActiveTasks,
   projectRecentDocuments,
 } from "./home-contract.ts";
+import { filesFromItems } from "./item-files.ts";
+import { tasksFromItems } from "./item-tasks.ts";
+import {
+  type ItemSource,
+  type WorkspaceItemSync,
+} from "./item-sync-contract.ts";
+import { workspaceItemPath } from "./search-contract.ts";
+import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
+import { compareBinary } from "./replica-records.ts";
 import { TaskSnapshot } from "./tasks-contract.ts";
 import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
 
@@ -66,6 +77,15 @@ export const initial: Model = {
   request: null,
   refreshQueued: null,
 };
+
+export const withoutInitialItems = (model: Model): Model => ({
+  ...model,
+  feed: { ...model.feed, tasks: null, documents: null },
+  filesIndex: null,
+  tasksVersion: null,
+  request: null,
+  refreshQueued: null,
+});
 
 export const Message = defineMessageUnion({
   RefreshRequested: {},
@@ -253,19 +273,85 @@ export const update = (
     FocusedList: () => ({ model }),
   });
 
+type WorkspaceHome = {
+  tasks: readonly WorkspaceRecord[];
+  documents: readonly WorkspaceRecord[];
+  loading: boolean;
+};
+
+type WorkspaceRecord = {
+  id: string;
+  title: string;
+  updatedAt: number;
+  workspaceId: string;
+  workspaceName: string;
+};
+
+const recentFirst = (
+  a: { updatedAt: number; id: string },
+  b: { updatedAt: number; id: string },
+) => b.updatedAt - a.updatedAt || compareBinary(b.id, a.id);
+
+export const workspaceHome = (
+  feed: HomeFeed,
+  sources: readonly ItemSource[] | null,
+  sync: Readonly<Record<string, WorkspaceItemSync>>,
+  now: number,
+): WorkspaceHome | null => {
+  if (!sources?.some(({ initial }) => !initial)) return null;
+  const tasks: WorkspaceRecord[] = [];
+  const documents: WorkspaceRecord[] = [];
+  let loading = false;
+  for (const source of sources) {
+    const { initial, workspaceId, name } = source;
+    if (!readableSource(source, sync[workspaceId])) continue;
+    const snapshot = sourceSnapshot(source, sync[workspaceId]);
+    const taskIndex = tasksFromItems(snapshot);
+    const fileIndex = filesFromItems(snapshot);
+    const scoped = {
+      workspaceId,
+      workspaceName: name ?? (initial ? "Personal" : workspaceId),
+    };
+    const active = taskIndex
+      ? projectActiveTasks(taskIndex.tasks)
+      : initial
+        ? feed.tasks
+        : null;
+    const recent = fileIndex
+      ? projectRecentDocuments(fileIndex.files, now)
+      : initial
+        ? feed.documents
+        : null;
+    tasks.push(...(active ?? []).map((task) => ({ ...task, ...scoped })));
+    documents.push(...(recent ?? []).map((file) => ({ ...file, ...scoped })));
+    loading ||= sync[workspaceId]?.status === "syncing";
+  }
+  return {
+    tasks: tasks.sort(recentFirst).slice(0, homeItemLimit),
+    documents: documents.sort(recentFirst).slice(0, homeItemLimit),
+    loading,
+  };
+};
+
 const listView = Submodel.defineView<
   Model,
   Message,
-  { selection: HomeSelection | null }
->((model, { selection }, h) => {
+  { selection: HomeSelection | null; scoped: WorkspaceHome | null }
+>((model, { selection, scoped }, h) => {
   const rows = HomeSource.literals
     .flatMap((source) =>
-      (model.feed[source] ?? []).map((record) => ({ ...record, source })),
+      (scoped && source !== "mail"
+        ? scoped[source]
+        : (model.feed[source] ?? [])
+      ).map((record) => ({ ...record, source })),
     )
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const loading = HomeSource.literals.some(
-    (source) => model.feed[source] === undefined,
-  );
+    .sort(recentFirst);
+  const loading =
+    Boolean(scoped?.loading) ||
+    HomeSource.literals.some(
+      (source) =>
+        (!scoped || source === "mail") && model.feed[source] === undefined,
+    );
   const feedback = HomeSource.literals.flatMap((source) =>
     model.feed[source] === null
       ? [
@@ -298,22 +384,45 @@ const listView = Submodel.defineView<
         [h.Class("workspace-results")],
         [
           rows.length
-            ? navigationLinks(
-                {
-                  label: "Recent records",
-                  variant: "sidebar",
-                  truncateLabels: true,
-                  destinations: rows.map((row) => ({
-                    href: recordPath(row),
-                    label: row.title,
-                    icon: outlineIcon(h, recordIconPaths[row.source]),
-                    current:
-                      selection?.source === row.source &&
-                      selection.id === row.id,
-                  })),
-                },
-                h,
-              )
+            ? scoped
+              ? collection(
+                  {
+                    layout: "list",
+                    rows,
+                    key: (row) =>
+                      `${row.source}/${"workspaceId" in row ? row.workspaceId : "mail"}/${row.id}`,
+                    row: (row) => ({
+                      href:
+                        "workspaceId" in row &&
+                        typeof row.workspaceId === "string"
+                          ? workspaceItemPath(row.workspaceId, row.id)
+                          : recordPath(row),
+                      title: row.title,
+                      media: outlineIcon(h, recordIconPaths[row.source]),
+                      ...("workspaceName" in row &&
+                      typeof row.workspaceName === "string"
+                        ? { description: h.span([], [row.workspaceName]) }
+                        : {}),
+                    }),
+                  },
+                  h,
+                )
+              : navigationLinks(
+                  {
+                    label: "Recent records",
+                    variant: "sidebar",
+                    truncateLabels: true,
+                    destinations: rows.map((row) => ({
+                      href: recordPath(row),
+                      label: row.title,
+                      icon: outlineIcon(h, recordIconPaths[row.source]),
+                      current:
+                        selection?.source === row.source &&
+                        selection.id === row.id,
+                    })),
+                  },
+                  h,
+                )
             : !loading && feedback.length === 0
               ? empty(
                   {
@@ -341,6 +450,7 @@ export const view = <ParentMessage>(
   model: Model,
   selection: HomeSelection | null,
   detail: Html,
+  scoped: WorkspaceHome | null,
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) =>
@@ -371,7 +481,7 @@ export const view = <ParentMessage>(
         slotId: "home-list",
         view: listView,
         model,
-        viewInputs: { selection },
+        viewInputs: { selection, scoped },
         toParentMessage,
       }),
       detail,

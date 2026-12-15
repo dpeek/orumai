@@ -31,6 +31,7 @@ import { refreshItems } from "./item-replica.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
 import { searchItemIndex } from "./item-query.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
+import type { CollectionLocation } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
 import { itemKey, itemLabels, itemLink } from "./item-detail.ts";
 import {
@@ -44,6 +45,7 @@ import {
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import {
   searchColumns,
+  workspaceViewPath,
   type SavedViewDefinition,
 } from "./saved-views-contract.ts";
 import {
@@ -72,7 +74,7 @@ import {
 } from "./workspace-search-sources.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import { toggleFilter } from "./tasks-filters.ts";
-import { screenHeader, workspace } from "./workspace.ts";
+import { screenHeader, workspace, workspaceSourceLabel } from "./workspace.ts";
 
 const tagPicker = { open: false, query: "" };
 const retryTagChoice = "retry";
@@ -161,6 +163,69 @@ export const init = (
     choiceRequest: null,
     offset: 0,
   };
+};
+
+const collectionPresentation = ({
+  layout,
+  grouped,
+  groupByWorkspace,
+  sort,
+  hiddenColumns,
+}: CollectionView.Model): CollectionLocation["view"] => ({
+  layout,
+  grouped,
+  sort,
+  hiddenColumns,
+  ...(groupByWorkspace ? { groupByWorkspace } : {}),
+});
+
+export const location = (model: Model): CollectionLocation => ({
+  filters: model.filters,
+  view: collectionPresentation(model.collectionView),
+  offset: model.offset,
+});
+
+type CollectionType = "tasks" | "files" | "links";
+
+export const openCollection = (
+  model: Model,
+  type: CollectionType | null,
+  state: CollectionLocation | null,
+  resumeMail = false,
+) => {
+  const base = init(
+    model.accountId,
+    resumeMail ? mailReturn(model) : undefined,
+    true,
+  );
+  const filters = state?.filters ?? {
+    ...base.filters,
+    type: type ?? base.filters.type,
+  };
+  const safeFilters =
+    type &&
+    filters.type !== type &&
+    !(type === "tasks" && filters.type === "projects")
+      ? { ...base.filters, type }
+      : filters;
+  return update(
+    {
+      ...base,
+      sources: model.sources,
+      workspaceCatalog: model.workspaceCatalog,
+      workspaceSync: model.workspaceSync,
+      initialIndex: model.initialIndex,
+      mailAvailable: model.mailAvailable,
+      filters: type
+        ? { ...safeFilters, workspaceIds: safeFilters.workspaceIds ?? [] }
+        : safeFilters,
+      collectionView: state
+        ? { ...state.view, open: false }
+        : base.collectionView,
+      offset: state?.offset ?? 0,
+    },
+    Message.Opened(),
+  );
 };
 
 export const mailReturn = (model: Model): typeof MailReturn.Type | undefined =>
@@ -847,7 +912,10 @@ export const update = (
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
     Opened: () =>
-      Update.combine(model, [(next) => runSearch(next), restoreFilters]),
+      Update.combine(model, [
+        (next) => (next.offset ? requestResults(next) : runSearch(next)),
+        restoreFilters,
+      ]),
     Left: () => ({
       model: {
         ...model,
@@ -1130,7 +1198,12 @@ const resultLink = <ParentMessage>(
     : {
         ...itemLink(result, h),
         ...(result.workspaceId
-          ? { href: workspaceItemPath(result.workspaceId, result.id) }
+          ? {
+              href:
+                result.kind === "view"
+                  ? workspaceViewPath(result.workspaceId, result.id)
+                  : workspaceItemPath(result.workspaceId, result.id),
+            }
           : {}),
       };
 
@@ -1148,15 +1221,24 @@ const optionalColumns = (grouped: boolean, aggregate: boolean) => [
   { key: "date", label: "Date" },
   ...(aggregate ? [{ key: "workspace", label: "Workspace" }] : []),
 ];
-const workspaceLabel = (row: SearchResult) =>
-  row.kind === "mail" ? "Mail" : (row.workspaceName ?? "");
+const workspaceLabel = (
+  row: SearchResult,
+  catalog: readonly SearchWorkspace[],
+) => {
+  if (row.kind === "mail") return "Mail";
+  const source = catalog.find(({ id }) => id === row.workspaceId);
+  return source
+    ? workspaceSourceLabel(source, catalog)
+    : (row.workspaceName ?? "");
+};
 const resultCollection = <ParentMessage>(
   rows: readonly SearchResult[],
   model: Model,
+  title: string,
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const view = model.collectionView;
-  const aggregate = model.filters.workspaceIds !== undefined;
+  const aggregate = showsWorkspace(model);
   const groupCounts = new Map(
     responseFor(model)?.groups?.map(({ workspaceId, count }) => [
       workspaceId,
@@ -1175,7 +1257,7 @@ const resultCollection = <ParentMessage>(
           const count = groupCounts.get(id);
           return {
             key: id ?? "mail",
-            label: `${workspaceLabel(row)}${count === undefined ? "" : ` (${count})`}`,
+            label: `${workspaceLabel(row, model.workspaceCatalog)}${count === undefined ? "" : ` (${count})`}`,
           };
         }
       : view.grouped
@@ -1193,17 +1275,20 @@ const resultCollection = <ParentMessage>(
         layout: "list",
         row: (row) => ({
           ...resultLink(row, h),
-          description: view.grouped
-            ? resultDate(row, now, h)
-            : h.span(
-                [],
-                [
-                  labels[row.kind],
-                  ...(aggregate && !view.groupByWorkspace && row.kind !== "mail"
-                    ? [` · ${workspaceLabel(row)}`]
-                    : []),
-                ],
-              ),
+          description:
+            view.grouped && !aggregate
+              ? resultDate(row, now, h)
+              : h.span(
+                  [],
+                  [
+                    labels[row.kind],
+                    ...(aggregate &&
+                    !view.groupByWorkspace &&
+                    row.kind !== "mail"
+                      ? [` · ${workspaceLabel(row, model.workspaceCatalog)}`]
+                      : []),
+                  ],
+                ),
         }),
       },
       h,
@@ -1212,7 +1297,7 @@ const resultCollection = <ParentMessage>(
     {
       ...common,
       layout: "table",
-      label: "Search results",
+      label: `${title} results`,
       columns: [
         {
           key: "title",
@@ -1228,7 +1313,7 @@ const resultCollection = <ParentMessage>(
               key === "kind"
                 ? h.span([], [labels[row.kind]])
                 : key === "workspace"
-                  ? h.span([], [workspaceLabel(row)])
+                  ? h.span([], [workspaceLabel(row, model.workspaceCatalog)])
                   : resultDate(row, now, h),
           })),
       ],
@@ -1299,6 +1384,7 @@ const tagsFilter = <ParentMessage>(
 
 const searchResults = <ParentMessage>(
   model: Model,
+  title: string,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
@@ -1397,10 +1483,10 @@ const searchResults = <ParentMessage>(
           : null,
         h,
       ),
-      resultCollection(results, model, h),
+      resultCollection(results, model, title, h),
       response?.total
         ? h.nav(
-            [h.AriaLabel("Search pages")],
+            [h.AriaLabel(`${title} pages`)],
             [
               h.p(
                 [h.Role("status")],
@@ -1482,9 +1568,11 @@ const workspaceFilter = <ParentMessage>(
               .toLocaleLowerCase()
               .includes(model.workspaceQuery.toLocaleLowerCase()),
           )
-          .map(({ id, name, initial }) => ({
-            value: id,
-            label: initial ? `${name} (personal)` : name,
+          .map((source) => ({
+            value: source.id,
+            label: source.initial
+              ? `${source.name} (personal)`
+              : workspaceSourceLabel(source, model.workspaceCatalog),
           })),
         ...(selected.length
           ? [
@@ -1550,7 +1638,7 @@ const scopedChoiceFilter = <ParentMessage>(
       items: [
         ...(open ? (model.choices ?? []) : []).map((row) => ({
           value: choiceKey(row),
-          label: `${row.title} · ${workspaceLabel(row)}`,
+          label: `${row.title} · ${workspaceLabel(row, model.workspaceCatalog)}`,
         })),
         ...(open && !model.choiceRequest && !model.choices
           ? [{ value: retryTagChoice, label: "Try again" }]
@@ -1574,12 +1662,24 @@ const scopedChoiceFilter = <ParentMessage>(
   );
 };
 
+const showsWorkspace = (model: Model) =>
+  model.filters.workspaceIds !== undefined &&
+  (model.workspaceCatalog.length > 1 ||
+    model.filters.workspaceIds.length > 0 ||
+    model.collectionView.groupByWorkspace ||
+    model.collectionView.sort === "workspace");
+
 export const view = <ParentMessage>(
   model: Model,
   canReadMail: boolean,
   savedViews: Html,
   viewRelated: Html,
   relationFilter: Html,
+  options: {
+    title: string;
+    type?: CollectionType;
+    screenSwitcher?: import("./workspace.ts").ScreenSwitcherSlot;
+  },
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) =>
@@ -1590,7 +1690,10 @@ export const view = <ParentMessage>(
       hasSelection: false,
       header: screenHeader(
         {
-          title: "Search",
+          title: options.title,
+          ...(options.screenSwitcher
+            ? { screenSwitcher: options.screenSwitcher }
+            : {}),
           className: "search-header",
           controls: [
             input(
@@ -1609,34 +1712,48 @@ export const view = <ParentMessage>(
                 h.Maxlength(searchQueryLimit),
                 h.Value(model.filters.query),
                 h.OnInput((query) => toParent(Message.Typed({ query }))),
-                h.OnMount(mapMessage(FocusInput(), toParent)),
+                ...(options.type
+                  ? []
+                  : [h.OnMount(mapMessage(FocusInput(), toParent))]),
               ],
               h,
             ),
           ],
           viewControls: [
-            nativeSelect(
-              {
-                label: "Type",
-                variant: "ghost",
-                showLabel: false,
-                options: canReadMail
-                  ? types
-                  : types.filter(({ value }) => value !== "mail"),
-                value: model.filters.type,
-                onChange: (value) =>
-                  toParent(
-                    Message.SelectedType({
-                      type: Schema.decodeUnknownSync(SearchType)(value),
-                    }),
+            ...(options.type && options.type !== "tasks"
+              ? []
+              : [
+                  nativeSelect(
+                    {
+                      label: "Type",
+                      variant: "ghost",
+                      showLabel: false,
+                      options:
+                        options.type === "tasks"
+                          ? types.filter(
+                              ({ value }) =>
+                                value === "tasks" || value === "projects",
+                            )
+                          : canReadMail
+                            ? types
+                            : types.filter(({ value }) => value !== "mail"),
+                      value: model.filters.type,
+                      onChange: (value) =>
+                        toParent(
+                          Message.SelectedType({
+                            type: Schema.decodeUnknownSync(SearchType)(value),
+                          }),
+                        ),
+                    },
+                    h,
                   ),
-              },
-              h,
-            ),
+                ]),
             ...(model.filters.workspaceIds !== undefined &&
             model.filters.type !== "mail"
               ? [
-                  workspaceFilter(model, toParent, h),
+                  ...(showsWorkspace(model)
+                    ? [workspaceFilter(model, toParent, h)]
+                    : []),
                   ...(showTags(model)
                     ? [scopedChoiceFilter(model, "tag", toParent, h)]
                     : []),
@@ -1674,15 +1791,15 @@ export const view = <ParentMessage>(
                 groupLabel: "Group by type",
                 columns: optionalColumns(
                   model.collectionView.grouped,
-                  model.filters.workspaceIds !== undefined,
+                  showsWorkspace(model),
                 ),
-                workspaceGrouping: model.filters.workspaceIds !== undefined,
+                workspaceGrouping: showsWorkspace(model),
                 sorts: [
                   { value: "default", label: "Newest first" },
                   { value: "title", label: "Title" },
-                  ...(model.filters.workspaceIds === undefined
-                    ? []
-                    : [{ value: "workspace" as const, label: "Workspace" }]),
+                  ...(showsWorkspace(model)
+                    ? [{ value: "workspace" as const, label: "Workspace" }]
+                    : []),
                 ],
               },
               h,
@@ -1694,7 +1811,7 @@ export const view = <ParentMessage>(
       ),
       list: h.div(
         [h.Class("workspace-list")],
-        [viewRelated, searchResults(model, toParent, h)],
+        [viewRelated, searchResults(model, options.title, toParent, h)],
       ),
     },
     h,

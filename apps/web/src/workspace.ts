@@ -17,6 +17,17 @@ export const creationDialogId = "workspace-create-dialog";
 export type ScreenSwitcherSlot = (placement: "sidebar" | "compact") => Html;
 export type ScreenSwitcherInputs = { screenSwitcher: ScreenSwitcherSlot };
 
+export const workspaceSourceLabel = (
+  { id, name, initial }: { id: string; name: string; initial?: boolean },
+  sources: readonly { id: string; name: string }[],
+) => {
+  const matches = sources.filter((source) => source.name === name);
+  if (!matches.some((source) => source.id !== id)) return name;
+  if (initial) return `${name} (personal)`;
+  const suffix = id.slice(-8);
+  return `${name} (${matches.some((source) => source.id !== id && source.id.endsWith(suffix)) ? id : suffix})`;
+};
+
 export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
   h.ul(
     [h.Class("workspace-list-skeleton"), h.AriaHidden(true)],

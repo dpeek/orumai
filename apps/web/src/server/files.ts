@@ -24,6 +24,11 @@ import {
 } from "../files-contract.ts";
 import { ImageMediaType, invalidImage } from "../image-upload.ts";
 import { filesVersionHeader } from "../item-sync-contract.ts";
+import {
+  workspaceFileContentApi,
+  WorkspaceItemRef,
+} from "../search-contract.ts";
+import { readWorkspaceItem } from "./workspace-item.ts";
 import { ItemId } from "../items-contract.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import {
@@ -130,6 +135,73 @@ export const filesRoutes = (
     );
   };
 
+  const uploadedContent = (
+    file: { name: string; revision: string },
+    key: string,
+    preview: string | null,
+  ) =>
+    Effect.gen(function* () {
+      const object = yield* Effect.tryPromise<R2ObjectBody | null>(() =>
+        bucket.get(key),
+      );
+      if (!object) return yield* notFound();
+      return HttpServerResponse.fromWeb(
+        new Response(object.body as unknown as ReadableStream<Uint8Array>, {
+          headers: {
+            ...privateHeaders,
+            ...(preview ? { [filePreviewRevisionHeader]: file.revision } : {}),
+            "content-type": preview ?? "application/octet-stream",
+            "content-disposition": preview?.startsWith("image/")
+              ? "inline"
+              : attachmentDisposition(file.name),
+            "content-length": String(object.size),
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "default-src 'none'; sandbox",
+            "cross-origin-resource-policy": "same-origin",
+          },
+        }),
+      );
+    });
+
+  const scopedDownload = HttpRouter.add(
+    "GET",
+    workspaceFileContentApi(":workspaceId", ":id"),
+    Effect.gen(function* () {
+      const actor = yield* requireWorkspaceActor;
+      const { workspaceId, id } = yield* HttpRouter.params;
+      const item = { workspaceId, id };
+      if (!Schema.is(WorkspaceItemRef)(item)) return yield* notFound();
+      const collection = {
+        workspaceId: item.workspaceId,
+        accountId: actor.accountId,
+      };
+      const detail = yield* Effect.tryPromise(() =>
+        readWorkspaceItem(db, actor, item),
+      );
+      if (detail?.item.kind !== "file" || !detail.downloadable)
+        return yield* notFound();
+      const uploaded = yield* Effect.tryPromise(() =>
+        getUploadedFile(db, collection, item.id),
+      );
+      if (uploaded)
+        return yield* uploadedContent(uploaded.file, uploaded.key, null);
+      const document = yield* Effect.tryPromise(() =>
+        readDocument(db, bucket, collection, item.id),
+      );
+      return document
+        ? HttpServerResponse.text(document.markdown, {
+            headers: {
+              ...privateHeaders,
+              "content-disposition": attachmentDisposition(
+                `${document.file.name}.md`,
+              ),
+              "x-content-type-options": "nosniff",
+            },
+          })
+        : yield* notFound();
+    }).pipe(Effect.catch(() => notFound())),
+  );
+
   const content = (action: "preview" | "download") =>
     route("GET", fileContentApi(":id", action), (account) =>
       Effect.gen(function* () {
@@ -143,32 +215,12 @@ export const filesRoutes = (
         const preview = action === "preview" ? file.previewType : null;
         if (action === "preview" && !preview)
           return yield* jsonError(415, "Preview is unavailable for this file.");
-        const object = yield* Effect.tryPromise<R2ObjectBody | null>(() =>
-          bucket.get(key),
-        );
-        if (!object) return yield* notFound();
-        return HttpServerResponse.fromWeb(
-          new Response(object.body as unknown as ReadableStream<Uint8Array>, {
-            headers: {
-              ...privateHeaders,
-              ...(preview
-                ? { [filePreviewRevisionHeader]: file.revision }
-                : {}),
-              "content-type": preview ?? "application/octet-stream",
-              "content-disposition": preview?.startsWith("image/")
-                ? "inline"
-                : attachmentDisposition(file.name),
-              "content-length": String(object.size),
-              "x-content-type-options": "nosniff",
-              "content-security-policy": "default-src 'none'; sandbox",
-              "cross-origin-resource-policy": "same-origin",
-            },
-          }),
-        );
+        return yield* uploadedContent(file, key, preview);
       }),
     );
 
   return Layer.mergeAll(
+    scopedDownload,
     route("GET", filesApi, (account) =>
       Effect.gen(function* () {
         const { since } = yield* HttpServerRequest.ParsedSearchParams;

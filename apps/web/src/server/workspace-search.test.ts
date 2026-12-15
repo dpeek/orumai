@@ -376,6 +376,47 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     (await edit(`${itemPath}/related/${extra.id}/${middle}`, "PUT", active))
       .status,
   ).toBe(204);
+
+  const tagPath = `${itemPath}/tag/${extra.id}/${tag}`;
+  expect((await edit(tagPath, "DELETE", previous)).status).toBe(404);
+  expect(
+    (await edit(`${itemPath}/tag/${initial.id}/${tag}`, "DELETE", active))
+      .status,
+  ).toBe(400);
+  expect((await edit(tagPath, "DELETE", active)).status).toBe(204);
+  expect((await edit(tagPath, "DELETE", active)).status).toBe(204);
+  const readDetail = async (path: string) =>
+    (await call(path, undefined, cookie)).json();
+  expect(await readDetail(itemPath)).toMatchObject({ canEdit: true, tags: [] });
+  expect(
+    await readDetail(workspaceItemApi(initial.id, duplicate)),
+  ).toMatchObject({
+    tags: [{ id: tag, name: "Launch" }],
+  });
+  expect((await edit(tagPath, "PUT", active)).status).toBe(204);
+  expect(await readDetail(itemPath)).toMatchObject({
+    tags: [{ id: tag, name: "Launch" }],
+  });
+
+  sqlite.run(
+    "INSERT INTO workspace_item_readers (workspace_id, account_id) VALUES (?, 'owner')",
+    [denied.id],
+  );
+  const memberRevision = sqlite
+    .query<{ revision: string }, [string]>(
+      "SELECT revision FROM workspace_item_readers WHERE workspace_id = ? AND account_id = 'owner'",
+    )
+    .get(denied.id)!.revision;
+  const member = itemCursor(
+    { workspaceId: denied.id, accessRevision: memberRevision },
+    0,
+  );
+  const memberPath = workspaceItemApi(denied.id, duplicate);
+  expect(await readDetail(memberPath)).toMatchObject({ canEdit: false });
+  expect(
+    (await edit(`${memberPath}/tag/${denied.id}/${tag}`, "DELETE", member))
+      .status,
+  ).toBe(404);
 });
 
 it("keeps personal definitions private after access loss and preserves legacy bookmarks and undo across upgrade", async () => {

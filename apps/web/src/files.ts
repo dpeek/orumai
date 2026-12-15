@@ -996,6 +996,16 @@ const retainsDraft = (draft: Edits.Draft) =>
   draft.latest ||
   draft.timer;
 
+export const hasUnsavedSelectedFile = (model: Model) => {
+  const file = selectedFile(model);
+  if (!file) return false;
+  const draft = model.documents[file.id];
+  return (
+    (model.rename?.id === file.id && model.rename.name !== file.name) ||
+    Boolean(draft && (Edits.changed(draft) || Edits.uploading(draft)))
+  );
+};
+
 const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
   if (
     index.version < model.minimumVersion ||
@@ -1152,7 +1162,7 @@ const transition = (
             ? {
                 ...closeListMenus(model),
                 category,
-                rename: null,
+                rename: id && model.rename?.id !== id ? null : model.rename,
               }
             : model;
         const next =

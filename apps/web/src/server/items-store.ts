@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import {
   itemKinds,
+  itemTagLimit,
   normalizeTagName,
   tagNameKey,
   TagName,
@@ -14,6 +15,10 @@ import {
   type SoupScope,
   type SoupTables,
 } from "./soup-scope.ts";
+import {
+  activeWorkspaceActor,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
 
 // Scope items i to the reader's account before applying this predicate.
 // Mail requires mailbox grants, and deleted task views can still be undone.
@@ -213,6 +218,53 @@ export const setWorkspaceItemTags = async (
       ON CONFLICT DO NOTHING`),
   ]);
   return Boolean(valid!.results.length);
+};
+
+// Change one membership at a time so independent edits cannot overwrite
+// each other. Recheck the exact source grant inside the write transaction.
+export const changeWorkspaceItemTag = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  workspaceId: string,
+  id: string,
+  tagId: string,
+  accessRevision: string,
+  add: boolean,
+) => {
+  const active = activeWorkspaceActor(actor);
+  let parameter = 3;
+  const activeSql = active.sql.replace(/\?/gu, () => `?${++parameter}`);
+  const accessParameter = `?${++parameter}`;
+  const guard = `EXISTS (
+    SELECT 1 FROM (${activeSql}) a
+      JOIN teams w ON w.id = ?1 AND w.owner_id = a.id
+      JOIN workspace_item_readers r ON r.workspace_id = w.id AND r.account_id = a.id
+      JOIN workspace_items i ON i.workspace_id = w.id AND i.id = ?2
+      JOIN workspace_tags t ON t.workspace_id = w.id AND t.id = ?3
+    WHERE r.revision = ${accessParameter} AND i.kind IN ('task', 'file')
+      AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = w.id)
+  )`;
+  const parameters = [
+    workspaceId,
+    id,
+    tagId,
+    ...active.bindings,
+    accessRevision,
+  ];
+  const member = "workspace_id = ?1 AND item_id = ?2 AND tag_id = ?3";
+  const available = add
+    ? `AND ((SELECT count(*) FROM workspace_item_tags WHERE workspace_id = ?1 AND item_id = ?2) < ${itemTagLimit}
+      OR EXISTS (SELECT 1 FROM workspace_item_tags WHERE ${member}))`
+    : "";
+  const write = add
+    ? `INSERT INTO workspace_item_tags (workspace_id, item_id, tag_id)
+       SELECT ?1, ?2, ?3 WHERE ${guard} ${available} ON CONFLICT DO NOTHING`
+    : `DELETE FROM workspace_item_tags WHERE ${member} AND ${guard}`;
+  const [valid, changed] = await db.batch([
+    db.prepare(`SELECT 1 WHERE ${guard} ${available}`).bind(...parameters),
+    db.prepare(write).bind(...parameters),
+  ]);
+  return valid!.results.length ? changed!.meta.changes > 0 : null;
 };
 
 export const createTag = async (

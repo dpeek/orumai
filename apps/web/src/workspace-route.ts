@@ -1,12 +1,20 @@
 import { vaultPath, workspacePath } from "@orumai/core";
 import { Schema } from "effect";
+import {
+  CollectionLocation,
+  collectionLocationFor,
+} from "./collection-location.ts";
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
 import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
-import { personalViewsPath, savedViewsPath } from "./saved-views-contract.ts";
+import {
+  personalViewsPath,
+  savedViewsPath,
+  workspaceViewsPath,
+} from "./saved-views-contract.ts";
 import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
 import { searchPath, WorkspaceItemRef } from "./search-contract.ts";
 import {
@@ -36,6 +44,8 @@ export type Page = typeof Page.Type;
 
 export const WorkspaceRoute = Schema.Struct({
   page: Page,
+  collectionLocation: Schema.NullOr(CollectionLocation),
+  collectionReturn: Schema.NullOr(Schema.String),
   itemRoute: Schema.NullOr(
     Schema.Struct({ kind: Schema.Literals(["tag", "link"]), id: ItemId }),
   ),
@@ -44,6 +54,7 @@ export const WorkspaceRoute = Schema.Struct({
       id: ItemId,
       fileId: Schema.NullOr(ItemId),
       personal: Schema.optionalKey(Schema.Literal(true)),
+      workspaceId: Schema.optionalKey(WorkspaceId),
     }),
   ),
   scopedItem: Schema.NullOr(WorkspaceItemRef),
@@ -64,6 +75,8 @@ const componentsPath = `${workspacePath}/components`;
 
 export const homeRoute: WorkspaceRoute = {
   page: "home",
+  collectionLocation: null,
+  collectionReturn: null,
   itemRoute: null,
   savedRoute: null,
   scopedItem: null,
@@ -80,6 +93,18 @@ export const homeRoute: WorkspaceRoute = {
 };
 
 export const workspaceRouteFor = (
+  pathname: string,
+  fragment?: string,
+  search = "",
+): WorkspaceRoute | null => {
+  const route = baseRouteFor(pathname, fragment);
+  if (!route) return null;
+  if (["search", "tasks", "files", "links"].includes(route.page))
+    return { ...route, collectionLocation: collectionLocationFor(search) };
+  return route;
+};
+
+const baseRouteFor = (
   pathname: string,
   fragment?: string,
 ): WorkspaceRoute | null => {
@@ -122,6 +147,23 @@ export const workspaceRouteFor = (
     return Schema.is(ItemId)(id)
       ? { ...homeRoute, page, itemRoute: { id, kind } }
       : null;
+  }
+  if (path.startsWith(`${workspaceViewsPath}/`)) {
+    const [workspaceId, id, fileId, ...extra] = path
+      .slice(workspaceViewsPath.length + 1)
+      .split("/");
+    if (
+      !Schema.is(WorkspaceId)(workspaceId) ||
+      !Schema.is(ItemId)(id) ||
+      (fileId !== undefined && !Schema.is(ItemId)(fileId)) ||
+      extra.length
+    )
+      return null;
+    return {
+      ...homeRoute,
+      page: "search",
+      savedRoute: { workspaceId, id, fileId: fileId ?? null },
+    };
   }
   const personal = path.startsWith(`${personalViewsPath}/`);
   const viewsPath = personal ? personalViewsPath : savedViewsPath;

@@ -23,6 +23,13 @@ export const personalViewsPath = `${workspacePath}/personal-views`;
 export const savedViewPath = (id: string, fileId?: string) =>
   `${savedViewsPath}/${id}${fileId ? `/${fileId}` : ""}`;
 
+export const workspaceViewsPath = `${workspacePath}/workspace-views`;
+export const workspaceViewPath = (
+  workspaceId: string,
+  id: string,
+  fileId?: string,
+) => `${workspaceViewsPath}/${workspaceId}/${id}${fileId ? `/${fileId}` : ""}`;
+
 export const ViewName = TaskTitle;
 export const viewNameLimit = taskTitleLimit;
 
@@ -163,10 +170,12 @@ export const SavedView = Schema.Struct({
   updatedAt: Schema.Number,
 });
 export type SavedView = typeof SavedView.Type;
-export const savedViewHref = (view: SavedView) =>
+export const savedViewHref = (view: SavedView, workspaceId?: string) =>
   isPersonalView(view.definition)
     ? `${personalViewsPath}/${view.id}`
-    : savedViewPath(view.id);
+    : workspaceId
+      ? workspaceViewPath(workspaceId, view.id)
+      : savedViewPath(view.id);
 
 // Adapt the existing Tasks API and sidebar to the shared collection model.
 export const asTaskView = ({

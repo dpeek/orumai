@@ -1,5 +1,11 @@
 import { Schema } from "effect";
-import { itemsAccountHeader, type ItemIndex } from "./item-sync-contract.ts";
+import {
+  itemCursor,
+  itemsAccessHeader,
+  itemsAccountHeader,
+  type ItemIndex,
+  type ItemSource,
+} from "./item-sync-contract.ts";
 import { matchesRelation, relationMembers } from "./item-membership.ts";
 import type { ItemSummary } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
@@ -259,6 +265,7 @@ export const queryItems = async ({
   accountId,
   sourceId,
   workspace,
+  access,
   kind,
   query,
   index,
@@ -268,6 +275,7 @@ export const queryItems = async ({
   accountId: string;
   sourceId: string;
   workspace?: SearchWorkspace;
+  access?: ItemSource;
   kind?: ItemSummary["kind"] | null;
   query: string;
   index: ItemIndex | null;
@@ -298,7 +306,10 @@ export const queryItems = async ({
   const response = await fetch(`${searchApi}?${params}`, {
     signal,
     cache: "no-store",
-    headers: { [itemsAccountHeader]: accountId },
+    headers: {
+      [itemsAccountHeader]: accountId,
+      ...(access ? { [itemsAccessHeader]: itemCursor(access, 0) } : {}),
+    },
   });
   if (response.status === 401 || response.status === 403)
     throw new ItemQuerySessionExpired();

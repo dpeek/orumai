@@ -7,6 +7,7 @@ import {
   soupFixture,
   upgradeSoupWorkspaceFixture,
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
+import { workspaceFileContentApi } from "../search-contract.ts";
 import { fileImageApi } from "../files-contract.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
 import { deleteAccount } from "./account-deletion.ts";
@@ -201,7 +202,13 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
   const title = "Same title";
   const bytes = new Uint8Array([1, 2, 3]).buffer;
   const create = (scope: typeof first) =>
-    createDocument(db, bucket, scope, { id, title }, now);
+    createDocument(
+      db,
+      bucket,
+      scope,
+      { id, title, markdown: `# ${title}` },
+      now,
+    );
   const one = (await create(first)).document!;
   await create(second);
   expect(
@@ -220,6 +227,16 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
   const markdown = `![Fixture](${fileImageApi(id, image)})`;
   const edit = (scope: typeof first, revision: string) =>
     updateDocument(db, bucket, scope, id, { markdown, title, revision }, now);
+  const download = (scope: typeof first) =>
+    request(workspaceFileContentApi(scope.workspaceId, id), {
+      headers: { cookie },
+    });
+  const privateDocument = await download(first);
+  expect(privateDocument.status).toBe(404);
+  const ownedDocument = await download(second);
+  expect(ownedDocument.status).toBe(200);
+  expect(ownedDocument.headers.get("content-disposition")).toContain(".md");
+  expect(await ownedDocument.text()).toContain(title);
   const other = (await readDocument(db, bucket, second, id))!;
   expect(await edit(second, other.file.revision)).toBe("image_unavailable");
   const saved = await edit(first, one.file.revision);
