@@ -76,6 +76,45 @@ it("fences completions by conversation and request and clears the current draft 
   expect(sent.commands?.[0]?.args).toMatchObject({ id: direct });
 });
 
+it("can stop an active project reply without submitting or losing the draft", () => {
+  const turn = {
+    sequence: 5,
+    status: "active",
+    activity: "Thinking",
+    reply: "",
+  } as const;
+  const active = {
+    ...ready(project),
+    project: { revision: null, turn },
+  };
+  const draft = edit(active, "Next message");
+  expect(submit(draft).commands).toEqual([]);
+
+  const stop = Chat.Message.RequestedProjectAction({ action: "stop" });
+  const clicked = reduce(active, Composer.Message.RequestedStop());
+  const shortcut = Chat.update(draft, stop);
+  for (const result of [clicked, shortcut]) {
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands?.[0]).toMatchObject({
+      name: "RunProjectChatAction",
+      args: { id: project, input: { action: "stop", sequence: 5 } },
+    });
+    expect(Chat.update(result.model, stop).commands ?? []).toEqual([]);
+  }
+  expect(shortcut.model.composer.draft).toBe("Next message");
+  expect(Chat.update(ready(channel), stop).commands ?? []).toEqual([]);
+  expect(Chat.update(ready(project), stop).commands ?? []).toEqual([]);
+  expect(
+    Chat.update(
+      {
+        ...active,
+        project: { revision: null, turn: { ...turn, status: "stopping" } },
+      },
+      stop,
+    ).commands ?? [],
+  ).toEqual([]);
+});
+
 it("replaces the first-DM route once and posts subsequent messages to its conversation", async () => {
   const fetch = vi.fn(async (url: string, _options: RequestInit) =>
     url === chatFirstDirectMessageApi

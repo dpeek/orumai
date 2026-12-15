@@ -71,6 +71,7 @@ export const Message = defineMessageUnion({
   RemovedImage: { id: ItemId },
   MountedImagePreview: {},
   Submitted: {},
+  RequestedStop: {},
   ReportedFeedback: { error: Schema.NullOr(Schema.String) },
   Sent: {
     id: ChatSelection,
@@ -86,6 +87,7 @@ type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   MessageSent: {},
   FirstDirectMessageSent: { id: ChatConversationId },
+  StopRequested: {},
   RefreshRequested: {},
   ConversationUnavailable: {},
 });
@@ -285,6 +287,7 @@ export const update = (
               },
             },
       MountedImagePreview: () => ({ model }),
+      RequestedStop: () => ({ model, outMessage: OutMessage.StopRequested() }),
       ReportedFeedback: ({ error }) => ({ model: { ...model, error } }),
       Submitted: () => {
         const body = model.draft.trim();
@@ -362,12 +365,14 @@ export const update = (
 
 type ViewInputs = Pick<Context, "projectBusy"> & {
   id: NonNullable<Context["id"]>;
+  canStop: boolean;
 };
 
 export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { id, projectBusy }, h) => {
+  (model, { id, projectBusy, canStop }, h) => {
     const projectId = Schema.is(ProjectChatId)(id) ? id : null;
     const locked = isSending(model) || projectBusy;
+    const showStop = canStop && !model.draft && !model.draftImages.length;
     const sendDisabled =
       locked ||
       !!model.imageValidation ||
@@ -413,12 +418,16 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
               h.Class(inputGroupControlClassName(true)),
               h.DataAttribute("slot", "textarea"),
               h.AriaLabel("Message"),
-              h.AriaDescription("Enter to send. Shift+Enter for a new line."),
+              h.AriaDescription(
+                canStop
+                  ? "Escape to stop the reply. Shift+Enter for a new line."
+                  : "Enter to send. Shift+Enter for a new line.",
+              ),
               h.EnterKeyHint("send"),
               h.Rows(model.draft.split("\n", 6).length),
               h.Maxlength(chatMessageLimit),
               h.Value(model.draft),
-              h.Readonly(locked),
+              h.Readonly(isSending(model)),
               ...(projectId
                 ? [h.OnMount(watchImagePaste({ id: projectId }))]
                 : []),
@@ -458,24 +467,42 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
                   ],
                 )
               : h.empty,
-            Tooltip.iconTooltip(
-              {
-                label: "Send message",
-                ariaLabel: isSending(model) ? "Sending…" : "Send message",
-                iconPaths: ["M12 19V5m-7 7 7-7 7 7"],
-                spinning: isSending(model),
-                shortcut: { keys: "Enter", keycaps: ["↵"] },
-                side: "top",
-                align: "end",
-                trigger: {
-                  _tag: "Button",
-                  className: buttonClassName({ size: "icon-sm" }),
-                  type: "submit",
-                  disabled: sendDisabled,
-                },
-              },
-              h,
-            ),
+            showStop
+              ? button(
+                  {
+                    size: "icon-sm",
+                    ariaLabel: "Stop",
+                    attributes: [
+                      h.Title("Stop (Esc)"),
+                      h.AriaKeyshortcuts("Escape"),
+                    ],
+                    onClick: Message.RequestedStop(),
+                    children: [
+                      outlineIcon(h, [
+                        "M8 5h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3Z",
+                      ]),
+                    ],
+                  },
+                  h,
+                )
+              : Tooltip.iconTooltip(
+                  {
+                    label: "Send message",
+                    ariaLabel: isSending(model) ? "Sending…" : "Send message",
+                    iconPaths: ["M12 19V5m-7 7 7-7 7 7"],
+                    spinning: isSending(model),
+                    shortcut: { keys: "Enter", keycaps: ["↵"] },
+                    side: "top",
+                    align: "end",
+                    trigger: {
+                      _tag: "Button",
+                      className: buttonClassName({ size: "icon-sm" }),
+                      type: "submit",
+                      disabled: sendDisabled,
+                    },
+                  },
+                  h,
+                ),
           ],
         ),
       ],

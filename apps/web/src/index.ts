@@ -1392,7 +1392,7 @@ const isEditable = (target: EventTarget | null) =>
 const activeModalSelector =
   'dialog:modal, dialog[open][aria-modal="true"], [data-open][aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
 
-const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
+const matchesShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
   event.key.toUpperCase() === key &&
   !event.defaultPrevented &&
   !event.isComposing &&
@@ -1401,7 +1401,10 @@ const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
   !event.ctrlKey &&
   !event.metaKey &&
   event.shiftKey === shiftKey &&
-  !document.querySelector(activeModalSelector) &&
+  !document.querySelector(activeModalSelector);
+
+const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
+  matchesShortcut(event, key, shiftKey) &&
   !isEditable(event.target) &&
   !isEditable(document.activeElement);
 
@@ -1634,6 +1637,28 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                 Message.GotComponentGalleryMessage({
                   message: ComponentGallery.selectToday(),
                 }),
+              ),
+            )
+          : Stream.empty,
+    },
+  ),
+  stopChatShortcut: entry(
+    { active: Schema.Boolean },
+    {
+      modelToDependencies: (model) => ({
+        active:
+          model.account !== null &&
+          model.page === "chat" &&
+          Chat.canStop(model.chat),
+      }),
+      dependenciesToStream: ({ active }) =>
+        active
+          ? Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
+              Stream.filter((event) => matchesShortcut(event, "ESCAPE")),
+              Stream.map(() =>
+                toChatMessage(
+                  Chat.Message.RequestedProjectAction({ action: "stop" }),
+                ),
               ),
             )
           : Stream.empty,

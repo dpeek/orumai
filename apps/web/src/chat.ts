@@ -212,6 +212,12 @@ const projectBusy = (model: Model) =>
   model.project?.turn?.status === "stopping" ||
   model.project?.turn?.status === "interrupted";
 
+export const canStop = (model: Model) =>
+  model.ready &&
+  model.project?.turn?.status === "active" &&
+  model.projectAction === null &&
+  !Composer.isSending(model.composer);
+
 const scroll = Command.define("ScrollChatHistory", {
   args: { id: ChatConversationId, previous: Schema.NullOr(Schema.Int) },
   messages: [Message.Scrolled],
@@ -366,6 +372,8 @@ const foldComposer = Update.foldChild({
   foldOutMessage: (message) =>
     Composer.OutMessage.match<Update.Step<Model, Message>>(message, {
       MessageSent: () => refresh,
+      StopRequested: () => (model) =>
+        update(model, Message.RequestedProjectAction({ action: "stop" })),
       FirstDirectMessageSent:
         ({ id }) =>
         (model) => ({
@@ -513,7 +521,8 @@ export const update = (
       if (
         !Schema.is(ProjectChatId)(model.id) ||
         model.projectAction ||
-        Composer.isSending(model.composer)
+        Composer.isSending(model.composer) ||
+        (action === "stop" && !canStop(model))
       )
         return { model };
       const request = crypto.randomUUID();
@@ -874,7 +883,6 @@ const projectTurn = (id: string, model: Model, h: HtmlBuilder<Message>) => {
         [
           h.span([h.Role("status")], [labels[turn.status]]),
           turn.status === "queued" ? action("Cancel", "cancel") : h.empty,
-          turn.status === "active" ? action("Stop", "stop") : h.empty,
           turn.status === "interrupted" ? action("Retry", "retry") : h.empty,
           turn.status === "interrupted" ? action("Dismiss", "cancel") : h.empty,
         ],
@@ -975,7 +983,11 @@ const threadContent = (
         slotId: "chat-composer",
         model: model.composer,
         view: Composer.view,
-        viewInputs: { id: model.id, projectBusy: projectBusy(model) },
+        viewInputs: {
+          id: model.id,
+          projectBusy: projectBusy(model),
+          canStop: canStop(model),
+        },
         toParentMessage: toComposerMessage,
       }),
     ],
