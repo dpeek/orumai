@@ -1043,7 +1043,7 @@ export const definition = ({
   source: "files",
   query: { category, tagFilter, ...(relatedTo ? { relatedTo } : {}) },
   layout: collectionView.layout,
-  sort: collectionView.sort,
+  sort: collectionView.sort === "workspace" ? "default" : collectionView.sort,
   grouped: collectionView.grouped,
   columns: CollectionView.visibleColumns(collectionView, fileColumns),
 });

@@ -2,7 +2,11 @@ import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
 import { FileCategory } from "./files-contract.ts";
 import { ItemId } from "./items-contract.ts";
-import { publicSearchTypes, SearchFilters } from "./search-contract.ts";
+import {
+  publicSearchTypes,
+  SearchFilters,
+  WorkspaceFilters,
+} from "./search-contract.ts";
 import {
   TaskSort,
   type TaskView,
@@ -12,8 +16,10 @@ import { TaskTitle, taskTitleLimit } from "./tasks-contract.ts";
 import { Filters } from "./tasks-filters.ts";
 
 export const savedViewsApi = "/api/views";
+export const personalViewsApi = "/api/personal-views";
 export const viewsChanged = "views.changed";
 export const savedViewsPath = `${workspacePath}/views`;
+export const personalViewsPath = `${workspacePath}/personal-views`;
 export const savedViewPath = (id: string, fileId?: string) =>
   `${savedViewsPath}/${id}${fileId ? `/${fileId}` : ""}`;
 
@@ -41,7 +47,7 @@ const columns = <const Keys extends readonly [string, ...string[]]>(
         ),
     ),
   );
-export const searchColumns = ["title", "kind", "date"] as const;
+export const searchColumns = ["title", "kind", "date", "workspace"] as const;
 export const fileColumns = ["name", "type", "updated"] as const;
 const taskColumns = [
   "activity",
@@ -74,17 +80,51 @@ export const SavedViewDefinition = Schema.Union([
       type: Schema.Literals(publicSearchTypes),
       tagIds: SearchFilters.fields.tagIds,
       relatedTo: SearchFilters.fields.relatedTo,
+      ...WorkspaceFilters,
     }).check(
-      Schema.makeFilter(({ type, tagIds, relatedTo }) =>
-        type === "mail"
-          ? tagIds.length === 0 && relatedTo === undefined
-          : new Set(tagIds).size === tagIds.length,
+      Schema.makeFilter(
+        ({
+          type,
+          tagIds,
+          relatedTo,
+          workspaceIds,
+          workspaceTags,
+          workspaceProjects,
+          workspaceRelated,
+          ready,
+        }) => {
+          const scopedFilters = Boolean(
+            workspaceTags?.length ||
+            workspaceProjects?.length ||
+            workspaceRelated ||
+            ready,
+          );
+          if (workspaceIds === undefined && scopedFilters) return false;
+          if (type === "mail")
+            return (
+              tagIds.length === 0 &&
+              relatedTo === undefined &&
+              !scopedFilters &&
+              !workspaceIds?.length
+            );
+          return (
+            new Set(tagIds).size === tagIds.length &&
+            !(relatedTo && workspaceRelated)
+          );
+        },
       ),
     ),
     ...presentation,
-    sort: Schema.Literals(["default", "title"]),
+    groupByWorkspace: Schema.optionalKey(Schema.Boolean),
+    sort: Schema.Literals(["default", "title", "workspace"]),
     columns: columns(searchColumns),
-  }),
+  }).check(
+    Schema.makeFilter(
+      ({ query, sort, groupByWorkspace }) =>
+        query.workspaceIds !== undefined ||
+        (sort !== "workspace" && !groupByWorkspace),
+    ),
+  ),
   Schema.Struct({
     source: Schema.Literal("tasks"),
     query: Schema.Struct({ filters: Filters }),
@@ -96,6 +136,8 @@ export const SavedViewDefinition = Schema.Union([
 ]);
 export type SavedViewDefinition = typeof SavedViewDefinition.Type;
 export const sameDefinition = Schema.toEquivalence(SavedViewDefinition);
+export const isPersonalView = (definition: SavedViewDefinition) =>
+  definition.source === "search" && definition.query.workspaceIds !== undefined;
 
 export const taskViewDefinition = ({
   filters,
@@ -121,6 +163,10 @@ export const SavedView = Schema.Struct({
   updatedAt: Schema.Number,
 });
 export type SavedView = typeof SavedView.Type;
+export const savedViewHref = (view: SavedView) =>
+  isPersonalView(view.definition)
+    ? `${personalViewsPath}/${view.id}`
+    : savedViewPath(view.id);
 
 // Adapt the existing Tasks API and sidebar to the shared collection model.
 export const asTaskView = ({

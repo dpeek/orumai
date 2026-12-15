@@ -59,6 +59,22 @@ export const savedViews = sqliteTable(
   ],
 );
 
+export const personalViews = sqliteTable(
+  "personal_views",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    id: text().notNull(),
+    name: text().notNull(),
+    definition: text({ mode: "json" }).$type<SavedViewDefinition>().notNull(),
+    revision: text().notNull(),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.id] })],
+);
+
 export const itemRelations = sqliteTable(
   "item_relations",
   {

@@ -50,7 +50,8 @@ export const setupWorker = async (
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },
-  stopBefore?: "mailbox_assignments" | "workspaces" | "workspace_tasks",
+  stopBefore?:
+    "mailbox_assignments" | "workspaces" | "workspace_tasks" | "personal_views",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   const migrations = Array.from(

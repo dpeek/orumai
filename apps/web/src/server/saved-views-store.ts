@@ -1,8 +1,9 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import type {
-  SavedView,
-  SavedViewDefinition,
-  SavedViewWrite,
+import {
+  isPersonalView,
+  type SavedView,
+  type SavedViewDefinition,
+  type SavedViewWrite,
 } from "../saved-views-contract.ts";
 import { claimed } from "./items-store.ts";
 
@@ -61,6 +62,7 @@ export const writeSavedView = async (
   now: number,
 ): Promise<SavedView | "conflict" | "deleted" | null> => {
   const { id } = input;
+  if ("definition" in input && isPersonalView(input.definition)) return null;
   const read = db.prepare(`${projection} AND i.id = ?2`).bind(account, id);
   if (input._tag === "Delete") {
     const [removed, remaining] = await db.batch<ViewRow>([
@@ -130,4 +132,78 @@ export const writeSavedView = async (
   )
     return decode(row);
   return create || row?.deletedReceipt === null ? "conflict" : null;
+};
+
+const personalProjection = `id, name, definition, revision, created_at AS createdAt, updated_at AS updatedAt`;
+
+export const listPersonalViews = async (db: D1Database, account: string) => {
+  const { results } = await db
+    .prepare(
+      `SELECT ${personalProjection} FROM personal_views WHERE account_id = ?1 ORDER BY created_at, id`,
+    )
+    .bind(account)
+    .all<ViewRow>();
+  return results.map(decode);
+};
+
+export const writePersonalView = async (
+  db: D1Database,
+  account: string,
+  input: SavedViewWrite,
+  now: number,
+): Promise<SavedView | "conflict" | "deleted" | null> => {
+  const { id } = input;
+  if ("definition" in input && !isPersonalView(input.definition)) return null;
+  const revision = crypto.randomUUID();
+  const write =
+    input._tag === "Create"
+      ? db
+          .prepare(
+            `INSERT INTO personal_views (account_id, id, name, definition, revision, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+       ON CONFLICT DO NOTHING RETURNING ${personalProjection}`,
+          )
+          .bind(
+            account,
+            id,
+            input.name,
+            JSON.stringify(input.definition),
+            revision,
+            now,
+          )
+      : input._tag === "Update"
+        ? db
+            .prepare(
+              `UPDATE personal_views SET name = ?3, definition = ?4, revision = ?5,
+         updated_at = max(updated_at + 1, ?6)
+         WHERE account_id = ?1 AND id = ?2 AND revision = ?7 RETURNING ${personalProjection}`,
+            )
+            .bind(
+              account,
+              id,
+              input.name,
+              JSON.stringify(input.definition),
+              revision,
+              now,
+              input.revision,
+            )
+        : db
+            .prepare(
+              `DELETE FROM personal_views WHERE account_id = ?1 AND id = ?2 AND revision = ?3
+         RETURNING ${personalProjection}`,
+            )
+            .bind(account, id, input.revision);
+  const [saved, existing] = await db.batch<ViewRow>([
+    write,
+    db
+      .prepare(
+        `SELECT id FROM personal_views WHERE account_id = ?1 AND id = ?2`,
+      )
+      .bind(account, id),
+  ]);
+  const row = saved!.results[0];
+  if (row) return input._tag === "Delete" ? "deleted" : decode(row);
+  return input._tag === "Create" || existing!.results.length
+    ? "conflict"
+    : null;
 };

@@ -581,10 +581,11 @@ export const searchIndexedMailSubjects = async (
   words: readonly string[],
   limit: number,
   sort: "recent" | "title" = "recent",
+  withCount = false,
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.subject, m.timestamp
+      `SELECT m.id, m.subject, m.timestamp${withCount ? ", count(*) OVER () AS total" : ""}
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
          AND ${scopedMailboxAccess(db, "m.mailbox_id")}
@@ -598,7 +599,7 @@ export const searchIndexedMailSubjects = async (
        ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)
-    .all<{ id: string; subject: string; timestamp: number }>();
+    .all<{ id: string; subject: string; timestamp: number; total?: number }>();
   return results;
 };
 

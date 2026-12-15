@@ -293,6 +293,12 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_tasks'",
       )
       .get() !== null;
+  const personalViewsMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_views'",
+      )
+      .get() !== null;
   const destinations = new Map([
     ...(migrated ? workspaceTables : []),
     ...(contentMigrated ? workspaceContent : []),
@@ -319,6 +325,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     : 0;
   const relatedTables = [
     ...new Set([...sourceTables, ...destinations.values()]),
+    ...(personalViewsMigrated ? ["personal_views"] : []),
   ];
   const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
   const dependentTables = [...relatedTables, "workspace_item_publications"];
@@ -398,10 +405,13 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     !issues.duplicateMappings &&
     !issues.invalidMappings;
   const retainedScopes = new Map<string, Fingerprints>();
-  for (const [name, entry] of Object.entries(inventory) as [
-    string,
-    InventoryEntry,
-  ][]) {
+  const auditedInventory: Record<string, InventoryEntry> = {
+    ...inventory,
+    ...(personalViewsMigrated
+      ? { personal_views: retained(account("personal_views")) }
+      : {}),
+  };
+  for (const [name, entry] of Object.entries(auditedInventory)) {
     const source = fingerprints(db, name, entry, key);
     if (entry.retained) {
       for (const [owner, digest] of source) {

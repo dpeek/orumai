@@ -19,6 +19,7 @@ import {
 import {
   SavedViewWrite,
   savedViewsApi,
+  personalViewsApi,
   viewsChanged,
 } from "../saved-views-contract.ts";
 import {
@@ -60,7 +61,11 @@ import {
 } from "../task-projects-contract.ts";
 import { TaskPageRequest, tasksPageApi } from "../task-page-contract.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
-import { writeSavedView } from "./saved-views-store.ts";
+import {
+  listPersonalViews,
+  writePersonalView,
+  writeSavedView,
+} from "./saved-views-store.ts";
 import {
   createTaskProject,
   readProjectsWithVersion,
@@ -69,7 +74,12 @@ import {
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { ownerId, type authHttp } from "./auth.ts";
-import { requireWorkspaceAccess } from "./workspace-access.ts";
+import {
+  requireWorkspaceAccess,
+  requireWorkspaceActor,
+} from "./workspace-access.ts";
+import { workspaceItemApi, WorkspaceItemRef } from "../search-contract.ts";
+import { readWorkspaceItem } from "./workspace-item.ts";
 import {
   listItemRelations,
   setItemRelation,
@@ -291,7 +301,113 @@ export const tasksRoutes = (
       ),
     );
 
+  const viewWriteRoute = (
+    path: typeof savedViewsApi | typeof personalViewsApi,
+  ) =>
+    HttpRouter.add(
+      "POST",
+      path,
+      handle(
+        http.protect(
+          authenticated((account) =>
+            Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              if (request.headers[itemsAccountHeader] !== account)
+                return yield* jsonError(403, "Request not allowed");
+              const input = yield* readInput(SavedViewWrite);
+              if (Option.isNone(input))
+                return yield* jsonError(400, "Check the saved view details.");
+              const now = yield* Clock.currentTimeMillis;
+              const result = yield* Effect.tryPromise(() =>
+                (path === personalViewsApi
+                  ? writePersonalView
+                  : writeSavedView)(db, account, input.value, now),
+              );
+              if (result === null)
+                return yield* jsonError(404, "Saved view not found.");
+              if (result === "conflict")
+                return yield* jsonError(
+                  409,
+                  "The saved view changed. Try again.",
+                );
+              if (path === savedViewsApi)
+                notifyItemChange(account, viewsChanged);
+              return result === "deleted"
+                ? HttpServerResponse.empty({
+                    status: 204,
+                    headers: privateHeaders,
+                  })
+                : yield* json(result);
+            }),
+          ),
+        ),
+        "Saved views are unavailable. Try again.",
+      ),
+    );
+
+  const scopedItemPath = workspaceItemApi(":workspaceId", ":id");
+  const scopedItemRoute = (method: "GET" | "PUT" | "DELETE") => {
+    const access = Effect.gen(function* () {
+      const actor = yield* requireWorkspaceActor;
+      const { workspaceId, id, kind, targetWorkspaceId, targetId } =
+        yield* HttpRouter.params;
+      const item = { workspaceId, id };
+      if (!Schema.is(WorkspaceItemRef)(item))
+        return yield* jsonError(404, "Item not found.");
+      if (method === "GET") {
+        const detail = yield* Effect.tryPromise(() =>
+          readWorkspaceItem(db, actor, item),
+        );
+        return yield* detail ? json(detail) : jsonError(404, "Item not found.");
+      }
+      const target = { workspaceId: targetWorkspaceId, id: targetId };
+      if (
+        !Schema.is(WorkspaceItemRef)(target) ||
+        (kind !== "related" && kind !== "dependency")
+      )
+        return yield* jsonError(404, "Item not found.");
+      if (item.workspaceId !== target.workspaceId || item.id === target.id)
+        return yield* jsonError(
+          400,
+          "Choose a different item in this workspace.",
+        );
+      const write = kind === "related" ? setItemRelation : setTaskDependency;
+      const changed = yield* Effect.tryPromise(() =>
+        write(
+          db,
+          { workspaceId: item.workspaceId },
+          item.id,
+          target.id,
+          method === "PUT",
+          actor,
+        ),
+      );
+      if (changed === null) return yield* jsonError(404, "Item not found.");
+      if (changed === "cycle")
+        return yield* jsonError(409, "This dependency would create a cycle.");
+      if (changed)
+        notifyItemChange(
+          actor.accountId,
+          kind === "related" ? itemRelationsChanged : taskDependenciesChanged,
+        );
+      return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
+    });
+    return HttpRouter.add(
+      method,
+      method === "GET"
+        ? scopedItemPath
+        : `${scopedItemPath}/:kind/:targetWorkspaceId/:targetId`,
+      handle(
+        method === "GET" ? access : http.protect(access),
+        "Workspace item unavailable. Try again.",
+      ),
+    );
+  };
+
   return Layer.mergeAll(
+    scopedItemRoute("GET"),
+    scopedItemRoute("PUT"),
+    scopedItemRoute("DELETE"),
     HttpRouter.add(
       "GET",
       itemChangesApi,
@@ -328,41 +444,24 @@ export const tasksRoutes = (
     relationRoute("DELETE"),
     relationRoute("PUT", "dependency"),
     relationRoute("DELETE", "dependency"),
+    viewWriteRoute(savedViewsApi),
+    viewWriteRoute(personalViewsApi),
     HttpRouter.add(
-      "POST",
-      savedViewsApi,
+      "GET",
+      personalViewsApi,
       handle(
-        http.protect(
-          authenticated((account) =>
-            Effect.gen(function* () {
-              const request = yield* HttpServerRequest.HttpServerRequest;
-              if (request.headers[itemsAccountHeader] !== account)
-                return yield* jsonError(403, "Request not allowed");
-              const input = yield* readInput(SavedViewWrite);
-              if (Option.isNone(input))
-                return yield* jsonError(400, "Check the saved view details.");
-              const now = yield* Clock.currentTimeMillis;
-              const result = yield* Effect.tryPromise(() =>
-                writeSavedView(db, account, input.value, now),
-              );
-              if (result === null)
-                return yield* jsonError(404, "Saved view not found.");
-              if (result === "conflict")
-                return yield* jsonError(
-                  409,
-                  "The saved view changed. Try again.",
-                );
-              notifyItemChange(account, viewsChanged);
-              return result === "deleted"
-                ? HttpServerResponse.empty({
-                    status: 204,
-                    headers: privateHeaders,
-                  })
-                : yield* json(result);
-            }),
-          ),
+        authenticated((account) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (request.headers[itemsAccountHeader] !== account)
+              return yield* jsonError(403, "Request not allowed");
+            const views = yield* Effect.tryPromise(() =>
+              listPersonalViews(db, account),
+            );
+            return yield* json(views);
+          }),
         ),
-        "Saved views are unavailable. Try again.",
+        "Personal views are unavailable. Try again.",
       ),
     ),
     HttpRouter.add(

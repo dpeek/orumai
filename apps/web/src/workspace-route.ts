@@ -6,9 +6,9 @@ import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
-import { savedViewsPath } from "./saved-views-contract.ts";
+import { personalViewsPath, savedViewsPath } from "./saved-views-contract.ts";
 import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
-import { searchPath } from "./search-contract.ts";
+import { searchPath, WorkspaceItemRef } from "./search-contract.ts";
 import {
   SettingsSection,
   settingsSectionFor,
@@ -40,8 +40,13 @@ export const WorkspaceRoute = Schema.Struct({
     Schema.Struct({ kind: Schema.Literals(["tag", "link"]), id: ItemId }),
   ),
   savedRoute: Schema.NullOr(
-    Schema.Struct({ id: ItemId, fileId: Schema.NullOr(ItemId) }),
+    Schema.Struct({
+      id: ItemId,
+      fileId: Schema.NullOr(ItemId),
+      personal: Schema.optionalKey(Schema.Literal(true)),
+    }),
   ),
+  scopedItem: Schema.NullOr(WorkspaceItemRef),
   homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsWorkspaceId: Schema.NullOr(WorkspaceId),
@@ -61,6 +66,7 @@ export const homeRoute: WorkspaceRoute = {
   page: "home",
   itemRoute: null,
   savedRoute: null,
+  scopedItem: null,
   homeSelection: null,
   settingsSection: null,
   settingsWorkspaceId: null,
@@ -99,6 +105,14 @@ export const workspaceRouteFor = (
       settingsUserId: settingsUserFor(pathname),
     };
   const path = pathname.replace(/\/$/u, "");
+  const scopedPrefix = `${workspacePath}/workspace-items/`;
+  if (path.startsWith(scopedPrefix)) {
+    const [workspaceId, id, extra] = path.slice(scopedPrefix.length).split("/");
+    const scopedItem = { workspaceId, id };
+    return extra === undefined && Schema.is(WorkspaceItemRef)(scopedItem)
+      ? { ...homeRoute, page: "search", scopedItem }
+      : null;
+  }
   for (const [base, page, kind] of [
     [tagsPage, "search", "tag"],
     [linksPage, "links", "link"],
@@ -109,18 +123,26 @@ export const workspaceRouteFor = (
       ? { ...homeRoute, page, itemRoute: { id, kind } }
       : null;
   }
-  if (path.startsWith(`${savedViewsPath}/`)) {
-    const [id, fileId, ...extra] = path
-      .slice(savedViewsPath.length + 1)
-      .split("/");
+  const personal = path.startsWith(`${personalViewsPath}/`);
+  const viewsPath = personal ? personalViewsPath : savedViewsPath;
+  if (path.startsWith(`${viewsPath}/`)) {
+    const [id, fileId, ...extra] = path.slice(viewsPath.length + 1).split("/");
     const isId = Schema.is(ItemId);
-    if (!isId(id) || (fileId !== undefined && !isId(fileId)) || extra.length)
+    if (
+      !isId(id) ||
+      (fileId !== undefined && (personal || !isId(fileId))) ||
+      extra.length
+    )
       return null;
     // The synced definition determines which collection the route will open.
     return {
       ...homeRoute,
       page: "search",
-      savedRoute: { id, fileId: fileId ?? null },
+      savedRoute: {
+        id,
+        fileId: fileId ?? null,
+        ...(personal ? { personal: true as const } : {}),
+      },
     };
   }
   if (path === searchPath) return { ...homeRoute, page: "search" };

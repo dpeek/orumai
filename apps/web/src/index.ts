@@ -99,11 +99,15 @@ import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
+import * as WorkspaceItem from "./workspace-item-detail.ts";
 import { searchPath } from "./search-contract.ts";
 import * as SavedViews from "./saved-views.ts";
 import { control as savedViewsControl } from "./saved-views-view.ts";
 import {
   SavedView,
+  isPersonalView,
+  personalViewsApi,
+  savedViewHref,
   savedViewPath,
   sameDefinition,
   viewsChanged,
@@ -127,7 +131,7 @@ import {
   itemRelationsChanged,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
-import { ItemIndex } from "./item-sync-contract.ts";
+import { ItemIndex, itemsAccountHeader } from "./item-sync-contract.ts";
 import { itemReplica } from "./item-replica.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
@@ -263,7 +267,10 @@ const Model = Schema.Struct({
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   search: Search.Model,
+  workspaceItem: Schema.NullOr(WorkspaceItem.Model),
   savedViews: SavedViews.Model,
+  personalViews: Schema.NullOr(Schema.Array(SavedView)),
+  personalViewsRequest: Schema.NullOr(Schema.String),
   relationFilter: RelationFilter.Model,
   activeView: Schema.NullOr(SavedView),
   itemSyncFailed: Schema.Boolean,
@@ -348,7 +355,12 @@ const Message = defineMessageUnion({
   GotInboxMessage: { message: Inbox.Message },
   GotHomeMessage: { message: Home.Message },
   GotSearchMessage: { message: Search.Message },
+  GotWorkspaceItemMessage: { message: WorkspaceItem.Message },
   GotSavedViewsMessage: { message: SavedViews.Message },
+  LoadedPersonalViews: {
+    request: Schema.String,
+    views: Schema.NullOr(Schema.Array(SavedView)),
+  },
   GotRelationFilterMessage: { message: RelationFilter.Message },
   GotItemReplicaMessage: {
     accountId: Schema.String,
@@ -735,6 +747,8 @@ const toHomeMessage = (message: typeof Home.Message.Type) =>
   Message.GotHomeMessage({ message });
 const toSearchMessage = (message: typeof Search.Message.Type) =>
   Message.GotSearchMessage({ message });
+const toWorkspaceItemMessage = (message: typeof WorkspaceItem.Message.Type) =>
+  Message.GotWorkspaceItemMessage({ message });
 const toSavedViewsMessage = (message: SavedViews.Message) =>
   Message.GotSavedViewsMessage({ message });
 const foldSavedViews = Update.foldChild({
@@ -751,7 +765,28 @@ const foldSavedViews = Update.foldChild({
       switch (out._tag) {
         case "SessionExpired":
           return expireReplicaSession(model);
-        case "Saved":
+        case "Saved": {
+          if (isPersonalView(out.view.definition)) {
+            const personalViews = [
+              ...(model.personalViews ?? []).filter(
+                ({ id }) => id !== out.view.id,
+              ),
+              out.view,
+            ].sort(
+              (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+            );
+            return {
+              model: {
+                ...model,
+                activeView: out.view,
+                personalViews,
+                personalViewsRequest: null,
+              },
+              commands: out.created
+                ? [Navigate({ href: savedViewHref(out.view), mode: "push" })]
+                : [],
+            };
+          }
           // A newer revision may have synced while the draft was open.
           // Missing index entries can also mean the write is still syncing.
           if (!out.created)
@@ -759,12 +794,24 @@ const foldSavedViews = Update.foldChild({
           return {
             model: { ...model, activeView: out.view },
             commands: [
-              Navigate({ href: savedViewPath(out.view.id), mode: "push" }),
+              Navigate({ href: savedViewHref(out.view), mode: "push" }),
             ],
           };
+        }
         case "Deleted":
           return {
-            model: { ...model, activeView: null },
+            model: {
+              ...model,
+              activeView: null,
+              ...(model.savedRoute?.personal
+                ? {
+                    personalViews:
+                      model.personalViews?.filter(({ id }) => id !== out.id) ??
+                      null,
+                    personalViewsRequest: null,
+                  }
+                : {}),
+            },
             commands: [
               Navigate({
                 href:
@@ -1914,6 +1961,39 @@ const currentDefinition = (model: Model) =>
     ? Files.definition(model.files)
     : Search.definition(model.search);
 
+const LoadPersonalViews = Command.define("LoadPersonalViews", {
+  args: { request: Schema.String, accountId: Schema.String },
+  messages: [Message.LoadedPersonalViews],
+  execute: ({ request, accountId }) =>
+    Effect.tryPromise(async (signal) => {
+      const response = await fetch(personalViewsApi, {
+        signal,
+        cache: "no-store",
+        headers: { [itemsAccountHeader]: accountId },
+      });
+      if (!response.ok) throw new Error("Could not load personal views");
+      return Message.LoadedPersonalViews({
+        request,
+        views: Schema.decodeUnknownSync(Schema.Array(SavedView))(
+          await response.json(),
+        ),
+      });
+    }).pipe(
+      Effect.orElseSucceed(() =>
+        Message.LoadedPersonalViews({ request, views: null }),
+      ),
+    ),
+});
+
+const loadPersonalViews: Update.Step<Model, Message> = (model) => {
+  if (!model.account) return { model };
+  const request = crypto.randomUUID();
+  return {
+    model: { ...model, personalViewsRequest: request },
+    commands: [LoadPersonalViews({ request, accountId: model.account.id })],
+  };
+};
+
 const receiveTaskViews: Update.Step<Model, Message> = (model) => {
   if (model.page !== "tasks") return { model };
   if (model.itemSyncFailed)
@@ -1989,6 +2069,7 @@ const syncSavedView = (
   const { savedRoute, savedViews, activeView } = model;
   if (
     !savedRoute ||
+    savedRoute.personal ||
     savedViews.draft ||
     (activeView && activeView.id !== savedRoute.id)
   )
@@ -2058,21 +2139,36 @@ const loadPage = (
       };
   }
   if (model.itemRoute) return { model };
+  if (model.scopedItem) {
+    const opened = WorkspaceItem.open(model.account.id, model.scopedItem);
+    return {
+      model: { ...model, workspaceItem: opened.model },
+      commands: Command.mapMessages(
+        opened.commands ?? [],
+        toWorkspaceItemMessage,
+      ),
+    };
+  }
   if (model.savedRoute)
-    return openSavedView(
-      model,
-      model.activeView ??
-        viewFor(model.search.itemIndex, model.savedRoute.id) ??
-        null,
-      previousPage,
-    );
+    return model.savedRoute.personal
+      ? loadPersonalViews(model)
+      : openSavedView(
+          model,
+          model.activeView ??
+            viewFor(model.search.itemIndex, model.savedRoute.id) ??
+            null,
+          previousPage,
+        );
   if (model.page === "home")
     return Update.combine(model, [
       (next) => (previousPage === "home" ? { model: next } : refreshHome(next)),
       loadHomeSelection,
     ]);
   if (model.page === "search")
-    return foldSearch(model, Search.Message.Opened());
+    return Update.combine(model, [
+      (next) => foldSearch(next, Search.Message.Opened()),
+      loadPersonalViews,
+    ]);
   if (model.page === "links") return receiveLinks(model);
   const { chatRoute } = model;
   if (chatRoute) return foldChat(model, Chat.Message.Opened(chatRoute));
@@ -2219,7 +2315,10 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     search: Search.init(),
+    workspaceItem: null,
     savedViews: SavedViews.initial,
+    personalViews: null,
+    personalViewsRequest: null,
     relationFilter: RelationFilter.initial,
     activeView: null,
     itemSyncFailed: false,
@@ -2305,7 +2404,11 @@ const update = (
     ChangedUrl: ({ url }) => {
       const requested = routeForUrl(url) ?? homeRoute;
       const activeView =
-        requested.savedRoute?.id === model.activeView?.id
+        requested.savedRoute?.id === model.activeView?.id &&
+        Boolean(requested.savedRoute?.personal) ===
+          Boolean(
+            model.activeView && isPersonalView(model.activeView.definition),
+          )
           ? model.activeView
           : null;
       const route =
@@ -2351,7 +2454,9 @@ const update = (
             : { model: next },
         (next) =>
           next.page === "search" &&
-          (route.page !== "search" || route.itemRoute !== null)
+          (route.page !== "search" ||
+            route.itemRoute !== null ||
+            route.scopedItem != null)
             ? foldSearch(next, Search.Message.Left())
             : { model: next },
         (next) =>
@@ -2383,6 +2488,15 @@ const update = (
             {
               ...next,
               ...route,
+              workspaceItem: null,
+              search:
+                route.page === "search" && !route.savedRoute && next.savedRoute
+                  ? {
+                      ...Search.init(next.account?.id, undefined, true),
+                      itemIndex: next.search.itemIndex,
+                      mailAvailable: next.search.mailAvailable,
+                    }
+                  : next.search,
               activeView,
               savedViews: SavedViews.initial,
               relationFilter: RelationFilter.initial,
@@ -2541,9 +2655,13 @@ const update = (
       const next: Model = {
         page: model.savedRoute ? "search" : model.page,
         savedRoute: model.savedRoute,
+        scopedItem: model.scopedItem,
         itemRoute: model.itemRoute,
         activeView: null,
         savedViews: SavedViews.initial,
+        workspaceItem: null,
+        personalViews: null,
+        personalViewsRequest: null,
         relationFilter: RelationFilter.initial,
         navigation: AppNavigation.init(),
         account,
@@ -2580,6 +2698,7 @@ const update = (
         search: Search.init(
           account?.id,
           model.page === "search" ? searchReturn : undefined,
+          true,
         ),
         home: Home.initial,
         homeSelection: model.homeSelection,
@@ -3066,6 +3185,20 @@ const update = (
         ]);
       return result;
     },
+    LoadedPersonalViews: ({ request, views }) => {
+      if (request !== model.personalViewsRequest) return { model };
+      const next = {
+        ...model,
+        personalViews: views,
+        personalViewsRequest: null,
+      };
+      if (next.savedRoute?.personal)
+        return openSavedView(
+          next,
+          views?.find(({ id }) => id === next.savedRoute?.id) ?? null,
+        );
+      return { model: next };
+    },
     GotItemReplicaMessage: ({ accountId, generation, change }) => {
       if (
         accountId !== model.account?.id ||
@@ -3123,6 +3256,17 @@ const update = (
       Search.matchesRequest(model.search, message.request)
         ? update(model, Message.SessionDenied())
         : foldSearch(model, message),
+    GotWorkspaceItemMessage: ({ message }) => {
+      if (!model.scopedItem || !model.workspaceItem) return { model };
+      const result = WorkspaceItem.update(model.workspaceItem, message);
+      return {
+        model: { ...model, workspaceItem: result.model },
+        commands: Command.mapMessages(
+          result.commands ?? [],
+          toWorkspaceItemMessage,
+        ),
+      };
+    },
     GotHomeMessage: ({ message }) => {
       if (
         message._tag === "SessionExpired" &&
@@ -3871,18 +4015,26 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         h.main(
           [h.Class("page"), h.AriaLabel(title)],
           [
-            model.itemRoute
-              ? tagLinkDetail(
-                  {
-                    ...model.itemRoute,
-                    index: model.search.itemIndex,
-                    failed: model.itemSyncFailed,
-                    related: relatedSlot(model, h),
-                    screenSwitcher,
-                    toLinksMessage,
-                  },
-                  h,
-                )
+            model.itemRoute || model.scopedItem
+              ? model.scopedItem && model.workspaceItem
+                ? WorkspaceItem.view(
+                    model.workspaceItem,
+                    toWorkspaceItemMessage,
+                    h,
+                  )
+                : model.itemRoute
+                  ? tagLinkDetail(
+                      {
+                        ...model.itemRoute,
+                        index: model.search.itemIndex,
+                        failed: model.itemSyncFailed,
+                        related: relatedSlot(model, h),
+                        screenSwitcher,
+                        toLinksMessage,
+                      },
+                      h,
+                    )
+                  : h.empty
               : model.savedRoute && !model.activeView
                 ? savedViewStatus(model, h)
                 : {
@@ -4156,10 +4308,11 @@ const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
     saved?.definition.source === "search" &&
     saved.definition.query.type === "mail" &&
     model.sharedMailboxes === null;
-  const loading =
-    (!index && !model.itemSyncFailed) ||
-    (!model.savedRoute?.fileId &&
-      (awaitingAccess || saved?.definition.source === "tasks"));
+  const loading = model.savedRoute?.personal
+    ? Boolean(model.personalViewsRequest)
+    : (!index && !model.itemSyncFailed) ||
+      (!model.savedRoute?.fileId &&
+        (awaitingAccess || saved?.definition.source === "tasks"));
   return h.div(
     [h.Class("saved-view-status")],
     [
@@ -4199,7 +4352,10 @@ const viewControl = (model: Model, h: HtmlBuilder<Message>) =>
           model: model.savedViews,
           accountId: model.account.id,
           source: model.page === "files" ? "files" : "search",
-          views: savedViewCatalog(model.search.itemIndex),
+          views: [
+            ...savedViewCatalog(model.search.itemIndex),
+            ...(model.personalViews ?? []),
+          ],
           active: model.activeView,
           definition: currentDefinition(model),
           toParentMessage: toSavedViewsMessage,
@@ -4212,7 +4368,9 @@ const currentCollectionId = (model: Model) =>
   model.page === "tasks"
     ? (Tasks.selectedView(model.tasks)?.id ??
       Tasks.selectedProject(model.tasks)?.id)
-    : model.activeView?.id;
+    : model.activeView && !isPersonalView(model.activeView.definition)
+      ? model.activeView.id
+      : undefined;
 
 const viewRelated = (model: Model, h: HtmlBuilder<Message>) => {
   const id = currentCollectionId(model);

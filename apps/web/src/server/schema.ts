@@ -86,6 +86,7 @@ export {
   items,
   itemTags,
   savedViews,
+  personalViews,
   tags,
   workspaceItems,
   workspaceItemChanges,

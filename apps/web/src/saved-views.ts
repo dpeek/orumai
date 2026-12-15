@@ -11,6 +11,8 @@ import {
   SavedViewDefinition,
   SavedViewWrite,
   savedViewsApi,
+  personalViewsApi,
+  isPersonalView,
   ViewName,
 } from "./saved-views-contract.ts";
 
@@ -79,28 +81,36 @@ const FocusName = Command.define("FocusSavedViewName", {
 });
 
 const Write = Command.define("WriteSavedView", {
-  args: { ...request, accountId: Schema.String, input: SavedViewWrite },
+  args: {
+    ...request,
+    accountId: Schema.String,
+    input: SavedViewWrite,
+    personal: Schema.Boolean,
+  },
   messages: [
     Message.Saved,
     Message.Deleted,
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ request, accountId, input }) =>
+  execute: ({ request, accountId, input, personal }) =>
     Effect.tryPromise(async (signal) => {
       if (globalThis.navigator?.onLine === false)
         return Message.Failed({ request, error: "offline" });
-      const response = await fetch(savedViewsApi, {
-        method: "POST",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        cache: "no-store",
-        headers: {
-          [itemsAccountHeader]: accountId,
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      const response = await fetch(
+        personal ? personalViewsApi : savedViewsApi,
+        {
+          method: "POST",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          cache: "no-store",
+          headers: {
+            [itemsAccountHeader]: accountId,
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify(input),
         },
-        body: JSON.stringify(input),
-      });
+      );
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
       if (response.status === 409 || response.status === 404) {
@@ -173,7 +183,16 @@ const submit = (model: Model): Result => {
   const pending = crypto.randomUUID();
   return {
     model: { ...model, pending, error: null },
-    commands: [Write({ request: pending, accountId: draft.accountId, input })],
+    commands: [
+      Write({
+        request: pending,
+        accountId: draft.accountId,
+        input,
+        personal: isPersonalView(
+          draft._tag === "Create" ? draft.definition : draft.view.definition,
+        ),
+      }),
+    ],
   };
 };
 

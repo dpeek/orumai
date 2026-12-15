@@ -5,7 +5,9 @@ import type { ItemSummary } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
 import {
   requested,
+  decodeWorkspaceSearchPage,
   compareTitles,
+  compareSearchResults,
   type ItemSearchResult,
   searchApi,
   type SearchFilters,
@@ -15,7 +17,10 @@ import {
   SearchResponse,
   searchWords,
   sqliteLower,
+  type SearchWorkspace,
+  workspaceSearchParams,
 } from "./search-contract.ts";
+import { blockedTaskIds } from "./tasks-filters.ts";
 
 export type ItemQuery = {
   query?: string;
@@ -25,6 +30,8 @@ export type ItemQuery = {
   excludeIds?: readonly string[];
   sort?: "recent" | "title";
   limit?: number;
+  projectIds?: readonly string[];
+  ready?: boolean;
 };
 
 export const queryItemIndex = (
@@ -37,17 +44,38 @@ export const queryItemIndex = (
     excludeIds,
     sort = "recent",
     limit,
+    projectIds,
+    ready,
   }: ItemQuery = {},
 ): ItemSearchResult[] => {
   const words = searchWords(query).map(sqliteLower);
   const tags = new Set(tagIds);
   const excluded = new Set(excludeIds);
   const related = relationMembers(index, relatedTo);
+  const blocked = ready
+    ? blockedTaskIds(
+        index.items.flatMap(({ id, task }) =>
+          task ? [{ id, status: task.status }] : [],
+        ),
+        index.edges ?? [],
+      )
+    : null;
+  const projects = new Set(projectIds);
   const matches = index.items.filter((item) => {
     if (kind && item.kind !== kind) return false;
     if (excluded.has(item.id) || !matchesRelation(item.id, relatedTo, related))
       return false;
     if (tags.size && !item.tagIds.some((id) => tags.has(id))) return false;
+    if (
+      projects.size &&
+      (!item.task?.projectId || !projects.has(item.task.projectId))
+    )
+      return false;
+    if (
+      blocked &&
+      (item.task?.status !== "not-started" || blocked.has(item.id))
+    )
+      return false;
     if (!words.length) return true;
     const title = sqliteLower(item.title);
     return words.every((word) => title.includes(word));
@@ -79,9 +107,131 @@ export const searchItemIndex = (index: ItemIndex, filters: SearchFilters) => {
   if (!kinds.length || !requested(filters)) return [];
   return queryItemIndex(index, {
     ...filters,
+    sort: filters.sort === "workspace" ? "recent" : filters.sort,
     kind: kinds.length === 1 ? kinds[0] : undefined,
     limit: searchLimit,
   });
+};
+
+// A local page is usable only when every selected source covers the query.
+// The authorized catalog is supplied by the caller for the current session.
+export const searchWorkspaceIndexes = (
+  workspaces: readonly SearchWorkspace[],
+  sources: ReadonlyMap<string, ItemIndex>,
+  filters: SearchFilters,
+  offset = 0,
+): typeof SearchResponse.Type | null => {
+  const {
+    workspaceIds,
+    workspaceTags = [],
+    workspaceProjects = [],
+    workspaceRelated,
+    relatedTo,
+    ready,
+    tagIds,
+    type,
+    sort,
+  } = filters;
+  const allowed = new Set(workspaces.map(({ id }) => id));
+  const referenced = [
+    ...workspaceTags,
+    ...workspaceProjects,
+    ...(workspaceRelated ? [workspaceRelated] : []),
+  ];
+  if (
+    [
+      ...(workspaceIds ?? []),
+      ...referenced.map(({ workspaceId }) => workspaceId),
+    ].some((id) => !allowed.has(id))
+  )
+    return {
+      workspaces,
+      results: [],
+      unavailable: true,
+      mailIncomplete: false,
+    };
+  if (
+    type === "mail" ||
+    (type === "all" &&
+      !workspaceIds?.length &&
+      filters.query.trim() &&
+      !tagIds.length &&
+      !workspaceTags.length &&
+      !workspaceProjects.length &&
+      !workspaceRelated &&
+      !relatedTo &&
+      !ready)
+  )
+    return null;
+
+  const kinds = requested(filters) ? searchKinds(type) : [];
+  const rows: ItemSearchResult[] = [];
+  const groups: { workspaceId: string; count: number }[] = [];
+  for (const workspace of workspaces) {
+    if (workspaceIds?.length && !workspaceIds.includes(workspace.id)) continue;
+    if (
+      workspaceRelated
+        ? workspaceRelated.workspaceId !== workspace.id
+        : relatedTo && !workspace.initial
+    )
+      continue;
+    const tags = [
+      ...(workspace.initial ? tagIds : []),
+      ...workspaceTags
+        .filter((ref) => ref.workspaceId === workspace.id)
+        .map(({ id }) => id),
+    ];
+    const projects = workspaceProjects
+      .filter((ref) => ref.workspaceId === workspace.id)
+      .map(({ id }) => id);
+    if (
+      ((tagIds.length || workspaceTags.length) && !tags.length) ||
+      (workspaceProjects.length && !projects.length) ||
+      !kinds.length
+    )
+      continue;
+    const index = sources.get(workspace.id);
+    if (
+      !index ||
+      ((kinds.includes("tag") || tags.length) &&
+        index.tagsComplete === false) ||
+      (kinds.includes("link") && index.linksComplete === false) ||
+      ((kinds.includes("project") || projects.length) &&
+        index.projectsComplete === false) ||
+      (kinds.includes("file") && index.filesVersion === null) ||
+      (kinds.includes("task") &&
+        (index.tasksVersion === null || (ready && !index.edges)))
+    )
+      return null;
+    const matches = queryItemIndex(index, {
+      query: filters.query,
+      tagIds: tags,
+      projectIds: projects,
+      ready,
+      relatedTo: workspaceRelated?.id ?? relatedTo,
+      kind: kinds.length === 1 ? kinds[0] : undefined,
+    }).filter(({ kind }) => kinds.includes(kind));
+    if (matches.length)
+      groups.push({ workspaceId: workspace.id, count: matches.length });
+    rows.push(
+      ...matches.map((row) => ({
+        ...row,
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+      })),
+    );
+  }
+  return {
+    workspaces,
+    groups: groups.sort((a, b) => compareBinary(a.workspaceId, b.workspaceId)),
+    mailIncomplete: false,
+    total: rows.length,
+    results: rows
+      .sort(compareSearchResults(sort))
+      .slice(offset, offset + searchLimit),
+    nextOffset:
+      offset + searchLimit < rows.length ? offset + searchLimit : null,
+  };
 };
 
 export class ItemQuerySessionExpired extends Error {}
@@ -89,6 +239,7 @@ export class ItemQuerySessionExpired extends Error {}
 export const queryItems = async ({
   accountId,
   sourceId,
+  workspace,
   kind,
   query,
   index,
@@ -97,6 +248,7 @@ export const queryItems = async ({
 }: {
   accountId: string;
   sourceId: string;
+  workspace?: SearchWorkspace;
   kind?: ItemSummary["kind"] | null;
   query: string;
   index: ItemIndex | null;
@@ -111,12 +263,18 @@ export const queryItems = async ({
       kind: kind ?? undefined,
       excludeIds: excluded,
       limit: searchLimit,
-    });
-  const params = new URLSearchParams({
-    q: query,
+    }).map((row) =>
+      workspace
+        ? { ...row, workspaceId: workspace.id, workspaceName: workspace.name }
+        : row,
+    );
+  const params = workspaceSearchParams({
+    query,
     type: "items",
-    linkFrom: sourceId,
+    tagIds: [],
+    ...(workspace ? { workspaceIds: [workspace.id] } : {}),
   });
+  params.set("linkFrom", sourceId);
   if (kind) params.set(searchLinkKindParam, kind);
   const response = await fetch(`${searchApi}?${params}`, {
     signal,
@@ -126,13 +284,17 @@ export const queryItems = async ({
   if (response.status === 401 || response.status === 403)
     throw new ItemQuerySessionExpired();
   if (!response.ok) throw new Error("Item search failed");
-  const { results } = Schema.decodeUnknownSync(SearchResponse)(
-    await response.json(),
-  );
+  const payload: unknown = await response.json();
+  const { results, unavailable, indexIncomplete } = workspace
+    ? decodeWorkspaceSearchPage(payload)
+    : Schema.decodeUnknownSync(SearchResponse)(payload);
+  if (unavailable || indexIncomplete)
+    throw new Error("Workspace search is unavailable");
   const ids = new Set(excluded);
   return results.filter(
     (item): item is ItemSearchResult =>
       item.kind !== "mail" &&
+      (!workspace || workspace.id === item.workspaceId) &&
       (!kind || item.kind === kind) &&
       !ids.has(item.id),
   );

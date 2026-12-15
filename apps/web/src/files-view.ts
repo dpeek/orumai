@@ -1042,7 +1042,7 @@ const fileList = (
   const props = {
     rows: files,
     key: (file: StoredFile) => file.id,
-    compare: fileOrder[sort],
+    compare: fileOrder[sort === "workspace" ? "default" : sort],
     groupBy: grouped ? fileGroup : undefined,
     action: (file: StoredFile) => fileActions(file, model, h),
     empty: emptyTitle

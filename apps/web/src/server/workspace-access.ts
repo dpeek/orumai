@@ -51,6 +51,20 @@ export const activeWorkspaceActor = (actor: WorkspaceActor) => ({
   ],
 });
 
+// Workspace content currently grants access to owners only. Initial
+// workspaces remain private even if a historical membership exists.
+export const ownedWorkspaceIndexes = (actor: WorkspaceActor) => {
+  const active = activeWorkspaceActor(actor);
+  return {
+    sql: `SELECT t.id, t.name, w.workspace_id IS NOT NULL AS initial
+      FROM (${active.sql}) actor
+      JOIN teams t ON t.owner_id = actor.id
+      LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
+      WHERE w.workspace_id IS NULL OR w.account_id = actor.id`,
+    bindings: active.bindings,
+  };
+};
+
 // Only the caller's initial workspace can use the private item scope.
 // Workspace membership never authorizes instance or runner operations.
 const operationRule = {

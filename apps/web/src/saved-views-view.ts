@@ -14,7 +14,8 @@ import {
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemIcons } from "./item-detail.ts";
 import {
-  savedViewPath,
+  isPersonalView,
+  savedViewHref,
   sameDefinition,
   viewNameLimit,
   type SavedView,
@@ -188,6 +189,8 @@ export const control = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ): Html => {
   const dirty = active && !sameDefinition(active.definition, definition);
+  const canSave =
+    dirty && isPersonalView(active.definition) === isPersonalView(definition);
   const saving =
     model.pending !== null && !model.dialog.isOpen && !model.deleteDialogOpen;
   const saved = views.filter((view) => view.definition.source === source);
@@ -195,7 +198,7 @@ export const control = <ParentMessage>(
     if (action === "create") return Message.Create({ accountId, definition });
     if (active) {
       const args = { accountId, view: active, definition };
-      if (action === "save" && dirty) return Message.Save(args);
+      if (action === "save" && canSave) return Message.Save(args);
       if (action === "rename") return Message.Rename(args);
       if (action === "delete") return Message.Delete(args);
     }
@@ -230,15 +233,17 @@ export const control = <ParentMessage>(
           ],
           groups: [{ id: "views", label: "Saved views" }],
           items: [
-            ...saved.map(({ id, name }) => ({
-              action: id,
-              label: name,
-              href: savedViewPath(id),
+            ...saved.map((view) => ({
+              action: savedViewHref(view),
+              label: view.name,
+              href: savedViewHref(view),
               group: "views",
               closeOnClick: true,
-              ...(active?.id === id ? { iconPaths: check } : {}),
+              ...(active && savedViewHref(active) === savedViewHref(view)
+                ? { iconPaths: check }
+                : {}),
             })),
-            ...(dirty
+            ...(canSave
               ? [
                   {
                     action: "save",

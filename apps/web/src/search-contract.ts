@@ -9,6 +9,7 @@ import {
   ItemSummary,
 } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const searchPath = `${workspacePath}/search`;
 export const searchApi = "/api/search";
@@ -17,6 +18,30 @@ export const searchExcludeTasksParam = "excludeTasks";
 export const searchLinkKindParam = "linkKind";
 export const searchLimit = 50;
 export const searchQueryLimit = 200;
+export const workspaceItemPath = (workspaceId: string, id: string) =>
+  `${workspacePath}/workspace-items/${workspaceId}/${id}`;
+export const workspaceItemApi = <W extends string, I extends string>(
+  workspaceId: W,
+  id: I,
+) => `/api/workspace-items/${workspaceId}/${id}` as const;
+export const WorkspaceItemRef = Schema.Struct({
+  workspaceId: WorkspaceId,
+  id: ItemId,
+});
+export type WorkspaceItemRef = typeof WorkspaceItemRef.Type;
+export const SearchWorkspace = Schema.Struct({
+  id: WorkspaceId,
+  name: Schema.String,
+  initial: Schema.Boolean,
+});
+export type SearchWorkspace = typeof SearchWorkspace.Type;
+export const WorkspaceFilters = {
+  workspaceIds: Schema.optionalKey(Schema.Array(WorkspaceId)),
+  workspaceTags: Schema.optionalKey(Schema.Array(WorkspaceItemRef)),
+  workspaceProjects: Schema.optionalKey(Schema.Array(WorkspaceItemRef)),
+  workspaceRelated: Schema.optionalKey(WorkspaceItemRef),
+  ready: Schema.optionalKey(Schema.Boolean),
+};
 export const publicSearchTypes = [
   "all",
   ...itemKinds.map((kind) => itemCatalog[kind].search),
@@ -28,7 +53,8 @@ export const SearchFilters = Schema.Struct({
   type: SearchType,
   tagIds: Schema.Array(ItemId),
   relatedTo: Schema.optionalKey(ItemId),
-  sort: Schema.optionalKey(Schema.Literals(["recent", "title"])),
+  ...WorkspaceFilters,
+  sort: Schema.optionalKey(Schema.Literals(["recent", "title", "workspace"])),
 });
 export type SearchFilters = typeof SearchFilters.Type;
 
@@ -39,11 +65,26 @@ export const searchKinds = (type: SearchFilters["type"]) =>
       type === "all" || type === "items" || itemCatalog[kind].search === type,
   );
 
-export const requested = ({ query, type, tagIds, relatedTo }: SearchFilters) =>
+export const requested = ({
+  query,
+  type,
+  tagIds,
+  relatedTo,
+  workspaceIds,
+  workspaceTags,
+  workspaceProjects,
+  workspaceRelated,
+  ready,
+}: SearchFilters) =>
   Boolean(
     query.trim() ||
     tagIds.length ||
     relatedTo ||
+    (workspaceIds !== undefined && type !== "mail") ||
+    workspaceTags?.length ||
+    workspaceProjects?.length ||
+    workspaceRelated ||
+    ready ||
     type === "items" ||
     itemKinds.some(
       (kind) => itemCatalog[kind].browse && itemCatalog[kind].search === type,
@@ -53,8 +94,26 @@ export const requested = ({ query, type, tagIds, relatedTo }: SearchFilters) =>
 export const ItemSearchResult = Schema.Struct({
   ...ItemSummary.fields,
   timestamp: Schema.Number,
+  workspaceId: Schema.optionalKey(WorkspaceId),
+  workspaceName: Schema.optionalKey(Schema.String),
 });
 export type ItemSearchResult = typeof ItemSearchResult.Type;
+export const WorkspaceItemSearchResult = Schema.Struct({
+  ...ItemSearchResult.fields,
+  workspaceId: WorkspaceId,
+  workspaceName: Schema.String,
+});
+export type WorkspaceItemSearchResult = typeof WorkspaceItemSearchResult.Type;
+export const WorkspaceItemDetail = Schema.Struct({
+  item: WorkspaceItemSearchResult,
+  initial: Schema.Boolean,
+  description: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  related: Schema.Array(WorkspaceItemSearchResult),
+  dependsOn: Schema.Array(WorkspaceItemSearchResult),
+  blocks: Schema.Array(WorkspaceItemSearchResult),
+});
+export type WorkspaceItemDetail = typeof WorkspaceItemDetail.Type;
 export const SearchResult = Schema.Union([
   ItemSearchResult,
   Schema.Struct({
@@ -70,7 +129,34 @@ export type SearchResult = typeof SearchResult.Type;
 export const SearchResponse = Schema.Struct({
   results: Schema.Array(SearchResult),
   mailIncomplete: Schema.Boolean,
+  workspaces: Schema.optionalKey(Schema.Array(SearchWorkspace)),
+  total: Schema.optionalKey(Schema.Natural),
+  nextOffset: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
+  unavailable: Schema.optionalKey(Schema.Boolean),
+  indexIncomplete: Schema.optionalKey(Schema.Boolean),
+  groups: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        workspaceId: Schema.NullOr(WorkspaceId),
+        count: Schema.Natural,
+      }),
+    ),
+  ),
 });
+
+export const decodeWorkspaceSearchPage = (payload: unknown) => {
+  const page = Schema.decodeUnknownSync(SearchResponse)(payload);
+  if (
+    !page.workspaces ||
+    (!page.unavailable && page.total === undefined) ||
+    page.results.some(
+      (row) =>
+        row.kind !== "mail" && !Schema.is(WorkspaceItemSearchResult)(row),
+    )
+  )
+    throw new Error("Workspace results are unavailable");
+  return page;
+};
 
 // SQLite lower() and COLLATE NOCASE only fold ASCII letters.
 export const sqliteLower = (value: string) =>
@@ -83,6 +169,60 @@ export const compareTitles = (
   a: Pick<SearchResult, "title" | "id">,
   b: Pick<SearchResult, "title" | "id">,
 ) => compareItemTitles(a.title, b.title) || compareBinary(a.id, b.id);
+
+const sourceId = (row: SearchResult) =>
+  row.kind === "mail" ? row.mailboxId : (row.workspaceId ?? "");
+
+export const compareSearchResults =
+  (sort: SearchFilters["sort"] = "recent") =>
+  (a: SearchResult, b: SearchResult) => {
+    const recent = () =>
+      b.timestamp - a.timestamp ||
+      compareBinary(a.kind, b.kind) ||
+      compareBinary(b.id, a.id);
+    const workspace =
+      sort === "workspace"
+        ? compareItemTitles(
+            a.kind === "mail" ? "Mail" : (a.workspaceName ?? ""),
+            b.kind === "mail" ? "Mail" : (b.workspaceName ?? ""),
+          ) ||
+          compareBinary(
+            a.kind === "mail" ? "" : (a.workspaceId ?? ""),
+            b.kind === "mail" ? "" : (b.workspaceId ?? ""),
+          )
+        : 0;
+    return (
+      workspace ||
+      (sort === "title" ? compareTitles(a, b) : recent()) ||
+      compareBinary(a.kind, b.kind) ||
+      compareBinary(sourceId(a), sourceId(b))
+    );
+  };
+
+export const workspaceSearchParams = (filters: SearchFilters, offset = 0) => {
+  const params = new URLSearchParams({ q: filters.query, type: filters.type });
+  if (filters.sort) params.set("sort", filters.sort);
+  if (filters.workspaceIds !== undefined)
+    for (const id of filters.workspaceIds.length
+      ? filters.workspaceIds
+      : ["all"])
+      params.append("workspace", id);
+  if (offset) params.set("offset", String(offset));
+  for (const id of filters.tagIds) params.append("tag", id);
+  if (filters.relatedTo) params.set("relatedTo", filters.relatedTo);
+  for (const [name, refs] of [
+    ["workspaceTag", filters.workspaceTags],
+    ["workspaceProject", filters.workspaceProjects],
+    [
+      "workspaceRelated",
+      filters.workspaceRelated ? [filters.workspaceRelated] : [],
+    ],
+  ] as const)
+    for (const ref of refs ?? [])
+      params.append(name, `${ref.workspaceId}/${ref.id}`);
+  if (filters.ready) params.set("ready", "1");
+  return params;
+};
 
 // Stable sorting preserves the source order for date ties.
 export const rankSearchResults = <Result extends SearchResult>(

@@ -1,8 +1,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { ItemSummary } from "../items-contract.ts";
 import type { Task } from "../tasks-contract.ts";
-import { claimedIn, visibleItem } from "./items-store.ts";
-import { itemKinds } from "../items-contract.ts";
+import { claimedIn, visibleItem, workspaceVisibleItem } from "./items-store.ts";
 import {
   accountSoup,
   initialSoup,
@@ -10,11 +9,26 @@ import {
   type SoupScope,
   type SoupTables,
 } from "./soup-scope.ts";
+import {
+  ownedWorkspaceIndexes,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
 
-const workspaceKinds = itemKinds.map((kind) => `'${kind}'`).join(", ");
 const projection = ({ prefix, column }: SoupTables) =>
   `SELECT i.id, i.kind, i.title FROM ${prefix}items i WHERE i.${column} = ?1
-   AND ${column === "account_id" ? visibleItem : `i.kind IN (${workspaceKinds})`}`;
+   AND ${column === "account_id" ? visibleItem : workspaceVisibleItem}`;
+
+const relationAccess = (collection: SoupScope, actor?: WorkspaceActor) => {
+  if (typeof collection === "string" || !actor)
+    return { sql: "1", bindings: [] };
+  const access = ownedWorkspaceIndexes(actor);
+  let parameter = 3;
+  const sql = access.sql.replace(/\?/gu, () => `?${++parameter}`);
+  return {
+    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1})`,
+    bindings: [...access.bindings, collection.workspaceId],
+  };
+};
 
 export const listItemRelations = async (
   db: D1Database,
@@ -49,11 +63,13 @@ export const setItemRelation = async (
   id: string,
   targetId: string,
   linked: boolean,
+  actor?: WorkspaceActor,
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
   const select = projection(scope);
-  const bothVisible = `EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
+  const access = relationAccess(collection, actor);
+  const bothVisible = `${access.sql} AND EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
   // Check both endpoints in the write and distinguish missing items from
   // an idempotent retry in the same batch.
   const [first, second] = id < targetId ? [id, targetId] : [targetId, id];
@@ -63,8 +79,10 @@ export const setItemRelation = async (
     : `DELETE FROM ${prefix}item_relations
        WHERE ${column} = ?1 AND first_id = ?2 AND second_id = ?3 AND ${bothVisible}`;
   const [write, endpoints] = await db.batch([
-    db.prepare(sql).bind(scope.id, first, second),
-    db.prepare(`SELECT 1 WHERE ${bothVisible}`).bind(scope.id, first, second),
+    db.prepare(sql).bind(scope.id, first, second, ...access.bindings),
+    db
+      .prepare(`SELECT 1 WHERE ${bothVisible}`)
+      .bind(scope.id, first, second, ...access.bindings),
   ]);
   return endpoints!.results.length ? write!.meta.changes > 0 : null;
 };
@@ -186,12 +204,14 @@ export const setTaskDependency = async (
   sourceId: string,
   targetId: string,
   linked: boolean,
+  actor?: WorkspaceActor,
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
   const task = (id: "?2" | "?3") =>
     `EXISTS (SELECT 1 FROM ${prefix}items WHERE ${column} = ?1 AND id = ${id} AND kind = 'task')`;
-  const bothTasks = `${task("?2")} AND ${task("?3")}`;
+  const access = relationAccess(collection, actor);
+  const bothTasks = `${access.sql} AND ${task("?2")} AND ${task("?3")}`;
   const dependency = `${column} = ?1 AND kind = 'dependency' AND source_id = ?2 AND target_id = ?3`;
   const sql = linked
     ? `INSERT INTO ${prefix}item_edges (${column}, kind, source_id, target_id)
@@ -201,13 +221,13 @@ export const setTaskDependency = async (
   // The insert trigger skips cycles. Read back in the same transaction to
   // distinguish a skipped insert from a safe retry or an unavailable task.
   const [write, read] = await db.batch<{ linked: number }>([
-    db.prepare(sql).bind(scope.id, sourceId, targetId),
+    db.prepare(sql).bind(scope.id, sourceId, targetId, ...access.bindings),
     db
       .prepare(
         `SELECT EXISTS (SELECT 1 FROM ${prefix}item_edges WHERE ${dependency}) AS linked
          WHERE ${bothTasks}`,
       )
-      .bind(scope.id, sourceId, targetId),
+      .bind(scope.id, sourceId, targetId, ...access.bindings),
   ]);
   const result = read!.results[0];
   if (!result) return null;

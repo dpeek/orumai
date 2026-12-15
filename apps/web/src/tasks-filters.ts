@@ -70,7 +70,7 @@ const active = (task: Task) =>
   activeTaskStatuses.some((status) => status === task.status);
 
 export const blockedTaskIds = (
-  tasks: readonly Task[],
+  tasks: readonly Pick<Task, "id" | "status">[],
   edges: readonly ItemEdge[],
 ): ReadonlySet<string> => {
   // Only completed work releases a dependency. A task missing while the

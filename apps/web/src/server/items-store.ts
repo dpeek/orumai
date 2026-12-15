@@ -25,6 +25,15 @@ export const visibleItem = `(i.kind IN (${visibleKinds}) AND (i.kind <> 'link' O
   SELECT 1 FROM saved_views v WHERE v.account_id = i.account_id AND v.item_id = i.id
     AND v.deleted_receipt IS NULL
 )))`;
+export const workspaceVisibleItem = `(i.kind IN (${visibleKinds})
+  AND (i.kind <> 'link' OR EXISTS (
+    SELECT 1 FROM workspace_links l WHERE l.workspace_id = i.workspace_id AND l.id = i.id
+  ))
+  AND (i.kind <> 'view' OR EXISTS (
+    SELECT 1 FROM account_initial_workspaces w
+    JOIN saved_views v ON v.account_id = w.account_id AND v.item_id = i.id
+    WHERE w.workspace_id = i.workspace_id AND v.deleted_receipt IS NULL
+  )))`;
 
 // Legacy IDs remain in their source tables. Mirror the ItemId UUID v4
 // constraint when reading older rows and their membership references.

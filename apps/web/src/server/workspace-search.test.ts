@@ -1,0 +1,523 @@
+import { expect, it } from "@effect/vitest";
+import { Database } from "bun:sqlite";
+import { Schema } from "effect";
+import { vi } from "vitest";
+import { redeemInvitationPath } from "../account-invitation-contract.ts";
+import { searchWorkspaceIndexes } from "../item-query.ts";
+import {
+  itemsAccountHeader,
+  type ItemIndex,
+  type IndexedItem,
+} from "../item-sync-contract.ts";
+import {
+  personalViewsApi,
+  savedViewsApi,
+  type SavedView,
+  type SavedViewDefinition,
+} from "../saved-views-contract.ts";
+import {
+  SearchResponse,
+  type SearchFilters,
+  type SearchWorkspace,
+  searchApi,
+  searchLimit,
+  workspaceItemApi,
+  workspaceSearchParams,
+} from "../search-contract.ts";
+import { writeTaskView, listTaskViews } from "./task-views-store.ts";
+import {
+  invitePilot,
+  password,
+  pilotEmail,
+  pilotPassword,
+  screenPilotPasswords,
+  setupWorker,
+} from "./worker-test-fixture.ts";
+
+const id = (n: number) =>
+  `11111111-2222-4333-8444-${String(n).padStart(12, "0")}`;
+const workspace = (n: number, initial = false): SearchWorkspace => ({
+  id: id(n),
+  name: "Same name",
+  initial,
+});
+
+it("paginates globally with scoped identities, filters, readiness, and access checks", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, signIn, request } = await setupWorker(sqlite);
+  const cookie = cookies(await signIn(password));
+  const initial = {
+    ...workspace(100, true),
+    ...sqlite
+      .query<{ id: string; name: string }, []>(
+        "SELECT t.id, t.name FROM teams t JOIN account_initial_workspaces w ON w.workspace_id = t.id WHERE w.account_id = 'owner'",
+      )
+      .get()!,
+  };
+  const extra = workspace(101);
+  const denied = workspace(102);
+  sqlite.run(
+    "INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, 'r')",
+  );
+  for (const [source, owner] of [
+    [extra, "owner"],
+    [denied, "other"],
+  ] as const)
+    sqlite.run("INSERT INTO teams (id, owner_id, name) VALUES (?, ?, ?)", [
+      source.id,
+      owner,
+      source.name,
+    ]);
+  sqlite.run(
+    "INSERT INTO team_memberships (team_id, account_id, invitation_id, accepted_at) VALUES (?, 'owner', ?, 1)",
+    [denied.id, id(199)],
+  );
+
+  const tag = id(200);
+  const project = id(201);
+  const duplicate = id(1);
+  const middle = id(2);
+  const end = id(3);
+  const unique = id(99);
+  const data = new Map<string, ItemIndex>();
+  const putItem = (
+    scope: string,
+    key: string,
+    kind: IndexedItem["kind"],
+    title: string,
+  ) =>
+    sqlite.run("INSERT INTO workspace_items VALUES (?, ?, ?, ?, ?, 1, 10)", [
+      scope,
+      key,
+      kind,
+      title,
+      id(300),
+    ]);
+  for (const source of [initial, extra, denied]) {
+    const scope = source.id;
+    sqlite.run("INSERT INTO workspace_tags VALUES (?, ?, 'Launch', 'launch')", [
+      scope,
+      tag,
+    ]);
+    if (source.initial) putItem(scope, tag, "tag", "Launch");
+    putItem(scope, project, "project", "Launch");
+    sqlite.run(
+      "INSERT INTO workspace_task_projects (workspace_id, id, name, repository_url, base_branch, created_at) VALUES (?, ?, 'Launch', 'https://example.test/project', 'main', 1)",
+      [scope, project],
+    );
+    const items: IndexedItem[] = [
+      { id: tag, kind: "tag", title: "Launch", updatedAt: 10, tagIds: [] },
+      {
+        id: project,
+        kind: "project",
+        title: "Launch",
+        updatedAt: 10,
+        tagIds: [],
+      },
+    ];
+    const addTask = (taskId: string, status: "not-started" | "completed") => {
+      putItem(scope, taskId, "task", "Tied task");
+      sqlite.run(
+        "INSERT INTO workspace_tasks (workspace_id, item_id, status, project_id) VALUES (?, ?, ?, ?)",
+        [scope, taskId, status, project],
+      );
+      sqlite.run("INSERT INTO workspace_item_tags VALUES (?, ?, ?)", [
+        scope,
+        taskId,
+        tag,
+      ]);
+      items.push({
+        id: taskId,
+        kind: "task",
+        title: "Tied task",
+        updatedAt: 10,
+        tagIds: [tag],
+        task: {
+          status,
+          projectId: project,
+          revision: id(300),
+          createdAt: 1,
+          description: "",
+          priority: null,
+          dueOn: null,
+          author: null,
+          assignee: null,
+          latestRun: null,
+        },
+      });
+    };
+    for (let n = 1; n < 54; n++)
+      addTask(id(n), n === 2 ? "completed" : "not-started");
+    if (source === initial) addTask(unique, "not-started");
+    const edges =
+      source === extra
+        ? [
+            {
+              kind: "dependency" as const,
+              sourceId: duplicate,
+              targetId: middle,
+            },
+            { kind: "dependency" as const, sourceId: middle, targetId: end },
+          ]
+        : [];
+    for (const edge of edges)
+      sqlite.run(
+        "INSERT INTO workspace_item_edges VALUES (?, 'dependency', ?, ?)",
+        [scope, edge.sourceId, edge.targetId],
+      );
+    data.set(scope, { version: 1, items, relations: [], edges });
+  }
+
+  const workspaces = [initial, extra].toSorted(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
+  const base: SearchFilters = {
+    workspaceIds: [],
+    type: "tasks",
+    tagIds: [],
+    query: "tied",
+  };
+  const fetchPage = async (filters = base, offset = 0) => {
+    const response = await call(
+      `${searchApi}?${workspaceSearchParams(filters, offset)}`,
+      undefined,
+      cookie,
+    );
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(SearchResponse)(await response.json());
+  };
+  for (const sort of ["recent", "title", "workspace"] as const) {
+    const pages = [];
+    for (const offset of [0, searchLimit, 2 * searchLimit]) {
+      const filters = { ...base, sort };
+      const remote = await fetchPage(filters, offset);
+      const local = searchWorkspaceIndexes(workspaces, data, filters, offset);
+      expect(remote).toMatchObject({
+        total: 107,
+        nextOffset: offset < 100 ? offset + 50 : null,
+      });
+      expect(remote.results).toEqual(local?.results);
+      expect(remote.groups).toEqual(
+        expect.arrayContaining([...local!.groups!]),
+      );
+      expect(remote.workspaces).toEqual(workspaces);
+      pages.push(...remote.results);
+    }
+    expect(pages.filter((row) => row.id === duplicate)).toHaveLength(2);
+    expect(
+      new Set(
+        pages.map((row) =>
+          row.kind === "mail" ? row.id : `${row.workspaceId}/${row.id}`,
+        ),
+      ).size,
+    ).toBe(107);
+  }
+  expect((await fetchPage({ ...base, workspaceIds: [extra.id] })).total).toBe(
+    53,
+  );
+  for (const [type, key] of [
+    ["tags", tag],
+    ["projects", project],
+  ] as const) {
+    const page = await fetchPage({
+      ...base,
+      type,
+      query: "Launch",
+      sort: "title",
+    });
+    expect(page.results).toMatchObject(
+      [initial.id, extra.id]
+        .toSorted()
+        .map((workspaceId) => ({ id: key, workspaceId, title: "Launch" })),
+    );
+  }
+  expect(
+    (await fetchPage({ ...base, workspaceIds: [initial.id, extra.id] })).total,
+  ).toBe(107);
+  expect(
+    await fetchPage({ ...base, workspaceIds: [initial.id, denied.id] }),
+  ).toMatchObject({
+    results: [],
+    unavailable: true,
+  });
+  expect(
+    (
+      await fetchPage({
+        ...base,
+        workspaceTags: [{ workspaceId: denied.id, id: tag }],
+      })
+    ).total,
+  ).toBeUndefined();
+  const tagged = await fetchPage({
+    ...base,
+    workspaceTags: [{ workspaceId: extra.id, id: tag }],
+  });
+  expect(tagged.total).toBe(53);
+  expect(
+    tagged.results.every(
+      (row) => row.kind === "task" && row.workspaceId === extra.id,
+    ),
+  ).toBe(true);
+  const ready = {
+    ...base,
+    ready: true,
+    workspaceProjects: [{ workspaceId: extra.id, id: project }],
+  };
+  const expectedReady = searchWorkspaceIndexes(workspaces, data, ready);
+  expect(await fetchPage(ready)).toMatchObject({
+    total: 51,
+    results: expectedReady?.results,
+  });
+  expect(expectedReady?.results.some(({ id }) => id === duplicate)).toBe(false);
+  expect(
+    searchWorkspaceIndexes(
+      workspaces,
+      new Map([[initial.id, data.get(initial.id)!]]),
+      base,
+    ),
+  ).toBeNull();
+  const broken = id(800);
+  sqlite.run(
+    "INSERT INTO workspace_tags VALUES (?, ?, 'Missing item', 'missing item')",
+    [extra.id, broken],
+  );
+  sqlite.run("DELETE FROM workspace_items WHERE workspace_id = ? AND id = ?", [
+    extra.id,
+    broken,
+  ]);
+  expect(
+    await fetchPage({ ...base, type: "tags", query: "missing item" }),
+  ).toMatchObject({
+    indexIncomplete: true,
+    results: [],
+  });
+
+  const itemPath = workspaceItemApi(extra.id, duplicate);
+  const read = await call(itemPath, undefined, cookie);
+  expect(await read.json()).toMatchObject({
+    item: { id: duplicate, workspaceId: extra.id },
+    dependsOn: [{ id: middle, workspaceId: extra.id }],
+  });
+  expect(
+    (await call(workspaceItemApi(denied.id, duplicate), undefined, cookie))
+      .status,
+  ).toBe(404);
+  const edit = (path: string, method = "PUT") =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        "x-effect-auth-csrf": "1",
+        origin: "https://oneapp.example",
+      },
+    });
+  expect(
+    (await edit(`${itemPath}/related/${initial.id}/${middle}`)).status,
+  ).toBe(400);
+  expect((await edit(`${itemPath}/related/${extra.id}/${unique}`)).status).toBe(
+    404,
+  );
+  expect((await edit(`${itemPath}/related/${extra.id}/${middle}`)).status).toBe(
+    204,
+  );
+  expect(
+    (
+      await edit(
+        `${workspaceItemApi(extra.id, end)}/dependency/${extra.id}/${duplicate}`,
+      )
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await fetchPage({
+        ...base,
+        workspaceRelated: { workspaceId: extra.id, id: duplicate },
+      })
+    ).results,
+  ).toMatchObject([{ id: middle, workspaceId: extra.id }]);
+  expect(
+    (await edit(`${itemPath}/related/${extra.id}/${middle}`, "DELETE")).status,
+  ).toBe(204);
+});
+
+it("keeps personal definitions private after access loss and preserves legacy bookmarks and undo across upgrade", async () => {
+  using sqlite = new Database(":memory:");
+  const fixture = await setupWorker(sqlite, undefined, "personal_views");
+  const { call, cookies, env, signIn, request, applyRemainingMigrations } =
+    fixture;
+  const cookie = cookies(await signIn(password));
+  const pilot = await invitePilot({ ...fixture, session: cookie });
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: pilot.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const pilotCookie = cookies(await signIn(pilotPassword, pilotEmail));
+  const old = id(30);
+  const token = id(31);
+  const legacy = await writeTaskView(
+    env.DB,
+    "owner",
+    { _tag: "Create", id: old },
+    1,
+  );
+  await writeTaskView(
+    env.DB,
+    "owner",
+    { _tag: "Delete", id: old, receipt: token },
+    2,
+  );
+  const legacySearch: SavedViewDefinition = {
+    source: "search",
+    query: { type: "tasks", query: "Legacy title", tagIds: [] },
+    layout: "list",
+    grouped: false,
+    sort: "default",
+    columns: ["title"],
+  };
+  const write = (path: string, input: object) =>
+    request(path, {
+      method: "POST",
+      headers: {
+        cookie,
+        "content-type": "application/json",
+        origin: "https://oneapp.example",
+        "x-effect-auth-csrf": "1",
+        [itemsAccountHeader]: "owner",
+      },
+      body: JSON.stringify(input),
+    });
+  const original = (await (
+    await write(savedViewsApi, {
+      _tag: "Create",
+      id: id(32),
+      name: "Legacy search",
+      definition: legacySearch,
+    })
+  ).json()) as SavedView;
+  await applyRemainingMigrations();
+  expect(await listTaskViews(env.DB, "owner")).toEqual([]);
+  expect(
+    await writeTaskView(
+      env.DB,
+      "owner",
+      { _tag: "Restore", id: old, receipt: token },
+      3,
+    ),
+  ).toEqual(legacy);
+  expect(await listTaskViews(env.DB, "owner")).toEqual([legacy]);
+  const renamedLegacy = await writeTaskView(
+    env.DB,
+    "owner",
+    {
+      _tag: "Rename",
+      id: old,
+      name: "After upgrade",
+    },
+    4,
+  );
+  await writeTaskView(
+    env.DB,
+    "owner",
+    { _tag: "Delete", id: old, receipt: token },
+    5,
+  );
+  expect(await listTaskViews(env.DB, "owner")).toEqual([]);
+  expect(
+    await writeTaskView(
+      env.DB,
+      "owner",
+      { _tag: "Restore", id: old, receipt: token },
+      6,
+    ),
+  ).toEqual(renamedLegacy);
+  const second = workspace(103);
+  sqlite.run(
+    "INSERT INTO teams (id, owner_id, name) VALUES (?, 'owner', 'Private owner source')",
+    [second.id],
+  );
+  sqlite.run("INSERT INTO team_memberships VALUES (?, ?, ?, 1)", [
+    second.id,
+    pilot.accountId,
+    id(777),
+  ]);
+  const filters: SearchFilters = {
+    type: "tasks",
+    query: "Private phrase",
+    tagIds: [],
+    workspaceIds: [second.id],
+  };
+  const definition = {
+    ...legacySearch,
+    query: filters,
+    columns: ["title", "workspace"],
+  };
+  const personal = id(33);
+  const post = (input: object) => write(personalViewsApi, input);
+  const list = (account = "owner") =>
+    request(personalViewsApi, {
+      headers: { cookie, [itemsAccountHeader]: account },
+    });
+  const create = await post({
+    _tag: "Create",
+    id: personal,
+    name: "Personal only",
+    definition,
+  });
+  expect(create.status).toBe(200);
+  const saved = (await create.json()) as SavedView;
+  expect(await (await list()).json()).toEqual([saved]);
+  expect((await list("other")).status).toBe(403);
+  const pilotViews = await request(personalViewsApi, {
+    headers: { cookie: pilotCookie, [itemsAccountHeader]: pilot.accountId },
+  });
+  expect(pilotViews.status).toBe(200);
+  expect(await pilotViews.json()).toEqual([]);
+  expect(
+    sqlite.query("SELECT * FROM workspace_items WHERE id = ?").get(personal),
+  ).toBeNull();
+  expect(
+    sqlite.query("SELECT * FROM saved_views WHERE item_id = ?").get(personal),
+  ).toBeNull();
+  expect(
+    (
+      await write(savedViewsApi, {
+        _tag: "Update",
+        ...original,
+        name: "Legacy renamed",
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await post({ _tag: "Update", ...saved, name: "Personal renamed" })).status,
+  ).toBe(200);
+  expect(
+    (await post({ _tag: "Delete", id: personal, revision: saved.revision }))
+      .status,
+  ).toBe(409);
+  const renamed = ((await (await list()).json()) as SavedView[])[0]!;
+  sqlite.run("DELETE FROM teams WHERE id = ?", [second.id]);
+  const response = await call(
+    `${searchApi}?${workspaceSearchParams(filters)}`,
+    undefined,
+    cookie,
+  );
+  expect(await response.json()).toMatchObject({
+    unavailable: true,
+    results: [],
+  });
+  expect(await (await list()).json()).toEqual([renamed]);
+  expect(
+    (await post({ _tag: "Delete", id: personal, revision: renamed.revision }))
+      .status,
+  ).toBe(204);
+  expect(await (await list()).json()).toEqual([]);
+});

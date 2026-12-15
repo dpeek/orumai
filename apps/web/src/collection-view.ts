@@ -4,11 +4,12 @@ import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 
 const Layout = Schema.Literals(["list", "table"]);
-const Sort = Schema.Literals(["default", "title", "updated"]);
+const Sort = Schema.Literals(["default", "title", "updated", "workspace"]);
 
 export const Model = Schema.Struct({
   layout: Layout,
   grouped: Schema.Boolean,
+  groupByWorkspace: Schema.optionalKey(Schema.Boolean),
   sort: Sort,
   open: Schema.Boolean,
   hiddenColumns: Schema.Array(Schema.String),
@@ -34,15 +35,17 @@ export const fromDefinition = (
   {
     layout,
     grouped,
+    groupByWorkspace,
     sort,
     columns,
-  }: Pick<Model, "layout" | "grouped" | "sort"> & {
+  }: Pick<Model, "layout" | "grouped" | "sort" | "groupByWorkspace"> & {
     columns: readonly string[];
   },
   keys: readonly string[],
 ): Model => ({
   layout,
   grouped,
+  ...(groupByWorkspace === undefined ? {} : { groupByWorkspace }),
   sort,
   open: false,
   hiddenColumns: keys.filter((key) => !columns.includes(key)),
@@ -53,6 +56,7 @@ export const Message = defineMessageUnion({
   SelectedLayout: { layout: Layout },
   SelectedSort: { sort: Sort },
   ChangedGrouping: { grouped: Schema.Boolean },
+  ChangedWorkspaceGrouping: { grouped: Schema.Boolean },
   ChangedColumn: { key: Schema.String, visible: Schema.Boolean },
 });
 export type Message = typeof Message.Type;
@@ -63,6 +67,10 @@ export const update = (model: Model, message: Message): Model =>
     SelectedLayout: ({ layout }) => ({ ...model, layout }),
     SelectedSort: ({ sort }) => ({ ...model, sort }),
     ChangedGrouping: ({ grouped }) => ({ ...model, grouped }),
+    ChangedWorkspaceGrouping: ({ grouped }) => ({
+      ...model,
+      groupByWorkspace: grouped,
+    }),
     ChangedColumn: ({ key, visible }) => ({
       ...model,
       hiddenColumns: visible
@@ -86,6 +94,7 @@ export const control = <ParentMessage>(
     id,
     model,
     groupLabel,
+    workspaceGrouping,
     sorts = [],
     columns = [],
     toParent,
@@ -93,6 +102,7 @@ export const control = <ParentMessage>(
     id: string;
     model: Model;
     groupLabel: string;
+    workspaceGrouping?: boolean;
     sorts?: readonly { value: Model["sort"]; label: string }[];
     columns?: readonly { key: string; label: string }[];
     toParent: (message: Message) => ParentMessage;
@@ -150,6 +160,16 @@ export const control = <ParentMessage>(
           separatorBefore: true,
           checked: model.grouped,
         },
+        ...(workspaceGrouping
+          ? [
+              {
+                action: "group-workspace",
+                label: "Group by workspace",
+                selection: "checkbox" as const,
+                checked: model.groupByWorkspace ?? false,
+              },
+            ]
+          : []),
       ],
       onOpenChange: (event) =>
         toParent(Message.ChangedOpen({ open: event._tag === "Opened" })),
@@ -163,6 +183,12 @@ export const control = <ParentMessage>(
             }),
           );
         }
+        if (action === "group-workspace")
+          return toParent(
+            Message.ChangedWorkspaceGrouping({
+              grouped: checked ?? !model.groupByWorkspace,
+            }),
+          );
         return toParent(
           action === "group"
             ? Message.ChangedGrouping({ grouped: checked ?? !model.grouped })
