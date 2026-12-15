@@ -198,6 +198,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
             checkMailAccess();
             if (isOwner) checkDeployment();
             changed(tagsChanged);
+            changed(itemSourcesChanged);
             changed(chatMembershipsChanged);
           };
           const connect = (mailboxId: string | null, watchMail: boolean) => {
@@ -223,6 +224,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   checkLeases();
                   if (isOwner) checkDeployment();
                   changed(tagsChanged);
+                  changed(itemSourcesChanged);
                   changed(chatHistoryInvalidated);
                 }
               };
@@ -239,6 +241,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 if (!watchWorkspace) return;
                 if (data === itemSourcesChanged) {
                   refreshItems(accountId);
+                  changed(itemSourcesChanged);
                   return;
                 }
                 if (typeof data === "string" && data.startsWith("{")) {
@@ -248,6 +251,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                       accountId,
                       accessChange.value.workspaceId,
                     );
+                    changed(itemSourcesChanged);
                     return;
                   }
                   const leaseChange = decodeLeaseChange(data);

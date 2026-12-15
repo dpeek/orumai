@@ -29,6 +29,7 @@ import {
   usersPath,
   withdrawInvitationPath,
 } from "../account-invitation-contract.ts";
+import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import {
   AppAuth,
@@ -116,6 +117,7 @@ export const accountInvitationRoutes = (
   http: ReturnType<typeof authHttp>,
   env: WorkerEnv,
   emailEnabled: boolean,
+  notify: NotifyItemChange,
 ) => {
   const db: D1Database = env.DB;
   const local =
@@ -570,12 +572,12 @@ export const accountInvitationRoutes = (
     if (body.value.accountId === ownerId)
       return yield* jsonError(403, "The instance owner cannot be deleted.");
     const result = yield* Effect.tryPromise(() =>
-      deleteAccount(env, body.value.accountId),
+      deleteAccount(env, body.value.accountId, notify),
     );
     if (result === "workspace-conflict")
       return yield* jsonError(
         409,
-        "This account owns a shared or populated workspace and cannot be deleted.",
+        "This account owns a shared or populated workspace. Ask its owner to transfer ownership in Workspace Settings before deleting the account.",
       );
     return noContent();
   });

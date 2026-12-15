@@ -2,6 +2,10 @@ import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { chatHistoryInvalidated } from "../chat-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
+import {
+  itemSourcesChanged,
+  type NotifyItemChange,
+} from "../workspace-change-contract.ts";
 import type { AccountObjectBucket } from "./account-object-writes.ts";
 import { ownerId } from "./auth.ts";
 import { workspaceSocketName } from "./workspace-events.ts";
@@ -41,7 +45,7 @@ const beginDeletion = (db: D1Database, account: string) => {
   const sql = (statement: string) => db.prepare(statement).bind(account);
   const remove = (table: string, filter: string) =>
     sql(`DELETE FROM ${table} WHERE ${filter}`);
-  return db.batch([
+  return db.batch<{ ownerId: string }>([
     sql(`INSERT INTO account_deletions (account_id, email, chat_recipients, mailboxes, mailbox_sockets)
       SELECT id,
         (SELECT value FROM oneapp_auth_identifiers WHERE subject_id = ?1
@@ -64,16 +68,25 @@ const beginDeletion = (db: D1Database, account: string) => {
       UNION ALL SELECT ?1, 'photo', photo FROM contact_deletions
         WHERE directory_owner_id = ?1 AND photo IS NOT NULL`),
     sql(`INSERT OR IGNORE INTO account_deletion_objects (account_id, bucket, key)
-      SELECT ?1, 'file', key FROM file_objects WHERE account_id = ?1
-      UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1
-      UNION ALL
-        SELECT ?1, 'file', coalesce(f.document_key, f.upload_key) FROM workspace_files f
-        JOIN account_initial_workspaces m ON m.workspace_id = f.workspace_id
+      WITH private_workspace AS (
+        SELECT m.workspace_id FROM account_initial_workspaces m
         JOIN teams t ON t.id = m.workspace_id AND t.owner_id = m.account_id
-        WHERE m.account_id = ?1 AND coalesce(f.document_key, f.upload_key) IS NOT NULL`),
+        WHERE m.account_id = ?1
+      ), file_keys(key) AS (
+        SELECT key FROM file_objects WHERE account_id = ?1
+        UNION ALL SELECT upload_key FROM workspace_files JOIN private_workspace USING (workspace_id)
+        UNION ALL SELECT document_key FROM workspace_files JOIN private_workspace USING (workspace_id)
+        UNION ALL SELECT key FROM workspace_file_objects JOIN private_workspace USING (workspace_id)
+        UNION ALL SELECT object_key FROM workspace_task_attachments JOIN private_workspace USING (workspace_id)
+        UNION ALL SELECT object_key FROM workspace_task_attachment_drafts JOIN private_workspace USING (workspace_id)
+        UNION ALL SELECT object_key FROM workspace_deleted_task_attachments JOIN private_workspace USING (workspace_id)
+      )
+      SELECT ?1, 'file', key FROM file_keys WHERE key IS NOT NULL
+      UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1`),
 
     // The deletion manifest trigger checks owned workspaces before cleanup.
-    remove("team_memberships", "account_id = ?1"),
+    sql(`DELETE FROM team_memberships WHERE account_id = ?1
+      RETURNING (SELECT owner_id FROM teams WHERE id = team_memberships.team_id) AS ownerId`),
     remove("teams", "owner_id = ?1"),
     sql(`UPDATE chat_channels SET owner_id = COALESCE((
       SELECT m.account_id FROM chat_channel_memberships m JOIN accounts a ON a.id = m.account_id
@@ -176,7 +189,10 @@ const unreferencedFileKeys = async (db: D1Database, keys: string[]) => {
     .prepare(
       `SELECT value AS key FROM json_each(?)
      WHERE NOT EXISTS (SELECT 1 FROM workspace_files WHERE upload_key = value OR document_key = value)
-       AND NOT EXISTS (SELECT 1 FROM workspace_file_objects WHERE key = value)`,
+       AND NOT EXISTS (SELECT 1 FROM workspace_file_objects WHERE key = value)
+       AND NOT EXISTS (SELECT 1 FROM workspace_task_attachments WHERE object_key = value)
+       AND NOT EXISTS (SELECT 1 FROM workspace_task_attachment_drafts WHERE object_key = value)
+       AND NOT EXISTS (SELECT 1 FROM workspace_deleted_task_attachments WHERE object_key = value)`,
     )
     .bind(JSON.stringify(keys))
     .all<{ key: string }>();
@@ -198,7 +214,11 @@ const removePrefix = async (
   } while (cursor);
 };
 
-export const deleteAccount = async (env: DeletionEnv, account: string) => {
+export const deleteAccount = async (
+  env: DeletionEnv,
+  account: string,
+  notify?: NotifyItemChange,
+) => {
   if (account === ownerId) throw new Error("Cannot delete the instance owner");
   const db: D1Database = env.DB;
   const readDeletion = () =>
@@ -212,7 +232,12 @@ export const deleteAccount = async (env: DeletionEnv, account: string) => {
   let deletion = await readDeletion();
   if (!deletion) {
     try {
-      await beginDeletion(db, account);
+      const [, , , memberships] = await beginDeletion(db, account);
+      for (const owner of new Set(
+        memberships?.results.map(({ ownerId }) => ownerId),
+      ))
+        if (typeof owner === "string" && owner !== account)
+          notify?.(owner, itemSourcesChanged);
     } catch (error) {
       if (String(error).includes(workspaceDeletionBlocked))
         return "workspace-conflict";

@@ -27,6 +27,8 @@ export const {
   member: workspaceMemberApi,
   leave: leaveWorkspaceApi,
 } = workspaceMembershipPaths(workspacesApi);
+export const transferWorkspaceApi = (id: string) =>
+  `${workspaceApi(id)}/transfer` as const;
 
 export const WorkspaceId = Schema.String.check(Schema.isUUID(4));
 export const workspaceNameLimit = 100;
@@ -48,6 +50,11 @@ export const WorkspaceName = Schema.Struct({
 });
 export const InviteWorkspaceMember = RequestPasswordReset;
 export const AddWorkspaceMember = RequestPasswordReset;
+export const TransferWorkspace = Schema.Struct({
+  accountId: Schema.NonEmptyString,
+  email: Schema.String,
+  revision: WorkspaceNameRevision,
+});
 export const workspaceInviteRecipientUnavailable =
   "workspace-invite-recipient-unavailable";
 
@@ -72,6 +79,7 @@ export const WorkspaceDetail = Schema.Struct({
       accountId: Schema.String,
       email: Schema.NullOr(Schema.String),
       role: Workspace.fields.role,
+      active: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   invitations: Schema.Array(

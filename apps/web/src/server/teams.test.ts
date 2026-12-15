@@ -298,9 +298,13 @@ it("lets a regular workspace owner rename a workspace without changing its membe
     owner.session,
   );
   const canonicalDetail = await call(path, undefined, owner.session);
+  const legacy: typeof TeamDetail.Type = await legacyDetail.json();
   expect(await canonicalDetail.json()).toEqual({
-    ...(await legacyDetail.json()),
+    ...legacy,
     membershipOpen: true,
+    members: legacy.members.map((member) =>
+      member.role === "member" ? { ...member, active: true } : member,
+    ),
   });
 }, 15_000);
 

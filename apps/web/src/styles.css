@@ -2354,6 +2354,11 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   .settings-workspace-member-form {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .settings-workspace-roster-actions {
+    flex-direction: column;
+    align-items: flex-end;
+  }
 }
 
 .settings-invitation-sections {

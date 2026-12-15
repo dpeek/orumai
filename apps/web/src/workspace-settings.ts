@@ -14,6 +14,7 @@ import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
+import { recheckItemAccess } from "./item-replica.ts";
 import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
 import {
@@ -25,6 +26,8 @@ import {
   AddWorkspaceMember,
   CreateWorkspace,
   leaveWorkspaceApi,
+  TransferWorkspace,
+  transferWorkspaceApi,
   workspaceApi,
   WorkspaceDetail,
   WorkspaceId,
@@ -44,12 +47,18 @@ const Action = defineMessageUnion({
   Accept: { invitationId: WorkspaceId },
   Remove: { workspaceId: WorkspaceId, accountId: Schema.String },
   Leave: { workspaceId: WorkspaceId },
+  Transfer: { workspaceId: WorkspaceId, ...TransferWorkspace.fields },
 });
 type Action = typeof Action.Type;
 
 const ViewData = Schema.Union([WorkspaceList, WorkspaceDetail]);
 const Resource = Schema.NullOr(WorkspaceId);
 const Member = WorkspaceDetail.fields.members.value;
+const Confirmation = defineMessageUnion({
+  Remove: { member: Member },
+  Leave: { workspaceName: Schema.String },
+  Transfer: { workspaceName: Schema.String, ...TransferWorkspace.fields },
+});
 const MemberEmailError = Schema.Struct({
   error: Schema.String,
   suggestAccountInvitation: Schema.Boolean,
@@ -64,10 +73,10 @@ export const Model = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   memberEmailError: Schema.NullOr(MemberEmailError),
   names: Schema.Record(Schema.String, Name.Draft),
-  refreshNames: Schema.Boolean,
+  refreshPending: Schema.Boolean,
   status: Schema.NullOr(Schema.String),
-  removing: Schema.NullOr(Member),
-  removeDialogOpen: Schema.Boolean,
+  confirmation: Schema.NullOr(Confirmation),
+  membershipDialogOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
 
@@ -80,14 +89,15 @@ export const initial: Model = {
   error: null,
   memberEmailError: null,
   names: {},
-  refreshNames: false,
+  refreshPending: false,
   status: null,
-  removing: null,
-  removeDialogOpen: false,
+  confirmation: null,
+  membershipDialogOpen: false,
 };
 
 export const Message = defineMessageUnion({
   Requested: { workspaceId: Resource },
+  Refreshed: {},
   Left: {},
   Changed: { value: Schema.String },
   Submitted: {},
@@ -96,9 +106,10 @@ export const Message = defineMessageUnion({
   Accepted: { invitationId: WorkspaceId },
   RequestedRemove: { accountId: Schema.String },
   RequestedLeave: {},
-  ConfirmedRemove: {},
-  DismissedRemoveDialog: {},
-  ClosedRemoveDialog: {},
+  RequestedTransfer: { accountId: Schema.String },
+  ConfirmedMembershipAction: {},
+  DismissedMembershipDialog: {},
+  ClosedMembershipDialog: {},
   Loaded: { request: WorkspaceId, data: ViewData },
   Saved: { request: WorkspaceId, action: Action },
   Failed: {
@@ -203,6 +214,11 @@ const save = Command.define("SaveWorkspaceSettings", {
           "DELETE",
         ],
         Leave: ({ workspaceId }) => [leaveWorkspaceApi(workspaceId), "DELETE"],
+        Transfer: ({ workspaceId, accountId, email, revision }) => [
+          transferWorkspaceApi(workspaceId),
+          "POST",
+          { accountId, email, revision },
+        ],
       });
       const response = await fetch(url, {
         method,
@@ -214,7 +230,11 @@ const save = Command.define("SaveWorkspaceSettings", {
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal,
       });
-      if (response.ok) return Message.Saved({ request, action });
+      if (response.ok) {
+        if (action._tag === "Transfer" || action._tag === "Leave")
+          recheckItemAccess(accountId, action.workspaceId);
+        return Message.Saved({ request, action });
+      }
       if (response.status === 401) return Message.SignedOut({ request });
       const { error, code } = Schema.decodeUnknownSync(responseError)(
         await response.json(),
@@ -243,6 +263,14 @@ const focusInvite = Command.define("FocusWorkspaceInvite", {
   ),
 });
 
+const focusWorkspaces = Command.define("FocusAllWorkspaces", {
+  messages: [Message.Focused],
+  execute: focus("#all-workspaces", { preventScroll: true }).pipe(
+    Effect.ignore,
+    Effect.as(Message.Focused()),
+  ),
+});
+
 const reload = (
   model: Model,
   workspaceId = model.workspaceId,
@@ -250,7 +278,13 @@ const reload = (
   if (model.accountId === null) return { model };
   const request = crypto.randomUUID();
   return {
-    model: { ...model, workspaceId, request, error: null, refreshNames: false },
+    model: {
+      ...model,
+      workspaceId,
+      request,
+      error: null,
+      refreshPending: false,
+    },
     commands: [load({ request, workspaceId, accountId: model.accountId })],
   };
 };
@@ -283,6 +317,7 @@ const statusFor = {
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
   Leave: "You left the workspace.",
+  Transfer: "Ownership transferred. You’re now a member.",
 } satisfies Record<Action["_tag"], string>;
 
 const markAccessRemoved = (model: Model) => {
@@ -321,7 +356,7 @@ const editName = (
 
   let next = { ...model, names };
   if (snapshot && typeof snapshot.revision === "number") {
-    next = { ...next, refreshNames: model.request !== null };
+    next = { ...next, refreshPending: model.request !== null };
     if (detail)
       next.data = {
         ...detail,
@@ -374,7 +409,20 @@ export const update = (model: Model, message: Message): Result => {
       model: { ...initial, accountId: model.accountId, names: model.names },
     }),
     Requested: ({ workspaceId }) =>
-      model.request ? { model } : reload(model, workspaceId),
+      workspaceId !== model.workspaceId
+        ? reload(
+            { ...initial, names: model.names, accountId: model.accountId },
+            workspaceId,
+          )
+        : model.request
+          ? { model }
+          : reload(model),
+    Refreshed: () =>
+      model.status === statusFor.Leave
+        ? { model }
+        : model.request
+          ? { model: { ...model, refreshPending: true } }
+          : reload(model),
     Changed: ({ value }) => ({
       model: {
         ...model,
@@ -385,7 +433,8 @@ export const update = (model: Model, message: Message): Result => {
       },
     }),
     Submitted: () => {
-      if (model.request || !model.data || model.removing) return { model };
+      if (model.request || !model.data || model.membershipDialogOpen)
+        return { model };
       if (detail?.role === "owner" && detail.membershipOpen)
         return submit(
           model,
@@ -402,7 +451,7 @@ export const update = (model: Model, message: Message): Result => {
     SubmittedAdd: () => {
       if (
         model.request ||
-        model.removing ||
+        model.membershipDialogOpen ||
         detail?.role !== "owner" ||
         !detail.membershipOpen
       )
@@ -441,7 +490,11 @@ export const update = (model: Model, message: Message): Result => {
         ? { model }
         : submit(model, Action.Accept({ invitationId })),
     RequestedRemove: ({ accountId }) => {
-      if (model.request || model.removing || detail?.role !== "owner")
+      if (
+        model.request ||
+        model.membershipDialogOpen ||
+        detail?.role !== "owner"
+      )
         return { model };
       const member = detail.members.find(
         (entry) => entry.role === "member" && entry.accountId === accountId,
@@ -450,64 +503,113 @@ export const update = (model: Model, message: Message): Result => {
         ? {
             model: {
               ...model,
-              removing: member,
-              removeDialogOpen: true,
+              confirmation: Confirmation.Remove({ member }),
+              membershipDialogOpen: true,
               error: null,
               status: null,
             },
           }
         : { model };
     },
+    RequestedTransfer: ({ accountId }) => {
+      if (
+        model.request ||
+        model.membershipDialogOpen ||
+        detail?.role !== "owner" ||
+        !detail.membershipOpen
+      )
+        return { model };
+      const recipient = detail.members.find(
+        (member) =>
+          member.role === "member" &&
+          member.active &&
+          member.accountId === accountId,
+      );
+      if (!recipient?.email) return { model };
+      return {
+        model: {
+          ...model,
+          confirmation: Confirmation.Transfer({
+            accountId,
+            email: recipient.email,
+            workspaceName: detail.name,
+            revision: detail.revision,
+          }),
+          membershipDialogOpen: true,
+          status: null,
+          error: null,
+        },
+      };
+    },
     RequestedLeave: () =>
-      model.request || detail?.role !== "member"
+      model.request || model.membershipDialogOpen || detail?.role !== "member"
         ? { model }
         : {
             model: {
               ...model,
-              removing: null,
-              removeDialogOpen: true,
+              confirmation: Confirmation.Leave({ workspaceName: detail.name }),
+              membershipDialogOpen: true,
               error: null,
               status: null,
             },
           },
-    ConfirmedRemove: () => {
-      if (model.request || !model.removeDialogOpen || !detail) return { model };
-      if (detail.role === "member")
-        return submit(model, Action.Leave({ workspaceId: detail.id }));
-      return model.removing
-        ? submit(
+    ConfirmedMembershipAction: () => {
+      if (
+        model.request ||
+        !model.membershipDialogOpen ||
+        !detail ||
+        !model.confirmation
+      )
+        return { model };
+      const workspaceId = detail.id;
+      return Confirmation.match<Result>(model.confirmation, {
+        Leave: () => submit(model, Action.Leave({ workspaceId })),
+        Remove: ({ member }) =>
+          submit(
             model,
-            Action.Remove({
-              workspaceId: detail.id,
-              accountId: model.removing.accountId,
-            }),
-          )
-        : { model };
+            Action.Remove({ workspaceId, accountId: member.accountId }),
+          ),
+        Transfer: ({ accountId, email, revision }) =>
+          submit(
+            model,
+            Action.Transfer({ workspaceId, accountId, email, revision }),
+          ),
+      });
     },
-    DismissedRemoveDialog: () => ({
-      model: model.request ? model : { ...model, removeDialogOpen: false },
+    DismissedMembershipDialog: () => ({
+      model: model.request ? model : { ...model, membershipDialogOpen: false },
     }),
-    ClosedRemoveDialog: () =>
-      model.removeDialogOpen || !model.removing
+    ClosedMembershipDialog: () =>
+      model.membershipDialogOpen || !model.confirmation
         ? { model }
         : {
             model: {
               ...model,
-              removing: null,
+              confirmation: null,
               error: model.status ? model.error : null,
             },
             ...(model.status === statusFor.Remove
               ? { commands: [focusInvite()] }
-              : {}),
+              : model.status === statusFor.Transfer ||
+                  model.status === statusFor.Leave
+                ? { commands: [focusWorkspaces()] }
+                : {}),
           },
     Loaded: ({ data }) =>
-      model.refreshNames
+      model.refreshPending
         ? reload({ ...model, request: null })
         : {
             model: {
               ...model,
               data,
               request: null,
+              ...(model.membershipDialogOpen &&
+              model.confirmation &&
+              "role" in data &&
+              data.role !==
+                (model.confirmation._tag === "Leave" ? "member" : "owner")
+                ? { confirmation: null, membershipDialogOpen: false }
+                : {}),
               names:
                 "role" in data && data.role === "member"
                   ? markAccessRemoved(model)
@@ -522,6 +624,7 @@ export const update = (model: Model, message: Message): Result => {
         names: accessRemoved ? markAccessRemoved(model) : model.names,
         error,
         request: null,
+        ...(loading ? { confirmation: null, membershipDialogOpen: false } : {}),
       },
     }),
     MemberEmailFailed: ({ email, error, suggestAccountInvitation }) => ({
@@ -545,11 +648,18 @@ export const update = (model: Model, message: Message): Result => {
         status: statusFor[action._tag],
       };
       if (action._tag === "Leave")
-        return { model: { ...next, data: null, removeDialogOpen: false } };
+        return { model: { ...next, data: null, membershipDialogOpen: false } };
+      if (action._tag === "Transfer" && detail)
+        return reload({
+          ...next,
+          names: markAccessRemoved(model),
+          membershipDialogOpen: false,
+          data: { ...detail, role: "member", members: [], invitations: [] },
+        });
       return reload({
         ...next,
-        removeDialogOpen:
-          action._tag === "Remove" ? false : next.removeDialogOpen,
+        membershipDialogOpen:
+          action._tag === "Remove" ? false : next.membershipDialogOpen,
       });
     },
     Focused: () => ({ model }),
@@ -752,40 +862,114 @@ const workspaceListView = (
   ];
 };
 
-const removeDialogId = "remove-workspace-member";
+const membershipDialogId = "workspace-membership-confirmation";
 const leaveButtonId = "leave-workspace";
 const removeMemberButtonId = (accountId: string) =>
   `remove-member-${accountId}`;
+const transferButtonId = (accountId: string) =>
+  `transfer-ownership-${accountId}`;
 
-const removeDialog = (
+const membershipDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const confirmation = model.confirmation;
+  if (!confirmation) return [];
+  const content = Confirmation.match(confirmation, {
+    Leave: ({ workspaceName }) => ({
+      triggerId: leaveButtonId,
+      title: "Leave this workspace?",
+      description: `You’ll lose access to ${workspaceName}. Its records and attachments will stay in the workspace.`,
+      confirmLabel: "Leave workspace",
+      pendingLabel: "Leaving…",
+    }),
+    Remove: ({ member }) => ({
+      triggerId: removeMemberButtonId(member.accountId),
+      title: "Remove workspace member?",
+      description: `${member.email ?? "This member"} will lose their membership in this workspace.`,
+      confirmLabel: "Remove member",
+      pendingLabel: "Removing…",
+    }),
+    Transfer: ({ accountId, email, workspaceName }) => ({
+      triggerId: transferButtonId(accountId),
+      title: "Transfer workspace ownership?",
+      description: `${email} will become the owner of ${workspaceName}. You’ll stay a member and lose ownership controls.`,
+      confirmLabel: "Transfer ownership",
+      pendingLabel: "Transferring…",
+    }),
+  });
+  return [
+    alertDialog(
+      {
+        ...content,
+        id: membershipDialogId,
+        open: model.membershipDialogOpen,
+        pending: model.request !== null,
+        disabled: false,
+        error: model.error,
+        onConfirm: Message.ConfirmedMembershipAction,
+        onDismiss: Message.DismissedMembershipDialog,
+        onClosed: Message.ClosedMembershipDialog,
+      },
+      h,
+    ),
+  ];
+};
+
+const memberActions = (
   model: Model,
-  leaving: boolean,
+  member: typeof Member.Type,
   h: HtmlBuilder<Message>,
-) =>
-  alertDialog(
-    {
-      id: removeDialogId,
-      ...(leaving
-        ? { triggerId: leaveButtonId }
-        : model.removing
-          ? { triggerId: removeMemberButtonId(model.removing.accountId) }
-          : {}),
-      open: model.removeDialogOpen,
-      title: leaving ? "Leave this workspace?" : "Remove workspace member?",
-      description: leaving
-        ? "You’ll lose access to this workspace."
-        : `${model.removing?.email ?? "This member"} will lose their membership in this workspace.`,
-      confirmLabel: leaving ? "Leave workspace" : "Remove member",
-      pendingLabel: leaving ? "Leaving…" : "Removing…",
-      pending: model.request !== null,
-      disabled: false,
-      error: model.error,
-      onConfirm: Message.ConfirmedRemove,
-      onDismiss: Message.DismissedRemoveDialog,
-      onClosed: Message.ClosedRemoveDialog,
-    },
-    h,
+) => {
+  const { accountId, email, active } = member;
+  const confirmation = model.confirmation;
+  return h.div(
+    [h.Class("settings-workspace-actions settings-workspace-roster-actions")],
+    [
+      ...(active && email
+        ? [
+            button(
+              {
+                variant: "outline",
+                size: "sm",
+                ariaLabel: `Transfer ownership to ${email}`,
+                dialogId: membershipDialogId,
+                attributes: [
+                  h.Id(transferButtonId(accountId)),
+                  h.AriaExpanded(
+                    model.membershipDialogOpen &&
+                      confirmation?._tag === "Transfer" &&
+                      confirmation.accountId === accountId,
+                  ),
+                ],
+                disabled: model.request !== null,
+                onClick: Message.RequestedTransfer({ accountId }),
+                children: ["Transfer ownership"],
+              },
+              h,
+            ),
+          ]
+        : []),
+      button(
+        {
+          variant: "outline",
+          size: "sm",
+          ariaLabel: `Remove ${email ?? "member"}`,
+          dialogId: membershipDialogId,
+          attributes: [
+            h.Id(removeMemberButtonId(accountId)),
+            h.AriaExpanded(
+              model.membershipDialogOpen &&
+                confirmation?._tag === "Remove" &&
+                confirmation.member.accountId === accountId,
+            ),
+          ],
+          disabled: model.request !== null,
+          onClick: Message.RequestedRemove({ accountId }),
+          children: ["Remove"],
+        },
+        h,
+      ),
+    ],
   );
+};
 
 const nameEditor = (
   model: Model,
@@ -822,8 +1006,8 @@ const workspaceDetailView = (
           !data.membershipOpen
             ? "This is your initial workspace. Invitations and new members are unavailable."
             : data.role === "owner"
-              ? "You own this workspace. Membership applies to the roster only. Personal data stays private."
-              : "You’re a member of this workspace. Your personal data stays private.",
+              ? "You own this workspace. Transfer ownership to an active member before leaving."
+              : "You’re a member of this workspace.",
         ],
       ),
       nameEditor(model, data.id, data.name, data.role !== "owner", h),
@@ -832,7 +1016,7 @@ const workspaceDetailView = (
             button(
               {
                 variant: "outline",
-                dialogId: removeDialogId,
+                dialogId: membershipDialogId,
                 attributes: [h.Id(leaveButtonId)],
                 disabled: model.request !== null,
                 children: ["Leave workspace"],
@@ -840,7 +1024,6 @@ const workspaceDetailView = (
               },
               h,
             ),
-            removeDialog(model, true, h),
           ]
         : []),
     ],
@@ -859,37 +1042,25 @@ const workspaceDetailView = (
           [
             h.h2([], ["Members"]),
             itemGroup(
-              data.members.map(({ accountId, email, role }) =>
+              data.members.map((member) =>
                 item(
                   {
-                    key: accountId,
-                    title: email ?? "Email unavailable",
+                    key: member.accountId,
+                    title: member.email ?? "Email unavailable",
                     description: h.span(
                       [],
-                      [role === "owner" ? "Owner" : "Member"],
+                      [
+                        member.role === "owner"
+                          ? "Owner"
+                          : member.active === false
+                            ? "Disabled member"
+                            : "Member",
+                      ],
                     ),
                     variant: "outline",
                     action:
-                      role === "member"
-                        ? button(
-                            {
-                              variant: "outline",
-                              size: "sm",
-                              ariaLabel: `Remove ${email ?? "member"}`,
-                              dialogId: removeDialogId,
-                              attributes: [
-                                h.Id(removeMemberButtonId(accountId)),
-                                h.AriaExpanded(
-                                  model.removeDialogOpen &&
-                                    model.removing?.accountId === accountId,
-                                ),
-                              ],
-                              disabled: model.request !== null,
-                              onClick: Message.RequestedRemove({ accountId }),
-                              children: ["Remove"],
-                            },
-                            h,
-                          )
+                      member.role === "member"
+                        ? memberActions(model, member, h)
                         : undefined,
                   },
                   h,
@@ -920,7 +1091,6 @@ const workspaceDetailView = (
               : h.p([], ["No pending invitations."]),
           ],
         ),
-        removeDialog(model, false, h),
       ]
     : []),
 ];
@@ -939,7 +1109,10 @@ export const view = Submodel.defineView<
               [],
               [
                 h.a(
-                  [h.Href(settingsSectionPath("workspaces"))],
+                  [
+                    h.Id("all-workspaces"),
+                    h.Href(settingsSectionPath("workspaces")),
+                  ],
                   ["All workspaces"],
                 ),
               ],
@@ -952,7 +1125,7 @@ export const view = Submodel.defineView<
       ),
       alert(
         {
-          message: model.removing ? null : model.error,
+          message: model.membershipDialogOpen ? null : model.error,
           severity: "error",
           announcement: "alert",
           action: !model.data
@@ -970,6 +1143,7 @@ export const view = Submodel.defineView<
         },
         h,
       ),
+      ...membershipDialog(model, h),
       ...(model.data
         ? "workspaces" in model.data
           ? workspaceListView(model.data, model, h)

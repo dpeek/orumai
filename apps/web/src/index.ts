@@ -137,7 +137,10 @@ import { view as dependencyView } from "./task-dependencies-view.ts";
 import * as Related from "./related-items.ts";
 import { view as relatedItemsView } from "./related-items-view.ts";
 import { tagLinkDetail } from "./tag-link-detail.ts";
-import { linksChanged } from "./workspace-change-contract.ts";
+import {
+  itemSourcesChanged,
+  linksChanged,
+} from "./workspace-change-contract.ts";
 import { itemLabels, type ItemDetailInputs } from "./item-detail.ts";
 import {
   itemRelationsChanged,
@@ -2120,6 +2123,10 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     }),
                   );
                 switch (change) {
+                  case itemSourcesChanged:
+                    return toWorkspaceSettingsMessage(
+                      WorkspaceSettings.Message.Refreshed(),
+                    );
                   case inboxChanged:
                     return toHomeMessage(Home.Message.RefreshRequested());
                   case tasksChanged:
@@ -4368,7 +4375,9 @@ const update = (
       foldConnectedClients(model, message),
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
     GotWorkspaceSettingsMessage: ({ message }) =>
-      foldWorkspaceSettings(model, message),
+      message._tag === "Refreshed" && model.settingsSection !== "workspaces"
+        ? { model }
+        : foldWorkspaceSettings(model, message),
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {

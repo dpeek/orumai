@@ -152,7 +152,7 @@ import {
 } from "./workspace-events.ts";
 
 const workspaceSelectionPath = new RegExp(
-  `^${workspacesApi}/[^/]+(?:/invitations|/members(?:/[^/]+)?)?$`,
+  `^${workspacesApi}/[^/]+(?:/invitations|/transfer|/leave|/members(?:/[^/]+)?)?$`,
 );
 
 const messageMailbox = async (
@@ -848,7 +848,12 @@ export default {
         mcpOAuth.routes,
         mcpRoutes(env, notifyItemChange, defer),
         Layer.mergeAll(
-          accountInvitationRoutes(http, env, emailTransport !== disabledEmail),
+          accountInvitationRoutes(
+            http,
+            env,
+            emailTransport !== disabledEmail,
+            notifyItemChange,
+          ),
           accountRoutes(http, env.DB, {
             enabled: emailTransport !== disabledEmail,
             accepted: () => emailAccepted,

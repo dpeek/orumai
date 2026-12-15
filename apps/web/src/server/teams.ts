@@ -12,6 +12,8 @@ import {
   CreateWorkspace,
   InviteWorkspaceMember,
   RenameWorkspace,
+  TransferWorkspace,
+  transferWorkspaceApi,
   WorkspaceDetail,
   WorkspaceId,
   WorkspaceList,
@@ -199,7 +201,7 @@ const membershipRoutes = (
         db
           .prepare(
             `
-          SELECT r.accountId, r.invitationId, r.acceptedAt, i.value AS email
+          SELECT r.accountId, r.invitationId, r.acceptedAt, i.value AS email, a.active
           FROM (
             SELECT owner_id AS accountId, NULL AS invitationId, NULL AS acceptedAt
             FROM teams WHERE id = ?1
@@ -207,6 +209,7 @@ const membershipRoutes = (
             SELECT account_id, invitation_id, accepted_at
             FROM team_memberships WHERE team_id = ?1
           ) r
+          JOIN accounts a ON a.id = r.accountId
           LEFT JOIN oneapp_auth_identifiers i
             ON i.subject_id = r.accountId AND i.namespace = 'email' AND i.active = 1
           WHERE ${guard.sql}
@@ -219,14 +222,26 @@ const membershipRoutes = (
             invitationId: string | null;
             acceptedAt: number | null;
             email: string | null;
+            active: number;
           }>(),
       );
       if (!results.length) return yield* new WorkspaceNotFound();
-      for (const { accountId, invitationId, acceptedAt, email } of results) {
+      for (const {
+        accountId,
+        invitationId,
+        acceptedAt,
+        email,
+        active,
+      } of results) {
         if (invitationId === null)
           members.push({ accountId, email, role: "owner" });
         else if (acceptedAt !== null)
-          members.push({ accountId, email, role: "member" });
+          members.push({
+            accountId,
+            email,
+            role: "member",
+            ...(legacy ? {} : { active: Boolean(active) }),
+          });
         else invitations.push({ id: invitationId, email });
       }
     }
@@ -385,6 +400,81 @@ const membershipRoutes = (
     return noContent();
   });
 
+  const transfer = Effect.gen(function* () {
+    const { context, workspace, allowed } = yield* accessWorkspace("manage");
+    if (!allowed)
+      return yield* jsonError(
+        403,
+        "Only the workspace owner can transfer ownership.",
+      );
+    if (!workspace.membershipOpen)
+      return yield* jsonError(
+        409,
+        "Your initial workspace is private and cannot be transferred.",
+      );
+    const body = yield* readBody(TransferWorkspace);
+    if (body._tag === "None")
+      return yield* jsonError(400, "Confirm a workspace and recipient.");
+
+    const { workspaceId, actor } = context;
+    const { accountId, email, revision } = body.value;
+    const guard = workspaceAccessGuard(context, "manage");
+    // D1 batches are transactions. Each changes() refers to the preceding
+    // statement in this batch. Keep the former owner's reader grant by
+    // accepting their membership before the owner-change trigger runs.
+    const [, updated] = yield* Effect.tryPromise(() =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO team_memberships (team_id, account_id, invitation_id, accepted_at)
+           SELECT ?1, ?2, ?3, ?4
+           WHERE ?2 <> ?5
+             AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = ?1)
+             AND EXISTS (SELECT 1 FROM teams WHERE id = ?1 AND name_revision = ?6)
+             AND EXISTS (
+               SELECT 1 FROM team_memberships m JOIN accounts a ON a.id = m.account_id
+               JOIN oneapp_auth_identifiers i ON i.subject_id = a.id
+               WHERE m.team_id = ?1 AND m.account_id = ?5 AND m.accepted_at IS NOT NULL
+                 AND a.active = 1 AND i.active = 1 AND i.namespace = 'email' AND i.value = ?7
+             )
+             AND ${guard.sql}
+           ON CONFLICT (team_id, account_id) DO UPDATE
+           SET accepted_at = coalesce(team_memberships.accepted_at, excluded.accepted_at)`,
+          )
+          .bind(
+            workspaceId,
+            actor.accountId,
+            crypto.randomUUID(),
+            Date.now(),
+            accountId,
+            revision,
+            email,
+            ...guard.bindings,
+          ),
+        db
+          .prepare(
+            `UPDATE teams SET owner_id = ?, name_revision = name_revision + 1
+           WHERE id = ? AND changes() = 1 RETURNING id`,
+          )
+          .bind(accountId, workspaceId),
+        db
+          .prepare(
+            `DELETE FROM team_memberships WHERE team_id = ? AND account_id = ?
+           AND changes() = 1`,
+          )
+          .bind(workspaceId, accountId),
+      ]),
+    );
+    if (!updated?.results.length)
+      return yield* jsonError(
+        409,
+        "Workspace ownership or the recipient changed. Review the current members and try again.",
+      );
+    for (const recipient of [actor.accountId, accountId])
+      notify(recipient, { type: "items.access-changed", workspaceId });
+    return noContent();
+  });
+
   const remove = (leaving: boolean) =>
     Effect.gen(function* () {
       const operation = leaving ? "metadata" : "manage";
@@ -394,7 +484,19 @@ const membershipRoutes = (
       if (!accountId) return yield* jsonError(404, "Member not found.");
       if (!allowed) return yield* ownerRequired();
       if (leaving && workspace.role === "owner")
-        return yield* jsonError(409, "The workspace owner cannot leave.");
+        return yield* jsonError(
+          409,
+          "Transfer ownership before leaving this workspace.",
+        );
+      if (
+        !leaving &&
+        workspace.role === "owner" &&
+        accountId === context.actor.accountId
+      )
+        return yield* jsonError(
+          409,
+          "Transfer ownership before removing the workspace owner.",
+        );
       const guard = workspaceAccessGuard(context, operation);
       const removed = yield* Effect.tryPromise(() =>
         db
@@ -403,16 +505,17 @@ const membershipRoutes = (
              WHERE team_id = ?1 AND account_id = ?2 AND accepted_at IS NOT NULL
                AND ${guard.sql}
                AND NOT EXISTS (SELECT 1 FROM teams WHERE id = ?1 AND owner_id = ?2)
-             RETURNING account_id`,
+             RETURNING (SELECT owner_id FROM teams WHERE id = ?1) AS ownerId`,
           )
           .bind(context.workspaceId, accountId, ...guard.bindings)
-          .first(),
+          .first<{ ownerId: string }>(),
       );
       if (!removed) return yield* jsonError(404, "Member not found.");
       notify(accountId, {
         type: "items.access-changed",
         workspaceId: context.workspaceId,
       });
+      notify(removed.ownerId, itemSourcesChanged);
       return noContent();
     });
 
@@ -450,6 +553,15 @@ const membershipRoutes = (
       paths.leave(":workspaceId"),
       handle(http.protect(remove(true))),
     ),
+    ...(legacy
+      ? []
+      : [
+          HttpRouter.add(
+            "POST",
+            transferWorkspaceApi(":workspaceId"),
+            handle(http.protect(transfer)),
+          ),
+        ]),
   );
 };
 

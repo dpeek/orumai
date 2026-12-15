@@ -1,4 +1,4 @@
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { auditWorkspaceSnapshot } from "../../../../scripts/audit-soup.ts";
@@ -8,8 +8,14 @@ import {
   upgradeSoupWorkspaceFixture,
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
 import { workspaceFileContentApi } from "../search-contract.ts";
+import { usersPath } from "../account-invitation-contract.ts";
 import { fileImageApi } from "../files-contract.ts";
-import { workspaceIdHeader } from "../workspaces-contract.ts";
+import {
+  leaveWorkspaceApi,
+  transferWorkspaceApi,
+  workspaceIdHeader,
+  workspaceMembersApi,
+} from "../workspaces-contract.ts";
 import { deleteAccount } from "./account-deletion.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import {
@@ -29,11 +35,18 @@ import {
   recordLinkDelete,
   recordLinkInsert,
 } from "./links-store.ts";
-import { password, setupWorker } from "./worker-test-fixture.ts";
+import {
+  email,
+  password,
+  pilotEmail,
+  pilotPassword,
+  screenPilotPasswords,
+  setupWorker,
+} from "./worker-test-fixture.ts";
 
 const fileBucket = () => {
   const objects = new Map<string, Uint8Array>();
-  const putHook: { run?: (key: string) => void } = {};
+  const putHook: { run?: (key: string) => void | Promise<void> } = {};
   const bucket = {
     put: async (key: string, bytes: ArrayBuffer | Uint8Array) => {
       if (objects.has(key)) return null;
@@ -43,7 +56,7 @@ const fileBucket = () => {
           ? bytes.slice()
           : new Uint8Array(bytes.slice(0)),
       );
-      putHook.run?.(key);
+      await putHook.run?.(key);
       return {};
     },
     get: async (key: string) => {
@@ -157,27 +170,51 @@ it("reads upgraded legacy sources at their original keys and audits missing rows
 it("isolates links and content across workspaces and keeps bytes after the uploader departs", async () => {
   using sqlite = new Database(":memory:");
   const { bucket, objects, putHook } = fileBucket();
-  const { env, request, signIn, cookies } = await setupWorker(sqlite, {
-    FILE_UPLOADS: bucket,
-  });
-  const db = env.DB;
-  const owner = "uploader";
-  sqlite.run(
-    "INSERT INTO accounts (id, active, security_revision) VALUES (?, 1, 'r')",
-    [owner],
+  const { env, call, request, signIn, cookies, origin } = await setupWorker(
+    sqlite,
+    {
+      FILE_UPLOADS: bucket,
+    },
   );
+  const db = env.DB;
+  const cookie = cookies(await signIn(password));
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(
+          usersPath,
+          { email: pilotEmail, newPassword: pilotPassword },
+          cookie,
+        )
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const uploader = cookies(await signIn(pilotPassword, pilotEmail));
+  const owner = sqlite
+    .query<{ id: string }, [string]>(
+      "SELECT subject_id AS id FROM oneapp_auth_identifiers WHERE namespace = 'email' AND value = ?",
+    )
+    .get(pilotEmail)!.id;
   const first = { workspaceId: crypto.randomUUID(), accountId: owner };
   const second = { workspaceId: crypto.randomUUID(), accountId: "owner" };
   sqlite.run(
     "INSERT INTO teams (id, name, owner_id) VALUES (?, 'First', ?), (?, 'Second', ?)",
     [first.workspaceId, first.accountId, second.workspaceId, second.accountId],
   );
+  expect(
+    (await call(workspaceMembersApi(first.workspaceId), { email }, uploader))
+      .status,
+  ).toBe(201);
   const transfer = () =>
-    sqlite.run("UPDATE teams SET owner_id = 'owner' WHERE id = ?", [
-      first.workspaceId,
-    ]);
+    call(
+      transferWorkspaceApi(first.workspaceId),
+      { accountId: "owner", email, revision: 0 },
+      uploader,
+    );
   const transferred = { ...first, accountId: "owner" };
-  const cookie = cookies(await signIn(password));
   const headers = { cookie, [workspaceIdHeader]: second.workspaceId };
   expect((await request("/api/files", { headers })).status).toBe(400);
   expect((await request("/api/links", { headers })).status).toBe(400);
@@ -270,9 +307,9 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
   });
 
   let staged = "";
-  putHook.run = (key) => {
+  putHook.run = async (key) => {
     staged = key;
-    transfer();
+    expect((await transfer()).status).toBe(204);
   };
   await expect(upload(first, expired)).rejects.toThrow("unavailable");
   putHook.run = undefined;
@@ -287,6 +324,14 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
     markdown,
   });
   expect(await readLinks(db, transferred)).toMatchObject({ links: [link] });
+  expect(
+    (
+      await request(leaveWorkspaceApi(first.workspaceId), {
+        method: "DELETE",
+        headers: { cookie: uploader, origin, "x-effect-auth-csrf": "1" },
+      })
+    ).status,
+  ).toBe(204);
 
   // Rehearse a surviving registered object with a legacy uploader prefix.
   const originalKey = (await getUploadedFile(db, transferred, firstUpload.id))!

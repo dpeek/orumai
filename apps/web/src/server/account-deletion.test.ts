@@ -17,6 +17,7 @@ import {
   chatMessagesApi,
 } from "../chat-contract.ts";
 import { workspaceEventsPath } from "../workspace-change-contract.ts";
+import { transferWorkspaceApi, workspaceApi } from "../workspaces-contract.ts";
 import { withAccountObjectWrite } from "./account-object-writes.ts";
 import {
   invitePilot,
@@ -138,7 +139,13 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   };
 
   const member = await activate(pilotEmail);
-  const peer = await activate("peer@example.net");
+  const peerEmail = "peer@example.net";
+  const peer = await activate(peerEmail);
+  const shared = crypto.randomUUID();
+  const pendingInvitation = crypto.randomUUID();
+  const sharedAttachment = `task-attachments/${member.id}/shared-item/attachment`;
+  const sharedDraft = `task-attachments/${member.id}/shared-draft/object`;
+  const sharedCleanup = `task-attachments/${member.id}/shared-removed/object`;
   const token = `one_ext_${"x".repeat(43)}`;
   const tokenDigest = await digestSecret(token);
   const checkToken = () =>
@@ -153,6 +160,11 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     sqlite.query<unknown, Record<string, string>>(sql).run({
       $member: member.id,
       $peer: peer.id,
+      $shared: shared,
+      $pendingInvitation: pendingInvitation,
+      $sharedAttachment: sharedAttachment,
+      $sharedDraft: sharedDraft,
+      $sharedCleanup: sharedCleanup,
       $channel: channel,
       $direct: direct,
       $unrelated: unrelated,
@@ -193,11 +205,24 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       ($direct, 1, $peer, 'r3', 'Remove both sides', 1), ($direct, 2, $member, 'r4', 'Remove', 2),
       ($unrelated, 1, 'owner', 'r5', 'Keep unrelated', 1)`);
     seed(
-      "INSERT INTO teams (id, name, owner_id) VALUES ('shared-team', 'Shared', $member), ('private-team', 'Private', $member)",
+      "INSERT INTO teams (id, name, owner_id) VALUES ($shared, 'Shared', $member), ('private-team', 'Private', $member)",
     );
     seed(
-      "INSERT INTO team_memberships VALUES ('shared-team', $peer, 'accepted', 1), ('private-team', $peer, 'pending', NULL)",
+      "INSERT INTO team_memberships VALUES ($shared, $peer, 'accepted', 1), ($shared, 'owner', $pendingInvitation, NULL), ('private-team', $peer, 'pending', NULL)",
     );
+    seed(
+      "INSERT INTO workspace_items VALUES ($shared, 'shared-item', 'task', 'Keep', 'v', 1, 1)",
+    );
+    seed(
+      "INSERT INTO workspace_tasks (workspace_id, item_id, author, author_account_id) VALUES ($shared, 'shared-item', 'contributor', $member)",
+    );
+    seed(`INSERT INTO workspace_task_attachments
+      (workspace_id, task_id, id, name, media_type, size, created_at, state, object_key)
+      VALUES ($shared, 'shared-item', 'shot', 'Keep.png', 'image/png', 1, 1, 'ready', $sharedAttachment)`);
+    seed(`INSERT INTO workspace_task_attachment_drafts VALUES
+      ($shared, 'shared-draft', 'shot', 'Keep.png', 'image/png', 1, 1, 'staged', 'object', $sharedDraft, 'hash', 'contributor', $member)`);
+    seed(`INSERT INTO workspace_deleted_task_attachments VALUES
+      ($shared, 'shared-removed', 'shot', $sharedCleanup, 1)`);
     seed(
       "INSERT INTO mailboxes VALUES ('private-mail', $member, 'Private'), ('shared-mail', 'owner', 'Shared')",
     );
@@ -289,6 +314,9 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     `task-attachments/${member.id}/task/shot`,
     `task-attachments/${member.id}/draft/object`,
     `${peer.id}/keep`,
+    sharedAttachment,
+    sharedDraft,
+    sharedCleanup,
   ])
     fileKeys.add(key);
 
@@ -323,7 +351,7 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     const response = await removeMember();
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
-      error: expect.stringContaining("workspace"),
+      error: expect.stringContaining("transfer ownership"),
     });
     expect(tables.map(snapshot)).toEqual(before);
     expect(snapshot("account_deletions")).toEqual([]);
@@ -333,22 +361,45 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     expect((await checkToken()).status).toBe(204);
   };
   await expectBlocked();
-  // Preserve the shared workspace under its explicitly assigned owner.
-  seed("UPDATE teams SET owner_id = $peer WHERE id = 'shared-team'");
-  seed(
-    "DELETE FROM team_memberships WHERE team_id = 'shared-team' AND account_id = $peer",
-  );
-  seed(
-    "INSERT INTO team_memberships VALUES ('shared-team', $member, 'former-owner', 2)",
-  );
-  seed(
-    "INSERT INTO workspace_items VALUES ('shared-team', 'shared-item', 'task', 'Keep', 'v', 1, 1)",
-  );
+  const sharedAttachments = () =>
+    [
+      "workspace_task_attachments",
+      "workspace_task_attachment_drafts",
+      "workspace_deleted_task_attachments",
+    ].map((table) =>
+      sqlite.query(`SELECT * FROM ${table} WHERE workspace_id = ?`).all(shared),
+    );
+  const attachmentRows = sharedAttachments();
+  expect(
+    (
+      await call(
+        transferWorkspaceApi(shared),
+        { accountId: peer.id, email: peerEmail, revision: 0 },
+        member.cookie,
+      )
+    ).status,
+  ).toBe(204);
+  expect(
+    await (await call(workspaceApi(shared), undefined, peer.cookie)).json(),
+  ).toMatchObject({
+    id: shared,
+    role: "owner",
+    members: expect.arrayContaining([
+      expect.objectContaining({ accountId: member.id, role: "member" }),
+    ]),
+    invitations: [{ id: pendingInvitation, email: "owner@example.net" }],
+  });
   seed(
     `INSERT INTO workspace_items VALUES ('private-team', 'item', 'task', 'Keep', 'v', 1, 1)`,
   );
   await expectBlocked();
   seed("DELETE FROM workspace_items WHERE workspace_id = 'private-team'");
+  seed(`INSERT INTO workspace_deleted_task_attachments VALUES
+    ('private-team', 'removed', 'shot', 'private-receipt', 1)`);
+  await expectBlocked();
+  seed(
+    "DELETE FROM workspace_deleted_task_attachments WHERE workspace_id = 'private-team'",
+  );
 
   const uploading = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -409,7 +460,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   expect(eraseLinks).toHaveBeenCalledTimes(2);
   expect(eraseFiles.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
   expect(eraseTasks.mock.calls).toEqual([[member.id], [`${member.id}:1`]]);
-  expect([...fileKeys]).toEqual([`${peer.id}/keep`]);
+  expect([...fileKeys]).toEqual([
+    `${peer.id}/keep`,
+    sharedAttachment,
+    sharedDraft,
+    sharedCleanup,
+  ]);
   expect([...photoKeys]).toEqual([peerPhoto, peerContactPhoto]);
   expect([...vaultKeys]).toEqual(["other-vault"]);
   expect([...inboxKeys]).toEqual(["mailboxes/shared-mail/message"]);
@@ -433,13 +489,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     (await call(chatMessagesApi(unrelated), undefined, peer.cookie)).status,
   ).toBe(200);
   expect(
-    sqlite
-      .query("SELECT owner_id FROM teams WHERE id = 'shared-team'")
-      .values(),
+    sqlite.query("SELECT owner_id FROM teams WHERE id = ?").values(shared),
   ).toEqual([[peer.id]]);
   expect(snapshot("workspace_items")).toMatchObject([
-    { workspace_id: "shared-team", id: "shared-item" },
+    { workspace_id: shared, id: "shared-item" },
   ]);
+  expect(sharedAttachments()).toEqual(attachmentRows);
   expect(
     sqlite
       .query("SELECT id FROM teams WHERE id = 'private-team' OR owner_id = ?")

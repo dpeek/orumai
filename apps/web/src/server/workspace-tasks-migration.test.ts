@@ -14,8 +14,12 @@ import { taskScreenshotMarkdown } from "../task-image-markdown.ts";
 import { taskProjectsApi } from "../task-projects-contract.ts";
 import { taskRunLeasesPath } from "../task-run-contract.ts";
 import { taskApi, tasksApi, type Task } from "../tasks-contract.ts";
-import { workspaceIdHeader } from "../workspaces-contract.ts";
+import {
+  transferWorkspaceApi,
+  workspaceIdHeader,
+} from "../workspaces-contract.ts";
 import { getTaskDependencies } from "./item-relations-store.ts";
+import { probeItemScope, readProbeItemPage } from "./item-sync.ts";
 import { mcpRequest } from "./mcp-test-fixture.ts";
 import { listProjectChannels } from "./project-chat-store.ts";
 import { collectTaskAttachments } from "./task-attachments-store.ts";
@@ -449,20 +453,55 @@ it("keeps member writes, tags, dependencies and screenshots outside the original
   ).toBeNull();
   expect(await getTask(db, "owner", id)).toEqual(original);
 
-  // A role change does not change who wrote an existing record.
-  sqlite.run(
-    `UPDATE teams SET owner_id = ? WHERE id =
+  expect(() =>
+    sqlite.run(
+      `UPDATE teams SET owner_id = ? WHERE id =
     (SELECT workspace_id FROM account_initial_workspaces WHERE account_id = 'owner')`,
-    [memberId],
+      [memberId],
+    ),
+  ).toThrow("Initial workspace ownership is immutable");
+  expect(await getTask(db, "owner", id)).toEqual(original);
+
+  // Transferring a shared workspace changes the role of an existing author.
+  sqlite.run(
+    "INSERT INTO workspace_items VALUES (?, ?, 'task', 'Shared task', ?, 1, 1)",
+    [workspace, id, original.revision],
   );
-  expect(await getTask(db, "owner", id)).toMatchObject({
-    author: "contributor",
+  sqlite.run(
+    `INSERT INTO workspace_tasks (workspace_id, item_id, author, author_account_id)
+    VALUES (?, ?, 'owner', 'owner')`,
+    [workspace, id],
+  );
+  expect(
+    (
+      await call(
+        transferWorkspaceApi(workspace),
+        {
+          accountId: memberId,
+          email: pilotEmail,
+          revision: 0,
+        },
+        owner,
+      )
+    ).status,
+  ).toBe(204);
+  const scope = await probeItemScope(db, memberId, workspace);
+  expect(scope).not.toBeNull();
+  expect(await readProbeItemPage(db, memberId, scope!, 0)).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({
+        id,
+        value: expect.objectContaining({
+          task: expect.objectContaining({ author: "contributor" }),
+        }),
+      }),
+    ]),
   });
   expect(
     sqlite
       .query(
-        "SELECT author_account_id FROM workspace_tasks WHERE item_id = ? AND project_id IS NOT NULL",
+        "SELECT author_account_id FROM workspace_tasks WHERE workspace_id = ? AND item_id = ?",
       )
-      .get(id),
+      .get(workspace, id),
   ).toEqual({ author_account_id: "owner" });
 });
