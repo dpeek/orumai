@@ -21,6 +21,10 @@ import {
   workspacesApi,
 } from "../workspaces-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
+import {
+  itemSourcesChanged,
+  type NotifyItemChange,
+} from "../workspace-change-contract.ts";
 import type { authHttp } from "./auth.ts";
 import {
   activeWorkspaceActor,
@@ -49,6 +53,7 @@ const membershipRoutes = (
   http: ReturnType<typeof authHttp>,
   db: D1Database,
   base: typeof workspacesApi | typeof teamsApi,
+  notify: NotifyItemChange,
 ) => {
   const legacy = base === teamsApi;
   const paths = workspaceMembershipPaths(base);
@@ -166,6 +171,7 @@ const membershipRoutes = (
         .first(),
     );
     if (!saved) return yield* jsonError(401, "Sign in required.");
+    notify(actor.accountId, itemSourcesChanged);
     return HttpServerResponse.empty({ status: 201, headers: privateHeaders });
   });
 
@@ -379,20 +385,26 @@ const membershipRoutes = (
     if (!accountId) return yield* jsonError(404, "Member not found.");
     if (!allowed) return yield* ownerRequired();
     const guard = workspaceAccessGuard(context, "manage");
-    const { results } = yield* Effect.tryPromise(() =>
-      db
-        .prepare(
-          `
-        DELETE FROM team_memberships
-        WHERE team_id = ?1 AND account_id = ?2 AND accepted_at IS NOT NULL
-          AND ${guard.sql}
-        RETURNING account_id
-      `,
-        )
-        .bind(context.workspaceId, accountId, ...guard.bindings)
-        .all(),
+    const [reader, removed] = yield* Effect.tryPromise(() =>
+      db.batch([
+        db
+          .prepare(
+            "SELECT 1 FROM workspace_item_readers WHERE workspace_id = ? AND account_id = ?",
+          )
+          .bind(context.workspaceId, accountId),
+        db
+          .prepare(
+            `DELETE FROM team_memberships
+             WHERE team_id = ?1 AND account_id = ?2 AND accepted_at IS NOT NULL
+               AND ${guard.sql}
+             RETURNING account_id`,
+          )
+          .bind(context.workspaceId, accountId, ...guard.bindings),
+      ]),
     );
-    if (!results.length) return yield* jsonError(404, "Member not found.");
+    if (!removed?.results.length)
+      return yield* jsonError(404, "Member not found.");
+    if (reader?.results.length) notify(accountId, itemSourcesChanged);
     return noContent();
   });
 
@@ -431,8 +443,9 @@ const membershipRoutes = (
 export const workspaceMembershipRoutes = (
   http: ReturnType<typeof authHttp>,
   db: D1Database,
+  notify: NotifyItemChange,
 ) =>
   Layer.merge(
-    membershipRoutes(http, db, workspacesApi),
-    membershipRoutes(http, db, teamsApi),
+    membershipRoutes(http, db, workspacesApi, notify),
+    membershipRoutes(http, db, teamsApi, notify),
   );

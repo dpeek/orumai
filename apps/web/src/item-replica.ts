@@ -10,13 +10,17 @@ import {
   itemsFormat,
   itemsFormatHeader,
   mergeCollectionVersion,
+  sameItemSource,
+  type ItemSource,
 } from "./item-sync-contract.ts";
 import { itemCache } from "./item-cache.ts";
 import { filesFromItems } from "./item-files.ts";
 import { reconcileFileCaches } from "./file-item-caches.ts";
+import { requestResult } from "./replica-cache.ts";
+import { taskImagesKey } from "./task-image-sidecar.ts";
 export { itemCache };
 
-const decodePage = Schema.decodeUnknownSync(ItemPage);
+export const decodeItemPage = Schema.decodeUnknownSync(ItemPage);
 const pairKey = ({ firstId, secondId }: ItemPair) => `${firstId}:${secondId}`;
 const edgeKey = ({ kind, sourceId, targetId }: ItemEdge) =>
   `${kind}:${sourceId}:${targetId}`;
@@ -26,11 +30,31 @@ const copyIndex = (index: ItemIndex | null) => ({
   edges: new Map(index?.edges?.map((edge) => [edgeKey(edge), edge])),
 });
 
-const readChanges = async (
+export const readLegacyItemPage = async (
   accountId: string,
-  confirmed: ItemIndex | null,
+  version: number,
   signal: AbortSignal,
-): Promise<ItemIndex | "session-expired"> => {
+) => {
+  const response = await fetch(`${itemChangesApi}?after=${version}`, {
+    headers: {
+      [itemsAccountHeader]: accountId,
+      [itemsFormatHeader]: itemsFormat,
+    },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    cache: "no-store",
+  });
+  if (response.status === 401 || response.status === 403)
+    return "session-expired" as const;
+  if (!response.ok) throw new Error("Could not sync items");
+  return {
+    current: response.headers.get(itemsFormatHeader) === itemsFormat,
+    page: decodeItemPage(await response.json()),
+  };
+};
+
+export function* replayItems(
+  confirmed: ItemIndex | null,
+): Generator<number, ItemIndex, { current: boolean; page: ItemPage }> {
   let version = confirmed?.version ?? 0;
   let linksComplete: boolean | undefined;
   let tagsComplete: boolean | undefined;
@@ -43,25 +67,12 @@ const readChanges = async (
   const legacyTags = new Map<string, string | null>();
   let draft: ReturnType<typeof copyIndex> | undefined;
   while (true) {
-    const response = await fetch(`${itemChangesApi}?after=${version}`, {
-      headers: {
-        [itemsAccountHeader]: accountId,
-        [itemsFormatHeader]: itemsFormat,
-      },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      cache: "no-store",
-    });
-    if (response.status === 401 || response.status === 403)
-      return "session-expired";
-    if (!response.ok) throw new Error("Could not sync items");
     // During a rolling update an earlier page can contain only summaries.
     // Never certify it with the counters from a newer worker's final page.
-    const current = response.headers.get(itemsFormatHeader) === itemsFormat;
+    const { current, page } = yield version;
     if (currentFormat !== undefined && current !== currentFormat)
       throw new Error("Item format changed between pages");
     currentFormat = current;
-    const page = decodePage(await response.json());
-    signal.throwIfAborted();
     if (!page.more) {
       linksComplete = page.linksComplete;
       tagsComplete = page.tagsComplete;
@@ -80,7 +91,7 @@ const readChanges = async (
           (confirmed.tasksVersion === undefined &&
             (current || tasksVersion !== undefined)))
       )
-        return readChanges(accountId, null, signal);
+        return yield* replayItems(null);
     }
     if (!page.changes.length && !page.more && page.version === version) {
       if (!draft && confirmed && version > 0) {
@@ -133,8 +144,11 @@ const readChanges = async (
         if (linked) draft.edges.set(edgeKey(edge), edge);
         else draft.edges.delete(edgeKey(edge));
       } else if (change.kind === "item") {
-        if (change.value) draft.items.set(change.id, change.value);
-        else draft.items.delete(change.id);
+        if (change.value) {
+          if (change.value.id !== change.id)
+            throw new Error("Invalid item change key");
+          draft.items.set(change.id, change.value);
+        } else draft.items.delete(change.id);
       } else {
         legacyTags.set(change.id, change.value?.name ?? null);
       }
@@ -161,6 +175,22 @@ const readChanges = async (
     relations: [...draft.relations.values()],
     ...(draft.edges.size ? { edges: [...draft.edges.values()] } : {}),
   };
+}
+
+const readChanges = async (
+  accountId: string,
+  confirmed: ItemIndex | null,
+  signal: AbortSignal,
+) => {
+  const replay = replayItems(confirmed);
+  let step = replay.next();
+  while (!step.done) {
+    const result = await readLegacyItemPage(accountId, step.value, signal);
+    signal.throwIfAborted();
+    if (typeof result === "string") return result;
+    step = replay.next(result);
+  }
+  return step.value;
 };
 
 const refreshes = new EventTarget();
@@ -199,43 +229,73 @@ export const itemChecks = (accountId: string) =>
     { bufferSize: 1, strategy: "dropping" },
   );
 
-type Update = ItemIndex | "session-expired" | "unavailable";
+export type ItemReplicaUpdate = ItemIndex | "session-expired" | "unavailable";
 
-export const itemReplica = (accountId: string): Stream.Stream<Update> =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const session = readSessionChange();
-      const current = () => session === readSessionChange();
-      let confirmed = yield* Effect.promise(() =>
-        itemCache.read(accountId).catch(() => null),
-      );
-      if (!current()) return Stream.empty;
-      let files = filesFromItems(confirmed);
+export const initialItemReplica = (
+  accountId: string,
+  current: () => boolean,
+) => {
+  let files: ReturnType<typeof filesFromItems> = null;
+  return {
+    async load() {
+      const confirmed = await itemCache.read(accountId).catch(() => null);
+      if (!current()) return null;
+      files = filesFromItems(confirmed);
       if (files)
         void reconcileFileCaches(accountId, null, files, current).catch(
           () => {},
         );
+      return confirmed;
+    },
+    async save(next: ItemIndex, signal: AbortSignal) {
+      await itemCache.write(accountId, next, signal, current).catch(() => {});
+      if (!current() || signal.aborted) return;
+      const after = filesFromItems(next);
+      if (after && (!files || files.version < after.version)) {
+        const before = files;
+        files = after;
+        void reconcileFileCaches(accountId, before, after, current).catch(
+          () => {},
+        );
+      }
+    },
+    async drop(source: ItemSource) {
+      files = null;
+      await itemCache
+        .withStore("readwrite", async (store) => {
+          const cached = await itemCache.readInStore(store, accountId);
+          if (!current() || !sameItemSource(cached?.source, source)) return;
+          await Promise.all([
+            requestResult(store.delete(accountId)),
+            requestResult(store.delete(taskImagesKey(accountId))),
+          ]);
+        })
+        .catch(() => {});
+    },
+  };
+};
+
+export const itemReplica = (
+  accountId: string,
+): Stream.Stream<ItemReplicaUpdate> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const session = readSessionChange();
+      const current = () => session === readSessionChange();
+      const replica = initialItemReplica(accountId, current);
+      let confirmed = yield* Effect.promise(replica.load);
+      if (!current()) return Stream.empty;
       return itemChecks(accountId).pipe(
         Stream.mapEffect(() =>
-          Effect.promise(async (signal): Promise<Update | null> => {
+          Effect.promise(async (signal): Promise<ItemReplicaUpdate | null> => {
             if (!current()) return null;
             const next = await readChanges(accountId, confirmed, signal).catch(
               () => "unavailable" as const,
             );
             if (!current() || signal.aborted) return null;
             if (typeof next === "string" || next === confirmed) return next;
-            await itemCache
-              .write(accountId, next, signal, current)
-              .catch(() => {});
+            await replica.save(next, signal);
             if (!current() || signal.aborted) return null;
-            const after = filesFromItems(next);
-            if (after && (!files || files.version < after.version)) {
-              const before = files;
-              files = after;
-              void reconcileFileCaches(accountId, before, after, current).catch(
-                () => {},
-              );
-            }
             confirmed = next;
             return next;
           }),

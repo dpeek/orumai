@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import {
   replicaProbeHeader,
   replicaProbePath,
+  replicaProbeWorkspace,
   signReplicaProbe,
   verifyReplicaProbe,
 } from "../apps/web/src/replica-release-proof.ts";
@@ -67,6 +68,46 @@ it("reveals only item feed flags with a valid release proof", async () => {
   const incomplete = await probe(releaseKey);
   expect(incomplete.status).toBe(503);
   expect(await incomplete.json()).toEqual({ ...healthy, projects: false });
+  const scope = crypto.randomUUID();
+  database.run(
+    "INSERT INTO teams (id, name, owner_id) VALUES (?, 'Audit fixture', 'owner')",
+    [scope],
+  );
+  database.run(
+    "INSERT INTO workspace_items VALUES (?, ?, 'file', 'Private file', ?, 1, 1)",
+    [scope, crypto.randomUUID(), crypto.randomUUID()],
+  );
+  const scopedPath = `${replicaProbePath}?${replicaProbeWorkspace}=${scope}`;
+  const scopedProof = await signReplicaProbe(
+    releaseKey,
+    sha,
+    Date.now(),
+    scope,
+  );
+  const scoped = await request(scopedPath, {
+    method: "POST",
+    headers: { [replicaProbeHeader]: scopedProof },
+  });
+  expect(scoped.status).toBe(503);
+  expect(await scoped.json()).toEqual({ ...healthy, files: false });
+  expect(
+    (
+      await request(replicaProbePath, {
+        method: "POST",
+        headers: { [replicaProbeHeader]: scopedProof },
+      })
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await request(scopedPath, {
+        method: "POST",
+        headers: {
+          [replicaProbeHeader]: await signReplicaProbe(releaseKey, sha),
+        },
+      })
+    ).status,
+  ).toBe(404);
   expect((await request(replicaProbePath, { method: "POST" })).status).toBe(
     404,
   );

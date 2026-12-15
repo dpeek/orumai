@@ -8,16 +8,53 @@ import {
   projectDescriptionLimit,
 } from "./task-projects-contract.ts";
 import { Task } from "./tasks-contract.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const itemChangesApi = "/api/items/changes";
+export const itemSourcesApi = "/api/items/sources";
 export const filesVersionHeader = "x-orumai-files-version";
 export const itemsVersionHeader = "x-orumai-items-version";
 export const itemsFormatHeader = "x-orumai-items-format";
 export const itemsFormat = "5";
+export const workspaceItemsFormat = "6";
+export const itemsCursorHeader = "x-orumai-items-cursor";
 export const itemsFallbackHeader = "x-orumai-items-fallback";
 export const itemsAccountHeader = "x-orumai-items-account";
 export const itemPageRecords = 256;
 export const itemPageBytes = 192 * 1024;
+
+const AccessRevision = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/));
+export const ItemSource = Schema.Struct({
+  workspaceId: WorkspaceId,
+  accessRevision: AccessRevision,
+  initial: Schema.Boolean,
+});
+export type ItemSource = typeof ItemSource.Type;
+export const ItemSources = Schema.Array(ItemSource);
+
+export const itemCursor = (
+  {
+    workspaceId,
+    accessRevision,
+  }: Pick<ItemSource, "workspaceId" | "accessRevision">,
+  version: number,
+) => `${workspaceId}.${accessRevision}.${version}`;
+
+const isWorkspaceId = Schema.is(WorkspaceId);
+const isAccessRevision = Schema.is(AccessRevision);
+export const parseItemCursor = (cursor: string) => {
+  const [workspaceId, accessRevision, version, extra] = cursor.split(".");
+  if (
+    extra !== undefined ||
+    !isWorkspaceId(workspaceId) ||
+    !isAccessRevision(accessRevision) ||
+    version === undefined ||
+    !/^(0|[1-9]\d*)$/.test(version) ||
+    !Number.isSafeInteger(Number(version))
+  )
+    return null;
+  return { workspaceId, accessRevision, version: Number(version) };
+};
 
 export const itemVersionOf = (
   response: Response,
@@ -27,6 +64,18 @@ export const itemVersionOf = (
   if (value === null || !/^\d+$/.test(value)) return null;
   const version = Number(value);
   return Number.isSafeInteger(version) ? version : null;
+};
+
+export const workspaceItemVersionOf = (
+  response: Response,
+  source: ItemSource,
+) => {
+  const version = itemVersionOf(response);
+  return response.headers.get(itemsFormatHeader) === workspaceItemsFormat &&
+    response.headers.get(itemsCursorHeader) ===
+      (version === null ? null : itemCursor(source, version))
+    ? version
+    : null;
 };
 
 // File content, object keys and drafts stay with the document and upload APIs.
@@ -98,6 +147,7 @@ export type ItemPair = typeof ItemPair.Type;
 
 export const ItemIndex = Schema.Struct({
   version: Schema.Natural,
+  source: Schema.optionalKey(ItemSource),
   projectsComplete: Schema.optionalKey(Schema.Boolean),
   linksComplete: Schema.optionalKey(Schema.Boolean),
   tagsComplete: Schema.optionalKey(Schema.Boolean),
@@ -108,6 +158,21 @@ export const ItemIndex = Schema.Struct({
   edges: Schema.optionalKey(Schema.Array(ItemEdge)),
 });
 export type ItemIndex = typeof ItemIndex.Type;
+
+export const sameItemSource = (
+  first: ItemSource | undefined,
+  second: ItemSource,
+) =>
+  first?.workspaceId === second.workspaceId &&
+  first.accessRevision === second.accessRevision;
+
+export const WorkspaceItemSync = Schema.Struct({
+  source: ItemSource,
+  status: Schema.Literals(["syncing", "ready", "unavailable", "access-lost"]),
+  progress: Schema.Natural,
+  snapshot: Schema.NullOr(ItemIndex),
+});
+export type WorkspaceItemSync = typeof WorkspaceItemSync.Type;
 
 // A null counter means a coverage gap. Only a complete download at a
 // later cursor can restore trust. Undefined means no counter was supplied.
@@ -126,6 +191,8 @@ export const mergeItemCoverage = (
   previous: ItemIndex,
   index: ItemIndex,
 ): ItemIndex => {
+  if (index.source && !sameItemSource(previous.source, index.source))
+    return index;
   const links =
     index.linksComplete === false && previous.linksComplete !== false;
   const tags = index.tagsComplete === false && previous.tagsComplete !== false;

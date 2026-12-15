@@ -41,6 +41,25 @@ export const workspaceMemberships = sqliteTable(
   ],
 );
 
+export const workspaceItemReaders = sqliteTable(
+  "workspace_item_readers",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    revision: text()
+      .notNull()
+      .default(sql`(lower(hex(randomblob(16))))`),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.accountId] }),
+    index("workspace_item_readers_account").on(table.accountId),
+  ],
+);
+
 export const accountInitialWorkspaces = sqliteTable(
   "account_initial_workspaces",
   {

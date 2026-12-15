@@ -91,6 +91,11 @@ import { bitwardenFetch, isBitwardenPath } from "./bitwarden/routes.ts";
 import type { RasterizeSvg } from "./bitwarden/website-icon-svg.ts";
 import { privateHeaders } from "./api-response.ts";
 import { workspaceIdHeader, workspacesApi } from "../workspaces-contract.ts";
+import {
+  itemChangesApi,
+  itemsFormatHeader,
+  workspaceItemsFormat,
+} from "../item-sync-contract.ts";
 import { cliLoginRoutes } from "./cli-login.ts";
 import { cliTokenRoutes, requireCliScope } from "./cli-tokens.ts";
 import { authDependencies, databaseLayer } from "./database.ts";
@@ -111,6 +116,7 @@ import { mailPeople } from "./mail-people.ts";
 import { conversationMessageIds } from "./mail-reply.ts";
 import {
   replicaProbePath,
+  replicaProbeWorkspace,
   verifyReplicaProbe,
 } from "../replica-release-proof.ts";
 import { probeItemFeed } from "./replica-release-probe.ts";
@@ -321,7 +327,11 @@ export default {
     // reach its account-scoped handler.
     if (
       request.headers.has(workspaceIdHeader) &&
-      !workspaceSelectionPath.test(path)
+      !workspaceSelectionPath.test(path) &&
+      !(
+        path === itemChangesApi &&
+        request.headers.get(itemsFormatHeader) === workspaceItemsFormat
+      )
     )
       return Response.json(
         { error: "Workspace selection is unavailable for this request." },
@@ -530,7 +540,9 @@ export default {
         !(await verifyReplicaProbe(request, key, sha))
       )
         return new Response(null, { status: 404, headers: privateHeaders });
-      const health = await probeItemFeed(env.DB, ownerId);
+      const workspaceId =
+        url.searchParams.get(replicaProbeWorkspace) ?? undefined;
+      const health = await probeItemFeed(env.DB, ownerId, workspaceId);
       return Response.json(health, {
         status: Object.values(health).every(Boolean) ? 200 : 503,
         headers: privateHeaders,
@@ -835,7 +847,7 @@ export default {
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
-          workspaceMembershipRoutes(http, env.DB),
+          workspaceMembershipRoutes(http, env.DB, notifyItemChange),
           chatRoutes(
             http,
             env,

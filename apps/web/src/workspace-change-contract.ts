@@ -21,6 +21,7 @@ export const taskRunnerEventsPath = `${workspaceEventsPath}/tasks`;
 
 export const mailboxAccessChanged = "mailbox-access-changed";
 export const linksChanged = "links.changed";
+export const itemSourcesChanged = "items.sources-changed";
 
 export const isTaskQueueChange = (change: unknown) =>
   change === tasksChanged ||
@@ -31,6 +32,7 @@ export const isRunnerWake = (change: unknown) =>
   isTaskQueueChange(change) || change === projectChatQueued;
 
 export type ItemChange =
+  | typeof itemSourcesChanged
   | typeof projectsChanged
   | typeof viewsChanged
   | typeof itemRelationsChanged

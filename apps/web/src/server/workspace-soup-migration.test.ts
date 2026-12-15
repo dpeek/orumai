@@ -11,13 +11,18 @@ import {
   upgradeSoupWorkspaceFixture,
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
+import { itemKinds } from "../items-contract.ts";
 import {
   dependencyStatements,
   listItemRelations,
   setItemRelation,
   setTaskDependency,
 } from "./item-relations-store.ts";
-import { readItemPage } from "./item-sync.ts";
+import {
+  probeItemScope,
+  readItemPage,
+  readProbeItemPage,
+} from "./item-sync.ts";
 import {
   createTag,
   removeTag,
@@ -25,14 +30,17 @@ import {
   setWorkspaceItemTags,
 } from "./items-store.ts";
 import { workspaceSoup } from "./soup-scope.ts";
+import { probeItemFeed } from "./replica-release-probe.ts";
 
 const key = new Uint8Array(32).fill(29);
 
 it("preserves populated Soup and publishes writes from the previous Worker in the same workspace", async () => {
   using sqlite = new Database(":memory:");
   await seedSoupWorkspaceFixture(sqlite);
+  sqlite.exec("PRAGMA query_only = ON");
   const before = auditWorkspaceSnapshot(sqlite, key);
   const feedAudit = auditSoup(sqlite);
+  sqlite.exec("PRAGMA query_only = OFF");
   const workspace = (account: string) =>
     sqlite
       .query<{ workspace_id: string }, [string]>(
@@ -40,7 +48,7 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
       )
       .get(account)!.workspace_id;
   await upgradeSoupWorkspaceFixture(sqlite);
-  sqlite.exec("PRAGMA recursive_triggers = ON");
+  sqlite.exec("PRAGMA recursive_triggers = ON; PRAGMA query_only = ON");
   const after = auditWorkspaceSnapshot(sqlite, key);
   expect(after).toEqual({ ...before, schemaDigest: after.schemaDigest });
   expect(workspaceAuditHasGaps(after)).toBe(false);
@@ -48,6 +56,32 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
 
   const db = testD1Database(sqlite);
+  expect(await probeItemFeed(db, fixture.owner)).toEqual({
+    items: true,
+    files: true,
+    tasks: true,
+    tags: true,
+    links: true,
+    projects: true,
+  });
+  expect(await probeItemFeed(db, fixture.teammate)).toMatchObject({
+    items: true,
+    tasks: false,
+    links: false,
+  });
+  expect(
+    await probeItemFeed(db, fixture.owner, fixture.converted),
+  ).toMatchObject({
+    items: false,
+  });
+  expect(
+    await probeItemFeed(db, fixture.teammate, fixture.converted),
+  ).toMatchObject({
+    items: true,
+    tasks: true,
+    links: true,
+  });
+  sqlite.exec("PRAGMA query_only = OFF");
   const owned = await readItemPage(db, fixture.owner, 0);
   const teammate = await readItemPage(db, fixture.teammate, 0);
   const id = crypto.randomUUID();
@@ -110,6 +144,17 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
   );
   expect(changes.version).toBeGreaterThan(owned.version);
   expect(await readItemPage(db, fixture.teammate, 0)).toEqual(teammate);
+  const kinds = new Set<string>();
+  for (const account of [fixture.owner, fixture.teammate]) {
+    const scope = await probeItemScope(db, account);
+    expect(scope?.workspaceId).toBe(workspace(account));
+    const replay = await readProbeItemPage(db, account, scope!, 0);
+    expect(replay).toEqual(await readItemPage(db, account, 0));
+    if (typeof replay === "string") throw new Error(replay);
+    for (const change of replay.changes)
+      if (change.kind === "item" && change.value) kinds.add(change.value.kind);
+  }
+  expect(kinds).toEqual(new Set(itemKinds));
   expect(
     await listItemRelations(
       db,
@@ -269,6 +314,30 @@ it("keeps IDs, tag names, relationships and clocks independent on a fresh databa
     ]),
   ).toBe(true);
   const secondVersion = clock(second);
+  const firstScope = (await probeItemScope(db, "owner", first.workspaceId))!;
+  const secondScope = (await probeItemScope(db, "owner", second.workspaceId))!;
+  const firstPage = await readProbeItemPage(db, "owner", firstScope, 0);
+  const secondPage = await readProbeItemPage(db, "owner", secondScope, 0);
+  expect(firstPage).toMatchObject({
+    changes: expect.arrayContaining([
+      {
+        kind: "related",
+        firstId: [a, b].sort()[0],
+        secondId: [a, b].sort()[1],
+        linked: true,
+      },
+      { kind: "dependency", sourceId: a, targetId: b, linked: true },
+    ]),
+  });
+  expect(secondPage).toMatchObject({
+    changes: expect.arrayContaining([
+      { kind: "dependency", sourceId: b, targetId: a, linked: true },
+      expect.objectContaining({
+        id: a,
+        value: expect.objectContaining({ title: "Second A" }),
+      }),
+    ]),
+  });
   await renameTag(db, first, firstTag.id, "Ship");
   await removeTag(db, first, firstTag.id);
   sqlite.run("DELETE FROM workspace_items WHERE workspace_id = ? AND id = ?", [
@@ -277,6 +346,20 @@ it("keeps IDs, tag names, relationships and clocks independent on a fresh databa
   ]);
   expect(clock(first)).toBeGreaterThan(firstVersion);
   expect(clock(second)).toBe(secondVersion);
+  expect(
+    await readProbeItemPage(db, "owner", firstScope, firstVersion),
+  ).toMatchObject({
+    changes: expect.arrayContaining([
+      { kind: "item", id: a, value: null },
+      { kind: "dependency", sourceId: a, targetId: b, linked: false },
+    ]),
+  });
+  expect(
+    await readProbeItemPage(db, "owner", secondScope, secondVersion),
+  ).toMatchObject({
+    version: secondVersion,
+    changes: [],
+  });
   expect(await listItemRelations(db, first, b)).toEqual([]);
   expect(await listItemRelations(db, second, b)).toEqual([
     { id: a, kind: "task", title: "Second A" },

@@ -34,22 +34,42 @@ const columns = {
     "task_id, id, phase, started_at, updated_at, expires_at, finished_at, outcome, summary, reason, deployment_url",
 };
 
-export const initialSoup = (...tables: (keyof typeof columns)[]) =>
+type SoupTable = keyof typeof columns;
+
+const soupProjection = (
+  workspace: string,
+  account: string,
+  tables: SoupTable[],
+) =>
   tables
     .map(
       (table) => `${table} AS NOT MATERIALIZED (
         SELECT ?1 AS ${table === "links" ? "owner_id" : "account_id"}, ${columns[table]}
-        FROM workspace_${table} WHERE workspace_id = (${initialWorkspace})
+        FROM workspace_${table} WHERE workspace_id = (${workspace})
         ${
           table === "items"
             ? `UNION ALL
-          SELECT account_id, ${columns.items} FROM main.items
-          WHERE account_id = ?1 AND kind = 'mail-conversation'`
+          SELECT ?1, ${columns.items} FROM main.items
+          WHERE account_id = ${account} AND kind = 'mail-conversation'`
             : ""
         }
       )`,
     )
     .join(", ");
+
+export const initialSoup = (...tables: SoupTable[]) =>
+  soupProjection(initialWorkspace, "?1", tables);
+
+// Only the initial mapping has legacy counters, saved view definitions and
+// mailbox visibility records. The workspace owner's other data is unrelated.
+export const scopedSoup = (...tables: SoupTable[]) => {
+  const account = "(SELECT initialAccount FROM granted)";
+  return `${soupProjection("SELECT workspaceId FROM granted", account, tables)},
+    saved_views AS NOT MATERIALIZED (
+      SELECT ?1 AS account_id, item_id, definition, deleted_receipt
+      FROM main.saved_views WHERE account_id = ${account}
+    )`;
+};
 
 export const soupWriteScope = async (db: D1Database, scope: SoupScope) => {
   if (typeof scope === "string") return { ...accountSoup, id: scope };

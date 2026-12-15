@@ -3,14 +3,10 @@ import { Link } from "@orumai/core/links";
 import { Schema } from "effect";
 import { filesFromItems } from "../item-files.ts";
 import { projectsFromItems } from "../item-projects.ts";
-import {
-  type IndexedItem,
-  ItemPage,
-  itemsFormat,
-} from "../item-sync-contract.ts";
+import { type IndexedItem, ItemPage } from "../item-sync-contract.ts";
 import { itemTagCatalogComplete } from "../item-tag-catalog.ts";
 import { tasksFromItems } from "../item-tasks.ts";
-import { readItemPage } from "./item-sync.ts";
+import { probeItemScope, readProbeItemPage } from "./item-sync.ts";
 
 const failed = {
   items: false,
@@ -25,18 +21,19 @@ const validUrl = Schema.is(Link.fields.url);
 
 // Exercise a cold read of the same D1 feed and projections as the browser.
 // Never log or return owner data, including validation errors.
-export const probeItemFeed = async (db: D1Database, account: string) => {
+export const probeItemFeed = async (
+  db: D1Database,
+  account: string,
+  workspaceId?: string,
+) => {
   try {
-    const owner = await db
-      .prepare("SELECT 1 FROM accounts WHERE id = ? AND active = 1")
-      .bind(account)
-      .first();
-    if (!owner) return failed;
+    const scope = await probeItemScope(db, account, workspaceId);
+    if (!scope) return failed;
     const items = new Map<string, IndexedItem>();
     let after = 0;
     while (true) {
-      const page = await readItemPage(db, account, after, itemsFormat);
-      if (!validPage(page)) return failed;
+      const page = await readProbeItemPage(db, account, scope, after);
+      if (typeof page === "string" || !validPage(page)) return failed;
       if (
         page.changes.length
           ? page.version <= after

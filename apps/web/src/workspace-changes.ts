@@ -33,6 +33,7 @@ import {
 import { tasksChanged, tasksAccountHeader } from "./tasks-contract.ts";
 import {
   linksChanged,
+  itemSourcesChanged,
   mailboxAccessChanged,
   workspaceEventsPath,
   type WorkspaceChange,
@@ -227,6 +228,10 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   else if (watchWorkspace) changed(inboxChanged);
                 }
                 if (!watchWorkspace) return;
+                if (data === itemSourcesChanged) {
+                  refreshItems(accountId);
+                  return;
+                }
                 if (typeof data === "string" && data.startsWith("{")) {
                   const leaseChange = decodeLeaseChange(data);
                   if (leaseChange._tag === "Some")

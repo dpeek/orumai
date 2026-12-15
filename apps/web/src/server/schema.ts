@@ -121,6 +121,7 @@ export {
 export {
   accountInitialWorkspaces,
   workspaceMemberships,
+  workspaceItemReaders,
   workspaces,
 } from "./team-tables.ts";
 export {

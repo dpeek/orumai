@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { validItemId, visibleItem } from "./items-store.ts";
+import { initialSoup } from "./soup-scope.ts";
 
 // Deleted items and hidden views still need tombstones. Other non-visible
 // items (including orphaned links and mail) must not disclose even an ID.
@@ -19,8 +20,9 @@ export const itemCursorCondition = `(resource <> 'tag' AND ${visibleKey})`;
 export const itemCursorStatement = (db: D1Database, account: string) =>
   db
     .prepare(
-      `SELECT coalesce((
-      SELECT version FROM item_changes WHERE account_id = ? AND ${itemCursorCondition}
+      `WITH ${initialSoup("items", "links", "item_changes")}
+      SELECT coalesce((
+      SELECT version FROM item_changes WHERE account_id = ?1 AND ${itemCursorCondition}
       ORDER BY version DESC LIMIT 1
     ), 0) AS itemVersion`,
     )

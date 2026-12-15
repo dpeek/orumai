@@ -11,10 +11,15 @@ import {
 import {
   filesVersionHeader,
   itemChangesApi,
+  itemSourcesApi,
+  itemCursor,
   itemsAccountHeader,
+  itemsCursorHeader,
   itemsFormat,
   itemsFormatHeader,
   itemsVersionHeader,
+  parseItemCursor,
+  workspaceItemsFormat,
 } from "../item-sync-contract.ts";
 import {
   SavedViewWrite,
@@ -71,10 +76,15 @@ import {
   readProjectsWithVersion,
   updateTaskProject,
 } from "./task-projects-store.ts";
-import type { NotifyItemChange } from "../workspace-change-contract.ts";
+import {
+  itemSourcesChanged,
+  type NotifyItemChange,
+} from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { ownerId, type authHttp } from "./auth.ts";
 import {
+  listItemSources,
+  otherItemReaders,
   requireWorkspaceAccess,
   requireWorkspaceActor,
 } from "./workspace-access.ts";
@@ -85,7 +95,8 @@ import {
   setItemRelation,
   setTaskDependency,
 } from "./item-relations-store.ts";
-import { readItemPage } from "./item-sync.ts";
+import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
+import { workspaceIdHeader } from "../workspaces-contract.ts";
 import { createTag, removeTag, renameTag, tagCatalog } from "./items-store.ts";
 import {
   activeTaskRunLeases,
@@ -385,11 +396,22 @@ export const tasksRoutes = (
       if (changed === null) return yield* jsonError(404, "Item not found.");
       if (changed === "cycle")
         return yield* jsonError(409, "This dependency would create a cycle.");
-      if (changed)
+      if (changed) {
         notifyItemChange(
           actor.accountId,
           kind === "related" ? itemRelationsChanged : taskDependenciesChanged,
         );
+        defer(
+          otherItemReaders(db, item.workspaceId, actor.accountId)
+            .then((readers) => {
+              for (const reader of readers)
+                notifyItemChange(reader, itemSourcesChanged);
+            })
+            .catch(() =>
+              console.warn("Could not notify workspace item readers"),
+            ),
+        );
+      }
       return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
     });
     return HttpRouter.add(
@@ -404,40 +426,88 @@ export const tasksRoutes = (
     );
   };
 
+  const readSources = Effect.gen(function* () {
+    const actor = yield* requireWorkspaceActor;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (request.headers[itemsAccountHeader] !== actor.accountId)
+      return yield* jsonError(403, "Request not allowed");
+    const sources = yield* Effect.tryPromise(() => listItemSources(db, actor));
+    if (sources === null) return yield* jsonError(401, "Sign in required");
+    return yield* HttpServerResponse.json(sources, {
+      headers: { ...privateHeaders, [itemsFormatHeader]: workspaceItemsFormat },
+    });
+  });
+
+  const readChanges = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const format = request.headers[itemsFormatHeader] ?? "";
+    const { after = "0" } = yield* HttpServerRequest.ParsedSearchParams;
+    if (format === workspaceItemsFormat) {
+      const actor = yield* requireWorkspaceActor;
+      if (request.headers[itemsAccountHeader] !== actor.accountId)
+        return yield* jsonError(403, "Request not allowed");
+      const cursor = typeof after === "string" ? parseItemCursor(after) : null;
+      if (!cursor) return yield* jsonError(400, "Invalid item cursor.");
+      if (request.headers[workspaceIdHeader] !== cursor.workspaceId)
+        return yield* jsonError(409, "Item cursor scope changed.");
+      const page = yield* Effect.tryPromise(() =>
+        readWorkspaceItemPage(db, actor, cursor),
+      );
+      if (page === "session-expired")
+        return yield* jsonError(401, "Sign in required");
+      if (page === "access-lost")
+        return yield* jsonError(404, "Workspace unavailable.");
+      if (page === "cursor-stale")
+        return yield* jsonError(409, "Item cursor scope changed.");
+      return yield* HttpServerResponse.json(page, {
+        headers: {
+          ...privateHeaders,
+          [workspaceIdHeader]: cursor.workspaceId,
+          [itemsFormatHeader]: workspaceItemsFormat,
+          [itemsVersionHeader]: String(page.version),
+          [itemsCursorHeader]: itemCursor(cursor, page.version),
+        },
+      });
+    }
+    return yield* authenticated((account) =>
+      Effect.gen(function* () {
+        if (request.headers[itemsAccountHeader] !== account)
+          return yield* jsonError(403, "Request not allowed");
+        if (
+          typeof after !== "string" ||
+          !/^\d+$/u.test(after) ||
+          !Number.isSafeInteger(Number(after))
+        )
+          return yield* jsonError(400, "Invalid item cursor.");
+        const page = yield* Effect.tryPromise(() =>
+          readItemPage(db, account, Number(after), format),
+        );
+        return yield* HttpServerResponse.json(page, {
+          headers: {
+            ...privateHeaders,
+            [itemsVersionHeader]: String(page.version),
+            ...(format === itemsFormat || format === "4"
+              ? { [itemsFormatHeader]: format }
+              : {}),
+          },
+        });
+      }),
+    );
+  });
+
   return Layer.mergeAll(
     scopedItemRoute("GET"),
     scopedItemRoute("PUT"),
     scopedItemRoute("DELETE"),
     HttpRouter.add(
       "GET",
+      itemSourcesApi,
+      handle(readSources, "Item sources are unavailable. Try again."),
+    ),
+    HttpRouter.add(
+      "GET",
       itemChangesApi,
-      handle(
-        authenticated((account) =>
-          Effect.gen(function* () {
-            const request = yield* HttpServerRequest.HttpServerRequest;
-            if (request.headers[itemsAccountHeader] !== account)
-              return yield* jsonError(403, "Request not allowed");
-            const { after = "0" } = yield* HttpServerRequest.ParsedSearchParams;
-            if (
-              typeof after !== "string" ||
-              !/^\d+$/u.test(after) ||
-              !Number.isSafeInteger(Number(after))
-            )
-              return yield* jsonError(400, "Invalid item cursor.");
-            const format = request.headers[itemsFormatHeader] ?? "";
-            const page = yield* Effect.tryPromise(() =>
-              readItemPage(db, account, Number(after), format),
-            );
-            return yield* HttpServerResponse.json(page, {
-              headers:
-                format === itemsFormat || format === "4"
-                  ? { ...privateHeaders, [itemsFormatHeader]: format }
-                  : privateHeaders,
-            });
-          }),
-        ),
-        "Items are unavailable. Try again.",
-      ),
+      handle(readChanges, "Items are unavailable. Try again."),
     ),
     relationRoute("GET"),
     relationRoute("PUT"),

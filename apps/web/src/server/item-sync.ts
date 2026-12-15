@@ -6,12 +6,14 @@ import {
   itemPageBytes,
   itemPageRecords,
   itemsFormat,
+  workspaceItemsFormat,
   type IndexedFile,
   type IndexedItem,
   type IndexedProject,
   type IndexedTask,
   type ItemChange,
   type ItemPage,
+  type parseItemCursor,
 } from "../item-sync-contract.ts";
 import {
   Project,
@@ -37,7 +39,12 @@ import {
 } from "./items-store.ts";
 import { latestRunExpression } from "./tasks-store.ts";
 import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
-import { initialSoup } from "./soup-scope.ts";
+import { initialSoup, scopedSoup } from "./soup-scope.ts";
+import {
+  activeWorkspaceActor,
+  itemReadSources,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
 
 const tagsComplete = `NOT EXISTS (
   SELECT 1 FROM tags t
@@ -240,6 +247,7 @@ const excludedItem = (kind: "file" | "link" | "task" | "project") => `EXISTS (
 )`;
 
 type Status = {
+  access?: "session-expired" | "access-lost" | "cursor-stale" | "current";
   linksComplete: number | null;
   projectsComplete?: number | null;
   tagsComplete: number | null;
@@ -401,16 +409,49 @@ const envelopeBytes = encoder.encode(
   }),
 ).byteLength;
 
-export const readItemPage = async (
+type ScopedRead = {
+  workspaceId: string;
+  accessRevision: string;
+  active: ReturnType<typeof activeWorkspaceActor>;
+};
+
+const readPage = async (
   db: D1Database,
-  account: string,
+  source: string | ScopedRead,
   after: number,
-  format: string = itemsFormat,
-): Promise<ItemPage> => {
-  const projectMetadata = format === itemsFormat;
+  format: string,
+): Promise<ItemPage | "session-expired" | "access-lost" | "cursor-stale"> => {
+  const scope = typeof source === "string" ? null : source;
+  const projectMetadata =
+    format === itemsFormat || format === workspaceItemsFormat;
   const taskMetadata = projectMetadata || format === "4";
   const fileMetadata = taskMetadata || format === "3";
   const legacyTags = !fileMetadata && format !== "2";
+  const tables = [
+    "items",
+    "tags",
+    "item_tags",
+    "item_changes",
+    "item_relations",
+    "item_edges",
+    "links",
+    "files",
+    "tasks",
+    "task_projects",
+    "task_runs",
+  ] as const;
+  const projection = scope
+    ? `cursor_input AS (SELECT ?5 AS revision),
+       active_actor AS (${scope.active.sql}),
+       readable AS (${itemReadSources}),
+       selected AS (SELECT * FROM readable WHERE workspaceId = ?1),
+       granted AS (SELECT * FROM selected, cursor_input
+         WHERE revision = accessRevision AND ?2 <= coalesce((
+           SELECT max(version) FROM workspace_item_changes WHERE workspace_id = ?1
+         ), 0)),
+       ${scopedSoup(...tables)}`
+    : initialSoup(...tables);
+  const counterAccount = scope ? "(SELECT initialAccount FROM granted)" : "?1";
   // Resolve keys and values in the same read. A subsequent write moves its
   // key past the cursor, even if this page already included its old value.
   // Bound view definitions, project and task descriptions and run text before
@@ -420,7 +461,7 @@ export const readItemPage = async (
   // was an excluded item, fall back without exposing its ID.
   const { results } = await db
     .prepare(
-      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges", "links", "files", "tasks", "task_projects", "task_runs")}, pending AS (
+      `WITH ${projection}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
            AND ${legacyTags ? legacyCursorCondition : itemCursorCondition}
          ORDER BY version LIMIT ?3
@@ -459,7 +500,7 @@ export const readItemPage = async (
          ${
            fileMetadata
              ? `,
-         (SELECT version FROM file_changes WHERE account_id = ?1) AS filesVersion,
+         (SELECT version FROM file_changes WHERE account_id = ${counterAccount}) AS filesVersion,
          CASE
            WHEN count(*) = ?3 OR max(payloadBytes) > ?4 THEN NULL
            WHEN count(*) = 0 AND ?2 > 0 THEN NOT ${excludedItem("file")}
@@ -470,7 +511,7 @@ export const readItemPage = async (
          ${
            taskMetadata
              ? `,
-         (SELECT version FROM task_changes WHERE account_id = ?1) AS tasksVersion,
+         (SELECT version FROM task_changes WHERE account_id = ${counterAccount}) AS tasksVersion,
          CASE
            WHEN count(*) = ?3 OR max(payloadBytes) > ?4 THEN NULL
            WHEN count(*) = 0 AND ?2 > 0 THEN NOT ${excludedItem("task")}
@@ -480,7 +521,18 @@ export const readItemPage = async (
          }
          FROM measured
        )
-       SELECT s.*, c.version, c.resource, c.id, c.second_id AS secondId, (c.payloadBytes > ?4) AS deferred,
+       SELECT s.*,
+        ${
+          scope
+            ? `CASE
+          WHEN NOT EXISTS (SELECT 1 FROM active_actor) THEN 'session-expired'
+          WHEN NOT EXISTS (SELECT 1 FROM selected) THEN 'access-lost'
+          WHEN NOT EXISTS (SELECT 1 FROM granted) THEN 'cursor-stale'
+          ELSE 'current' END AS access,
+          EXISTS (SELECT 1 FROM granted WHERE initialAccount IS NULL) AS independent,`
+            : ""
+        }
+        c.version, c.resource, c.id, c.second_id AS secondId, (c.payloadBytes > ?4) AS deferred,
         i.kind, i.title, i.updated_at AS updatedAt, i.created_at AS createdAt,
         i.revision, v.definition, ${itemTagIdsColumn},
         ${projectMetadata ? `p.repository_url AS repositoryUrl, p.base_branch AS baseBranch, p.description,` : ""}
@@ -533,8 +585,16 @@ export const readItemPage = async (
          AND e.kind = c.resource AND e.source_id = c.id AND e.target_id = c.second_id
        ORDER BY c.version`,
     )
-    .bind(account, after, itemPageRecords + 1, itemPageBytes)
-    .all<(Row | { version: null }) & Status>();
+    .bind(
+      typeof source === "string" ? source : source.workspaceId,
+      after,
+      itemPageRecords + 1,
+      itemPageBytes,
+      ...(scope ? [scope.accessRevision, ...scope.active.bindings] : []),
+    )
+    .all<(Row | { version: null }) & Status & { independent?: number }>();
+  const status = results[0]!;
+  if (status.access && status.access !== "current") return status.access;
   const changes: ItemChange[] = [];
   let version = after;
   let bytes = envelopeBytes;
@@ -561,11 +621,14 @@ export const readItemPage = async (
     version = row.version;
   }
   const more = (results.at(-1)?.version ?? after) > version;
-  const status = results[0]!;
   const idle = version === after && after > 0;
   const filesVersion =
     !more && fileMetadata
-      ? collectionVersion(status.filesVersion, status.filesComplete, idle)
+      ? collectionVersion(
+          status.independent ? version : status.filesVersion,
+          status.filesComplete,
+          idle,
+        )
       : undefined;
   const tasksVersion =
     !more && taskMetadata
@@ -576,7 +639,11 @@ export const readItemPage = async (
             !change.value.task,
         )
         ? null
-        : collectionVersion(status.tasksVersion, status.tasksComplete, idle)
+        : collectionVersion(
+            status.independent ? version : status.tasksVersion,
+            status.tasksComplete,
+            idle,
+          )
       : undefined;
   return {
     version,
@@ -602,3 +669,71 @@ export const readItemPage = async (
     ...(tasksVersion !== undefined ? { tasksVersion } : {}),
   };
 };
+
+export const readItemPage = async (
+  db: D1Database,
+  account: string,
+  after: number,
+  format = itemsFormat,
+): Promise<ItemPage> => {
+  const page = await readPage(db, account, after, format);
+  if (typeof page === "string")
+    throw new Error("Cannot read initial item scope.");
+  return page;
+};
+
+export const readWorkspaceItemPage = (
+  db: D1Database,
+  actor: WorkspaceActor,
+  cursor: NonNullable<ReturnType<typeof parseItemCursor>>,
+) =>
+  readPage(
+    db,
+    {
+      workspaceId: cursor.workspaceId,
+      accessRevision: cursor.accessRevision,
+      active: activeWorkspaceActor(actor),
+    },
+    cursor.version,
+    workspaceItemsFormat,
+  );
+
+const probeActor = (account: string) => ({
+  sql: "SELECT id FROM accounts WHERE id = ? AND active = 1",
+  bindings: [account],
+});
+
+// The signed release probe has no browser session. Explicit scopes still
+// use the selected account's item-read grant.
+export const probeItemScope = (
+  db: D1Database,
+  account: string,
+  workspaceId?: string,
+) => {
+  const active = probeActor(account);
+  return db
+    .prepare(
+      `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
+     SELECT workspaceId, accessRevision FROM readable
+     WHERE workspaceId = coalesce(?, (SELECT workspace_id FROM account_initial_workspaces
+       WHERE account_id = (SELECT id FROM active_actor)))`,
+    )
+    .bind(...active.bindings, workspaceId ?? null)
+    .first<{ workspaceId: string; accessRevision: string }>();
+};
+
+export const readProbeItemPage = (
+  db: D1Database,
+  account: string,
+  scope: { workspaceId: string; accessRevision: string },
+  after: number,
+) =>
+  readPage(
+    db,
+    {
+      ...scope,
+      active: probeActor(account),
+    },
+    after,
+    workspaceItemsFormat,
+  );

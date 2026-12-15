@@ -1,7 +1,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Data, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { itemsAccountHeader } from "../item-sync-contract.ts";
+import { itemsAccountHeader, type ItemSource } from "../item-sync-contract.ts";
 import { WorkspaceId, workspaceIdHeader } from "../workspaces-contract.ts";
 import { AppAuth } from "./auth.ts";
 
@@ -50,6 +50,63 @@ export const activeWorkspaceActor = (actor: WorkspaceActor) => ({
     Date.now(),
   ],
 });
+
+// A roster entry is metadata access. Member item reads require a separate
+// grant, which has no public write path in this release.
+export const itemReadSources = `SELECT t.id AS workspaceId, r.revision AS accessRevision,
+    w.account_id AS initialAccount, a.id AS accountId
+  FROM active_actor a
+  JOIN workspace_item_readers r ON r.account_id = a.id
+  JOIN teams t ON t.id = r.workspace_id
+  LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
+  WHERE (t.owner_id = a.id AND (w.account_id IS NULL OR w.account_id = a.id))
+    OR (w.account_id IS NULL AND EXISTS (
+      SELECT 1 FROM team_memberships m
+      WHERE m.team_id = t.id AND m.account_id = a.id AND m.accepted_at IS NOT NULL
+    ))`;
+
+export const listItemSources = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+): Promise<ItemSource[] | null> => {
+  const active = activeWorkspaceActor(actor);
+  const { results } = await db
+    .prepare(
+      `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
+     SELECT r.workspaceId, r.accessRevision, r.initialAccount FROM active_actor LEFT JOIN readable r ON 1
+     ORDER BY r.initialAccount IS NULL, r.workspaceId`,
+    )
+    .bind(...active.bindings)
+    .all<{
+      workspaceId: string | null;
+      accessRevision: string;
+      initialAccount: string | null;
+    }>();
+  if (!results.length) return null;
+  return results.flatMap(({ workspaceId, accessRevision, initialAccount }) =>
+    workspaceId === null
+      ? []
+      : [{ workspaceId, accessRevision, initial: initialAccount !== null }],
+  );
+};
+
+export const otherItemReaders = async (
+  db: D1Database,
+  workspaceId: string,
+  accountId: string,
+) => {
+  const { results } = await db
+    .prepare(
+      `WITH active_actor AS (
+       SELECT a.id FROM workspace_item_readers r JOIN accounts a ON a.id = r.account_id
+       WHERE r.workspace_id = ?1 AND a.id <> ?2 AND a.active = 1
+     ), readable AS (${itemReadSources})
+     SELECT accountId FROM readable WHERE workspaceId = ?1`,
+    )
+    .bind(workspaceId, accountId)
+    .all<{ accountId: string }>();
+  return results.map((row) => row.accountId);
+};
 
 // Workspace content currently grants access to owners only. Initial
 // workspaces remain private even if a historical membership exists.

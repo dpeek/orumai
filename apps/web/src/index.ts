@@ -131,8 +131,12 @@ import {
   itemRelationsChanged,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
-import { ItemIndex, itemsAccountHeader } from "./item-sync-contract.ts";
-import { itemReplica } from "./item-replica.ts";
+import {
+  ItemIndex,
+  itemsAccountHeader,
+  WorkspaceItemSync,
+} from "./item-sync-contract.ts";
+import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -274,6 +278,7 @@ const Model = Schema.Struct({
   relationFilter: RelationFilter.Model,
   activeView: Schema.NullOr(SavedView),
   itemSyncFailed: Schema.Boolean,
+  workspaceItemSync: Schema.Record(Schema.String, WorkspaceItemSync),
   related: Schema.NullOr(Related.Model),
   dependencies: Schema.NullOr(Dependencies.Model),
   home: Home.Model,
@@ -367,6 +372,7 @@ const Message = defineMessageUnion({
     generation: Schema.Int,
     change: Schema.Union([
       ItemIndex,
+      WorkspaceItemSync,
       Schema.Literals(["session-expired", "unavailable"]),
     ]),
   },
@@ -1471,15 +1477,6 @@ const needsProjects = (model: Model) =>
   model.homeSelection?.source === "tasks" ||
   (model.page === "chat" && isOwner(model));
 
-const usesItemIndex = (model: Model) =>
-  needsTasks(model) ||
-  needsProjects(model) ||
-  needsFiles(model) ||
-  model.settingsSection === "tags" ||
-  model.related !== null ||
-  model.page === "links" ||
-  model.page === "search";
-
 const usesFileFallback = (model: Model) =>
   needsFiles(model) &&
   needsFileFallback(model.search.itemIndex, model.itemSyncFailed);
@@ -1493,12 +1490,12 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
       modelToDependencies: (model) => ({
-        accountId: usesItemIndex(model) ? (model.account?.id ?? null) : null,
+        accountId: model.account?.id ?? null,
         generation: model.notifications.generation,
       }),
       dependenciesToStream: ({ accountId, generation }) =>
         accountId
-          ? itemReplica(accountId).pipe(
+          ? workspaceItemReplica(accountId).pipe(
               Stream.map((change) =>
                 Message.GotItemReplicaMessage({
                   accountId,
@@ -2322,6 +2319,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     relationFilter: RelationFilter.initial,
     activeView: null,
     itemSyncFailed: false,
+    workspaceItemSync: {},
     related: null,
     dependencies: null,
     home: Home.initial,
@@ -2695,6 +2693,7 @@ const update = (
         related: null,
         dependencies: null,
         itemSyncFailed: false,
+        workspaceItemSync: {},
         search: Search.init(
           account?.id,
           model.page === "search" ? searchReturn : undefined,
@@ -3202,8 +3201,7 @@ const update = (
     GotItemReplicaMessage: ({ accountId, generation, change }) => {
       if (
         accountId !== model.account?.id ||
-        generation !== model.notifications.generation ||
-        !usesItemIndex(model)
+        generation !== model.notifications.generation
       )
         return { model };
       if (change === "session-expired") return expireReplicaSession(model);
@@ -3214,6 +3212,51 @@ const update = (
           (next) => foldRelated(next, Related.Message.Refresh()),
           receiveTaskViews,
         ]);
+      if ("status" in change) {
+        const { workspaceId, initial } = change.source;
+        const previous = model.workspaceItemSync[workspaceId];
+        const next = {
+          ...model,
+          workspaceItemSync: {
+            ...model.workspaceItemSync,
+            [workspaceId]: change,
+          },
+        };
+        if (change.status === "access-lost" && initial) {
+          next.search = {
+            ...next.search,
+            itemIndex: null,
+            tags: null,
+            tagsRequest: null,
+          };
+          next.related = null;
+          next.itemSyncFailed = true;
+        }
+        const detail = next.workspaceItem;
+        if (detail?.item.workspaceId !== workspaceId) return { model: next };
+        if (change.status === "access-lost") {
+          next.workspaceItem = {
+            ...detail,
+            detail: null,
+            request: null,
+            picker: null,
+            choices: null,
+            choiceRequest: null,
+            error: "This workspace item is unavailable.",
+          };
+          return { model: next };
+        }
+        if (
+          change.status === "ready" &&
+          !detail.request &&
+          change.snapshot !== previous?.snapshot
+        )
+          return update(
+            next,
+            toWorkspaceItemMessage(WorkspaceItem.Message.Retry()),
+          );
+        return { model: next };
+      }
       const search = Search.receiveItemIndex(
         model.search,
         change,

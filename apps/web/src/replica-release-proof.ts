@@ -1,6 +1,11 @@
+import { Schema } from "effect";
+import { WorkspaceId } from "./workspaces-contract.ts";
+
 export const replicaProbePath = "/api/health/replicas";
 export const replicaProbeHeader = "orumai-release-proof";
+export const replicaProbeWorkspace = "workspace";
 
+const isWorkspaceId = Schema.is(WorkspaceId);
 const encode = new TextEncoder();
 const keyFor = (secret: string, usage: KeyUsage) =>
   crypto.subtle.importKey(
@@ -10,19 +15,24 @@ const keyFor = (secret: string, usage: KeyUsage) =>
     false,
     [usage],
   );
-const payload = (sha: string, now: number) =>
-  encode.encode(`POST ${replicaProbePath}\n${sha}\n${now}`);
+const payload = (sha: string, now: number, workspaceId?: string) =>
+  encode.encode(
+    `POST ${replicaProbePath}\n${sha}\n${now}${
+      workspaceId === undefined ? "" : `\n${workspaceId}`
+    }`,
+  );
 
 export const signReplicaProbe = async (
   secret: string,
   sha: string,
   now = Date.now(),
+  workspaceId?: string,
 ) => {
   const mac = new Uint8Array(
     await crypto.subtle.sign(
       "HMAC",
       await keyFor(secret, "sign"),
-      payload(sha, now),
+      payload(sha, now, workspaceId),
     ),
   );
   return `${now}.${btoa(String.fromCharCode(...mac))}`;
@@ -40,6 +50,12 @@ export const verifyReplicaProbe = async (
   if (!match) return false;
   const issued = Number(match[1]);
   if (Math.abs(now - issued) > 30_000) return false;
+  const scopes = new URL(request.url).searchParams.getAll(
+    replicaProbeWorkspace,
+  );
+  const [workspaceId] = scopes;
+  if (scopes.length && (scopes.length !== 1 || !isWorkspaceId(workspaceId)))
+    return false;
   const mac = Uint8Array.from(atob(match[2]!), (character) =>
     character.charCodeAt(0),
   );
@@ -47,6 +63,6 @@ export const verifyReplicaProbe = async (
     "HMAC",
     await keyFor(secret, "verify"),
     mac,
-    payload(sha, issued),
+    payload(sha, issued, workspaceId),
   );
 };
