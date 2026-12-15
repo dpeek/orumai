@@ -1,6 +1,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { normalizeLinkUrl, type Link } from "@orumai/core/links";
 import {
+  contentCreationGuard,
   contentOwner,
   contentWriteGuard,
   resolveContentScope,
@@ -69,20 +70,53 @@ export const recordLinkInsert = async (
   db: D1Database,
   collection: ContentScope,
   link: LinkRow,
+  retry = false,
 ) => {
   const scope = await resolveContentScope(db, collection);
   const owner = scope.prefix ? "workspace_id" : "owner_id";
-  const [change, watermark] = await db.batch<ItemVersion>([
+  const guard = contentCreationGuard(scope);
+  const [change, watermark, saved] = await db.batch<ItemVersion | LinkRow>([
     db
       .prepare(
         `INSERT INTO ${scope.prefix}links (${owner}, id, url, saved_at)
-         SELECT ?1, ?2, ?3, ?4 WHERE ${contentWriteGuard(scope, "?5")}`,
+         SELECT ?1, ?2, ?3, ?4 WHERE ${contentWriteGuard(scope, "?5")} AND ${guard.sql}
+         ${retry ? "ON CONFLICT DO NOTHING" : ""}`,
       )
-      .bind(scope.id, link.id, link.url, link.savedAt, scope.accountId),
+      .bind(
+        scope.id,
+        link.id,
+        link.url,
+        link.savedAt,
+        scope.accountId,
+        ...guard.bindings,
+      ),
     cursor(db, scope),
+    ...(retry
+      ? [
+          db
+            .prepare(
+              `SELECT id, url, saved_at AS savedAt FROM workspace_links
+       WHERE workspace_id = ?1 AND id = ?2 AND url = ?3 AND ${contentOwner("?1", "?4")} AND ${guard.sql}`,
+            )
+            .bind(
+              scope.workspaceId,
+              link.id,
+              link.url,
+              scope.accountId,
+              ...guard.bindings,
+            ),
+        ]
+      : []),
   ]);
-  if (!change!.meta.changes) throw new Error("Workspace unavailable");
-  return watermark!.results[0]!;
+  const row = saved?.results[0] as LinkRow | undefined;
+  if (retry ? !row : !change!.meta.changes)
+    throw new Error("Workspace unavailable");
+  return {
+    ...(watermark!.results[0]! as ItemVersion),
+    ...(row
+      ? { saved: decodeLink(row), changed: Boolean(change!.meta.changes) }
+      : {}),
+  };
 };
 
 export const recordLinkDelete = async (

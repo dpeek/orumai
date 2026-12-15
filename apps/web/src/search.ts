@@ -459,7 +459,7 @@ const remoteKinds = (model: Model): SearchResult["kind"][] => {
   return kinds;
 };
 
-const queryFilters = (model: Model): SearchFilters =>
+export const queryFilters = (model: Model): SearchFilters =>
   model.collectionView.sort === "title" ||
   model.collectionView.sort === "workspace"
     ? { ...model.filters, sort: model.collectionView.sort }

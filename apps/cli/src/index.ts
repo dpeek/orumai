@@ -97,14 +97,27 @@ const add = Command.make(
   "add",
   {
     url: Argument.String("url").pipe(Argument.withSchema(SaveLink.fields.url)),
+    workspace: Flag.String("workspace").pipe(
+      Flag.withSchema(LinkId),
+      Flag.withDescription("Workspace ID within the current Links grant"),
+      Flag.optional,
+    ),
   },
-  Effect.fnUntraced(function* ({ url }) {
+  Effect.fnUntraced(function* ({ url, workspace }) {
     const { origin, token } = yield* credentials;
     const response = yield* request(origin, token, linksPath, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({
+        url,
+        ...(workspace._tag === "Some" ? { workspaceId: workspace.value } : {}),
+      }),
     });
+    if (response.status === 422)
+      return yield* new CliError({
+        message:
+          "Choose and review a writable workspace in Orumai before saving this link.",
+      });
     yield* requireSuccess(response);
     const link = yield* readResponse(Link, response);
     yield* Console.log(`Saved ${terminalUrl(link.url)}`);

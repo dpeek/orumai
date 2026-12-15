@@ -99,6 +99,15 @@ import {
   setTaskDependency,
 } from "./item-relations-store.ts";
 import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
+import {
+  creationAudienceHeader,
+  creationProblems,
+} from "../creation-destination.ts";
+import {
+  notifyCreation,
+  requestCreation,
+  type CreationParent,
+} from "./creation-destination.ts";
 import { workspaceIdHeader } from "../workspaces-contract.ts";
 import {
   changeWorkspaceItemTag,
@@ -672,6 +681,11 @@ export const tasksRoutes = (
         const id = request.headers[taskAttachmentIdHeader];
         if (id !== undefined && !isId(id))
           return yield* jsonError(400, "Invalid screenshot ID.");
+        const destination = yield* requestCreation(db, {
+          parents: [{ kind: "task", id: taskId }],
+        });
+        if ("error" in destination)
+          return yield* jsonError(422, destination.error);
         const name = readFileName(request.headers[fileNameHeader]);
         if (!name)
           return yield* jsonError(400, "Rename the screenshot and try again.");
@@ -695,6 +709,7 @@ export const tasksRoutes = (
             now,
             id,
             request.headers[taskInlineImageHeader] === "1",
+            destination,
           ),
         );
         return yield* attachment
@@ -807,29 +822,72 @@ export const tasksRoutes = (
       tasksApi,
       handle(
         http.protect(
-          authenticated((account) =>
-            Effect.gen(function* () {
-              const input = yield* readInput(TaskCreate);
-              if (input._tag === "None")
-                return yield* jsonError(
-                  400,
-                  "Check the task title, due date and other fields.",
-                );
-              const now = yield* Clock.currentTimeMillis;
-              const { task, changed, version } = yield* Effect.tryPromise(() =>
-                createTask(
-                  db,
-                  { accountId: account, kind: "owner" },
-                  input.value,
-                  now,
-                ),
+          Effect.gen(function* () {
+            const actor = yield* requireWorkspaceActor;
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const failureStatus =
+              request.headers[creationAudienceHeader] !== undefined
+                ? 422
+                : request.headers[workspaceIdHeader] !== undefined
+                  ? 400
+                  : 409;
+            const expected = request.headers[tasksAccountHeader];
+            if (expected !== undefined && expected !== actor.accountId)
+              return yield* jsonError(403, "Request not allowed");
+            const access = yield* requestedItemAccess;
+            if (
+              access !== undefined &&
+              (!access ||
+                !(yield* Effect.tryPromise(() =>
+                  allowsInitialItemAccess(db, actor, access),
+                )))
+            )
+              return yield* jsonError(
+                itemsAccessChangedStatus,
+                "Workspace access changed",
               );
-              if (changed) notifyItemChange(account, tasksChanged);
-              return yield* task
-                ? json(task, 201, version)
-                : jsonError(409, "Could not create the task.");
-            }),
-          ),
+
+            const input = yield* readInput(TaskCreate);
+            if (input._tag === "None")
+              return yield* jsonError(
+                400,
+                "Check the task title, due date and other fields.",
+              );
+            const parents: CreationParent[] = [];
+            if (input.value.projectId)
+              parents.push({ kind: "project", id: input.value.projectId });
+            if (input.value.prerequisiteFor)
+              parents.push({ kind: "task", id: input.value.prerequisiteFor });
+            const destination = yield* requestCreation(db, { parents });
+            if ("error" in destination)
+              return yield* jsonError(failureStatus, destination.error);
+            if (access && destination.workspaceId !== access.workspaceId)
+              return yield* jsonError(failureStatus, creationProblems.conflict);
+            const now = yield* Clock.currentTimeMillis;
+            const { task, changed, version } = yield* Effect.tryPromise(() =>
+              createTask(
+                db,
+                { accountId: actor.accountId, kind: "owner" },
+                input.value,
+                now,
+                destination,
+              ),
+            );
+            if (!task) {
+              const current = yield* requestCreation(db, { parents });
+              return yield* jsonError(
+                failureStatus,
+                "error" in current
+                  ? current.error
+                  : "Check that the selected project, tags and images belong to this workspace.",
+              );
+            }
+            if (changed)
+              defer(
+                notifyCreation(db, destination, notifyItemChange, tasksChanged),
+              );
+            return yield* json(task, 201, version);
+          }),
         ),
       ),
     ),

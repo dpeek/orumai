@@ -42,6 +42,11 @@ import {
 } from "../tasks-contract.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { getTaskDependencies } from "./item-relations-store.ts";
+import {
+  resolveCreation,
+  type CreationParent,
+} from "./creation-destination.ts";
+import { WorkspaceId } from "../workspaces-contract.ts";
 import { createTag, listTags } from "./items-store.ts";
 import { type McpScope, ReadTasks, WriteTasks } from "./mcp-oauth.ts";
 import {
@@ -91,6 +96,7 @@ const TaskListInput = Schema.Struct({
 const TaskId = Schema.Struct({ id: ItemId });
 const AttachmentInput = Schema.Struct({ taskId: ItemId, attachmentId: ItemId });
 const ScreenshotUpload = Schema.Struct({
+  workspaceId: Schema.optionalKey(WorkspaceId),
   target: Schema.Union([
     Schema.Struct({ mode: Schema.Literal("existing"), taskId: ItemId }),
     Schema.Struct({ mode: Schema.Literal("new"), requestId: ItemId }),
@@ -117,6 +123,8 @@ const CreateTask = Schema.Struct({
   tagIds: Schema.optional(tagIds),
   projectId: Schema.optionalKey(TaskProjectId),
   requestId: Schema.optional(ItemId),
+  workspaceId: Schema.optionalKey(WorkspaceId),
+  prerequisiteFor: Schema.optionalKey(ItemId),
 });
 const UpdateTask = Schema.Struct({
   id: ItemId,
@@ -394,10 +402,28 @@ export const registerTaskTools = (
           openWorldHint: false,
         },
       },
-      ({ target, attachmentId, filename, altText, base64 }) =>
+      ({ target, attachmentId, filename, altText, base64, workspaceId }) =>
         runTool(
           "Could not stage the screenshot. Retry with the same attachment ID.",
           async () => {
+            const destination = await resolveCreation(
+              db,
+              { accountId: account },
+              {
+                explicit: workspaceId,
+                ...(target.mode === "existing"
+                  ? {
+                      parents: [{ kind: "task", id: target.taskId }],
+                    }
+                  : {}),
+              },
+            );
+            if ("error" in destination)
+              return toolFailure(
+                target.mode === "existing"
+                  ? `Task not found. ${destination.error}`
+                  : destination.error,
+              );
             const tooLarge = () =>
               toolFailure(
                 `Choose an image up to ${taskAttachmentLimitMiB} MiB.`,
@@ -429,6 +455,7 @@ export const registerTaskTools = (
               },
               bytes,
               Date.now(),
+              destination,
             );
             switch (upload.status) {
               case "staged": {
@@ -467,7 +494,7 @@ export const registerTaskTools = (
       {
         title: "Create a task",
         description:
-          "Create a task with a title and optional Markdown description, status, priority, date-only dueOn (YYYY-MM-DD), project ID, and tag IDs. New tasks are assigned to their author and default to not-started. For screenshots, stage them with upload_task_screenshot using the same requestId, then place the returned Markdown blocks where they belong and create once with the final status. Reuse the same UUID requestId to retry this creation safely.",
+          "Create a task with a title and optional Markdown description, status, priority, date-only dueOn (YYYY-MM-DD), project ID, tag IDs, and explicit workspaceId within your grant. Set prerequisiteFor to the ID of the task that should depend on the new task. New tasks are assigned to their author and default to not-started. For screenshots, stage them with upload_task_screenshot using the same requestId, then place the returned Markdown blocks where they belong and create once with the final status. Reuse the same UUID requestId to retry this creation safely.",
         inputSchema: standardSchema(CreateTask),
         outputSchema: standardSchema(McpTaskReceipt),
         annotations: {
@@ -476,18 +503,30 @@ export const registerTaskTools = (
           openWorldHint: false,
         },
       },
-      ({ requestId, ...fields }) =>
+      ({ requestId, workspaceId, ...fields }) =>
         runTool("Could not create the task.", async () => {
           const id = requestId ?? crypto.randomUUID();
           if (hasNewForeignTaskImages(fields.description ?? "", id))
             return toolFailure(
               "Use screenshot blocks staged for this task's request ID.",
             );
+          const parents: CreationParent[] = [];
+          if (fields.projectId)
+            parents.push({ kind: "project", id: fields.projectId });
+          if (fields.prerequisiteFor)
+            parents.push({ kind: "task", id: fields.prerequisiteFor });
+          const destination = await resolveCreation(
+            db,
+            { accountId: account },
+            { explicit: workspaceId, parents },
+          );
+          if ("error" in destination) return toolFailure(destination.error);
           const { task, changed } = await createTask(
             db,
             actor,
             { ...fields, id },
             Date.now(),
+            destination,
           );
           if (changed) notifyItemChange(account, tasksChanged);
           return task

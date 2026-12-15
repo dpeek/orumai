@@ -2980,3 +2980,46 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
 }
+
+.soup-creation-dialog {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.soup-creation-dialog:has(.task-create-form) {
+  grid-template-rows: auto minmax(0, 1fr);
+  max-block-size: calc(100dvh - 2rem - 2px);
+}
+
+.soup-creation-dialog:has(.task-create-form) > .creation-destination {
+  padding: clamp(1rem, 4vw, 1.5rem);
+  padding-block-end: 0;
+}
+
+.soup-creation-dialog:not(:has(.task-create-form)) {
+  gap: 1rem;
+}
+
+.creation-destination {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.creation-destination p {
+  margin: 0;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.creation-destination-tags {
+  max-block-size: 8rem;
+  overflow: auto;
+  font-size: 0.875rem;
+}
+
+.creation-destination-tags label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}

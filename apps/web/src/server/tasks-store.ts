@@ -11,6 +11,7 @@ import {
 } from "./item-relations-store.ts";
 import {
   claimed,
+  claimedIn,
   deleteTags,
   incrementItemVersion,
   insertTags,
@@ -44,7 +45,13 @@ import {
   projectsByIdsStatement,
   runnerProject,
 } from "./task-projects-store.ts";
-import { initialSoup, initialWorkspace } from "./soup-scope.ts";
+import type { CreationScope } from "./creation-destination.ts";
+import {
+  accountSoup,
+  initialSoup,
+  initialWorkspace,
+  workspaceSoup,
+} from "./soup-scope.ts";
 
 type TaskSummary = Omit<Task, "description">;
 type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
@@ -395,23 +402,39 @@ export const createTask = async (
     tagIds = [],
     assignee = author,
     projectId = null,
+    prerequisiteFor,
   }: typeof TaskCreate.Type,
   now: number,
+  destination?: CreationScope,
 ) => {
   const revision = crypto.randomUUID();
   const ids = JSON.stringify([...new Set(tagIds)]);
   const images = [...taskImageIds(description, id)];
+  const tables =
+    destination && !destination.initial ? workspaceSoup : accountSoup;
+  const { prefix, column } = tables;
+  const scope = prefix ? destination!.workspaceId : account;
+  const guard = destination?.guard() ?? { sql: "1", bindings: [] };
+  if (
+    prerequisiteFor === id ||
+    (prefix && (images.length || assignee === "oru"))
+  )
+    return { changed: false, task: null, version: 0 };
   const writes = await db.batch<TaskRow & { version: number }>([
     db
       .prepare(
-        `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
-         SELECT ?1, ?2, 'task', ?3, ?4, ?5, ?5 WHERE ${tagsAreAvailable("?6")}
-           AND ${draftImagesAvailable("?7", "?8", "?5")}
-           AND ${projectIsAvailable("?9")}
+        `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
+         SELECT ?1, ?2, 'task', ?3, ?4, ?5, ?5 WHERE ${tagsAreAvailable("?6", tables)}
+           AND ${
+             prefix
+               ? "json_array_length(?7) = 0 AND ?8 = 'owner' AND (?9 IS NULL OR EXISTS (SELECT 1 FROM workspace_task_projects WHERE workspace_id = ?1 AND id = ?9))"
+               : `${draftImagesAvailable("?7", "?8", "?5")} AND ${projectIsAvailable("?9")}`
+           }
+           AND ${guard.sql}
          ON CONFLICT DO NOTHING`,
       )
       .bind(
-        account,
+        scope,
         id,
         title,
         revision,
@@ -420,14 +443,15 @@ export const createTask = async (
         JSON.stringify(images),
         author,
         projectId,
+        ...guard.bindings,
       ),
     db
       .prepare(
-        `INSERT INTO tasks (account_id, item_id, description, status, priority, due_on, author, assignee, project_id)
-         SELECT ?1, ?2, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE ${claimed}`,
+        `INSERT INTO ${prefix}tasks (${column}, item_id, description, status, priority, due_on, author, assignee, project_id${prefix ? ", author_account_id" : ""})
+         SELECT ?1, ?2, ?4, ?5, ?6, ?7, ?8, ?9, ?10${prefix ? ", ?11" : ""} WHERE ${claimedIn(tables)}`,
       )
       .bind(
-        account,
+        scope,
         id,
         revision,
         description,
@@ -437,14 +461,69 @@ export const createTask = async (
         author,
         assignee,
         projectId,
+        ...(prefix ? [account] : []),
       ),
-    insertTags(db, account, id, revision, ids),
-    ...commitDraftImages(db, account, id, revision, images),
-    recordTaskChange(db, account, id, revision),
-    versionedTaskStatement(db, account, id),
+    db
+      .prepare(
+        `INSERT INTO ${prefix}item_tags (${column}, item_id, tag_id)
+         SELECT ?1, ?2, value FROM json_each(?4) WHERE ${claimedIn(tables)}`,
+      )
+      .bind(scope, id, revision, ids),
+    ...(prerequisiteFor
+      ? [
+          db
+            .prepare(
+              `INSERT INTO ${prefix}item_edges (${column}, kind, source_id, target_id)
+           SELECT ?1, 'dependency', ?4, ?2 WHERE ${claimedIn(tables)}`,
+            )
+            .bind(scope, id, revision, prerequisiteFor),
+        ]
+      : []),
+    ...(prefix
+      ? []
+      : [
+          ...commitDraftImages(db, account, id, revision, images),
+          recordTaskChange(db, account, id, revision),
+        ]),
+    prefix
+      ? db
+          .prepare(
+            `SELECT i.id, i.title, i.revision, i.created_at AS createdAt,
+             i.updated_at AS updatedAt, t.description, t.status, t.priority,
+             t.due_on AS dueOn, t.author, t.assignee, t.project_id AS projectId,
+             NULL AS latestRun,
+             (SELECT json_group_array(tag_id) FROM workspace_item_tags
+               WHERE workspace_id = ?1 AND item_id = ?2) AS tagIds,
+             (SELECT coalesce(max(version), 0) FROM workspace_item_changes WHERE workspace_id = ?1) AS version
+           FROM workspace_items i JOIN workspace_tasks t
+             ON t.workspace_id = i.workspace_id AND t.item_id = i.id
+           WHERE i.workspace_id = ?1 AND i.id = ?2`,
+          )
+          .bind(scope, id)
+      : versionedTaskStatement(db, account, id),
   ]);
   const row = writes.at(-1)!.results[0];
-  if (!row) return { changed: false, task: null, version: 0 };
+  if (
+    !row ||
+    (destination &&
+      !writes[0]!.meta.changes &&
+      !(await db
+        .prepare(`SELECT 1 WHERE ${guard.sql}`)
+        .bind(...guard.bindings)
+        .first()))
+  )
+    return { changed: false, task: null, version: 0 };
+  if (
+    prerequisiteFor &&
+    !writes[0]!.meta.changes &&
+    !(await db
+      .prepare(
+        `SELECT 1 FROM ${prefix}item_edges WHERE ${column} = ? AND kind = 'dependency' AND source_id = ? AND target_id = ?`,
+      )
+      .bind(scope, prerequisiteFor, id)
+      .first())
+  )
+    return { changed: false, task: null, version: 0 };
   const { version, ...task } = row;
   return {
     changed: task.revision === revision,

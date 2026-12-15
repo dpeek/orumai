@@ -118,6 +118,7 @@ export const TaskCreate = Schema.Struct({
   tagIds: Schema.optional(TaskFields.fields.tagIds),
   assignee: Schema.optionalKey(TaskAssignee),
   projectId: Schema.optionalKey(TaskProjectId),
+  prerequisiteFor: Schema.optionalKey(ItemId),
 });
 export const TaskUpdate = Schema.Struct({
   ...TaskFields.fields,

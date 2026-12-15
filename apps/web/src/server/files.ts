@@ -1,3 +1,5 @@
+import { creationRequestHeader } from "../creation-destination.ts";
+import { notifyCreation, requestCreation } from "./creation-destination.ts";
 import { itemsAccessChangedStatus } from "../item-sync-contract.ts";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
@@ -246,9 +248,15 @@ export const filesRoutes = (
         return yield* file ? json(file) : notFound();
       }),
     ),
-    route("POST", filesApi, (account) =>
+    route("POST", filesApi, () =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        const destination = yield* requestCreation(db);
+        if ("error" in destination)
+          return yield* jsonError(422, destination.error);
+        const requestId = request.headers[creationRequestHeader];
+        if (requestId !== undefined && !isId(requestId))
+          return yield* jsonError(400, "Invalid upload request ID.");
         const name = readFileName(request.headers[fileNameHeader]);
         if (!name) return yield* jsonError(400, "The filename is invalid.");
         const uploadTooLarge = () =>
@@ -271,18 +279,32 @@ export const filesRoutes = (
           ? declared
           : (previewType ?? "application/octet-stream");
         const now = yield* Clock.currentTimeMillis;
-        const { value: file, version } = yield* Effect.tryPromise(() =>
-          createFileWithVersion(
-            db,
-            bucket,
-            account,
-            { name, mediaType, previewType },
-            body.value,
-            now,
+        const result = yield* Effect.option(
+          Effect.tryPromise(() =>
+            createFileWithVersion(
+              db,
+              bucket,
+              destination,
+              { name, mediaType, previewType },
+              body.value,
+              now,
+              requestId,
+            ),
           ),
         );
-        notifyItemChange(account, filesChanged);
-        return yield* json(file, 201, version);
+        if (result._tag === "None") {
+          const current = yield* requestCreation(db);
+          return yield* jsonError(
+            422,
+            "error" in current
+              ? current.error
+              : "Could not upload the file. Try again.",
+          );
+        }
+        yield* Effect.promise(() =>
+          notifyCreation(db, destination, notifyItemChange, filesChanged),
+        );
+        return yield* json(result.value.value, 201, result.value.version);
       }),
     ),
     route("PUT", fileApi(":id"), (account) =>
@@ -346,7 +368,7 @@ export const filesRoutes = (
         );
       }),
     ),
-    route("POST", fileDocumentsApi, (account) =>
+    route("POST", fileDocumentsApi, () =>
       Effect.gen(function* () {
         const input = yield* HttpServerRequest.schemaBodyJson(
           FileDocumentCreate,
@@ -363,15 +385,37 @@ export const filesRoutes = (
             "Check the document title, body, and tags.",
           );
         const now = yield* Clock.currentTimeMillis;
+        const destination = yield* requestCreation(db);
+        if ("error" in destination)
+          return yield* jsonError(422, destination.error);
+        const result = yield* Effect.option(
+          Effect.tryPromise(() =>
+            createDocumentWithVersion(
+              db,
+              bucket,
+              destination,
+              input.value,
+              now,
+            ),
+          ),
+        );
+        if (result._tag === "None" || !result.value.value.document) {
+          const current = yield* requestCreation(db);
+          return yield* jsonError(
+            422,
+            "error" in current
+              ? current.error
+              : "Check the document tags and try again.",
+          );
+        }
         const {
           value: { document, changed },
           version,
-        } = yield* Effect.tryPromise(() =>
-          createDocumentWithVersion(db, bucket, account, input.value, now),
-        );
-        if (!document)
-          return yield* jsonError(400, "One or more tags are unavailable.");
-        if (changed) notifyItemChange(account, filesChanged);
+        } = result.value;
+        if (changed)
+          yield* Effect.promise(() =>
+            notifyCreation(db, destination, notifyItemChange, filesChanged),
+          );
         return yield* json(document, changed ? 201 : 200, version);
       }),
     ),
@@ -423,10 +467,14 @@ export const filesRoutes = (
         return yield* json(receipt.value, 200, receipt.version);
       }),
     ),
-    route("POST", fileImageApi(":id", ":imageId"), (account) =>
+    route("POST", fileImageApi(":id", ":imageId"), () =>
       Effect.gen(function* () {
         const { id, imageId } = yield* HttpRouter.params;
         if (!isId(id) || !isId(imageId)) return yield* notFound();
+        const destination = yield* requestCreation(db, {
+          parents: [{ kind: "document", id }],
+        });
+        if ("error" in destination) return yield* notFound();
         const image = yield* readImageUpload;
         if (image === "tooLarge") return yield* jsonError(413, invalidImage);
         if (image === "unsupported") return yield* jsonError(415, invalidImage);
@@ -435,7 +483,7 @@ export const filesRoutes = (
           createDocumentImage(
             db,
             bucket,
-            account,
+            destination,
             id,
             imageId,
             image.mediaType,

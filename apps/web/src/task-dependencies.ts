@@ -49,6 +49,7 @@ export const init = (accountId: string, id: string): Model => ({
 
 export const Message = defineMessageUnion({
   Add: scope,
+  CreatedPrerequisite: { id: ItemId },
   Remove: { ...scope, otherId: ItemId },
   ChangedQuery: { ...scope, query: Schema.String },
   Picked: { ...scope, otherId: Schema.String },
@@ -197,6 +198,7 @@ const save = (
 
 export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
+    CreatedPrerequisite: () => ({ model }),
     Add: ({ id, side }) =>
       id !== model.id || model.write || model.dialog.isOpen
         ? { model }

@@ -373,6 +373,7 @@ export const view = <ParentMessage>(
   showWorkspace: boolean,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  onCreatePrerequisite?: ParentMessage,
 ) => {
   const { detail } = model;
   const canEdit = Boolean(model.source && detail?.canEdit);
@@ -400,6 +401,17 @@ export const view = <ParentMessage>(
       [],
       [
         h.h2([], [title]),
+        kind === "dependency" && !incoming && editable && onCreatePrerequisite
+          ? button(
+              {
+                variant: "outline",
+                size: "sm",
+                onClick: onCreatePrerequisite,
+                children: ["New prerequisite"],
+              },
+              h,
+            )
+          : h.empty,
         h.ul(
           [],
           rows.flatMap((row) =>

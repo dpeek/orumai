@@ -18,6 +18,7 @@ import { markdownImageIds } from "../markdown-images.ts";
 import { accountSoup, workspaceSoup, type SoupTables } from "./soup-scope.ts";
 import { putWorkspaceFileObject } from "./account-object-writes.ts";
 import {
+  contentCreationGuard,
   contentOwner,
   contentWriteGuard,
   resolveContentScope,
@@ -274,12 +275,14 @@ const reserveObject = async (
     imageId?: string;
     mediaType?: string;
     bytes: Uint8Array | ArrayBuffer;
+    fingerprint?: string;
   },
   now: number,
 ) => {
   const { prefix, column } = scope;
   const imageColumn = prefix ? ", image_id" : "";
   const imageValue = prefix ? ", ?7" : "";
+  const guard = contentCreationGuard(scope);
   const reserved = await db
     .prepare(
       `INSERT INTO ${prefix}file_objects (${column}, item_id, key, kind, state, expires_at${imageColumn})
@@ -289,7 +292,7 @@ const reserveObject = async (
          ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
        WHERE f.workspace_id = ${prefix ? "?1" : "(SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?1)"}
          AND f.item_id = ?2 AND f.document_key IS NOT NULL
-     ))
+     )) AND ${guard.sql}
      ON CONFLICT DO NOTHING`,
     )
     .bind(
@@ -300,11 +303,31 @@ const reserveObject = async (
       now + objectLifetime,
       scope.accountId,
       ...(prefix ? [object.imageId ?? null] : []),
+      ...guard.bindings,
     )
     .run();
-  if (!reserved.meta.changes) return false;
+  if (!reserved.meta.changes) {
+    if (
+      !object.fingerprint ||
+      !(await db
+        .prepare(
+          `SELECT 1 FROM ${prefix}file_objects
+       WHERE ${column} = ?1 AND item_id = ?2 AND key = ?3 AND state = 'pending'
+       AND ${contentWriteGuard(scope, "?4")} AND ${guard.sql}`,
+        )
+        .bind(scope.id, id, object.key, scope.accountId, ...guard.bindings)
+        .first())
+    )
+      return false;
+  }
   const stored = await putWorkspaceFileObject(db, bucket, scope, id, object);
-  if (!stored) throw new Error("Could not store the reserved file object.");
+  if (
+    !stored &&
+    (!object.fingerprint ||
+      (await bucket.head(object.key))?.customMetadata?.fingerprint !==
+        object.fingerprint)
+  )
+    throw new Error("Could not store the reserved file object.");
   return true;
 };
 
@@ -338,32 +361,80 @@ export const createFileWithVersion = async (
   metadata: Pick<StoredFile, "name" | "mediaType" | "previewType">,
   bytes: ArrayBuffer,
   now: number,
+  requestId?: string,
 ) => {
   const scope = await resolveContentScope(db, collection);
   const { prefix, column } = scope;
-  const id = crypto.randomUUID();
+  const id = requestId ?? crypto.randomUUID();
   const revision = crypto.randomUUID();
   const key = `${objectPrefix(scope)}/${id}`;
-  if (
-    !(await reserveObject(
-      db,
-      bucket,
-      scope,
-      id,
-      { key, kind: "upload", bytes },
-      now,
-    ))
-  )
-    throw new Error("Could not reserve an upload key.");
+  const fingerprint = requestId
+    ? JSON.stringify([
+        metadata.name,
+        metadata.mediaType,
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex(),
+      ])
+    : undefined;
+  const guard = contentCreationGuard(scope);
+  const recover = async () => {
+    if (
+      !fingerprint ||
+      !(await db
+        .prepare(`SELECT 1 WHERE ${guard.sql}`)
+        .bind(...guard.bindings)
+        .first())
+    )
+      return null;
+    const { row, version } = await fileBatch(db, scope, id);
+    if (
+      !row ||
+      row.uploadKey !== key ||
+      (await bucket.head(key))?.customMetadata?.fingerprint !== fingerprint
+    )
+      return null;
+    return { value: decodeFile(row), version };
+  };
+  try {
+    if (
+      !(await reserveObject(
+        db,
+        bucket,
+        scope,
+        id,
+        {
+          key,
+          kind: "upload",
+          bytes,
+          ...(fingerprint ? { fingerprint } : {}),
+        },
+        now,
+      ))
+    )
+      throw new Error("Could not reserve an upload key.");
+  } catch (error) {
+    const recovered = await recover();
+    if (recovered) return recovered;
+    throw error;
+  }
 
   const writes = [
     db
       .prepare(
         `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
        SELECT ?1, ?2, 'file', ?3, ?4, ?5, ?5
-       WHERE ${contentWriteGuard(scope, "?7")} AND ${pendingObject(scope, "?6", "upload")}`,
+       WHERE ${contentWriteGuard(scope, "?7")} AND ${guard.sql} AND ${pendingObject(scope, "?6", "upload")}
+       ON CONFLICT DO NOTHING`,
       )
-      .bind(scope.id, id, metadata.name, revision, now, key, scope.accountId),
+      .bind(
+        scope.id,
+        id,
+        metadata.name,
+        revision,
+        now,
+        key,
+        scope.accountId,
+        ...guard.bindings,
+      ),
     db
       .prepare(
         `INSERT INTO ${prefix}files (${column}, item_id, media_type, size, preview_type${prefix ? ", upload_key" : ""})
@@ -385,12 +456,18 @@ export const createFileWithVersion = async (
     async (error) => {
       // A lost response can leave a committed batch. The reservation stays
       // collectible if the transaction did not publish the object.
+      if (requestId && !(await recover())) throw error;
       const snapshot = await fileBatch(db, scope, id);
       if (!snapshot.row) throw error;
       return snapshot;
     },
   );
   if (!row) throw new Error("The uploaded file is unavailable.");
+  if (requestId && row.revision !== revision) {
+    const recovered = await recover();
+    if (!recovered) throw new Error("The uploaded file is unavailable.");
+    return recovered;
+  }
   return { value: decodeFile(row), version };
 };
 
@@ -548,16 +625,27 @@ export const createDocumentWithVersion = async (
     ))
   )
     throw new Error("Could not reserve the document body.");
+  const guard = contentCreationGuard(scope);
   const { row, version } = await fileBatch(db, scope, id, [
     db
       .prepare(
         `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
        SELECT ?1, ?2, 'file', ?3, ?4, ?5, ?5
        WHERE ${contentWriteGuard(scope, "?8")} AND ${pendingObject(scope, "?6", "body")}
-         AND ${tagsAreAvailable("?7", scope)}
+         AND ${tagsAreAvailable("?7", scope)} AND ${guard.sql}
        ON CONFLICT DO NOTHING`,
       )
-      .bind(scope.id, id, title, revision, now, key, ids, scope.accountId),
+      .bind(
+        scope.id,
+        id,
+        title,
+        revision,
+        now,
+        key,
+        ids,
+        scope.accountId,
+        ...guard.bindings,
+      ),
     db
       .prepare(
         `INSERT INTO ${prefix}files (${column}, item_id, media_type, size, document_key)
@@ -733,6 +821,7 @@ export const createDocumentImage = async (
     ))
   )
     return false;
+  const guard = contentCreationGuard(scope);
   const saved = await db
     .prepare(
       `UPDATE ${prefix}file_objects SET state = 'staged'
@@ -741,9 +830,16 @@ export const createDocumentImage = async (
          SELECT 1 FROM workspace_files f JOIN workspace_items i
            ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
          WHERE f.workspace_id = ?5 AND f.item_id = ?2 AND f.document_key IS NOT NULL
-       ) RETURNING key`,
+       ) AND ${guard.sql} RETURNING key`,
     )
-    .bind(scope.id, id, key, scope.accountId, scope.workspaceId)
+    .bind(
+      scope.id,
+      id,
+      key,
+      scope.accountId,
+      scope.workspaceId,
+      ...guard.bindings,
+    )
     .first();
   return saved !== null;
 };

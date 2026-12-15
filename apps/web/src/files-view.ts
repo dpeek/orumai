@@ -639,13 +639,15 @@ const sortedTags = (model: Model) =>
 export const createView = Submodel.defineView(
   (
     model: Model,
-    initialFocus: readonly ChildAttribute[],
+    {
+      initialFocus,
+      blocked,
+    }: { initialFocus: readonly ChildAttribute[]; blocked: boolean },
     h: HtmlBuilder<Message>,
   ) => {
-    const { creation, request, index } = model;
+    const { creation, request } = model;
     if (!creation) return h.empty;
     const submitting = request?.operation._tag === "CreateDocument";
-    const loadError = index ? null : model.error;
     const editor = markdownEditor.withMessage(h);
     return h.form(
       [h.Class("task-create-form"), h.OnSubmit(Message.CreatedDocument())],
@@ -691,7 +693,6 @@ export const createView = Submodel.defineView(
                     ),
                   ],
                 ),
-                fileTags(model, creation, "document", sortedTags(model), h),
               ],
             ),
             editor([
@@ -706,27 +707,12 @@ export const createView = Submodel.defineView(
             ]),
             alert(
               {
-                message: creation.error ?? loadError,
+                message: creation.error,
                 severity: "error",
                 announcement: "status",
-                action:
-                  loadError && !request
-                    ? button(
-                        {
-                          variant: "outline",
-                          size: "sm",
-                          onClick: Message.Retried(),
-                          children: ["Retry"],
-                        },
-                        h,
-                      )
-                    : undefined,
               },
               h,
             ),
-            !index && !loadError
-              ? h.p([h.Role("status")], ["Loading tags…"])
-              : h.empty,
           ],
         ),
         h.div(
@@ -751,7 +737,7 @@ export const createView = Submodel.defineView(
                     focusableWhenDisabled: submitting,
                     disabled:
                       request !== null ||
-                      !index ||
+                      blocked ||
                       !creation.title.trim() ||
                       creation.markdown.length > documentMarkdownLimit,
                     children: [submitting ? "Creating…" : "Create document"],

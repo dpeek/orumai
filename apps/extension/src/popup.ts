@@ -1,6 +1,11 @@
 import { appName, defaultServerUrl, workspacePath } from "@orumai/core";
 import { currentExtensionPath } from "@orumai/core/extension-auth";
-import { linksPath, SaveLink } from "@orumai/core/links";
+import {
+  linkDestinationPath,
+  LinkDestination,
+  linksPath,
+  SaveLink,
+} from "@orumai/core/links";
 import { alert, button } from "@orumai/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount, Runtime, type Update } from "foldkit";
@@ -100,13 +105,33 @@ const Save = Command.define("SaveCurrentTab", {
 
       const connection = await readConnection();
       if (!connection) return Message.LostAccess();
+      const preflight = await serverRequest(
+        linkDestinationPath,
+        connection.secret,
+        {},
+        signal,
+      );
+      if (preflight.status === 401) {
+        await clearConnection(connection);
+        return Message.LostAccess();
+      }
+      if (preflight.status === 422) {
+        return Message.Failed({
+          error:
+            "A private workspace is unavailable. Open Orumai to choose where to save the link.",
+        });
+      }
+      if (!preflight.ok) throw new Error("Destination unavailable");
+      const { workspaceId } = Schema.decodeUnknownSync(LinkDestination)(
+        await preflight.json(),
+      );
       const response = await serverRequest(
         linksPath,
         connection.secret,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(input),
+          body: JSON.stringify({ ...input, workspaceId }),
         },
         signal,
       );
@@ -114,6 +139,11 @@ const Save = Command.define("SaveCurrentTab", {
         await clearConnection(connection);
         return Message.LostAccess();
       }
+      if (response.status === 422)
+        return Message.Failed({
+          error:
+            "Workspace access or audience changed. Open Orumai to review the destination.",
+        });
       if (response.status !== 201) throw new Error("Save failed");
       return Message.Saved();
     }).pipe(

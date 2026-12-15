@@ -1,3 +1,10 @@
+import {
+  CreationBinding,
+  checkUploadDestination,
+  creationError,
+  creationHeaders,
+  creationRequestHeader,
+} from "./creation-destination.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Dialog, DropdownMenu, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
@@ -96,17 +103,11 @@ const TagPicker = Schema.Struct({
 });
 export const tagPickerId = (id: string) => `file-tags-${id}`;
 
-export const openUploadPicker = () => {
-  const input = document.getElementById(createUploadInputId);
-  if (!(input instanceof HTMLInputElement) || input.disabled) return;
-  if (typeof input.showPicker === "function") input.showPicker();
-  else input.click();
-};
-
 const filterMenu = DropdownMenu.init({ id: "file-filters" });
 const Operation = Schema.Union([
   Schema.TaggedStruct("CreateDocument", {
     input: FileDocumentCreate,
+    destination: Schema.optionalKey(CreationBinding),
   }),
   Schema.TaggedStruct("AddDraftTag", { id: ItemId, name: TagName }),
   Schema.TaggedStruct("ReadDocument", {
@@ -118,7 +119,10 @@ const Operation = Schema.Union([
     input: FileDocumentUpdate,
   }),
   Schema.TaggedStruct("Delete", { id: ItemId, input: FileDeletion }),
-  Schema.TaggedStruct("Upload", {}),
+  Schema.TaggedStruct("Upload", {
+    destination: Schema.optionalKey(CreationBinding),
+    requestId: Schema.optionalKey(ItemId),
+  }),
   Schema.TaggedStruct("Rename", { id: ItemId, input: FileRename }),
   Schema.TaggedStruct("Tags", {
     id: ItemId,
@@ -285,6 +289,7 @@ export const Message = defineMessageUnion({
   Unmounted: {},
   ActivatedFileAction: {},
   PickedFile: { selected: Schema.Boolean },
+  SubmittedUpload: { destination: CreationBinding, requestId: ItemId },
   GotCategorySheetMessage: { message: Dialog.Message },
   ChangedFilterMenu: { open: Schema.Boolean },
   GotCollectionView: { message: CollectionView.Message },
@@ -305,6 +310,7 @@ export const Message = defineMessageUnion({
   DismissedCreate: {},
   EditedCreation: { field: Edits.Field, value: Schema.String },
   CreatedDocument: {},
+  SubmittedToWorkspace: { destination: CreationBinding, tagIds: ItemTagIds },
   DraftTagAdded: { ...writeReceipt, request: ItemId, tag: Tag },
   LookedUpDocument: {
     request: ItemId,
@@ -471,10 +477,21 @@ const Request = Command.define("RequestFiles", {
   execute: ({ session, request, operation }) =>
     Effect.tryPromise(async (commandSignal) => {
       const signal = AbortSignal.any([sessionSignal(session), commandSignal]);
+      const destination =
+        operation._tag === "CreateDocument" || operation._tag === "Upload"
+          ? operation.destination
+          : undefined;
+      const requestSession =
+        destination && !destination.initial
+          ? { accountId: session.accountId, id: session.id }
+          : session;
       const send = async (path: string, init?: RequestInit) => {
         sessionSignal(session).throwIfAborted();
         const headers = new Headers(init?.headers);
-        for (const [name, value] of Object.entries(fileRequestHeaders(session)))
+        for (const [name, value] of Object.entries({
+          ...fileRequestHeaders(requestSession),
+          ...creationHeaders(destination),
+        }))
           headers.set(name, value);
         const response = await fetch(path, {
           ...init,
@@ -482,7 +499,7 @@ const Request = Command.define("RequestFiles", {
           signal,
           cache: "no-store",
         });
-        checkReplicaAccess(response, session.accountId, session.source);
+        checkReplicaAccess(response, session.accountId, requestSession.source);
         if (init?.method && !signal.aborted && !denied(response))
           refreshItems(session.accountId);
         return response;
@@ -497,7 +514,10 @@ const Request = Command.define("RequestFiles", {
               ? await send(fileDocumentsApi, writeJson("POST", operation.input))
               : await send(fileDocumentApi(operation.id));
           if (denied(response)) return expired;
-          if (!response.ok) return failed(failureMessages[operation._tag]);
+          if (!response.ok)
+            return failed(
+              await creationError(response, failureMessages[operation._tag]),
+            );
           return Message.DocumentLoaded({
             ...receipt(response),
             request,
@@ -569,24 +589,34 @@ const Request = Command.define("RequestFiles", {
           const input = document.getElementById(createUploadInputId);
           const file =
             input instanceof HTMLInputElement ? input.files?.[0] : undefined;
-          if (input instanceof HTMLInputElement) input.value = "";
           if (!file) return failed("Choose a file to upload.");
           if (file.size > fileUploadLimit)
             return failed("Choose a file up to 16 MiB.");
           if (!Schema.is(FileName)(file.name))
             return failed("The filename is invalid.");
+          const problem = await checkUploadDestination(
+            session.accountId,
+            destination,
+            signal,
+          );
+          if (problem) return failed(problem);
           const response = await send(filesApi, {
             method: "POST",
             headers: {
               "content-type": file.type || "application/octet-stream",
               [fileNameHeader]: encodeURIComponent(file.name),
+              ...(operation.requestId
+                ? { [creationRequestHeader]: operation.requestId }
+                : {}),
               "x-effect-auth-csrf": "1",
             },
             body: file,
           });
           if (denied(response)) return expired;
           if (!response.ok)
-            return failed("Could not upload the file. Try again.");
+            return failed(
+              await creationError(response, failureMessages.Upload),
+            );
           return Message.Uploaded({
             ...receipt(response),
             request,
@@ -892,6 +922,29 @@ const start = (model: Model, operation: Operation) => {
         : Request({ session: model.session, request: id, operation }),
     ],
   };
+};
+
+const submitDocument = (
+  model: Model,
+  context?: Extract<Message, { _tag: "SubmittedToWorkspace" }>,
+): Update.Return<Model, Message> => {
+  const { creation, index, request } = model;
+  if (!creation || (!context && !index) || request) return { model };
+  const { id, tagIds, markdown } = creation;
+  const title = creation.title.trim();
+  if (
+    !Schema.is(DocumentTitle)(title) ||
+    !Schema.is(DocumentMarkdown)(markdown)
+  )
+    return { model };
+  return start(
+    { ...model, creation: { ...creation, error: null }, tagPicker: null },
+    {
+      _tag: "CreateDocument",
+      input: { id, title, markdown, tagIds: context?.tagIds ?? tagIds },
+      ...(context ? { destination: context.destination } : {}),
+    },
+  );
 };
 
 export const writingCreation = (model: Model) =>
@@ -1235,6 +1288,8 @@ const transition = (
       ActivatedFileAction: () => ({ model }),
       PickedFile: ({ selected }) =>
         selected ? start(model, { _tag: "Upload" }) : { model },
+      SubmittedUpload: ({ destination, requestId }) =>
+        start(model, { _tag: "Upload", destination, requestId }),
       ChangedFilterMenu: ({ open }) => ({
         model: {
           ...(open ? closeListMenus(model) : model),
@@ -1326,24 +1381,8 @@ const transition = (
               }
             : model,
       }),
-      CreatedDocument: () => {
-        const { creation, index, request } = model;
-        if (!creation || !index || request) return { model };
-        const { id, tagIds, markdown } = creation;
-        const title = creation.title.trim();
-        if (
-          !Schema.is(DocumentTitle)(title) ||
-          !Schema.is(DocumentMarkdown)(markdown)
-        )
-          return { model };
-        return start(
-          { ...model, creation: { ...creation, error: null }, tagPicker: null },
-          {
-            _tag: "CreateDocument",
-            input: { id, title, markdown, tagIds },
-          },
-        );
-      },
+      CreatedDocument: () => submitDocument(model),
+      SubmittedToWorkspace: (context) => submitDocument(model, context),
       DraftTagAdded: ({ tag }) => {
         const { creation } = model;
         const operation = model.request?.operation;

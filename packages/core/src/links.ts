@@ -5,6 +5,7 @@ export const linksWriteScope = "links:write";
 export const LinkScope = Schema.Literals([linksReadScope, linksWriteScope]);
 
 export const linksPath = "/api/links";
+export const linkDestinationPath = `${linksPath}/destination`;
 export const LinkId = Schema.String.check(Schema.isUUID(4));
 export const linkPath = (id: string) =>
   `${linksPath}/${encodeURIComponent(id)}`;
@@ -28,8 +29,11 @@ const WebUrl = Schema.Trimmed.check(
   }),
 );
 
+export const LinkDestination = Schema.Struct({ workspaceId: LinkId });
 export const SaveLink = Schema.Struct({
   url: Schema.Trim.pipe(Schema.decodeTo(WebUrl)),
+  workspaceId: Schema.optionalKey(LinkId),
+  requestId: Schema.optionalKey(LinkId),
 });
 
 export const Link = Schema.Struct({

@@ -9,6 +9,7 @@ import {
 } from "../task-attachment-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed } from "./items-store.ts";
+import type { CreationScope } from "./creation-destination.ts";
 import { initialWorkspace } from "./soup-scope.ts";
 
 const columns =
@@ -86,14 +87,16 @@ export const createTaskAttachment = async (
   now: number,
   id: string = crypto.randomUUID(),
   inline = false,
+  destination?: CreationScope,
 ) => {
+  const guard = destination?.guard() ?? { sql: "1", bindings: [] };
   const size = bytes.byteLength;
   const reserved = await db
     .prepare(
       `INSERT INTO task_attachments
         (account_id, task_id, id, name, media_type, size, created_at, state, inline_delete_after)
        SELECT account_id, item_id, ?, ?, ?, ?, ?, 'pending', ?
-       FROM tasks WHERE account_id = ? AND item_id = ?
+       FROM tasks WHERE account_id = ? AND item_id = ? AND ${guard.sql}
        ON CONFLICT DO NOTHING
        RETURNING id`,
     )
@@ -106,9 +109,17 @@ export const createTaskAttachment = async (
       inline ? now + pendingLifetime : null,
       account,
       taskId,
+      ...guard.bindings,
     )
     .first<{ id: string }>();
   if (!reserved) {
+    if (
+      !(await db
+        .prepare(`SELECT 1 WHERE ${guard.sql}`)
+        .bind(...guard.bindings)
+        .first())
+    )
+      return null;
     const existing = await db
       .prepare(
         `SELECT ${columns}, state, object_id AS objectId FROM task_attachments
@@ -146,10 +157,10 @@ export const createTaskAttachment = async (
         `UPDATE task_attachments
          SET state = CASE WHEN inline_delete_after IS NULL THEN 'ready' ELSE 'staged' END
          WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'pending'
-           AND object_id IS NULL
+           AND object_id IS NULL AND ${guard.sql}
          RETURNING ${columns}`,
       )
-      .bind(account, taskId, id)
+      .bind(account, taskId, id, ...guard.bindings)
       .first<TaskAttachment>();
     if (saved) return saved;
   } catch (error) {
@@ -190,7 +201,9 @@ export const stageTaskScreenshot = async (
   { id, name, mediaType }: Pick<TaskAttachment, "id" | "name" | "mediaType">,
   bytes: Uint8Array<ArrayBuffer>,
   now: number,
+  destination?: CreationScope,
 ) => {
+  const guard = destination?.guard() ?? { sql: "1", bindings: [] };
   const draft = target.mode === "new";
   const table = draft ? "task_attachment_drafts" : "task_attachments";
   const scopedTable = draft
@@ -234,7 +247,7 @@ export const stageTaskScreenshot = async (
         `INSERT INTO ${table}
            (account_id, task_id, id, name, media_type, size, created_at, state,
             object_id, sha256, ${draft ? "author" : "inline_delete_after"})
-         ${reserve}
+         ${reserve} AND ${guard.sql}
          ON CONFLICT DO NOTHING
          RETURNING ${screenshotColumns}`,
       )
@@ -249,11 +262,19 @@ export const stageTaskScreenshot = async (
         objectId,
         sha256,
         draft ? author : now + pendingLifetime,
+        ...guard.bindings,
       )
       .first<ScreenshotReservation>()) ??
     (await readReservation()) ??
     (draft ? await readCommittedDraft() : null);
-  if (!reservation) return { status: "unavailable" } as const;
+  if (
+    !reservation ||
+    !(await db
+      .prepare(`SELECT 1 WHERE ${guard.sql}`)
+      .bind(...guard.bindings)
+      .first())
+  )
+    return { status: "unavailable" } as const;
   const reservedObjectId = reservation.objectId;
   if (
     !reservedObjectId ||
@@ -283,10 +304,10 @@ export const stageTaskScreenshot = async (
       .prepare(
         `UPDATE ${table} SET state = CASE WHEN state = 'pending' THEN 'staged' ELSE state END
          WHERE account_id = ? AND task_id = ? AND id = ? AND object_id = ?
-           AND state IN ('pending', 'staged', 'ready')
+           AND state IN ('pending', 'staged', 'ready') AND ${guard.sql}
          RETURNING id`,
       )
-      .bind(account, taskId, id, reservedObjectId)
+      .bind(account, taskId, id, reservedObjectId, ...guard.bindings)
       .first<{ id: string }>();
     if (!finalized) {
       if (

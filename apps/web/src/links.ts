@@ -1,3 +1,4 @@
+import { CreationBinding } from "./creation-destination.ts";
 import { Link, LinkList } from "@orumai/core/links";
 import {
   alert,
@@ -118,6 +119,10 @@ export const Message = defineMessageUnion({
   OpenedCreate: {},
   EditedCreateUrl: { url: Schema.String },
   SubmittedCreate: {},
+  SubmittedToWorkspace: {
+    destination: CreationBinding,
+    requestId: Schema.String,
+  },
   ClosedCreate: {},
   RequestedDeletion: { id: Schema.String },
   GotActionMenu: { message: ItemActionMenu.Message },
@@ -168,20 +173,25 @@ const Save = Command.define("StoreLink", {
     request: Schema.String,
     accountId: Schema.String,
     url: Schema.String,
+    destination: Schema.optionalKey(CreationBinding),
+    requestId: Schema.optionalKey(Schema.String),
   },
   messages: [Message.Saved, Message.SessionExpired, Message.Failed],
-  execute: ({ request, accountId, url }) =>
-    saveLink(accountId, url).pipe(
+  execute: ({ request, accountId, url, destination, requestId }) =>
+    saveLink(accountId, url, destination, requestId).pipe(
       Effect.map((result) => {
         if (result === null) return Message.SessionExpired({ request });
         refreshItems(accountId);
         return Message.Saved({ request, ...result });
       }),
-      Effect.catch(() =>
+      Effect.catch(({ cause }) =>
         Effect.succeed(
           Message.Failed({
             request,
-            error: "Could not confirm the save. Reload to check your links.",
+            error:
+              cause instanceof Error
+                ? cause.message
+                : "Could not confirm the save. Reload to check your links.",
           }),
         ),
       ),
@@ -411,7 +421,10 @@ const notification = (
 
 const writingCreation = (model: Model) => model.request?.kind === "create";
 
-const submitCreation = (model: Model): Update.Return<Model, Message> => {
+const submitCreation = (
+  model: Model,
+  context?: Extract<Message, { _tag: "SubmittedToWorkspace" }>,
+): Update.Return<Model, Message> => {
   if (!model.creation || model.request) return { model };
   const link = parseLinkInput(model.creation.url);
   const next = {
@@ -426,7 +439,16 @@ const submitCreation = (model: Model): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
     model: { ...next, request: { id: request, kind: "create", linkId: null } },
-    commands: [Save({ request, accountId: model.accountId, ...link })],
+    commands: [
+      Save({
+        request,
+        accountId: model.accountId,
+        ...link,
+        ...(context
+          ? { destination: context.destination, requestId: context.requestId }
+          : {}),
+      }),
+    ],
   };
 };
 
@@ -533,6 +555,7 @@ export const update = (
               },
       }),
       SubmittedCreate: () => submitCreation(model),
+      SubmittedToWorkspace: (context) => submitCreation(model, context),
       ClosedCreate: () => ({
         model: writingCreation(model) ? model : { ...model, creation: null },
       }),
@@ -628,8 +651,12 @@ export const update = (
 export const createView = Submodel.defineView<
   Model,
   Message,
-  { initialFocus: ReadonlyArray<ChildAttribute>; disabled: boolean }
->((model, { initialFocus, disabled }, h) => {
+  {
+    initialFocus: ReadonlyArray<ChildAttribute>;
+    disabled: boolean;
+    blocked: boolean;
+  }
+>((model, { initialFocus, disabled, blocked }, h) => {
   const draft = model.creation;
   if (!draft) return h.empty;
   const saving = writingCreation(model);
@@ -688,7 +715,11 @@ export const createView = Submodel.defineView<
             {
               type: "submit",
               focusableWhenDisabled: saving,
-              disabled: disabled || model.request !== null || !draft.url.trim(),
+              disabled:
+                disabled ||
+                blocked ||
+                model.request !== null ||
+                !draft.url.trim(),
               children: [saving ? "Saving…" : "Save link"],
             },
             h,

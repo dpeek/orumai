@@ -1,3 +1,8 @@
+import {
+  CreationBinding,
+  checkUploadDestination,
+  creationHeaders,
+} from "./creation-destination.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import {
@@ -97,15 +102,33 @@ export const Run = Command.define("UploadTaskImage", {
     name: FileName,
     accountId: Schema.optionalKey(Schema.String),
     source: Schema.optionalKey(ItemSource),
+    destination: Schema.optionalKey(CreationBinding),
     epoch: Schema.NullOr(Schema.String),
   },
   messages: [Message.Uploaded, Message.Failed, Message.SessionExpired],
-  execute: ({ taskId, id, file, name, accountId, source, epoch }) => {
+  execute: ({
+    taskId,
+    id,
+    file,
+    name,
+    accountId,
+    source,
+    destination,
+    epoch,
+  }) => {
     const fail = (error: string) => Message.Failed({ request: id, error });
     return Effect.tryPromise(async (signal) => {
       const current = () =>
         epoch === readSessionChange() &&
         !(accountId && source && scopeRevoked(replicaScope(accountId, source)));
+      if (accountId && destination) {
+        const problem = await checkUploadDestination(
+          accountId,
+          destination,
+          signal,
+        );
+        if (problem) return fail(problem);
+      }
       if (!current()) return fail(uploadFailed);
       const response = await fetch(taskAttachmentsApi(taskId), {
         method: "POST",
@@ -117,6 +140,7 @@ export const Run = Command.define("UploadTaskImage", {
           [fileNameHeader]: encodeURIComponent(name),
           [taskAttachmentIdHeader]: id,
           [taskInlineImageHeader]: "1",
+          ...creationHeaders(destination),
           "x-effect-auth-csrf": "1",
         },
         body: file,

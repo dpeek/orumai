@@ -1,9 +1,12 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import type { CreationScope } from "./creation-destination.ts";
 import { accountSoup, workspaceSoup } from "./soup-scope.ts";
 
 // Strings are authenticated legacy callers. A workspace-qualified caller
 // must supply the acting account separately from the workspace identity.
-export type ContentScope = string | { workspaceId: string; accountId: string };
+export type ContentScope =
+  | string
+  | { workspaceId: string; accountId: string; guard?: CreationScope["guard"] };
 
 export const resolveContentScope = async (
   db: D1Database,
@@ -28,6 +31,7 @@ export const resolveContentScope = async (
     id: row.initialAccount ?? row.id,
     workspaceId: row.id,
     accountId,
+    guard: typeof scope === "string" ? undefined : scope.guard,
   };
 };
 
@@ -52,3 +56,6 @@ export const contentWriteGuard = (
         actor,
       )
     : contentOwner("?1", actor);
+
+export const contentCreationGuard = (scope: ResolvedContentScope) =>
+  scope.guard?.() ?? { sql: "1", bindings: [] };

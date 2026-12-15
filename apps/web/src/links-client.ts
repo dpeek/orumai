@@ -1,4 +1,9 @@
 import {
+  type CreationBinding,
+  creationError,
+  creationHeaders,
+} from "./creation-destination.ts";
+import {
   Link,
   LinkList,
   linkPath,
@@ -51,7 +56,12 @@ export const readLinks = (accountId: string) =>
     };
   });
 
-export const saveLink = (accountId: string, url: string) =>
+export const saveLink = (
+  accountId: string,
+  url: string,
+  destination?: CreationBinding,
+  requestId?: string,
+) =>
   Effect.tryPromise(async (signal) => {
     const response = await fetch(linksPath, {
       method: "POST",
@@ -59,12 +69,14 @@ export const saveLink = (accountId: string, url: string) =>
         "content-type": "application/json",
         "x-effect-auth-csrf": "1",
         [linksAccountHeader]: accountId,
+        ...creationHeaders(destination),
       },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, requestId }),
       signal,
     });
     if (response.status === 401 || response.status === 403) return null;
-    if (!response.ok) throw new Error("Could not save link");
+    if (!response.ok)
+      throw new Error(await creationError(response, "Could not save link"));
     return {
       link: Schema.decodeUnknownSync(Link)(await response.json()),
       itemVersion: itemVersionOf(response),

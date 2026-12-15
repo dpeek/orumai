@@ -1,3 +1,8 @@
+import {
+  CreationBinding,
+  creationError,
+  creationHeaders,
+} from "./creation-destination.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import {
@@ -90,6 +95,7 @@ const Draft = Schema.Struct({
   projectId: TaskProjectId,
 });
 const Creation = Schema.Struct({
+  destination: Schema.optionalKey(CreationBinding),
   draft: Draft,
   initialProjectId: TaskProjectId,
   titleEdited: Schema.Boolean,
@@ -102,7 +108,10 @@ const Creation = Schema.Struct({
 });
 type Creation = typeof Creation.Type;
 const Operation = Schema.Union([
-  Schema.TaggedStruct("Create", { input: TaskCreate }),
+  Schema.TaggedStruct("Create", {
+    input: TaskCreate,
+    destination: Schema.optionalKey(CreationBinding),
+  }),
   Schema.TaggedStruct("Save", {
     id: ItemId,
     input: TaskUpdate,
@@ -281,6 +290,12 @@ export const Message = defineMessageUnion({
   OpenedCreate: { projectId: Schema.optionalKey(ItemId) },
   ClosedCreate: {},
   Created: {},
+  SubmittedToWorkspace: {
+    destination: CreationBinding,
+    projectId: Schema.NullOr(ItemId),
+    tagIds: Schema.Array(ItemId),
+    prerequisiteFor: Schema.optionalKey(ItemId),
+  },
   DismissedCreate: {},
   GotDraftScreenshot: { message: Attachments.Message },
   RetriedDraftScreenshots: {},
@@ -650,6 +665,9 @@ const Request = Command.define("RequestTasks", {
             [tasksAccountHeader]: accountId,
             ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
             "content-type": "application/json",
+            ...(operation._tag === "Create"
+              ? creationHeaders(operation.destination)
+              : {}),
             "x-effect-auth-csrf": "1",
           },
           body: JSON.stringify(operation.input),
@@ -665,6 +683,14 @@ const Request = Command.define("RequestTasks", {
           if (response.status === 204 || response.status === 404)
             return Message.TaskDeleted({ request, id: operation.id, version });
         }
+        if (!response.ok && operation._tag === "Create")
+          return Message.Failed({
+            request,
+            error: await creationError(
+              response,
+              "Could not add the task. Try again.",
+            ),
+          });
         if (!response.ok && !(operation._tag === "Save" && conflict))
           throw new Error("Task request failed.");
         if (operation._tag === "AddTag")
@@ -723,7 +749,13 @@ const start = (
     commands: [
       Request({
         accountId: model.accountId,
-        ...(model.source ? { source: model.source } : {}),
+        ...(model.source &&
+        !(
+          operation._tag === "Create" &&
+          operation.destination?.initial === false
+        )
+          ? { source: model.source }
+          : {}),
         epoch: readSessionChange(),
         request: id,
         operation,
@@ -1118,6 +1150,86 @@ const finishCreation = (
   return { model: { ...next, creation: null, picker: null } };
 };
 
+const submitCreation = (
+  model: Model,
+  context?: Extract<Message, { _tag: "SubmittedToWorkspace" }>,
+): Update.Return<Model, Message> => {
+  const creation = model.creation;
+  if (
+    model.request ||
+    !creation ||
+    (!context && !model.index) ||
+    creation.saved ||
+    creation.validatingScreenshots
+  )
+    return { model };
+  const draft = {
+    ...creation.draft,
+    title: creation.draft.title.trim(),
+    ...(context
+      ? {
+          projectId: context.projectId,
+          tagIds: context.tagIds,
+          ...(context.prerequisiteFor
+            ? { prerequisiteFor: context.prerequisiteFor }
+            : {}),
+        }
+      : {}),
+  };
+  if (
+    context?.destination.initial === false &&
+    (creation.screenshots.length || draft.assignee === "oru")
+  )
+    return {
+      model: {
+        ...model,
+        creation: {
+          ...creation,
+          error:
+            "Remove the screenshots or Oru assignment to create this task in the selected workspace.",
+        },
+      },
+    };
+  if (!Schema.is(TaskCreate)(draft))
+    return {
+      model: {
+        ...model,
+        creation: {
+          ...creation,
+          titleEdited: true,
+          error: "Check the task title, due date and other fields.",
+        },
+      },
+    };
+  const result = start(
+    {
+      ...model,
+      picker: null,
+      creation: {
+        ...creation,
+        error: null,
+        ...(context ? { destination: context.destination } : {}),
+      },
+    },
+    {
+      _tag: "Create",
+      ...(context ? { destination: context.destination } : {}),
+      input: {
+        ...draft,
+        description: omitTaskImageBlocks(
+          draft.description,
+          draft.id,
+          new Set(creation.screenshots.map((image) => image.id)),
+        ),
+      },
+    },
+  );
+  return {
+    model: result.model,
+    commands: [FocusCreateSubmit(), ...(result.commands ?? [])],
+  };
+};
+
 const uploadDraftScreenshots = (
   model: Model,
   creation: Creation,
@@ -1141,6 +1253,9 @@ const uploadDraftScreenshots = (
           epoch: readSessionChange(),
           ...(model.accountId ? { accountId: model.accountId } : {}),
           ...(model.source ? { source: model.source } : {}),
+          ...(creation.destination
+            ? { destination: creation.destination }
+            : {}),
           id,
           name,
           file,
@@ -1291,7 +1406,6 @@ const transition = (
                 selectedId: id,
                 picker: null,
                 attachments: Attachments.initial,
-                creation: null,
                 deleteDialogOpen: false,
                 deletion: null,
                 error: model.index ? null : model.error,
@@ -1300,7 +1414,6 @@ const transition = (
               ? {
                   ...model,
                   ...closedTaskMenus,
-                  ...(model.creation ? { creation: null } : {}),
                 }
               : model;
         if (listChanged) {
@@ -1403,47 +1516,8 @@ const transition = (
             ? { ...model, creation: null, picker: null }
             : model,
       }),
-      Created: () => {
-        const creation = model.creation;
-        if (
-          model.request ||
-          !creation ||
-          !model.index ||
-          creation.saved ||
-          creation.validatingScreenshots
-        )
-          return { model };
-        const draft = { ...creation.draft, title: creation.draft.title.trim() };
-        if (!Schema.is(TaskCreate)(draft))
-          return {
-            model: {
-              ...model,
-              creation: {
-                ...creation,
-                titleEdited: true,
-                error: "Check the task title, due date and other fields.",
-              },
-            },
-          };
-        const result = start(
-          { ...model, picker: null, creation: { ...creation, error: null } },
-          {
-            _tag: "Create",
-            input: {
-              ...draft,
-              description: omitTaskImageBlocks(
-                draft.description,
-                draft.id,
-                new Set(creation.screenshots.map((image) => image.id)),
-              ),
-            },
-          },
-        );
-        return {
-          model: result.model,
-          commands: [FocusCreateSubmit(), ...(result.commands ?? [])],
-        };
-      },
+      Created: () => submitCreation(model),
+      SubmittedToWorkspace: (context) => submitCreation(model, context),
       GotDraftScreenshot: ({ message }) =>
         updateDraftScreenshots(model, message),
       RetriedDraftScreenshots: () => {

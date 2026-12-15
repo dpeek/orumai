@@ -1,3 +1,11 @@
+import { creationProblems } from "../creation-destination.ts";
+import { workspaceIdHeader } from "../workspaces-contract.ts";
+import {
+  notifyCreation,
+  requestCreation,
+  resolveCreation,
+  type CreationScope,
+} from "./creation-destination.ts";
 import type { D1Database } from "@cloudflare/workers-types";
 import {
   Link,
@@ -6,6 +14,7 @@ import {
   type LinkScope,
   SaveLink,
   linksPath,
+  linkDestinationPath,
   linksReadScope,
   linksWriteScope,
   normalizeLinkUrl,
@@ -94,20 +103,24 @@ const listLinks = (db: D1Database) =>
 
 export const insertSavedLink = Effect.fnUntraced(function* (
   db: D1Database,
-  ownerId: string,
   url: typeof SaveLink.Type.url,
   notifyItemChange: NotifyItemChange,
+  destination: CreationScope,
+  requestId?: string,
 ) {
   const link = {
-    id: crypto.randomUUID(),
+    id: requestId ?? crypto.randomUUID(),
     url: normalizeLinkUrl(url),
     savedAt: yield* Clock.currentTimeMillis,
   };
-  const { itemVersion } = yield* Effect.tryPromise(() =>
-    recordLinkInsert(db, ownerId, link),
+  const { itemVersion, saved, changed } = yield* Effect.tryPromise(() =>
+    recordLinkInsert(db, destination, link, true),
   );
-  notifyItemChange(ownerId, linksChanged);
-  return { link, itemVersion };
+  if (changed)
+    yield* Effect.promise(() =>
+      notifyCreation(db, destination, notifyItemChange, linksChanged),
+    );
+  return { link: saved!, itemVersion };
 });
 
 const saveLink = Effect.fnUntraced(function* (
@@ -136,15 +149,34 @@ const saveLink = Effect.fnUntraced(function* (
       "Enter a valid HTTP or HTTPS URL without credentials",
     );
 
-  const result = yield* insertSavedLink(
-    db,
-    owner.id,
-    input.value.url,
-    notifyItemChange,
+  const header = request.headers[workspaceIdHeader];
+  if (
+    header !== undefined &&
+    input.value.workspaceId !== undefined &&
+    header !== input.value.workspaceId
+  )
+    return yield* jsonError(422, creationProblems.conflict);
+  const explicit = header ?? input.value.workspaceId;
+  const destination = owner.browserSession
+    ? yield* requestCreation(db, { explicit })
+    : yield* Effect.tryPromise(() =>
+        resolveCreation(db, { accountId: owner.id }, { explicit }),
+      );
+  if ("error" in destination) return yield* jsonError(422, destination.error);
+  const result = yield* Effect.option(
+    insertSavedLink(
+      db,
+      input.value.url,
+      notifyItemChange,
+      destination,
+      input.value.requestId,
+    ),
   );
-  return yield* HttpServerResponse.schemaJson(Link)(result.link, {
+  if (result._tag === "None")
+    return yield* jsonError(422, creationProblems.changed);
+  return yield* HttpServerResponse.schemaJson(Link)(result.value.link, {
     status: 201,
-    headers: linkHeaders(owner, result.itemVersion),
+    headers: linkHeaders(owner, result.value.itemVersion),
   });
 });
 
@@ -184,6 +216,27 @@ export const linksRoutes = (
   notifyItemChange: NotifyItemChange,
 ) =>
   Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      linkDestinationPath,
+      Effect.gen(function* () {
+        const token = yield* requireExtensionToken("links");
+        const destination = yield* Effect.tryPromise(() =>
+          resolveCreation(db, { accountId: token.ownerId }),
+        );
+        return yield* "error" in destination
+          ? jsonError(422, destination.error)
+          : HttpServerResponse.json(
+              { workspaceId: destination.workspaceId },
+              { headers: privateHeaders },
+            );
+      }).pipe(
+        Effect.catchTag("InvalidExtensionToken", invalidExtensionResponse),
+        Effect.catch(() =>
+          jsonError(503, "Could not check the link destination."),
+        ),
+      ),
+    ),
     HttpRouter.add("GET", linksPath, listLinks(db)),
     HttpRouter.add(
       "DELETE",

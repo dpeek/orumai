@@ -1,3 +1,9 @@
+import * as CreationDraft from "./creation-draft.ts";
+import { view as creationDraftView } from "./creation-draft-view.ts";
+import {
+  CreationWorkspaces,
+  creationProblems,
+} from "./creation-destination.ts";
 import * as MailSettings from "./mail-settings.ts";
 import {
   mailboxFromSearch,
@@ -105,7 +111,7 @@ import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
-import { searchPath } from "./search-contract.ts";
+import { workspaceItemPath, searchPath } from "./search-contract.ts";
 import * as SavedViews from "./saved-views.ts";
 import { control as savedViewsControl } from "./saved-views-view.ts";
 import {
@@ -247,10 +253,7 @@ const creationItems = [
   },
 ] as const;
 const CreationOption = Schema.Literals(creationItems.map(({ value }) => value));
-const creationMenu = createCommandMenu({
-  value: "upload",
-  run: Files.openUploadPicker,
-});
+const creationMenu = createCommandMenu();
 const Model = Schema.Struct({
   ...WorkspaceRoute.fields,
   navigation: AppNavigation.Model,
@@ -297,6 +300,7 @@ const Model = Schema.Struct({
   tasks: Tasks.Model,
   files: Files.Model,
   creationDialog: Dialog.Model,
+  creationDraft: Schema.NullOr(CreationDraft.Draft),
   creationMenuOpen: Schema.Boolean,
   pendingCreateAction: Schema.NullOr(Schema.Literals(["email", "contact"])),
   signInNotice: Schema.NullOr(Schema.String),
@@ -420,6 +424,21 @@ const Message = defineMessageUnion({
   FocusedCreationField: {},
   FocusUpdated: {},
   PickedCreationOption: { value: Schema.String },
+  LoadedCreationWorkspaces: {
+    id: Schema.String,
+    workspaces: Schema.NullOr(CreationWorkspaces),
+  },
+  PickedCreationWorkspace: { id: Schema.String },
+  PickedCreationProject: { value: Schema.String },
+  PickedCreationTag: { id: Schema.String },
+  ReviewedCreationDestination: {},
+  OpenedPrerequisiteCreation: {
+    id: Schema.String,
+    workspaceId: Schema.NullOr(Schema.String),
+  },
+  SelectedCreationFile: { selected: Schema.Boolean },
+  SubmittedCreationUpload: {},
+  ClosedCreationUpload: {},
   GotLinksMessage: { message: Links.Message },
   GotNotificationMessage: { message: Notifications.Message },
   DeployedTask: { generation: Schema.Int, deployment: TaskDeployment },
@@ -1148,9 +1167,11 @@ const creationEditors = {
   document: { title: "New document", focusId: Files.creationTitleId },
   event: { title: "New event", focusId: Calendar.creationTitleId },
   link: { title: "Save link", focusId: Links.creationUrlId },
+  upload: { title: "Upload file", focusId: Files.createUploadInputId },
 };
 
 const creationEditor = (model: Model): keyof typeof creationEditors | null => {
+  if (model.creationDraft?.kind === "upload") return "upload";
   if (model.tasks.creation) return "task";
   if (model.files.creation) return "document";
   if (Calendar.hasGlobalEventEditor(model.calendar)) return "event";
@@ -1164,7 +1185,10 @@ const foldCreationEditor = (model: Model, step: Update.Step<Model, Message>) =>
       const editor = creationEditor(next);
       if (creationEditor(model) === editor) return { model: next };
       if (!editor)
-        return foldCreationDialog(next, Dialog.Message.RequestedClose());
+        return foldCreationDialog(
+          { ...next, creationDraft: null },
+          Dialog.Message.RequestedClose(),
+        );
       if (next.creationMenuOpen)
         return {
           model: { ...next, creationMenuOpen: false },
@@ -1377,6 +1401,188 @@ const Navigate = Command.define("Navigate", {
   },
 });
 
+const LoadCreationWorkspaces = Command.define("LoadCreationWorkspaces", {
+  args: { accountId: Schema.String, id: Schema.String },
+  messages: [Message.LoadedCreationWorkspaces],
+  execute: ({ accountId, id }) =>
+    Effect.tryPromise((signal) =>
+      CreationDraft.loadWorkspaces(accountId, signal),
+    ).pipe(
+      Effect.map((workspaces) =>
+        Message.LoadedCreationWorkspaces({ id, workspaces }),
+      ),
+      Effect.catch(() =>
+        Effect.succeed(
+          Message.LoadedCreationWorkspaces({ id, workspaces: null }),
+        ),
+      ),
+    ),
+});
+
+const startCreation = (
+  model: Model,
+  kind: CreationDraft.Draft["kind"],
+  parent: CreationDraft.Draft["parent"] = null,
+): Update.Return<Model, Message> => {
+  if (
+    !model.account ||
+    model.creationDraft ||
+    (kind === "task" && model.tasks.deletion) ||
+    (kind === "document" && model.files.deletion)
+  )
+    return { model };
+  const filters = showsSearchCollection(model)
+    ? Search.queryFilters(model.search)
+    : null;
+  const filter = [
+    ...(filters?.workspaceIds ?? []),
+    ...(filters?.workspaceTags ?? []).map(({ workspaceId }) => workspaceId),
+    ...(filters?.workspaceProjects ?? []).map(({ workspaceId }) => workspaceId),
+    ...(filters?.workspaceRelated
+      ? [filters.workspaceRelated.workspaceId]
+      : []),
+  ];
+  const projectContext =
+    model.workspaceItem?.detail?.item.kind === "project"
+      ? model.scopedItem
+      : filters?.workspaceProjects?.length === 1
+        ? filters.workspaceProjects[0]
+        : null;
+  const project = !parent
+    ? ((model.page === "tasks" ? model.taskRoute?.projectId : null) ??
+      projectContext?.id ??
+      null)
+    : null;
+  const creationDraft = {
+    ...CreationDraft.opened(kind, filter, project, parent),
+    projectWorkspace:
+      project && projectContext?.id === project
+        ? projectContext.workspaceId
+        : null,
+  };
+  const next = { ...model, creationDraft };
+  const editor = {
+    task: () =>
+      foldTasks(
+        next,
+        Tasks.Message.OpenedCreate(project ? { projectId: project } : {}),
+      ),
+    document: () => foldFiles(next, Files.Message.OpenedCreate()),
+    link: () => foldLinks(next, Links.Message.OpenedCreate()),
+    upload: () =>
+      foldCreationEditor(model, () => ({
+        model: { ...next, files: { ...next.files, error: null } },
+      })),
+  }[kind]();
+  return {
+    model: editor.model,
+    commands: [
+      ...(editor.commands ?? []),
+      LoadCreationWorkspaces({
+        id: creationDraft.id,
+        accountId: model.account.id,
+      }),
+    ],
+  };
+};
+
+const saveCreation = (model: Model): Update.Return<Model, Message> => {
+  const draft = model.creationDraft;
+  const destination = CreationDraft.binding(draft);
+  if (!draft || !destination || model.pending) return { model };
+  const next = {
+    ...model,
+    creationDraft: { ...draft, notice: null, locked: true },
+  };
+  const result = {
+    task: () =>
+      foldTasks(
+        next,
+        Tasks.Message.SubmittedToWorkspace({
+          destination,
+          projectId: draft.projectId,
+          tagIds: draft.tagIds,
+          ...(draft.parent ? { prerequisiteFor: draft.parent.id } : {}),
+        }),
+      ),
+    document: () =>
+      foldFiles(
+        next,
+        Files.Message.SubmittedToWorkspace({
+          destination,
+          tagIds: draft.tagIds,
+        }),
+      ),
+    link: () =>
+      foldLinks(
+        next,
+        Links.Message.SubmittedToWorkspace({
+          destination,
+          requestId: draft.id,
+        }),
+      ),
+    upload: () =>
+      draft.uploadId
+        ? foldFiles(
+            next,
+            Files.Message.SubmittedUpload({
+              destination,
+              requestId: draft.uploadId,
+            }),
+          )
+        : { model: next },
+  }[draft.kind]();
+  const pending = Boolean(
+    result.model.tasks.request ||
+    result.model.files.request ||
+    result.model.links.request,
+  );
+  return pending || draft.locked
+    ? result
+    : { ...result, model: { ...result.model, creationDraft: draft } };
+};
+
+const finishScopedCreation = (
+  model: Model,
+  id: string,
+): Update.Return<Model, Message> => {
+  const draft = model.creationDraft;
+  if (!draft?.workspaceId) return { model };
+  const next = foldCreationDialog(
+    {
+      ...model,
+      creationDraft: null,
+      tasks:
+        draft.kind === "task"
+          ? { ...model.tasks, creation: null, request: null }
+          : model.tasks,
+      files:
+        draft.kind === "document" || draft.kind === "upload"
+          ? { ...model.files, creation: null, request: null, error: null }
+          : model.files,
+      links:
+        draft.kind === "link"
+          ? { ...model.links, creation: null, request: null }
+          : model.links,
+    },
+    Dialog.Message.RequestedClose(),
+  );
+  return {
+    model: next.model,
+    commands: [
+      ...(next.commands ?? []),
+      Navigate({
+        href: workspaceItemPath(draft.workspaceId, id),
+        mode: "push",
+      }),
+    ],
+  };
+};
+
+const isScopedCreation = (model: Model) =>
+  model.creationDraft &&
+  CreationDraft.selected(model.creationDraft)?.initial === false;
+
 const pickCreationOption = (
   model: Model,
   value: string,
@@ -1396,26 +1602,14 @@ const pickCreationOption = (
         }),
       );
     case "task":
-      return foldTasks(
-        model,
-        Tasks.Message.OpenedCreate(
-          model.page === "tasks" &&
-            model.taskRoute?.projectId &&
-            model.tasks.projectId
-            ? { projectId: model.tasks.projectId }
-            : {},
-        ),
-      );
     case "document":
-      return foldFiles(model, Files.Message.OpenedCreate());
+    case "link":
+    case "upload":
+      return startCreation(model, value);
     case "email":
       return closeCreationMenu({ ...model, pendingCreateAction: "email" });
     case "contact":
       return closeCreationMenu({ ...model, pendingCreateAction: "contact" });
-    case "link":
-      return foldLinks(model, Links.Message.OpenedCreate());
-    case "upload":
-      return closeCreationMenu(model);
   }
 };
 
@@ -2453,6 +2647,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     files: Files.initial,
     creationDialog: Dialog.init({ id: creationDialogId }),
     creationMenuOpen: false,
+    creationDraft: null,
     pendingCreateAction: null,
     signInNotice: null,
     links: Links.initial,
@@ -2855,6 +3050,7 @@ const update = (
         fileRoute: model.savedRoute ? null : model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
         creationMenuOpen: false,
+        creationDraft: null,
         pendingCreateAction: null,
         taskRoute: model.taskRoute,
         mailRoute: model.mailRoute,
@@ -3270,7 +3466,41 @@ const update = (
       };
     },
     GotChatMessage: ({ message }) => foldChat(model, message),
-    GotTasksMessage: ({ message }) => foldTasks(model, message),
+    GotTasksMessage: ({ message }) => {
+      if (message._tag === "Created") return saveCreation(model);
+      if (
+        message._tag === "TaskCreated" &&
+        isScopedCreation(model) &&
+        model.tasks.request?.id === message.request
+      )
+        return finishScopedCreation(model, message.task.id);
+      const draft = model.creationDraft;
+      if (
+        draft?.kind === "task" &&
+        !model.tasks.creation?.saved &&
+        message._tag === "GotDraftScreenshot" &&
+        message.message._tag === "Picked"
+      ) {
+        const destination = CreationDraft.binding(draft);
+        if (!destination?.initial)
+          return {
+            model: {
+              ...model,
+              creationDraft: {
+                ...draft,
+                notice: destination
+                  ? "Task screenshots are available in the initial workspace."
+                  : "Choose a workspace before adding a screenshot.",
+              },
+            },
+          };
+        return foldTasks(
+          { ...model, creationDraft: { ...draft, locked: true } },
+          message,
+        );
+      }
+      return foldTasks(model, message);
+    },
     ReceivedTaskRunLeases: ({ accountId, generation, leases }) =>
       accountId === model.account?.id &&
       generation === model.notifications.generation
@@ -3321,7 +3551,37 @@ const update = (
         ]);
       return receiveFileIndex(model, change);
     },
-    GotFilesMessage: ({ message }) => foldFiles(model, message),
+    GotFilesMessage: ({ message }) => {
+      if (message._tag === "CreatedDocument") return saveCreation(model);
+      if (
+        model.files.request?.id ===
+        ("request" in message ? message.request : null)
+      ) {
+        if (
+          message._tag === "DocumentLoaded" &&
+          model.files.request.operation._tag === "CreateDocument" &&
+          isScopedCreation(model)
+        )
+          return finishScopedCreation(model, message.document.file.id);
+        if (
+          message._tag === "Uploaded" &&
+          model.creationDraft?.kind === "upload"
+        ) {
+          if (isScopedCreation(model))
+            return finishScopedCreation(model, message.file.id);
+          const result = foldFiles(model, message);
+          const closed = foldCreationDialog(
+            { ...result.model, creationDraft: null },
+            Dialog.Message.RequestedClose(),
+          );
+          return {
+            model: closed.model,
+            commands: [...(result.commands ?? []), ...(closed.commands ?? [])],
+          };
+        }
+      }
+      return foldFiles(model, message);
+    },
     ItemViewsRefreshRequested: ({ source }) => {
       return Update.combine(model, [
         // Older keys can change without advancing the item cursor.
@@ -3408,8 +3668,18 @@ const update = (
                 tags: null,
                 tagsRequest: null,
               },
-              files: Files.init(),
-              tasks: Tasks.init(),
+              files: {
+                ...Files.init(accountId),
+                creation: model.files.creation,
+              },
+              tasks: {
+                ...Tasks.init(accountId),
+                creation: model.tasks.creation,
+              },
+              creationDraft: model.creationDraft && {
+                ...model.creationDraft,
+                error: creationProblems.changed,
+              },
               home: Home.withoutInitialItems(model.home),
               activeView: model.savedRoute?.personal ? model.activeView : null,
               related: null,
@@ -3450,8 +3720,19 @@ const update = (
             tagsRequest: null,
           };
           next.related = null;
-          next.files = Files.init();
-          next.tasks = Tasks.init();
+          next.files = {
+            ...Files.init(accountId),
+            creation: model.files.creation,
+          };
+          next.tasks = {
+            ...Tasks.init(accountId),
+            creation: model.tasks.creation,
+          };
+          if (model.creationDraft)
+            next.creationDraft = {
+              ...model.creationDraft,
+              error: creationProblems.changed,
+            };
           next.home = Home.withoutInitialItems(next.home);
           next.itemSyncFailed = true;
           if (!next.savedRoute?.personal) next.activeView = null;
@@ -3523,7 +3804,10 @@ const update = (
       ]);
     },
     GotRelatedMessage: ({ message }) => foldRelated(model, message),
-    GotDependenciesMessage: ({ message }) => foldDependencies(model, message),
+    GotDependenciesMessage: ({ message }) =>
+      message._tag === "CreatedPrerequisite"
+        ? startCreation(model, "task", { id: message.id, workspaceId: null })
+        : foldDependencies(model, message),
     GotSearchMessage: ({ message }) => {
       if (!showsSearchCollection(model)) return { model };
       if (
@@ -3610,6 +3894,8 @@ const update = (
             return foldCalendar(model, Calendar.Message.ClosedEventEditor());
           case "link":
             return foldLinks(model, Links.Message.ClosedCreate());
+          case "upload":
+            return update(model, Message.ClosedCreationUpload());
           case null:
             return closeCreationMenu(model);
         }
@@ -3621,6 +3907,7 @@ const update = (
             model: {
               ...result.model,
               creationMenuOpen: false,
+              creationDraft: null,
               tasks: { ...result.model.tasks, creation: null },
               files: result.model.files.creation
                 ? { ...result.model.files, creation: null, tagPicker: null }
@@ -3636,11 +3923,110 @@ const update = (
     FocusedCreationField: () => ({ model }),
     FocusUpdated: () => ({ model }),
     PickedCreationOption: ({ value }) => pickCreationOption(model, value),
-    GotLinksMessage: ({ message }) =>
-      model.pending &&
-      ["SubmittedCreate", "RequestedDeletion", "Retried"].includes(message._tag)
+    LoadedCreationWorkspaces: ({ id, workspaces }) => {
+      if (model.creationDraft?.id !== id) return { model };
+      const creationDraft = CreationDraft.loaded(
+        model.creationDraft,
+        workspaces,
+      );
+      const destination = CreationDraft.binding(creationDraft);
+      const task = model.tasks.creation;
+      return {
+        model: {
+          ...model,
+          creationDraft,
+          tasks:
+            task?.saved &&
+            destination &&
+            task.destination?.workspaceId === destination.workspaceId
+              ? { ...model.tasks, creation: { ...task, destination } }
+              : model.tasks,
+        },
+      };
+    },
+    PickedCreationWorkspace: ({ id }) => ({
+      model: model.creationDraft
+        ? {
+            ...model,
+            creationDraft: CreationDraft.pickWorkspace(model.creationDraft, id),
+          }
+        : model,
+    }),
+    PickedCreationProject: ({ value }) => ({
+      model: model.creationDraft
+        ? {
+            ...model,
+            creationDraft: CreationDraft.pickProject(
+              model.creationDraft,
+              value,
+            ),
+          }
+        : model,
+    }),
+    PickedCreationTag: ({ id }) => {
+      const draft = model.creationDraft;
+      if (
+        !draft ||
+        !CreationDraft.selected(draft)?.tags.some((tag) => tag.id === id)
+      )
+        return { model };
+      const tagIds = draft.tagIds.includes(id)
+        ? draft.tagIds.filter((tag) => tag !== id)
+        : [...draft.tagIds, id];
+      return {
+        model: { ...model, creationDraft: { ...draft, tagIds, error: null } },
+      };
+    },
+    ReviewedCreationDestination: () => {
+      const draft = model.creationDraft;
+      return draft && model.account && !draft.loading
+        ? {
+            model: { ...model, creationDraft: { ...draft, loading: true } },
+            commands: [
+              LoadCreationWorkspaces({
+                id: draft.id,
+                accountId: model.account.id,
+              }),
+            ],
+          }
+        : { model };
+    },
+    OpenedPrerequisiteCreation: ({ id, workspaceId }) =>
+      startCreation(model, "task", { id, workspaceId }),
+    SelectedCreationFile: ({ selected }) => ({
+      model:
+        model.creationDraft?.kind === "upload"
+          ? {
+              ...model,
+              creationDraft: {
+                ...model.creationDraft,
+                uploadId: selected ? crypto.randomUUID() : null,
+                locked: model.creationDraft.locked || selected,
+              },
+            }
+          : model,
+    }),
+    SubmittedCreationUpload: () => saveCreation(model),
+    ClosedCreationUpload: () =>
+      model.files.request?.operation._tag === "Upload"
         ? { model }
-        : foldLinks(model, message),
+        : foldCreationDialog(
+            { ...model, creationDraft: null },
+            Dialog.Message.RequestedClose(),
+          ),
+    GotLinksMessage: ({ message }) => {
+      if (message._tag === "SubmittedCreate") return saveCreation(model);
+      if (
+        message._tag === "Saved" &&
+        isScopedCreation(model) &&
+        model.links.request?.id === message.request
+      )
+        return finishScopedCreation(model, message.link.id);
+      return model.pending &&
+        ["RequestedDeletion", "Retried"].includes(message._tag)
+        ? { model }
+        : foldLinks(model, message);
+    },
     GotNotificationMessage: ({ message }) =>
       model.pending && message._tag === "Activated"
         ? { model }
@@ -4344,6 +4730,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     model.search.workspaceCatalog.length > 1,
                     toWorkspaceItemMessage,
                     h,
+                    Message.OpenedPrerequisiteCreation(model.scopedItem),
                   )
                 : model.itemRoute
                   ? tagLinkDetail(
@@ -4538,20 +4925,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           model: model.inbox,
           toParentMessage: toInboxMessage,
         }),
-        // The native picker can finish after the Create menu closes.
-        h.input([
-          h.Type("file"),
-          h.Id(Files.createUploadInputId),
-          h.Hidden(true),
-          h.Disabled(model.pending || model.files.request !== null),
-          h.OnChange((value) =>
-            toFilesMessage(
-              Files.Message.PickedFile({
-                selected: value !== "",
-              }),
-            ),
-          ),
-        ]),
         Dialog.view(
           {
             model: model.creationDialog,
@@ -4579,6 +4952,36 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   },
                   h,
                 );
+              const draft = model.creationDraft;
+              const blocked = !CreationDraft.binding(draft);
+              const busy = Boolean(
+                model.tasks.request ||
+                model.files.request ||
+                model.links.request ||
+                Tasks.writingCreation(model.tasks),
+              );
+              const withDestination = (content: ReturnType<typeof h.div>) =>
+                draft
+                  ? h.div(
+                      [h.Class("soup-creation-dialog")],
+                      [
+                        creationDraftView(
+                          draft,
+                          h,
+                          {
+                            workspace: (id) =>
+                              Message.PickedCreationWorkspace({ id }),
+                            project: (value) =>
+                              Message.PickedCreationProject({ value }),
+                            tag: (id) => Message.PickedCreationTag({ id }),
+                            reload: Message.ReviewedCreationDestination(),
+                          },
+                          busy,
+                        ),
+                        content,
+                      ],
+                    )
+                  : content;
               switch (editor) {
                 case "event":
                   return h.submodel({
@@ -4589,32 +4992,93 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     toParentMessage: toCalendarMessage,
                   });
                 case "task":
-                  return h.submodel({
-                    slotId: "task-creation",
-                    view: taskCreateView,
-                    model: model.tasks,
-                    viewInputs: {
-                      initialFocus,
-                      ...taskViewInputs(model),
-                    },
-                    toParentMessage: toTasksMessage,
-                  });
+                  return withDestination(
+                    h.submodel({
+                      slotId: "task-creation",
+                      view: taskCreateView,
+                      model: model.tasks,
+                      viewInputs: {
+                        initialFocus,
+                        blocked,
+                        ...taskViewInputs(model),
+                      },
+                      toParentMessage: toTasksMessage,
+                    }),
+                  );
                 case "document":
-                  return h.submodel({
-                    slotId: "document-creation",
-                    view: documentCreateView,
-                    model: model.files,
-                    viewInputs: initialFocus,
-                    toParentMessage: toFilesMessage,
-                  });
+                  return withDestination(
+                    h.submodel({
+                      slotId: "document-creation",
+                      view: documentCreateView,
+                      model: model.files,
+                      viewInputs: { initialFocus, blocked },
+                      toParentMessage: toFilesMessage,
+                    }),
+                  );
                 case "link":
-                  return h.submodel({
-                    slotId: "link-creation",
-                    view: Links.createView,
-                    model: model.links,
-                    viewInputs: { initialFocus, disabled: model.pending },
-                    toParentMessage: toLinksMessage,
-                  });
+                  return withDestination(
+                    h.submodel({
+                      slotId: "link-creation",
+                      view: Links.createView,
+                      model: model.links,
+                      viewInputs: {
+                        initialFocus,
+                        disabled: model.pending,
+                        blocked,
+                      },
+                      toParentMessage: toLinksMessage,
+                    }),
+                  );
+                case "upload":
+                  return withDestination(
+                    h.form(
+                      [h.OnSubmit(Message.SubmittedCreationUpload())],
+                      [
+                        h.label(
+                          [],
+                          [
+                            "File",
+                            h.input([
+                              h.Id(Files.createUploadInputId),
+                              h.Type("file"),
+                              h.Disabled(blocked || busy),
+                              ...initialFocus,
+                              h.OnChange((value) =>
+                                Message.SelectedCreationFile({
+                                  selected: !!value,
+                                }),
+                              ),
+                            ]),
+                          ],
+                        ),
+                        model.files.error
+                          ? h.p([h.Role("alert")], [model.files.error])
+                          : h.empty,
+                        Dialog.footer(
+                          [
+                            button(
+                              {
+                                variant: "outline",
+                                disabled: busy,
+                                onClick: Message.ClosedCreationUpload(),
+                                children: ["Cancel"],
+                              },
+                              h,
+                            ),
+                            button(
+                              {
+                                type: "submit",
+                                disabled: blocked || busy || !draft?.uploadId,
+                                children: [busy ? "Uploading…" : "Upload file"],
+                              },
+                              h,
+                            ),
+                          ],
+                          h,
+                        ),
+                      ],
+                    ),
+                  );
                 case null:
                   return h.empty;
               }

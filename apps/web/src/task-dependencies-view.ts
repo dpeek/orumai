@@ -135,6 +135,19 @@ const section = (
       title: labels[side].title,
       count: edges ? rows.length : undefined,
       actions: [
+        ...(prerequisites
+          ? [
+              button(
+                {
+                  variant: "ghost",
+                  size: "sm",
+                  onClick: Message.CreatedPrerequisite({ id }),
+                  children: [plusIcon(h, "16"), "New prerequisite"],
+                },
+                h,
+              ),
+            ]
+          : []),
         button(
           {
             variant: "ghost",

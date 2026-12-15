@@ -120,6 +120,7 @@ import {
   verifyReplicaProbe,
 } from "../replica-release-proof.ts";
 import { probeItemFeed } from "./replica-release-probe.ts";
+import { creationRoutes } from "./creation-destination.ts";
 import { linksRoutes } from "./links.ts";
 import { mcpRoutes } from "./mcp.ts";
 import {
@@ -328,6 +329,12 @@ export default {
     if (
       request.headers.has(workspaceIdHeader) &&
       !workspaceSelectionPath.test(path) &&
+      !(
+        request.method === "POST" &&
+        /^\/api\/(?:tasks(?:\/[^/]+\/attachments)?|links|files(?:\/documents)?)$/u.test(
+          path,
+        )
+      ) &&
       !(
         path === itemChangesApi &&
         request.headers.get(itemsFormatHeader) === workspaceItemsFormat
@@ -895,6 +902,7 @@ export default {
               defer(publishChange(accountId, mailboxAccessChanged)),
           ),
           passwordRecoveryRoutes(http, emailTransport !== disabledEmail),
+          creationRoutes(env.DB),
           linksRoutes(http, env.DB, notifyItemChange),
           mailRoutes,
           mailSettingsRoutes(http, env, (accountId) =>

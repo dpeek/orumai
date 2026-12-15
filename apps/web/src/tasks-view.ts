@@ -614,8 +614,12 @@ export const createView = Submodel.defineView(
     model: Model,
     {
       initialFocus,
+      blocked,
       ...viewInputs
-    }: TaskDocumentInputs & { initialFocus: ReadonlyArray<ChildAttribute> },
+    }: TaskDocumentInputs & {
+      initialFocus: ReadonlyArray<ChildAttribute>;
+      blocked: boolean;
+    },
     h: HtmlBuilder<Message>,
   ) => {
     const creation = model.creation;
@@ -623,7 +627,6 @@ export const createView = Submodel.defineView(
     const { draft, saved, upload, validatingScreenshots } = creation;
     const locked = creationFieldsLocked(model);
     const submitting = model.request?.operation._tag === "Create";
-    const loadError = model.index ? null : (model.error?.message ?? null);
     return h.form(
       [
         h.Class("task-create-form"),
@@ -645,18 +648,14 @@ export const createView = Submodel.defineView(
                 message: saved
                   ? upload
                     ? null
-                    : "Task created. Retry the image uploads or finish without the remaining images."
-                  : (creation.error ?? loadError),
+                    : (creation.screenshots.find(({ error }) => error)?.error ??
+                      "Task created. Retry the image uploads or finish without the remaining images.")
+                  : creation.error,
                 severity: "error",
                 announcement: "status",
-                action:
-                  loadError && !model.request ? retryTasksButton(h) : undefined,
               },
               h,
             ),
-            ...(!model.index && !loadError
-              ? [h.p([h.Role("status")], ["Loading tasks and tags…"])]
-              : []),
           ],
         ),
         h.div(
@@ -687,7 +686,7 @@ export const createView = Submodel.defineView(
                     disabled: saved
                       ? upload !== null
                       : model.request !== null ||
-                        !model.index ||
+                        blocked ||
                         !draft.title.trim() ||
                         draft.description.length > taskDescriptionLimit ||
                         validatingScreenshots > 0,
@@ -894,6 +893,10 @@ const taskDocument = (
             "dueOn",
           ] as const
         )
+          .filter(
+            (field) =>
+              !creation || (field !== "tagIds" && field !== "projectId"),
+          )
           .filter(
             (field) =>
               (field !== "priority" && field !== "dueOn") ||

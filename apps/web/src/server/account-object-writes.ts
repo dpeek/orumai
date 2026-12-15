@@ -58,10 +58,12 @@ export const putWorkspaceFileObject = async (
     key,
     bytes,
     mediaType,
+    fingerprint,
   }: {
     key: string;
     bytes: Uint8Array | ArrayBuffer;
     mediaType?: string;
+    fingerprint?: string;
   },
 ) => {
   const reservation = await db
@@ -75,6 +77,7 @@ export const putWorkspaceFileObject = async (
   const put = () =>
     bucket.put(key, bytes, {
       onlyIf: { etagDoesNotMatch: "*" },
+      ...(fingerprint === undefined ? {} : { customMetadata: { fingerprint } }),
       ...(mediaType === undefined
         ? {}
         : { httpMetadata: { contentType: mediaType } }),

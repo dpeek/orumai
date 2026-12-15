@@ -15,6 +15,7 @@ import {
   invalidTokenResponse,
   requireCliScope,
 } from "./cli-tokens.ts";
+import { resolveCreation } from "./creation-destination.ts";
 import { deleteSavedLink, insertSavedLink, listSavedLinks } from "./links.ts";
 import {
   defaultMailboxId,
@@ -130,13 +131,33 @@ const createServer = async (
           openWorldHint: false,
         },
       },
-      ({ url }, { mcpReq: { signal } }) =>
+      ({ url, workspaceId, requestId }, { mcpReq: { signal } }) =>
         run(
-          insertSavedLink(db, ownerId, url, notifyItemChange).pipe(
-            Effect.match({
-              onSuccess: ({ link }) => result({ link }),
-              onFailure: () => toolFailure("Could not save the link."),
-            }),
+          Effect.gen(function* () {
+            const destination = yield* Effect.tryPromise(() =>
+              resolveCreation(
+                db,
+                { accountId: ownerId },
+                { explicit: workspaceId },
+              ),
+            );
+            if ("error" in destination) return toolFailure(destination.error);
+            const { link } = yield* insertSavedLink(
+              db,
+              url,
+              notifyItemChange,
+              destination,
+              requestId,
+            );
+            return result({ link });
+          }).pipe(
+            Effect.catch(() =>
+              Effect.succeed(
+                toolFailure(
+                  "Workspace access or audience changed. Review your destination in Orumai.",
+                ),
+              ),
+            ),
           ),
           { signal },
         ),
