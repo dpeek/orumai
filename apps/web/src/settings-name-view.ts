@@ -23,7 +23,6 @@ export const view = <Parent>(
 ) => {
   const { id, draft, name } = options;
   const value = options.readOnly ? name : (draft?.value ?? name);
-  const team = target._tag === "Team";
   const validation =
     !options.disabled && !options.readOnly && draft
       ? validationMessage(target, value)
@@ -53,7 +52,7 @@ export const view = <Parent>(
       saving,
       attributes: [
         h.Id(id),
-        h.Autocomplete(team ? "off" : "name"),
+        h.Autocomplete(target._tag === "Workspace" ? "off" : "name"),
         h.Value(value),
         h.Disabled(Boolean(options.disabled)),
         h.Readonly(Boolean(options.readOnly)),

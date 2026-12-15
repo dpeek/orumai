@@ -8,11 +8,17 @@ import {
 import {
   acceptTeamInvitationApi,
   teamApi,
-  TeamId,
   teamInvitationsApi,
   teamMembersApi,
   teamsApi,
 } from "../teams-contract.ts";
+import {
+  workspaceApi,
+  WorkspaceId,
+  workspaceInvitationsApi,
+  workspaceMembersApi,
+  workspacesApi,
+} from "../workspaces-contract.ts";
 import { readItemPage } from "./item-sync.ts";
 import {
   invitePilot,
@@ -132,7 +138,7 @@ it("upgrades the roster in place, keeps each Soup private, and accepts previous 
   const initial = initialWorkspaces(db);
   expect(initial.map(({ account_id }) => account_id)).toEqual(accountIds);
   expect(
-    initial.every(({ workspace_id }) => Schema.is(TeamId)(workspace_id)),
+    initial.every(({ workspace_id }) => Schema.is(WorkspaceId)(workspace_id)),
   ).toBe(true);
   expect(new Set(initial.map(({ workspace_id }) => workspace_id)).size).toBe(
     accountIds.length,
@@ -210,6 +216,37 @@ it("upgrades the roster in place, keeps each Soup private, and accepts previous 
     invitation_id: invitation,
     accepted_at: expect.any(Number),
   });
+
+  const canonicalList = await call(workspacesApi, undefined, sessions[0]);
+  expect(await canonicalList.json()).toEqual({
+    initialWorkspace: {
+      id: ownerWorkspace,
+      name: "Renamed workspace",
+      role: "owner",
+    },
+    workspaces: (await list(sessions[0]!)).teams,
+    invitations: [],
+  });
+  const detail = await call(
+    workspaceApi(ownerWorkspace),
+    undefined,
+    sessions[0],
+  );
+  expect(await detail.json()).toMatchObject({
+    id: ownerWorkspace,
+    membershipOpen: false,
+    revision: 1,
+  });
+  expect(
+    (await call(workspaceApi(ownerWorkspace), undefined, sessions[1])).status,
+  ).toBe(404);
+  for (const path of [
+    workspaceMembersApi(ownerWorkspace),
+    workspaceInvitationsApi(ownerWorkspace),
+  ])
+    expect((await call(path, { email: emails[1] }, sessions[0])).status).toBe(
+      403,
+    );
 
   for (const path of [
     teamMembersApi(ownerWorkspace),

@@ -9,29 +9,29 @@ import {
   selfProfilePath,
 } from "./people-contract.ts";
 import {
-  teamApi,
-  TeamDetail,
-  TeamId,
-  TeamName,
-  TeamNameInput,
-  teamNameLimit,
-} from "./teams-contract.ts";
+  workspaceApi,
+  WorkspaceDetail,
+  WorkspaceId,
+  WorkspaceName,
+  WorkspaceNameInput,
+  workspaceNameLimit,
+} from "./workspaces-contract.ts";
 
 const Target = Schema.Union([
   Schema.TaggedStruct("Account", {}),
-  Schema.TaggedStruct("Team", { id: TeamId }),
+  Schema.TaggedStruct("Workspace", { id: WorkspaceId }),
 ]);
 export type Target = typeof Target.Type;
 export const account = { _tag: "Account" } as const;
-export const team = (id: string) => ({ _tag: "Team", id }) as const;
+export const workspace = (id: string) => ({ _tag: "Workspace", id }) as const;
 
 const NameVersion = Schema.Struct({
   name: Schema.String,
-  revision: Schema.Union([PersonId, TeamName.fields.revision]),
+  revision: Schema.Union([PersonId, WorkspaceName.fields.revision]),
 });
 type NameVersion = typeof NameVersion.Type;
 
-const Snapshot = Schema.Union([SelfProfile, TeamName]);
+const Snapshot = Schema.Union([SelfProfile, WorkspaceName]);
 type Snapshot = typeof Snapshot.Type;
 
 const Recovery = Schema.Union([
@@ -101,11 +101,12 @@ const persist = Command.define("PersistSettingsName", {
                 error: [403, 404].includes(response.status) ? removed : failure,
               },
         );
-      const url = target._tag === "Team" ? teamApi(target.id) : selfProfilePath;
+      const url =
+        target._tag === "Workspace" ? workspaceApi(target.id) : selfProfilePath;
       try {
         if (!checking) {
           const response = await fetch(url, {
-            method: target._tag === "Team" ? "PATCH" : "PUT",
+            method: target._tag === "Workspace" ? "PATCH" : "PUT",
             headers: {
               "content-type": "application/json",
               "x-effect-auth-csrf": "1",
@@ -115,8 +116,8 @@ const persist = Command.define("PersistSettingsName", {
           });
           if (response.ok) {
             const snapshot =
-              target._tag === "Team"
-                ? Schema.decodeUnknownSync(TeamName)(await response.json())
+              target._tag === "Workspace"
+                ? Schema.decodeUnknownSync(WorkspaceName)(await response.json())
                 : Schema.decodeUnknownSync(SelfProfile)(await response.json());
             return finish({ _tag: "Saved", snapshot });
           }
@@ -132,7 +133,7 @@ const persist = Command.define("PersistSettingsName", {
               await response.json(),
             ),
           });
-        const detail = Schema.decodeUnknownSync(TeamDetail)(
+        const detail = Schema.decodeUnknownSync(WorkspaceDetail)(
           await response.json(),
         );
         if (detail.role !== "owner")
@@ -149,7 +150,7 @@ const persist = Command.define("PersistSettingsName", {
 
 const validated = (target: Target, value: string) =>
   Schema.decodeUnknownOption(
-    target._tag === "Team" ? TeamNameInput : ProfileName,
+    target._tag === "Workspace" ? WorkspaceNameInput : ProfileName,
   )(value);
 
 export const validationMessage = (target: Target, value: string) => {
@@ -157,8 +158,8 @@ export const validationMessage = (target: Target, value: string) => {
   if (target._tag === "Account")
     return `Use at most ${personNameLimit} characters.`;
   return value.trim() === ""
-    ? "Enter a team name."
-    : `Use at most ${teamNameLimit} characters.`;
+    ? "Enter a workspace name."
+    : `Use at most ${workspaceNameLimit} characters.`;
 };
 
 const sessionEnded = "Your session ended. Retry to save your edit.";

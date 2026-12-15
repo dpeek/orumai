@@ -37,7 +37,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { acceptInvitationPage } from "../account-invitation-contract.ts";
-import { teamRoutes } from "./teams.ts";
+import { workspaceMembershipRoutes } from "./teams.ts";
 import { projectChatQueued } from "../project-chat-contract.ts";
 import { conversationAccounts, chatRoutes } from "./chat.ts";
 import {
@@ -820,7 +820,7 @@ export default {
             accepted: () => emailAccepted,
             limit: (input) => env.ACCOUNT_EMAIL_LIMIT.limit(input),
           }),
-          teamRoutes(http, env.DB),
+          workspaceMembershipRoutes(http, env.DB),
           chatRoutes(
             http,
             env,

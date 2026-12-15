@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import { type Draft, Message, team, update } from "./settings-name.ts";
+import { type Draft, Message, update, workspace } from "./settings-name.ts";
 
-const target = team("be7283a7-c8d9-4934-b24e-069865c61a84");
+const target = workspace("be7283a7-c8d9-4934-b24e-069865c61a84");
 const initial = { name: "Original", revision: 0 };
 const send = (draft: Draft | null, message: Message) =>
   update(draft, message, target, initial);

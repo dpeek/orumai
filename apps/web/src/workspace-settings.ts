@@ -15,44 +15,47 @@ import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
-import { settingsSectionPath, teamSettingsPath } from "./settings-route.ts";
 import {
-  acceptTeamInvitationApi,
-  AddTeamMember,
-  CreateTeam,
-  teamApi,
-  TeamDetail,
-  TeamId,
-  teamInvitationsApi,
-  teamInviteRecipientUnavailable,
-  TeamList,
-  teamMemberApi,
-  teamMembersApi,
-  teamNameLimit,
-  teamsApi,
-} from "./teams-contract.ts";
+  settingsSectionPath,
+  workspaceSettingsPath,
+} from "./settings-route.ts";
+import {
+  acceptWorkspaceInvitationApi,
+  AddWorkspaceMember,
+  CreateWorkspace,
+  workspaceApi,
+  WorkspaceDetail,
+  WorkspaceId,
+  workspaceInvitationsApi,
+  workspaceInviteRecipientUnavailable,
+  WorkspaceList,
+  workspaceMemberApi,
+  workspaceMembersApi,
+  workspaceNameLimit,
+  workspacesApi,
+} from "./workspaces-contract.ts";
 
 const Action = defineMessageUnion({
   Create: { name: Schema.String },
-  Invite: { teamId: TeamId, email: Schema.String },
-  Add: { teamId: TeamId, email: Schema.String },
-  Accept: { invitationId: TeamId },
-  Remove: { teamId: TeamId, accountId: Schema.String },
+  Invite: { workspaceId: WorkspaceId, email: Schema.String },
+  Add: { workspaceId: WorkspaceId, email: Schema.String },
+  Accept: { invitationId: WorkspaceId },
+  Remove: { workspaceId: WorkspaceId, accountId: Schema.String },
 });
 type Action = typeof Action.Type;
 
-const ViewData = Schema.Union([TeamList, TeamDetail]);
-const Resource = Schema.NullOr(TeamId);
-const Member = TeamDetail.fields.members.value;
+const ViewData = Schema.Union([WorkspaceList, WorkspaceDetail]);
+const Resource = Schema.NullOr(WorkspaceId);
+const Member = WorkspaceDetail.fields.members.value;
 const MemberEmailError = Schema.Struct({
   error: Schema.String,
   suggestAccountInvitation: Schema.Boolean,
 });
 
 export const Model = Schema.Struct({
-  teamId: Resource,
+  workspaceId: Resource,
   data: Schema.NullOr(ViewData),
-  request: Schema.NullOr(TeamId),
+  request: Schema.NullOr(WorkspaceId),
   value: Schema.String,
   error: Schema.NullOr(Schema.String),
   memberEmailError: Schema.NullOr(MemberEmailError),
@@ -65,7 +68,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
-  teamId: null,
+  workspaceId: null,
   data: null,
   request: null,
   value: "",
@@ -79,28 +82,28 @@ export const initial: Model = {
 };
 
 export const Message = defineMessageUnion({
-  Requested: { teamId: Resource },
+  Requested: { workspaceId: Resource },
   Left: {},
   Changed: { value: Schema.String },
   Submitted: {},
   SubmittedAdd: {},
-  GotNameMessage: { teamId: TeamId, message: Name.Message },
-  Accepted: { invitationId: TeamId },
+  GotNameMessage: { workspaceId: WorkspaceId, message: Name.Message },
+  Accepted: { invitationId: WorkspaceId },
   RequestedRemove: { accountId: Schema.String },
   ConfirmedRemove: {},
   DismissedRemoveDialog: {},
   ClosedRemoveDialog: {},
-  Loaded: { request: TeamId, data: ViewData },
-  Saved: { request: TeamId, action: Action },
+  Loaded: { request: WorkspaceId, data: ViewData },
+  Saved: { request: WorkspaceId, action: Action },
   Failed: {
-    request: TeamId,
+    request: WorkspaceId,
     error: Schema.String,
     loading: Schema.Boolean,
     accessRemoved: Schema.optionalKey(Schema.Boolean),
   },
-  SignedOut: { request: TeamId },
+  SignedOut: { request: WorkspaceId },
   MemberEmailFailed: {
-    request: TeamId,
+    request: WorkspaceId,
     email: Schema.String,
     ...MemberEmailError.fields,
   },
@@ -112,25 +115,28 @@ type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 
 export const hasUnsavedChanges = (model: Model) =>
   Object.entries(model.names).some(([id, draft]) =>
-    Name.hasUnsavedChanges(draft, Name.team(id)),
+    Name.hasUnsavedChanges(draft, Name.workspace(id)),
   );
 
-const toNameMessage = (teamId: string) => (message: Name.Message) =>
-  Message.GotNameMessage({ teamId, message });
+const toNameMessage = (workspaceId: string) => (message: Name.Message) =>
+  Message.GotNameMessage({ workspaceId, message });
 
 const responseError = Schema.Struct({
   error: Schema.String,
   code: Schema.optionalKey(Schema.String),
 });
-const failed = "Could not connect to Teams. Try again.";
-const load = Command.define("LoadTeams", {
-  args: { request: TeamId, teamId: Resource },
+const failed = "Could not connect to Workspaces. Try again.";
+const load = Command.define("LoadWorkspaces", {
+  args: { request: WorkspaceId, workspaceId: Resource },
   messages: [Message.Loaded, Message.Failed, Message.SignedOut],
-  execute: ({ request, teamId }) =>
+  execute: ({ request, workspaceId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(teamId ? teamApi(teamId) : teamsApi, {
-        signal,
-      });
+      const response = await fetch(
+        workspaceId ? workspaceApi(workspaceId) : workspacesApi,
+        {
+          signal,
+        },
+      );
       if (response.status === 401) return Message.SignedOut({ request });
       const body: unknown = await response.json();
       if (!response.ok)
@@ -140,9 +146,9 @@ const load = Command.define("LoadTeams", {
           accessRemoved: response.status === 403 || response.status === 404,
           error: Schema.decodeUnknownSync(responseError)(body).error,
         });
-      const data = teamId
-        ? Schema.decodeUnknownSync(TeamDetail)(body)
-        : Schema.decodeUnknownSync(TeamList)(body);
+      const data = workspaceId
+        ? Schema.decodeUnknownSync(WorkspaceDetail)(body)
+        : Schema.decodeUnknownSync(WorkspaceList)(body);
       return Message.Loaded({ request, data });
     }).pipe(
       Effect.orElseSucceed(() =>
@@ -151,8 +157,8 @@ const load = Command.define("LoadTeams", {
     ),
 });
 
-const save = Command.define("SaveTeamSettings", {
-  args: { request: TeamId, action: Action },
+const save = Command.define("SaveWorkspaceSettings", {
+  args: { request: WorkspaceId, action: Action },
   messages: [
     Message.Saved,
     Message.Failed,
@@ -166,19 +172,23 @@ const save = Command.define("SaveTeamSettings", {
       const [url, method, body] = Action.match<
         readonly [string, string, object?]
       >(action, {
-        Create: ({ name }) => [teamsApi, "POST", { name }],
-        Invite: ({ teamId, email }) => [
-          teamInvitationsApi(teamId),
+        Create: ({ name }) => [workspacesApi, "POST", { name }],
+        Invite: ({ workspaceId, email }) => [
+          workspaceInvitationsApi(workspaceId),
           "POST",
           { email },
         ],
-        Add: ({ teamId, email }) => [teamMembersApi(teamId), "POST", { email }],
+        Add: ({ workspaceId, email }) => [
+          workspaceMembersApi(workspaceId),
+          "POST",
+          { email },
+        ],
         Accept: ({ invitationId }) => [
-          acceptTeamInvitationApi(invitationId),
+          acceptWorkspaceInvitationApi(invitationId),
           "POST",
         ],
-        Remove: ({ teamId, accountId }) => [
-          teamMemberApi(teamId, accountId),
+        Remove: ({ workspaceId, accountId }) => [
+          workspaceMemberApi(workspaceId, accountId),
           "DELETE",
         ],
       });
@@ -199,8 +209,8 @@ const save = Command.define("SaveTeamSettings", {
       const suggestAccountInvitation =
         action._tag === "Invite" &&
         response.status === 404 &&
-        code === teamInviteRecipientUnavailable;
-      if (action._tag === "Add" || suggestAccountInvitation)
+        code === workspaceInviteRecipientUnavailable;
+      if (action._tag === "Add" || action._tag === "Invite")
         return Message.MemberEmailFailed({
           request,
           email: action.email,
@@ -212,9 +222,9 @@ const save = Command.define("SaveTeamSettings", {
   },
 });
 
-const focusInvite = Command.define("FocusTeamInvite", {
+const focusInvite = Command.define("FocusWorkspaceInvite", {
   messages: [Message.Focused],
-  execute: focus("#team-invite-email", { preventScroll: true }).pipe(
+  execute: focus("#workspace-invite-email", { preventScroll: true }).pipe(
     Effect.ignore,
     Effect.as(Message.Focused()),
   ),
@@ -222,12 +232,12 @@ const focusInvite = Command.define("FocusTeamInvite", {
 
 const reload = (
   model: Model,
-  teamId = model.teamId,
+  workspaceId = model.workspaceId,
 ): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
-    model: { ...model, teamId, request, error: null, refreshNames: false },
-    commands: [load({ request, teamId })],
+    model: { ...model, workspaceId, request, error: null, refreshNames: false },
+    commands: [load({ request, workspaceId })],
   };
 };
 
@@ -252,7 +262,7 @@ const submit = (
 };
 
 const statusFor = {
-  Create: "Team created.",
+  Create: "Workspace created.",
   Invite: "Invitation sent.",
   Add: "Member added.",
   Accept: "Invitation accepted.",
@@ -260,7 +270,7 @@ const statusFor = {
 } satisfies Record<Action["_tag"], string>;
 
 const markAccessRemoved = (model: Model) => {
-  const id = model.teamId;
+  const id = model.workspaceId;
   const draft = id ? model.names[id] : undefined;
   return id && draft
     ? { ...model.names, [id]: Name.accessRemoved(draft) }
@@ -269,11 +279,12 @@ const markAccessRemoved = (model: Model) => {
 
 const editName = (
   model: Model,
-  teamId: string,
+  workspaceId: string,
   message: Name.Message,
 ): Result => {
   const { data } = model;
-  const detail = data && "members" in data && data.id === teamId ? data : null;
+  const detail =
+    data && "members" in data && data.id === workspaceId ? data : null;
   if (
     (message._tag === "Edited" || message._tag === "Blurred") &&
     detail?.role !== "owner"
@@ -282,15 +293,15 @@ const editName = (
 
   const readOnly = detail?.role === "member";
   const { draft, commands, snapshot, signedOut } = Name.update(
-    model.names[teamId] ?? null,
+    model.names[workspaceId] ?? null,
     message,
-    Name.team(teamId),
+    Name.workspace(workspaceId),
     detail,
     readOnly,
   );
   const names = { ...model.names };
-  if (draft) names[teamId] = readOnly ? Name.accessRemoved(draft) : draft;
-  else delete names[teamId];
+  if (draft) names[workspaceId] = readOnly ? Name.accessRemoved(draft) : draft;
+  else delete names[workspaceId];
 
   let next = { ...model, names };
   if (snapshot && typeof snapshot.revision === "number") {
@@ -303,13 +314,20 @@ const editName = (
       };
     else if (
       data &&
-      "teams" in data &&
-      data.teams.some((team) => team.id === teamId)
+      "workspaces" in data &&
+      (data.initialWorkspace?.id === workspaceId ||
+        data.workspaces.some((workspace) => workspace.id === workspaceId))
     ) {
       next.data = {
         ...data,
-        teams: data.teams.map((team) =>
-          team.id === teamId ? { ...team, name: snapshot.name } : team,
+        initialWorkspace:
+          data.initialWorkspace?.id === workspaceId
+            ? { ...data.initialWorkspace, name: snapshot.name }
+            : data.initialWorkspace,
+        workspaces: data.workspaces.map((workspace) =>
+          workspace.id === workspaceId
+            ? { ...workspace, name: snapshot.name }
+            : workspace,
         ),
       };
       if (!next.request) {
@@ -317,7 +335,7 @@ const editName = (
         return {
           model: refreshing.model,
           commands: [
-            ...Command.mapMessages(commands ?? [], toNameMessage(teamId)),
+            ...Command.mapMessages(commands ?? [], toNameMessage(workspaceId)),
             ...(refreshing.commands ?? []),
           ],
         };
@@ -326,7 +344,7 @@ const editName = (
   }
   return {
     model: next,
-    commands: Command.mapMessages(commands ?? [], toNameMessage(teamId)),
+    commands: Command.mapMessages(commands ?? [], toNameMessage(workspaceId)),
     ...(signedOut ? { outMessage: { _tag: "SignedOut" } as const } : {}),
   };
 };
@@ -337,8 +355,8 @@ export const update = (model: Model, message: Message): Result => {
   const detail = model.data && "members" in model.data ? model.data : null;
   return Message.match<Result>(message, {
     Left: () => ({ model: { ...initial, names: model.names } }),
-    Requested: ({ teamId }) =>
-      model.request ? { model } : reload(model, teamId),
+    Requested: ({ workspaceId }) =>
+      model.request ? { model } : reload(model, workspaceId),
     Changed: ({ value }) => ({
       model: {
         ...model,
@@ -350,25 +368,32 @@ export const update = (model: Model, message: Message): Result => {
     }),
     Submitted: () => {
       if (model.request || !model.data || model.removing) return { model };
-      if (detail?.role === "owner")
+      if (detail?.role === "owner" && detail.membershipOpen)
         return submit(
           model,
-          Action.Invite({ teamId: detail.id, email: model.value }),
+          Action.Invite({ workspaceId: detail.id, email: model.value }),
         );
       if (detail) return { model };
-      const value = Schema.decodeUnknownOption(CreateTeam)({
+      const value = Schema.decodeUnknownOption(CreateWorkspace)({
         name: model.value,
       });
       if (Option.isNone(value))
-        return { model: { ...model, error: "Enter a team name." } };
+        return { model: { ...model, error: "Enter a workspace name." } };
       return submit(model, Action.Create(value.value));
     },
     SubmittedAdd: () => {
-      if (model.request || model.removing || detail?.role !== "owner")
+      if (
+        model.request ||
+        model.removing ||
+        detail?.role !== "owner" ||
+        !detail.membershipOpen
+      )
         return { model };
       if (
         Option.isNone(
-          Schema.decodeUnknownOption(AddTeamMember)({ email: model.value }),
+          Schema.decodeUnknownOption(AddWorkspaceMember)({
+            email: model.value,
+          }),
         )
       )
         return {
@@ -385,14 +410,15 @@ export const update = (model: Model, message: Message): Result => {
         };
       return submit(
         model,
-        Action.Add({ teamId: detail.id, email: model.value }),
+        Action.Add({ workspaceId: detail.id, email: model.value }),
       );
     },
-    GotNameMessage: ({ teamId, message }) => editName(model, teamId, message),
+    GotNameMessage: ({ workspaceId, message }) =>
+      editName(model, workspaceId, message),
     Accepted: ({ invitationId }) =>
       model.request ||
       !model.data ||
-      !("teams" in model.data) ||
+      !("workspaces" in model.data) ||
       !model.data.invitations.some(({ id }) => id === invitationId)
         ? { model }
         : submit(model, Action.Accept({ invitationId })),
@@ -423,7 +449,7 @@ export const update = (model: Model, message: Message): Result => {
         : submit(
             model,
             Action.Remove({
-              teamId: detail.id,
+              workspaceId: detail.id,
               accountId: model.removing.accountId,
             }),
           ),
@@ -497,7 +523,7 @@ export const update = (model: Model, message: Message): Result => {
   });
 };
 
-const memberEmailErrorId = "team-member-email-error";
+const memberEmailErrorId = "workspace-member-email-error";
 
 const form = (
   model: Model,
@@ -510,7 +536,7 @@ const form = (
       type: "submit",
       disabled: model.request !== null,
       focusableWhenDisabled: true,
-      children: [membership ? "Send invitation" : "Create team"],
+      children: [membership ? "Send invitation" : "Create workspace"],
     },
     h,
   );
@@ -518,20 +544,20 @@ const form = (
     [
       h.Class(
         membership
-          ? "settings-team-form settings-team-member-form"
-          : "settings-team-form",
+          ? "settings-workspace-form settings-workspace-member-form"
+          : "settings-workspace-form",
       ),
       h.OnSubmit(Message.Submitted()),
     ],
     [
       field(
-        membership ? "Sign-in email" : "Team name",
+        membership ? "Sign-in email" : "Workspace name",
         input(
           [
-            h.Id(membership ? "team-invite-email" : "team-name"),
+            h.Id(membership ? "workspace-invite-email" : "workspace-name"),
             h.Type(membership ? "email" : "text"),
             h.Autocomplete("off"),
-            h.Maxlength(membership ? 320 : teamNameLimit),
+            h.Maxlength(membership ? 320 : workspaceNameLimit),
             h.Required(true),
             h.Readonly(model.request !== null),
             h.Value(model.value),
@@ -546,7 +572,7 @@ const form = (
       ),
       membership
         ? h.div(
-            [h.Class("settings-team-actions")],
+            [h.Class("settings-workspace-actions")],
             [
               submitButton,
               button(
@@ -578,7 +604,7 @@ const form = (
                 membership.canInviteAccounts
                   ? h.a(
                       [h.Href(settingsSectionPath("invitations"))],
-                      ["Open Settings → Invitations"],
+                      ["Open account invitations"],
                     )
                   : undefined,
             },
@@ -589,72 +615,111 @@ const form = (
   );
 };
 
-const teamListView = (
-  data: typeof TeamList.Type,
+const workspaceLink = (
+  { id, name }: (typeof WorkspaceList.Type.workspaces)[number],
+  h: HtmlBuilder<Message>,
+) =>
+  item(
+    {
+      key: id,
+      title: name,
+      href: workspaceSettingsPath(id),
+      variant: "outline",
+    },
+    h,
+  );
+
+const workspaceListView = (
+  data: typeof WorkspaceList.Type,
   model: Model,
   h: HtmlBuilder<Message>,
-) => [
-  h.section(
-    [h.Class("settings-section")],
-    [
-      h.h2([], ["Your teams"]),
-      data.teams.length
-        ? itemGroup(
-            data.teams.map(({ id, name, role }) =>
-              item(
-                {
-                  key: id,
-                  title: name,
-                  href: teamSettingsPath(id),
-                  description: h.span(
-                    [],
-                    [role === "owner" ? "Owner" : "Member"],
-                  ),
-                  variant: "outline",
-                },
-                h,
+) => {
+  const owned = data.workspaces.filter(({ role }) => role === "owner");
+  const joined = data.workspaces.filter(({ role }) => role === "member");
+  return [
+    h.p(
+      [],
+      [
+        "Workspaces currently manage membership only. Your personal data stays private.",
+      ],
+    ),
+    ...(data.initialWorkspace
+      ? [
+          h.section(
+            [h.Class("settings-section")],
+            [
+              h.h2([], ["Initial workspace"]),
+              itemGroup([workspaceLink(data.initialWorkspace, h)], h),
+              h.p(
+                [],
+                [
+                  "Invitations and new members are unavailable for your initial workspace.",
+                ],
               ),
-            ),
-            h,
-          )
-        : h.p([], ["You don’t belong to any teams yet."]),
-      form(model, h),
-    ],
-  ),
-  h.section(
-    [h.Class("settings-section")],
-    [
-      h.h2([], ["Pending invitations"]),
-      data.invitations.length
-        ? itemGroup(
-            data.invitations.map(({ id, name }) =>
-              item(
-                {
-                  key: id,
-                  title: name,
-                  variant: "outline",
-                  action: button(
-                    {
-                      size: "sm",
-                      ariaLabel: `Accept invitation to ${name}`,
-                      disabled: model.request !== null,
-                      onClick: Message.Accepted({ invitationId: id }),
-                      children: ["Accept"],
-                    },
-                    h,
-                  ),
-                },
-                h,
+            ],
+          ),
+        ]
+      : []),
+    h.section(
+      [h.Class("settings-section")],
+      [
+        h.h2([], ["Owned workspaces"]),
+        owned.length
+          ? itemGroup(
+              owned.map((entry) => workspaceLink(entry, h)),
+              h,
+            )
+          : h.p([], ["You haven’t created any other workspaces."]),
+        form(model, h),
+      ],
+    ),
+    h.section(
+      [h.Class("settings-section")],
+      [
+        h.h2([], ["Joined workspaces"]),
+        joined.length
+          ? itemGroup(
+              joined.map((entry) => workspaceLink(entry, h)),
+              h,
+            )
+          : h.p([], ["You haven’t joined any other workspaces."]),
+      ],
+    ),
+    h.section(
+      [h.Class("settings-section")],
+      [
+        h.h2([], ["Pending invitations"]),
+        data.invitations.length
+          ? itemGroup(
+              data.invitations.map(({ id, name }) =>
+                item(
+                  {
+                    key: id,
+                    title: name,
+                    variant: "outline",
+                    action: button(
+                      {
+                        size: "sm",
+                        ariaLabel: `Accept invitation to ${name}`,
+                        disabled: model.request !== null,
+                        onClick: Message.Accepted({ invitationId: id }),
+                        children: ["Accept"],
+                      },
+                      h,
+                    ),
+                  },
+                  h,
+                ),
               ),
-            ),
-            h,
-          )
-        : h.p([], ["You have no pending team invitations."]),
-    ],
-  ),
-];
+              h,
+            )
+          : h.p([], ["You have no pending workspace invitations."]),
+      ],
+    ),
+  ];
+};
 
-const removeDialogId = "remove-team-member";
+const removeDialogId = "remove-workspace-member";
 const removeMemberButtonId = (accountId: string) =>
   `remove-member-${accountId}`;
 
@@ -666,8 +731,8 @@ const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
         ? { triggerId: removeMemberButtonId(model.removing.accountId) }
         : {}),
       open: model.removeDialogOpen,
-      title: "Remove team member?",
-      description: `${model.removing?.email ?? "This member"} will lose their membership in this team.`,
+      title: "Remove workspace member?",
+      description: `${model.removing?.email ?? "This member"} will lose their membership in this workspace.`,
       confirmLabel: "Remove member",
       pendingLabel: "Removing…",
       pending: model.request !== null,
@@ -688,10 +753,10 @@ const nameEditor = (
   h: HtmlBuilder<Message>,
 ) =>
   nameView(
-    Name.team(id),
+    Name.workspace(id),
     {
-      id: "team-rename-name",
-      label: "Team name",
+      id: "workspace-rename-name",
+      label: "Workspace name",
       name,
       draft: model.names[id] ?? null,
       readOnly,
@@ -700,8 +765,8 @@ const nameEditor = (
     toNameMessage(id),
   );
 
-const teamDetailView = (
-  data: typeof TeamDetail.Type,
+const workspaceDetailView = (
+  data: typeof WorkspaceDetail.Type,
   model: Model,
   canInviteAccounts: boolean,
   h: HtmlBuilder<Message>,
@@ -712,15 +777,17 @@ const teamDetailView = (
       h.p(
         [],
         [
-          data.role === "owner"
-            ? "You own this team."
-            : "You’re a member of this team.",
+          !data.membershipOpen
+            ? "This is your initial workspace. Invitations and new members are unavailable."
+            : data.role === "owner"
+              ? "You own this workspace. Membership applies to the roster only. Personal data stays private."
+              : "You’re a member of this workspace. Your personal data stays private.",
         ],
       ),
       nameEditor(model, data.id, data.name, data.role !== "owner", h),
     ],
   ),
-  ...(data.role === "owner"
+  ...(data.role === "owner" && data.membershipOpen
     ? [
         h.section(
           [h.Class("settings-section")],
@@ -806,13 +873,18 @@ export const view = Submodel.defineView<
   { canInviteAccounts: boolean }
 >((model, { canInviteAccounts }, h) =>
   h.div(
-    [h.Class("settings-teams")],
+    [h.Class("settings-workspaces")],
     [
-      ...(model.teamId
+      ...(model.workspaceId
         ? [
             h.div(
               [],
-              [h.a([h.Href(settingsSectionPath("teams"))], ["All teams"])],
+              [
+                h.a(
+                  [h.Href(settingsSectionPath("workspaces"))],
+                  ["All workspaces"],
+                ),
+              ],
             ),
           ]
         : []),
@@ -829,7 +901,9 @@ export const view = Submodel.defineView<
             ? button(
                 {
                   variant: "outline",
-                  onClick: Message.Requested({ teamId: model.teamId }),
+                  onClick: Message.Requested({
+                    workspaceId: model.workspaceId,
+                  }),
                   children: ["Try again"],
                 },
                 h,
@@ -839,22 +913,22 @@ export const view = Submodel.defineView<
         h,
       ),
       ...(model.data
-        ? "teams" in model.data
-          ? teamListView(model.data, model, h)
-          : teamDetailView(model.data, model, canInviteAccounts, h)
+        ? "workspaces" in model.data
+          ? workspaceListView(model.data, model, h)
+          : workspaceDetailView(model.data, model, canInviteAccounts, h)
         : model.request
           ? [
               h.div(
                 [h.Class("settings-loading")],
-                [spinner("Loading teams", h)],
+                [spinner("Loading workspaces", h)],
               ),
             ]
-          : model.teamId && model.names[model.teamId]
+          : model.workspaceId && model.names[model.workspaceId]
             ? [
                 nameEditor(
                   model,
-                  model.teamId,
-                  model.names[model.teamId]?.value ?? "",
+                  model.workspaceId,
+                  model.names[model.workspaceId]?.value ?? "",
                   true,
                   h,
                 ),

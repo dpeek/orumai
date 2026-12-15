@@ -2336,7 +2336,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 .settings-tag-form,
-.settings-team-form,
+.settings-workspace-form,
 .settings-invitation-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2344,11 +2344,11 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   gap: 0.5rem;
 }
 
-.settings-team-form > [data-slot="alert"] {
+.settings-workspace-form > [data-slot="alert"] {
   grid-column: 1 / -1;
 }
 
-.settings-team-actions,
+.settings-workspace-actions,
 .settings-name-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2356,7 +2356,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 @media (max-width: 40rem) {
-  .settings-team-member-form {
+  .settings-workspace-member-form {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -2980,7 +2980,7 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   margin: 0.5rem 0.75rem;
 }
 
-.settings-teams {
+.settings-workspaces {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;

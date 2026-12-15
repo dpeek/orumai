@@ -137,10 +137,14 @@ import {
   settingsNavigation,
   settingsSectionLabel,
 } from "./settings-navigation.ts";
-import { isLegacyAdminPath, settingsSectionPath } from "./settings-route.ts";
+import {
+  isLegacyAdminPath,
+  legacyWorkspaceRedirect,
+  settingsSectionPath,
+} from "./settings-route.ts";
 import * as TagSettings from "./tag-settings.ts";
 import * as Name from "./settings-name.ts";
-import * as TeamSettings from "./team-settings.ts";
+import * as WorkspaceSettings from "./workspace-settings.ts";
 import * as Files from "./files.ts";
 import {
   FileIndex,
@@ -244,12 +248,12 @@ const Model = Schema.Struct({
   userSettings: UserSettings.Model,
   settingsSheet: Dialog.Model,
   tagSettings: TagSettings.Model,
-  teamSettings: TeamSettings.Model,
+  workspaceSettings: WorkspaceSettings.Model,
   pausedNames: Schema.NullOr(
     Schema.Struct({
       accountId: Account.fields.id,
       profile: Schema.NullOr(Name.Draft),
-      teams: TeamSettings.Model.fields.names,
+      workspaces: WorkspaceSettings.Model.fields.names,
     }),
   ),
   pushSettings: PushSettings.Model,
@@ -400,7 +404,7 @@ const Message = defineMessageUnion({
   ConfirmedReload: {},
   GotConnectedClientsMessage: { message: ConnectedClients.Message },
   GotTagSettingsMessage: { message: TagSettings.Message },
-  GotTeamSettingsMessage: { message: TeamSettings.Message },
+  GotWorkspaceSettingsMessage: { message: WorkspaceSettings.Message },
   RequestFailed: { error: Schema.String },
 });
 type Message = typeof Message.Type;
@@ -490,14 +494,15 @@ const foldMailSettings = Update.foldChild({
   toParentMessage: toMailSettingsMessage,
 });
 
-const toTeamSettingsMessage = (message: typeof TeamSettings.Message.Type) =>
-  Message.GotTeamSettingsMessage({ message });
-const foldTeamSettings = Update.foldChild({
-  update: TeamSettings.update,
+const toWorkspaceSettingsMessage = (
+  message: typeof WorkspaceSettings.Message.Type,
+) => Message.GotWorkspaceSettingsMessage({ message });
+const foldWorkspaceSettings = Update.foldChild({
+  update: WorkspaceSettings.update,
   read: (model: Model) =>
-    model.account ? Option.some(model.teamSettings) : Option.none(),
-  write: (model, teamSettings) => ({ ...model, teamSettings }),
-  toParentMessage: toTeamSettingsMessage,
+    model.account ? Option.some(model.workspaceSettings) : Option.none(),
+  write: (model, workspaceSettings) => ({ ...model, workspaceSettings }),
+  toParentMessage: toWorkspaceSettingsMessage,
   foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
 });
 
@@ -648,7 +653,7 @@ const ReloadApp = Command.define("ReloadApp", {
 const hasUnsavedNames = (model: Model) =>
   model.pausedNames !== null ||
   People.hasUnsavedName(model.people) ||
-  TeamSettings.hasUnsavedChanges(model.teamSettings);
+  WorkspaceSettings.hasUnsavedChanges(model.workspaceSettings);
 
 const warnBeforeReload = (event: BeforeUnloadEvent) => {
   event.preventDefault();
@@ -2112,11 +2117,28 @@ const loadPage = (
       return foldPushSettings(model, PushSettings.Message.Requested());
     case "clients":
       return foldConnectedClients(model, ConnectedClients.Message.Requested());
-    case "teams":
-      return foldTeamSettings(
-        model,
-        TeamSettings.Message.Requested({ teamId: model.settingsTeamId }),
-      );
+    case "workspaces": {
+      const { pathname, search, hash } = window.location;
+      const redirect = legacyWorkspaceRedirect(pathname);
+      return Update.combine<Model, Message>(model, [
+        (next) =>
+          redirect
+            ? {
+                model: next,
+                commands: [
+                  Navigate({ href: redirect + search + hash, mode: "replace" }),
+                ],
+              }
+            : { model: next },
+        (next) =>
+          foldWorkspaceSettings(
+            next,
+            WorkspaceSettings.Message.Requested({
+              workspaceId: next.settingsWorkspaceId,
+            }),
+          ),
+      ]);
+    }
     case "tags":
       return foldTagSettings(model, TagSettings.Message.Requested());
     case "invitations":
@@ -2163,7 +2185,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     userSettings: UserSettings.initial,
     settingsSheet: Dialog.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
-    teamSettings: TeamSettings.initial,
+    workspaceSettings: WorkspaceSettings.initial,
     pausedNames: null,
     pushSettings: PushSettings.initial,
     mailSettings: MailSettings.initial,
@@ -2279,6 +2301,7 @@ const update = (
         };
       if (sameWorkspaceRoute(route, model))
         return isLegacyAdminPath(url.pathname) ||
+          legacyWorkspaceRedirect(url.pathname) ||
           (model.page === "mail" &&
             !model.inbox.list &&
             !model.inbox.listRequest)
@@ -2314,8 +2337,8 @@ const update = (
             ? foldPeople(next, People.Message.LeftSelfEditor())
             : { model: next },
         (next) =>
-          next.settingsSection === "teams"
-            ? foldTeamSettings(next, TeamSettings.Message.Left())
+          next.settingsSection === "workspaces"
+            ? foldWorkspaceSettings(next, WorkspaceSettings.Message.Left())
             : { model: next },
         (next) =>
           next.settingsSection === "users" && route.settingsSection !== "users"
@@ -2460,7 +2483,7 @@ const update = (
       if (!model.account && !model.calendar.offlineAccount) return { model };
       markBrowserSessionChanged();
       const reset = update(model, Message.LoadedAccount({ account: null }));
-      const { account, people, teamSettings } = model;
+      const { account, people, workspaceSettings } = model;
       const draft = people.selfEditor.draft;
       const pausedNames =
         account && hasUnsavedNames(model)
@@ -2470,10 +2493,10 @@ const update = (
                 draft && People.hasUnsavedName(people)
                   ? Name.pauseForSignIn(draft)
                   : null,
-              teams: Object.fromEntries(
-                Object.entries(teamSettings.names)
+              workspaces: Object.fromEntries(
+                Object.entries(workspaceSettings.names)
                   .filter(([id, draft]) =>
-                    Name.hasUnsavedChanges(draft, Name.team(id)),
+                    Name.hasUnsavedChanges(draft, Name.workspace(id)),
                   )
                   .map(([id, draft]) => [id, Name.pauseForSignIn(draft)]),
               ),
@@ -2510,11 +2533,14 @@ const update = (
             ? UserSettings.init()
             : UserSettings.initial,
         settingsSection: model.settingsSection,
-        settingsTeamId: model.settingsTeamId,
+        settingsWorkspaceId: model.settingsWorkspaceId,
         settingsUserId: model.settingsUserId,
         settingsSheet: Dialog.init({ id: settingsSheetId }),
         tagSettings: TagSettings.initial,
-        teamSettings: { ...TeamSettings.initial, names: restored?.teams ?? {} },
+        workspaceSettings: {
+          ...WorkspaceSettings.initial,
+          names: restored?.workspaces ?? {},
+        },
         pausedNames: null,
         pushSettings: PushSettings.initial,
         mailSettings: MailSettings.initial,
@@ -3404,7 +3430,8 @@ const update = (
     GotConnectedClientsMessage: ({ message }) =>
       foldConnectedClients(model, message),
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
-    GotTeamSettingsMessage: ({ message }) => foldTeamSettings(model, message),
+    GotWorkspaceSettingsMessage: ({ message }) =>
+      foldWorkspaceSettings(model, message),
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
@@ -3513,15 +3540,15 @@ const settingsView = (
         toParentMessage: toConnectedClientsMessage,
       }),
     ],
-    teams: () => [
+    workspaces: () => [
       h.submodel({
-        slotId: "team-settings",
-        view: TeamSettings.view,
-        model: model.teamSettings,
+        slotId: "workspace-settings",
+        view: WorkspaceSettings.view,
+        model: model.workspaceSettings,
         viewInputs: {
           canInviteAccounts: canAccessSettings("invitations", owner),
         },
-        toParentMessage: toTeamSettingsMessage,
+        toParentMessage: toWorkspaceSettingsMessage,
       }),
     ],
     tags: () => [

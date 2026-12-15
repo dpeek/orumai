@@ -12,11 +12,11 @@ import { searchPath } from "./search-contract.ts";
 import {
   SettingsSection,
   settingsSectionFor,
-  settingsTeamFor,
+  settingsWorkspaceFor,
   settingsUserFor,
 } from "./settings-route.ts";
 import { TaskRoute, taskRouteFor } from "./tasks-contract.ts";
-import { TeamId } from "./teams-contract.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Page = Schema.Literals([
   "search",
@@ -44,7 +44,7 @@ export const WorkspaceRoute = Schema.Struct({
   ),
   homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
-  settingsTeamId: Schema.NullOr(TeamId),
+  settingsWorkspaceId: Schema.NullOr(WorkspaceId),
   settingsUserId: Schema.NullOr(Schema.String),
   mailRoute: Schema.NullOr(MailRoute),
   chatRoute: Schema.NullOr(Schema.Struct({ id: ChatSelection })),
@@ -63,7 +63,7 @@ export const homeRoute: WorkspaceRoute = {
   savedRoute: null,
   homeSelection: null,
   settingsSection: null,
-  settingsTeamId: null,
+  settingsWorkspaceId: null,
   settingsUserId: null,
   mailRoute: null,
   chatRoute: null,
@@ -95,7 +95,7 @@ export const workspaceRouteFor = (
       ...homeRoute,
       page: "settings",
       settingsSection,
-      settingsTeamId: settingsTeamFor(pathname),
+      settingsWorkspaceId: settingsWorkspaceFor(pathname),
       settingsUserId: settingsUserFor(pathname),
     };
   const path = pathname.replace(/\/$/u, "");

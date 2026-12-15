@@ -33,6 +33,13 @@ import {
   teamsApi,
 } from "../teams-contract.ts";
 import {
+  acceptWorkspaceInvitationApi,
+  workspaceApi,
+  workspaceInvitationsApi,
+  WorkspaceList,
+  workspacesApi,
+} from "../workspaces-contract.ts";
+import {
   workspaceEventsPath,
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
@@ -154,7 +161,7 @@ it("lets only the team owner add an active account and atomically activates pend
   expect(messages).toHaveLength(1);
 }, 15_000);
 
-it("lets a regular team owner rename a team without changing its memberships or invitations", async () => {
+it("lets a regular workspace owner rename a workspace without changing its memberships or invitations", async () => {
   using sqlite = new Database(":memory:");
   const { call, request, signIn, cookies, origin } = await setupWorker(sqlite);
   const admin = cookies(await signIn(password));
@@ -177,21 +184,21 @@ it("lets a regular team owner rename a team without changing its memberships or 
   const owner = await regularAccount("team-owner@example.net");
   const member = await regularAccount("team-member@example.net");
   const invitee = await regularAccount("team-invitee@example.net");
-  const list = async (session: string): Promise<typeof TeamList.Type> => {
-    const response = await call(teamsApi, undefined, session);
+  const list = async (session: string): Promise<typeof WorkspaceList.Type> => {
+    const response = await call(workspacesApi, undefined, session);
     expect(response.status).toBe(200);
     return response.json();
   };
   expect(
-    (await call(teamsApi, { name: "Original" }, owner.session)).status,
+    (await call(workspacesApi, { name: "Original" }, owner.session)).status,
   ).toBe(201);
-  const [team] = (await list(owner.session)).teams;
-  expect(team).toMatchObject({ name: "Original", role: "owner" });
-  const path = teamApi(team!.id);
+  const [workspace] = (await list(owner.session)).workspaces;
+  expect(workspace).toMatchObject({ name: "Original", role: "owner" });
+  const path = workspaceApi(workspace!.id);
   const invite = (email: string) =>
-    call(teamInvitationsApi(team!.id), { email }, owner.session);
+    call(workspaceInvitationsApi(workspace!.id), { email }, owner.session);
   const accept = (id: string, session: string) =>
-    call(acceptTeamInvitationApi(id), {}, session);
+    call(acceptWorkspaceInvitationApi(id), {}, session);
 
   expect((await invite(member.email)).status).toBe(201);
   const [memberInvitation] = (await list(member.session)).invitations;
@@ -226,7 +233,7 @@ it("lets a regular team owner rename a team without changing its memberships or 
   const denied = await rename("Forbidden", member.session);
   expect(denied.status).toBe(403);
   expect(await denied.json()).toEqual({
-    error: "Only the team owner can rename this team.",
+    error: "Only the workspace owner can rename this workspace.",
   });
   expect(
     (await rename("Cross-origin", owner.session, "https://other.example"))
@@ -235,28 +242,31 @@ it("lets a regular team owner rename a team without changing its memberships or 
   for (const name of ["", "  ", "x".repeat(101)]) {
     const response = await rename(name, owner.session);
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: "Enter a team name." });
+    expect(await response.json()).toEqual({ error: "Enter a workspace name." });
   }
-  expect((await list(owner.session)).teams).toEqual([team]);
+  expect((await list(owner.session)).workspaces).toEqual([workspace]);
 
-  const response = await rename("  Renamed team  ", owner.session);
+  const response = await rename("  Renamed workspace  ", owner.session);
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ name: "Renamed team", revision: 1 });
+  expect(await response.json()).toEqual({
+    name: "Renamed workspace",
+    revision: 1,
+  });
   expect((await rename("Stale name", owner.session)).status).toBe(409);
   expect((await rename("Original", owner.session, origin, 1)).status).toBe(200);
   expect((await rename("Stale after reverting", owner.session)).status).toBe(
     409,
   );
-  expect((await rename("Renamed team", owner.session, origin, 2)).status).toBe(
-    200,
-  );
-  const renamedTeam = { ...team, name: "Renamed team" };
-  const renamedMembership = { ...renamedTeam, role: "member" };
-  expect((await list(owner.session)).teams).toEqual([renamedTeam]);
+  expect(
+    (await rename("Renamed workspace", owner.session, origin, 2)).status,
+  ).toBe(200);
+  const renamedWorkspace = { ...workspace, name: "Renamed workspace" };
+  const renamedMembership = { ...renamedWorkspace, role: "member" };
+  expect((await list(owner.session)).workspaces).toEqual([renamedWorkspace]);
   expect(
     await (await call(path, undefined, owner.session)).json(),
   ).toMatchObject({
-    ...renamedTeam,
+    ...renamedWorkspace,
     revision: 3,
     members: [
       { email: owner.email, role: "owner" },
@@ -264,19 +274,32 @@ it("lets a regular team owner rename a team without changing its memberships or 
     ],
     invitations: [{ id: pendingInvitation!.id, email: invitee.email }],
   });
-  expect((await list(member.session)).teams).toEqual([renamedMembership]);
+  expect((await list(member.session)).workspaces).toEqual([renamedMembership]);
   expect(
     await (await call(path, undefined, member.session)).json(),
   ).toMatchObject(renamedMembership);
   expect((await list(invitee.session)).invitations).toEqual([
-    { id: pendingInvitation!.id, name: renamedTeam.name },
+    { id: pendingInvitation!.id, name: renamedWorkspace.name },
   ]);
+  expect((await accept(pendingInvitation!.id, member.session)).status).toBe(
+    404,
+  );
   expect((await accept(pendingInvitation!.id, invitee.session)).status).toBe(
     204,
   );
-  expect(await list(invitee.session)).toEqual({
-    teams: [renamedMembership],
+  expect(await list(invitee.session)).toMatchObject({
+    workspaces: [renamedMembership],
     invitations: [],
+  });
+  const legacyDetail = await call(
+    teamApi(workspace!.id),
+    undefined,
+    owner.session,
+  );
+  const canonicalDetail = await call(path, undefined, owner.session);
+  expect(await canonicalDetail.json()).toEqual({
+    ...(await legacyDetail.json()),
+    membershipOpen: true,
   });
 }, 15_000);
 

@@ -1,6 +1,6 @@
 import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
-import { TeamId } from "./teams-contract.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const settingsPath = `${workspacePath}/settings`;
 export const isLegacyAdminPath = (pathname: string) =>
@@ -9,7 +9,7 @@ export const SettingsSection = Schema.Literals([
   "account",
   "notifications",
   "clients",
-  "teams",
+  "workspaces",
   "tags",
   "mail",
   "users",
@@ -20,8 +20,23 @@ export type SettingsSection = typeof SettingsSection.Type;
 export const settingsSectionPath = (section: SettingsSection) =>
   section === "account" ? settingsPath : `${settingsPath}/${section}`;
 
-export const teamSettingsPath = (id: string) =>
-  `${settingsSectionPath("teams")}/${id}`;
+export const workspaceSettingsPath = (id: string) =>
+  `${settingsSectionPath("workspaces")}/${id}`;
+
+const legacyTeamsPath = `${settingsPath}/teams`;
+
+const workspaceIdFor = (path: string, prefix: string) => {
+  if (!path.startsWith(prefix)) return null;
+  const id = path.slice(prefix.length);
+  return Schema.is(WorkspaceId)(id) ? id : null;
+};
+
+export const legacyWorkspaceRedirect = (pathname: string) => {
+  const path = pathname.replace(/\/$/u, "");
+  if (path === legacyTeamsPath) return settingsSectionPath("workspaces");
+  const id = workspaceIdFor(path, `${legacyTeamsPath}/`);
+  return id ? workspaceSettingsPath(id) : null;
+};
 
 export const userSettingsPath = (id: string) =>
   `${settingsSectionPath("users")}/${encodeURIComponent(id)}`;
@@ -38,17 +53,17 @@ export const settingsUserFor = (pathname: string) => {
   }
 };
 
-export const settingsTeamFor = (pathname: string) => {
-  const prefix = teamSettingsPath("");
-  if (!pathname.startsWith(prefix)) return null;
-  const id = pathname.slice(prefix.length).replace(/\/$/u, "");
-  return Schema.is(TeamId)(id) ? id : null;
-};
+export const settingsWorkspaceFor = (pathname: string) =>
+  workspaceIdFor(
+    (legacyWorkspaceRedirect(pathname) ?? pathname).replace(/\/$/u, ""),
+    workspaceSettingsPath(""),
+  );
 
 export const settingsSectionFor = (pathname: string) => {
-  if (settingsTeamFor(pathname)) return "teams";
+  if (settingsWorkspaceFor(pathname)) return "workspaces";
   if (settingsUserFor(pathname) || isLegacyAdminPath(pathname)) return "users";
-  const path = pathname.replace(/\/$/u, "");
+  const path =
+    legacyWorkspaceRedirect(pathname) ?? pathname.replace(/\/$/u, "");
   return (
     SettingsSection.literals.find(
       (section) => path === settingsSectionPath(section),

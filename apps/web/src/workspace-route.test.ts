@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { mailMessageLink } from "./inbox-contract.ts";
-import { userSettingsPath } from "./settings-route.ts";
+import { legacyWorkspaceRedirect, userSettingsPath } from "./settings-route.ts";
 import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
 
 const item = "522f353b-1de7-4595-8b40-11a8d7f66230";
@@ -51,10 +51,10 @@ it("parses canonical workspace direct links with feature selections", () => {
     section: "person",
   });
   expect(route("/app/mail").mailRoute).toEqual({ folder: "inbox", id: null });
-  expect(route(`/app/settings/teams/${item}/`)).toMatchObject({
+  expect(route(`/app/settings/workspaces/${item}/`)).toMatchObject({
     page: "settings",
-    settingsSection: "teams",
-    settingsTeamId: item,
+    settingsSection: "workspaces",
+    settingsWorkspaceId: item,
   });
   expect(route("/app/settings/clients")).toMatchObject({
     page: "settings",
@@ -132,8 +132,11 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
       mailMessageLink(received).replace("#message", ""),
     ],
     ["/app/settings", "/app/settings/clients"],
-    ["/app/settings/teams", `/app/settings/teams/${item}`],
-    [`/app/settings/teams/${item}`, `/app/settings/teams/${otherItem}`],
+    ["/app/settings/workspaces", `/app/settings/workspaces/${item}`],
+    [
+      `/app/settings/workspaces/${item}`,
+      `/app/settings/workspaces/${otherItem}`,
+    ],
     ["/app/settings/users", userSettingsPath("owner")],
     [userSettingsPath("owner"), userSettingsPath(item)],
   ] as const) {
@@ -192,5 +195,15 @@ it("opens tag and link details with strict, distinct item routes", () => {
   for (const slug of ["links", "tags"]) {
     expect(routeFor(`/app/${slug}/invalid`)).toBeNull();
     expect(routeFor(`/app/${slug}/${item}/extra`)).toBeNull();
+  }
+});
+
+it("redirects legacy Teams list and detail bookmarks to the same Settings selection", () => {
+  for (const suffix of ["/", `/${item}/`]) {
+    const legacy = `/app/settings/teams${suffix}`;
+    const canonical = `/app/settings/workspaces${suffix.slice(0, -1)}`;
+    expect(legacyWorkspaceRedirect(legacy)).toBe(canonical);
+    expect(legacyWorkspaceRedirect(canonical)).toBeNull();
+    expect(sameWorkspaceRoute(route(legacy), route(canonical))).toBe(true);
   }
 });
