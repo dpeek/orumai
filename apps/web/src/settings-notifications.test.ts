@@ -17,7 +17,6 @@ vi.mock("@orumai/ui", async () => {
       ...itemActionMenu,
       create: () => ({ update: itemActionMenu.createUpdate() }),
     },
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 import { Dialog, ItemActionMenu } from "@orumai/ui";
@@ -137,7 +136,7 @@ it("keeps contact validation/save failures beside the visible editor with no toa
   expect(failed.model.directory.editError).toBe("Enter a valid email address.");
   expect(failed.model.directory.edit).toEqual(person);
   expect(failed.model.directory.editRequest).toBeNull();
-  expect(applyOutcome(failed.outMessage).model.toast.entries).toEqual([]);
+  expect(applyOutcome(failed.outMessage).entries).toEqual([]);
 });
 
 it.each(["other-contact", "other-page"])(
@@ -159,12 +158,12 @@ it.each(["other-contact", "other-page"])(
     );
     expect(failed.model.directory.editError).toBeNull();
     expect(failed.model.directory.editTarget).toBeNull();
-    const toast = applyOutcome(failed.outMessage).model.toast.entries[0]!;
-    expect(toast.payload).toMatchObject({
+    const toast = applyOutcome(failed.outMessage).entries[0]!;
+    expect(toast.notification).toMatchObject({
       variant: "Error",
       description: "Alex",
     });
-    expect(toast.payload.title).toContain("Reopen it in Contacts");
+    expect(toast.notification.title).toContain("Reopen it in Contacts");
     expect(
       People.update(
         failed.model,
@@ -202,7 +201,7 @@ it("keeps profile dialog errors inline even outside Contacts and prevents closin
     error: "Could not save the profile.",
     saveRequest: null,
   });
-  expect(applyOutcome(failed.outMessage).model.toast.entries).toEqual([]);
+  expect(applyOutcome(failed.outMessage).entries).toEqual([]);
   const closed = People.update(failed.model, requestClose);
   expect(closed.model.dialog.isOpen).toBe(false);
   expect(closed.model.error).toBeNull();
@@ -216,7 +215,7 @@ it("silently clears an earlier hidden contact error after retry, rejects mismatc
     People.Message.Failed({ request, error: "Could not save." }),
     false,
   );
-  const queue = applyOutcome(failed.outMessage).model;
+  const queue = applyOutcome(failed.outMessage);
   const retry = People.update(failed.model, People.Message.SubmittedEdit());
   const savedMessage = People.Message.Saved({
     request: retry.model.directory.editRequest!,
@@ -226,11 +225,8 @@ it("silently clears an earlier hidden contact error after retry, rejects mismatc
   expect(
     saved.model.directory.records?.find((item) => item.id === person.id)?.name,
   ).toBe("Alex updated");
-  expect(applyOutcome(saved.outMessage).model.toast.entries).toEqual([]);
-  expect(
-    applyOutcome(saved.outMessage, queue).model.toast.entries[0]?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
+  expect(applyOutcome(saved.outMessage).entries).toEqual([]);
+  expect(applyOutcome(saved.outMessage, queue).entries).toEqual([]);
   expect(
     People.update(
       retry.model,
@@ -251,10 +247,7 @@ it("silently clears an earlier hidden contact error after retry, rejects mismatc
       error: "Invalid address.",
     }),
   );
-  expect(
-    applyOutcome(inline.outMessage, queue).model.toast.entries[0]?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
+  expect(applyOutcome(inline.outMessage, queue).entries).toEqual([]);
 });
 
 it.each([true, false])(
@@ -269,10 +262,10 @@ it.each([true, false])(
     expect(failed.model.connections).toEqual(clients().connections);
     expect(failed.model.error).toBe(visible ? message.error : "");
     expect(failed.model.request).toBeNull();
-    const queue = applyOutcome(failed.outMessage).model;
-    if (visible) expect(queue.toast.entries).toEqual([]);
+    const queue = applyOutcome(failed.outMessage);
+    if (visible) expect(queue.entries).toEqual([]);
     else
-      expect(queue.toast.entries[0]?.payload).toMatchObject({
+      expect(queue.entries[0]?.notification).toMatchObject({
         variant: "Error",
         description: "Work laptop",
       });
@@ -292,7 +285,7 @@ it("silently clears revocation errors after success and only removes the matchin
     }),
     false,
   );
-  const queue = applyOutcome(failed.outMessage).model;
+  const queue = applyOutcome(failed.outMessage);
   const retry = Clients.update(
     failed.model,
     Clients.Message.RequestedRevocation(connection),
@@ -309,19 +302,13 @@ it("silently clears revocation errors after success and only removes the matchin
     Clients.Message.Revoked({ ...connection, request }),
   );
   expect(revoked.model.connections).toEqual([{ ...connection, type: "MCP" }]);
-  expect(applyOutcome(revoked.outMessage).model.toast.entries).toEqual([]);
-  expect(
-    applyOutcome(revoked.outMessage, queue).model.toast.entries[0]?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
+  expect(applyOutcome(revoked.outMessage).entries).toEqual([]);
+  expect(applyOutcome(revoked.outMessage, queue).entries).toEqual([]);
   const inline = Clients.update(
     retry.model,
     Clients.Message.Failed({ request, error: "Still failed." }),
   );
-  expect(
-    applyOutcome(inline.outMessage, queue).model.toast.entries[0]?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
+  expect(applyOutcome(inline.outMessage, queue).entries).toEqual([]);
 });
 
 it("ignores stale client completions and session expiry after reset or a newer request", () => {

@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
+import { defaultToastLimit, toastTimeout } from "@orumai/ui/toast-entry";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
   const state =
@@ -11,10 +12,8 @@ vi.mock("@orumai/ui", async () => {
       ...state,
       create: () => ({ update: state.createUpdate() }),
     },
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
-import * as Toast from "../../../packages/ui/src/toast-state.ts";
 import * as Notifications from "./notifications.ts";
 import * as Links from "./links.ts";
 
@@ -112,9 +111,9 @@ it("retains a link on delete failure and only removes the matching target", () =
     }),
   );
   expect(Links.linksFor(failed.model, null)).toEqual([link]);
-  expect(
-    applyOutcome(failed.outMessage).model.toast.entries[0]?.payload.variant,
-  ).toBe("Error");
+  expect(applyOutcome(failed.outMessage).entries[0]?.notification.variant).toBe(
+    "Error",
+  );
   const retried = Links.update(
     failed.model,
     Links.Message.RequestedDeletion({ id: link.id }),
@@ -128,14 +127,12 @@ it("retains a link on delete failure and only removes the matching target", () =
     }),
   );
   expect(Links.linksFor(deleted.model, null)).toEqual([]);
-  expect(applyOutcome(deleted.outMessage).model.toast.entries).toEqual([]);
+  expect(applyOutcome(deleted.outMessage).entries).toEqual([]);
   const cleared = applyOutcome(
     deleted.outMessage,
-    applyOutcome(failed.outMessage).model,
+    applyOutcome(failed.outMessage),
   );
-  expect(cleared.model.toast.entries[0]?.animation.transitionState).toBe(
-    "LeaveStart",
-  );
+  expect(cleared.entries).toEqual([]);
 });
 
 it("ignores stale successes, failures, loads, and expired sessions", () => {
@@ -177,58 +174,77 @@ it("does not start duplicate mutations while a request is running", () => {
   }
 });
 
-it("coalesces repeated notifications and safely replaces a leaving entry", () => {
-  const event = {
-    key: "links-save",
-    variant: "Error" as const,
-    title: "Could not save.",
-  };
-  let model = Notifications.show(Notifications.init(), event).model;
-  const id = model.toast.entries[0]!.id;
-  model = Notifications.show(model, event).model;
-  expect(model.toast.entries).toHaveLength(1);
-  model = Notifications.update(
-    model,
-    Notifications.wrap(model.generation)(
-      Toast.Message.Dismissed({ entryId: id }),
-    ),
-  ).model;
-  model = Notifications.show(model, event).model;
-  expect(model.keys[event.key]).not.toBe(id);
-  expect(model.toast.entries).toHaveLength(2);
+const error = {
+  key: "links-delete",
+  variant: "Error" as const,
+  title: "Could not delete.",
+};
+const undo = {
+  key: "deleted",
+  variant: "Success" as const,
+  title: "Email deleted.",
+  action: Notifications.Action.RestoreMail({
+    id: "0-8199999999990-00000000-0000-4000-8000-000000000000.eml",
+  }),
+};
+
+it("coalesces repeated notifications, refreshing the timer and replacing the entire payload", () => {
+  const first = Notifications.show(Notifications.init(), {
+    ...undo,
+    description: "Original message",
+    durationMs: 10_000,
+  });
+  const [original] = Notifications.toastEntries(first);
+  const model = Notifications.show(first, { ...error, key: undo.key });
+  const entries = Notifications.toastEntries(model);
+  expect(entries).toEqual([
+    {
+      id: original!.id,
+      revision: original!.revision + 1,
+      title: error.title,
+      variant: "Error",
+    },
+  ]);
+  const activated = Notifications.Message.Activated({
+    generation: model.generation,
+    id: original!.id,
+  });
+  expect(Notifications.update(model, activated)).toEqual({ model });
 });
 
-it("clears account notifications and rejects all messages from the previous generation", () => {
-  const old = Notifications.show(Notifications.init(), {
-    key: "mail-compose",
-    variant: "Success",
-    title: "Email sent.",
-  }).model;
-  const cleared = Notifications.clear(old);
-  const current = Notifications.show(cleared, {
-    key: "links-save",
-    variant: "Error",
-    title: "Could not save.",
-  }).model;
-  expect(cleared.toast.entries).toEqual([]);
-  expect(cleared.keys).toEqual({});
-  expect(current.toast.entries[0]?.id).not.toBe(old.toast.entries[0]?.id);
-  const delayed = Notifications.Message.GotToast({
-    generation: old.generation,
-    message: Toast.Message.DismissedAll(),
+it("removes dismissed entries and ignores a late dismissal after showing the same key again", () => {
+  const first = Notifications.show(Notifications.init(), error);
+  const dismissed = Notifications.Message.Dismissed({
+    generation: first.generation,
+    id: first.entries[0]!.id,
   });
-  expect(
-    Notifications.update(
-      current,
-      Schema.decodeUnknownSync(Notifications.Message)(delayed),
-    ).model,
-  ).toBe(current);
-  expect(
-    Notifications.update(
-      current,
-      Notifications.wrap(current.generation)(Toast.Message.DismissedAll()),
-    ).model.toast.entries[0]?.animation.transitionState,
-  ).toBe("LeaveStart");
+  const closed = Notifications.update(first, dismissed);
+  expect(closed.model.entries).toEqual([]);
+  expect(closed.outMessage).toBeUndefined();
+
+  const next = Notifications.show(closed.model, error);
+  expect(next.entries[0]!.id).not.toBe(dismissed.id);
+  expect(Notifications.update(next, dismissed)).toEqual({ model: next });
+});
+
+it("clears account notifications and rejects messages from the previous generation", () => {
+  const previous = Notifications.show(Notifications.init(), undo);
+  const cleared = Notifications.clear(previous);
+  expect(cleared.generation).toBe(previous.generation + 1);
+  expect(cleared.entries).toEqual([]);
+  const model = Notifications.show(cleared, undo);
+  const id = model.entries[0]!.id;
+  for (const message of [
+    Notifications.Message.Dismissed({ generation: previous.generation, id }),
+    Notifications.Message.Activated({ generation: previous.generation, id }),
+  ]) {
+    expect(
+      Notifications.update(
+        model,
+        Schema.decodeUnknownSync(Notifications.Message)(message),
+      ),
+    ).toEqual({ model });
+  }
 });
 
 it("coalesces deployments and keeps the reload action available after activation", () => {
@@ -238,61 +254,64 @@ it("coalesces deployments and keeps the reload action available after activation
     title: "Deployed: First task",
     action: Notifications.Action.ReloadApp(),
   };
-  const first = Notifications.show(Notifications.init(), notification).model;
-  const { model } = Notifications.show(first, {
+  const first = Notifications.show(Notifications.init(), notification);
+  const model = Notifications.show(first, {
     ...notification,
     title: "Deployed: Second task",
   });
-  expect(model.toast.entries).toHaveLength(1);
-  const entry = model.toast.entries[0]!;
-  expect(entry.id).toBe(first.toast.entries[0]?.id);
-  expect(entry.payload).toMatchObject({
+  const [entry] = Notifications.toastEntries(model);
+  expect(model.entries).toHaveLength(1);
+  expect(entry).toMatchObject({
+    id: first.entries[0]?.id,
     title: "Deployed: Second task",
     actionLabel: "Reload app",
   });
-  expect(Option.isNone(entry.maybeDuration)).toBe(true);
+  expect(toastTimeout(entry!)).toBe(0);
   expect(
     Notifications.update(
       model,
-      Notifications.wrap(model.generation)(
-        Toast.Message.ActivatedToastAction({ id: entry.id }),
-      ),
+      Notifications.Message.Activated({
+        generation: model.generation,
+        id: entry!.id,
+      }),
     ),
   ).toEqual({ model, outMessage: notification.action });
 });
 
-it("silently dismisses only the requested key, clears its action immediately, and is safe to repeat", () => {
-  const id = "0-8199999999990-00000000-0000-4000-8000-000000000000.eml";
-  let model = Notifications.show(Notifications.init(), {
-    key: "deleted",
-    variant: "Success",
-    title: "Email deleted.",
-    action: Notifications.Action.RestoreMail({ id }),
-  }).model;
-  model = Notifications.show(model, {
-    key: "unrelated",
-    variant: "Error",
-    title: "Unrelated failure",
-  }).model;
-  const toastId = model.keys.deleted!;
-  const result = Notifications.dismiss(model, "deleted");
-  expect(result.model.toast.entries).toHaveLength(2);
-  expect(
-    result.model.toast.entries.find((entry) => entry.id === toastId)?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
-  expect(result.commands?.length).toBeGreaterThan(0);
-  expect(result.model.keys).toEqual({ unrelated: model.keys.unrelated });
-  expect(result.model.actions[toastId]).toBeUndefined();
+it("silently dismisses only the requested key and clears its action immediately", () => {
+  const first = Notifications.show(Notifications.init(), error);
+  const model = Notifications.show(first, undo);
+  const dismissed = Notifications.dismiss(model, undo.key);
+  expect(dismissed.entries).toEqual(first.entries);
   expect(
     Notifications.update(
-      result.model,
-      Notifications.wrap(model.generation)(
-        Toast.Message.ActivatedToastAction({ id: toastId }),
-      ),
-    ).outMessage,
-  ).toBeUndefined();
-  expect(Notifications.dismiss(result.model, "deleted")).toEqual({
-    model: result.model,
+      dismissed,
+      Notifications.Message.Activated({
+        generation: model.generation,
+        id: model.entries[1]!.id,
+      }),
+    ),
+  ).toEqual({ model: dismissed });
+  expect(Notifications.dismiss(dismissed, undo.key)).toBe(dismissed);
+});
+
+it("admits a queued Undo after promotion and consumes it exactly once", () => {
+  let model = Notifications.show(Notifications.init(), undo);
+  const activate = Notifications.Message.Activated({
+    generation: model.generation,
+    id: model.entries[0]!.id,
+  });
+  for (let index = 0; index < defaultToastLimit; index++)
+    model = Notifications.show(model, {
+      ...error,
+      key: `failure-${index}`,
+    });
+  expect(Notifications.update(model, activate)).toEqual({ model });
+
+  const promoted = Notifications.dismiss(model, "failure-0");
+  const activated = Notifications.update(promoted, activate);
+  expect(activated.outMessage).toEqual(undo.action);
+  expect(Notifications.update(activated.model, activate)).toEqual({
+    model: activated.model,
   });
 });

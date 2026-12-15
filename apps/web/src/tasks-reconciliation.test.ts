@@ -32,7 +32,6 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 

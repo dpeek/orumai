@@ -1,451 +1,372 @@
-// Adapted from CreaseUI (MIT), revision b11a974af28917ae6fea67cbf9ade89d8a3c464c.
-// See ../THIRD_PARTY_NOTICES.md for source and license.
 import * as stylex from "@stylexjs/stylex";
-import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-
-import { Option } from "effect";
-
-import { outlineIcon } from "./icons.ts";
+import { Effect, Layer, Schema, Stream } from "effect";
+import { Subscription, UiSchema } from "effect/ui";
+import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { ToastProvider, type ToastRequest } from "effect/ui/kit";
+import { CustomElement } from "foldkit";
+import type { HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
+import { focusRingStyles } from "./focus-ring.ts";
+import { circleCheckIconPaths, circleXIconPaths } from "./icons.ts";
+import { popupSurfaceClassName } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
 import {
-  type Entry,
-  type Message,
-  type Model,
-  type Position,
-  type Variant,
-  Message as ToastMessages,
-  stackLayout,
-  contentMount,
-  viewportMount,
-  viewportId,
-  focusTargetId,
-} from "./toast-state.ts";
-import type { StaticStyles } from "@stylexjs/stylex";
+  defaultToastLimit,
+  ToastStackEntry,
+  toastTimeout,
+} from "./toast-entry.ts";
 
-export {
-  Model,
-  Message,
-  OutMessage,
-  Entry,
-  Position,
-  Variant,
-  init,
-  update,
-  show,
-  dismiss,
-  dismissAll,
-  updateToast,
-  success,
-  error,
-  warning,
-  info,
-  plain,
-} from "./toast-state.ts";
-export type { ToastInput, ShowInput, UpdateInput } from "./toast-state.ts";
-
-const className = (...styles: ReadonlyArray<StaticStyles | undefined>) =>
-  stylex.props(...styles).className ?? "";
-
+const gap = "0.75rem";
+const swipe = "var(--toast-swipe-movement-x, 0px)";
+const offset = `calc(-1 * (${gap} * var(--toast-index, 0) + var(--toast-offset-y, 0px)))`;
+const motion = "@media (prefers-reduced-motion: no-preference)";
+const contentGap = "0.625rem";
+const titleLineHeight = "1.25rem";
 const styles = stylex.create({
-  action: {
-    paddingInline: "0.75rem",
-    backgroundColor: {
-      default: "transparent",
-      "@media (hover: hover)": { default: null, ":hover": controls.hover },
+  viewport: {
+    position: "fixed",
+    inset: "auto",
+    insetInlineEnd: "1rem",
+    insetBlockEnd:
+      "calc(1rem + env(safe-area-inset-bottom, 0px) + var(--bottom-nav-size, 0px))",
+    inlineSize: "min(24rem, calc(100% - 2rem))",
+    blockSize: "var(--toast-frontmost-height, 0px)",
+    padding: 0,
+    borderStyle: "none",
+    borderRadius: controls.radius,
+    margin: 0,
+    backgroundColor: "transparent",
+    color: controls.foreground,
+    overflow: "visible",
+    pointerEvents: "none",
+  },
+  card: {
+    position: "absolute",
+    insetInline: 0,
+    insetBlockEnd: 0,
+    boxSizing: "border-box",
+    transformOrigin: "bottom center",
+    zIndex: "calc(10 - var(--toast-index, 0))",
+    pointerEvents: { default: "auto", ":is([data-ending-style])": "none" },
+    height: {
+      default: "var(--toast-frontmost-height, auto)",
+      ":is([data-expanded], [data-ending-style])": "var(--toast-height, auto)",
     },
-    flexShrink: 0,
+    transform: {
+      default: `translate(${swipe}, calc(-1 * ${gap} * var(--toast-index, 0))) scale(calc(1 - 0.05 * var(--toast-index, 0)))`,
+      ":is([data-expanded])": `translate(${swipe}, ${offset})`,
+      ":is([data-starting-style], [data-ending-style])": `translate(${swipe}, 1rem)`,
+      ':is([data-ending-style][data-swipe-direction="right"])':
+        "translateX(calc(100% + 1rem))",
+    },
+    opacity: {
+      default: 1,
+      ":is([data-starting-style], [data-ending-style])": 0,
+    },
+    transitionProperty: "transform, opacity, height",
+    transitionDuration: { [motion]: "180ms" },
+    transitionTimingFunction: "ease-out",
+    "::after": {
+      content: "''",
+      position: "absolute",
+      insetBlockStart: "100%",
+      insetInline: 0,
+      blockSize: gap,
+    },
   },
-  body: {
-    gap: "0.25rem",
-    display: "grid",
-    flexGrow: 1,
-    overflowWrap: "anywhere",
-    minWidth: 0,
+  content: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: contentGap,
+    padding: "0.875rem 1rem",
+    userSelect: "none",
+    visibility: { ":is([data-behind]):not([data-expanded])": "hidden" },
   },
+  body: { flex: "1", minInlineSize: 0, overflowWrap: "anywhere" },
+  title: { fontSize: "0.875rem", fontWeight: 600, lineHeight: titleLineHeight },
   description: {
     color: controls.mutedForeground,
     fontSize: "0.875rem",
     lineHeight: "1.25rem",
   },
-  dismiss: {
-    padding: "0.25rem",
-    color: {
-      default: controls.mutedForeground,
-      "@media (hover: hover)": { default: null, ":hover": controls.foreground },
-    },
-    opacity: { default: 0.7, ":focus": 1 },
-    position: "absolute",
-    right: "0.5rem",
-    top: "0.5rem",
-  },
-  icon: { flexShrink: 0, height: "1rem", marginTop: "0.125rem", width: "1rem" },
-  title: { fontSize: "0.875rem", fontWeight: 600, lineHeight: "1.25rem" },
-  toast: {
-    boxSizing: "border-box",
-    borderColor: controls.border,
-    borderRadius: "0.75rem",
-    borderStyle: "solid",
-    borderWidth: 1,
-    backgroundColor: controls.popover,
-    boxShadow: "0 4px 12px rgb(0 0 0 / 15%)",
-    color: controls.foreground,
-    pointerEvents: "auto",
-    position: "absolute",
-    transitionDuration: {
-      default: "200ms",
-      "@media (prefers-reduced-motion: reduce)": "0ms",
-    },
-    transitionProperty: "transform, opacity, height",
-    transitionTimingFunction: "ease",
-    left: 0,
-    width: "100%",
-    "::after": {
-      content: "''",
-      position: "absolute",
-      height: 13,
-      left: 0,
-      width: "100%",
-    },
-  },
-  viewport: {
-    outline: {
-      default: "none",
-      ":focus-visible": `2px solid ${controls.focus}`,
-    },
-    outlineOffset: 4,
-    pointerEvents: "none",
-    position: "fixed",
-    zIndex: 100,
-    maxHeight:
-      "calc(100dvh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - var(--bottom-nav-size, 0px))",
-    maxWidth: "24rem",
-    width: {
-      default: "calc(100% - 2rem)",
-      "@media (min-width: 640px)": "100%",
-    },
-  },
-  stage: { position: "relative", width: "100%" },
-  content: {
-    boxSizing: "border-box",
-    padding: "1rem",
-    gap: "0.75rem",
-    overflow: "hidden",
-    alignItems: "flex-start",
+  titleAccessories: {
     display: "flex",
-    position: "relative",
-    transitionDuration: {
-      default: "150ms",
-      "@media (prefers-reduced-motion: reduce)": "0ms",
-    },
-    transitionProperty: "opacity",
-    transitionTimingFunction: "ease",
-    paddingRight: "3rem",
+    alignItems: "center",
+    flexShrink: 0,
+    blockSize: titleLineHeight,
+    gap: contentGap,
   },
-  entryTop: { transformOrigin: "top", top: 0, "::after": { bottom: "100%" } },
-  entryBottom: {
-    transformOrigin: "bottom",
-    bottom: 0,
-    "::after": { top: "100%" },
-  },
-  limited: { pointerEvents: "none" },
-  swipeEnabled: { touchAction: "pan-y" },
-  swiping: {
-    cursor: "grabbing",
-    transitionDuration: "0ms",
-    userSelect: "none",
-  },
-  front: { "::after": { display: "none" } },
-  expanded: { overflowY: "auto" },
-  viewportLeft: { left: "1rem" },
-  viewportCenter: { transform: "translateX(-50%)", left: "50%" },
-  viewportRight: { right: "1rem" },
-  viewportTop: { top: "max(1rem, env(safe-area-inset-top, 0px))" },
-  viewportBottomEdge: {
-    bottom:
-      "calc(1rem + env(safe-area-inset-bottom, 0px) + var(--bottom-nav-size, 0px))",
-  },
-  visuallyClosed: { opacity: 0 },
+  leadingAccessory: { marginInlineEnd: "0.125rem" },
+  errorIcon: { color: controls.destructive },
+  icon: { display: "block", flexShrink: 0 },
 });
 
-const variantIcon = <Msg>(
-  variant: Variant,
-  h: HtmlBuilder<Msg>,
-): Html | undefined => {
-  const paths = {
-    Success: ["M22 11v1a10 10 0 1 1-5.93-9.14", "m9 11 3 3L22 4"],
-    Error: [
-      "M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86Z",
-      "m9 9 6 6m0-6-6 6",
-    ],
-    Warning: ["m12 3 10 18H2Z", "M12 9v4m0 4h.01"],
-    Info: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0", "M12 11v6m0-10h.01"],
-  };
-  return variant === "Default"
-    ? undefined
-    : h.span(
-        [h.Class(className(styles.icon))],
-        [outlineIcon(h, paths[variant])],
-      );
-};
+const Entries = Schema.Array(ToastStackEntry);
+const equalEntries = Schema.toEquivalence(Entries);
+const equalEntry = Schema.toEquivalence(ToastStackEntry);
+const Sync = UiSchema.TaggedEnum({ Reconcile: {} });
+const reconcile = Subscription.make(
+  "ReconcileToastStack",
+  Stream.make(Sync.Reconcile()),
+);
 
-const POSITION_ORDER: ReadonlyArray<Position> = [
-  "top-left",
-  "top-center",
-  "top-right",
-  "bottom-left",
-  "bottom-center",
-  "bottom-right",
-];
+// Only admitted entries reach the provider. Its timer does not exclude limited toasts.
+const StackSource = EffectHtml.component({
+  name: "OrumaiToastStackSource",
+  props: Schema.Struct({ entries: Entries }),
+  model: Entries,
+  message: Sync,
+}).make({
+  init: () => [],
+  subscriptions: ({ model, props }) =>
+    equalEntries(model, props.entries) ? [] : [reconcile],
+  update: {
+    Reconcile: ($) => {
+      const entries = $.props.entries;
+      const ids = new Set(entries.map(({ id }) => id));
+      const previous = new Map($.model.map((entry) => [entry.id, entry]));
+      const requests: ToastRequest[] = [];
+      for (const { id } of $.model) {
+        if (!ids.has(id)) requests.push({ _tag: "RequestedClose", id });
+      }
+      for (const entry of entries) {
+        const old = previous.get(entry.id);
+        if (old && equalEntry(old, entry)) continue;
+        const { id, title, description, variant } = entry;
+        const important = variant === "Error" || variant === "Warning";
+        requests.push({
+          _tag: "RequestedAdd",
+          toast: {
+            id,
+            title,
+            description,
+            type: variant,
+            priority: important ? "high" : "low",
+            timeout: toastTimeout(entry),
+          },
+        });
+      }
+      const [first, ...rest] = requests;
+      const next = $.set(entries);
+      return first === undefined
+        ? next
+        : rest.reduce(
+            (step, request) => step.send(ToastProvider, request),
+            next.send(ToastProvider, first),
+          );
+    },
+  },
+  view: (h) => h.span.attr("hidden", ""),
+});
 
-const positionStyle = (position: Position): ReadonlyArray<StaticStyles> => {
-  switch (position) {
-    case "top-left":
-      return [styles.viewportLeft, styles.viewportTop];
-    case "top-center":
-      return [styles.viewportCenter, styles.viewportTop];
-    case "top-right":
-      return [styles.viewportRight, styles.viewportTop];
-    case "bottom-left":
-      return [styles.viewportLeft, styles.viewportBottomEdge];
-    case "bottom-center":
-      return [styles.viewportCenter, styles.viewportBottomEdge];
-    case "bottom-right":
-      return [styles.viewportRight, styles.viewportBottomEdge];
-  }
-};
+const Config = Schema.Struct({
+  id: Schema.String,
+  entries: Entries,
+  limit: Schema.Number,
+});
+const Events = UiSchema.TaggedEnum({
+  Dismissed: { id: Schema.String },
+  Activated: { id: Schema.String },
+});
+const element = CustomElement.define({
+  tag: "orumai-toast-stack",
+  properties: { config: Config },
+  events: {
+    dismissed: Events.cases.Dismissed,
+    activated: Events.cases.Activated,
+  },
+});
 
-export type ToastProps<Msg> = Readonly<{
-  model: Model;
-  toParentMessage: (message: Message) => Msg;
-  ariaLabel?: string;
-  pausePolicy?: "none" | "pointer";
-  layoutStyle?: StaticStyles;
-  entryLayoutStyle?: StaticStyles;
-  position?: Position;
-  stacked?: boolean;
-  expanded?: boolean;
-}>;
-
-/** Mirrors the upstream Toast view's animation attributes so the entry
- *  participates in the primitive's enter/leave lifecycle. */
-const animationAttributes = <Msg>(
-  entry: Entry,
-  h: HtmlBuilder<Msg>,
-): ReadonlyArray<Attribute<Msg>> => {
-  switch (entry.animation.transitionState) {
-    case "EnterStart":
-      return [
-        h.DataAttribute("closed", ""),
-        h.DataAttribute("enter", ""),
-        h.DataAttribute("transition", ""),
-      ];
-    case "EnterAnimating":
-      return [h.DataAttribute("enter", ""), h.DataAttribute("transition", "")];
-    case "LeaveStart":
-      return [h.DataAttribute("leave", ""), h.DataAttribute("transition", "")];
-    case "LeaveAnimating":
-      return [
-        h.DataAttribute("closed", ""),
-        h.DataAttribute("leave", ""),
-        h.DataAttribute("transition", ""),
-      ];
-    default:
-      return [];
-  }
-};
-
-/** `data-closed` phases (enter start, leave end) fade the entry via the
- *  existing opacity/transform transition. */
-const entryView = <Msg>(
-  item: ReturnType<typeof stackLayout>["entries"][number],
-  position: Position,
-  expanded: boolean,
-  props: ToastProps<Msg>,
-  h: HtmlBuilder<Msg>,
-): Html => {
-  const { entry, limited, behind } = item;
-  return h.article(
-    [
-      h.Key(entry.id),
-      h.Id(entry.id),
-      h.Role(entry.payload.variant === "Error" ? "alert" : "status"),
-      h.AriaAtomic(true),
-      h.DataAttribute("slot", "toast-entry"),
-      h.DataAttribute("toast-focus-key", entry.id),
-      h.DataAttribute("variant", entry.payload.variant.toLowerCase()),
-      h.DataAttribute("paused", String(entry.isHovered)),
-      h.Inert(limited),
-      ...(item.swiping ? [h.DataAttribute("swiping", "")] : []),
-      ...(item.swipeDirection
-        ? [
-            h.DataAttribute(
-              "swipe-direction",
-              item.swipeDirection.toLowerCase(),
-            ),
-          ]
-        : []),
-      ...(limited ? [h.DataAttribute("limited", ""), h.AriaHidden(true)] : []),
-      ...(expanded ? [h.DataAttribute("expanded", "")] : []),
-      h.Style(item.style),
-      ...animationAttributes(entry, h),
-      h.Class(
-        className(
-          styles.toast,
-          position.startsWith("top") ? styles.entryTop : styles.entryBottom,
-          limited ? styles.limited : undefined,
-          Option.isSome(props.model.maybeSwipeConfig)
-            ? styles.swipeEnabled
-            : undefined,
-          item.swiping ? styles.swiping : undefined,
-          item.index === 0 ? styles.front : undefined,
-          props.entryLayoutStyle,
-        ),
-      ),
-    ],
-    [
-      h.div(
-        [
-          h.DataAttribute("slot", "toast-content"),
-          ...(behind ? [h.DataAttribute("behind", "")] : []),
-          ...(expanded ? [h.DataAttribute("expanded", "")] : []),
-          h.OnMount(contentMount(entry.id, props.toParentMessage)),
-          h.Class(
-            className(
-              styles.content,
-              behind ? styles.visuallyClosed : undefined,
-            ),
-          ),
-        ],
-        [
-          ...(variantIcon(entry.payload.variant, h) === undefined
-            ? []
-            : [variantIcon(entry.payload.variant, h)!]),
-          h.div(
-            [h.Class(className(styles.body))],
-            [
-              h.div([h.Class(className(styles.title))], [entry.payload.title]),
-              ...(entry.payload.description === undefined
-                ? []
-                : [
-                    h.div(
-                      [h.Class(className(styles.description))],
-                      [entry.payload.description],
-                    ),
-                  ]),
-            ],
-          ),
-          ...(entry.payload.actionLabel === undefined
-            ? []
-            : [
-                h.button(
-                  [
-                    h.Type("button"),
-                    h.DataAttribute("slot", "button"),
-                    h.Id(focusTargetId(entry.id)),
-                    h.OnClick(
-                      props.toParentMessage(
-                        ToastMessages.ActivatedToastAction({ id: entry.id }),
-                      ),
-                    ),
-                    h.Class(
-                      `${buttonClassName({ variant: "outline", size: "sm" })} ${className(styles.action)}`,
-                    ),
+const Stack = EffectHtml.component({
+  name: "OrumaiToastStack",
+  props: Schema.Struct(element.properties),
+  model: Schema.Null,
+  message: Events,
+  events: Events,
+}).make({
+  init: () => null,
+  update: {
+    Dismissed: ($, event) => $.emit(event),
+    Activated: ($, event) => $.emit(event),
+  },
+  view: (h) => {
+    const { id, entries, limit } = h.props.config;
+    const actions = new Map(
+      entries.map(({ id, actionLabel }) => [id, actionLabel]),
+    );
+    const icon = (paths: readonly string[]) =>
+      h.svg
+        .class(stylex.props(styles.icon).className ?? "")
+        .attrs({
+          "aria-hidden": "true",
+          width: "16",
+          height: "16",
+          viewBox: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "2",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        })
+        .children(...paths.map((path) => h.path.attr("d", path)));
+    return ToastProvider(h, {
+      key: id,
+      props: { limit, swipeDirections: ["right"] },
+      onEmit: { Dismissed: ({ id }) => Events.Dismissed({ id }) },
+      view: (parts) =>
+        h.div.children(
+          StackSource(h, {
+            props: { entries: limit > 0 ? entries.slice(-limit) : [] },
+          }),
+          parts
+            .viewport(
+              h.div
+                .class(
+                  stylex.props(styles.viewport, focusRingStyles.control)
+                    .className ?? "",
+                )
+                .attrs({ id, "data-slot": "toast-stack" }),
+            )
+            .children(
+              ...parts.toasts.map((toast) => {
+                const actionLabel = actions.get(toast.id);
+                const paths = {
+                  Success: circleCheckIconPaths,
+                  Error: circleXIconPaths,
+                  Warning: ["m12 3 10 18H2Z", "M12 9v4m0 4h.01"],
+                  Info: [
+                    "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0",
+                    "M12 11v6m0-10h.01",
                   ],
-                  [entry.payload.actionLabel],
-                ),
-              ]),
-          h.button(
-            [
-              h.Type("button"),
-              h.DataAttribute("slot", "button"),
-              h.AriaLabel("Dismiss notification"),
-              h.Id(
-                entry.payload.actionLabel === undefined
-                  ? focusTargetId(entry.id)
-                  : `${entry.id}-dismiss`,
-              ),
-              h.OnClick(
-                props.toParentMessage(
-                  ToastMessages.Dismissed({ entryId: entry.id }),
-                ),
-              ),
-              h.Class(
-                `${buttonClassName({ variant: "ghost", size: "icon-sm" })} ${className(styles.dismiss)}`,
-              ),
-            ],
-            [outlineIcon(h, ["m6 6 12 12m0-12L6 18"])],
-          ),
-        ],
-      ),
-    ],
-  );
+                }[toast.type ?? ""];
+                return parts
+                  .root({
+                    toast,
+                    element: h.div
+                      .class(
+                        `${popupSurfaceClassName} ${stylex.props(styles.card, focusRingStyles.inset).className ?? ""}`,
+                      )
+                      .attr("data-slot", "toast-card"),
+                  })
+                  .children(
+                    parts
+                      .content({
+                        toast,
+                        element: h.div.class(
+                          stylex.props(styles.content).className ?? "",
+                        ),
+                      })
+                      .children(
+                        paths &&
+                          h.span
+                            .class(
+                              stylex.props(
+                                styles.titleAccessories,
+                                styles.leadingAccessory,
+                                toast.type === "Error" && styles.errorIcon,
+                              ).className ?? "",
+                            )
+                            .children(icon(paths)),
+                        h.div
+                          .class(stylex.props(styles.body).className ?? "")
+                          .children(
+                            parts
+                              .title({
+                                toast,
+                                element: h.div.class(
+                                  stylex.props(styles.title).className ?? "",
+                                ),
+                              })
+                              .children(toast.title),
+                            toast.description &&
+                              parts
+                                .description({
+                                  toast,
+                                  element: h.div.class(
+                                    stylex.props(styles.description)
+                                      .className ?? "",
+                                  ),
+                                })
+                                .children(toast.description),
+                          ),
+                        h.span
+                          .class(
+                            stylex.props(styles.titleAccessories).className ??
+                              "",
+                          )
+                          .children(
+                            actionLabel &&
+                              parts
+                                .action({
+                                  toast,
+                                  element: h.button
+                                    .class(
+                                      buttonClassName({
+                                        variant: "ghost",
+                                        size: "sm",
+                                      }),
+                                    )
+                                    .attr("data-slot", "button")
+                                    .on(
+                                      "click",
+                                      Events.Activated({ id: toast.id }),
+                                    ),
+                                })
+                                .children(actionLabel),
+                            parts
+                              .close({
+                                toast,
+                                element: h.button
+                                  .class(
+                                    buttonClassName({
+                                      variant: "ghost",
+                                      size: "icon-xs",
+                                    }),
+                                  )
+                                  .attrs({
+                                    "aria-label": "Dismiss notification",
+                                    "data-slot": "button",
+                                  }),
+                              })
+                              .children(icon(["M6 6l12 12M6 18 18 6"])),
+                          ),
+                      ),
+                  );
+              }),
+            ),
+        ),
+    });
+  },
+});
+
+export const registerToastStack = () => {
+  if (customElements.get(element.tag)) return;
+  BrowserHost.defineElement(element.tag, Stack, {
+    props: { config: { id: "", entries: [], limit: defaultToastLimit } },
+  }).pipe(Layer.launch, Effect.runFork);
 };
 
-export const toast = <Msg>(
-  props: ToastProps<Msg>,
-  h: HtmlBuilder<Msg>,
-): Html => {
-  const fallback = props.position ?? props.model.position;
-  const entryPosition = (entry: Entry): Position =>
-    entry.payload.position ?? fallback;
-  const positions = POSITION_ORDER.filter(
-    (position) =>
-      Object.hasOwn(props.model.focusRecovery, position) ||
-      props.model.entries.some((entry) => entryPosition(entry) === position),
-  );
-  return h.div(
-    [h.Key(props.model.id), h.DataAttribute("slot", "toast-root")],
-    (positions.length === 0 ? [fallback] : positions).map((position) => {
-      const expanded =
-        props.stacked === false ||
-        props.expanded === true ||
-        props.model.hoveredPositions.includes(position) ||
-        props.model.focusedPositions.includes(position);
-      const layout = stackLayout(props.model, position, expanded, fallback);
-      return h.section(
-        [
-          h.AriaLabel(props.ariaLabel ?? "Notifications"),
-          h.Id(viewportId(props.model.id, position)),
-          h.AriaLive("polite"),
-          h.Key(position),
-          h.Tabindex(-1),
-          h.OnMount(
-            viewportMount(
-              position,
-              fallback,
-              props.model.id,
-              props.toParentMessage,
-              Option.isSome(props.model.maybeSwipeConfig),
-              props.pausePolicy !== "none",
-            ),
-          ),
-          h.DataAttribute("slot", "toast"),
-          h.DataAttribute("position", position),
-          h.Style({ height: `${layout.height}px` }),
-          h.Class(
-            className(
-              styles.viewport,
-              ...positionStyle(position),
-              expanded && layout.height > props.model.viewportHeight - 32
-                ? styles.expanded
-                : undefined,
-              props.layoutStyle,
-            ),
-          ),
-        ],
-        [
-          h.div(
-            [
-              h.Class(className(styles.stage)),
-              h.Style({ height: `${layout.height}px` }),
-            ],
-            layout.entries.map((item) =>
-              entryView(item, position, expanded, props, h),
-            ),
-          ),
-        ],
-      );
-    }),
-  );
+export const toastStack = <Message>(
+  {
+    id,
+    entries,
+    limit = defaultToastLimit,
+    onDismiss,
+    onAction,
+  }: Readonly<{
+    id: string;
+    entries: readonly ToastStackEntry[];
+    limit?: number;
+    onDismiss: (id: string) => Message;
+    onAction: (id: string) => Message;
+  }>,
+  h: HtmlBuilder<Message>,
+) => {
+  const view = element.withMessage(h);
+  return view([
+    h.Key(id),
+    view.Config({ id, entries, limit }),
+    view.OnDismissed(({ id }) => onDismiss(id)),
+    view.OnActivated(({ id }) => onAction(id)),
+  ]);
 };

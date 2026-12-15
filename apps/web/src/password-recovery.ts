@@ -1,5 +1,5 @@
 import { appName, workspacePath } from "@orumai/core";
-import { alert, button, field, input } from "@orumai/ui";
+import { alert, button, field, input, registerToastStack } from "@orumai/ui";
 import { EmailDelivery } from "@yielded/auth";
 import { Effect, Option, Redacted, Schema } from "effect";
 import { Command, Runtime, Update } from "foldkit";
@@ -75,6 +75,7 @@ export const isRecoveryPage = (pathname: string) =>
   pathname === acceptInvitationPage;
 
 export const run = (pathname: string) => {
+  registerToastStack();
   const inviting = pathname === acceptInvitationPage;
   const resetting = pathname === resetPasswordPage;
   const settingPassword = resetting || inviting;
@@ -201,9 +202,6 @@ export const run = (pathname: string) => {
         const result = Notifications.update(model.notifications, message);
         return {
           model: { ...model, notifications: result.model },
-          commands: Command.mapMessages(result.commands ?? [], (message) =>
-            Message.GotNotification({ message }),
-          ),
         };
       },
     });

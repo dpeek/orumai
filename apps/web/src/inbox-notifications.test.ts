@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Duration, Option } from "effect";
+import { toastTimeout } from "@orumai/ui/toast-entry";
 import { vi } from "vitest";
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
@@ -26,11 +26,9 @@ vi.mock("@orumai/ui", async () => {
       create: () => ({ update: rowMenu.createUpdate() }),
     },
     Popover,
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 import { DropdownMenu, ItemActionMenu } from "@orumai/ui";
-import * as Toast from "../../../packages/ui/src/toast-state.ts";
 import * as Inbox from "./inbox.ts";
 import * as Filters from "./inbox-filters.ts";
 import * as Compose from "./inbox-compose.ts";
@@ -193,9 +191,9 @@ const applyOutcome = (
   model = Notifications.init(),
 ) => {
   if (out?._tag === "Notify")
-    return Notifications.show(model, out.notification).model;
+    return Notifications.show(model, out.notification);
   if (out?._tag === "DismissNotification")
-    return Notifications.dismiss(model, out.key).model;
+    return Notifications.dismiss(model, out.key);
   throw new Error("Expected notification outcome");
 };
 const notification = (out: Inbox.OutMessage | undefined) => {
@@ -206,9 +204,7 @@ const notification = (out: Inbox.OutMessage | undefined) => {
 const click = (model: Notifications.Model, id: string) =>
   Notifications.update(
     model,
-    Notifications.wrap(model.generation)(
-      Toast.Message.ActivatedToastAction({ id }),
-    ),
+    Notifications.Message.Activated({ generation: model.generation, id }),
   );
 const deletion = (id: string, request: string) =>
   Inbox.update(
@@ -252,8 +248,8 @@ it("clears the conversation Undo when another member restores the batch", () => 
     }),
   );
   const queued = applyOutcome(deleted.outMessage);
-  expect(Object.values(queued.actions)).toHaveLength(1);
-  expect(applyOutcome(restored.outMessage, queued).actions).toEqual({});
+  expect(queued.entries).toHaveLength(1);
+  expect(applyOutcome(restored.outMessage, queued).entries).toEqual([]);
 });
 const compose = (): typeof Inbox.Model.Type => ({
   ...Inbox.initial,
@@ -312,17 +308,15 @@ it.each([
     });
     const result = Inbox.update(compose(), message);
     expect(result.model.compose.from).toBeNull();
-    const toast = applyOutcome(result.outMessage).toast.entries[0]!;
-    expect(toast.payload.variant).toBe(variant);
-    expect(toast.payload.title).toContain("Email sent.");
+    const [toast] = Notifications.toastEntries(applyOutcome(result.outMessage));
+    expect(toast!.variant).toBe(variant);
+    expect(toast!.title).toContain("Email sent.");
     if (!saved)
-      expect(toast.payload.title).toContain("Could not save a copy in Sent.");
+      expect(toast!.title).toContain("Could not save a copy in Sent.");
     if (completion === "failed")
-      expect(toast.payload.title).toContain(
-        "Could not mark the conversation done.",
-      );
-    expect(toast.payload.actionLabel).toBeUndefined();
-    expect(Option.isNone(toast.maybeDuration)).toBe(variant === "Warning");
+      expect(toast!.title).toContain("Could not mark the conversation done.");
+    expect(toast!.actionLabel).toBeUndefined();
+    expect(toastTimeout(toast!)).toBe(variant === "Warning" ? 0 : 4000);
     expect(Inbox.update(result.model, message).outMessage).toBeUndefined();
     expect(Inbox.update(Inbox.initial, message).outMessage).toBeUndefined();
   },
@@ -371,12 +365,9 @@ it("reports reply failures and success after navigation while retaining the orig
 
 it("routes each delete Undo to its original message after navigation and a later delete, only once", () => {
   let notifications = applyOutcome(deletion(first, "delete-one").outMessage);
-  const firstToast = notifications.toast.entries[0]!.id;
-  expect(
-    Duration.toMillis(
-      Option.getOrThrow(notifications.toast.entries[0]!.maybeDuration),
-    ),
-  ).toBe(10_000);
+  const [toast] = Notifications.toastEntries(notifications);
+  const firstToast = toast!.id;
+  expect(toast).toMatchObject({ durationMs: 10_000, actionLabel: "Undo" });
   notifications = applyOutcome(
     deletion(second, "delete-two").outMessage,
     notifications,
@@ -386,7 +377,7 @@ it("routes each delete Undo to its original message after navigation and a later
     Notifications.Action.RestoreMail({ id: first }),
   );
   expect(click(activated.model, firstToast).outMessage).toBeUndefined();
-  expect(activated.model.actions[firstToast]).toBeUndefined();
+  expect(activated.model.entries.map(({ id }) => id)).not.toContain(firstToast);
   const result = Inbox.update(
     { ...Inbox.initial, folder: "sent", selected: second },
     Inbox.Message.ActivatedNotification({ action: activated.outMessage! }),
@@ -434,7 +425,7 @@ it("retains targeted Undo when another restore is running and when restoration f
 
 it("silently clears deletion Undo after restore and rejects mismatched restore responses", () => {
   const queued = applyOutcome(deletion(first, "delete").outMessage);
-  const toastId = queued.toast.entries[0]!.id;
+  const toastId = queued.entries[0]!.id;
   const state: typeof Inbox.Model.Type = {
     ...Inbox.initial,
     recovery: { request: "restore", restoring: first },
@@ -454,12 +445,8 @@ it("silently clears deletion Undo after restore and rejects mismatched restore r
     }),
   );
   const notifications = applyOutcome(restored.outMessage, queued);
-  const latest = notifications.toast.entries.at(-1)!;
-  expect(notifications.toast.entries).toHaveLength(1);
-  expect(latest.id).toBe(toastId);
-  expect(latest.animation.transitionState).toBe("LeaveStart");
-  expect(applyOutcome(restored.outMessage).toast.entries).toEqual([]);
-  expect(notifications.actions[toastId]).toBeUndefined();
+  expect(notifications.entries).toEqual([]);
+  expect(applyOutcome(restored.outMessage).entries).toEqual([]);
   expect(click(notifications, toastId).outMessage).toBeUndefined();
 });
 
@@ -488,12 +475,9 @@ it.each([true, false])(
     const succeeded = Inbox.update(state, message);
     expect(succeeded.model.archiveRequest).toBeNull();
     expect(succeeded.commands?.length).toBeGreaterThan(0);
-    expect(applyOutcome(succeeded.outMessage).toast.entries).toEqual([]);
+    expect(applyOutcome(succeeded.outMessage).entries).toEqual([]);
     const cleared = applyOutcome(succeeded.outMessage, queued);
-    expect(cleared.toast.entries).toHaveLength(1);
-    expect(cleared.toast.entries[0]?.animation.transitionState).toBe(
-      "LeaveStart",
-    );
+    expect(cleared.entries).toEqual([]);
     expect(Inbox.update(succeeded.model, message).outMessage).toBeUndefined();
     expect(Inbox.update(failed.model, failure).outMessage).toBeUndefined();
   },
@@ -512,12 +496,13 @@ it("rejects wrong delete targets and clears action payloads across sign-out gene
   ).toBe(state);
   const queued = applyOutcome(deletion(first, "delete").outMessage);
   const reset = Notifications.clear(queued);
-  expect(reset.actions).toEqual({});
+  expect(reset.entries).toEqual([]);
   const stale = Notifications.update(
     reset,
-    Notifications.wrap(queued.generation)(
-      Toast.Message.ActivatedToastAction({ id: queued.toast.entries[0]!.id }),
-    ),
+    Notifications.Message.Activated({
+      generation: queued.generation,
+      id: queued.entries[0]!.id,
+    }),
   );
   expect(stale.model).toBe(reset);
   expect(stale.outMessage).toBeUndefined();
@@ -688,11 +673,8 @@ it.each([true, false])(
     const success = Inbox.update(pending.model, confirmedRead(request, unread));
     expect(success.model.entry).toMatchObject({ unread });
     const queued = applyOutcome(failed.outMessage);
-    expect(applyOutcome(success.outMessage).toast.entries).toEqual([]);
-    expect(
-      applyOutcome(success.outMessage, queued).toast.entries[0]?.animation
-        .transitionState,
-    ).toBe("LeaveStart");
+    expect(applyOutcome(success.outMessage).entries).toEqual([]);
+    expect(applyOutcome(success.outMessage, queued).entries).toEqual([]);
   },
 );
 
@@ -722,7 +704,7 @@ it("keeps automatic mark-read failures inline and ignores mismatched or old comp
   expect(failed.model.readFailed).toBe(first);
   expect(failed.outMessage).toBeUndefined();
   const saved = Inbox.update(loaded.model, confirmedRead(request, false));
-  expect(applyOutcome(saved.outMessage).toast.entries).toEqual([]);
+  expect(applyOutcome(saved.outMessage).entries).toEqual([]);
   expect(saved.model.entry).toMatchObject({ unread: false });
   const manualRetry = Inbox.update(failed.model, menuAction("toggleUnread"));
   expect(manualRetry.model.readFailed).toBeNull();
@@ -913,11 +895,7 @@ it("silently clears an explicit read failure when reopening successfully marks t
   );
   expect(saved.model.entry).toMatchObject({ unread: false });
   const cleared = applyOutcome(saved.outMessage, queued);
-  expect(cleared.keys).toEqual({});
-  expect(cleared.toast.entries).toHaveLength(1);
-  expect(cleared.toast.entries[0]!.animation.transitionState).toBe(
-    "LeaveStart",
-  );
+  expect(cleared.entries).toEqual([]);
 });
 
 it("keeps sender priority failures tied to the original sender after navigation and successful retries quiet", () => {
@@ -941,12 +919,9 @@ it("keeps sender priority failures tied to the original sender after navigation 
   expect(Inbox.update(Inbox.initial, failedMessage).outMessage).toBeUndefined();
   expect(Inbox.update(Inbox.initial, savedMessage).outMessage).toBeUndefined();
   const saved = Inbox.update(navigated, savedMessage);
-  expect(applyOutcome(saved.outMessage).toast.entries).toEqual([]);
+  expect(applyOutcome(saved.outMessage).entries).toEqual([]);
   const queue = applyOutcome(failed.outMessage);
-  expect(
-    applyOutcome(saved.outMessage, queue).toast.entries[0]?.animation
-      .transitionState,
-  ).toBe("LeaveStart");
+  expect(applyOutcome(saved.outMessage, queue).entries).toEqual([]);
   expect(saved.model.selected).toBe(second);
 });
 
@@ -979,7 +954,7 @@ it("tracks independent read-status requests and leaves unrelated errors untouche
     failedSecond.outMessage,
     applyOutcome(failedFirst.outMessage),
   );
-  expect(queue.toast.entries).toHaveLength(2);
+  expect(queue.entries).toHaveLength(2);
   expect(notification(failedFirst.outMessage).key).not.toBe(
     notification(failedSecond.outMessage).key,
   );

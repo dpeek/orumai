@@ -49,13 +49,8 @@ body {
   color: var(--text);
 }
 
-.notification-anchor,
-.notification-host {
+.notification-anchor {
   display: contents;
-}
-
-.notification-anchor,
-:is(dialog, [data-open][aria-modal="true"]) .notification-host {
   --bottom-nav-size: 0px;
 }
 

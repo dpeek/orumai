@@ -22,7 +22,6 @@ vi.mock("@orumai/ui", async () => {
       create: () => ({ update: rowMenu.createUpdate() }),
     },
     Popover,
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 import { DropdownMenu } from "@orumai/ui";

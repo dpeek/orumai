@@ -74,9 +74,8 @@ below for outcomes that would otherwise go unnoticed.
 
 ## Toast notifications
 
-`Toast` from `@orumai/ui` adapts CreaseUI's StyleX toast to Orumai's tokens and
-buttons. Its state and commands use the installed Foldkit toast primitive. The
-source revision and license are recorded in `THIRD_PARTY_NOTICES.md`.
+`toastStack` from `@orumai/ui` uses Effect UI's ToastProvider with Orumai's
+StyleX tokens and buttons.
 
 Use toasts selectively for explicit user actions when they add useful information
 or recovery. A visible change usually confirms success on its own, especially
@@ -102,7 +101,7 @@ passwords, copied values, or decrypted vault content in notification state.
   or keyboard focus; older queued entries wait until space is available.
 - Success, information, and neutral messages dismiss after four seconds.
 - Errors, warnings, and any toast with an action stay until dismissed or acted on.
-  `sticky: false` explicitly opts into a timer; `duration` customizes that timer.
+  Set `durationMs` on an entry to give it a custom lifetime.
 - Hover and keyboard focus pause dismissal. Queued entries cannot expire unseen.
 - F6 focuses the notification region. Tab reaches actions and dismiss buttons;
   Escape dismisses the focused toast. Notifications never take focus on arrival.
@@ -111,60 +110,29 @@ passwords, copied values, or decrypted vault content in notification state.
 
 ### Integration
 
-Own one `Toast.Model` in the application, initialized with a stable, unique ID:
-
-```ts
-import { Toast } from "@orumai/ui";
-
-const initial = Toast.init({ id: "notifications" });
-const result = Toast.show(initial, Toast.success({ title: "Email sent." }));
-```
-
-Embed `Toast.Message` in the parent's message schema. Route those messages through
-`Toast.update`, retaining its model and mapping **all** returned commands to the
-parent. `show`, `updateToast`, `dismiss`, and `dismissAll` also return model/command
-updates; discarding commands breaks animation and timers.
-
-Render `Toast.toast({ model, toParentMessage }, h)` even when the queue is empty,
-so the live region exists before notifications arrive. This view requires the
-same StyleX compilation and theme variables as the other shared UI components.
-
-`Toast.show(model, Toast.success({ title: "Email deleted.", actionLabel: "Undo" }))`
-creates an actionable toast. The parent associates the returned entry's ID with
-the exact operation to undo. `Toast.update` emits `OutMessage.ActivatedToast`
-with that entry once when its action is activated, and `DismissedToast` after an
-entry leaves. Use those events to dispatch the operation and clean up action
-state. Do not look up the current selection when handling Undo.
-
-`Toast.updateToast(model, id, input)` changes an existing entry and refreshes its
-timer without losing hover/focus/queue pauses. Changing its variant or adding an
-action applies the default persistence policy again; `sticky` overrides it.
-
-At feature boundaries, emit only accepted request completions, ignore stale
-responses, and coalesce repeated notifications for the same operation. Keep action routing and
-deduplication in the application, outside the visual component.
+Mount `toastStack({ id, entries, onDismiss, onAction }, h)` near the
+application root. Keep it mounted when the queue is empty so the live region
+exists before notifications arrive. Entries go from oldest to newest. Give
+each entry a stable ID and increment its revision to refresh its contents and
+timer. The stack admits the newest three entries by default. The
+`onDismiss` callback reports user dismissal or timer expiry, and `onAction`
+reports activation of an entry's action. Both report the entry ID.
 
 ### Web application adoption
 
 The web shell owns the queue in `apps/web/src/notifications.ts`. Features emit
 typed outcomes with a stable key, variant, title, and optional description.
-Repeating a key updates the existing toast. Features can also emit
-`DismissNotification` for that key to silently clear resolved failures or obsolete
-Undo actions; this retains dismissal commands and immediately removes the action
-payload. Optional typed actions store the original Mail message
-ID alongside the toast ID. Action activation dispatches that operation once;
-dismissal and account resets discard the payload. A result without an action
-replaces an older actionable toast without retaining its Undo button.
+Repeating a key updates the existing toast. A `DismissNotification` outcome for
+that key silently removes resolved failures or obsolete Undo actions.
 
-`notification-view.ts` and `notification-host.ts` maintain one live region and
-move its host into the active native or Foldkit modal. Escape inside the toast
-dismisses the notification without closing the surrounding dialog. On mobile,
-the viewport sits above the bottom navigation. The standalone password-recovery
-application also mounts the shared host; its workflow instructions remain inline.
+Action payloads identify the original operation. Undo consumes the payload
+once, and replacing or dismissing a toast removes the old action. Reload stays
+available if the user cancels the reload confirmation.
 
-Notifications survive ordinary navigation. Account resets clear the queue and
-advance its generation, rejecting old timer and keyboard messages. A changed
-toast model ID remounts the live region's observers with the new message routing.
+Effect UI layers the viewport above dialogs. Escape inside a toast dismisses
+it, and the mobile viewport sits above the bottom navigation. Notifications
+survive ordinary navigation. Account resets clear the queue and advance its
+generation, which remounts the stack and rejects events from the old account.
 
 Links request IDs guard against stale responses and repeated completions.
 Save/delete failures emit toasts; successful operations silently dismiss earlier

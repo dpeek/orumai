@@ -1,6 +1,10 @@
-import { Toast } from "@orumai/ui";
+import {
+  defaultToastLimit,
+  type ToastStackEntry,
+  ToastVariant,
+} from "@orumai/ui/toast-entry";
 import { Schema } from "effect";
-import { Command, type Update } from "foldkit";
+import type { Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { MailMessageId, TrashBatchId } from "./inbox-contract.ts";
 import { TaskViewUndo } from "./task-views-contract.ts";
@@ -33,7 +37,7 @@ const actionLabels: Record<Action["_tag"], string> = {
 // Features report accepted outcomes, without depending on the toast renderer.
 export const Notification = Schema.Struct({
   key: Schema.String,
-  variant: Toast.Variant,
+  variant: ToastVariant,
   title: Schema.String,
   description: Schema.optional(Schema.String),
   durationMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -41,136 +45,93 @@ export const Notification = Schema.Struct({
 });
 export type Notification = typeof Notification.Type;
 
+const Entry = Schema.Struct({
+  id: Schema.String,
+  revision: Schema.Int,
+  notification: Notification,
+});
+
 export const Model = Schema.Struct({
   generation: Schema.Int,
-  toast: Toast.Model,
-  keys: Schema.Record(Schema.String, Schema.String),
-  actions: Schema.Record(Schema.String, Action),
+  entries: Schema.Array(Entry),
 });
 export type Model = typeof Model.Type;
-export const init = (generation = 0): Model => ({
-  generation,
-  toast: Toast.init({ id: `notifications-${generation}` }),
-  keys: {},
-  actions: {},
-});
+export const init = (generation = 0): Model => ({ generation, entries: [] });
 
-// Changing the generation makes commands from a previous account harmless.
+// Changing the generation makes events from a previous account harmless.
 export const clear = (model: Model): Model => init(model.generation + 1);
 export const Message = defineMessageUnion({
-  GotToast: { generation: Schema.Int, message: Toast.Message },
-  HostMounted: {},
+  Dismissed: { generation: Schema.Int, id: Schema.String },
+  Activated: { generation: Schema.Int, id: Schema.String },
 });
 export type Message = typeof Message.Type;
-export const wrap = (generation: number) => (message: Toast.Message) =>
-  Message.GotToast({ generation, message });
 
-export const show = (
-  model: Model,
-  notification: Notification,
-): Update.Return<Model, Message> => {
-  const id = model.keys[notification.key];
-  const existing = model.toast.entries.find(
-    (entry) =>
-      entry.id === id && !entry.animation.transitionState.startsWith("Leave"),
-  );
-  const actionLabel = notification.action
-    ? actionLabels[notification.action._tag]
-    : undefined;
-  const input = {
-    ...notification,
-    ...(actionLabel === undefined ? {} : { actionLabel }),
+export const toastEntries = (model: Model): ReadonlyArray<ToastStackEntry> =>
+  model.entries.map(({ id, revision, notification }) => ({
+    id,
+    revision,
+    title: notification.title,
+    variant: notification.variant,
+    ...(notification.description === undefined
+      ? {}
+      : { description: notification.description }),
     ...(notification.durationMs === undefined
       ? {}
-      : { sticky: false, duration: notification.durationMs }),
-  };
-  // Replacing an actionable outcome must also remove its old action and details.
-  const replace =
-    existing &&
-    ((existing.payload.actionLabel === undefined) !==
-      (actionLabel === undefined) ||
-      (existing.payload.description !== undefined &&
-        notification.description === undefined));
-  const dismissed = replace
-    ? Toast.dismiss(model.toast, existing.id)
-    : { model: model.toast, commands: [] };
-  const result =
-    existing && !replace
-      ? Toast.updateToast(model.toast, existing.id, input)
-      : Toast.show(dismissed.model, input);
-  const entryId =
-    existing && !replace ? existing.id : result.model.entries.at(-1)!.id;
-  const actions = { ...model.actions };
-  if (existing) delete actions[existing.id];
-  if (notification.action) actions[entryId] = notification.action;
-  return {
-    model: {
-      ...model,
-      toast: result.model,
-      keys: { ...model.keys, [notification.key]: entryId },
-      actions,
-    },
-    commands: Command.mapMessages(
-      [...(dismissed.commands ?? []), ...(result.commands ?? [])],
-      wrap(model.generation),
-    ),
-  };
+      : { durationMs: notification.durationMs }),
+    ...(notification.action
+      ? { actionLabel: actionLabels[notification.action._tag] }
+      : {}),
+  }));
+
+export const show = (model: Model, notification: Notification): Model => {
+  const existing = model.entries.find(
+    (entry) => entry.notification.key === notification.key,
+  );
+  const entries = existing
+    ? model.entries.map((entry) =>
+        entry === existing
+          ? { ...entry, notification, revision: entry.revision + 1 }
+          : entry,
+      )
+    : [
+        ...model.entries,
+        { id: crypto.randomUUID(), revision: 0, notification },
+      ];
+  return { ...model, entries };
 };
 
 // Successful visible changes silently retire any earlier failure or Undo.
-export const dismiss = (
-  model: Model,
-  key: string,
-): Update.Return<Model, Message> => {
-  const id = model.keys[key];
-  if (id === undefined) return { model };
-  const result = Toast.dismiss(model.toast, id);
-  const keys = { ...model.keys };
-  const actions = { ...model.actions };
-  delete keys[key];
-  delete actions[id];
-  return {
-    model: { ...model, toast: result.model, keys, actions },
-    commands: Command.mapMessages(
-      result.commands ?? [],
-      wrap(model.generation),
-    ),
-  };
+export const dismiss = (model: Model, key: string): Model => {
+  const entries = model.entries.filter(
+    (entry) => entry.notification.key !== key,
+  );
+  return entries.length === model.entries.length
+    ? model
+    : { ...model, entries };
 };
 
 export const update = (
   model: Model,
   message: Message,
 ): Update.ReturnWithOutMessage<Model, Message, Action> => {
-  if (message._tag === "HostMounted" || message.generation !== model.generation)
+  if (message.generation !== model.generation) return { model };
+  const index = model.entries.findIndex(({ id }) => id === message.id);
+  const entry = model.entries[index];
+  if (!entry) return { model };
+
+  const dismissed = () => ({
+    ...model,
+    entries: model.entries.filter(({ id }) => id !== message.id),
+  });
+  if (message._tag === "Dismissed") return { model: dismissed() };
+
+  const action = entry.notification.action;
+  if (!action || index < model.entries.length - defaultToastLimit)
     return { model };
-  const result = Toast.update(model.toast, message.message);
-  const action =
-    result.outMessage?._tag === "ActivatedToast"
-      ? model.actions[result.outMessage.entry.id]
-      : undefined;
+
   // Keep the deployment toast available if the user cancels the reload.
-  if (action?._tag === "ReloadApp") return { model, outMessage: action };
-  const ids = new Set(
-    result.model.entries
-      .filter((entry) => !entry.animation.transitionState.startsWith("Leave"))
-      .map((entry) => entry.id),
-  );
   return {
-    model: {
-      ...model,
-      toast: result.model,
-      actions: Object.fromEntries(
-        Object.entries(model.actions).filter(([id]) => ids.has(id)),
-      ),
-      keys: Object.fromEntries(
-        Object.entries(model.keys).filter(([, id]) => ids.has(id)),
-      ),
-    },
-    ...(action ? { outMessage: action } : {}),
-    commands: Command.mapMessages(
-      result.commands ?? [],
-      wrap(model.generation),
-    ),
+    model: action._tag === "ReloadApp" ? model : dismissed(),
+    outMessage: action,
   };
 };

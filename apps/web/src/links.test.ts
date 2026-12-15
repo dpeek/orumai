@@ -11,7 +11,6 @@ vi.mock("@orumai/ui", async () => {
       ...state,
       create: () => ({ update: state.createUpdate() }),
     },
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));

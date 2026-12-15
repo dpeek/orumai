@@ -6,7 +6,6 @@ vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
   return {
     Dialog,
-    Toast: await import("../../../packages/ui/src/toast-state.ts"),
   };
 });
 import * as Account from "./account-settings.ts";
@@ -32,16 +31,15 @@ it("keeps visible account failures inline and makes hidden failures generic", ()
   const notifications = Notifications.show(
     Notifications.init(),
     hidden.notification,
-  ).model;
-  expect(notifications.toast.entries[0]?.payload.variant).toBe("Error");
-  expect(notifications.toast.entries[0]?.payload.title).toContain(
+  );
+  expect(notifications.entries[0]?.notification.variant).toBe("Error");
+  expect(notifications.entries[0]?.notification.title).toContain(
     "Return to Settings",
   );
   expect(JSON.stringify(notifications)).not.toContain("PRIVATE-TEST-VALUE");
   expect(
-    Notifications.dismiss(notifications, Account.notificationKey).model.toast
-      .entries[0]?.animation.transitionState,
-  ).toBe("LeaveStart");
+    Notifications.dismiss(notifications, Account.notificationKey).entries,
+  ).toEqual([]);
 });
 
 it("keeps verification instructions and successful account changes out of success toasts", () => {

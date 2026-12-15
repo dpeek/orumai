@@ -1,13 +1,9 @@
 # Third-party notices
 
-`src/toast.ts`, `src/toast-state.ts`, and `src/toast-focus.ts` adapt CreaseUI's
-StyleX toast, toast behavior, and focus recovery helper at revision
-[b11a974af28917ae6fea67cbf9ade89d8a3c464c](https://github.com/Potti1234/creaseui/tree/b11a974af28917ae6fea67cbf9ade89d8a3c464c).
-The local adaptation uses Orumai tokens and buttons, adds notification defaults,
-and includes action activation in the runtime message schema.
-
 `src/color-picker.ts` and `src/color-picker-color.ts` adapt the opaque picker
-from the same CreaseUI revision for Orumai’s shared dialog and popover UI.
+from CreaseUI at revision
+[b11a974af28917ae6fea67cbf9ade89d8a3c464c](https://github.com/Potti1234/creaseui/tree/b11a974af28917ae6fea67cbf9ade89d8a3c464c)
+for Orumai’s shared dialog and popover UI.
 
 `src/tokenizer.ts` adapts the StyleX Tokenizer from the same CreaseUI revision.
 It uses Orumai control tokens and renders selections owned by the task draft.

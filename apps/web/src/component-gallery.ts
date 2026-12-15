@@ -27,6 +27,8 @@ import {
   searchIconPaths,
   taskIconPaths,
   themeBoundaryClassName,
+  toastStack,
+  ToastStackEntry,
   Tooltip,
   trashIconPaths,
 } from "@orumai/ui";
@@ -69,6 +71,7 @@ const alertExamples = [
   { state: "error", label: "Error" },
 ] as const;
 const AlertExample = Schema.Literals(alertExamples.map(({ state }) => state));
+const ToastExample = Schema.Literals(["Success", "Error", "Stack"]);
 const calendarExampleToday = "2026-12-09";
 const calendarExampleDate = "2026-12-10";
 const previewTags = ["Design", "Documentation", "Research", "Review"].map(
@@ -102,6 +105,12 @@ export const Model = Schema.Struct({
       state: AlertExample,
       triggerState: AlertExample,
       open: Schema.Boolean,
+    }),
+  ),
+  toastPreview: Schema.NullOr(
+    Schema.Struct({
+      theme: PreviewTheme,
+      entries: Schema.Array(ToastStackEntry),
     }),
   ),
   dialogName: Schema.String,
@@ -144,6 +153,7 @@ export const initial: Model = {
   menuShowDetails: true,
   menuSort: "name",
   alert: null,
+  toastPreview: null,
   dialogName: "Example document",
   dialog: null,
   tags: {
@@ -172,6 +182,9 @@ export const Message = defineMessageUnion({
   DismissedAlertExample: {},
   ConfirmedAlertExample: {},
   FinishedAlertExample: { id: Schema.String },
+  ShowToastExample: { theme: PreviewTheme, example: ToastExample },
+  DismissToastExample: { theme: PreviewTheme, id: Schema.String },
+  UndoToastExample: { theme: PreviewTheme, id: Schema.String },
   OpenedDialogExample: { theme: PreviewTheme },
   ChangedDialogName: { name: Schema.String },
   DismissedDialogExample: {},
@@ -183,6 +196,36 @@ export const Message = defineMessageUnion({
   },
 });
 type Message = typeof Message.Type;
+
+const previewToast = (
+  entry: Omit<ToastStackEntry, "id" | "revision">,
+): ToastStackEntry => ({ ...entry, id: crypto.randomUUID(), revision: 0 });
+
+const toastExamples = (example: typeof ToastExample.Type) => {
+  switch (example) {
+    case "Success":
+      return [previewToast({ variant: "Success", title: "Changes saved." })];
+    case "Error":
+      return [
+        previewToast({
+          variant: "Error",
+          title: "Could not save changes.",
+          description: "Try again when you’re back online.",
+        }),
+      ];
+    case "Stack":
+      return [
+        previewToast({ variant: "Success", title: "Message sent." }),
+        previewToast({ variant: "Warning", title: "Draft needs attention." }),
+        previewToast({ variant: "Error", title: "Could not sync changes." }),
+        previewToast({
+          variant: "Success",
+          title: "Item deleted.",
+          actionLabel: "Undo",
+        }),
+      ];
+  }
+};
 
 export const selectToday = () =>
   Message.PickedDate({ date: calendarExampleToday });
@@ -301,6 +344,40 @@ const transition = (model: Model, message: Message): Model =>
       model.alert.state === "pending"
         ? { ...model, alert: { ...model.alert, open: false } }
         : model,
+    ShowToastExample: ({ theme, example }) => ({
+      ...model,
+      toastPreview: { theme, entries: toastExamples(example) },
+    }),
+    DismissToastExample: ({ theme, id }) => {
+      const preview = model.toastPreview;
+      return preview?.theme === theme
+        ? {
+            ...model,
+            toastPreview: {
+              theme,
+              entries: preview.entries.filter((entry) => entry.id !== id),
+            },
+          }
+        : model;
+    },
+    UndoToastExample: ({ theme, id }) => {
+      const preview = model.toastPreview;
+      if (
+        preview?.theme !== theme ||
+        !preview.entries.some((entry) => entry.id === id && entry.actionLabel)
+      )
+        return model;
+      return {
+        ...model,
+        toastPreview: {
+          theme,
+          entries: [
+            ...preview.entries.filter((entry) => entry.id !== id),
+            previewToast({ variant: "Success", title: "Item restored." }),
+          ],
+        },
+      };
+    },
     OpenedDialogExample: ({ theme }) => ({
       ...model,
       dialog: {
@@ -937,6 +1014,41 @@ const drawerPreview = (model: Model, h: HtmlBuilder<Message>) =>
     ],
   );
 
+const toastPreview = ({ toastPreview }: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-toast")],
+    [
+      h.h2([h.Id("component-gallery-toast")], ["Toast"]),
+      previews(h, (theme) => [
+        h.div(
+          [h.Class("component-gallery-dialog-actions")],
+          ToastExample.literals.map((example) =>
+            button(
+              {
+                variant: "ghost",
+                size: "sm",
+                onClick: Message.ShowToastExample({ theme, example }),
+                children: [example],
+              },
+              h,
+            ),
+          ),
+        ),
+        toastPreview?.theme === theme
+          ? toastStack(
+              {
+                id: `gallery-toast-${theme}`,
+                entries: toastPreview.entries,
+                onDismiss: (id) => Message.DismissToastExample({ theme, id }),
+                onAction: (id) => Message.UndoToastExample({ theme, id }),
+              },
+              h,
+            )
+          : h.empty,
+      ]),
+    ],
+  );
+
 export const view = Submodel.defineView<Model, Message>((model, h) =>
   h.main(
     [h.Class("component-gallery")],
@@ -967,6 +1079,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           dialogPreview(model, h),
           alertDialogPreview(model, h),
           drawerPreview(model, h),
+          toastPreview(model, h),
         ],
       ),
     ],

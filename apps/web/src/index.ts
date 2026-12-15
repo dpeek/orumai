@@ -31,6 +31,7 @@ import {
   registerCombobox,
   registerCommandMenu,
   registerPopover,
+  registerToastStack,
   sidebarGroup,
   spinner,
   taskIconPaths,
@@ -94,7 +95,6 @@ import * as Links from "./links.ts";
 import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesFromItems } from "./item-files.ts";
 import * as Notifications from "./notifications.ts";
-import { activeModalSelector } from "./notification-host.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
@@ -629,14 +629,11 @@ const applyNotification = (
   model: Model,
   outcome: Inbox.OutMessage,
 ): Update.Return<Model, Message> => {
-  const result =
+  const notifications =
     outcome._tag === "Notify"
       ? Notifications.show(model.notifications, outcome.notification)
       : Notifications.dismiss(model.notifications, outcome.key);
-  return {
-    model: { ...model, notifications: result.model },
-    commands: Command.mapMessages(result.commands ?? [], toNotificationMessage),
-  };
+  return { model: { ...model, notifications } };
 };
 const toNotificationMessage = (message: Notifications.Message) =>
   Message.GotNotificationMessage({ message });
@@ -1391,6 +1388,9 @@ const isEditable = (target: EventTarget | null) =>
     target.closest(
       'input, textarea, select, [role="textbox"], [role="combobox"]',
     ) !== null);
+
+const activeModalSelector =
+  'dialog:modal, dialog[open][aria-modal="true"], [data-open][aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
 
 const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
   event.key.toUpperCase() === key &&
@@ -3182,9 +3182,7 @@ const update = (
         ? { model }
         : foldLinks(model, message),
     GotNotificationMessage: ({ message }) =>
-      model.pending &&
-      message._tag === "GotToast" &&
-      message.message._tag === "ActivatedToastAction"
+      model.pending && message._tag === "Activated"
         ? { model }
         : foldNotifications(model, message),
     DeployedTask: ({ generation, deployment }) =>
@@ -4470,6 +4468,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCommandMenu();
   DropdownMenu.register();
   registerPopover();
+  registerToastStack();
   Tooltip.register();
   // Page history can restore this document and its JavaScript heap.
   window.addEventListener("pagehide", forgetVaultKey);
