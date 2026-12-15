@@ -9,9 +9,23 @@ import { testD1Database } from "./d1-test-adapter.ts";
 import { ensureDefaultMailbox, mailDatabase } from "./mailbox.ts";
 import { ensureOwner } from "./provision-owner.ts";
 import worker from "./worker.ts";
+import type { WorkspaceActor } from "./workspace-access.ts";
 
 export const email = "owner@example.net";
 export const password = "p".repeat(43);
+
+export const workspaceActorFixture = (sqlite: Database, accountId: string) => {
+  const actor = sqlite
+    .query<WorkspaceActor, [string]>(
+      `SELECT subject_id AS accountId, session_id AS sessionId,
+              security_revision AS securityRevision
+       FROM oneapp_auth_sessions WHERE subject_id = ?
+       ORDER BY issued_at DESC, session_id LIMIT 1`,
+    )
+    .get(accountId);
+  if (!actor) throw new Error("Sign in the workspace fixture account first.");
+  return actor;
+};
 
 export const setupWorker = async (
   sqlite: Database,

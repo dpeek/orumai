@@ -17,6 +17,7 @@ export const workspaceMembershipPaths = <Base extends `/${string}`>(
 };
 
 export const workspacesApi = "/api/workspaces";
+export const workspaceIdHeader = "x-orumai-workspace-id";
 export const {
   detail: workspaceApi,
   invitations: workspaceInvitationsApi,

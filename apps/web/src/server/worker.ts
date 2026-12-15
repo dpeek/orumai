@@ -90,6 +90,7 @@ import { bitwardenIcon } from "./bitwarden/icons.ts";
 import { bitwardenFetch, isBitwardenPath } from "./bitwarden/routes.ts";
 import type { RasterizeSvg } from "./bitwarden/website-icon-svg.ts";
 import { privateHeaders } from "./api-response.ts";
+import { workspaceIdHeader, workspacesApi } from "../workspaces-contract.ts";
 import { cliLoginRoutes } from "./cli-login.ts";
 import { cliTokenRoutes, requireCliScope } from "./cli-tokens.ts";
 import { authDependencies, databaseLayer } from "./database.ts";
@@ -142,6 +143,10 @@ import {
   workspaceSocketName,
   runnerSocketTokenHeader,
 } from "./workspace-events.ts";
+
+const workspaceSelectionPath = new RegExp(
+  `^${workspacesApi}/[^/]+(?:/invitations|/members(?:/[^/]+)?)?$`,
+);
 
 const messageMailbox = async (
   env: WorkerEnv,
@@ -312,6 +317,16 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    // Until an endpoint opts into workspace authorization, a selector must not
+    // reach its account-scoped handler.
+    if (
+      request.headers.has(workspaceIdHeader) &&
+      !workspaceSelectionPath.test(path)
+    )
+      return Response.json(
+        { error: "Workspace selection is unavailable for this request." },
+        { status: 400, headers: privateHeaders },
+      );
     // Closed for every account, including tabs with a cached subscription.
     // Do not interpret the old path as a record ID or reopen its storage.
     if (/^\/api\/(links|files|tasks)\/sync(?:\/|$)/.test(path))

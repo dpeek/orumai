@@ -2539,6 +2539,7 @@ const update = (
         tagSettings: TagSettings.initial,
         workspaceSettings: {
           ...WorkspaceSettings.initial,
+          accountId: account?.id ?? null,
           names: restored?.workspaces ?? {},
         },
         pausedNames: null,

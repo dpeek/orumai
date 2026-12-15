@@ -13,6 +13,7 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { itemsAccountHeader } from "./item-sync-contract.ts";
 import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
 import {
@@ -53,6 +54,7 @@ const MemberEmailError = Schema.Struct({
 });
 
 export const Model = Schema.Struct({
+  accountId: Schema.NullOr(Schema.String),
   workspaceId: Resource,
   data: Schema.NullOr(ViewData),
   request: Schema.NullOr(WorkspaceId),
@@ -68,6 +70,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
+  accountId: null,
   workspaceId: null,
   data: null,
   request: null,
@@ -127,13 +130,18 @@ const responseError = Schema.Struct({
 });
 const failed = "Could not connect to Workspaces. Try again.";
 const load = Command.define("LoadWorkspaces", {
-  args: { request: WorkspaceId, workspaceId: Resource },
+  args: {
+    request: WorkspaceId,
+    workspaceId: Resource,
+    accountId: Schema.String,
+  },
   messages: [Message.Loaded, Message.Failed, Message.SignedOut],
-  execute: ({ request, workspaceId }) =>
+  execute: ({ request, workspaceId, accountId }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(
         workspaceId ? workspaceApi(workspaceId) : workspacesApi,
         {
+          headers: { [itemsAccountHeader]: accountId },
           signal,
         },
       );
@@ -158,14 +166,14 @@ const load = Command.define("LoadWorkspaces", {
 });
 
 const save = Command.define("SaveWorkspaceSettings", {
-  args: { request: WorkspaceId, action: Action },
+  args: { request: WorkspaceId, action: Action, accountId: Schema.String },
   messages: [
     Message.Saved,
     Message.Failed,
     Message.SignedOut,
     Message.MemberEmailFailed,
   ],
-  execute: ({ request, action }) => {
+  execute: ({ request, action, accountId }) => {
     const failure = (error: string) =>
       Message.Failed({ request, loading: false, error });
     return Effect.tryPromise(async (signal) => {
@@ -195,6 +203,7 @@ const save = Command.define("SaveWorkspaceSettings", {
       const response = await fetch(url, {
         method,
         headers: {
+          [itemsAccountHeader]: accountId,
           "x-effect-auth-csrf": "1",
           ...(body ? { "content-type": "application/json" } : {}),
         },
@@ -234,10 +243,11 @@ const reload = (
   model: Model,
   workspaceId = model.workspaceId,
 ): Update.Return<Model, Message> => {
+  if (model.accountId === null) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, workspaceId, request, error: null, refreshNames: false },
-    commands: [load({ request, workspaceId })],
+    commands: [load({ request, workspaceId, accountId: model.accountId })],
   };
 };
 
@@ -245,6 +255,7 @@ const submit = (
   model: Model,
   action: Action,
 ): Update.Return<Model, Message> => {
+  if (model.accountId === null) return { model };
   const request = crypto.randomUUID();
   return {
     model: {
@@ -257,7 +268,7 @@ const submit = (
           : model.memberEmailError,
       status: null,
     },
-    commands: [save({ request, action })],
+    commands: [save({ request, action, accountId: model.accountId })],
   };
 };
 
@@ -295,7 +306,7 @@ const editName = (
   const { draft, commands, snapshot, signedOut } = Name.update(
     model.names[workspaceId] ?? null,
     message,
-    Name.workspace(workspaceId),
+    Name.workspace(workspaceId, model.accountId ?? undefined),
     detail,
     readOnly,
   );
@@ -354,7 +365,9 @@ export const update = (model: Model, message: Message): Result => {
     return { model };
   const detail = model.data && "members" in model.data ? model.data : null;
   return Message.match<Result>(message, {
-    Left: () => ({ model: { ...initial, names: model.names } }),
+    Left: () => ({
+      model: { ...initial, accountId: model.accountId, names: model.names },
+    }),
     Requested: ({ workspaceId }) =>
       model.request ? { model } : reload(model, workspaceId),
     Changed: ({ value }) => ({

@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Command } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
+import { itemsAccountHeader } from "./item-sync-contract.ts";
 import {
   PersonId,
   personNameLimit,
@@ -19,11 +20,18 @@ import {
 
 const Target = Schema.Union([
   Schema.TaggedStruct("Account", {}),
-  Schema.TaggedStruct("Workspace", { id: WorkspaceId }),
+  Schema.TaggedStruct("Workspace", {
+    id: WorkspaceId,
+    accountId: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type Target = typeof Target.Type;
 export const account = { _tag: "Account" } as const;
-export const workspace = (id: string) => ({ _tag: "Workspace", id }) as const;
+export const workspace = (id: string, accountId?: string): Target => ({
+  _tag: "Workspace",
+  id,
+  ...(accountId === undefined ? {} : { accountId }),
+});
 
 const NameVersion = Schema.Struct({
   name: Schema.String,
@@ -103,14 +111,17 @@ const persist = Command.define("PersistSettingsName", {
         );
       const url =
         target._tag === "Workspace" ? workspaceApi(target.id) : selfProfilePath;
+      const headers = new Headers();
+      if (target._tag === "Workspace" && target.accountId !== undefined)
+        headers.set(itemsAccountHeader, target.accountId);
       try {
         if (!checking) {
+          const writeHeaders = new Headers(headers);
+          writeHeaders.set("content-type", "application/json");
+          writeHeaders.set("x-effect-auth-csrf", "1");
           const response = await fetch(url, {
             method: target._tag === "Workspace" ? "PATCH" : "PUT",
-            headers: {
-              "content-type": "application/json",
-              "x-effect-auth-csrf": "1",
-            },
+            headers: writeHeaders,
             body: JSON.stringify({ name, revision }),
             signal,
           });
@@ -124,7 +135,11 @@ const persist = Command.define("PersistSettingsName", {
           if (response.status !== 409) return rejected(response);
         }
 
-        const response = await fetch(url, { cache: "no-store", signal });
+        const response = await fetch(url, {
+          cache: "no-store",
+          headers,
+          signal,
+        });
         if (!response.ok) return rejected(response);
         if (target._tag === "Account")
           return finish({

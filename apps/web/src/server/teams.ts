@@ -21,7 +21,15 @@ import {
   workspacesApi,
 } from "../workspaces-contract.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
-import { AppAuth, type authHttp } from "./auth.ts";
+import type { authHttp } from "./auth.ts";
+import {
+  activeWorkspaceActor,
+  requireWorkspaceAccess,
+  requireWorkspaceActor,
+  resolveWorkspaceAccess,
+  workspaceAccessGuard,
+  WorkspaceNotFound,
+} from "./workspace-access.ts";
 
 const readBody = <A>(schema: Schema.Decoder<A>) =>
   HttpServerRequest.schemaBodyJson(schema).pipe(
@@ -31,11 +39,6 @@ const readBody = <A>(schema: Schema.Decoder<A>) =>
     ),
     Effect.option,
   );
-
-const sessionAccount = Effect.gen(function* () {
-  const auth = yield* AppAuth;
-  return (yield* auth.requireSession).subjectId;
-});
 
 const recipientUnavailable =
   "No active Orumai account uses that sign-in email.";
@@ -50,8 +53,6 @@ const membershipRoutes = (
   const legacy = base === teamsApi;
   const paths = workspaceMembershipPaths(base);
   const noun = legacy ? "team" : "workspace";
-  const notFound = () =>
-    jsonError(404, legacy ? "Team not found." : "Workspace not found.");
   const ownerRequired = () =>
     jsonError(403, `Only the ${noun} owner can manage members.`);
   const invalidName = () => jsonError(400, `Enter a ${noun} name.`);
@@ -59,7 +60,7 @@ const membershipRoutes = (
     jsonError(403, `Only the ${noun} owner can rename this ${noun}.`);
   const membershipClosed = () =>
     legacy
-      ? notFound()
+      ? Effect.fail(new WorkspaceNotFound())
       : jsonError(
           403,
           "Invitations and new members are unavailable for your initial workspace.",
@@ -77,7 +78,13 @@ const membershipRoutes = (
             : null;
         if (tag === "AuthenticationRequired")
           return jsonError(401, "Sign in required.");
-        if (tag === "HookDenied") return jsonError(403, "Request not allowed.");
+        if (tag === "HookDenied" || tag === "WorkspaceAccountMismatch")
+          return jsonError(403, "Request not allowed.");
+        if (tag === "WorkspaceNotFound")
+          return jsonError(
+            404,
+            legacy ? "Team not found." : "Workspace not found.",
+          );
         return jsonError(
           503,
           legacy
@@ -89,17 +96,28 @@ const membershipRoutes = (
     );
 
   const list = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
+    const actor = yield* requireWorkspaceActor;
+    const initial = legacy
+      ? null
+      : yield* resolveWorkspaceAccess(db, actor, null, "metadata").pipe(
+          Effect.map(({ workspace: { id, name, role } }) => ({
+            id,
+            name,
+            role,
+          })),
+          Effect.catchTag("WorkspaceNotFound", () => Effect.succeed(null)),
+        );
     const { results } = yield* Effect.tryPromise(() =>
       db
         .prepare(
           `
-        SELECT t.id, t.name, 'owner' AS role, NULL AS invitationId,
-          w.workspace_id IS NOT NULL AS isInitial
-        FROM teams t LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
-        WHERE t.owner_id = ?1
+        SELECT t.id, t.name, 'owner' AS role, NULL AS invitationId
+        FROM teams t
+        WHERE t.owner_id = ?1 AND NOT EXISTS (
+          SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
+        )
         UNION ALL
-        SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END, 0
+        SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END
         FROM team_memberships m JOIN teams t ON t.id = m.team_id
         WHERE m.account_id = ?1 AND NOT EXISTS (
           SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
@@ -107,21 +125,18 @@ const membershipRoutes = (
         ORDER BY name COLLATE NOCASE, id
       `,
         )
-        .bind(accountId)
+        .bind(actor.accountId)
         .all<{
           id: string;
           name: string;
           role: "owner" | "member";
           invitationId: string | null;
-          isInitial: number;
         }>(),
     );
-    let initialWorkspace: typeof WorkspaceList.Type.initialWorkspace = null;
     const workspaces: (typeof WorkspaceList.Type.workspaces)[number][] = [];
     const invitations: (typeof WorkspaceList.Type.invitations)[number][] = [];
-    for (const { id, name, role, invitationId, isInitial } of results) {
-      if (isInitial) initialWorkspace = { id, name, role };
-      else if (invitationId === null) workspaces.push({ id, name, role });
+    for (const { id, name, role, invitationId } of results) {
+      if (invitationId === null) workspaces.push({ id, name, role });
       else invitations.push({ id: invitationId, name });
     }
     const options = { headers: privateHeaders };
@@ -131,65 +146,46 @@ const membershipRoutes = (
           options,
         )
       : yield* HttpServerResponse.schemaJson(WorkspaceList)(
-          { initialWorkspace, workspaces, invitations },
+          { initialWorkspace: initial, workspaces, invitations },
           options,
         );
   });
 
   const create = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
+    const actor = yield* requireWorkspaceActor;
     const body = yield* readBody(CreateWorkspace);
     if (body._tag === "None") return yield* invalidName();
-    const id = crypto.randomUUID();
-    yield* Effect.tryPromise(() =>
+    const active = activeWorkspaceActor(actor);
+    const saved = yield* Effect.tryPromise(() =>
       db
-        .prepare("INSERT INTO teams (id, name, owner_id) VALUES (?, ?, ?)")
-        .bind(id, body.value.name, accountId)
-        .run(),
+        .prepare(
+          `INSERT INTO teams (id, name, owner_id)
+          SELECT ?, ?, id FROM (${active.sql}) RETURNING id`,
+        )
+        .bind(crypto.randomUUID(), body.value.name, ...active.bindings)
+        .first(),
     );
+    if (!saved) return yield* jsonError(401, "Sign in required.");
     return HttpServerResponse.empty({ status: 201, headers: privateHeaders });
   });
 
-  const findWorkspace = (id: string, accountId: string) =>
-    Effect.tryPromise(() =>
-      db
-        .prepare(
-          `
-        SELECT t.name, t.name_revision AS revision, w.workspace_id IS NULL AS membershipOpen,
-          CASE WHEN t.owner_id = ?2 THEN 'owner' ELSE 'member' END AS role
-        FROM teams t LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
-        WHERE t.id = ?1 AND (t.owner_id = ?2 OR (
-          w.workspace_id IS NULL AND EXISTS (
-            SELECT 1 FROM team_memberships m
-            WHERE m.team_id = t.id AND m.account_id = ?2 AND m.accepted_at IS NOT NULL
-          )
-        ))
-      `,
-        )
-        .bind(id, accountId)
-        .first<{
-          name: string;
-          revision: number;
-          role: "owner" | "member";
-          membershipOpen: number;
-        }>(),
-    ).pipe(
-      Effect.map((row) =>
-        row && (!legacy || row.membershipOpen)
-          ? { ...row, membershipOpen: Boolean(row.membershipOpen) }
-          : null,
-      ),
-    );
+  const accessWorkspace = (operation: "metadata" | "manage") =>
+    Effect.gen(function* () {
+      const { workspaceId } = yield* HttpRouter.params;
+      // Route patterns require an ID. Never treat a missing parameter as unscoped.
+      if (workspaceId === undefined) return yield* new WorkspaceNotFound();
+      const access = yield* requireWorkspaceAccess(db, operation, workspaceId);
+      if (legacy && !access.workspace.membershipOpen)
+        return yield* new WorkspaceNotFound();
+      return access;
+    });
 
   const detail = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
-    const { workspaceId } = yield* HttpRouter.params;
-    if (!Schema.is(WorkspaceId)(workspaceId)) return yield* notFound();
-    const workspace = yield* findWorkspace(workspaceId, accountId);
-    if (!workspace) return yield* notFound();
+    const { context, workspace } = yield* accessWorkspace("metadata");
     const members: (typeof WorkspaceDetail.Type.members)[number][] = [];
     const invitations: (typeof WorkspaceDetail.Type.invitations)[number][] = [];
     if (workspace.role === "owner") {
+      const guard = workspaceAccessGuard(context, "manage");
       const { results } = yield* Effect.tryPromise(() =>
         db
           .prepare(
@@ -204,10 +200,11 @@ const membershipRoutes = (
           ) r
           LEFT JOIN oneapp_auth_identifiers i
             ON i.subject_id = r.accountId AND i.namespace = 'email' AND i.active = 1
+          WHERE ${guard.sql}
           ORDER BY r.invitationId IS NOT NULL, i.value, r.accountId
         `,
           )
-          .bind(workspaceId)
+          .bind(context.workspaceId, ...guard.bindings)
           .all<{
             accountId: string;
             invitationId: string | null;
@@ -215,6 +212,7 @@ const membershipRoutes = (
             email: string | null;
           }>(),
       );
+      if (!results.length) return yield* new WorkspaceNotFound();
       for (const { accountId, invitationId, acceptedAt, email } of results) {
         if (invitationId === null)
           members.push({ accountId, email, role: "owner" });
@@ -223,7 +221,7 @@ const membershipRoutes = (
         else invitations.push({ id: invitationId, email });
       }
     }
-    const response = { id: workspaceId, ...workspace, members, invitations };
+    const response = { ...workspace, members, invitations };
     const options = { headers: privateHeaders };
     return legacy
       ? yield* HttpServerResponse.schemaJson(TeamDetail)(response, options)
@@ -234,32 +232,28 @@ const membershipRoutes = (
   });
 
   const rename = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
-    const { workspaceId } = yield* HttpRouter.params;
-    if (!Schema.is(WorkspaceId)(workspaceId)) return yield* notFound();
-    const workspace = yield* findWorkspace(workspaceId, accountId);
-    if (!workspace) return yield* notFound();
-    if (workspace.role !== "owner") return yield* renameDenied();
+    const { context, allowed } = yield* accessWorkspace("manage");
+    if (!allowed) return yield* renameDenied();
     const body = yield* readBody(RenameWorkspace);
     if (body._tag === "None") return yield* invalidName();
     const { name, revision } = body.value;
+    const guard = workspaceAccessGuard(context, "manage");
     const saved = yield* Effect.tryPromise(() =>
       db
         .prepare(
-          `UPDATE teams SET name = ?1, name_revision = name_revision + 1
-          WHERE id = ?2 AND owner_id = ?3 AND name_revision = ?4
+          `UPDATE teams SET name = ?, name_revision = name_revision + 1
+          WHERE id = ? AND name_revision = ? AND ${guard.sql}
           RETURNING name, name_revision AS revision`,
         )
-        .bind(name, workspaceId, accountId, revision)
+        .bind(name, context.workspaceId, revision, ...guard.bindings)
         .first<typeof WorkspaceName.Type>(),
     );
     if (saved)
       return yield* HttpServerResponse.schemaJson(WorkspaceName)(saved, {
         headers: privateHeaders,
       });
-    const current = yield* findWorkspace(workspaceId, accountId);
-    if (!current) return yield* notFound();
-    if (current.role !== "owner") return yield* renameDenied();
+    if (!(yield* accessWorkspace("manage")).allowed)
+      return yield* renameDenied();
     return yield* jsonError(
       409,
       `The ${noun} name changed since you opened it.`,
@@ -281,12 +275,8 @@ const membershipRoutes = (
 
   const saveMembership = (direct: boolean) =>
     Effect.gen(function* () {
-      const accountId = yield* sessionAccount;
-      const { workspaceId } = yield* HttpRouter.params;
-      if (!Schema.is(WorkspaceId)(workspaceId)) return yield* notFound();
-      const workspace = yield* findWorkspace(workspaceId, accountId);
-      if (!workspace) return yield* notFound();
-      if (workspace.role !== "owner") return yield* ownerRequired();
+      const { context, workspace, allowed } = yield* accessWorkspace("manage");
+      if (!allowed) return yield* ownerRequired();
       if (!workspace.membershipOpen) return yield* membershipClosed();
       const body = yield* readBody(
         direct ? AddWorkspaceMember : InviteWorkspaceMember,
@@ -307,20 +297,21 @@ const membershipRoutes = (
           { status: 404, headers: privateHeaders },
         );
       }
-      if (recipient.id === accountId)
+      if (recipient.id === context.actor.accountId)
         return yield* jsonError(409, `You already own this ${noun}.`);
 
-      // Recheck the recipient at write time. Only a direct add can activate a pending row.
+      // Recheck the actor and recipient in the same statement as the roster write.
+      const guard = workspaceAccessGuard(context, "manage");
       const { results } = yield* Effect.tryPromise(() =>
         db
           .prepare(
             `
           INSERT INTO team_memberships (team_id, account_id, invitation_id, accepted_at)
-          SELECT t.id, a.id, ?3, ?6 FROM teams t
-          JOIN accounts a ON a.id = ?4 AND a.active = 1
+          SELECT t.id, a.id, ?1, ?2 FROM teams t
+          JOIN accounts a ON a.id = ?3 AND a.active = 1
           JOIN oneapp_auth_identifiers i ON i.subject_id = a.id
-          WHERE t.id = ?1 AND t.owner_id = ?2
-            AND i.namespace = 'email' AND i.value = ?5 AND i.active = 1
+          WHERE t.id = ?4 AND i.namespace = 'email' AND i.value = ?5 AND i.active = 1
+            AND ${guard.sql}
             AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id)
           ON CONFLICT (team_id, account_id) DO UPDATE SET accepted_at = excluded.accepted_at
           WHERE excluded.accepted_at IS NOT NULL AND team_memberships.accepted_at IS NULL
@@ -328,12 +319,12 @@ const membershipRoutes = (
         `,
           )
           .bind(
-            workspaceId,
-            accountId,
             crypto.randomUUID(),
-            recipient.id,
-            email,
             direct ? Date.now() : null,
+            recipient.id,
+            context.workspaceId,
+            email,
+            ...guard.bindings,
           )
           .all(),
       );
@@ -342,6 +333,9 @@ const membershipRoutes = (
           status: 201,
           headers: privateHeaders,
         });
+      const current = yield* accessWorkspace("manage");
+      if (!current.allowed) return yield* ownerRequired();
+      if (!current.workspace.membershipOpen) return yield* membershipClosed();
       if (direct) {
         if ((yield* findRecipient(email))?.id !== recipient.id)
           return yield* jsonError(404, recipientUnavailable);
@@ -354,24 +348,25 @@ const membershipRoutes = (
     });
 
   const accept = Effect.gen(function* () {
-    const accountId = yield* sessionAccount;
+    const actor = yield* requireWorkspaceActor;
     const { invitationId } = yield* HttpRouter.params;
     if (!Schema.is(WorkspaceId)(invitationId))
       return yield* jsonError(404, "Invitation not found.");
+    const active = activeWorkspaceActor(actor);
     const { results } = yield* Effect.tryPromise(() =>
       db
         .prepare(
           `
         UPDATE team_memberships SET accepted_at = COALESCE(accepted_at, ?1)
         WHERE invitation_id = ?2 AND account_id = ?3
-          AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = ?3 AND a.active = 1)
+          AND EXISTS (${active.sql})
           AND NOT EXISTS (
             SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = team_memberships.team_id
           )
         RETURNING invitation_id
       `,
         )
-        .bind(Date.now(), invitationId, accountId)
+        .bind(Date.now(), invitationId, actor.accountId, ...active.bindings)
         .all(),
     );
     if (!results.length) return yield* jsonError(404, "Invitation not found.");
@@ -379,24 +374,22 @@ const membershipRoutes = (
   });
 
   const remove = Effect.gen(function* () {
-    const ownerId = yield* sessionAccount;
-    const { workspaceId, accountId } = yield* HttpRouter.params;
-    if (!Schema.is(WorkspaceId)(workspaceId)) return yield* notFound();
+    const { context, allowed } = yield* accessWorkspace("manage");
+    const { accountId } = yield* HttpRouter.params;
     if (!accountId) return yield* jsonError(404, "Member not found.");
-    const workspace = yield* findWorkspace(workspaceId, ownerId);
-    if (!workspace) return yield* notFound();
-    if (workspace.role !== "owner") return yield* ownerRequired();
+    if (!allowed) return yield* ownerRequired();
+    const guard = workspaceAccessGuard(context, "manage");
     const { results } = yield* Effect.tryPromise(() =>
       db
         .prepare(
           `
         DELETE FROM team_memberships
         WHERE team_id = ?1 AND account_id = ?2 AND accepted_at IS NOT NULL
-          AND EXISTS (SELECT 1 FROM teams WHERE id = ?1 AND owner_id = ?3)
+          AND ${guard.sql}
         RETURNING account_id
       `,
         )
-        .bind(workspaceId, accountId, ownerId)
+        .bind(context.workspaceId, accountId, ...guard.bindings)
         .all(),
     );
     if (!results.length) return yield* jsonError(404, "Member not found.");

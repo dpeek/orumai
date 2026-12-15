@@ -255,14 +255,27 @@ feeds and permissions continue to serve private Soup. This step creates
 item moves, sharing the initial workspace, and workspace navigation come
 in later steps. Chat has its own channels and membership.
 
-**Settings → Teams** still manages existing teams and teams created through
-the legacy API. The current Worker leaves initial workspaces out of this UI.
+**Settings → Workspaces** manages workspace names, members and invitations.
+The legacy Teams API continues to serve existing clients.
 A database trigger rejects direct adds and invitations to initial workspaces
 from the preceding Worker as well. Account deletion checks the owned
 workspaces before cleanup. An accepted member, including a disabled member,
 or any workspace item blocks deletion. An empty, sole-owner workspace can
 be removed as part of intentional account erasure. Pending workspace invites
 grant no access and are removed with an erased workspace.
+
+Workspace authorization takes the actor from the verified session and the
+workspace ID from the route or the `X-Orumai-Workspace-Id` header on a route
+that supports workspace selection. If both are present, they must agree.
+An omitted selector resolves through the actor's original
+`account_initial_workspaces` association. Invalid and inaccessible IDs return
+an error. Workspace Settings sends `X-Orumai-Items-Account` as an expected
+account check so a tab with an earlier sign-in cannot act as the new account.
+Workspace writes recheck live access in the statement that commits the change.
+Workspace owners can manage their roster. Accepted members can read workspace
+metadata. Shared item access is disabled, and workspace roles grant no
+instance administration or runner permissions. Existing item and token routes
+retain their original scope and reject the workspace selector.
 
 To roll back the Worker, leave the additive migration applied. A preceding
 Worker can list an account's initial workspace as a team owned by that account.
