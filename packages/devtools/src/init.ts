@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, relative, sep } from "node:path";
@@ -74,8 +75,9 @@ Use --local to link your DevTools checkout for local development.`);
     return;
   }
   if (positionals.length > 1) throw new Error("Usage: " + usage);
-  const root = resolve(positionals[0] ?? ".");
-  mkdirSync(root, { recursive: true });
+  const dir = resolve(positionals[0] ?? ".");
+  mkdirSync(dir, { recursive: true });
+  const root = realpathSync(dir);
   const path = join(root, "package.json");
   const fresh = !existsSync(path);
   const pkg = fresh ? newWorkspace(root) : existingProject(path);

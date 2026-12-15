@@ -5,6 +5,14 @@ export type ProjectConfig = {
   scripts?: Partial<Record<"check" | "lint" | "test", string>>;
   /** Additional read-only package.json scripts, in execution order. */
   verify?: { prepend?: readonly string[]; append?: readonly string[] };
+  /** Preview defaults. Keep credentials and Cloudflare profiles outside Git. */
+  preview?: {
+    origin?: string;
+    allow?: readonly string[];
+    target?: string;
+    assets?: string;
+    entry?: string;
+  };
   /** Select a Void app relative to the project root, or disable discovery. */
   void?: { app: string } | false;
 };

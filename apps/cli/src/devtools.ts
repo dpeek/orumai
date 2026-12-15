@@ -49,7 +49,7 @@ const passthrough = (
   [
     ["init", "Create a Bun workspace or add DevTools to a project"],
     ["deploy", "Deploy a private Void app"],
-    ["preview", "Create or manage disposable Void previews"],
+    ["preview", "Share a local server or deploy a private Cloudflare preview"],
     ["browser", "Run the project's agent-browser commands"],
     ["desktop", "Run the project's agent-desktop commands"],
   ] as const

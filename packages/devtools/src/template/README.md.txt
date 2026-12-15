@@ -17,7 +17,36 @@ a production build of the client and Worker. Run `bun run preview` to
 try the build locally. Commit `bun.lock` and
 `apps/web/void.lock.json` with your code.
 
-## Deploy to a team Void platform
+## Private previews
+
+Run `bun run oru verify` first. Share only a dedicated review server or a build
+prepared with review data. Both modes work without a Void platform.
+
+```sh
+bun run oru preview feature --live --url http://127.0.0.1:5173 --allow reviewer@example.com --ttl 2h --json
+bun run oru preview feature --deploy --target work --ttl 24h --json
+bun run oru preview list --json
+bun run oru preview close <id>
+bun run oru preview clean
+```
+
+Creation returns `id`, `label`, `mode`, `url`, `protected`, `expiresAt` in UTC
+and the hosted `target` when applicable. Include the URL, audience, ID and
+expiry with review evidence. Every creation gets a fresh ID. The local
+label stays out of the hostname. Lifetimes are whole minutes or hours
+from `1m` through `168h`.
+
+Live mode requires cloudflared 2026.9.2+ and a running review server.
+Use the actual loopback address. Reviewers receive a PIN by email.
+For hosted review, the generated config selects the client and API
+Worker built during verification. Configure your named Cloudflare Access
+target once as described in the [DevTools guide](https://www.npmjs.com/package/@orumai/devtools#private-previews).
+For applications that need additional bindings, prepare fixtures or use
+live mode. Hosted previews expire even if the developer's computer is
+offline. Run `bun run oru preview clean` on the original machine to
+delete expired deployments.
+
+## Optional team Void platform
 
 Run `bun run oru commands --json` from the workspace root to check for
 `deploy` and `preview`. Both commands use the app's own Void CLI.
@@ -48,13 +77,13 @@ project and its data.
 
 ```sh
 bun run oru preview feature-name --platform https://your-platform.example.com --ttl 24h
-bun run oru preview list
-bun run oru preview clean
+bun run oru preview list --platform https://your-platform.example.com
+bun run oru preview clean --platform https://your-platform.example.com
 ```
 
 Set `--ttl` to a whole number of hours from `1h` through `168h` (default
 `24h`). Expiry marks a preview for cleanup. The next preview creation
-or `bun run oru preview clean` removes expired projects. For regular cleanup,
+or `bun run oru preview clean --platform https://your-platform.example.com` removes expired projects. For regular cleanup,
 schedule that command separately on the same machine and account.
 Records live in `~/.oru/previews`.
 

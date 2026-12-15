@@ -40,8 +40,28 @@ export function resolveCommands(
   scripts: Record<string, string>,
   detectedApp?: string,
 ) {
-  keys(config, ["files", "scripts", "verify", "void"], "oru.config.ts");
+  keys(
+    config,
+    ["files", "scripts", "verify", "preview", "void"],
+    "oru.config.ts",
+  );
   const paths = voidAppPaths(config);
+  if (config.preview !== undefined) {
+    keys(
+      config.preview,
+      ["origin", "allow", "target", "assets", "entry"],
+      "preview",
+    );
+    for (const [name, value] of Object.entries(config.preview)) {
+      const values = name === "allow" ? value : [value];
+      if (
+        !Array.isArray(values) ||
+        !values.length ||
+        values.some((v) => typeof v !== "string" || !v.trim())
+      )
+        throw new Error("Invalid preview." + name);
+    }
+  }
   const app =
     detectedApp && paths.includes(detectedApp) ? detectedApp : undefined;
   if (config.scripts !== undefined) keys(config.scripts, checks, "scripts");
@@ -119,9 +139,16 @@ export function resolveCommands(
         "init",
         ...single.map((step) => step.name),
         "verify",
-        ...(app ? ["deploy", "preview"] : []),
+        ...(app ? ["deploy"] : []),
+        "preview",
         ...available.map(([name]) => name),
       ],
+      preview: {
+        modes: ["live", "deploy"],
+        actions: ["list", "close", "clean"],
+        guide: "oru preview --help",
+        ...(config.preview?.target && { target: config.preview.target }),
+      },
       ...(app && { void: { app } }),
       tools: ui,
       scripts: overrides,

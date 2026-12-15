@@ -250,7 +250,15 @@ it(
       const steps = ["format --check", "check", "lint", "test"];
       expect(JSON.parse(local("commands", "--json"))).toMatchObject({
         version: 1,
-        commands: ["init", "format", ...steps, "verify", "browser", "desktop"],
+        commands: [
+          "init",
+          "format",
+          ...steps,
+          "verify",
+          "preview",
+          "browser",
+          "desktop",
+        ],
         tools: {
           browser: {
             package: "agent-browser",
@@ -268,11 +276,12 @@ it(
         verify: steps,
       });
       checkLocalTools(local);
-      for (const command of ["deploy", "preview"])
-        expect(
-          bun(root, ["--no-env-file", "run", "oru", command, "--help"], false)
-            .log,
-        ).toContain("Unknown command");
+      expect(local("preview", "--help")).toContain("--live");
+      expect(local("preview", "--help")).toContain("--deploy");
+      expect(
+        bun(root, ["--no-env-file", "run", "oru", "deploy", "--help"], false)
+          .log,
+      ).toContain("Unknown command");
       const pass = bun(root, verify);
       const labels = steps.map((name) => "[oru] " + name);
       expect(pass.log.match(/^\[oru\] .+$/gm)).toEqual(labels);

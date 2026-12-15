@@ -40,7 +40,95 @@ the standard checks and builds both the client and Worker. Use
 `bun run preview` to test the production build locally. Commit `bun.lock`
 and `apps/web/void.lock.json`.
 
-## Deploy to a team Void platform
+## Private previews
+
+Run `oru verify` first. Share only a dedicated review server or a build
+prepared with review data. Both modes work without a Void platform.
+
+```sh
+oru preview feature --live --url http://127.0.0.1:5173 --allow reviewer@example.com --ttl 2h --json
+oru preview feature --deploy --target work --ttl 24h --json
+oru preview list --json
+oru preview close <id>
+oru preview clean
+```
+
+Creation returns `id`, `label`, `mode`, `url`, `protected`, `expiresAt` in UTC
+and the hosted `target` when applicable. Include the URL, audience, ID and
+expiry with review evidence. Every creation gets a fresh ID. The local
+label stays out of the hostname. Lifetimes are whole minutes or hours
+from `1m` through `168h`.
+
+**Live** shares the entire loopback HTTP server via a protected
+[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+Install `cloudflared` 2026.9.2+ on macOS or Linux. Reviewers must enter
+a PIN sent by email. Repeat `--allow` for more people or use
+`--allow '*@example.com'` for an entire domain. Keep the local server
+and machine running. The tunnel runs independently of the CLI, stops
+at expiry (default two hours) and shuts down if its port stops listening.
+Close it before reusing the port. Quick Tunnels do not support SSE.
+
+**Deploy** sends a snapshot to [Cloudflare Worker Previews](https://developers.cloudflare.com/workers/previews/).
+The starter config selects the built client and HTTP Worker. For other
+projects give `--dir dist` for built assets, `--entry dist/worker.js` for
+a built ES module, or both. Explicit paths replace both configured paths.
+The entry must export a default fetch handler object or WorkerEntrypoint
+class. Literal imports of .js and .mjs files under the entry directory,
+`cloudflare:workers` and `node:async_hooks` are supported. The only
+application binding is `ASSETS` when a directory is supplied. For apps
+that depend on a database, WebSockets or other services, use a review
+build with fixtures or choose live mode.
+
+DevTools stages an isolated build, checks the parent Worker ID and tests
+both preview URLs against the configured Access team and audience before
+and after publishing. The Worker checks the signed Access assertion and
+returns HTTP 410 on new requests after expiry (default 24 hours), even
+with the developer's computer offline. Review the output for bundled
+secrets and private data. The client directory is downloadable by
+reviewers. Redirects, headers files and Vite metadata are skipped.
+
+`list` reads this user's local records across projects under
+`~/.oru/shares`. Hosted status is based on the recorded expiry.
+`clean` removes stopped tunnels and expired deployments using the saved
+profile and immutable IDs. Run it on the creating machine. Expiry blocks
+access immediately, while deletion requires `clean` or `close`. Retry
+failed deletions after restoring the relevant Cloudflare login.
+
+### Configure a hosted target once per account
+
+1. Sign in with a named Cloudflare CLI profile using `cf auth create work`.
+   Create an empty, dedicated Worker named `oru-previews` with its
+   production workers.dev URL disabled, preview URLs enabled and no
+   domains, secrets, bindings or preview defaults. Inspect the Worker ID
+   with `cf workers get oru-previews --profile work`.
+2. Create a [self-hosted Access app for that Worker's previews](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+   using a `preview_worker` destination and the Worker ID. Allow only
+   approved reviewers. Copy the application's audience tag and the team
+   name before `.cloudflareaccess.com`.
+3. Save the mapping in `~/.oru/preview-targets.json`. Use a separate key
+   per account. Credentials remain with the Cloudflare CLI.
+
+```json
+{
+  "work": {
+    "profile": "work",
+    "accountId": "<32 hex digits>",
+    "workerId": "<32 hex digits>",
+    "team": "<team name>",
+    "aud": "<64 hex digits>"
+  }
+}
+```
+
+Set reusable defaults in `oru.config.ts` under `preview` with
+`origin`, `allow` (a list), `target`, `assets` and `entry`. Runners may
+supply `ORU_PREVIEW_URL`, `ORU_PREVIEW_ALLOW` (comma-separated) and
+`ORU_PREVIEW_TARGET`. Live mode can also use `ORUMAI_SESSION_URL` as a
+fallback. Flags take precedence. A project and environment that disagree
+on the target require an explicit `--target`. Verification never shares
+anything automatically.
+
+## Optional team Void platform
 
 Check `oru commands --json` for `deploy` and `preview`. Both use your app's
 Void CLI. Use a platform with Cloudflare Access protection enabled by
@@ -53,11 +141,11 @@ oru preview feature-name --platform https://your-platform.example.com --ttl 24h
 ```
 
 Each preview creates a separate private project for the page and API.
-Use `oru preview list` to check the projects recorded in `~/.oru/previews`
+Use `oru preview list --platform https://your-platform.example.com` to check the projects recorded in `~/.oru/previews`
 for this platform. Run `oru preview close <slug>` after review to delete
 a preview and its data. The default lifetime is 24 hours. Set `--ttl`
 to a whole number from `1h` through `168h`. Creating another preview or
-running `oru preview clean` removes expired projects. For regular cleanup,
+running `oru preview clean --platform https://your-platform.example.com` removes expired projects. For regular cleanup,
 schedule the command separately on the same machine and account.
 Cleanup uses your current Void login. If that session expires, reconnect
 from a terminal and retry. Previews build in a temporary copy of your app,
@@ -130,10 +218,11 @@ to invoke the local executable directly.
 | `oru test`                            | Run Bun tests                                                                   |
 | `oru verify`                          | Check formatting, types, lint and tests in order, stopping at the first failure |
 | `oru deploy [--project slug]`         | Deploy a Void app to a persistent project                                       |
-| `oru preview [label] [--ttl 24h]`     | Create a private Void preview with its own project and expiry                   |
-| `oru preview list`                    | List previews recorded locally for the platform                                 |
-| `oru preview close <slug>`            | Remove one preview and its data                                                 |
-| `oru preview clean`                   | Remove expired previews                                                         |
+| `oru preview [label] --live`          | Share a loopback server with selected reviewers                                 |
+| `oru preview [label] --deploy`        | Deploy an Access-protected Worker snapshot                                      |
+| `oru preview list`                    | List live and hosted previews recorded on this machine                          |
+| `oru preview close <id>`              | Stop a tunnel or remove one hosted preview                                      |
+| `oru preview clean`                   | Remove expired or stopped previews                                              |
 
 ## Customise a project
 
@@ -162,8 +251,8 @@ export default defineConfig({
   `dependencies` or `devDependencies` in `apps/web/package.json`, then in
   the root package. Set `void: { app: "apps/docs" }` to select a different
   app, `void: { app: "." }` for the root or `void: false` to disable it.
-  When enabled, `oru commands --json` includes `void.app` and the two
-  commands. Verification never deploys the app automatically.
+  When enabled, `oru commands --json` also includes `void.app` and
+  `deploy`. Verification never deploys the app automatically.
 
 Command discovery loads the project config. Keep it free of side effects and
 stdout logging so agents can parse the JSON output.

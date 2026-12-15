@@ -50,7 +50,7 @@ async function main(args: string[]) {
   }
   if (!tool || tool === "--help" || tool === "-h") {
     console.log(
-      "Usage: oru init [directory] [--local] [--no-install] | commands [--json] | format [--check] | check | lint | test | verify | deploy [options] | preview [label | list | clean | close <slug>] [options] | browser [guide | ...args] | desktop [guide | ...args]",
+      "Usage: oru init [directory] [--local] [--no-install] | commands [--json] | format [--check] | check | lint | test | verify | deploy [options] | preview [--live | --deploy | list | clean | close <id>] [options] | browser [guide | ...args] | desktop [guide | ...args]",
     );
     return 0;
   }
@@ -89,7 +89,12 @@ async function main(args: string[]) {
       ? findVoidApp(config)
       : undefined,
   );
-  if (project.void && (tool === "deploy" || tool === "preview")) {
+  if (tool === "preview") {
+    const { runPreview } = await import("./preview.ts");
+    await runPreview(rest, config.preview, project.void?.app);
+    return 0;
+  }
+  if (project.void && tool === "deploy") {
     const { runVoid } = await import("./void.ts");
     await runVoid(project.void.app, tool, rest);
     return 0;
@@ -100,6 +105,7 @@ async function main(args: string[]) {
   }
   if (command === "commands") {
     for (const name of project.commands) console.log("oru " + name);
+    console.log("Previews  --live or --deploy (oru preview --help)");
     if (project.void) console.log("Void app  " + project.void.app);
     for (const info of Object.values(project.tools))
       console.log(
