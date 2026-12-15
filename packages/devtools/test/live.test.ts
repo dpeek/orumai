@@ -1,5 +1,7 @@
 import { expect, it } from "@effect/vitest";
+import { once } from "node:events";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi } from "vitest";
@@ -50,6 +52,23 @@ it("refuses unsafe origins, recipients, ids and expired requests before opening 
 });
 
 const hostname = "oru-synthetic-example.trycloudflare.com";
+
+async function canBindUnixSocket() {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "oru-live-"));
+  const server = createServer();
+  try {
+    server.listen(join(temp.path, "probe.sock"));
+    await once(server, "listening");
+  } catch (error) {
+    // The task-runner sandbox denies Unix socket binds on macOS.
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw error;
+  }
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return true;
+}
+
+const itWithUnixSocket = it.skipIf(!(await canBindUnixSocket()));
 
 async function fixture(
   verify: (opts: LiveOptions, stopOrigin: () => void) => Promise<void>,
@@ -112,7 +131,7 @@ setInterval(() => {},1000);
   }
 }
 
-it(
+itWithUnixSocket(
   "checks the access gate, forwards HTTP and closes only the owned tunnel",
   { timeout: 15000 },
   () =>
@@ -131,7 +150,7 @@ it(
     }),
 );
 
-it(
+itWithUnixSocket(
   "refuses to share an unguarded link and stops the supervisor",
   { timeout: 15000 },
   () =>
@@ -141,23 +160,31 @@ it(
     }, "missing"),
 );
 
-it("stops at expiry without a separate cleaner", { timeout: 15000 }, () =>
-  fixture(async (options) => {
-    const expiresAt = new Date(Date.now() + 2000).toISOString();
-    await startLive({ ...options, expiresAt });
-    expect(await liveRunning(options.stateDir, id)).toBe(true);
-    await Bun.sleep(Math.max(0, Date.parse(expiresAt) - Date.now() + 600));
-    expect(await liveRunning(options.stateDir, id)).toBe(false);
-  }),
+itWithUnixSocket(
+  "stops at expiry without a separate cleaner",
+  { timeout: 15000 },
+  () =>
+    fixture(async (options) => {
+      const expiresAt = new Date(Date.now() + 2000).toISOString();
+      await startLive({ ...options, expiresAt });
+      expect(await liveRunning(options.stateDir, id)).toBe(true);
+      await Bun.sleep(Math.max(0, Date.parse(expiresAt) - Date.now() + 600));
+      expect(await liveRunning(options.stateDir, id)).toBe(false);
+    }),
 );
 
-it("rejects a tunnel that fails to confirm email protection", () =>
-  fixture(async (options) => {
-    await expect(startLive(options)).rejects.toThrow("protected Quick Tunnel");
-    expect(await liveRunning(options.stateDir, id)).toBe(false);
-  }, "unsupported"));
+itWithUnixSocket(
+  "rejects a tunnel that fails to confirm email protection",
+  () =>
+    fixture(async (options) => {
+      await expect(startLive(options)).rejects.toThrow(
+        "protected Quick Tunnel",
+      );
+      expect(await liveRunning(options.stateDir, id)).toBe(false);
+    }, "unsupported"),
+);
 
-it(
+itWithUnixSocket(
   "shuts down when the local port stops accepting connections",
   { timeout: 10000 },
   () =>
