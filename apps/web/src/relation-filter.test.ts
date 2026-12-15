@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { CommandMenu, Dialog } from "@orumai/ui";
+import { Dialog } from "@orumai/ui";
 import { vi } from "vitest";
 import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
 import { searchLimit } from "./search-contract.ts";
@@ -7,18 +7,15 @@ import {
   choices,
   initial,
   Message,
+  type Model,
   selectedTitle,
   toDialog,
-  toPicker,
   update,
 } from "./relation-filter.ts";
 
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Combobox } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
-  return { Dialog, CommandMenu: Combobox };
+  return { Dialog };
 });
 
 const item = (
@@ -43,17 +40,10 @@ const index: ItemIndex = {
 };
 const opened = () =>
   update(initial, Message.Open({ relationType: null })).model;
-const input = toPicker(
-  CommandMenu.Message.UpdatedInputValue({ value: "BRIEF  launch" }),
-);
-const pick = (item: IndexedItem) =>
-  toPicker(
-    CommandMenu.Message.SelectedItem({
-      item: item.id,
-      displayText: item.title,
-      wasSelected: false,
-    }),
-  );
+const input = (relationType: Model["relationType"] = null) =>
+  Message.ChangedQuery({ query: "BRIEF  launch", relationType });
+const pick = (item: IndexedItem, relationType: Model["relationType"] = null) =>
+  Message.Picked({ id: item.id, relationType });
 
 it("offers recent tasks, files and views and filters by title from the current local index", () => {
   expect(choices(null, "")).toEqual([]);
@@ -62,13 +52,12 @@ it("offers recent tasks, files and views and filters by title from the current l
     "task",
     "file",
   ]);
-  const typed = update(opened(), input);
-  expect(
-    choices(index, typed.model.picker.inputValue).map((row) => row.id),
-  ).toEqual([task.id, file.id]);
-  expect(
-    choices({ ...index, items: [view] }, typed.model.picker.inputValue),
-  ).toEqual([]);
+  const typed = update(opened(), input());
+  expect(choices(index, typed.model.query).map((row) => row.id)).toEqual([
+    task.id,
+    file.id,
+  ]);
+  expect(choices({ ...index, items: [view] }, typed.model.query)).toEqual([]);
 });
 
 it("limits the results after selecting the correct target kind for each relationship", () => {
@@ -105,12 +94,16 @@ it("applies the selected relationship only when a target is picked, and resets a
   ).model;
   expect(openedTask.relationType).toBe("dependsOn");
   const changed = update(
-    update(openedTask, input).model,
+    update(openedTask, input("dependsOn")).model,
     Message.ChangedRelation({ relationType: "belongsTo" }),
   );
   expect(changed.outMessage).toBeUndefined();
-  expect(changed.model.picker.inputValue).toBe("");
-  expect(update(changed.model, pick(project)).outMessage).toEqual({
+  expect(changed.model.query).toBe("");
+  expect(update(changed.model, input("dependsOn")).model).toBe(changed.model);
+  expect(
+    update(changed.model, pick(task, "dependsOn")).outMessage,
+  ).toBeUndefined();
+  expect(update(changed.model, pick(project, "belongsTo")).outMessage).toEqual({
     _tag: "Selected",
     id: project.id,
     relationType: "belongsTo",
@@ -123,7 +116,7 @@ it("applies the selected relationship only when a target is picked, and resets a
     canceled.model,
     Message.Open({ relationType: "blocks" }),
   ).model;
-  expect(update(reopened, pick(task)).outMessage).toEqual({
+  expect(update(reopened, pick(task, "blocks")).outMessage).toEqual({
     _tag: "Selected",
     id: task.id,
     relationType: "blocks",
@@ -143,7 +136,7 @@ it("applies the selected relationship only when a target is picked, and resets a
 });
 
 it("returns the ID, closes the dialog and starts fresh when choosing a different source", () => {
-  const typed = update(opened(), input).model;
+  const typed = update(opened(), input()).model;
   const selected = update(typed, pick(task));
   expect(selected.outMessage).toEqual({ _tag: "Selected", id: task.id });
   expect(selected.model.dialog.isOpen).toBe(false);
@@ -152,7 +145,7 @@ it("returns the ID, closes the dialog and starts fresh when choosing a different
     selected.model,
     Message.Open({ relationType: null }),
   ).model;
-  expect(reopened.picker.inputValue).toBe("");
+  expect(reopened.query).toBe("");
   expect(update(reopened, pick(view)).outMessage).toEqual({
     _tag: "Selected",
     id: view.id,

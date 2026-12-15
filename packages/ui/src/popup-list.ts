@@ -50,10 +50,7 @@ export const popupSearchStyles = stylex.create({
     borderBlockEndStyle: "solid",
     borderBlockEndWidth: 1,
     borderBlockEndColor: controls.border,
-    color: {
-      default: controls.mutedForeground,
-      ":has(input:focus-visible)": controls.foreground,
-    },
+    color: controls.mutedForeground,
   },
   searchWithClear: { gridTemplateColumns: "auto minmax(0, 1fr) auto" },
   searchIcon: { gridArea: "1 / 1" },

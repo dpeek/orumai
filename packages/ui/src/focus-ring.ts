@@ -2,7 +2,6 @@ import * as stylex from "@stylexjs/stylex";
 import { controls } from "./tokens.stylex.ts";
 
 const keyboardFocus = ":focus-visible";
-const keyboardFocusWithin = ":has(> :focus-visible)";
 const forcedColors = "@media (forced-colors: active)";
 const outline = `1px solid ${controls.focusAccent}`;
 
@@ -20,13 +19,6 @@ export const focusRingStyles = stylex.create({
       [forcedColors]: { [keyboardFocus]: "2px solid Highlight" },
     },
     outlineOffset: { [keyboardFocus]: -1 },
-  },
-  within: {
-    outline: {
-      [keyboardFocusWithin]: outline,
-      [forcedColors]: { [keyboardFocusWithin]: "2px solid Highlight" },
-    },
-    outlineOffset: { [keyboardFocusWithin]: -1 },
   },
   activeDescendant: {
     outline: {

@@ -269,10 +269,7 @@ const Select = EffectHtml.component({
                 .children(
                   h.div
                     .class(
-                      stylex.props(
-                        popupSearchStyles.search,
-                        focusRingStyles.within,
-                      ).className ?? "",
+                      stylex.props(popupSearchStyles.search).className ?? "",
                     )
                     .children(
                       icon(searchIconPaths).class(

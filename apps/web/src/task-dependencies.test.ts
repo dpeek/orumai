@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "@effect/vitest";
-import { CommandMenu, Dialog } from "@orumai/ui";
+import { Dialog } from "@orumai/ui";
 import { Effect } from "effect";
 import { vi } from "vitest";
 import { itemDependencyApi } from "./item-relations-contract.ts";
@@ -17,17 +17,13 @@ import {
   removeButtonId,
   type Side,
   toDialog,
-  toPicker,
   update,
 } from "./task-dependencies.ts";
 import type { Task } from "./tasks-contract.ts";
 
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Combobox } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
-  return { Dialog, CommandMenu: Combobox };
+  return { Dialog };
 });
 vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));
 afterEach(() => {
@@ -59,16 +55,10 @@ const { id } = current;
 const next = task("Design mockups");
 const initial = () => init("owner", id);
 const open = (side: Side) => update(initial(), Message.Add({ id, side })).model;
-const pick = (model: Model, other: Task = next) =>
-  toPicker(model)(
-    CommandMenu.Message.SelectedItem({
-      item: other.id,
-      displayText: other.title,
-      wasSelected: false,
-    }),
-  );
-const change = (model: Model, value: string) =>
-  toPicker(model)(CommandMenu.Message.UpdatedInputValue({ value }));
+const pick = ({ id, side }: Model, other: Task = next) =>
+  Message.Picked({ id, side, otherId: other.id });
+const change = ({ id, side }: Model, query: string) =>
+  Message.ChangedQuery({ id, side, query });
 const complete = async (pending: ReturnType<typeof update>) =>
   update(pending.model, await Effect.runPromise(pending.commands![0]!.effect));
 
@@ -171,7 +161,7 @@ it("keeps the picker open after a concurrent cycle, lets the user change the que
   const failed = await complete(update(typed, pick(typed)));
   expect(failed.model.dialog.isOpen).toBe(true);
   expect(failed.model.error).toMatch(/cycle/);
-  expect(failed.model.picker.inputValue).toBe("mockups");
+  expect(failed.model.query).toBe("mockups");
   expect(refreshItems).toHaveBeenCalledWith("owner");
   const retry = update(failed.model, change(failed.model, "other")).model;
   expect(retry.error).toBeNull();
@@ -219,6 +209,7 @@ it("ignores stale picker, dialog and network messages after navigation", () => {
   ).model;
   for (const stale of [
     pick(opened),
+    change(opened, "old query"),
     toDialog(Dialog.Message.RequestedClose(), id),
     Message.Saved({ request: pending.write!.request, error: "Old error" }),
     Message.Remove({ id, side: "blocks", otherId: next.id }),

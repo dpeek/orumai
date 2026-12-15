@@ -3,6 +3,7 @@ import {
   button,
   circleXIconPaths,
   collection,
+  commandMenu,
   detailSection,
   Dialog,
   outlineIcon,
@@ -18,13 +19,11 @@ import {
   addButtonId,
   choices,
   linkedTasks,
-  menu,
   Message,
   type Model,
   removeButtonId,
   type Side,
   toDialog,
-  toPicker,
 } from "./task-dependencies.ts";
 import { statusOptions } from "./task-properties-view.ts";
 import { blockedTaskIds } from "./tasks-filters.ts";
@@ -56,7 +55,7 @@ const pickerDialog = (
   { tasks, edges, failed }: Inputs,
   h: HtmlBuilder<Message>,
 ) => {
-  const { id, side, picker, dialog, write } = model;
+  const { id, side, query, dialog, write } = model;
   return Dialog.view(
     {
       model: dialog,
@@ -64,42 +63,41 @@ const pickerDialog = (
       pending: write !== null,
       padded: false,
       showHeader: false,
-      content: (initialFocus) =>
+      content: () =>
         h.div(
           [],
           [
-            menu.view(
+            commandMenu(
               {
-                model: picker,
+                id: `dependency-picker-${id}`,
+                query,
                 searchLabel: "Search tasks",
                 listLabel: labels[side].list,
-                prefiltered: true,
                 maxLength: searchQueryLimit,
+                readOnly: write !== null,
                 emptyMessage: write
                   ? "Adding dependency…"
                   : !edges
                     ? failed
                       ? "Dependencies are unavailable."
                       : "Loading dependencies…"
-                    : picker.inputValue.trim()
+                    : query.trim()
                       ? "No matching tasks."
                       : "No eligible tasks.",
                 items:
                   !edges || write
                     ? []
-                    : choices(tasks, edges, id, side, picker.inputValue).map(
-                        (task) => {
-                          const status = statusFor(task);
-                          return {
-                            value: task.id,
-                            label: task.title,
-                            detail: status.label,
-                            iconPaths: status.iconPaths,
-                          };
-                        },
-                      ),
-                initialFocus,
-                toParentMessage: toPicker(model),
+                    : choices(tasks, edges, id, side, query).map((task) => {
+                        const status = statusFor(task);
+                        return {
+                          value: task.id,
+                          label: task.title,
+                          detail: status.label,
+                          iconPaths: status.iconPaths,
+                        };
+                      }),
+                onQuery: (query) => Message.ChangedQuery({ id, side, query }),
+                onPick: (otherId) => Message.Picked({ id, side, otherId }),
               },
               h,
             ),

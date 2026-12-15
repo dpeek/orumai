@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
 import type { Html, HtmlBuilder } from "foldkit/html";
-import { controls } from "./tokens.stylex.ts";
+import { controls, dialogDimensions } from "./tokens.stylex.ts";
 
 const motionAllowed = "@media (prefers-reduced-motion: no-preference)";
 
@@ -36,9 +36,9 @@ export const dialogStyles = stylex.create({
     overflow: "auto",
     overscrollBehavior: "contain",
     borderStyle: "solid",
-    borderWidth: 1,
+    borderWidth: dialogDimensions.borderWidth,
     borderColor: controls.border,
-    borderRadius: "0.75rem",
+    borderRadius: dialogDimensions.radius,
     backgroundColor: controls.card,
     color: controls.foreground,
     boxShadow: "0 10px 24px rgb(0 0 0 / 20%)",

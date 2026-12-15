@@ -1,4 +1,4 @@
-import { CommandMenu, Dialog } from "@orumai/ui";
+import { Dialog } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Render, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
@@ -32,19 +32,17 @@ export const Model = Schema.Struct({
   ...scope,
   accountId: Schema.String,
   dialog: Dialog.Model,
-  picker: CommandMenu.Model,
+  query: Schema.String,
   write: Schema.NullOr(Schema.Struct(change)),
   error: Schema.NullOr(Schema.String),
 });
 export type Model = typeof Model.Type;
-const picker = (id: string) =>
-  CommandMenu.init({ id: `dependency-picker-${id}` });
 export const init = (accountId: string, id: string): Model => ({
   accountId,
   id,
   side: "dependsOn",
   dialog: Dialog.init({ id: `dependency-dialog-${id}` }),
-  picker: picker(id),
+  query: "",
   write: null,
   error: null,
 });
@@ -52,7 +50,8 @@ export const init = (accountId: string, id: string): Model => ({
 export const Message = defineMessageUnion({
   Add: scope,
   Remove: { ...scope, otherId: ItemId },
-  GotPicker: { ...scope, message: CommandMenu.Message },
+  ChangedQuery: { ...scope, query: Schema.String },
+  Picked: { ...scope, otherId: Schema.String },
   GotDialog: { id: Schema.optionalKey(ItemId), message: Dialog.Message },
   Saved: { request: ItemId, error: Schema.NullOr(Schema.String) },
   SessionExpired: { request: ItemId },
@@ -159,13 +158,8 @@ const Save = Command.define("SaveTaskDependency", {
   },
 });
 
-export const menu = CommandMenu.create<string>();
 export const toDialog = (message: typeof Dialog.Message.Type, id?: string) =>
   Message.GotDialog({ message, ...(id ? { id } : {}) });
-export const toPicker =
-  ({ id, side }: Model) =>
-  (message: typeof CommandMenu.Message.Type) =>
-    Message.GotPicker({ id, side, message });
 type Result = Update.ReturnWithOutMessage<Model, Message, "session-expired">;
 const foldDialog = (
   model: Model,
@@ -179,6 +173,12 @@ const foldDialog = (
     ),
   };
 };
+
+const isCurrentPicker = (
+  model: Model,
+  { id, side }: Pick<Model, "id" | "side">,
+) =>
+  model.dialog.isOpen && !model.write && model.id === id && model.side === side;
 
 const save = (
   model: Model,
@@ -201,7 +201,7 @@ export const update = (model: Model, message: Message): Result =>
       id !== model.id || model.write || model.dialog.isOpen
         ? { model }
         : foldDialog(
-            { ...model, side, picker: picker(id), error: null },
+            { ...model, side, query: "", error: null },
             Dialog.Message.RequestedOpen(),
           ),
     Remove: ({ id, side, otherId }) =>
@@ -213,29 +213,14 @@ export const update = (model: Model, message: Message): Result =>
       (model.write && message._tag === "RequestedClose")
         ? { model }
         : foldDialog(model, message),
-    GotPicker: ({ id, side, message }) => {
-      if (
-        !model.dialog.isOpen ||
-        model.write ||
-        model.id !== id ||
-        model.side !== side
-      )
-        return { model };
-      if (message._tag === "SelectedItem")
-        return save(model, side, message.item, true);
-      const result = menu.update(model.picker, message);
-      return {
-        model: {
-          ...model,
-          picker: result.model,
-          error:
-            result.model.inputValue === model.picker.inputValue
-              ? model.error
-              : null,
-        },
-        commands: Command.mapMessages(result.commands ?? [], toPicker(model)),
-      };
-    },
+    ChangedQuery: (message) =>
+      !isCurrentPicker(model, message) || message.query === model.query
+        ? { model }
+        : { model: { ...model, query: message.query, error: null } },
+    Picked: (message) =>
+      isCurrentPicker(model, message)
+        ? save(model, message.side, message.otherId, true)
+        : { model },
     Saved: ({ request, error }) => {
       const { write } = model;
       if (write?.request !== request) return { model };

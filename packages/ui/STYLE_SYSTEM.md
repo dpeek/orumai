@@ -46,10 +46,9 @@ Review app-wide theme changes across surfaces in their own change.
 | Per-instance values such as a Calendar event's time position                      | CSS custom properties set by the view           |
 
 When adopting a shared control, remove local rules it supersedes and check global
-fallback selectors against the rendered `data-slot`. For example, the Create
-search field has a StyleX focus treatment and also matches the global fallback
-for inputs whose slot differs from `input`. Give the component a single visible
-focus treatment as part of that migration.
+fallback selectors against the rendered `data-slot`. Search inputs in the
+Command Menu, dropdowns, and comboboxes use shared styles for the header and
+leave keyboard navigation visible through the highlighted result.
 
 ## Workspace screen headers
 
@@ -136,8 +135,8 @@ in that key when IDs can overlap across sources, as in
 
 ## Dialogs and feedback
 
-- Use the shared Dialog pattern for modal forms and Crease Command for searchable
-  action choosers. Keep the required action clear. Check initial focus, Escape,
+- Use the shared Dialog pattern for modal forms and [Command Menu](src/command-menu.ts)
+  for searchable action choosers. Keep the required action clear. Check initial focus, Escape,
   pending operations, and focus restoration. Test the transition between Create
   and Add task and ensure nested controls get first use of Escape when appropriate.
 - Put validation beside its field and keep persistent workflow errors near their

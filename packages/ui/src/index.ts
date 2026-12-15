@@ -31,7 +31,11 @@ export {
   type CollectionColumn,
 } from "./collection.ts";
 export * as ColorPicker from "./color-picker.ts";
-export * as CommandMenu from "./command-menu.ts";
+export {
+  commandMenu,
+  createCommandMenu,
+  registerCommandMenu,
+} from "./command-menu.ts";
 export { detailHeader, detailProperties, detailSection } from "./detail.ts";
 export * as Dialog from "./dialog.ts";
 export { dialogFooter } from "./dialog-surface.ts";

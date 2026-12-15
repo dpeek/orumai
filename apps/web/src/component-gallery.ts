@@ -18,12 +18,14 @@ import {
   editIconPaths,
   ellipsisIconPaths,
   field,
+  commandMenu,
   input,
   linkIconPaths,
   modalDialog,
   navigationDrawer,
   Popover,
   searchIconPaths,
+  taskIconPaths,
   themeBoundaryClassName,
   Tooltip,
   trashIconPaths,
@@ -75,6 +77,12 @@ const previewTags = ["Design", "Documentation", "Research", "Review"].map(
     name,
   }),
 );
+const previewCommands = [
+  { value: "task", label: "Add task", iconPaths: taskIconPaths },
+  { value: "event", label: "New calendar event", iconPaths: calendarIconPaths },
+  { value: "rename", label: "Rename document", iconPaths: editIconPaths },
+  { value: "link", label: "Copy link", iconPaths: linkIconPaths },
+];
 export const todayShortcutKey = "T";
 
 export const Model = Schema.Struct({
@@ -82,6 +90,7 @@ export const Model = Schema.Struct({
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
   openPopover: Schema.NullOr(PreviewTheme),
+  openCommandMenu: Schema.NullOr(PreviewTheme),
   drawers: Schema.Record(PreviewTheme, Dialog.Model),
   calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
   menuShowDetails: Schema.Boolean,
@@ -126,6 +135,7 @@ export const initial: Model = {
   selectedDate: calendarExampleDate,
   calendarView: calendarPickerView(calendarExampleDate),
   openPopover: null,
+  openCommandMenu: null,
   drawers: {
     light: Dialog.init({ id: "gallery-drawer-light" }),
     dark: Dialog.init({ id: "gallery-drawer-dark" }),
@@ -153,6 +163,7 @@ export const Message = defineMessageUnion({
     checked: Schema.optionalKey(Schema.Boolean),
   },
   ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
+  ChangedCommandMenuOpen: { theme: PreviewTheme, open: Schema.Boolean },
   GotDrawerMessage: { theme: PreviewTheme, message: Dialog.Message },
   ChangedComboboxOpen: { theme: PreviewTheme, open: Schema.Boolean },
   QueriedCombobox: { theme: PreviewTheme, query: Schema.String },
@@ -217,6 +228,10 @@ const transition = (model: Model, message: Message): Model =>
           ? null
           : model.openPopover,
     }),
+    ChangedCommandMenuOpen: ({ theme, open }) =>
+      open || model.openCommandMenu === theme
+        ? { ...model, openCommandMenu: open ? theme : null }
+        : model,
     ChangedComboboxOpen: ({ theme, open }) =>
       open || model.tags.open === theme
         ? {
@@ -664,6 +679,60 @@ const comboboxPreview = ({ tags }: Model, h: HtmlBuilder<Message>) =>
     ],
   );
 
+const commandMenuPreview = (
+  { openCommandMenu }: Model,
+  h: HtmlBuilder<Message>,
+) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-command-menu")],
+    [
+      h.h2([h.Id("component-gallery-command-menu")], ["Command menu"]),
+      previews(h, (theme) => {
+        const id = `gallery-command-${theme}`;
+        const triggerId = `${id}-button`;
+        const open = openCommandMenu === theme;
+        const dismiss = () =>
+          Message.ChangedCommandMenuOpen({ theme, open: false });
+        return [
+          button(
+            {
+              variant: "ghost",
+              size: "sm",
+              dialogId: id,
+              attributes: [h.Id(triggerId), h.AriaExpanded(open)],
+              onClick: Message.ChangedCommandMenuOpen({ theme, open: true }),
+              children: ["Open commands"],
+            },
+            h,
+          ),
+          modalDialog(
+            {
+              id,
+              triggerId,
+              title: "Command menu",
+              showHeader: false,
+              padded: false,
+              open,
+              pending: false,
+              onDismiss: dismiss,
+              content: open
+                ? commandMenu(
+                    {
+                      id: `${id}-search`,
+                      items: previewCommands,
+                      onPick: dismiss,
+                    },
+                    h,
+                  )
+                : h.empty,
+            },
+            h,
+          ),
+        ];
+      }),
+    ],
+  );
+
 const alertDialogPreview = ({ alert }: Model, h: HtmlBuilder<Message>) =>
   h.section(
     [h.AriaLabelledBy("component-gallery-alert-dialog")],
@@ -894,6 +963,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           popoverPreview(model, h),
           dropdownMenuPreview(model, h),
           comboboxPreview(model, h),
+          commandMenuPreview(model, h),
           dialogPreview(model, h),
           alertDialogPreview(model, h),
           drawerPreview(model, h),

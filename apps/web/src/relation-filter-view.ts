@@ -1,6 +1,7 @@
 import {
   button,
   circleXIconPaths,
+  commandMenu,
   Dialog,
   linkIconPaths,
   nativeSelect,
@@ -17,13 +18,11 @@ import {
 import type { ItemIndex } from "./item-sync-contract.ts";
 import {
   choices,
-  menu,
   Message,
   type Model,
   selectedTitle,
   targetKind,
   toDialog,
-  toPicker,
   triggerId,
 } from "./relation-filter.ts";
 import { searchQueryLimit } from "./search-contract.ts";
@@ -61,8 +60,8 @@ export const control = <ParentMessage>(
   const applied = relationshipLabel(taskRelation ?? null);
   const label = title === null ? applied : `${applied} ${title}`;
   const clearLabel = `Clear ${applied} filter`;
-  const query = model.picker.inputValue;
-  const target = targetKind(model.relationType);
+  const { query, relationType } = model;
+  const target = targetKind(relationType);
   const noun = target ? `${target}s` : "items";
   return h.div(
     [h.Class("relation-filter")],
@@ -116,13 +115,14 @@ export const control = <ParentMessage>(
               : "Filter by relationship",
           padded: false,
           showHeader: false,
-          content: (initialFocus) => {
-            const picker = menu.view(
+          content: () => {
+            const picker = commandMenu(
               {
-                model: model.picker,
+                id: `relation-filter-picker-${relationType ?? "related"}`,
+                query,
                 searchLabel: target ? `Search ${noun}` : itemSearchLabel,
-                listLabel: relationshipLabel(model.relationType),
-                prefiltered: true,
+                searchAtTop: taskRelation === undefined,
+                listLabel: relationshipLabel(relationType),
                 maxLength: searchQueryLimit,
                 emptyMessage: !index
                   ? failed
@@ -131,7 +131,7 @@ export const control = <ParentMessage>(
                   : query.trim()
                     ? `No matching ${noun}.`
                     : `No ${noun} yet.`,
-                items: choices(index, query, model.relationType).map(
+                items: choices(index, query, relationType).map(
                   ({ id, kind, title }) => ({
                     value: id,
                     label: title,
@@ -139,9 +139,12 @@ export const control = <ParentMessage>(
                     iconPaths: itemIcons[kind],
                   }),
                 ),
-                initialFocus,
-                toParentMessage: (message) =>
-                  toParentMessage(toPicker(message)),
+                onQuery: (query) =>
+                  toParentMessage(
+                    Message.ChangedQuery({ query, relationType }),
+                  ),
+                onPick: (id) =>
+                  toParentMessage(Message.Picked({ id, relationType })),
               },
               h,
             );

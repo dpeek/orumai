@@ -2,6 +2,7 @@ import {
   alert,
   button,
   circleXIconPaths,
+  commandMenu,
   detailSection,
   Dialog,
   collection,
@@ -29,11 +30,9 @@ import { searchQueryLimit } from "./search-contract.ts";
 import {
   choices,
   linkButtonId,
-  menu,
   Message,
   type Model,
   toDialog,
-  toPicker,
   unlinkButtonId,
 } from "./related-items.ts";
 
@@ -47,26 +46,27 @@ const pickerDialog = (model: Model, h: HtmlBuilder<Message>) =>
       pending: model.write !== null,
       padded: false,
       showHeader: false,
-      content: (initialFocus) =>
+      content: () =>
         h.div(
           [],
           [
-            menu.view(
+            commandMenu(
               {
-                model: model.picker,
+                id: `related-picker-${model.id}`,
+                query: model.query,
                 searchLabel: model.kind
                   ? `Search ${itemLabels[model.kind].toLowerCase()}s`
                   : itemSearchLabel,
                 listLabel: "Items to link",
-                prefiltered: true,
                 maxLength: searchQueryLimit,
+                readOnly: model.write !== null,
                 emptyMessage: model.write
                   ? "Linking…"
                   : model.searchError
                     ? "Could not search items. Try again."
                     : !model.matches
                       ? "Searching…"
-                      : model.picker.inputValue.trim()
+                      : model.query.trim()
                         ? "No matching items."
                         : "No more recent items. Search by title.",
                 items: model.write
@@ -77,8 +77,8 @@ const pickerDialog = (model: Model, h: HtmlBuilder<Message>) =>
                       detail: itemLabels[kind],
                       iconPaths: itemIcons[kind],
                     })),
-                initialFocus,
-                toParentMessage: toPicker,
+                onQuery: (query) => Message.ChangedQuery({ query }),
+                onPick: (id) => Message.Link({ id }),
               },
               h,
             ),

@@ -12,7 +12,7 @@ from the same CreaseUI revision for Orumai’s shared dialog and popover UI.
 `src/tokenizer.ts` adapts the StyleX Tokenizer from the same CreaseUI revision.
 It uses Orumai control tokens and renders selections owned by the task draft.
 
-`src/command-menu.ts` adapts the StyleX Command from the same CreaseUI revision.
+`src/command-menu-styles.ts` adapts the StyleX Command from the same CreaseUI revision.
 
 `src/dialog.ts` adapts the StyleX Dialog layout from the same CreaseUI revision
 and its AlertDialog variation using Orumai tokens and the installed Foldkit

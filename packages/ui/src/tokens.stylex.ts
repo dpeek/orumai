@@ -1,5 +1,10 @@
 import * as stylex from "@stylexjs/stylex";
 
+export const dialogDimensions = stylex.defineVars({
+  radius: "0.75rem",
+  borderWidth: "1px",
+});
+
 export const brand = stylex.defineVars({
   mark: "var(--brand-mark)",
 });

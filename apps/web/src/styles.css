@@ -1447,6 +1447,7 @@ nav > ul + .workspace-sidebar-groups {
     input:where(
       :not(
         [data-slot="input"],
+        [data-slot="command-input"],
         [data-slot="dropdown-menu-search-input"],
         [data-slot="file-input-control"]
       )

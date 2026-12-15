@@ -1,4 +1,4 @@
-import { CommandMenu, Dialog } from "@orumai/ui";
+import { Dialog } from "@orumai/ui";
 import { Effect, Option, Schema, Stream } from "effect";
 import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
@@ -28,7 +28,7 @@ export const Model = Schema.Struct({
   loadError: Schema.Boolean,
   dialog: Dialog.Model,
   kind: Kind,
-  picker: CommandMenu.Model,
+  query: Schema.String,
   search: Schema.NullOr(Schema.String),
   searchError: Schema.Boolean,
   matches: Schema.NullOr(ItemRelations),
@@ -36,7 +36,6 @@ export const Model = Schema.Struct({
   writeError: Schema.NullOr(Schema.String),
 });
 export type Model = typeof Model.Type;
-const picker = () => CommandMenu.init({ id: "related-picker" });
 export const init = (accountId: string, id: string): Model => ({
   accountId,
   id,
@@ -46,7 +45,7 @@ export const init = (accountId: string, id: string): Model => ({
   loadError: false,
   dialog: Dialog.init({ id: `related-dialog-${id}` }),
   kind: null,
-  picker: picker(),
+  query: "",
   search: null,
   searchError: false,
   matches: null,
@@ -58,7 +57,7 @@ export const Message = defineMessageUnion({
   Refresh: {},
   Add: scope,
   GotDialog: { message: Dialog.Message },
-  GotPicker: { message: CommandMenu.Message },
+  ChangedQuery: { query: Schema.String },
   Found: { ...request, items: Schema.NullOr(ItemRelations) },
   Link: { id: ItemId },
   Unlink: { id: ItemId, ...scope },
@@ -172,13 +171,8 @@ const Save = Command.define("SaveItemRelation", {
     ),
 });
 
-export const menu = CommandMenu.create<string>();
 export const toDialog = (message: typeof Dialog.Message.Type) =>
   Message.GotDialog({ message });
-export const toPicker = (message: typeof CommandMenu.Message.Type) =>
-  message._tag === "SelectedItem"
-    ? Message.Link({ id: message.item })
-    : Message.GotPicker({ message });
 const foldDialog = Update.foldChild({
   update: Dialog.update,
   read: (model: Model) => Option.some(model.dialog),
@@ -276,7 +270,7 @@ export const update = (model: Model, message: Message): Result =>
             {
               ...model,
               kind: kind ?? null,
-              picker: picker(),
+              query: "",
               ...startSearch(),
               writeError: null,
             },
@@ -286,20 +280,10 @@ export const update = (model: Model, message: Message): Result =>
       if (model.write && message._tag === "RequestedClose") return { model };
       return foldDialog(model, message);
     },
-    GotPicker: ({ message }) => {
-      if (!model.dialog.isOpen || model.write) return { model };
-      const result = menu.update(model.picker, message);
-      return {
-        model: {
-          ...model,
-          picker: result.model,
-          ...(result.model.inputValue !== model.picker.inputValue
-            ? { ...startSearch(), writeError: null }
-            : {}),
-        },
-        commands: Command.mapMessages(result.commands ?? [], toPicker),
-      };
-    },
+    ChangedQuery: ({ query }) =>
+      !model.dialog.isOpen || model.write || query === model.query
+        ? { model }
+        : { model: { ...model, query, ...startSearch(), writeError: null } },
     Found: ({ request, items }) =>
       request !== model.search
         ? { model }

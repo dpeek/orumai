@@ -1,285 +1,305 @@
-// Adapted from CreaseUI's StyleX Command (MIT), revision b11a974af28917ae6fea67cbf9ade89d8a3c464c.
-import { Combobox } from "@foldkit/ui";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Option, Queue, Schema, Stream } from "effect";
-import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
+import { Effect, Layer, Schema, Stream } from "effect";
+import { UiSchema } from "effect/ui";
+import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Autocomplete } from "effect/ui/kit";
+import { CustomElement } from "foldkit";
+import type { HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
-import { outlineIcon, searchIconPaths } from "./icons.ts";
-import { controls } from "./tokens.stylex.ts";
+import {
+  CommandItem,
+  commandMenuStyles as styles,
+  matchesCommand,
+} from "./command-menu-styles.ts";
+import { searchIconPaths } from "./icons.ts";
 
-export const { Model, Message, init } = Combobox;
-type Model = typeof Model.Type;
-type Message = typeof Message.Type;
+const Config = Schema.Struct({
+  id: Schema.String,
+  items: Schema.Array(CommandItem),
+  query: Schema.optionalKey(Schema.String),
+  searchLabel: Schema.String,
+  listLabel: Schema.String,
+  emptyMessage: Schema.String,
+  maxLength: Schema.optionalKey(Schema.Number),
+  searchAtTop: Schema.Boolean,
+  readOnly: Schema.Boolean,
+});
+const Events = UiSchema.TaggedEnum({
+  Queried: { query: Schema.String },
+  Picked: { value: Schema.String },
+});
+const element = CustomElement.define({
+  tag: "orumai-command-menu",
+  properties: { config: Config },
+  events: { picked: Events.cases.Picked, queried: Events.cases.Queried },
+});
 
-const styles = stylex.create({
-  search: {
-    display: "flex",
-    alignItems: "center",
-    gap: "0.625rem",
-    paddingInline: "1rem",
-    borderBlockEndWidth: 1,
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: `color-mix(in srgb, ${controls.border} 65%, transparent)`,
-    color: {
-      default: controls.mutedForeground,
-      ":has(input:focus-visible)": controls.focus,
-    },
+const CommandMenu = EffectHtml.component({
+  name: "OrumaiCommandMenu",
+  props: Schema.Struct(element.properties),
+  model: Schema.Struct({ query: Schema.String }),
+  message: Events,
+  events: Events,
+}).make({
+  init: ({ props }) => ({ query: props.config.query ?? "" }),
+  update: {
+    Queried: ($, event) => $.evolve({ query: event.query }).emit(event),
+    Picked: ($, event) => $.emit(event),
   },
-  icon: { display: "flex", flexShrink: 0 },
-  input: {
-    flex: 1,
-    minInlineSize: 0,
-    padding: "0.875rem 0",
-    borderStyle: "none",
-    backgroundColor: "transparent",
-    color: controls.foreground,
-    fontFamily: "inherit",
-    fontSize: "1rem",
-    lineHeight: 1.5,
-    outlineStyle: "none",
-    "::placeholder": { color: controls.mutedForeground },
-  },
-  list: {
-    padding: { ":not(:empty)": "0.375rem 0.5rem" },
-    maxBlockSize: "min(26rem, 55dvh)",
-    overflowY: "auto",
-    overscrollBehavior: "contain",
-  },
-  label: { flex: 1, minInlineSize: 0, overflowWrap: "anywhere" },
-  detail: { color: controls.mutedForeground, fontSize: "0.8125rem" },
-  item: {
-    display: "flex",
-    alignItems: "center",
-    boxSizing: "border-box",
-    minBlockSize: { default: null, "@media (pointer: coarse)": "2.75rem" },
-    gap: "0.625rem",
-    padding: "0.5rem",
-    borderRadius: controls.radius,
-    backgroundColor: { ":is([data-active])": controls.hover },
-    cursor: "pointer",
-  },
-  empty: {
-    padding: "0.75rem",
-    color: controls.mutedForeground,
-    textAlign: "center",
+  view: (h, { query }) => {
+    const {
+      id,
+      items,
+      query: resultsQuery,
+      searchLabel,
+      listLabel,
+      emptyMessage,
+      maxLength,
+      searchAtTop,
+      readOnly,
+    } = h.props.config;
+    const commands = new Map(items.map((item) => [item.value, item]));
+    // Keep the input responsive while the caller supplies results for the new query.
+    const waitingForResults =
+      resultsQuery !== undefined && resultsQuery !== query;
+    const matches =
+      resultsQuery === undefined
+        ? items.filter(({ label }) => matchesCommand(query, label))
+        : waitingForResults
+          ? []
+          : items;
+    const icon = (paths: readonly string[]) =>
+      h.svg
+        .class(stylex.props(styles.icon).className ?? "")
+        .attrs({
+          "aria-hidden": "true",
+          viewBox: "0 0 24 24",
+          width: "16",
+          height: "16",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": "2",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        })
+        .children(...paths.map((path) => h.path.attr("d", path)));
+    return Autocomplete(h, {
+      key: id,
+      props: {
+        id: `${id}-input`,
+        inline: true,
+        open: false,
+        value: query,
+        readOnly,
+        // Autocomplete emits the item's label when picked. Use its stable key
+        // so separately displayed command labels can repeat.
+        items: matches.map(({ value }) => ({ value, label: value })),
+        filter: "none",
+        autoHighlight: "always",
+        loopFocus: false,
+      },
+      onEmit: {
+        RequestedOpen: () => undefined,
+        RequestedClose: () => undefined,
+        Highlighted: () => undefined,
+        Settled: () => undefined,
+        Updated: ({ value, reason }) => {
+          if (reason === "item-press") return Events.Picked({ value });
+          if (reason === "input-change")
+            return Events.Queried({ query: value });
+          return undefined;
+        },
+      },
+      view: (parts) =>
+        h.div
+          .class(stylex.props(styles.palette).className ?? "")
+          .attr("data-slot", "command")
+          .children(
+            h.div
+              .class(
+                stylex.props(styles.search, searchAtTop && styles.searchAtTop)
+                  .className ?? "",
+              )
+              .attr("data-slot", "command-header")
+              .children(
+                icon(searchIconPaths),
+                parts.input(
+                  h.input
+                    .class(stylex.props(styles.input).className ?? "")
+                    .attrs({
+                      "aria-label": searchLabel,
+                      "data-slot": "command-input",
+                      autofocus: "",
+                      maxlength:
+                        maxLength === undefined ? undefined : String(maxLength),
+                      placeholder: searchLabel,
+                    }),
+                ),
+              ),
+            parts
+              .empty(h.div.class(stylex.props(styles.empty).className ?? ""))
+              .children(waitingForResults ? "Searching…" : emptyMessage),
+            parts
+              .list(
+                h.div
+                  .class(stylex.props(styles.list).className ?? "")
+                  .attr("aria-label", listLabel),
+              )
+              .children(
+                ...parts.items.map(({ value }) => {
+                  const command = commands.get(value)!;
+                  return parts
+                    .item({
+                      value,
+                      element: h.div
+                        .key(value)
+                        .class(stylex.props(styles.item).className ?? "")
+                        .attrs({
+                          "data-slot": "command-item",
+                          "data-command-value": value,
+                        }),
+                    })
+                    .children(
+                      command.iconPaths && icon(command.iconPaths),
+                      h.span
+                        .class(stylex.props(styles.label).className ?? "")
+                        .children(command.label),
+                      command.detail &&
+                        h.span
+                          .class(stylex.props(styles.detail).className ?? "")
+                          .children(command.detail),
+                    );
+                }),
+              ),
+          ),
+    });
   },
 });
 
-const matches = (query: string, label: string) => {
-  const text = label.toLowerCase();
-  let index = 0;
-  for (const letter of query.trim().toLowerCase()) {
-    index = text.indexOf(letter, index);
-    if (index === -1) return false;
-    index++;
-  }
-  return true;
+export const registerCommandMenu = () => {
+  if (customElements.get(element.tag)) return;
+  BrowserHost.defineElement(element.tag, CommandMenu, {
+    props: {
+      config: {
+        id: "",
+        items: [],
+        searchLabel: "",
+        listLabel: "",
+        emptyMessage: "",
+        readOnly: false,
+        searchAtTop: true,
+      },
+    },
+  }).pipe(Layer.launch, Effect.runFork);
 };
 
-type Item<Value extends string> = Readonly<{
-  value: Value;
-  label: string;
-  detail?: string;
-  iconPaths?: ReadonlyArray<string>;
-}>;
-
-// Crease's inline combobox keeps the list visible and highlights the first match.
-export const create = <Value extends string>(
-  activation?: Readonly<{ value: Value; run: () => void }>,
+export const createCommandMenu = (
+  activation?: Readonly<{ value: string; run: () => void }>,
 ) => {
-  const { update } = Combobox.create<Value>();
-  // Native pickers must run in the browser's original activation event.
-  const ActivateOnClick = Mount.defineStream("ActivateCommandOnClick", {
-    args: { label: Schema.String },
-    messages: [Message.SelectedItem],
-    execute: ({ element, label }) =>
-      Stream.callback<typeof Message.SelectedItem.Type>((queue) => {
-        const click = () => {
-          if (!activation) return;
-          activation.run();
-          Queue.offerUnsafe(
-            queue,
-            Message.SelectedItem({
-              item: activation.value,
-              displayText: label,
-              wasSelected: false,
-            }),
-          );
-        };
-        return Effect.acquireRelease(
-          Effect.sync(() => element.addEventListener("click", click)),
-          () => Effect.sync(() => element.removeEventListener("click", click)),
-        );
-      }),
-  });
-  return {
-    update,
-    view: <ParentMessage>(
-      {
-        model,
-        items,
-        searchLabel = "Search commands",
-        listLabel = "Commands",
-        emptyMessage = "No commands found.",
-        prefiltered = false,
-        maxLength,
-        initialFocus,
-        toParentMessage,
-      }: {
-        model: Model;
-        items: readonly Item<Value>[];
-        searchLabel?: string;
-        listLabel?: string;
-        emptyMessage?: string;
-        prefiltered?: boolean;
-        maxLength?: number;
-        initialFocus: ReadonlyArray<ChildAttribute>;
-        toParentMessage: (message: Message) => ParentMessage;
-      },
-      h: HtmlBuilder<ParentMessage>,
-    ): Html => {
-      const visible = prefiltered
-        ? items
-        : items.filter(({ label }) => matches(model.inputValue, label));
-      const active = Option.getOrUndefined(model.maybeActiveItemIndex) ?? 0;
-      const index = visible[active] ? active : 0;
-      const item = visible[index];
-      const listId = `${model.id}-items`;
-      const itemId = (position: number) => `${model.id}-item-${position}`;
-      const select = ({ value, label }: Item<Value>) =>
-        toParentMessage(
-          Message.SelectedItem({
-            item: value,
-            displayText: label,
-            wasSelected: false,
+  const BindActivation = Mount.defineStream("BindCommandMenuActivation", {
+    messages: [Schema.Never],
+    execute: ({ element: root }) =>
+      Stream.callback<never>(() =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const listeners = new AbortController();
+            const options = { capture: true, signal: listeners.signal };
+            const activate = (item: Element | null) => {
+              if (
+                item &&
+                root.contains(item) &&
+                item.getAttribute("data-command-value") === activation?.value
+              )
+                activation?.run();
+            };
+            // The native picker needs the original trusted gesture before the kit emits its selection.
+            root.addEventListener(
+              "click",
+              ({ target }) => {
+                if (target instanceof Element)
+                  activate(target.closest("[data-command-value]"));
+              },
+              options,
+            );
+            root.addEventListener(
+              "keydown",
+              (event) => {
+                if (!(event instanceof KeyboardEvent)) return;
+                const { target } = event;
+                if (
+                  event.key !== "Enter" ||
+                  event.repeat ||
+                  event.isComposing ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  !(target instanceof HTMLInputElement) ||
+                  target.dataset.slot !== "command-input"
+                )
+                  return;
+                const id = target.getAttribute("aria-activedescendant");
+                if (id) activate(root.ownerDocument.getElementById(id));
+              },
+              options,
+            );
+            return listeners;
           }),
-        );
-      return h.div(
-        [h.DataAttribute("slot", "command")],
-        [
-          h.div(
-            [
-              h.DataAttribute("slot", "command-header"),
-              h.Class(stylex.props(styles.search).className ?? ""),
-            ],
-            [
-              h.span(
-                [h.Class(stylex.props(styles.icon).className ?? "")],
-                [outlineIcon(h, searchIconPaths)],
-              ),
-              h.input([
-                h.Id(Combobox.inputId(model.id)),
-                h.DataAttribute("slot", "command-input"),
-                h.Class(stylex.props(styles.input).className ?? ""),
-                h.Role("combobox"),
-                h.AriaLabel(searchLabel),
-                h.AriaExpanded(true),
-                h.AriaControls(listId),
-                h.AriaAutocomplete("list"),
-                ...(item ? [h.AriaActiveDescendant(itemId(index))] : []),
-                ...initialFocus,
-                h.Autocomplete("off"),
-                h.Placeholder(searchLabel),
-                ...(maxLength === undefined ? [] : [h.Maxlength(maxLength)]),
-                h.Value(model.inputValue),
-                h.OnInput((value) =>
-                  toParentMessage(Message.UpdatedInputValue({ value })),
-                ),
-                h.OnKeyDownPreventDefault((key) => {
-                  if (key === "Enter" && item) {
-                    if (item.value === activation?.value) activation.run();
-                    return Option.some(select(item));
-                  }
-                  const next = Math.min(
-                    visible.length - 1,
-                    key === "ArrowDown" ? index + 1 : index - 1,
-                  );
-                  return visible.length > 0 &&
-                    (key === "ArrowDown" || key === "ArrowUp")
-                    ? Option.some(
-                        toParentMessage(
-                          Message.ActivatedItem({
-                            index: Math.max(0, next),
-                            activationTrigger: "Keyboard",
-                            maybeImmediateSelection: Option.none(),
-                          }),
-                        ),
-                      )
-                    : Option.none();
-                }),
-              ]),
-            ],
-          ),
-          h.div(
-            [
-              h.Id(listId),
-              h.Role("listbox"),
-              h.AriaLabel(listLabel),
-              h.Class(stylex.props(styles.list).className ?? ""),
-            ],
-            visible.map((option, position) =>
-              h.div(
-                [
-                  h.Key(option.value),
-                  h.Id(itemId(position)),
-                  h.Role("option"),
-                  h.AriaSelected(position === index),
-                  h.DataAttribute("slot", "command-item"),
-                  ...(position === index
-                    ? [h.DataAttribute("active", "")]
-                    : []),
-                  h.Class(stylex.props(styles.item).className ?? ""),
-                  option.value === activation?.value
-                    ? h.OnMount(
-                        Mount.mapMessage(
-                          ActivateOnClick({ label: option.label }),
-                          toParentMessage,
-                        ),
-                      )
-                    : h.OnClick(select(option)),
-                ],
-                [
-                  ...(option.iconPaths
-                    ? [
-                        h.span(
-                          [h.Class(stylex.props(styles.icon).className ?? "")],
-                          [outlineIcon(h, option.iconPaths)],
-                        ),
-                      ]
-                    : []),
-                  h.span(
-                    [h.Class(stylex.props(styles.label).className ?? "")],
-                    [option.label],
-                  ),
-                  ...(option.detail
-                    ? [
-                        h.span(
-                          [
-                            h.Class(
-                              stylex.props(styles.detail).className ?? "",
-                            ),
-                          ],
-                          [option.detail],
-                        ),
-                      ]
-                    : []),
-                ],
-              ),
-            ),
-          ),
-          ...(item
-            ? []
-            : [
-                h.div(
-                  [
-                    h.Role("status"),
-                    h.Class(stylex.props(styles.empty).className ?? ""),
-                  ],
-                  [emptyMessage],
-                ),
-              ]),
-        ],
-      );
-    },
+          (listeners) => Effect.sync(() => listeners.abort()),
+        ),
+      ),
+  });
+
+  return <ParentMessage>(
+    {
+      id,
+      items,
+      searchLabel = "Search commands",
+      listLabel = "Commands",
+      emptyMessage = "No commands found.",
+      searchAtTop = true,
+      readOnly = false,
+      onQuery,
+      onPick,
+      ...config
+    }: Readonly<{
+      id: string;
+      items: readonly CommandItem[];
+      searchLabel?: string;
+      listLabel?: string;
+      emptyMessage?: string;
+      searchAtTop?: boolean;
+      readOnly?: boolean;
+      maxLength?: number;
+      onPick: (value: string) => ParentMessage;
+    }> &
+      (
+        | { query?: never; onQuery?: never }
+        | { query: string; onQuery: (query: string) => ParentMessage }
+      ),
+    h: HtmlBuilder<ParentMessage>,
+  ) => {
+    const view = element.withMessage(h);
+    const commandMenu = view([
+      h.Key(id),
+      h.Class(stylex.props(styles.root).className ?? ""),
+      view.Config({
+        ...config,
+        id,
+        items,
+        searchLabel,
+        listLabel,
+        emptyMessage,
+        searchAtTop,
+        readOnly,
+      }),
+      ...(onQuery ? [view.OnQueried(({ query }) => onQuery(query))] : []),
+      view.OnPicked(({ value }) => onPick(value)),
+    ]);
+    return activation
+      ? h.div([h.OnMount(BindActivation())], [commandMenu])
+      : commandMenu;
   };
 };
+
+export const commandMenu = createCommandMenu();

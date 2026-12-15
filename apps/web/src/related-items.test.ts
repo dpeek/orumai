@@ -14,10 +14,7 @@ import {
 
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Combobox } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
-  return { Dialog, CommandMenu: Combobox };
+  return { Dialog };
 });
 
 const id = crypto.randomUUID();
@@ -172,9 +169,15 @@ it("refreshes the open picker after remote changes and drops late search results
   ).model;
   const initial = Message.Found({ request: opened.search!, items: [doc] });
   const found = update(opened, initial).model;
-  const refreshed = update(found, Message.Refresh()).model;
-  expect(refreshed.search).toBeTruthy();
-  expect(refreshed.search).not.toBe(opened.search);
+  const typed = update(found, Message.ChangedQuery({ query: "future" })).model;
+  expect(typed.query).toBe("future");
+  expect(typed.matches).toBeNull();
+  expect(typed.search).not.toBe(opened.search);
+  expect(update(typed, initial).model).toBe(typed);
+  expect(update(typed, Message.Link({ id: doc.id })).model).toBe(typed);
+  const refreshed = update(typed, Message.Refresh()).model;
+  expect(refreshed.query).toBe("future");
+  expect(refreshed.search).not.toBe(typed.search);
   const empty = update(
     refreshed,
     Message.Found({ request: refreshed.search!, items: [] }),

@@ -723,7 +723,6 @@ const ActionMenu = EffectHtml.component({
                           stylex.props(
                             popupSearchStyles.search,
                             query !== "" && popupSearchStyles.searchWithClear,
-                            focusRingStyles.within,
                           ).className ?? "",
                         )
                         .children(

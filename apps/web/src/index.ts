@@ -13,7 +13,7 @@ import {
   alertDialog,
   button,
   calendarIconPaths,
-  CommandMenu,
+  createCommandMenu,
   Dialog,
   DropdownMenu,
   linkIconPaths,
@@ -29,6 +29,7 @@ import {
   registerCalendarPicker,
   registerCheckbox,
   registerCombobox,
+  registerCommandMenu,
   registerPopover,
   sidebarGroup,
   spinner,
@@ -204,6 +205,32 @@ import {
 
 const settingsSheetId = "settings-sections";
 const reloadDialogId = "reload-app-dialog";
+const creationItems = [
+  { value: "task", label: "Task", iconPaths: taskIconPaths },
+  {
+    value: "document",
+    label: "Document",
+    iconPaths: ["M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"],
+  },
+  { value: "event", label: "Event", iconPaths: calendarIconPaths },
+  { value: "email", label: "New email", iconPaths: mailIconPaths },
+  { value: "link", label: "Link", iconPaths: linkIconPaths },
+  {
+    value: "contact",
+    label: "Contact",
+    iconPaths: peopleIconPaths,
+  },
+  {
+    value: "upload",
+    label: "Upload",
+    iconPaths: uploadIconPaths,
+  },
+] as const;
+const CreationOption = Schema.Literals(creationItems.map(({ value }) => value));
+const creationMenu = createCommandMenu({
+  value: "upload",
+  run: Files.openUploadPicker,
+});
 const Model = Schema.Struct({
   ...WorkspaceRoute.fields,
   navigation: AppNavigation.Model,
@@ -246,7 +273,7 @@ const Model = Schema.Struct({
   tasks: Tasks.Model,
   files: Files.Model,
   creationDialog: Dialog.Model,
-  creationMenu: Schema.NullOr(CommandMenu.Model),
+  creationMenuOpen: Schema.Boolean,
   pendingCreateAction: Schema.NullOr(Schema.Literals(["email", "contact"])),
   signInNotice: Schema.NullOr(Schema.String),
   links: Links.Model,
@@ -360,7 +387,7 @@ const Message = defineMessageUnion({
   GotCreationDialogMessage: { message: Dialog.Message },
   FocusedCreationField: {},
   FocusUpdated: {},
-  GotCreationMenuMessage: { message: CommandMenu.Message },
+  PickedCreationOption: { value: Schema.String },
   GotLinksMessage: { message: Links.Message },
   GotNotificationMessage: { message: Notifications.Message },
   DeployedTask: { generation: Schema.Int, deployment: TaskDeployment },
@@ -944,7 +971,7 @@ const foldCreationDialog = Update.foldChild({
 });
 const closeCreationMenu = (model: Model) =>
   foldCreationDialog(
-    { ...model, creationMenu: null },
+    { ...model, creationMenuOpen: false },
     Dialog.Message.RequestedClose(),
   );
 const FocusCreationField = Command.define("FocusCreationField", {
@@ -1009,9 +1036,9 @@ const foldCreationEditor = (model: Model, step: Update.Step<Model, Message>) =>
       if (creationEditor(model) === editor) return { model: next };
       if (!editor)
         return foldCreationDialog(next, Dialog.Message.RequestedClose());
-      if (next.creationMenu)
+      if (next.creationMenuOpen)
         return {
-          model: { ...next, creationMenu: null },
+          model: { ...next, creationMenuOpen: false },
           commands: [
             FocusCreationField({ id: creationEditors[editor].focusId }),
           ],
@@ -1214,78 +1241,45 @@ const Navigate = Command.define("Navigate", {
   },
 });
 
-const creationItems = [
-  { value: "task", label: "Task", iconPaths: taskIconPaths },
-  {
-    value: "document",
-    label: "Document",
-    iconPaths: ["M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"],
-  },
-  { value: "event", label: "Event", iconPaths: calendarIconPaths },
-  { value: "email", label: "New email", iconPaths: mailIconPaths },
-  { value: "link", label: "Link", iconPaths: linkIconPaths },
-  {
-    value: "contact",
-    label: "Contact",
-    iconPaths: peopleIconPaths,
-  },
-  {
-    value: "upload",
-    label: "Upload",
-    iconPaths: uploadIconPaths,
-  },
-] as const;
-const creationMenu = CommandMenu.create<
-  (typeof creationItems)[number]["value"]
->({
-  value: "upload",
-  run: Files.openUploadPicker,
-});
-const toCreationMenu = (message: typeof CommandMenu.Message.Type) =>
-  Message.GotCreationMenuMessage({ message });
-const foldCreationMenu = Update.foldChild({
-  update: creationMenu.update,
-  read: (model: Model) => Option.fromNullishOr(model.creationMenu),
-  write: (model, creationMenu) => ({ ...model, creationMenu }),
-  toParentMessage: toCreationMenu,
-  foldOutMessage:
-    (out): Update.Step<Model, Message> =>
-    (model) => {
-      if (out._tag !== "Selected" || !canCreate(model, out.value))
-        return { model };
-      switch (out.value) {
-        case "event":
-          return foldCalendar(
-            model,
-            Calendar.Message.OpenedCreate({
-              useCalendarContext: model.page === "calendar",
-            }),
-          );
-        case "task":
-          return foldTasks(
-            model,
-            Tasks.Message.OpenedCreate(
-              model.page === "tasks" && model.tasks.projectId
-                ? { projectId: model.tasks.projectId }
-                : {},
-            ),
-          );
-        case "document":
-          return foldFiles(model, Files.Message.OpenedCreate());
-        case "email":
-          return closeCreationMenu({ ...model, pendingCreateAction: "email" });
-        case "contact":
-          return closeCreationMenu({
-            ...model,
-            pendingCreateAction: "contact",
-          });
-        case "link":
-          return foldLinks(model, Links.Message.OpenedCreate());
-        case "upload":
-          return closeCreationMenu(model);
-      }
-    },
-});
+const pickCreationOption = (
+  model: Model,
+  value: string,
+): Update.Return<Model, Message> => {
+  if (
+    !model.creationMenuOpen ||
+    !Schema.is(CreationOption)(value) ||
+    !canCreate(model, value)
+  )
+    return { model };
+  switch (value) {
+    case "event":
+      return foldCalendar(
+        model,
+        Calendar.Message.OpenedCreate({
+          useCalendarContext: model.page === "calendar",
+        }),
+      );
+    case "task":
+      return foldTasks(
+        model,
+        Tasks.Message.OpenedCreate(
+          model.page === "tasks" && model.tasks.projectId
+            ? { projectId: model.tasks.projectId }
+            : {},
+        ),
+      );
+    case "document":
+      return foldFiles(model, Files.Message.OpenedCreate());
+    case "email":
+      return closeCreationMenu({ ...model, pendingCreateAction: "email" });
+    case "contact":
+      return closeCreationMenu({ ...model, pendingCreateAction: "contact" });
+    case "link":
+      return foldLinks(model, Links.Message.OpenedCreate());
+    case "upload":
+      return closeCreationMenu(model);
+  }
+};
 
 const LoadAccount = Command.define("LoadAccount", {
   args: { request: Schema.String, calendar: Schema.Boolean },
@@ -1467,7 +1461,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       return {
         accountId: active?.accountId ?? "",
         search: active?.search ?? null,
-        query: active?.picker.inputValue ?? "",
+        query: active?.query ?? "",
         sourceId: active?.id ?? "",
         kind: active?.kind ?? null,
         excludeIds: active?.items?.map(({ id }) => id) ?? [],
@@ -2192,7 +2186,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     tasks: Tasks.initial,
     files: Files.initial,
     creationDialog: Dialog.init({ id: creationDialogId }),
-    creationMenu: null,
+    creationMenuOpen: false,
     pendingCreateAction: null,
     signInNotice: null,
     links: Links.initial,
@@ -2313,7 +2307,7 @@ const update = (
             ? foldSearch(next, Search.Message.Left())
             : { model: next },
         (next) =>
-          next.creationMenu ? closeCreationMenu(next) : { model: next },
+          next.creationMenuOpen ? closeCreationMenu(next) : { model: next },
         (next) =>
           next.settingsSection === "account" &&
           route.settingsSection !== "account"
@@ -2558,7 +2552,7 @@ const update = (
         files: Files.init(account?.id),
         fileRoute: model.savedRoute ? null : model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
-        creationMenu: null,
+        creationMenuOpen: false,
         pendingCreateAction: null,
         taskRoute: model.taskRoute,
         mailRoute: model.mailRoute,
@@ -3098,13 +3092,13 @@ const update = (
     },
     OpenedCreationMenu: () =>
       model.account &&
-      !model.creationMenu &&
+      !model.creationMenuOpen &&
       model.pendingCreateAction === null &&
       !creationEditor(model)
         ? foldCreationDialog(
             {
               ...model,
-              creationMenu: CommandMenu.init({ id: "creation-command" }),
+              creationMenuOpen: true,
             },
             Dialog.Message.RequestedOpen(),
           )
@@ -3139,7 +3133,7 @@ const update = (
             ...result,
             model: {
               ...result.model,
-              creationMenu: null,
+              creationMenuOpen: false,
               tasks: { ...result.model.tasks, creation: null },
               files: result.model.files.creation
                 ? { ...result.model.files, creation: null, tagPicker: null }
@@ -3154,7 +3148,7 @@ const update = (
     },
     FocusedCreationField: () => ({ model }),
     FocusUpdated: () => ({ model }),
-    GotCreationMenuMessage: ({ message }) => foldCreationMenu(model, message),
+    PickedCreationOption: ({ value }) => pickCreationOption(model, value),
     GotLinksMessage: ({ message }) =>
       model.pending &&
       ["SubmittedCreate", "RequestedDeletion", "Retried"].includes(message._tag)
@@ -3785,7 +3779,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         contacts: "Contacts",
         settings: "Settings",
       }[model.page];
-  const menu = model.creationMenu;
+  const menu = model.creationMenuOpen;
   const editor = creationEditor(model);
   const compactSwitcher =
     model.page === "chat"
@@ -4035,15 +4029,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
               editor === "task" || editor === "document"
                 ? "extra-wide"
                 : undefined,
-            padded: menu === null && editor !== "task" && editor !== "document",
-            showHeader:
-              menu === null && editor !== "task" && editor !== "document",
+            padded: !menu && editor !== "task" && editor !== "document",
+            showHeader: !menu && editor !== "task" && editor !== "document",
             showCloseButton: false,
             content: (initialFocus) => {
               if (menu)
-                return creationMenu.view(
+                return creationMenu(
                   {
-                    model: menu,
+                    id: "creation-command",
                     items: creationItems.filter(
                       ({ value }) =>
                         canCreate(model, value) &&
@@ -4051,8 +4044,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                           (!model.pending && model.files.request === null)),
                     ),
                     searchLabel: "Search create options",
-                    initialFocus,
-                    toParentMessage: toCreationMenu,
+                    onPick: (value) => Message.PickedCreationOption({ value }),
                   },
                   h,
                 );
@@ -4447,6 +4439,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCalendarPicker();
   registerCheckbox();
   registerCombobox();
+  registerCommandMenu();
   DropdownMenu.register();
   registerPopover();
   Tooltip.register();

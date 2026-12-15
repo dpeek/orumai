@@ -1,4 +1,4 @@
-import { CommandMenu, Dialog } from "@orumai/ui";
+import { Dialog } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import { focus } from "foldkit/dom";
@@ -11,22 +11,24 @@ import { searchLimit } from "./search-contract.ts";
 
 export const Model = Schema.Struct({
   dialog: Dialog.Model,
-  picker: CommandMenu.Model,
+  query: Schema.String,
   relationType: Schema.NullOr(TaskRelation),
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {
   dialog: Dialog.init({ id: "relation-filter-dialog" }),
-  picker: CommandMenu.init({ id: "relation-filter-picker" }),
+  query: "",
   relationType: null,
 };
+const relation = { relationType: Schema.NullOr(TaskRelation) };
 export const Message = defineMessageUnion({
-  Open: { relationType: Schema.NullOr(TaskRelation) },
-  ChangedRelation: { relationType: Schema.NullOr(TaskRelation) },
+  Open: relation,
+  ChangedRelation: relation,
   Clear: {},
   Focused: {},
   GotDialog: { message: Dialog.Message },
-  GotPicker: { message: CommandMenu.Message },
+  ChangedQuery: { ...relation, query: Schema.String },
+  Picked: { ...relation, id: Schema.String },
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
@@ -75,9 +77,6 @@ export const choices = (
       })
     : [];
 
-export const menu = CommandMenu.create<string>();
-export const toPicker = (message: typeof CommandMenu.Message.Type) =>
-  Message.GotPicker({ message });
 export const toDialog = (message: typeof Dialog.Message.Type) =>
   Message.GotDialog({ message });
 const foldDialog = Update.foldChild({
@@ -95,13 +94,13 @@ export const update = (model: Model, message: Message): Result =>
       model.dialog.isOpen
         ? { model }
         : foldDialog(
-            { ...model, picker: initial.picker, relationType },
+            { ...model, query: "", relationType },
             Dialog.Message.RequestedOpen(),
           ),
     ChangedRelation: ({ relationType }) =>
       !model.dialog.isOpen || relationType === model.relationType
         ? { model }
-        : { model: { ...model, picker: initial.picker, relationType } },
+        : { model: { ...model, query: "", relationType } },
     Clear: () => ({
       model,
       commands: [FocusTrigger()],
@@ -109,22 +108,22 @@ export const update = (model: Model, message: Message): Result =>
     }),
     Focused: () => ({ model }),
     GotDialog: ({ message }) => foldDialog(model, message),
-    GotPicker: ({ message }) => {
-      if (!model.dialog.isOpen) return { model };
-      if (message._tag === "SelectedItem") {
-        if (!Schema.is(ItemId)(message.item)) return { model };
-        return {
-          ...foldDialog(model, Dialog.Message.RequestedClose()),
-          outMessage: OutMessage.Selected({
-            id: message.item,
-            ...(model.relationType && { relationType: model.relationType }),
-          }),
-        };
-      }
-      const result = menu.update(model.picker, message);
-      return {
-        model: { ...model, picker: result.model },
-        commands: Command.mapMessages(result.commands ?? [], toPicker),
-      };
-    },
+    ChangedQuery: ({ query, relationType }) =>
+      !model.dialog.isOpen ||
+      model.relationType !== relationType ||
+      query === model.query
+        ? { model }
+        : { model: { ...model, query } },
+    Picked: ({ id, relationType }) =>
+      !model.dialog.isOpen ||
+      model.relationType !== relationType ||
+      !Schema.is(ItemId)(id)
+        ? { model }
+        : {
+            ...foldDialog(model, Dialog.Message.RequestedClose()),
+            outMessage: OutMessage.Selected({
+              id,
+              ...(relationType && { relationType }),
+            }),
+          },
   });
