@@ -447,6 +447,12 @@ stay frozen, so `legacyLagAccounts` is informational. Add `--require-drained`
 when verifying a snapshot taken before retirement to require equal counters.
 Verify backups, attachments and object storage separately.
 
+For ownership migration, use the read-only workspace audit against a local
+SQLite snapshot. It checks initial-workspace mappings, scoped references and
+change keys, and compares counts and keyed fingerprints before and after
+projection. The [Soup workspace rehearsal](doc/soup-workspace-rehearsal.md)
+covers the fixture, backup and restore, and rollout checks.
+
 Use Workers Observability to count requests since a UTC timestamp. Add
 `--until` to close the window or `--version` to limit it to a Worker UUID.
 

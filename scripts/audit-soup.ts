@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   projectProjectionSource,
   projectsCoverAccount,
@@ -8,6 +9,10 @@ import { validItemId } from "../apps/web/src/server/items-store.ts";
 import { countAudit } from "./audit-counts.ts";
 import { filesAudit } from "./audit-files.ts";
 import { linksAudit } from "./audit-links.ts";
+import {
+  auditSoupWorkspaces,
+  workspaceAuditHasGaps,
+} from "./audit-soup-workspaces.ts";
 import { tagsAudit } from "./audit-tags.ts";
 import { tasksAudit } from "./audit-tasks.ts";
 import { openSource } from "./backup/cloudflare.ts";
@@ -188,7 +193,83 @@ const productionCounts = async () => {
   return counts(data.result[0].results[0]);
 };
 
+const workspaceUsage =
+  "Use --workspaces <snapshot.sqlite> --key-file <32-byte-key> [--compare <baseline.json>].";
+
+async function runWorkspaceAudit(args: readonly string[]) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: {
+        "key-file": { type: "string", multiple: true },
+        compare: { type: "string", multiple: true },
+      },
+    });
+  } catch {
+    return { code: 2, output: workspaceUsage };
+  }
+  const [snapshot] = parsed.positionals;
+  const { "key-file": keys, compare } = parsed.values;
+  if (
+    !snapshot ||
+    parsed.positionals.length !== 1 ||
+    keys?.length !== 1 ||
+    (compare && compare.length !== 1)
+  )
+    return { code: 2, output: workspaceUsage };
+  try {
+    const key = await Bun.file(keys[0]!).bytes();
+    if (key.length !== 32)
+      return {
+        code: 2,
+        output: "The workspace audit key file must contain exactly 32 bytes.",
+      };
+    using db = new Database(snapshot, { readonly: true });
+    const report = auditWorkspaceSnapshot(db, key);
+    const baselinePath = compare?.[0];
+    if (!baselinePath)
+      return {
+        code: workspaceAuditHasGaps(report) ? 1 : 0,
+        output: JSON.stringify(report, null, 2),
+      };
+    const baseline = await Bun.file(baselinePath).json();
+    if (
+      baseline?.version !== report.version ||
+      baseline?.keyId !== report.keyId
+    )
+      return {
+        code: 2,
+        output:
+          "The workspace audit baseline uses a different report version or key.",
+      };
+    const matches = isDeepStrictEqual(baseline, report);
+    return {
+      code: !matches || workspaceAuditHasGaps(report) ? 1 : 0,
+      output: JSON.stringify({ ...report, comparison: { matches } }, null, 2),
+    };
+  } catch {
+    return {
+      code: 2,
+      output:
+        "Could not read the workspace audit snapshot, schema, key file or baseline.",
+    };
+  }
+}
+
+export const auditWorkspaceSnapshot = (db: Database, key: Uint8Array) =>
+  db.transaction(() => {
+    const report = auditSoupWorkspaces(db, key);
+    const views = audits.views.read(db);
+    report.issues.invalidSavedViews = audits.views.gaps
+      .filter((field) => field !== "legacyIds")
+      .reduce((total, field) => total + views[field]!, 0);
+    return report;
+  })();
+
 export const runSoupAudit = async (args: readonly string[]) => {
+  if (args[0] === "--workspaces") return runWorkspaceAudit(args.slice(1));
   if (args.length === 1 && args[0] === "--sql")
     return { code: 0, output: soupAuditSql };
   const requireDrained = args.includes("--require-drained");

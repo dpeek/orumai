@@ -1,0 +1,342 @@
+import type { Database } from "bun:sqlite";
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { validItemId } from "../apps/web/src/server/items-store.ts";
+
+const checksSql = readFileSync(
+  new URL("./audit-soup-workspaces.sql", import.meta.url),
+  "utf8",
+);
+
+const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
+
+// Only metadata is read here. Preserve existing R2 lookup keys, including the
+// original account prefix and the alternate object ID used by runner uploads.
+const objectKeys = `
+  SELECT account_id, coalesce(document_key, account_id || '/' || item_id) AS key,
+    'file' AS source, 'required' AS disposition FROM files
+  UNION ALL SELECT account_id, key, kind,
+    CASE WHEN state='live' AND expires_at IS NULL THEN 'required' ELSE 'reserved-or-cleanup' END
+    FROM file_objects
+  UNION ALL SELECT account_id, 'task-attachments/' || account_id || '/' || task_id || '/' || coalesce(object_id,id),
+    'attachment', CASE WHEN state='ready' THEN 'required' ELSE 'reserved-or-cleanup' END FROM task_attachments
+  UNION ALL SELECT account_id, 'task-attachments/' || account_id || '/' || task_id || '/' || object_id,
+    'draft', 'reserved-or-cleanup' FROM task_attachment_drafts
+  UNION ALL SELECT account_id, 'task-attachments/' || account_id || '/' || task_id || '/' || id,
+    'deleted-attachment', 'reserved-or-cleanup' FROM deleted_task_attachments
+`;
+
+type InventoryEntry = Readonly<{
+  from: string;
+  owner: string;
+  where?: string;
+  retained?: boolean;
+}>;
+
+const account = (table: string, where?: string): InventoryEntry => ({
+  from: table + " s",
+  owner: "s.account_id",
+  where,
+});
+const projectChild = (table: string): InventoryEntry => ({
+  from: table + " s LEFT JOIN task_projects p ON p.id=s.project_id",
+  owner: "p.account_id",
+});
+const retained = (entry: InventoryEntry) => ({ ...entry, retained: true });
+
+const inventory = {
+  items: account("items", "s.kind <> 'mail-conversation'"),
+  saved_views: account("saved_views"),
+  task_views: account("task_views"),
+  tags: account("tags"),
+  item_tags: account("item_tags"),
+  item_relations: account("item_relations"),
+  item_edges: account("item_edges"),
+  item_changes: account("item_changes"),
+  tasks: account("tasks"),
+  task_projects: account("task_projects"),
+  task_runs: account("task_runs"),
+  task_changes: account("task_changes"),
+  files: account("files"),
+  file_objects: account("file_objects"),
+  file_changes: account("file_changes"),
+  links: { from: "links s", owner: "s.owner_id" },
+  link_changes: { from: "link_changes s", owner: "s.owner_id" },
+  task_attachments: account("task_attachments"),
+  task_attachment_drafts: account("task_attachment_drafts"),
+  deleted_task_attachments: account("deleted_task_attachments"),
+  project_chat_sessions: projectChild("project_chat_sessions"),
+  project_chat_turns: projectChild("project_chat_turns"),
+  project_chat_images: projectChild("project_chat_images"),
+  object_keys: { from: `(${objectKeys}) s`, owner: "s.account_id" },
+  mail_items: retained(account("items", "s.kind = 'mail-conversation'")),
+  mail_conversations: retained(account("mail_conversations")),
+  teams: retained({ from: "teams s", owner: "s.owner_id" }),
+  team_memberships: retained(account("team_memberships")),
+  account_invitations: retained(account("account_invitations")),
+  account_deletions: retained(
+    account(
+      "account_deletions",
+      `EXISTS (
+    SELECT 1 FROM account_deletion_objects o WHERE o.account_id=s.account_id AND o.bucket='file'
+  ) OR EXISTS (
+    SELECT 1 FROM account_object_writes w WHERE w.account_id=s.account_id AND w.bucket='file'
+  )`,
+    ),
+  ),
+  account_object_writes: retained(
+    account("account_object_writes", "s.bucket = 'file'"),
+  ),
+  account_deletion_objects: retained(
+    account("account_deletion_objects", "s.bucket = 'file'"),
+  ),
+} satisfies Record<string, InventoryEntry>;
+
+const relatedTables = [
+  ...Object.keys(inventory).filter(
+    (name) => name !== "object_keys" && name !== "mail_items",
+  ),
+  "accounts",
+  "account_initial_workspaces",
+  "workspace_items",
+];
+const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
+
+type Fingerprint = { count: number; digest: string };
+type Fingerprints = Record<string, Fingerprint>;
+type Scope = {
+  account: string;
+  workspace: string;
+  source: Fingerprints;
+  projected: Fingerprints;
+};
+const count = (db: Database, sql: string) =>
+  db.query<{ total: number }, []>(`SELECT (${sql}) AS total`).get()!.total;
+const encode = (value: unknown) =>
+  JSON.stringify(value, (_key, cell: unknown) =>
+    typeof cell === "bigint"
+      ? { integer: cell.toString() }
+      : cell instanceof Uint8Array
+        ? { blob: Buffer.from(cell).toString("hex") }
+        : cell,
+  ) + "\n";
+
+const mac = (key: Uint8Array, domain: string) =>
+  createHmac("sha256", key).update(domain + "\n");
+
+function fingerprints(
+  db: Database,
+  name: string,
+  { from, owner, where }: InventoryEntry,
+  key: Uint8Array,
+  project = false,
+) {
+  const scope = project ? "m.workspace_id" : owner;
+  // Order by every stored column. This gives the same digest after a dump
+  // and restore, including tables with no stable rowid or with composite keys.
+  const columns = db.query(`SELECT s.* FROM ${from} LIMIT 0`).columnNames;
+  const order = columns.map((column) => `s.${quote(column)} COLLATE BINARY`);
+  const result = new Map<string | null, Fingerprint>();
+  const rows = db.query<
+    { audit_scope: string | null } & Record<string, unknown>,
+    []
+  >(
+    `SELECT ${scope} AS audit_scope, s.* FROM ${from}
+     ${project ? `JOIN account_initial_workspaces m ON m.account_id=${owner}` : ""}
+     ${where ? `WHERE ${where}` : ""}
+     ORDER BY audit_scope COLLATE BINARY, ${order.join(", ")}`,
+  );
+  rows.safeIntegers(true);
+  let previous: string | null = null;
+  let digest = mac(key, name);
+  let size = 0;
+  const finish = () => {
+    if (size)
+      result.set(previous, { count: size, digest: digest.digest("hex") });
+  };
+  for (const { audit_scope, ...row } of rows.iterate()) {
+    if (audit_scope !== previous) {
+      finish();
+      previous = audit_scope;
+      digest = mac(key, name);
+      size = 0;
+    }
+    if (owner.startsWith("s.")) delete row[owner.slice(2)];
+    digest.update(encode(row));
+    size++;
+  }
+  finish();
+  return result;
+}
+
+// Run inside the audit's snapshot transaction with the saved-view checks.
+export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
+  if (key.length !== 32) throw new Error("Expected a 32-byte audit key.");
+  const issues = db.query<Record<string, number>, []>(checksSql).get()!;
+  issues.invalidMappings! += count(
+    db,
+    `SELECT count(*) FROM account_initial_workspaces
+      WHERE NOT ${validItemId("workspace_id")}`,
+  );
+  issues.missingItemProjections = count(
+    db,
+    `SELECT count(*) FROM (
+      SELECT account_id, id, 'project' AS kind FROM task_projects
+      UNION ALL SELECT account_id, id, 'tag' FROM tags WHERE ${validItemId("id")}
+      UNION ALL SELECT owner_id, id, 'link' FROM links WHERE ${validItemId("id")}
+    ) s WHERE NOT EXISTS (
+      SELECT 1 FROM items i WHERE i.account_id=s.account_id AND i.id=s.id AND i.kind=s.kind
+    )`,
+  );
+  issues.foreignKeyViolations = 0;
+  for (const table of relatedTables) {
+    for (const _ of db
+      .query(`PRAGMA foreign_key_check(${quote(table)})`)
+      .iterate())
+      issues.foreignKeyViolations++;
+  }
+  // Require review when a migration adds an FK dependent to the inventory.
+  issues.uninventoriedDependents = count(
+    db,
+    `SELECT count(*) FROM sqlite_schema t
+      JOIN pragma_foreign_key_list(t.name) f
+      WHERE t.type='table' AND f."table" IN (
+        'items','tasks','files','task_projects','tags','file_objects','workspace_items'
+      ) AND t.name NOT IN (${tableNames})`,
+  );
+  issues.missingMappingsForRows = 0;
+  issues.projectionDifferences = 0;
+
+  const fingerprint = (domain: string, id: string) =>
+    mac(key, domain).update(encode(id)).digest("hex");
+  const scopes = new Map<string, { workspaceId: string; report: Scope }>();
+  const mapped = db.query<{ account_id: string; workspace_id: string }, []>(
+    "SELECT account_id, workspace_id FROM account_initial_workspaces",
+  );
+  for (const { account_id, workspace_id } of mapped.iterate()) {
+    scopes.set(account_id, {
+      workspaceId: workspace_id,
+      report: {
+        account: fingerprint("account", account_id),
+        workspace: fingerprint("workspace", workspace_id),
+        source: {},
+        projected: {},
+      },
+    });
+  }
+
+  const canProject =
+    !issues.missingMappings &&
+    !issues.duplicateMappings &&
+    !issues.invalidMappings;
+  const retainedScopes = new Map<string, Fingerprints>();
+  for (const [name, entry] of Object.entries(inventory) as [
+    string,
+    InventoryEntry,
+  ][]) {
+    const source = fingerprints(db, name, entry, key);
+    if (entry.retained) {
+      for (const [owner, digest] of source) {
+        const label = fingerprint("retained account", owner ?? "");
+        const records = retainedScopes.get(label) ?? {};
+        records[name] = digest;
+        retainedScopes.set(label, records);
+      }
+      continue;
+    }
+    for (const [owner, digest] of source)
+      if (owner === null || !scopes.has(owner))
+        issues.missingMappingsForRows += digest.count;
+    if (!canProject) continue;
+    const projected = fingerprints(db, name, entry, key, true);
+    const empty = { count: 0, digest: mac(key, name).digest("hex") };
+    for (const [owner, { workspaceId, report: scope }] of scopes) {
+      const before = source.get(owner) ?? empty;
+      const after = projected.get(workspaceId) ?? empty;
+      scope.source[name] = before;
+      scope.projected[name] = after;
+      if (before.count !== after.count || before.digest !== after.digest)
+        issues.projectionDifferences++;
+    }
+  }
+  const otherWorkspaces = db
+    .query<{ id: string }, []>(
+      `SELECT id FROM teams WHERE NOT EXISTS (
+        SELECT 1 FROM account_initial_workspaces m WHERE m.workspace_id=teams.id
+      )`,
+    )
+    .all()
+    .map(({ id }) => fingerprint("workspace", id))
+    .sort();
+  const schema = mac(key, "schema");
+  for (const row of db
+    .query(
+      `SELECT type, name, tbl_name, sql FROM sqlite_schema
+       WHERE tbl_name IN (${tableNames})
+       ORDER BY type, name`,
+    )
+    .iterate())
+    schema.update(encode(row));
+
+  return {
+    version: 1,
+    keyId: mac(key, "audit key").digest("hex"),
+    schemaDigest: schema.digest("hex"),
+    linkOutboxSequenceDigest: mac(key, "link outbox sequence")
+      .update(
+        encode(
+          db
+            .query("SELECT seq FROM sqlite_sequence WHERE name='link_changes'")
+            .safeIntegers(true)
+            .get(),
+        ),
+      )
+      .digest("hex"),
+    issues,
+    initialWorkspaces: [...scopes.values()]
+      .map(({ report }) => report)
+      .sort((a, b) => a.account.localeCompare(b.account)),
+    unassignedWorkspaces: otherWorkspaces.map((workspace) => ({
+      workspace,
+      inheritedRows: 0,
+    })),
+    retainedAccountData: Object.fromEntries(
+      [...retainedScopes].sort(([a], [b]) => a.localeCompare(b)),
+    ),
+    inventory: {
+      legacyItemIds: count(
+        db,
+        `SELECT count(*) FROM items WHERE NOT ${validItemId("id")}`,
+      ),
+      legacyCatalogIds: count(
+        db,
+        `SELECT count(*) FROM (
+          SELECT id FROM tags UNION ALL SELECT id FROM links
+        ) WHERE NOT ${validItemId("id")}`,
+      ),
+      hiddenViews: count(
+        db,
+        "SELECT count(*) FROM saved_views WHERE deleted_receipt IS NOT NULL",
+      ),
+      itemTombstones: count(
+        db,
+        `SELECT count(*) FROM item_changes c
+          WHERE resource='item' AND NOT EXISTS (
+            SELECT 1 FROM items i WHERE i.account_id=c.account_id AND i.id=c.id
+          )`,
+      ),
+      pendingTeamInvitations: count(
+        db,
+        "SELECT count(*) FROM team_memberships WHERE accepted_at IS NULL",
+      ),
+      pendingAccountInvitations: count(
+        db,
+        "SELECT count(*) FROM account_invitations WHERE consumed_at IS NULL",
+      ),
+    },
+  };
+}
+
+export const workspaceAuditHasGaps = (
+  report: ReturnType<typeof auditSoupWorkspaces>,
+) => Object.values(report.issues).some((value) => value !== 0);

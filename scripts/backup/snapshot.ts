@@ -261,15 +261,22 @@ export const restoreDatabase = async (
   if (hasFileObjects) {
     const rows = db
       .query<{ key: string }, []>(
-        "SELECT key FROM file_objects WHERE kind = 'image' AND state = 'live' AND expires_at IS NULL",
+        "SELECT key FROM file_objects WHERE kind IN ('image', 'project-chat-image') AND state = 'live' AND expires_at IS NULL",
       )
       .all();
     for (const { key } of rows) fileKeys.push(key);
   }
   if (hasTaskAttachments) {
+    const hasObjectId = db
+      .query(
+        "SELECT 1 FROM pragma_table_info('task_attachments') WHERE name = 'object_id'",
+      )
+      .get();
     const rows = db
       .query<{ account: string; taskId: string; id: string }, []>(
-        "SELECT account_id AS account, task_id AS taskId, id FROM task_attachments WHERE state = 'ready'",
+        `SELECT account_id AS account, task_id AS taskId,
+          ${hasObjectId ? "coalesce(object_id, id)" : "id"} AS id
+          FROM task_attachments WHERE state = 'ready'`,
       )
       .all();
     for (const { account, taskId, id } of rows)
