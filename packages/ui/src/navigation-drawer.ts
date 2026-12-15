@@ -74,6 +74,7 @@ const styles = stylex.create({
 });
 
 const Config = Schema.Struct({
+  contentInSlots: Schema.optionalKey(Schema.Boolean),
   id: Schema.String,
   title: Schema.String,
   triggerId: Schema.String,
@@ -93,9 +94,10 @@ const element = CustomElement.define({
 const bodyId = (id: string) => `${id}-drawer-body`;
 const actionsId = (id: string) => `${id}-drawer-actions`;
 
-const NavigationDrawer = EffectHtml.component({
+export const NavigationDrawer = EffectHtml.component({
   name: "OrumaiNavigationDrawer",
   props: Schema.Struct(element.properties),
+  slots: ["content", "headerActions"],
   model: Schema.Void,
   message: Events,
   events: Events,
@@ -106,7 +108,8 @@ const NavigationDrawer = EffectHtml.component({
     Closed: ($, event) => $.emit(event),
   },
   view: (h) => {
-    const { id, title, triggerId, open, hasHeaderActions } = h.props.config;
+    const { id, title, triggerId, open, hasHeaderActions, contentInSlots } =
+      h.props.config;
     return Drawer(h, {
       key: id,
       props: { id, open, triggerId, swipeDirection: "left" },
@@ -146,11 +149,13 @@ const NavigationDrawer = EffectHtml.component({
                           ),
                         )
                         .children(title),
-                      hasHeaderActions
-                        ? h.div.onMount(
-                            PlaceLayerContent({ id: actionsId(id) }),
-                          )
-                        : undefined,
+                      contentInSlots
+                        ? h.slots.headerActions
+                        : hasHeaderActions
+                          ? h.div.onMount(
+                              PlaceLayerContent({ id: actionsId(id) }),
+                            )
+                          : undefined,
                       parts
                         .close(
                           parts.initialFocus(
@@ -186,7 +191,9 @@ const NavigationDrawer = EffectHtml.component({
                   parts
                     .content(h.div)
                     .children(
-                      h.div.onMount(PlaceLayerContent({ id: bodyId(id) })),
+                      contentInSlots
+                        ? h.slots.content
+                        : h.div.onMount(PlaceLayerContent({ id: bodyId(id) })),
                     ),
                 ),
             ),

@@ -90,7 +90,10 @@ import {
   collectionReturnFor,
   sameCollectionLocation,
 } from "./collection-location.ts";
-import * as ComponentGallery from "./component-gallery.ts";
+import {
+  componentGallery,
+  registerComponentGallery,
+} from "./component-gallery-host.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as Home from "./home.ts";
 import type { HomeSource } from "./home-contract.ts";
@@ -105,6 +108,7 @@ import {
 import * as Links from "./links.ts";
 import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesFromItems } from "./item-files.ts";
+import { isShortcut, matchesShortcut } from "./keyboard-shortcut.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
@@ -299,7 +303,6 @@ const Model = Schema.Struct({
   home: Home.Model,
   people: People.Model,
   calendar: Calendar.Model,
-  componentGallery: ComponentGallery.Model,
   chat: Chat.Model,
   tasks: Tasks.Model,
   files: Files.Model,
@@ -398,7 +401,6 @@ const Message = defineMessageUnion({
   GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
-  GotComponentGalleryMessage: { message: ComponentGallery.Message },
   GotChatMessage: { message: Chat.Message },
   GotTasksMessage: { message: Tasks.Message },
   GotTaskFallback: {
@@ -1760,32 +1762,6 @@ const closeScreenSwitcher = (model: Model) =>
     ? foldNavigation(model, AppNavigation.closeSwitcher())
     : { model };
 
-const isEditable = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable ||
-    target.closest(
-      'input, textarea, select, [role="textbox"], [role="combobox"]',
-    ) !== null);
-
-const activeModalSelector =
-  'dialog:modal, dialog[open][aria-modal="true"], [data-open][aria-modal="true"]:is([role="dialog"], [role="alertdialog"])';
-
-const matchesShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
-  event.key.toUpperCase() === key &&
-  !event.defaultPrevented &&
-  !event.isComposing &&
-  !event.repeat &&
-  !event.altKey &&
-  !event.ctrlKey &&
-  !event.metaKey &&
-  event.shiftKey === shiftKey &&
-  !document.querySelector(activeModalSelector);
-
-const isShortcut = (event: KeyboardEvent, key: string, shiftKey = false) =>
-  matchesShortcut(event, key, shiftKey) &&
-  !isEditable(event.target) &&
-  !isEditable(document.activeElement);
-
 const needsFiles = (model: Model) =>
   model.page === "files" ||
   model.page === "home" ||
@@ -1996,27 +1972,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                 isShortcut(event, AppNavigation.creationShortcut),
               ),
               Stream.map(() => Message.OpenedCreationMenu()),
-            )
-          : Stream.empty,
-    },
-  ),
-  galleryTodayShortcut: entry(
-    { active: Schema.Boolean },
-    {
-      modelToDependencies: (model) => ({
-        active: model.account !== null && model.page === "components",
-      }),
-      dependenciesToStream: ({ active }) =>
-        active
-          ? Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
-              Stream.filter((event) =>
-                isShortcut(event, ComponentGallery.todayShortcutKey, true),
-              ),
-              Stream.map(() =>
-                Message.GotComponentGalleryMessage({
-                  message: ComponentGallery.selectToday(),
-                }),
-              ),
             )
           : Stream.empty,
     },
@@ -2709,7 +2664,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
-    componentGallery: ComponentGallery.initial,
     chat: Chat.initial,
     tasks: Tasks.initial,
     files: Files.initial,
@@ -3110,7 +3064,6 @@ const update = (
             : {}),
         },
         calendarRoute: model.calendarRoute,
-        componentGallery: ComponentGallery.initial,
         chat: Chat.initial,
         chatRoute: model.chatRoute,
         tasks: Tasks.init(account?.id),
@@ -3524,15 +3477,6 @@ const update = (
       };
     },
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
-    GotComponentGalleryMessage: ({ message }) => {
-      const result = ComponentGallery.update(model.componentGallery, message);
-      return {
-        model: { ...model, componentGallery: result.model },
-        commands: Command.mapMessages(result.commands ?? [], (message) =>
-          Message.GotComponentGalleryMessage({ message }),
-        ),
-      };
-    },
     GotChatMessage: ({ message }) => foldChat(model, message),
     GotTasksMessage: ({ message }) => {
       if (message._tag === "Created") return saveCreation(model);
@@ -4735,13 +4679,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   if (model.page === "components")
     return {
       title: `Components · ${appName}`,
-      body: h.submodel({
-        slotId: "component-gallery",
-        view: ComponentGallery.view,
-        model: model.componentGallery,
-        toParentMessage: (message) =>
-          Message.GotComponentGalleryMessage({ message }),
-      }),
+      body: componentGallery(h),
     };
   const error = h.p([h.Role("alert")], [model.error ?? ""]);
   const origin =
@@ -5572,6 +5510,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCheckbox();
   registerCombobox();
   registerCommandMenu();
+  registerComponentGallery();
   DropdownMenu.register();
   registerPopover();
   registerToastStack();

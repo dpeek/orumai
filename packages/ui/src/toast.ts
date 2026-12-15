@@ -177,7 +177,7 @@ const element = CustomElement.define({
   },
 });
 
-const Stack = EffectHtml.component({
+export const Stack = EffectHtml.component({
   name: "OrumaiToastStack",
   props: Schema.Struct(element.properties),
   model: Schema.Null,

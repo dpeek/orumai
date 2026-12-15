@@ -33,6 +33,7 @@ const styles = stylex.create({
 export const dialogFormClassName = stylex.props(styles.form).className ?? "";
 
 const Config = Schema.Struct({
+  contentInSlots: Schema.optionalKey(Schema.Boolean),
   id: Schema.String,
   open: Schema.Boolean,
   title: Schema.String,
@@ -59,9 +60,10 @@ const element = CustomElement.define({
 const contentId = (id: string) => `${id}-form-content`;
 const actionsId = (id: string) => `${id}-header-actions`;
 
-const Modal = EffectHtml.component({
+export const Modal = EffectHtml.component({
   name: "OrumaiModalDialog",
   props: Schema.Struct(element.properties),
+  slots: ["content", "headerActions"],
   model: Schema.Void,
   message: Events,
   events: Events,
@@ -84,6 +86,7 @@ const Modal = EffectHtml.component({
       showCloseButton,
       focusClose,
       hasHeaderActions,
+      contentInSlots,
     } = h.props.config;
     return Dialog(h, {
       key: id,
@@ -153,13 +156,20 @@ const Modal = EffectHtml.component({
                                 "",
                             )
                             .children(
-                              hasHeaderActions
-                                ? h.div
-                                    .attr("data-slot", "dialog-header-actions")
-                                    .onMount(
-                                      PlaceLayerContent({ id: actionsId(id) }),
-                                    )
-                                : undefined,
+                              contentInSlots
+                                ? h.slots.headerActions
+                                : hasHeaderActions
+                                  ? h.div
+                                      .attr(
+                                        "data-slot",
+                                        "dialog-header-actions",
+                                      )
+                                      .onMount(
+                                        PlaceLayerContent({
+                                          id: actionsId(id),
+                                        }),
+                                      )
+                                  : undefined,
                               showCloseButton === false
                                 ? undefined
                                 : parts
@@ -200,7 +210,9 @@ const Modal = EffectHtml.component({
                                     ),
                             ),
                         ),
-                  h.div.onMount(PlaceLayerContent({ id: contentId(id) })),
+                  contentInSlots
+                    ? h.slots.content
+                    : h.div.onMount(PlaceLayerContent({ id: contentId(id) })),
                 ),
             ),
         ) ?? h.div,
@@ -216,7 +228,10 @@ export const registerModalDialog = () => {
 };
 
 export const modalDialog = <Message>(
-  props: Omit<typeof Config.Type, "hasHeaderActions" | "size"> & {
+  props: Omit<
+    typeof Config.Type,
+    "contentInSlots" | "hasHeaderActions" | "size"
+  > & {
     content: Html;
     headerActions?: ReadonlyArray<Html>;
     size?: typeof Config.Type.size;

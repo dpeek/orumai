@@ -56,6 +56,11 @@ const styles = stylex.create({
   },
 });
 
+export const popoverClassNames = {
+  root: stylex.props(styles.root).className ?? "",
+  trigger: stylex.props(styles.button).className ?? "",
+};
+
 const Placement = Schema.Literals(["bottom-start", "bottom-end", "top-end"]);
 
 const PanelEvents = UiSchema.TaggedEnum({
@@ -145,9 +150,10 @@ const PlaceContent = Mount.makeStream(
     ),
 );
 
-const Panel = EffectHtml.component({
+export const Panel = EffectHtml.component({
   name: "OrumaiPopoverPanel",
   props: PanelProps,
+  slots: ["content"],
   model: Schema.Void,
   message: PanelEvents,
   events: PanelEvents,
@@ -193,35 +199,44 @@ const Panel = EffectHtml.component({
               ),
             )
             .children(
-              parts.popup(
-                h.div
-                  .class(
-                    [
-                      popupSurfaceClassName,
-                      popupEntranceClassName,
-                      stylex.props(
-                        styles.panel,
-                        props.compact && styles.compactPanel,
-                        focusRingStyles.inset,
-                      ).className,
-                      props.panelClassName,
-                    ]
-                      .filter(Boolean)
-                      .join(" "),
-                  )
-                  .attrs({
-                    "aria-label": props.label || undefined,
-                    "aria-labelledby": props.labelledBy || undefined,
-                    "data-slot": "popover-content",
-                    autofocus: props.focusPanel && props.open ? "" : undefined,
-                  })
-                  .onMount(
-                    PlaceContent({
-                      contentId: props.contentId,
-                      focusSelector: props.open ? props.focusSelector : "",
-                    }),
-                  ),
-              ),
+              parts
+                .popup(
+                  h.div
+                    .class(
+                      [
+                        popupSurfaceClassName,
+                        popupEntranceClassName,
+                        stylex.props(
+                          styles.panel,
+                          props.compact && styles.compactPanel,
+                          focusRingStyles.inset,
+                        ).className,
+                        props.panelClassName,
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
+                    )
+                    .attrs({
+                      "aria-label": props.label || undefined,
+                      "aria-labelledby": props.labelledBy || undefined,
+                      "data-slot": "popover-content",
+                      autofocus:
+                        props.focusPanel && props.open ? "" : undefined,
+                    })
+                    .forward((popup) =>
+                      props.contentId
+                        ? popup.onMount(
+                            PlaceContent({
+                              contentId: props.contentId,
+                              focusSelector: props.open
+                                ? props.focusSelector
+                                : "",
+                            }),
+                          )
+                        : popup,
+                    ),
+                )
+                .children(!props.contentId && h.slots.content),
             ),
         ) ?? h.div,
     });
@@ -327,7 +342,7 @@ export const view = <ParentMessage>(
   const { id, isOpen, hasOpened } = props.model;
   const anchorId = buttonId(id);
   return h.div(
-    [h.Key(id), h.Class(stylex.props(styles.root).className ?? "")],
+    [h.Key(id), h.Class(popoverClassNames.root)],
     [
       h.button(
         [
@@ -347,7 +362,7 @@ export const view = <ParentMessage>(
               buttonClassName(
                 props.triggerButton ?? { variant: "ghost", size: "icon-sm" },
               ),
-              stylex.props(styles.button).className,
+              popoverClassNames.trigger,
               props.triggerClassName,
             ]
               .filter(Boolean)

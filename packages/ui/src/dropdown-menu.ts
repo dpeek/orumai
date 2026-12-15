@@ -400,7 +400,7 @@ const menuSections = (items: readonly Entry[]) => {
   return sections;
 };
 
-const ActionMenu = EffectHtml.component({
+export const ActionMenu = EffectHtml.component({
   name: "OrumaiActionMenu",
   props: ActionProps,
   model: Schema.Struct({

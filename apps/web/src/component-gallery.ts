@@ -1,47 +1,53 @@
 import { workspacePath } from "@orumai/core";
 import {
-  alert,
-  alertDialog,
-  backIcon,
-  button,
   buttonClassName,
   calendarIconPaths,
-  calendarPicker,
   calendarPickerView,
   CalendarPickerView,
-  checkbox,
   clockIconPaths,
-  Dialog,
-  dialogFooter,
   dialogFormClassName,
-  DropdownMenu,
   editIconPaths,
   ellipsisIconPaths,
-  field,
-  commandMenu,
-  input,
+  fieldClassNames,
+  inputClassName,
   linkIconPaths,
-  modalDialog,
-  navigationDrawer,
   plusIconPaths,
-  Popover,
   searchIconPaths,
   taskIconPaths,
   themeBoundaryClassName,
-  toastStack,
   ToastStackEntry,
-  Tooltip,
   trashIconPaths,
 } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Submodel, type Update } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import {
+  alert,
+  AlertDialog,
+  buttonIconClassNames,
+  CalendarPicker,
+  Checkbox,
+  Combobox,
+  CommandMenu,
+  dialogFooterClassName,
+  DropdownMenu,
+  ModalDialog,
+  NavigationDrawer,
+  PopoverPanel,
+  popoverClassNames,
+  spinnerIconPath,
+  spinnerRotationClassName,
+  ToastStack,
+  TooltipGroup,
+} from "@orumai/ui/effect";
+import { defaultToastLimit } from "@orumai/ui/toast-entry";
+import { Effect, Schema, Stream } from "effect";
+import { Command, Mount, UiSchema, type View } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { Button } from "effect/ui/kit";
 import { calendarPath } from "./calendar-contract.ts";
 import { calendarDate, calendarWeekStart } from "./calendar-time.ts";
 import { ItemId, Tag } from "./items-contract.ts";
+import { isShortcut } from "./keyboard-shortcut.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
-import { tagCombobox } from "./tag-picker-view.ts";
+import { tagComboboxConfig } from "./tag-picker-view.ts";
 
 const examples = [
   { id: "unchecked", label: "Starts unchecked", disabled: false },
@@ -116,16 +122,16 @@ const previewCommands = [
   { value: "rename", label: "Rename document", iconPaths: editIconPaths },
   { value: "link", label: "Copy link", iconPaths: linkIconPaths },
 ];
-export const todayShortcutKey = "T";
+const todayShortcutKey = "T";
 
-export const Model = Schema.Struct({
+const Model = Schema.Struct({
   savingButton: Schema.Record(PreviewTheme, Schema.Boolean),
   checked: Schema.Record(ExampleId, Schema.Boolean),
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
   openPopover: Schema.NullOr(PreviewTheme),
   openCommandMenu: Schema.NullOr(PreviewTheme),
-  drawers: Schema.Record(PreviewTheme, Dialog.Model),
+  drawerOpen: Schema.Record(PreviewTheme, Schema.Boolean),
   calendarDisplay: Schema.Record(CalendarDisplayOption, Schema.Boolean),
   menuShowDetails: Schema.Boolean,
   menuSort: Schema.Literals(["name", "modified"]),
@@ -164,7 +170,7 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-export const initial: Model = {
+const initial: Model = {
   savingButton: { light: false, dark: false },
   checked: {
     unchecked: false,
@@ -177,10 +183,7 @@ export const initial: Model = {
   calendarView: calendarPickerView(calendarExampleDate),
   openPopover: null,
   openCommandMenu: null,
-  drawers: {
-    light: Dialog.init({ id: "gallery-drawer-light" }),
-    dark: Dialog.init({ id: "gallery-drawer-dark" }),
-  },
+  drawerOpen: { light: false, dark: false },
   calendarDisplay: { weekends: true, weekNumbers: false },
   menuShowDetails: true,
   menuSort: "name",
@@ -196,7 +199,7 @@ export const initial: Model = {
   },
 };
 
-export const Message = defineMessageUnion({
+const Message = UiSchema.TaggedEnum({
   PressedButtonExample: { theme: PreviewTheme, label: Schema.String },
   SubmittedButtonExample: { theme: PreviewTheme },
   FinishedButtonExample: { theme: PreviewTheme },
@@ -209,7 +212,7 @@ export const Message = defineMessageUnion({
   },
   ChangedPopoverOpen: { theme: PreviewTheme, open: Schema.Boolean },
   ChangedCommandMenuOpen: { theme: PreviewTheme, open: Schema.Boolean },
-  GotDrawerMessage: { theme: PreviewTheme, message: Dialog.Message },
+  ChangedDrawerOpen: { theme: PreviewTheme, open: Schema.Boolean },
   ChangedComboboxOpen: { theme: PreviewTheme, open: Schema.Boolean },
   QueriedCombobox: { theme: PreviewTheme, query: Schema.String },
   PickedComboboxOption: { theme: PreviewTheme, value: Schema.String },
@@ -262,35 +265,44 @@ const toastExamples = (example: typeof ToastExample.Type) => {
   }
 };
 
-export const selectToday = () =>
-  Message.PickedDate({ date: calendarExampleToday });
+const selectToday = () => Message.PickedDate({ date: calendarExampleToday });
 
-const FinishAlertExample = Command.define("FinishGalleryAlertExample", {
-  args: { id: Schema.String },
-  messages: [Message.FinishedAlertExample],
-  execute: ({ id }) =>
+const FinishAlertExample = Command.make(
+  "FinishGalleryAlertExample",
+  { args: { id: Schema.String } },
+  ({ id }) =>
     Effect.sleep("3 seconds").pipe(
       Effect.as(Message.FinishedAlertExample({ id })),
     ),
-});
+);
 
-const SaveDialogExample = Command.define("SaveGalleryDialogExample", {
-  args: { id: Schema.String },
-  messages: [Message.SavedDialogExample],
-  execute: ({ id }) =>
+const SaveDialogExample = Command.make(
+  "SaveGalleryDialogExample",
+  { args: { id: Schema.String } },
+  ({ id }) =>
     Effect.sleep("1 second").pipe(
       Effect.as(Message.SavedDialogExample({ id })),
     ),
-});
+);
 
-const SaveButtonExample = Command.define("SaveGalleryButtonExample", {
-  args: { theme: PreviewTheme },
-  messages: [Message.FinishedButtonExample],
-  execute: ({ theme }) =>
+const SaveButtonExample = Command.make(
+  "SaveGalleryButtonExample",
+  { args: { theme: PreviewTheme } },
+  ({ theme }) =>
     Effect.sleep("2 seconds").pipe(
       Effect.as(Message.FinishedButtonExample({ theme })),
     ),
-});
+);
+
+const WatchTodayShortcut = Mount.makeStream(
+  "WatchGalleryTodayShortcut",
+  {},
+  (root: HTMLElement) =>
+    Stream.fromEventListener<KeyboardEvent>(root.ownerDocument, "keydown").pipe(
+      Stream.filter((event) => isShortcut(event, todayShortcutKey, true)),
+      Stream.map(selectToday),
+    ),
+);
 
 const transition = (model: Model, message: Message): Model =>
   Message.match(message, {
@@ -477,12 +489,9 @@ const transition = (model: Model, message: Message): Model =>
             dialog: { ...model.dialog, open: false, pending: false },
           }
         : model,
-    GotDrawerMessage: ({ theme, message }) => ({
+    ChangedDrawerOpen: ({ theme, open }) => ({
       ...model,
-      drawers: {
-        ...model.drawers,
-        [theme]: Dialog.update(model.drawers[theme], message).model,
-      },
+      drawerOpen: { ...model.drawerOpen, [theme]: open },
     }),
     ToggledCalendarDisplay: ({ id, checked }) => ({
       ...model,
@@ -490,713 +499,728 @@ const transition = (model: Model, message: Message): Model =>
     }),
   });
 
-export const update = (
-  model: Model,
-  message: Message,
-): Update.Return<Model, Message> => {
-  const next = transition(model, message);
-  if (message._tag === "SubmittedButtonExample" && next !== model)
-    return {
-      model: next,
-      commands: [SaveButtonExample({ theme: message.theme })],
-    };
-  if (next.dialog?.pending && !model.dialog?.pending)
-    return {
-      model: next,
-      commands: [SaveDialogExample({ id: next.dialog.id })],
-    };
-  return next.alert?.open &&
-    next.alert.state === "pending" &&
-    next.alert !== model.alert
-    ? { model: next, commands: [FinishAlertExample({ id: next.alert.id })] }
-    : { model: next };
+type GalleryHtml = Html.H<Message>;
+type Content = View.Input<Message>;
+
+const icon = (h: GalleryHtml, paths: readonly string[], spinning = false) =>
+  h.svg
+    .class(buttonIconClassNames.graphic, spinning && spinnerRotationClassName)
+    .attrs({
+      "aria-hidden": "true",
+      width: "16",
+      height: "16",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    })
+    .children(...paths.map((path) => h.path.attr("d", path)));
+
+type ButtonExample = Parameters<typeof buttonClassName>[0] & {
+  label: string;
+  iconOnly?: boolean;
+  iconPaths?: readonly string[];
+  iconPosition?: "start" | "end";
+  onPress?: Message;
+  type?: "submit" | "button";
+  disabled?: boolean;
+  loading?: boolean;
+  id?: string;
+  dialogId?: string;
+  expanded?: boolean;
+};
+const button = (h: GalleryHtml, props: ButtonExample) => {
+  const { label, iconOnly, loading } = props;
+  const paths = loading ? [spinnerIconPath] : props.iconPaths;
+  const graphic = paths && icon(h, paths, loading);
+  const content =
+    graphic && !iconOnly
+      ? h.span
+          .class(buttonIconClassNames.content)
+          .children(
+            props.iconPosition !== "end" && graphic,
+            label,
+            props.iconPosition === "end" && graphic,
+          )
+      : (graphic ?? label);
+  return Button(h, {
+    props: {
+      type: props.type,
+      disabled: props.disabled || loading,
+      focusableWhenDisabled: loading,
+    },
+    onPress: props.onPress,
+  })
+    .class(buttonClassName(props))
+    .attrs({
+      id: props.id,
+      "data-slot": "button",
+      "aria-label": iconOnly ? label : undefined,
+      "aria-busy": loading ? "true" : undefined,
+      "aria-haspopup": props.dialogId ? "dialog" : undefined,
+      "aria-controls": props.dialogId,
+      "aria-expanded":
+        props.expanded === undefined
+          ? undefined
+          : props.expanded
+            ? "true"
+            : "false",
+    })
+    .children(content);
 };
 
-const previews = (
-  h: HtmlBuilder<Message>,
-  content: (theme: PreviewTheme) => Html[],
-) =>
-  h.div(
-    [h.Class("component-gallery-previews")],
-    previewThemes.map(({ theme, label }) =>
-      h.section(
-        [
-          h.Key(theme),
-          h.Class(`component-gallery-preview ${themeBoundaryClassName}`),
-          h.DataAttribute("theme", theme),
-          h.AriaLabel(label),
-        ],
-        content(theme),
+const preview = (
+  h: GalleryHtml,
+  name: string,
+  title: string,
+  content: (theme: PreviewTheme) => readonly Content[],
+) => {
+  const id = `component-gallery-${name}`;
+  return h.section.attr("aria-labelledby", id).children(
+    h.h2.id(id).children(title),
+    h.div.class("component-gallery-previews").children(
+      ...previewThemes.map(({ theme, label }) =>
+        h.section
+          .key(theme)
+          .class("component-gallery-preview", themeBoundaryClassName)
+          .attrs({ "data-theme": theme, "aria-label": label })
+          .children(...content(theme)),
       ),
     ),
   );
-
-const buttonPreview = (model: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-button")],
-    [
-      h.h2([h.Id("component-gallery-button")], ["Button"]),
-      previews(h, (theme) => [
-        h.form(
-          [
-            h.Class("component-gallery-dialog-actions"),
-            h.OnSubmit(Message.SubmittedButtonExample({ theme })),
-          ],
-          [
-            button(
-              {
-                type: "submit",
-                size: "sm",
-                children: [model.savingButton[theme] ? "Saving…" : "Save"],
-                loading: model.savingButton[theme],
-              },
-              h,
-            ),
-            ...buttonExamples.map(({ label, variant }) =>
-              button(
-                {
-                  variant,
-                  children: [label],
-                  size: "sm",
-                  onClick: Message.PressedButtonExample({
-                    theme,
-                    label,
-                  }),
-                },
-                h,
-              ),
-            ),
-            button({ children: ["Disabled"], size: "sm", disabled: true }, h),
-          ],
-        ),
-        h.div(
-          [h.Class("component-gallery-dialog-actions")],
-          [
-            button({ children: ["Loading…"], size: "sm", loading: true }, h),
-            ...iconButtonExamples.map(({ label, ...example }) =>
-              button(
-                {
-                  ...example,
-                  children: label === "Edit" ? [] : [label],
-                  ...(label === "Edit" ? { ariaLabel: label } : {}),
-                  onClick: Message.PressedButtonExample({
-                    theme,
-                    label,
-                  }),
-                },
-                h,
-              ),
-            ),
-          ],
-        ),
-      ]),
-    ],
-  );
-
-const checkboxPreview = (model: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-checkbox")],
-    [
-      h.h2([h.Id("component-gallery-checkbox")], ["Checkbox"]),
-      previews(h, (theme) =>
-        examples.map(({ id, label, disabled }) =>
-          checkbox(
-            {
-              id: `gallery-${theme}-${id}`,
-              label,
-              checked: model.checked[id],
-              disabled,
-              ...(id === "accent" ? { accent: { background: "#8ddbb1" } } : {}),
-              onToggle: (checked) => Message.ToggledCheckbox({ id, checked }),
-            },
-            h,
-          ),
-        ),
-      ),
-    ],
-  );
-
-const calendarPreview = (model: Model, h: HtmlBuilder<Message>) => {
-  const visibleWeekStart = calendarWeekStart(calendarDate(model.selectedDate));
-
-  return h.section(
-    [h.AriaLabelledBy("component-gallery-calendar")],
-    [
-      h.h2([h.Id("component-gallery-calendar")], ["Calendar picker"]),
-      previews(h, (theme) => [
-        h.div(
-          [h.Class("component-gallery-calendar")],
-          [
-            calendarPicker(
-              {
-                id: `gallery-calendar-${theme}`,
-                selectedDate: model.selectedDate,
-                today: calendarExampleToday,
-                visibleWeekStart,
-                navigation: {
-                  view: model.calendarView,
-                  onBrowse: (view) => Message.BrowsedCalendar({ view }),
-                },
-                onPick: (date) => Message.PickedDate({ date }),
-              },
-              h,
-            ),
-          ],
-        ),
-      ]),
-    ],
-  );
 };
 
-const tooltipPreview = (h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-tooltip")],
-    [
-      h.h2([h.Id("component-gallery-tooltip")], ["Tooltip"]),
-      previews(h, () => [
-        Tooltip.iconTooltipGroup(
-          {
-            items: [
-              {
-                id: "calendar",
-                label: "Calendar",
-                iconPaths: calendarIconPaths,
-                side: "top",
-                trigger: { _tag: "Link", href: calendarPath },
-              },
-              {
-                id: "today",
-                label: "Select today",
-                iconPaths: clockIconPaths,
-                side: "top",
-                shortcut: {
-                  keys: `Shift+${todayShortcutKey}`,
-                  keycaps: ["⇧", todayShortcutKey],
-                },
-                trigger: { _tag: "Button", activates: true },
-              },
-            ],
-            onActivate: selectToday,
-          },
-          h,
+const buttonPreview = (model: Model, h: GalleryHtml) =>
+  preview(h, "button", "Button", (theme) => [
+    h.form
+      .class("component-gallery-dialog-actions")
+      .on("submit", Message.SubmittedButtonExample({ theme }), {
+        preventDefault: "always",
+      })
+      .children(
+        button(h, {
+          type: "submit",
+          size: "sm",
+          label: model.savingButton[theme] ? "Saving…" : "Save",
+          loading: model.savingButton[theme],
+        }),
+        ...buttonExamples.map(({ label, variant }) =>
+          button(h, {
+            variant,
+            label,
+            size: "sm",
+            onPress: Message.PressedButtonExample({ theme, label }),
+          }),
         ),
-      ]),
-    ],
+        button(h, { label: "Disabled", size: "sm", disabled: true }),
+      ),
+    h.div.class("component-gallery-dialog-actions").children(
+      button(h, { label: "Loading…", size: "sm", loading: true }),
+      ...iconButtonExamples.map((example) =>
+        button(h, {
+          ...example,
+          iconOnly: example.label === "Edit",
+          onPress: Message.PressedButtonExample({
+            theme,
+            label: example.label,
+          }),
+        }),
+      ),
+    ),
+  ]);
+
+const checkboxPreview = (model: Model, h: GalleryHtml) =>
+  preview(h, "checkbox", "Checkbox", (theme) =>
+    examples.map(({ id, label, disabled }) =>
+      Checkbox(h, {
+        key: `gallery-${theme}-${id}`,
+        props: {
+          controlId: `gallery-${theme}-${id}`,
+          label,
+          checked: model.checked[id],
+          disabled,
+          accent: id === "accent" ? { background: "#8ddbb1" } : null,
+        },
+        onEmit: {
+          Toggled: ({ checked }) => Message.ToggledCheckbox({ id, checked }),
+        },
+      }),
+    ),
   );
 
-const popoverPreview = (model: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-popover")],
-    [
-      h.h2([h.Id("component-gallery-popover")], ["Popover"]),
-      previews(h, (theme) => [
-        Popover.view(
+const calendarPreview = (model: Model, h: GalleryHtml) => {
+  const visibleWeekStart = calendarWeekStart(calendarDate(model.selectedDate));
+  return preview(h, "calendar", "Calendar picker", (theme) => [
+    h.div.class("component-gallery-calendar").children(
+      CalendarPicker(h, {
+        key: theme,
+        props: {
+          pickerId: `gallery-calendar-${theme}`,
+          selectedDate: model.selectedDate,
+          today: calendarExampleToday,
+          visibleWeekStart,
+          selectionRevision: 0,
+          disabled: false,
+          sharedView: model.calendarView,
+          focusOnMount: false,
+        },
+        onEmit: {
+          Picked: ({ date }) => Message.PickedDate({ date }),
+          Browsed: ({ view }) => Message.BrowsedCalendar({ view }),
+          Focused: () => undefined,
+        },
+      }),
+    ),
+  ]);
+};
+
+const tooltipPreview = (h: GalleryHtml) =>
+  preview(h, "tooltip", "Tooltip", (theme) => [
+    TooltipGroup(h, {
+      key: theme,
+      props: {
+        items: [
           {
-            model: {
-              id: `gallery-popover-${theme}`,
-              isOpen: model.openPopover === theme,
-              hasOpened: true,
+            id: "calendar",
+            label: "Calendar",
+            iconPaths: calendarIconPaths,
+            side: "top",
+            trigger: { _tag: "Link", href: calendarPath },
+          },
+          {
+            id: "today",
+            label: "Select today",
+            iconPaths: clockIconPaths,
+            side: "top",
+            shortcut: {
+              keys: `Shift+${todayShortcutKey}`,
+              keycaps: ["⇧", todayShortcutKey],
             },
-            label: "Calendar display",
-            trigger: h.span([], ["Calendar display"]),
-            triggerButton: { variant: "ghost", size: "sm" },
-            placement: "bottom-start",
-            content: h.div(
-              [h.Class("component-gallery-popover-options")],
-              calendarDisplayOptions.map(({ id, label }) =>
-                checkbox(
-                  {
-                    id: `gallery-popover-${theme}-${id}`,
-                    label,
-                    checked: model.calendarDisplay[id],
-                    onToggle: (checked) =>
-                      Message.ToggledCalendarDisplay({ id, checked }),
-                  },
-                  h,
-                ),
-              ),
-            ),
-            toParentMessage: (message) =>
-              Message.ChangedPopoverOpen({
-                theme,
-                open: message._tag === "RequestedOpen",
-              }),
+            trigger: { _tag: "Button", activates: true },
           },
-          h,
-        ),
-      ]),
-    ],
+        ],
+      },
+      onEmit: { Activated: selectToday },
+    }),
+  ]);
+
+const calendarOptions = (h: GalleryHtml, model: Model, id: string) =>
+  h.div.class("component-gallery-popover-options").children(
+    ...calendarDisplayOptions.map(({ id: option, label }) =>
+      Checkbox(h, {
+        key: `${id}-${option}`,
+        props: {
+          controlId: `${id}-${option}`,
+          label,
+          checked: model.calendarDisplay[option],
+          disabled: false,
+          accent: null,
+        },
+        onEmit: {
+          Toggled: ({ checked }) =>
+            Message.ToggledCalendarDisplay({ id: option, checked }),
+        },
+      }),
+    ),
   );
 
-const dropdownMenuPreview = (model: Model, h: HtmlBuilder<Message>) => {
+const popoverPreview = (model: Model, h: GalleryHtml) =>
+  preview(h, "popover", "Popover", (theme) => {
+    const id = `gallery-popover-${theme}`;
+    const anchorId = `${id}-button`;
+    const panelId = `${id}-panel`;
+    const open = model.openPopover === theme;
+    return [
+      h.div.class(popoverClassNames.root).children(
+        button(h, {
+          id: anchorId,
+          label: "Calendar display",
+          variant: "ghost",
+          size: "sm",
+          dialogId: panelId,
+          expanded: open,
+          onPress: Message.ChangedPopoverOpen({ theme, open: !open }),
+        })
+          .class(popoverClassNames.trigger)
+          .attr("data-popup-open", open ? "" : undefined),
+        PopoverPanel(h, {
+          key: id,
+          props: {
+            panelId,
+            contentId: "",
+            anchorId,
+            label: "Calendar display",
+            labelledBy: "",
+            open,
+            placement: "bottom-start",
+            topLayer: true,
+            backdrop: true,
+            panelClassName: "",
+            compact: false,
+            focusSelector: "",
+            focusPanel: false,
+            sideOffset: 4,
+          },
+          slots: { content: calendarOptions(h, model, id) },
+          onEmit: {
+            CloseRequested: () =>
+              Message.ChangedPopoverOpen({ theme, open: false }),
+          },
+        }),
+      ),
+    ];
+  });
+
+const dropdownMenuPreview = (model: Model, h: GalleryHtml) => {
   const pick = (action: string, checked?: boolean) =>
     Message.PickedMenuAction({
       action,
       ...(checked === undefined ? {} : { checked }),
     });
-  return h.section(
-    [h.AriaLabelledBy("component-gallery-menu")],
-    [
-      h.h2([h.Id("component-gallery-menu")], ["Dropdown menu"]),
-      previews(h, (theme) => [
-        h.div(
-          [
-            h.OnKeyDownPreventDefault(
-              (key, { altKey, ctrlKey, metaKey, shiftKey }) =>
-                key === "Enter" && altKey && !ctrlKey && !metaKey && !shiftKey
-                  ? Option.some(pick("edit"))
-                  : Option.none(),
-            ),
-          ],
-          [
-            DropdownMenu.actionMenu(
-              {
-                id: `gallery-menu-${theme}`,
-                label: "Document actions",
-                triggers: [
-                  { label: "Actions", iconPaths: ellipsisIconPaths },
-                  {
-                    label: "Hover",
-                    text: "Hover",
-                    openOnHover: true,
-                    delay: 200,
+  return preview(h, "menu", "Dropdown menu", (theme) => [
+    h.div
+      .on(
+        "keydown",
+        ({ key, alt, ctrl, meta, shift }) =>
+          key === "Enter" && alt && !ctrl && !meta && !shift
+            ? pick("edit")
+            : undefined,
+        { preventDefault: true },
+      )
+      .children(
+        DropdownMenu(h, {
+          key: theme,
+          props: {
+            menuId: `gallery-menu-${theme}`,
+            label: "Document actions",
+            triggers: [
+              { label: "Actions", iconPaths: ellipsisIconPaths },
+              { label: "Hover", text: "Hover", openOnHover: true, delay: 200 },
+            ],
+            contextLabel: "Context",
+            rowLinkId: null,
+            hideRowTrigger: false,
+            open: null,
+            triggerSize: "icon-sm",
+            content: {
+              options: { align: "start" },
+              groups: [
+                { id: "display", label: "Display" },
+                { id: "sort", label: "Sort by", radio: true },
+              ],
+              items: [
+                {
+                  action: "edit",
+                  label: "Edit",
+                  iconPaths: editIconPaths,
+                  shortcut: { keys: "Alt+Enter", keycaps: ["⌥", "↵"] },
+                },
+                {
+                  action: "open",
+                  label: "Open Calendar",
+                  iconPaths: calendarIconPaths,
+                  href: calendarPath,
+                },
+                {
+                  action: "share",
+                  label: "Share",
+                  iconPaths: linkIconPaths,
+                  disabled: true,
+                },
+                {
+                  action: "move",
+                  label: "Move to",
+                  submenu: {
+                    items: [
+                      { action: "personal", label: "Personal" },
+                      { action: "team", label: "Team" },
+                    ],
                   },
-                ],
-                contextLabel: "Context",
-                onPick: pick,
-                groups: [
-                  { id: "display", label: "Display" },
-                  { id: "sort", label: "Sort by", radio: true },
-                ],
-                items: [
-                  {
-                    action: "edit",
-                    label: "Edit",
-                    iconPaths: editIconPaths,
-                    shortcut: { keys: "Alt+Enter", keycaps: ["⌥", "↵"] },
+                },
+                {
+                  action: "find",
+                  label: "Find",
+                  iconPaths: searchIconPaths,
+                  submenu: {
+                    searchLabel: "Search actions",
+                    options: { autoHighlight: true },
+                    items: [
+                      {
+                        action: "duplicate",
+                        label: "Duplicate",
+                        iconPaths: ["M9 9h10v10H9zM15 9V5H5v10h4"],
+                      },
+                      {
+                        action: "rename",
+                        label: "Rename",
+                        iconPaths: editIconPaths,
+                      },
+                      {
+                        action: "archive",
+                        label: "Archive",
+                        iconPaths: ["M4 8h16v11H4zM3 4h18v4H3zM10 12h4"],
+                      },
+                    ],
                   },
-                  {
-                    action: "open",
-                    label: "Open Calendar",
-                    iconPaths: calendarIconPaths,
-                    href: calendarPath,
-                  },
-                  {
-                    action: "share",
-                    label: "Share",
-                    iconPaths: linkIconPaths,
-                    disabled: true,
-                  },
-                  {
-                    action: "move",
-                    label: "Move to",
-                    submenu: {
-                      items: [
-                        { action: "personal", label: "Personal" },
-                        { action: "team", label: "Team" },
-                      ],
-                    },
-                  },
-                  {
-                    action: "find",
-                    label: "Find",
-                    iconPaths: searchIconPaths,
-                    submenu: {
-                      searchLabel: "Search actions",
-                      options: { autoHighlight: true },
-                      items: [
-                        {
-                          action: "duplicate",
-                          label: "Duplicate",
-                          iconPaths: ["M9 9h10v10H9zM15 9V5H5v10h4"],
-                        },
-                        {
-                          action: "rename",
-                          label: "Rename",
-                          iconPaths: editIconPaths,
-                        },
-                        {
-                          action: "archive",
-                          label: "Archive",
-                          iconPaths: ["M4 8h16v11H4zM3 4h18v4H3zM10 12h4"],
-                        },
-                      ],
-                    },
-                  },
-                  {
-                    action: "details",
-                    label: "Show details",
-                    group: "display",
-                    selection: "checkbox",
-                    checked: model.menuShowDetails,
-                  },
-                  {
-                    action: "name",
-                    label: "Name",
-                    group: "sort",
-                    selection: "radio",
-                    checked: model.menuSort === "name",
-                  },
-                  {
-                    action: "modified",
-                    label: "Last modified",
-                    group: "sort",
-                    selection: "radio",
-                    checked: model.menuSort === "modified",
-                  },
-                  {
-                    action: "delete",
-                    label: "Delete",
-                    iconPaths: trashIconPaths,
-                    destructive: true,
-                  },
-                ],
-              },
-              h,
-            ),
-          ],
-        ),
-      ]),
-    ],
-  );
+                },
+                {
+                  action: "details",
+                  label: "Show details",
+                  group: "display",
+                  selection: "checkbox",
+                  checked: model.menuShowDetails,
+                },
+                {
+                  action: "name",
+                  label: "Name",
+                  group: "sort",
+                  selection: "radio",
+                  checked: model.menuSort === "name",
+                },
+                {
+                  action: "modified",
+                  label: "Last modified",
+                  group: "sort",
+                  selection: "radio",
+                  checked: model.menuSort === "modified",
+                },
+                {
+                  action: "delete",
+                  label: "Delete",
+                  iconPaths: trashIconPaths,
+                  destructive: true,
+                },
+              ],
+            },
+          },
+          onEmit: {
+            Picked: ({ action, checked }) => pick(action, checked),
+            Opened: () => undefined,
+            Submenu: () => undefined,
+            Closed: () => undefined,
+          },
+        }),
+      ),
+  ]);
 };
 
-const comboboxPreview = ({ tags }: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-combobox")],
-    [
-      h.h2([h.Id("component-gallery-combobox")], ["Combobox"]),
-      previews(h, (theme) => [
-        tagCombobox(
-          {
-            id: `gallery-combobox-${theme}`,
-            open: tags.open === theme,
-            query: tags.open === theme ? tags.query : "",
-            tags: tags.catalog,
-            tagIds: tags.selected,
-            onOpenChange: (open) =>
-              Message.ChangedComboboxOpen({ theme, open }),
-            onQuery: (query) => Message.QueriedCombobox({ theme, query }),
-            onPick: (value) => Message.PickedComboboxOption({ theme, value }),
+const comboboxPreview = ({ tags }: Model, h: GalleryHtml) =>
+  preview(h, "combobox", "Combobox", (theme) => [
+    Combobox(h, {
+      key: theme,
+      props: {
+        config: tagComboboxConfig({
+          id: `gallery-combobox-${theme}`,
+          open: tags.open === theme,
+          query: tags.open === theme ? tags.query : "",
+          tags: tags.catalog,
+          tagIds: tags.selected,
+        }),
+      },
+      onEmit: {
+        Opened: () => Message.ChangedComboboxOpen({ theme, open: true }),
+        Closed: () => Message.ChangedComboboxOpen({ theme, open: false }),
+        Queried: ({ query }) => Message.QueriedCombobox({ theme, query }),
+        Picked: ({ value }) => Message.PickedComboboxOption({ theme, value }),
+      },
+    }),
+  ]);
+
+const commandMenuPreview = ({ openCommandMenu }: Model, h: GalleryHtml) =>
+  preview(h, "command-menu", "Command menu", (theme) => {
+    const id = `gallery-command-${theme}`;
+    const triggerId = `${id}-button`;
+    const open = openCommandMenu === theme;
+    const dismiss = () =>
+      Message.ChangedCommandMenuOpen({ theme, open: false });
+    return [
+      button(h, {
+        id: triggerId,
+        label: "Open commands",
+        variant: "ghost",
+        size: "sm",
+        dialogId: id,
+        expanded: open,
+        onPress: Message.ChangedCommandMenuOpen({ theme, open: true }),
+      }),
+      ModalDialog(h, {
+        key: id,
+        props: {
+          config: {
+            id,
+            triggerId,
+            title: "Command menu",
+            showHeader: false,
+            padded: false,
+            open,
+            pending: false,
+            contentInSlots: true,
           },
-          h,
+        },
+        slots: {
+          content:
+            open &&
+            CommandMenu(h, {
+              props: {
+                config: {
+                  id: `${id}-search`,
+                  items: previewCommands,
+                  searchLabel: "Search commands",
+                  listLabel: "Commands",
+                  emptyMessage: "No commands found.",
+                  searchAtTop: true,
+                  readOnly: false,
+                },
+              },
+              onEmit: { Picked: dismiss, Queried: () => undefined },
+            }),
+        },
+        onEmit: { Dismissed: dismiss, Closed: () => undefined },
+      }),
+    ];
+  });
+
+const alertDialogPreview = ({ alert: current }: Model, h: GalleryHtml) =>
+  preview(h, "alert-dialog", "Alert dialog", (theme) => {
+    const id = `gallery-alert-dialog-${theme}`;
+    const example = current?.theme === theme ? current : null;
+    return [
+      h.div.class("component-gallery-dialog-actions").children(
+        ...alertExamples.map(({ state, label }) =>
+          button(h, {
+            id: `${id}-${state}-button`,
+            label,
+            variant: "ghost",
+            size: "sm",
+            dialogId: id,
+            expanded: example?.open === true && example.triggerState === state,
+            onPress: Message.OpenedAlertExample({ theme, state }),
+          }),
         ),
-      ]),
-    ],
-  );
-
-const commandMenuPreview = (
-  { openCommandMenu }: Model,
-  h: HtmlBuilder<Message>,
-) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-command-menu")],
-    [
-      h.h2([h.Id("component-gallery-command-menu")], ["Command menu"]),
-      previews(h, (theme) => {
-        const id = `gallery-command-${theme}`;
-        const triggerId = `${id}-button`;
-        const open = openCommandMenu === theme;
-        const dismiss = () =>
-          Message.ChangedCommandMenuOpen({ theme, open: false });
-        return [
-          button(
-            {
-              variant: "ghost",
-              size: "sm",
-              dialogId: id,
-              attributes: [h.Id(triggerId), h.AriaExpanded(open)],
-              onClick: Message.ChangedCommandMenuOpen({ theme, open: true }),
-              children: ["Open commands"],
-            },
-            h,
-          ),
-          modalDialog(
-            {
-              id,
-              triggerId,
-              title: "Command menu",
-              showHeader: false,
-              padded: false,
-              open,
-              pending: false,
-              onDismiss: dismiss,
-              content: open
-                ? commandMenu(
-                    {
-                      id: `${id}-search`,
-                      items: previewCommands,
-                      onPick: dismiss,
-                    },
-                    h,
-                  )
-                : h.empty,
-            },
-            h,
-          ),
-        ];
+      ),
+      AlertDialog(h, {
+        key: id,
+        props: {
+          config: {
+            id,
+            triggerId: `${id}-${example?.triggerState ?? "ready"}-button`,
+            open: example?.open ?? false,
+            title: "Delete file?",
+            description: "“Example document” will be permanently deleted.",
+            confirmLabel: "Delete file",
+            pendingLabel: "Deleting…",
+            pending: example?.state === "pending",
+            disabled: false,
+            error:
+              example?.state === "error"
+                ? "Could not delete the file. Try again."
+                : null,
+          },
+        },
+        onEmit: {
+          Confirmed: () => Message.ConfirmedAlertExample(),
+          Dismissed: () => Message.DismissedAlertExample(),
+          Closed: () => undefined,
+        },
       }),
-    ],
-  );
+    ];
+  });
 
-const alertDialogPreview = ({ alert }: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-alert-dialog")],
-    [
-      h.h2([h.Id("component-gallery-alert-dialog")], ["Alert dialog"]),
-      previews(h, (theme) => {
-        const id = `gallery-alert-dialog-${theme}`;
-        const example = alert?.theme === theme ? alert : null;
-        return [
-          h.div(
-            [h.Class("component-gallery-dialog-actions")],
-            alertExamples.map(({ state, label }) =>
-              h.button(
-                [
-                  h.Id(`${id}-${state}-button`),
-                  h.Type("button"),
-                  h.AriaHasPopup("dialog"),
-                  h.AriaControls(id),
-                  h.AriaExpanded(
-                    example?.open === true && example.triggerState === state,
-                  ),
-                  h.Class(buttonClassName({ variant: "ghost", size: "sm" })),
-                  h.OnClick(Message.OpenedAlertExample({ theme, state })),
-                ],
-                [label],
-              ),
-            ),
-          ),
-          alertDialog(
-            {
-              id,
-              triggerId: `${id}-${example?.triggerState ?? "ready"}-button`,
-              open: example?.open ?? false,
-              title: "Delete file?",
-              description: "“Example document” will be permanently deleted.",
-              confirmLabel: "Delete file",
-              pendingLabel: "Deleting…",
-              pending: example?.state === "pending",
-              disabled: false,
-              error:
-                example?.state === "error"
-                  ? "Could not delete the file. Try again."
-                  : null,
-              onConfirm: Message.ConfirmedAlertExample,
-              onDismiss: Message.DismissedAlertExample,
-            },
-            h,
-          ),
-        ];
+const dialogPreview = ({ dialog }: Model, h: GalleryHtml) =>
+  preview(h, "dialog", "Dialog", (theme) => {
+    const id = `gallery-dialog-${theme}`;
+    const triggerId = `${id}-button`;
+    const errorId = `${id}-error`;
+    const example = dialog?.theme === theme ? dialog : null;
+    const open = example?.open ?? false;
+    const pending = example?.pending ?? false;
+    const error = example?.error ?? null;
+    return [
+      button(h, {
+        id: triggerId,
+        label: "Edit document name",
+        variant: "ghost",
+        size: "sm",
+        dialogId: id,
+        expanded: open,
+        onPress: Message.OpenedDialogExample({ theme }),
       }),
-    ],
-  );
-
-const dialogPreview = ({ dialog }: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-dialog")],
-    [
-      h.h2([h.Id("component-gallery-dialog")], ["Dialog"]),
-      previews(h, (theme) => {
-        const id = `gallery-dialog-${theme}`;
-        const triggerId = `${id}-button`;
-        const errorId = `${id}-error`;
-        const example = dialog?.theme === theme ? dialog : null;
-        const open = example?.open ?? false;
-        const pending = example?.pending ?? false;
-        const error = example?.error ?? null;
-        return [
-          button(
-            {
-              variant: "ghost",
-              size: "sm",
-              dialogId: id,
-              attributes: [h.Id(triggerId), h.AriaExpanded(open)],
-              onClick: Message.OpenedDialogExample({ theme }),
-              children: ["Edit document name"],
-            },
-            h,
-          ),
-          modalDialog(
-            {
-              id,
-              triggerId,
-              open,
-              pending,
-              title: "Edit document name",
-              onDismiss: Message.DismissedDialogExample,
-              content: h.form(
-                [
-                  h.Class(dialogFormClassName),
-                  h.OnSubmit(Message.SubmittedDialogExample()),
-                ],
-                [
-                  field(
-                    "Document name",
-                    input(
-                      [
-                        h.Autofocus(true),
-                        h.Value(example?.name ?? ""),
-                        h.Readonly(pending),
-                        h.AriaInvalid(error !== null),
-                        ...(error ? [h.AriaDescribedBy(errorId)] : []),
-                        h.OnInput((name) =>
-                          Message.ChangedDialogName({ name }),
-                        ),
-                      ],
-                      h,
+      ModalDialog(h, {
+        key: id,
+        props: {
+          config: {
+            id,
+            triggerId,
+            open,
+            pending,
+            title: "Edit document name",
+            contentInSlots: true,
+          },
+        },
+        slots: {
+          content: h.form
+            .class(dialogFormClassName)
+            .on("submit", Message.SubmittedDialogExample(), {
+              preventDefault: "always",
+            })
+            .children(
+              h.label
+                .class(fieldClassNames.root)
+                .attr("data-slot", "field")
+                .children(
+                  h.span
+                    .class(fieldClassNames.label)
+                    .attr("data-slot", "field-label")
+                    .children("Document name"),
+                  h.input
+                    .class(inputClassName)
+                    .attrs({
+                      autofocus: "",
+                      "data-slot": "input",
+                      readonly: pending ? "" : undefined,
+                      "aria-invalid": error ? "true" : "false",
+                      "aria-describedby": error ? errorId : undefined,
+                    })
+                    .value(example?.name ?? "")
+                    .on("input", ({ value }) =>
+                      Message.ChangedDialogName({ name: value }),
                     ),
-                    h,
-                  ),
-                  alert(
-                    {
-                      message: error,
-                      messageId: errorId,
-                      severity: "error",
-                      announcement: "alert",
-                    },
-                    h,
-                  ),
-                  dialogFooter(
-                    [
-                      button(
-                        {
-                          variant: "outline",
-                          disabled: pending,
-                          onClick: Message.DismissedDialogExample(),
-                          children: ["Cancel"],
-                        },
-                        h,
-                      ),
-                      button(
-                        {
-                          type: "submit",
-                          disabled: pending,
-                          focusableWhenDisabled: true,
-                          attributes: [h.AriaBusy(pending)],
-                          children: [pending ? "Saving…" : "Save name"],
-                        },
-                        h,
-                      ),
-                    ],
-                    h,
-                  ),
-                ],
-              ),
-            },
-            h,
-          ),
-        ];
-      }),
-    ],
-  );
-
-const drawerPreview = (model: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-drawer")],
-    [
-      h.h2([h.Id("component-gallery-drawer")], ["Drawer"]),
-      previews(h, (theme) => {
-        const drawer = model.drawers[theme];
-        const { id, isOpen } = drawer;
-        const triggerId = `${id}-button`;
-        const toDrawerMessage = (message: typeof Dialog.Message.Type) =>
-          Message.GotDrawerMessage({ theme, message });
-        return [
-          button(
-            {
-              variant: "ghost",
-              size: "sm",
-              dialogId: id,
-              attributes: [h.Id(triggerId), h.AriaExpanded(isOpen)],
-              onClick: toDrawerMessage(Dialog.Message.RequestedOpen()),
-              children: ["Calendar display"],
-            },
-            h,
-          ),
-          navigationDrawer(
-            {
-              model: drawer,
-              triggerId,
-              title: "Calendar display",
-              toParentMessage: toDrawerMessage,
-              content: h.div(
-                [h.Class("component-gallery-popover-options")],
-                calendarDisplayOptions.map(({ id: option, label }) =>
-                  checkbox(
-                    {
-                      id: `${id}-${option}`,
-                      label,
-                      checked: model.calendarDisplay[option],
-                      onToggle: (checked) =>
-                        Message.ToggledCalendarDisplay({ id: option, checked }),
-                    },
-                    h,
-                  ),
                 ),
+              alert(
+                {
+                  message: error,
+                  messageId: errorId,
+                  severity: "error",
+                  announcement: "alert",
+                },
+                h,
               ),
-            },
-            h,
-          ),
-        ];
-      }),
-    ],
-  );
-
-const toastPreview = ({ toastPreview }: Model, h: HtmlBuilder<Message>) =>
-  h.section(
-    [h.AriaLabelledBy("component-gallery-toast")],
-    [
-      h.h2([h.Id("component-gallery-toast")], ["Toast"]),
-      previews(h, (theme) => [
-        h.div(
-          [h.Class("component-gallery-dialog-actions")],
-          ToastExample.literals.map((example) =>
-            button(
-              {
-                variant: "ghost",
-                size: "sm",
-                onClick: Message.ShowToastExample({ theme, example }),
-                children: [example],
-              },
-              h,
+              h.div
+                .class(dialogFooterClassName)
+                .attr("data-slot", "dialog-footer")
+                .children(
+                  button(h, {
+                    label: "Cancel",
+                    variant: "outline",
+                    disabled: pending,
+                    onPress: Message.DismissedDialogExample(),
+                  }),
+                  button(h, {
+                    type: "submit",
+                    label: pending ? "Saving…" : "Save name",
+                    loading: pending,
+                  }),
+                ),
             ),
-          ),
-        ),
-        toastPreview?.theme === theme
-          ? toastStack(
-              {
-                id: `gallery-toast-${theme}`,
-                entries: toastPreview.entries,
-                onDismiss: (id) => Message.DismissToastExample({ theme, id }),
-                onAction: (id) => Message.UndoToastExample({ theme, id }),
-              },
-              h,
-            )
-          : h.empty,
-      ]),
-    ],
-  );
+        },
+        onEmit: {
+          Dismissed: () => Message.DismissedDialogExample(),
+          Closed: () => undefined,
+        },
+      }),
+    ];
+  });
 
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.main(
-    [h.Class("component-gallery")],
-    [
-      h.div(
-        [h.Class("component-gallery-content")],
-        [
-          h.header(
-            [],
-            [
-              h.a(
-                [
-                  h.Href(workspacePath),
-                  h.Class(buttonClassName({ variant: "ghost", size: "sm" })),
-                ],
-                [backIcon(h), "Workspace"],
-              ),
-              h.h1([], ["Components"]),
-            ],
+const drawerPreview = (model: Model, h: GalleryHtml) =>
+  preview(h, "drawer", "Drawer", (theme) => {
+    const id = `gallery-drawer-${theme}`;
+    const triggerId = `${id}-button`;
+    const open = model.drawerOpen[theme];
+    return [
+      button(h, {
+        id: triggerId,
+        label: "Calendar display",
+        variant: "ghost",
+        size: "sm",
+        dialogId: id,
+        expanded: open,
+        onPress: Message.ChangedDrawerOpen({ theme, open: true }),
+      }),
+      NavigationDrawer(h, {
+        key: id,
+        props: {
+          config: {
+            id,
+            triggerId,
+            open,
+            title: "Calendar display",
+            hasHeaderActions: false,
+            contentInSlots: true,
+          },
+        },
+        slots: { content: calendarOptions(h, model, id) },
+        onEmit: {
+          Dismissed: () => Message.ChangedDrawerOpen({ theme, open: false }),
+          Closed: () => undefined,
+        },
+      }),
+    ];
+  });
+
+const toastPreview = ({ toastPreview }: Model, h: GalleryHtml) =>
+  preview(h, "toast", "Toast", (theme) => [
+    h.div.class("component-gallery-dialog-actions").children(
+      ...ToastExample.literals.map((example) =>
+        button(h, {
+          variant: "ghost",
+          size: "sm",
+          label: example,
+          onPress: Message.ShowToastExample({ theme, example }),
+        }),
+      ),
+    ),
+    toastPreview?.theme === theme &&
+      ToastStack(h, {
+        key: theme,
+        props: {
+          config: {
+            id: `gallery-toast-${theme}`,
+            entries: toastPreview.entries,
+            limit: defaultToastLimit,
+          },
+        },
+        onEmit: {
+          Dismissed: ({ id }) => Message.DismissToastExample({ theme, id }),
+          Activated: ({ id }) => Message.UndoToastExample({ theme, id }),
+        },
+      }),
+  ]);
+
+export const ComponentGallery = Html.component({
+  name: "ComponentGallery",
+  model: Model,
+  message: Message,
+}).make({
+  init: () => initial,
+  update: ($, message) => {
+    const model = $.model;
+    const next = transition(model, message);
+    if (message._tag === "SubmittedButtonExample" && next !== model)
+      return $.set(next).run(SaveButtonExample.make({ theme: message.theme }));
+    if (next.dialog?.pending && !model.dialog?.pending)
+      return $.set(next).run(SaveDialogExample.make({ id: next.dialog.id }));
+    if (
+      next.alert?.open &&
+      next.alert.state === "pending" &&
+      next.alert !== model.alert
+    )
+      return $.set(next).run(FinishAlertExample.make({ id: next.alert.id }));
+    return next;
+  },
+  view: (h, model) =>
+    h.main
+      .class("component-gallery")
+      .onMount(WatchTodayShortcut())
+      .children(
+        h.div.class("component-gallery-content").children(
+          h.header.children(
+            h.a
+              .attr("href", workspacePath)
+              .class(buttonClassName({ variant: "ghost", size: "sm" }))
+              .children(icon(h, ["M19 12H5m7 7-7-7 7-7"]), "Workspace"),
+            h.h1("Components"),
           ),
           buttonPreview(model, h),
           checkboxPreview(model, h),
@@ -1210,8 +1234,6 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
           alertDialogPreview(model, h),
           drawerPreview(model, h),
           toastPreview(model, h),
-        ],
+        ),
       ),
-    ],
-  ),
-);
+});

@@ -41,7 +41,7 @@ const element = CustomElement.define({
   },
 });
 
-const Confirmation = EffectHtml.component({
+export const Confirmation = EffectHtml.component({
   name: "OrumaiAlertDialog",
   props: Schema.Struct(element.properties),
   model: Schema.Void,

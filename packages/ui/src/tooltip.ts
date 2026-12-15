@@ -398,7 +398,7 @@ const AnimateTooltipHandoff = Mount.make(
     ).pipe(Effect.as(Component.noop)),
 );
 
-const IconTooltipGroup = EffectHtml.component({
+export const IconTooltipGroup = EffectHtml.component({
   name: "OrumaiIconTooltipGroup",
   props: Schema.Struct(groupElement.properties),
   model: Schema.Void,

@@ -34,7 +34,7 @@ const element = CustomElement.define({
   events: { picked: Events.cases.Picked, queried: Events.cases.Queried },
 });
 
-const CommandMenu = EffectHtml.component({
+export const CommandMenu = EffectHtml.component({
   name: "OrumaiCommandMenu",
   props: Schema.Struct(element.properties),
   model: Schema.Struct({ query: Schema.String }),

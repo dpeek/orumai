@@ -182,6 +182,11 @@ export const buttonClassName = (
       styles.smallTouchTarget,
   ).className ?? "";
 
+export const buttonIconClassNames = {
+  content: stylex.props(styles.withIcon).className ?? "",
+  graphic: stylex.props(styles.graphic).className ?? "",
+};
+
 const buttonContent = <Message>(
   h: HtmlBuilder<Message>,
   { children, iconPaths, iconPosition, loading }: ButtonProps<Message>,
@@ -191,7 +196,7 @@ const buttonContent = <Message>(
   const icon = h.svg(
     [
       h.Class(
-        `${stylex.props(styles.graphic).className ?? ""}${loading ? ` ${spinnerRotationClassName}` : ""}`,
+        `${buttonIconClassNames.graphic}${loading ? ` ${spinnerRotationClassName}` : ""}`,
       ),
       h.AriaHidden(true),
       h.Width("16"),
@@ -208,7 +213,7 @@ const buttonContent = <Message>(
   if (!children.length) return [icon];
   return [
     h.span(
-      [h.Class(stylex.props(styles.withIcon).className ?? "")],
+      [h.Class(buttonIconClassNames.content)],
       iconPosition === "end" ? [...children, icon] : [icon, ...children],
     ),
   ];

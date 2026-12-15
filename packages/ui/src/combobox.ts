@@ -122,7 +122,7 @@ const element = CustomElement.define({
   },
 });
 
-const Select = EffectHtml.component({
+export const Select = EffectHtml.component({
   name: "OrumaiCombobox",
   props: Schema.Struct(element.properties),
   model: Model,

@@ -4,25 +4,21 @@ import type { Tag } from "./items-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 
 const tagIcon = ["M20 13.5 13.5 20 4 10.5V4h6.5zM8 8h.01"];
-export const tagCombobox = <Message>(
-  props: {
-    id: string;
-    open: boolean;
-    query: string;
-    tags: readonly Tag[];
-    tagIds: readonly string[];
-    item?: "task" | "file" | "document";
-    compact?: boolean;
-    disabled?: boolean;
-    creatingDisabled?: boolean;
-    error?: string | null;
-    triggerClassName?: string;
-    onOpenChange: (open: boolean) => Message;
-    onQuery: (query: string) => Message;
-    onPick: (value: string) => Message;
-  },
-  h: HtmlBuilder<Message>,
-) => {
+type TagComboboxOptions = {
+  id: string;
+  open: boolean;
+  query: string;
+  tags: readonly Tag[];
+  tagIds: readonly string[];
+  item?: "task" | "file" | "document";
+  compact?: boolean;
+  disabled?: boolean;
+  creatingDisabled?: boolean;
+  error?: string | null;
+  triggerClassName?: string;
+};
+
+export const tagComboboxConfig = (props: TagComboboxOptions) => {
   const { tags, tagIds, query } = props;
   const names = tags
     .filter(({ id }) => tagIds.includes(id))
@@ -41,39 +37,51 @@ export const tagCombobox = <Message>(
       (props.creatingDisabled === true && id.startsWith(createTagPrefix)),
     ...(id.startsWith(createTagPrefix) ? { action: "create" as const } : {}),
   }));
-  return combobox(
+  return {
+    id: props.id,
+    label: "Tags",
+    triggerLabel: `Tags: ${names.join(", ") || "Add tags"}`,
+    triggerText: props.compact ? (names[0] ?? "Add tags") : summary,
+    triggerSuffix:
+      props.compact && names.length > 1 ? `+${names.length - 1}` : undefined,
+    triggerTextClassName: "task-property-label",
+    compact: props.compact,
+    triggerIconPaths: tagIcon,
+    triggerClassName: props.triggerClassName,
+    searchLabel: "Search tags",
+    emptyMessage: "No matching tags.",
+    open: props.open,
+    disabled: props.disabled ?? false,
+    selected: tagIds,
+    feedback: props.error ?? error,
+    items:
+      query.trim() === "" && tagIds.length
+        ? [
+            ...items,
+            {
+              value: clearTagChoice,
+              label: "Clear all tags",
+              action: "clear" as const,
+            },
+          ]
+        : items,
+  };
+};
+
+export const tagCombobox = <Message>(
+  props: TagComboboxOptions & {
+    onOpenChange: (open: boolean) => Message;
+    onQuery: (query: string) => Message;
+    onPick: (value: string) => Message;
+  },
+  h: HtmlBuilder<Message>,
+) =>
+  combobox(
     {
-      id: props.id,
-      label: "Tags",
-      triggerLabel: `Tags: ${names.join(", ") || "Add tags"}`,
-      triggerText: props.compact ? (names[0] ?? "Add tags") : summary,
-      triggerSuffix:
-        props.compact && names.length > 1 ? `+${names.length - 1}` : undefined,
-      triggerTextClassName: "task-property-label",
-      compact: props.compact,
-      triggerIconPaths: tagIcon,
-      triggerClassName: props.triggerClassName,
-      searchLabel: "Search tags",
-      emptyMessage: "No matching tags.",
-      open: props.open,
-      disabled: props.disabled ?? false,
-      selected: tagIds,
-      feedback: props.error ?? error,
-      items:
-        query.trim() === "" && tagIds.length
-          ? [
-              ...items,
-              {
-                value: clearTagChoice,
-                label: "Clear all tags",
-                action: "clear",
-              },
-            ]
-          : items,
+      ...tagComboboxConfig(props),
       onOpenChange: props.onOpenChange,
       onQuery: props.onQuery,
       onPick: props.onPick,
     },
     h,
   );
-};

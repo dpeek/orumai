@@ -77,7 +77,7 @@ const styles = stylex.create({
 
 const checkmark = { d: "m5 12 4 4L19 6", transform: "translate(0 1)" };
 
-const CheckboxComponent = EffectHtml.component({
+export const CheckboxComponent = EffectHtml.component({
   name: "OrumaiCheckbox",
   props: Schema.Struct(checkboxElement.properties),
   model: Schema.Void,

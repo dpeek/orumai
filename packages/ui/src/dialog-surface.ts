@@ -75,14 +75,14 @@ export const dialogStyles = stylex.create({
   },
 });
 
+export const dialogFooterClassName =
+  stylex.props(dialogStyles.footer).className ?? "";
+
 export const dialogFooter = <Message>(
   children: ReadonlyArray<Html>,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.div(
-    [
-      h.DataAttribute("slot", "dialog-footer"),
-      h.Class(stylex.props(dialogStyles.footer).className ?? ""),
-    ],
+    [h.DataAttribute("slot", "dialog-footer"), h.Class(dialogFooterClassName)],
     [...children],
   );

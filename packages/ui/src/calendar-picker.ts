@@ -234,7 +234,7 @@ const periodKey = (key: string) => {
   }
 };
 
-const CalendarPicker = EffectHtml.component({
+export const CalendarPicker = EffectHtml.component({
   name: "OrumaiCalendarPicker",
   props: Props,
   model: Model,
