@@ -6340,7 +6340,7 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
   const send = vi.fn(async (_message: EmailMessageBuilder) => ({
     messageId: "<apex-routing@example.net>",
   }));
-  const { env, call, cookies, request, signIn } = await setup(
+  const fixture = await setup(
     sqlite,
     {
       INBOX_MESSAGES: {
@@ -6361,8 +6361,9 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
         list: async () => ({ objects: [], truncated: false }),
       } as unknown as WorkerEnv["SENT_MESSAGES"],
     },
-    (legacy) => {
-      legacy.exec(`
+    "mailbox_assignments",
+  );
+  sqlite.exec(`
       INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('solo', 'owner', 'Solo');
       INSERT INTO mail_sender_rules (mailbox_id, address, priority) VALUES ('personal', 'sender@example.net', 'signal');
       INSERT INTO mail_inbound_routes (address, mailbox_id)
@@ -6375,8 +6376,8 @@ it("splits legacy routes while retaining owner history, links, attachments, rece
       INSERT INTO mail_imports (mailbox_id, source_id, message_id, sha256, metadata)
         VALUES ('personal', 'fixture-receipt', '${historicalId}', 'fixture-hash', '{}');
     `);
-    },
-  );
+  await fixture.applyRemainingMigrations();
+  const { env, call, cookies, request, signIn } = fixture;
   const session = cookies(await signIn(password));
   expect((await call(mailSettingsApiPath)).status).toBe(401);
   expect((await call(inboundRoutesApiPath, {})).status).toBe(401);

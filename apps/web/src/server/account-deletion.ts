@@ -35,6 +35,8 @@ const privateMailboxes = `SELECT b.id FROM mailboxes b WHERE b.owner_account_id 
 const ownedEmails = `SELECT value FROM oneapp_auth_identifiers
   WHERE subject_id = ?1 AND namespace = 'email'`;
 
+const workspaceDeletionBlocked = "Account owns a shared or populated workspace";
+
 const beginDeletion = (db: D1Database, account: string) => {
   const sql = (statement: string) => db.prepare(statement).bind(account);
   const remove = (table: string, filter: string) =>
@@ -65,14 +67,7 @@ const beginDeletion = (db: D1Database, account: string) => {
       SELECT ?1, 'file', key FROM file_objects WHERE account_id = ?1
       UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1`),
 
-    // Hand off existing access only. A disabled member is still a member and
-    // can keep the container if nobody active remains. Pending team invites
-    // grant no access and cannot confer ownership.
-    sql(`UPDATE teams SET owner_id = COALESCE((
-      SELECT m.account_id FROM team_memberships m JOIN accounts a ON a.id = m.account_id
-      WHERE m.team_id = teams.id AND m.account_id <> ?1 AND m.accepted_at IS NOT NULL
-      ORDER BY a.active DESC, m.account_id LIMIT 1
-    ), ?1) WHERE owner_id = ?1`),
+    // The deletion manifest trigger checks owned workspaces before cleanup.
     remove("team_memberships", "account_id = ?1"),
     remove("teams", "owner_id = ?1"),
     sql(`UPDATE chat_channels SET owner_id = COALESCE((
@@ -192,7 +187,13 @@ export const deleteAccount = async (env: DeletionEnv, account: string) => {
       .first<Deletion>();
   let deletion = await readDeletion();
   if (!deletion) {
-    await beginDeletion(db, account);
+    try {
+      await beginDeletion(db, account);
+    } catch (error) {
+      if (String(error).includes(workspaceDeletionBlocked))
+        return "workspace-conflict";
+      throw error;
+    }
     deletion = await readDeletion();
     if (!deletion) return;
   }

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
@@ -7,7 +8,8 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { accounts } from "./database.ts";
 
-export const teams = sqliteTable(
+// Keep the legacy SQL names while previous Workers still read and write the roster.
+export const workspaces = sqliteTable(
   "teams",
   {
     id: text().primaryKey().notNull(),
@@ -20,12 +22,12 @@ export const teams = sqliteTable(
   (table) => [index("teams_owner_id").on(table.ownerId)],
 );
 
-export const teamMemberships = sqliteTable(
+export const workspaceMemberships = sqliteTable(
   "team_memberships",
   {
     teamId: text("team_id")
       .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
+      .references(() => workspaces.id, { onDelete: "cascade" }),
     accountId: text("account_id")
       .notNull()
       .references(() => accounts.id),
@@ -37,4 +39,38 @@ export const teamMemberships = sqliteTable(
     primaryKey({ columns: [table.teamId, table.accountId] }),
     index("team_memberships_account_id").on(table.accountId),
   ],
+);
+
+export const accountInitialWorkspaces = sqliteTable(
+  "account_initial_workspaces",
+  {
+    accountId: text("account_id")
+      .primaryKey()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .unique()
+      .references(() => workspaces.id, { onDelete: "cascade" })
+      .default(sql`(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) ||
+      '-4' || substr(hex(randomblob(2)), 2) || '-' ||
+      substr('89ab', (random() & 3) + 1, 1) || substr(hex(randomblob(2)), 2) ||
+      '-' || hex(randomblob(6))))`),
+  },
+);
+
+export const workspaceItems = sqliteTable(
+  "workspace_items",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "restrict" }),
+    id: text().notNull(),
+    kind: text().notNull(),
+    title: text().notNull(),
+    revision: text().notNull(),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
 );

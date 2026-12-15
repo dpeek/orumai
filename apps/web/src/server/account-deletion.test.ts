@@ -307,6 +307,49 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     (await call(deleteAccountPath, { accountId: "owner" }, owner)).status,
   ).toBe(403);
 
+  const removeMember = () =>
+    call(deleteAccountPath, { accountId: member.id }, owner);
+  const snapshot = (table: string) =>
+    sqlite.query(`SELECT * FROM ${table}`).all();
+  const expectBlocked = async () => {
+    const tables = [
+      "accounts",
+      "teams",
+      "team_memberships",
+      "workspace_items",
+      "items",
+    ];
+    const before = tables.map(snapshot);
+    const response = await removeMember();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining("workspace"),
+    });
+    expect(tables.map(snapshot)).toEqual(before);
+    expect(snapshot("account_deletions")).toEqual([]);
+    expect(snapshot("account_deletion_objects")).toEqual([]);
+    expect(disconnected).not.toHaveBeenCalled();
+    expect(eraseLinks).not.toHaveBeenCalled();
+    expect((await checkToken()).status).toBe(204);
+  };
+  await expectBlocked();
+  // Preserve the shared workspace under its explicitly assigned owner.
+  seed("UPDATE teams SET owner_id = $peer WHERE id = 'shared-team'");
+  seed(
+    "DELETE FROM team_memberships WHERE team_id = 'shared-team' AND account_id = $peer",
+  );
+  seed(
+    "INSERT INTO team_memberships VALUES ('shared-team', $member, 'former-owner', 2)",
+  );
+  seed(
+    "INSERT INTO workspace_items VALUES ('shared-team', 'shared-item', 'task', 'Keep', 'v', 1, 1)",
+  );
+  seed(
+    `INSERT INTO workspace_items VALUES ('private-team', 'item', 'task', 'Keep', 'v', 1, 1)`,
+  );
+  await expectBlocked();
+  seed("DELETE FROM workspace_items WHERE workspace_id = 'private-team'");
+
   const uploading = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   const lateKey = `${member.id}/late`;
@@ -322,8 +365,6 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     },
   );
   await started.promise;
-  const removeMember = () =>
-    call(deleteAccountPath, { accountId: member.id }, owner);
   try {
     expect((await removeMember()).status).toBe(503);
     expect(
@@ -391,9 +432,26 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   expect(
     (await call(chatMessagesApi(unrelated), undefined, peer.cookie)).status,
   ).toBe(200);
-  expect(sqlite.query("SELECT owner_id FROM teams").values()).toEqual([
-    [peer.id],
+  expect(
+    sqlite
+      .query("SELECT owner_id FROM teams WHERE id = 'shared-team'")
+      .values(),
+  ).toEqual([[peer.id]]);
+  expect(snapshot("workspace_items")).toMatchObject([
+    { workspace_id: "shared-team", id: "shared-item" },
   ]);
+  expect(
+    sqlite
+      .query("SELECT id FROM teams WHERE id = 'private-team' OR owner_id = ?")
+      .all(member.id),
+  ).toEqual([]);
+  expect(
+    sqlite
+      .query(
+        "SELECT account_id FROM account_initial_workspaces WHERE account_id = ?",
+      )
+      .all(member.id),
+  ).toEqual([]);
   expect(
     sqlite.query("SELECT account_id FROM mail_reader_status").values(),
   ).toEqual([[peer.id]]);

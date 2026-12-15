@@ -112,7 +112,9 @@ it("rejects new collisions in either direction and leaves each account's source 
     { account_id: "owner", kind: "tag", title: "Launch" },
   ]);
   expect(sqlite.query("SELECT id FROM tags").all()).toEqual([{ id }]);
-  sqlite.exec("DELETE FROM accounts WHERE id='owner'");
+  sqlite.exec(
+    "DELETE FROM teams WHERE owner_id = 'owner'; DELETE FROM accounts WHERE id = 'owner'",
+  );
   expect(
     sqlite.query("SELECT * FROM item_changes WHERE account_id='owner'").all(),
   ).toEqual([]);

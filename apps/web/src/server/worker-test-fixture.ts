@@ -36,15 +36,18 @@ export const setupWorker = async (
     INBOX_SEND_LIMIT?: RateLimit;
     receivingAddresses?: readonly string[];
   },
-  beforeMailboxMigration?: (sqlite: Database) => void,
+  stopBefore?: "mailbox_assignments" | "workspaces",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   const migrations = Array.from(
     new Bun.Glob("*/migration.sql").scanSync(migrationRoot),
   ).sort();
-  const upgrade = beforeMailboxMigration
-    ? migrations.findIndex((file) => file.includes("_mailbox_assignments/"))
+  const upgrade = stopBefore
+    ? migrations.findIndex((file) =>
+        file.endsWith(`_${stopBefore}/migration.sql`),
+      )
     : migrations.length;
+  if (upgrade < 0) throw new Error(`Missing migration: ${stopBefore}`);
   const migrate = async (files: string[]) => {
     for (const entry of files)
       sqlite.exec(await Bun.file(migrationRoot + entry).text());
@@ -161,10 +164,6 @@ export const setupWorker = async (
       .join("; ");
 
   await ensureDefaultMailbox(env.DB, env.INBOX_EMAIL_FROM);
-  if (beforeMailboxMigration) {
-    beforeMailboxMigration(sqlite);
-    await migrate(migrations.slice(upgrade));
-  }
   for (const [index, address] of receivingAddresses.entries()) {
     const id = index === 0 ? "personal" : `test-receiving-${index}`;
     if (index !== 0) {
@@ -199,6 +198,7 @@ export const setupWorker = async (
     messages,
     from: env.EMAIL_FROM,
     provision,
+    applyRemainingMigrations: () => migrate(migrations.slice(upgrade)),
     awaitDeliveries: () => Promise.all(deliveries.splice(0)),
     setEmailAvailable: (available: boolean) => {
       emailAvailable = available;

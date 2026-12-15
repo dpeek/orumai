@@ -569,7 +569,14 @@ export const accountInvitationRoutes = (
       return yield* jsonError(400, "Enter a valid account ID.");
     if (body.value.accountId === ownerId)
       return yield* jsonError(403, "The instance owner cannot be deleted.");
-    yield* Effect.tryPromise(() => deleteAccount(env, body.value.accountId));
+    const result = yield* Effect.tryPromise(() =>
+      deleteAccount(env, body.value.accountId),
+    );
+    if (result === "workspace-conflict")
+      return yield* jsonError(
+        409,
+        "This account owns a shared or populated workspace and cannot be deleted.",
+      );
     return noContent();
   });
 

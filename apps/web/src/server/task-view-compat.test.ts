@@ -193,6 +193,7 @@ it("honours receipt-guarded undo in either direction and isolates account cleanu
   );
   await db.batch([
     db.prepare("DELETE FROM task_views WHERE account_id = ?1").bind("other"),
+    db.prepare("DELETE FROM teams WHERE owner_id = ?1").bind("other"),
     db.prepare("DELETE FROM accounts WHERE id = ?1").bind("other"),
   ]);
   expect(await other.list()).toEqual([]);
@@ -215,7 +216,10 @@ it("honours receipt-guarded undo in either direction and isolates account cleanu
     "SELECT id FROM task_views WHERE account_id = 'other'",
   );
   expect(rows.all()).toHaveLength(2);
-  await db.prepare("DELETE FROM accounts WHERE id = ?1").bind("other").run();
+  await db.batch([
+    db.prepare("DELETE FROM teams WHERE owner_id = ?1").bind("other"),
+    db.prepare("DELETE FROM accounts WHERE id = ?1").bind("other"),
+  ]);
   expect(rows.all()).toEqual([]);
   expect(await old.list()).toEqual([row]);
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);

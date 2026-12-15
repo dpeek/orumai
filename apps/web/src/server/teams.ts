@@ -72,7 +72,9 @@ export const teamRoutes = (
         .prepare(
           `
         SELECT id, name, 'owner' AS role, NULL AS invitationId
-        FROM teams WHERE owner_id = ?1
+        FROM teams t WHERE owner_id = ?1 AND NOT EXISTS (
+          SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
+        )
         UNION ALL
         SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END
         FROM team_memberships m JOIN teams t ON t.id = m.team_id
@@ -125,7 +127,9 @@ export const teamRoutes = (
         SELECT t.name, t.name_revision AS revision,
           CASE WHEN t.owner_id = ?2 THEN 'owner' ELSE 'member' END AS role
         FROM teams t
-        WHERE t.id = ?1 AND (t.owner_id = ?2 OR EXISTS (
+        WHERE t.id = ?1 AND NOT EXISTS (
+          SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
+        ) AND (t.owner_id = ?2 OR EXISTS (
           SELECT 1 FROM team_memberships m
           WHERE m.team_id = t.id AND m.account_id = ?2 AND m.accepted_at IS NOT NULL
         ))

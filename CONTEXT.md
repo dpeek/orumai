@@ -7,6 +7,12 @@ password, a folder and a tag all have identities of their own.
 
 **Soup** is the collection of **Items** and their **Relationships** across Orumai.
 
+**Account** identifies the person acting in Orumai.
+
+**Workspace** is a container for its own **Soup**. It has an **Owner** and may
+have **Members**. An account can belong to several workspaces. Each account
+starts with a workspace it owns, which can grow through membership.
+
 **Item** is the common name for any record in Orumai.
 
 **Kind** is the type of an **Item**, such as a task or a document.

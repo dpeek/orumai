@@ -155,7 +155,9 @@ it("backfills only visible keys per account, then discards them on account delet
     version: 6,
     changes: [{ id: id(2), value: { updatedAt: 2 } }],
   });
-  sqlite.exec("DELETE FROM accounts WHERE id = 'other'");
+  sqlite.exec(
+    "DELETE FROM teams WHERE owner_id = 'other'; DELETE FROM accounts WHERE id = 'other'",
+  );
   expect(await readItemPage(db, "other", 0)).toEqual({
     version: 0,
     filesVersion: 0,

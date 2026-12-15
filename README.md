@@ -234,6 +234,43 @@ migration once no running Worker or rollback target needs the old table.
 Before doing so, verify a restorable backup and compare both representations
 by account, ID, name, creation time, filters, sort and deletion receipt.
 
+## Workspace rollout
+
+The first migration promotes existing Teams to Workspaces in place. The
+`teams` and `team_memberships` tables remain the single roster so the preceding
+Worker can keep creating teams, editing names and managing members and
+invitations during rollout. Existing team IDs, name revisions, owners,
+memberships and pending invitation IDs retain their original values.
+
+The migration gives every account its own initial workspace, including the
+instance owner and disabled accounts. The unique `account_initial_workspaces`
+association preserves the workspace ID through renames and additional
+memberships. An account insert creates the association and workspace in the
+same statement. A pending account invitation gets a workspace on redemption,
+when the account is created.
+
+All workspace Soup starts empty. The existing account-scoped item stores,
+feeds and permissions continue to serve private Soup. This step creates
+`workspace_items` as the workspace-owned item store. Workspace item APIs,
+item moves, sharing the initial workspace, and workspace navigation come
+in later steps. Chat has its own channels and membership.
+
+**Settings → Teams** still manages existing teams and teams created through
+the legacy API. The current Worker leaves initial workspaces out of this UI.
+A database trigger rejects direct adds and invitations to initial workspaces
+from the preceding Worker as well. Account deletion checks the owned
+workspaces before cleanup. An accepted member, including a disabled member,
+or any workspace item blocks deletion. An empty, sole-owner workspace can
+be removed as part of intentional account erasure. Pending workspace invites
+grant no access and are removed with an erased workspace.
+
+To roll back the Worker, leave the additive migration applied. A preceding
+Worker can list an account's initial workspace as a team owned by that account.
+The database still provisions workspaces and enforces the membership and
+deletion guards. The preceding Worker reports a generic failure for guarded
+deletions. Preserve the associations on rollback so that accounts created
+during the overlap keep their workspace IDs when rollout resumes.
+
 ## Tags in the shared item index
 
 Search and **Settings → Tags** derive the tag list from all tag items in
