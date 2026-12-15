@@ -4,9 +4,7 @@ import { canCreate, screenSwitcherDestinations } from "./navigation.ts";
 import { workspaceRouteFor } from "./workspace-route.ts";
 
 vi.mock("@orumai/ui", async () => {
-  const { Popover } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
+  const Popover = await import("../../../packages/ui/src/popover-state.ts");
   return {
     ...(await import("../../../packages/ui/src/icons.ts")),
     Popover,

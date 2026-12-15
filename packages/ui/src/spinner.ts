@@ -8,6 +8,8 @@ const styles = stylex.create({
   icon: {
     display: "block",
     color: controls.mutedForeground,
+  },
+  rotation: {
     animationName: {
       default: spin,
       "@media (prefers-reduced-motion: reduce)": "none",
@@ -26,7 +28,10 @@ const styles = stylex.create({
   },
 });
 
-export const spinnerIconClassName = stylex.props(styles.icon).className ?? "";
+export const spinnerIconClassName =
+  stylex.props(styles.icon, styles.rotation).className ?? "";
+export const spinnerRotationClassName =
+  stylex.props(styles.rotation).className ?? "";
 export const spinnerIconPath = "M21 12a9 9 0 1 1-9-9";
 
 export const spinnerIcon = <Message>(

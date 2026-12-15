@@ -3,9 +3,7 @@ import { vi } from "vitest";
 // Exercise the installed menu state machine without compiling UI styles.
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  const { Popover } = await import(
-    import.meta.resolve("@foldkit/ui", import.meta.resolve("@orumai/ui"))
-  );
+  const Popover = await import("../../../packages/ui/src/popover-state.ts");
   const rowMenu =
     await import("../../../packages/ui/src/item-action-menu-state.ts");
   const dropdown =

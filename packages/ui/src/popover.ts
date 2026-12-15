@@ -5,56 +5,26 @@ import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Popover as EffectPopover } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-import type * as Update from "foldkit/update";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { outlineIcon } from "./icons.ts";
 import { sidebarClassNames, sidebarItemClassName } from "./navigation.ts";
+import { buttonId, Message, Model, panelId } from "./popover-state.ts";
 import {
   popupEntranceClassName,
   popupSurfaceClassName,
 } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
 
-export const Model = Schema.Struct({
-  id: Schema.String,
-  isOpen: Schema.Boolean,
-  hasOpened: Schema.optionalKey(Schema.Boolean),
-});
+export {
+  buttonId,
+  init,
+  Message,
+  Model,
+  panelId,
+  update,
+} from "./popover-state.ts";
 
-export const Message = defineMessageUnion({
-  RequestedOpen: {},
-  RequestedClose: {},
-  BlurredPanel: {},
-});
-
-const OutMessage = defineMessageUnion({ Opened: {}, Closed: {} });
-
-export const init = ({ id }: { id: string }): typeof Model.Type => ({
-  id,
-  isOpen: false,
-});
-
-export const update = (
-  model: typeof Model.Type,
-  message: typeof Message.Type,
-): Update.ReturnWithOutMessage<
-  typeof Model.Type,
-  typeof Message.Type,
-  typeof OutMessage.Type
-> => {
-  const isOpen = message._tag === "RequestedOpen";
-  return isOpen === model.isOpen
-    ? { model }
-    : {
-        model: { ...model, isOpen, hasOpened: true },
-        outMessage: isOpen ? OutMessage.Opened() : OutMessage.Closed(),
-      };
-};
-
-export const buttonId = (id: string) => `${id}-button`;
-export const panelId = (id: string) => `${id}-panel`;
 const contentId = (id: string) => `${id}-content`;
 
 const styles = stylex.create({

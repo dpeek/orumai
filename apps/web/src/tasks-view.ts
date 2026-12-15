@@ -682,7 +682,7 @@ export const createView = Submodel.defineView(
                     type: "submit",
                     size: "sm",
                     attributes: [h.Id(creationSubmitId)],
-                    focusableWhenDisabled: submitting || upload !== null,
+                    loading: submitting || upload !== null,
                     disabled: saved
                       ? upload !== null
                       : model.request !== null ||

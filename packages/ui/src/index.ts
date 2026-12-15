@@ -136,7 +136,6 @@ export { toolbar, toolbarClassName } from "./toolbar.ts";
 export * as Tooltip from "./tooltip.ts";
 export { registerToastStack, toastStack } from "./toast.ts";
 export { ToastStackEntry } from "./toast-entry.ts";
-export * as Tokenizer from "./tokenizer.ts";
 export { timestamp } from "./timestamp.ts";
 export { documentTypography } from "./typography.ts";
 export { viewToggleGroup } from "./view-switch.ts";

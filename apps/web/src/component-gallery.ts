@@ -23,6 +23,7 @@ import {
   linkIconPaths,
   modalDialog,
   navigationDrawer,
+  plusIconPaths,
   Popover,
   searchIconPaths,
   taskIconPaths,
@@ -65,6 +66,35 @@ const previewThemes = [
 ] as const;
 const PreviewTheme = Schema.Literals(previewThemes.map(({ theme }) => theme));
 type PreviewTheme = typeof PreviewTheme.Type;
+const buttonExamples = [
+  { label: "Outline", variant: "outline" },
+  { label: "Ghost", variant: "ghost" },
+  { label: "Quiet", variant: "quiet" },
+  { label: "Subtle", variant: "subtle" },
+  { label: "Destructive", variant: "destructive" },
+] as const;
+const iconButtonExamples = [
+  {
+    label: "Add item",
+    iconPaths: plusIconPaths,
+    iconPosition: "start",
+    variant: "outline",
+    size: "sm",
+  },
+  {
+    label: "Open link",
+    iconPaths: linkIconPaths,
+    iconPosition: "end",
+    variant: "outline",
+    size: "sm",
+  },
+  {
+    label: "Edit",
+    iconPaths: editIconPaths,
+    variant: "ghost",
+    size: "icon-sm",
+  },
+] as const;
 const alertExamples = [
   { state: "ready", label: "Ready" },
   { state: "pending", label: "Pending" },
@@ -89,6 +119,7 @@ const previewCommands = [
 export const todayShortcutKey = "T";
 
 export const Model = Schema.Struct({
+  savingButton: Schema.Record(PreviewTheme, Schema.Boolean),
   checked: Schema.Record(ExampleId, Schema.Boolean),
   selectedDate: Schema.String,
   calendarView: CalendarPickerView,
@@ -134,6 +165,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
+  savingButton: { light: false, dark: false },
   checked: {
     unchecked: false,
     checked: true,
@@ -165,6 +197,9 @@ export const initial: Model = {
 };
 
 export const Message = defineMessageUnion({
+  PressedButtonExample: { theme: PreviewTheme, label: Schema.String },
+  SubmittedButtonExample: { theme: PreviewTheme },
+  FinishedButtonExample: { theme: PreviewTheme },
   ToggledCheckbox: { id: ExampleId, checked: Schema.Boolean },
   PickedDate: { date: Schema.String },
   BrowsedCalendar: { view: CalendarPickerView },
@@ -248,8 +283,35 @@ const SaveDialogExample = Command.define("SaveGalleryDialogExample", {
     ),
 });
 
+const SaveButtonExample = Command.define("SaveGalleryButtonExample", {
+  args: { theme: PreviewTheme },
+  messages: [Message.FinishedButtonExample],
+  execute: ({ theme }) =>
+    Effect.sleep("2 seconds").pipe(
+      Effect.as(Message.FinishedButtonExample({ theme })),
+    ),
+});
+
 const transition = (model: Model, message: Message): Model =>
   Message.match(message, {
+    PressedButtonExample: ({ theme, label }) => ({
+      ...model,
+      toastPreview: {
+        theme,
+        entries: [
+          previewToast({ variant: "Info", title: `${label} pressed.` }),
+        ],
+      },
+    }),
+    SubmittedButtonExample: ({ theme }) =>
+      model.savingButton[theme]
+        ? model
+        : { ...model, savingButton: { ...model.savingButton, [theme]: true } },
+    FinishedButtonExample: ({ theme }) => ({
+      ...model,
+      savingButton: { ...model.savingButton, [theme]: false },
+      toastPreview: { theme, entries: toastExamples("Success") },
+    }),
     PickedDate: ({ date }) => ({
       ...model,
       selectedDate: date,
@@ -433,6 +495,11 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> => {
   const next = transition(model, message);
+  if (message._tag === "SubmittedButtonExample" && next !== model)
+    return {
+      model: next,
+      commands: [SaveButtonExample({ theme: message.theme })],
+    };
   if (next.dialog?.pending && !model.dialog?.pending)
     return {
       model: next,
@@ -462,6 +529,68 @@ const previews = (
         content(theme),
       ),
     ),
+  );
+
+const buttonPreview = (model: Model, h: HtmlBuilder<Message>) =>
+  h.section(
+    [h.AriaLabelledBy("component-gallery-button")],
+    [
+      h.h2([h.Id("component-gallery-button")], ["Button"]),
+      previews(h, (theme) => [
+        h.form(
+          [
+            h.Class("component-gallery-dialog-actions"),
+            h.OnSubmit(Message.SubmittedButtonExample({ theme })),
+          ],
+          [
+            button(
+              {
+                type: "submit",
+                size: "sm",
+                children: [model.savingButton[theme] ? "Saving…" : "Save"],
+                loading: model.savingButton[theme],
+              },
+              h,
+            ),
+            ...buttonExamples.map(({ label, variant }) =>
+              button(
+                {
+                  variant,
+                  children: [label],
+                  size: "sm",
+                  onClick: Message.PressedButtonExample({
+                    theme,
+                    label,
+                  }),
+                },
+                h,
+              ),
+            ),
+            button({ children: ["Disabled"], size: "sm", disabled: true }, h),
+          ],
+        ),
+        h.div(
+          [h.Class("component-gallery-dialog-actions")],
+          [
+            button({ children: ["Loading…"], size: "sm", loading: true }, h),
+            ...iconButtonExamples.map(({ label, ...example }) =>
+              button(
+                {
+                  ...example,
+                  children: label === "Edit" ? [] : [label],
+                  ...(label === "Edit" ? { ariaLabel: label } : {}),
+                  onClick: Message.PressedButtonExample({
+                    theme,
+                    label,
+                  }),
+                },
+                h,
+              ),
+            ),
+          ],
+        ),
+      ]),
+    ],
   );
 
 const checkboxPreview = (model: Model, h: HtmlBuilder<Message>) =>
@@ -1069,6 +1198,7 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
               h.h1([], ["Components"]),
             ],
           ),
+          buttonPreview(model, h),
           checkboxPreview(model, h),
           calendarPreview(model, h),
           tooltipPreview(h),
