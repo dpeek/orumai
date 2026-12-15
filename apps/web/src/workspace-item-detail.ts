@@ -13,7 +13,7 @@ import { itemLabels, itemLink } from "./item-detail.ts";
 import { queryItems } from "./item-query.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
-import { refreshItems } from "./item-replica.ts";
+import { recheckItemAccess, refreshItems } from "./item-replica.ts";
 import {
   ItemSource,
   itemCursor,
@@ -115,7 +115,8 @@ const Load = Command.define("LoadWorkspaceItemDetail", {
               headers: { ...headers, "x-effect-auth-csrf": "1" },
             },
           );
-          if (result.status === 404) refreshItems(accountId);
+          if (result.status === 404)
+            recheckItemAccess(accountId, item.workspaceId);
           check();
           if (!result.ok)
             error =
@@ -239,23 +240,28 @@ const load = (
   };
 };
 
-export const open = (
+export const waiting = (
   accountId: string,
   item: WorkspaceItemRef,
   source?: ItemSource,
-) =>
-  load({
-    accountId,
-    epoch: readSessionChange(),
-    ...(source ? { source } : {}),
-    item,
-    detail: null,
-    request: null,
-    error: null,
-    picker: null,
-    choices: null,
-    choiceRequest: null,
-  });
+) => ({
+  accountId,
+  epoch: readSessionChange(),
+  ...(source ? { source } : {}),
+  item,
+  detail: null,
+  request: null,
+  error: null,
+  picker: null,
+  choices: null,
+  choiceRequest: null,
+});
+
+export const open = (
+  accountId: string,
+  item: WorkspaceItemRef,
+  source: ItemSource,
+) => load(waiting(accountId, item, source));
 
 export const unavailable = (model: Model): Model => ({
   ...model,
@@ -264,7 +270,12 @@ export const unavailable = (model: Model): Model => ({
   picker: null,
   choices: null,
   choiceRequest: null,
-  error: "This workspace item is unavailable.",
+  error: "You no longer have access to this workspace item.",
+});
+
+export const checkingAccess = (model: Model): Model => ({
+  ...unavailable(model),
+  error: "Checking workspace access…",
 });
 
 const find = (model: Model, kind: typeof Kind.Type, query: string) => {
@@ -311,7 +322,15 @@ export const update = (
           request === model.choiceRequest
             ? { model: { ...model, choices, choiceRequest: null } }
             : { model },
-        Retry: () => load(model),
+        Retry: () => {
+          if (
+            model.source &&
+            model.error === "This workspace item is unavailable."
+          )
+            return load(model);
+          recheckItemAccess(model.accountId, model.item.workspaceId);
+          return { model };
+        },
         ChangedPicker: ({ kind, open }) =>
           open
             ? find(model, kind, "")

@@ -1,15 +1,19 @@
 import { Schema } from "effect";
 import { ItemId, Tag } from "./items-contract.ts";
+import { ItemSource } from "./item-sync-contract.ts";
 import { WorkspaceId, workspaceIdHeader } from "./workspaces-contract.ts";
 
 export const creationDestinationsApi = "/api/creation-destinations";
 export const creationProjectHeader = "x-orumai-creation-project";
 export const creationRequestHeader = "x-orumai-creation-request";
 export const creationAudienceHeader = "x-orumai-creation-audience";
+export const creationAccessHeader = "x-orumai-creation-access";
+const accessRevision = Schema.optionalKey(ItemSource.fields.accessRevision);
 export const CreationBinding = Schema.Struct({
   workspaceId: WorkspaceId,
   audience: Schema.String,
   initial: Schema.Boolean,
+  accessRevision,
   projectId: Schema.optionalKey(ItemId),
 });
 export type CreationBinding = typeof CreationBinding.Type;
@@ -19,6 +23,7 @@ export const CreationWorkspace = Schema.Struct({
   name: Schema.String,
   initial: Schema.Boolean,
   audience: Schema.String,
+  accessRevision,
 });
 export type CreationWorkspace = typeof CreationWorkspace.Type;
 export const CreationWorkspaces = Schema.Array(
@@ -37,6 +42,9 @@ export const creationHeaders = (
     ? {
         [workspaceIdHeader]: destination.workspaceId,
         [creationAudienceHeader]: destination.audience,
+        ...(destination.accessRevision
+          ? { [creationAccessHeader]: destination.accessRevision }
+          : {}),
         ...(destination.projectId
           ? { [creationProjectHeader]: destination.projectId }
           : {}),
@@ -124,8 +132,11 @@ export const checkUploadDestination = async (
     await response.json(),
   );
   return workspaces.some(
-    ({ id, audience }) =>
-      id === destination.workspaceId && audience === destination.audience,
+    ({ id, audience, accessRevision }) =>
+      id === destination.workspaceId &&
+      audience === destination.audience &&
+      (destination.accessRevision === undefined ||
+        accessRevision === destination.accessRevision),
   )
     ? null
     : creationProblems.changed;

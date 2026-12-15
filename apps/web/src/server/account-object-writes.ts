@@ -1,5 +1,9 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
-import { contentOwner, type ResolvedContentScope } from "./content-scope.ts";
+import {
+  contentCreationGuard,
+  contentOwner,
+  type ResolvedContentScope,
+} from "./content-scope.ts";
 
 export type AccountObjectBucket = "vault" | "photo" | "file";
 
@@ -66,12 +70,14 @@ export const putWorkspaceFileObject = async (
     fingerprint?: string;
   },
 ) => {
+  const guard = contentCreationGuard(scope);
   const reservation = await db
     .prepare(
       `SELECT 1 FROM workspace_file_objects WHERE workspace_id = ?1 AND item_id = ?2
-       AND key = ?3 AND state = 'pending' AND ${contentOwner("?1", "?4")}`,
+       AND key = ?3 AND state = 'pending' AND ${contentOwner("?1", "?4")}
+       AND (${guard.sql})`,
     )
-    .bind(scope.workspaceId, itemId, key, scope.accountId)
+    .bind(scope.workspaceId, itemId, key, scope.accountId, ...guard.bindings)
     .first();
   if (!reservation) throw new Error("Workspace file reservation unavailable");
   const put = () =>

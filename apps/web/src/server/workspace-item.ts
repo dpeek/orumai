@@ -53,7 +53,7 @@ export const readWorkspaceItem = async (
     db
       .prepare(
         `${withScope} SELECT ${fields}, w.initial,
-        EXISTS (SELECT 1 FROM teams WHERE id = w.id AND owner_id = ?) AS canEdit,
+        w.writable AS canEdit,
         (f.document_key IS NOT NULL OR f.upload_key IS NOT NULL) AS downloadable,
         coalesce(t.description, p.description) AS description, l.url
        FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
@@ -63,7 +63,7 @@ export const readWorkspaceItem = async (
        LEFT JOIN workspace_files f ON f.workspace_id = w.id AND f.item_id = i.id
        LEFT JOIN workspace_links l ON l.workspace_id = w.id AND l.id = i.id`,
       )
-      .bind(...bindings, actor.accountId),
+      .bind(...bindings),
     candidate(`SELECT r.second_id FROM workspace_item_relations r JOIN source s ON r.first_id = s.id
       WHERE r.workspace_id = w.id
       UNION ALL SELECT r.first_id FROM workspace_item_relations r JOIN source s ON r.second_id = s.id
@@ -88,7 +88,7 @@ export const readWorkspaceItem = async (
     item,
     initial: Boolean(initial),
     canEdit: Boolean(canEdit),
-    downloadable: Boolean(canEdit && downloadable),
+    downloadable: Boolean(downloadable),
     tags: tags!.results as Tag[],
     description,
     url,

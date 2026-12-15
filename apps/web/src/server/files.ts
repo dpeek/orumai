@@ -30,7 +30,6 @@ import {
   workspaceFileContentApi,
   WorkspaceItemRef,
 } from "../search-contract.ts";
-import { readWorkspaceItem } from "./workspace-item.ts";
 import { ItemId } from "../items-contract.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import {
@@ -53,6 +52,7 @@ import {
   getFile,
   readDocument,
   readDocumentImage,
+  scopedFileDownload,
   renameFileWithVersion,
   updateDocumentWithVersion,
   updateFileTagsWithVersion,
@@ -141,21 +141,28 @@ export const filesRoutes = (
     file: { name: string; revision: string },
     key: string,
     preview: string | null,
+    authorized?: () => Promise<boolean>,
+    mediaType?: string,
+    downloadName?: string,
   ) =>
     Effect.gen(function* () {
       const object = yield* Effect.tryPromise<R2ObjectBody | null>(() =>
         bucket.get(key),
       );
       if (!object) return yield* notFound();
+      if (authorized && !(yield* Effect.tryPromise(authorized))) {
+        yield* Effect.promise(() => object.body.cancel().catch(() => {}));
+        return yield* notFound();
+      }
       return HttpServerResponse.fromWeb(
         new Response(object.body as unknown as ReadableStream<Uint8Array>, {
           headers: {
             ...privateHeaders,
             ...(preview ? { [filePreviewRevisionHeader]: file.revision } : {}),
-            "content-type": preview ?? "application/octet-stream",
+            "content-type": preview ?? mediaType ?? "application/octet-stream",
             "content-disposition": preview?.startsWith("image/")
               ? "inline"
-              : attachmentDisposition(file.name),
+              : attachmentDisposition(downloadName ?? file.name),
             "content-length": String(object.size),
             "x-content-type-options": "nosniff",
             "content-security-policy": "default-src 'none'; sandbox",
@@ -173,34 +180,27 @@ export const filesRoutes = (
       const { workspaceId, id } = yield* HttpRouter.params;
       const item = { workspaceId, id };
       if (!Schema.is(WorkspaceItemRef)(item)) return yield* notFound();
-      const collection = {
-        workspaceId: item.workspaceId,
-        accountId: actor.accountId,
-      };
-      const detail = yield* Effect.tryPromise(() =>
-        readWorkspaceItem(db, actor, item),
-      );
-      if (detail?.item.kind !== "file" || !detail.downloadable)
+      const access = yield* requestedItemAccess;
+      if (access !== undefined && access?.workspaceId !== item.workspaceId)
         return yield* notFound();
-      const uploaded = yield* Effect.tryPromise(() =>
-        getUploadedFile(db, collection, item.id),
+      const read = (revision?: string) =>
+        scopedFileDownload(db, actor, item.workspaceId, item.id, revision);
+      const file = yield* Effect.tryPromise(() => read(access?.accessRevision));
+      const key = file?.bodyKey ?? file?.uploadKey;
+      if (!file || !key) return yield* notFound();
+      return yield* uploadedContent(
+        { name: file.name, revision: file.accessRevision },
+        key,
+        null,
+        async () => {
+          const current = await read(file.accessRevision);
+          return Boolean(
+            current && (current.bodyKey ?? current.uploadKey) === key,
+          );
+        },
+        file.bodyKey ? "text/markdown; charset=utf-8" : undefined,
+        file.bodyKey ? `${file.name}.md` : undefined,
       );
-      if (uploaded)
-        return yield* uploadedContent(uploaded.file, uploaded.key, null);
-      const document = yield* Effect.tryPromise(() =>
-        readDocument(db, bucket, collection, item.id),
-      );
-      return document
-        ? HttpServerResponse.text(document.markdown, {
-            headers: {
-              ...privateHeaders,
-              "content-disposition": attachmentDisposition(
-                `${document.file.name}.md`,
-              ),
-              "x-content-type-options": "nosniff",
-            },
-          })
-        : yield* notFound();
     }).pipe(Effect.catch(() => notFound())),
   );
 

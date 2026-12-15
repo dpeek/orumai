@@ -364,6 +364,16 @@ const aggregateSearch = async (
         AND NOT EXISTS (SELECT 1 FROM ${table} s WHERE s.workspace_id = w.id AND s.${key} = i.id)
     )`,
     );
+  const mail = searchMailAllowed
+    ? await searchMail(
+        db,
+        actor.accountId,
+        words,
+        sort === "title" ? sort : "recent",
+        pageSize,
+        true,
+      )
+    : [];
   const [catalog, page, counts, coverage] = await db.batch([
     metadata,
     db
@@ -419,16 +429,6 @@ const aggregateSearch = async (
       workspaces,
       unavailable: true,
     };
-  const mail = searchMailAllowed
-    ? await searchMail(
-        db,
-        actor.accountId,
-        words,
-        sort === "title" ? sort : "recent",
-        pageSize,
-        true,
-      )
-    : [];
   const mailCount = mail.reduce((total, source) => total + source.total, 0);
   const groups = counts!.results as unknown as {
     workspaceId: string | null;

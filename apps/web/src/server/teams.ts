@@ -102,6 +102,7 @@ const membershipRoutes = (
 
   const list = Effect.gen(function* () {
     const actor = yield* requireWorkspaceActor;
+    const active = activeWorkspaceActor(actor);
     const initial = legacy
       ? null
       : yield* resolveWorkspaceAccess(db, actor, null, "metadata").pipe(
@@ -116,21 +117,23 @@ const membershipRoutes = (
       db
         .prepare(
           `
-        SELECT t.id, t.name, 'owner' AS role, NULL AS invitationId
-        FROM teams t
-        WHERE t.owner_id = ?1 AND NOT EXISTS (
+        WITH actor AS (${active.sql})
+        SELECT t.id AS id, t.name AS name, 'owner' AS role, NULL AS invitationId
+        FROM teams t JOIN actor a ON a.id = t.owner_id
+        WHERE NOT EXISTS (
           SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
         )
         UNION ALL
         SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END
         FROM team_memberships m JOIN teams t ON t.id = m.team_id
-        WHERE m.account_id = ?1 AND NOT EXISTS (
+        JOIN actor a ON a.id = m.account_id
+        WHERE NOT EXISTS (
           SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
         )
         ORDER BY name COLLATE NOCASE, id
       `,
         )
-        .bind(actor.accountId)
+        .bind(...active.bindings)
         .all<{
           id: string;
           name: string;
@@ -334,11 +337,13 @@ const membershipRoutes = (
           )
           .all(),
       );
-      if (results.length)
+      if (results.length) {
+        notify(recipient.id, itemSourcesChanged);
         return HttpServerResponse.empty({
           status: 201,
           headers: privateHeaders,
         });
+      }
       const current = yield* accessWorkspace("manage");
       if (!current.allowed) return yield* ownerRequired();
       if (!current.workspace.membershipOpen) return yield* membershipClosed();
@@ -376,37 +381,40 @@ const membershipRoutes = (
         .all(),
     );
     if (!results.length) return yield* jsonError(404, "Invitation not found.");
+    notify(actor.accountId, itemSourcesChanged);
     return noContent();
   });
 
-  const remove = Effect.gen(function* () {
-    const { context, allowed } = yield* accessWorkspace("manage");
-    const { accountId } = yield* HttpRouter.params;
-    if (!accountId) return yield* jsonError(404, "Member not found.");
-    if (!allowed) return yield* ownerRequired();
-    const guard = workspaceAccessGuard(context, "manage");
-    const [reader, removed] = yield* Effect.tryPromise(() =>
-      db.batch([
-        db
-          .prepare(
-            "SELECT 1 FROM workspace_item_readers WHERE workspace_id = ? AND account_id = ?",
-          )
-          .bind(context.workspaceId, accountId),
+  const remove = (leaving: boolean) =>
+    Effect.gen(function* () {
+      const operation = leaving ? "metadata" : "manage";
+      const { context, workspace, allowed } = yield* accessWorkspace(operation);
+      const params = yield* HttpRouter.params;
+      const accountId = leaving ? context.actor.accountId : params.accountId;
+      if (!accountId) return yield* jsonError(404, "Member not found.");
+      if (!allowed) return yield* ownerRequired();
+      if (leaving && workspace.role === "owner")
+        return yield* jsonError(409, "The workspace owner cannot leave.");
+      const guard = workspaceAccessGuard(context, operation);
+      const removed = yield* Effect.tryPromise(() =>
         db
           .prepare(
             `DELETE FROM team_memberships
              WHERE team_id = ?1 AND account_id = ?2 AND accepted_at IS NOT NULL
                AND ${guard.sql}
+               AND NOT EXISTS (SELECT 1 FROM teams WHERE id = ?1 AND owner_id = ?2)
              RETURNING account_id`,
           )
-          .bind(context.workspaceId, accountId, ...guard.bindings),
-      ]),
-    );
-    if (!removed?.results.length)
-      return yield* jsonError(404, "Member not found.");
-    if (reader?.results.length) notify(accountId, itemSourcesChanged);
-    return noContent();
-  });
+          .bind(context.workspaceId, accountId, ...guard.bindings)
+          .first(),
+      );
+      if (!removed) return yield* jsonError(404, "Member not found.");
+      notify(accountId, {
+        type: "items.access-changed",
+        workspaceId: context.workspaceId,
+      });
+      return noContent();
+    });
 
   return Layer.mergeAll(
     HttpRouter.add("GET", base, handle(list)),
@@ -435,7 +443,12 @@ const membershipRoutes = (
     HttpRouter.add(
       "DELETE",
       paths.member(":workspaceId", ":accountId"),
-      handle(http.protect(remove)),
+      handle(http.protect(remove(false))),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      paths.leave(":workspaceId"),
+      handle(http.protect(remove(true))),
     ),
   );
 };

@@ -1,7 +1,13 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
+import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { usersPath } from "../account-invitation-contract.ts";
+import {
+  creationAccessHeader,
+  creationAudienceHeader,
+} from "../creation-destination.ts";
+import { fileNameHeader, filesApi } from "../files-contract.ts";
 import {
   itemChangesApi,
   itemCursor,
@@ -11,6 +17,7 @@ import {
   itemSourcesApi,
   ItemSources,
   itemsAccountHeader,
+  itemsAccessHeader,
   itemsCursorHeader,
   itemsFormatHeader,
   itemsVersionHeader,
@@ -18,9 +25,27 @@ import {
   type ItemSource,
 } from "../item-sync-contract.ts";
 import {
+  acceptWorkspaceInvitationApi,
+  leaveWorkspaceApi,
   workspaceIdHeader,
+  workspaceInvitationsApi,
   workspaceMemberApi,
 } from "../workspaces-contract.ts";
+import { personalViewsApi } from "../saved-views-contract.ts";
+import {
+  workspaceFileContentApi,
+  workspaceItemApi,
+} from "../search-contract.ts";
+import {
+  itemSourcesChanged,
+  workspaceEventsPath,
+  type WorkspaceChange,
+} from "../workspace-change-contract.ts";
+import {
+  isActiveSocketSession,
+  publishWorkspaceChange,
+  socketSession,
+} from "./workspace-events.ts";
 import {
   password,
   pilotEmail,
@@ -29,10 +54,60 @@ import {
   setupWorker,
 } from "./worker-test-fixture.ts";
 
-it("discovers only item readers and rechecks the member grant at every bounded page", async () => {
+it("revokes workspace notifications, downloads and sync without ending other account access", async () => {
   using sqlite = new Database(":memory:");
-  const { call, request, cookies, signIn, origin } = await setupWorker(sqlite);
+  const makeSocket = (session: ReturnType<typeof socketSession>) => ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => session,
+    send: vi.fn(),
+    close: vi.fn(),
+  });
+  const sockets: ReturnType<typeof makeSocket>[] = [];
+  const stored = new Map<string, Uint8Array<ArrayBuffer>>();
+  const reading = Promise.withResolvers<void>();
+  const finishRead = Promise.withResolvers<void>();
+  const putting = Promise.withResolvers<void>();
+  const finishPut = Promise.withResolvers<void>();
+  let delayRead = false;
+  let delayPut = false;
+  const { call, request, cookies, signIn, origin, env, awaitDeliveries } =
+    await setupWorker(sqlite, {
+      INBOX_UPDATES: {
+        getByName: () => ({
+          fetch: async (_url: string, init: RequestInit) => {
+            const session = socketSession(new Headers(init.headers));
+            if (!session || !(await isActiveSocketSession(env.DB, session)))
+              return new Response(null, { status: 403 });
+            sockets.push(makeSocket(session));
+            return new Response(null, { status: 204 });
+          },
+          publish: (change: WorkspaceChange, accountId: string) =>
+            publishWorkspaceChange(env.DB, sockets, change, accountId),
+        }),
+      } as unknown as WorkerEnv["INBOX_UPDATES"],
+      FILE_UPLOADS: {
+        put: async (key: string, bytes: Uint8Array<ArrayBuffer>) => {
+          if (delayPut) {
+            putting.resolve();
+            await finishPut.promise;
+          }
+          stored.set(key, bytes.slice());
+          return { size: bytes.length };
+        },
+        get: async (key: string) => {
+          if (delayRead) {
+            reading.resolve();
+            await finishRead.promise;
+          }
+          const bytes = stored.get(key);
+          return bytes
+            ? { size: bytes.length, body: new Response(bytes).body }
+            : null;
+        },
+      } as unknown as WorkerEnv["FILE_UPLOADS"],
+    });
   const owner = cookies(await signIn(password));
+  const outsiderEmail = "outsider@example.net";
   screenPilotPasswords();
   try {
     expect(
@@ -44,13 +119,38 @@ it("discovers only item readers and rechecks the member grant at every bounded p
         )
       ).status,
     ).toBe(204);
+    expect(
+      (
+        await call(
+          usersPath,
+          { email: outsiderEmail, newPassword: pilotPassword },
+          owner,
+        )
+      ).status,
+    ).toBe(204);
   } finally {
     vi.unstubAllGlobals();
   }
   const cookie = cookies(await signIn(pilotPassword, pilotEmail));
-  const member = sqlite
-    .query<{ id: string }, []>("SELECT id FROM accounts WHERE id <> 'owner'")
-    .get()!.id;
+  const accountId = (email: string) =>
+    sqlite
+      .query<{ id: string }, [string]>(
+        "SELECT subject_id AS id FROM oneapp_auth_identifiers WHERE namespace = 'email' AND value = ?",
+      )
+      .get(email)!.id;
+  const member = accountId(pilotEmail);
+  const outsider = accountId(outsiderEmail);
+  const outsiderCookie = cookies(await signIn(pilotPassword, outsiderEmail));
+  const connect = async (cookie: string) => {
+    const response = await request(workspaceEventsPath, {
+      headers: { cookie, origin, upgrade: "websocket" },
+    });
+    expect(response.status).toBe(204);
+    return sockets.at(-1)!;
+  };
+  const ownerSocket = await connect(owner);
+  const memberSocket = await connect(cookie);
+  const outsiderSocket = await connect(outsiderCookie);
   const session = { cookie, [itemsAccountHeader]: member };
   const list = async () => {
     const response = await request(itemSourcesApi, { headers: session });
@@ -115,6 +215,24 @@ it("discovers only item readers and rechecks the member grant at every bounded p
   grant(workspaceId);
   const [, shared] = await list();
   expect(shared).toMatchObject({ workspaceId, initial: false });
+  sqlite.run("INSERT INTO team_memberships VALUES (?, ?, ?, NULL)", [
+    workspaceId,
+    outsider,
+    crypto.randomUUID(),
+  ]);
+  sqlite.run(
+    "INSERT INTO workspace_item_readers (workspace_id, account_id) VALUES (?, ?)",
+    [workspaceId, outsider],
+  );
+  const detailApi = workspaceItemApi(workspaceId, id);
+  expect((await call(detailApi, undefined, outsiderCookie)).status).toBe(404);
+  const change = {
+    type: "items.workspace-changed" as const,
+    workspaceId,
+    accessRevision: shared!.accessRevision,
+  };
+  await publishWorkspaceChange(env.DB, sockets, change, outsider);
+  expect(outsiderSocket.send).not.toHaveBeenCalled();
 
   const read = (
     source: ItemSource,
@@ -167,6 +285,57 @@ it("discovers only item readers and rechecks the member grant at every bounded p
   const legacy = await request(itemChangesApi, { headers: session });
   expect(await legacy.text()).not.toContain("Shared task");
 
+  const ownerSources = await request(itemSourcesApi, {
+    headers: { cookie: owner, [itemsAccountHeader]: "owner" },
+  });
+  const ownerSource = Schema.decodeUnknownSync(ItemSources)(
+    await ownerSources.json(),
+  ).find((source) => source.workspaceId === workspaceId)!;
+  const destination = (
+    (await (
+      await call("/api/creation-destinations", undefined, owner)
+    ).json()) as { id: string; audience: string }[]
+  ).find((workspace) => workspace.id === workspaceId)!;
+  const upload = (filename: string) =>
+    request(filesApi, {
+      method: "POST",
+      headers: {
+        cookie: owner,
+        origin,
+        "x-effect-auth-csrf": "1",
+        "content-type": "text/plain",
+        [workspaceIdHeader]: workspaceId,
+        [fileNameHeader]: filename,
+        [creationAudienceHeader]: destination.audience,
+        [creationAccessHeader]: ownerSource.accessRevision,
+      },
+      body: "Disposable attachment",
+    });
+  const uploaded = await upload("shared.txt");
+  expect(uploaded.status).toBe(201);
+  const file = ((await uploaded.json()) as { id: string }).id;
+  const download = (withCookie: string, source?: ItemSource) =>
+    request(workspaceFileContentApi(workspaceId, file), {
+      headers: {
+        cookie: withCookie,
+        ...(source && { [itemsAccessHeader]: itemCursor(source, 0) }),
+      },
+    });
+  expect(await (await download(cookie, shared)).text()).toBe(
+    "Disposable attachment",
+  );
+  expect((await download(outsiderCookie)).status).toBe(404);
+  await awaitDeliveries();
+  expect(ownerSocket.send).toHaveBeenCalledExactlyOnceWith(itemSourcesChanged);
+  expect(memberSocket.send).toHaveBeenCalledExactlyOnceWith(itemSourcesChanged);
+  expect(outsiderSocket.send).not.toHaveBeenCalled();
+  delayRead = true;
+  const interruptedDownload = download(cookie, shared);
+  await reading.promise;
+  delayPut = true;
+  const interruptedUpload = upload("interrupted.txt");
+  await putting.promise;
+
   expect(
     (
       await request(workspaceMemberApi(workspaceId, member), {
@@ -175,6 +344,29 @@ it("discovers only item readers and rechecks the member grant at every bounded p
       })
     ).status,
   ).toBe(204);
+  finishRead.resolve();
+  finishPut.resolve();
+  expect((await interruptedDownload).status).toBe(404);
+  expect((await interruptedUpload).status).toBe(422);
+  expect(
+    sqlite
+      .query("SELECT 1 FROM workspace_items WHERE title = 'interrupted.txt'")
+      .get(),
+  ).toBeNull();
+  await awaitDeliveries();
+  expect(memberSocket.send).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: "items.access-changed", workspaceId }),
+  );
+  memberSocket.send.mockClear();
+  await publishWorkspaceChange(env.DB, sockets, change, member);
+  expect(memberSocket.send).not.toHaveBeenCalled();
+  expect(memberSocket.close).not.toHaveBeenCalled();
+  await connect(cookie);
+  expect((await download(cookie)).status).toBe(404);
+  expect((await call(detailApi, undefined, cookie)).status).toBe(404);
+  expect((await request(personalViewsApi, { headers: session })).status).toBe(
+    200,
+  );
   const denied = await read(shared!, first.version);
   expect(denied.status).toBe(404);
   expect(denied.headers.has(itemsCursorHeader)).toBe(false);
@@ -191,16 +383,36 @@ it("discovers only item readers and rechecks the member grant at every bounded p
       value: expect.objectContaining({ title: "Initial edit" }),
     }),
   ]);
-  sqlite.run("INSERT INTO team_memberships VALUES (?, ?, ?, 1)", [
-    workspaceId,
-    member,
-    crypto.randomUUID(),
-  ]);
+  expect(
+    (
+      await call(
+        workspaceInvitationsApi(workspaceId),
+        { email: pilotEmail },
+        owner,
+      )
+    ).status,
+  ).toBe(201);
+  const invitation = sqlite
+    .query<{ invitation_id: string }, [string, string]>(
+      "SELECT invitation_id FROM team_memberships WHERE team_id = ? AND account_id = ?",
+    )
+    .get(workspaceId, member)!;
+  expect(
+    (
+      await call(
+        acceptWorkspaceInvitationApi(invitation.invitation_id),
+        {},
+        cookie,
+      )
+    ).status,
+  ).toBe(204);
   expect(await list()).toEqual([initial]);
   grant(workspaceId);
   const [, rejoined] = await list();
   expect(rejoined!.accessRevision).not.toBe(shared!.accessRevision);
   expect((await read(shared!, first.version)).status).toBe(409);
+  expect((await download(cookie, shared)).status).toBe(404);
+  expect((await download(cookie, rejoined)).status).toBe(200);
 
   const replay = await page(rejoined!, 0);
   sqlite.run(
@@ -227,12 +439,47 @@ it("discovers only item readers and rechecks the member grant at every bounded p
     ]),
   );
   expect((await page(initial!, ownEdit.version)).changes).toEqual([]);
-  sqlite.run(
-    "UPDATE workspace_item_readers SET revision = lower(hex(randomblob(16))) WHERE workspace_id = ? AND account_id = ?",
-    [workspaceId, member],
-  );
+  const ownership = (account: string) =>
+    sqlite.run("UPDATE teams SET owner_id = ? WHERE id = ?", [
+      account,
+      workspaceId,
+    ]);
+  ownership(member);
   expect((await read(rejoined!, replacement.version)).status).toBe(409);
-  sqlite.run("DELETE FROM oneapp_auth_sessions WHERE subject_id = ?", [member]);
+  const [, promoted] = await list();
+  expect(promoted).toMatchObject({ workspaceId, writable: true });
+  sqlite.transaction(() => {
+    sqlite.run("INSERT INTO team_memberships VALUES (?, ?, ?, 1)", [
+      workspaceId,
+      member,
+      crypto.randomUUID(),
+    ]);
+    ownership("owner");
+  })();
+  const [, demoted] = await list();
+  expect(demoted).toMatchObject({ workspaceId, writable: false });
+  expect(demoted!.accessRevision).not.toBe(promoted!.accessRevision);
+  expect((await read(promoted!, 0)).status).toBe(409);
+  expect(await (await call(detailApi, undefined, cookie)).json()).toMatchObject(
+    { canEdit: false },
+  );
+  expect((await download(cookie, demoted)).status).toBe(200);
+  expect(
+    (
+      await request(leaveWorkspaceApi(workspaceId), {
+        method: "DELETE",
+        headers: { cookie, origin, "x-effect-auth-csrf": "1" },
+      })
+    ).status,
+  ).toBe(204);
+  expect(await list()).toEqual([initial]);
+  sqlite.run("UPDATE accounts SET active = 0 WHERE id = ?", [member]);
+  const disabledGrant = sqlite
+    .query<{ revision: string }, [string, string]>(
+      "SELECT revision FROM workspace_item_readers WHERE workspace_id = ? AND account_id = ?",
+    )
+    .get(initial!.workspaceId, member);
+  expect(disabledGrant?.revision).not.toBe(initial!.accessRevision);
   expect((await read(rejoined!, replacement.version)).status).toBe(401);
   expect((await request(itemSourcesApi, { headers: session })).status).toBe(
     401,

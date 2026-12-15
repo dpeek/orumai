@@ -2,7 +2,7 @@ import { expect, it, vi } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { readScopedItemCache, writeScopedItemCache } from "./item-cache.ts";
-import { refreshItems } from "./item-replica.ts";
+import { recheckItemAccess, refreshItems } from "./item-replica.ts";
 import {
   itemCursor,
   itemSourcesApi,
@@ -69,22 +69,32 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
   const stalled = Promise.withResolvers<Response>();
   const replacement = Promise.withResolvers<Response>();
   const late = Promise.withResolvers<Response>();
+  const rechecked = Promise.withResolvers<void>();
   const calls: { id: string; version: number }[] = [];
   let discoveries = 0;
   let phase = "initial";
   const interval = vi.fn();
-  vi.stubGlobal("window", { setInterval: interval, clearInterval: vi.fn() });
+  const browser = Object.assign(new EventTarget(), {
+    setInterval: interval,
+    clearInterval: vi.fn(),
+  });
+  const connectivity = { onLine: true };
+  vi.stubGlobal("window", browser);
+  vi.stubGlobal("navigator", connectivity);
   vi.stubGlobal("document", { visibilityState: "visible" });
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("fetch", async (path: string) => {
     if (path === itemSourcesApi) {
       discoveries++;
+      if (phase === "rotate") await rechecked.promise;
       return Response.json(
         phase === "rotate"
           ? [rotated, healthy]
           : phase === "rejoin"
             ? [rejoined, healthy]
-            : [slow, healthy],
+            : phase === "missed"
+              ? [healthy]
+              : [slow, healthy],
         {
           headers: { [itemsFormatHeader]: workspaceItemsFormat },
         },
@@ -169,7 +179,16 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       expect(calls).toContainEqual({ id: slow.workspaceId, version: 9 }),
     );
     phase = "rotate";
-    refreshItems("owner");
+    recheckItemAccess("owner", slow.workspaceId);
+    await vi.waitFor(() => {
+      expect(latest.get(slow.workspaceId)).toMatchObject({
+        status: "checking-access",
+        snapshot: null,
+      });
+      const unchanged = latest.get(healthy.workspaceId);
+      expect(unchanged?.snapshot?.items).toEqual([item("Healthy edit")]);
+    });
+    rechecked.resolve();
     await vi.waitFor(() => {
       expect(latest.get(slow.workspaceId)).toMatchObject({
         source: rotated,
@@ -208,6 +227,22 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       item("Rejoined"),
     ]);
     expect(latest.get(healthy.workspaceId)?.progress).toBe(4);
+    connectivity.onLine = false;
+    browser.dispatchEvent(new Event("offline"));
+    await vi.waitFor(() =>
+      expect(latest.get(slow.workspaceId)).toMatchObject({
+        status: "checking-access",
+        snapshot: null,
+      }),
+    );
+    phase = "missed";
+    connectivity.onLine = true;
+    browser.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => {
+      expect(latest.get(slow.workspaceId)?.status).toBe("access-lost");
+      expect(latest.get(healthy.workspaceId)?.status).toBe("ready");
+    });
+    expect(await readScopedItemCache("owner", rejoined)).toBeNull();
   } finally {
     controller.abort();
     await stream;

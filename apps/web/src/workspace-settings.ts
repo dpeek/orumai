@@ -24,6 +24,7 @@ import {
   acceptWorkspaceInvitationApi,
   AddWorkspaceMember,
   CreateWorkspace,
+  leaveWorkspaceApi,
   workspaceApi,
   WorkspaceDetail,
   WorkspaceId,
@@ -42,6 +43,7 @@ const Action = defineMessageUnion({
   Add: { workspaceId: WorkspaceId, email: Schema.String },
   Accept: { invitationId: WorkspaceId },
   Remove: { workspaceId: WorkspaceId, accountId: Schema.String },
+  Leave: { workspaceId: WorkspaceId },
 });
 type Action = typeof Action.Type;
 
@@ -93,6 +95,7 @@ export const Message = defineMessageUnion({
   GotNameMessage: { workspaceId: WorkspaceId, message: Name.Message },
   Accepted: { invitationId: WorkspaceId },
   RequestedRemove: { accountId: Schema.String },
+  RequestedLeave: {},
   ConfirmedRemove: {},
   DismissedRemoveDialog: {},
   ClosedRemoveDialog: {},
@@ -199,6 +202,7 @@ const save = Command.define("SaveWorkspaceSettings", {
           workspaceMemberApi(workspaceId, accountId),
           "DELETE",
         ],
+        Leave: ({ workspaceId }) => [leaveWorkspaceApi(workspaceId), "DELETE"],
       });
       const response = await fetch(url, {
         method,
@@ -278,6 +282,7 @@ const statusFor = {
   Add: "Member added.",
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
+  Leave: "You left the workspace.",
 } satisfies Record<Action["_tag"], string>;
 
 const markAccessRemoved = (model: Model) => {
@@ -453,19 +458,32 @@ export const update = (model: Model, message: Message): Result => {
           }
         : { model };
     },
-    ConfirmedRemove: () =>
-      model.request ||
-      !model.removeDialogOpen ||
-      !model.removing ||
-      detail?.role !== "owner"
+    RequestedLeave: () =>
+      model.request || detail?.role !== "member"
         ? { model }
-        : submit(
+        : {
+            model: {
+              ...model,
+              removing: null,
+              removeDialogOpen: true,
+              error: null,
+              status: null,
+            },
+          },
+    ConfirmedRemove: () => {
+      if (model.request || !model.removeDialogOpen || !detail) return { model };
+      if (detail.role === "member")
+        return submit(model, Action.Leave({ workspaceId: detail.id }));
+      return model.removing
+        ? submit(
             model,
             Action.Remove({
               workspaceId: detail.id,
               accountId: model.removing.accountId,
             }),
-          ),
+          )
+        : { model };
+    },
     DismissedRemoveDialog: () => ({
       model: model.request ? model : { ...model, removeDialogOpen: false },
     }),
@@ -526,6 +544,8 @@ export const update = (model: Model, message: Message): Result => {
             : model.value,
         status: statusFor[action._tag],
       };
+      if (action._tag === "Leave")
+        return { model: { ...next, data: null, removeDialogOpen: false } };
       return reload({
         ...next,
         removeDialogOpen:
@@ -733,21 +753,30 @@ const workspaceListView = (
 };
 
 const removeDialogId = "remove-workspace-member";
+const leaveButtonId = "leave-workspace";
 const removeMemberButtonId = (accountId: string) =>
   `remove-member-${accountId}`;
 
-const removeDialog = (model: Model, h: HtmlBuilder<Message>) =>
+const removeDialog = (
+  model: Model,
+  leaving: boolean,
+  h: HtmlBuilder<Message>,
+) =>
   alertDialog(
     {
       id: removeDialogId,
-      ...(model.removing
-        ? { triggerId: removeMemberButtonId(model.removing.accountId) }
-        : {}),
+      ...(leaving
+        ? { triggerId: leaveButtonId }
+        : model.removing
+          ? { triggerId: removeMemberButtonId(model.removing.accountId) }
+          : {}),
       open: model.removeDialogOpen,
-      title: "Remove workspace member?",
-      description: `${model.removing?.email ?? "This member"} will lose their membership in this workspace.`,
-      confirmLabel: "Remove member",
-      pendingLabel: "Removing…",
+      title: leaving ? "Leave this workspace?" : "Remove workspace member?",
+      description: leaving
+        ? "You’ll lose access to this workspace."
+        : `${model.removing?.email ?? "This member"} will lose their membership in this workspace.`,
+      confirmLabel: leaving ? "Leave workspace" : "Remove member",
+      pendingLabel: leaving ? "Leaving…" : "Removing…",
       pending: model.request !== null,
       disabled: false,
       error: model.error,
@@ -798,6 +827,22 @@ const workspaceDetailView = (
         ],
       ),
       nameEditor(model, data.id, data.name, data.role !== "owner", h),
+      ...(data.role === "member"
+        ? [
+            button(
+              {
+                variant: "outline",
+                dialogId: removeDialogId,
+                attributes: [h.Id(leaveButtonId)],
+                disabled: model.request !== null,
+                children: ["Leave workspace"],
+                onClick: Message.RequestedLeave(),
+              },
+              h,
+            ),
+            removeDialog(model, true, h),
+          ]
+        : []),
     ],
   ),
   ...(data.role === "owner" && data.membershipOpen
@@ -875,7 +920,7 @@ const workspaceDetailView = (
               : h.p([], ["No pending invitations."]),
           ],
         ),
-        removeDialog(model, h),
+        removeDialog(model, false, h),
       ]
     : []),
 ];

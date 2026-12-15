@@ -1,6 +1,7 @@
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Effect, Schema } from "effect";
 import { searchWorkspaceIndex } from "./item-query.ts";
+import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
   ItemSource,
   itemCursor,
@@ -27,7 +28,8 @@ export const SearchFallback = Schema.Struct({
 });
 
 export const readableSource = (source: ItemSource, sync?: WorkspaceItemSync) =>
-  sync?.status !== "access-lost" || !sameItemSource(sync.source, source);
+  (sync?.status !== "access-lost" && sync?.status !== "checking-access") ||
+  !sameItemSource(sync.source, source);
 
 export const sourceSnapshot = (
   source: ItemSource,
@@ -60,6 +62,7 @@ export const workspaceQuery = (
     ...(filters.workspaceProjects ?? []).map(({ workspaceId }) => workspaceId),
     ...(filters.workspaceRelated ? [filters.workspaceRelated.workspaceId] : []),
   ].some((id) => !authorized.has(id));
+  if (unavailable) return { local: [], fallbacks: [], unavailable };
   const local = [];
   const fallbacks: (typeof SearchFallback.Type)[] = [];
   for (const source of available) {
@@ -126,46 +129,63 @@ export const loadSearchFallbacks = (
     fallbacks,
     ({ workspaceId, filters, source }) =>
       Effect.tryPromise(async (lifetime) => {
-        const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]);
-        const results = [];
-        let pageOffset = 0;
-        let page: typeof SearchResponse.Type;
-        do {
-          const response = await fetch(
-            `${searchApi}?${workspaceSearchParams(filters, pageOffset)}`,
-            {
-              signal,
-              cache: "no-store",
-              headers: {
-                [itemsAccountHeader]: accountId,
-                ...(source
-                  ? { [itemsAccessHeader]: itemCursor(source, 0) }
-                  : {}),
+        const controller = new AbortController();
+        const scope = source && replicaScope(accountId, source);
+        const stop = scope
+          ? onScopeRevoked(scope, () => controller.abort())
+          : undefined;
+        try {
+          if (scope && scopeRevoked(scope))
+            throw new Error("Workspace access changed");
+          const signal = AbortSignal.any([
+            lifetime,
+            controller.signal,
+            AbortSignal.timeout(10_000),
+          ]);
+          const results = [];
+          let pageOffset = 0;
+          let page: typeof SearchResponse.Type;
+          do {
+            const response = await fetch(
+              `${searchApi}?${workspaceSearchParams(filters, pageOffset)}`,
+              {
+                signal,
+                cache: "no-store",
+                headers: {
+                  [itemsAccountHeader]: accountId,
+                  ...(source
+                    ? { [itemsAccessHeader]: itemCursor(source, 0) }
+                    : {}),
+                },
               },
-            },
-          );
-          checkReplicaAccess(response, accountId, source);
-          if (response.status === 401 || response.status === 403)
-            throw new SearchSessionExpired();
-          if (!response.ok) throw new Error("Search unavailable");
-          page = decodeWorkspaceSearchPage(await response.json());
-          results.push(
-            ...page.results.filter((row) =>
-              workspaceId === null
-                ? row.kind === "mail"
-                : row.kind !== "mail" && row.workspaceId === workspaceId,
-            ),
-          );
-          pageOffset += searchLimit;
-        } while (pageOffset <= offset && page.nextOffset === pageOffset);
+            );
+            checkReplicaAccess(response, accountId, source);
+            if (response.status === 401 || response.status === 403)
+              throw new SearchSessionExpired();
+            if (!response.ok) throw new Error("Search unavailable");
+            page = decodeWorkspaceSearchPage(await response.json());
+            signal.throwIfAborted();
+            results.push(
+              ...page.results.filter((row) =>
+                workspaceId === null
+                  ? row.kind === "mail"
+                  : row.kind !== "mail" && row.workspaceId === workspaceId,
+              ),
+            );
+            pageOffset += searchLimit;
+          } while (pageOffset <= offset && page.nextOffset === pageOffset);
 
-        return {
-          ...page,
-          results,
-          groups:
-            page.groups?.filter((group) => group.workspaceId === workspaceId) ??
-            [],
-        };
+          return {
+            ...page,
+            results,
+            groups:
+              page.groups?.filter(
+                (group) => group.workspaceId === workspaceId,
+              ) ?? [],
+          };
+        } finally {
+          stop?.();
+        }
       }).pipe(
         Effect.catch((failure) =>
           failure.cause instanceof SearchSessionExpired

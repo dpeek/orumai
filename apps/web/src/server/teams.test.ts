@@ -40,6 +40,7 @@ import {
   workspacesApi,
 } from "../workspaces-contract.ts";
 import {
+  itemSourcesChanged,
   workspaceEventsPath,
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
@@ -730,6 +731,8 @@ it("scopes invitations and team ownership to each account and preserves private 
   );
   await awaitDeliveries();
   expect(pilotSocket.send.mock.calls).toEqual([
+    [itemSourcesChanged],
+    [JSON.stringify({ type: "items.access-changed", workspaceId: first.id })],
     [chatMembershipsChanged],
     [chatChannelChanged(pilotGeneral)],
   ]);

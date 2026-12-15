@@ -30,6 +30,7 @@ export const ItemSource = Schema.Struct({
   workspaceId: WorkspaceId,
   accessRevision: AccessRevision,
   initial: Schema.Boolean,
+  writable: Schema.optionalKey(Schema.Boolean),
   name: Schema.optionalKey(Schema.String),
 });
 export type ItemSource = typeof ItemSource.Type;
@@ -173,7 +174,13 @@ export const sameItemSource = (
 
 export const WorkspaceItemSync = Schema.Struct({
   source: ItemSource,
-  status: Schema.Literals(["syncing", "ready", "unavailable", "access-lost"]),
+  status: Schema.Literals([
+    "syncing",
+    "ready",
+    "unavailable",
+    "checking-access",
+    "access-lost",
+  ]),
   progress: Schema.Natural,
   snapshot: Schema.NullOr(ItemIndex),
 });

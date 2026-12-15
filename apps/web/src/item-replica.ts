@@ -194,6 +194,32 @@ export const refreshItems = (accountId: string): void => {
   refreshes.dispatchEvent(new Event(accountId));
 };
 
+const accessChecks = new EventTarget();
+export const recheckItemAccess = (accountId: string, workspaceId?: string) =>
+  accessChecks.dispatchEvent(
+    new CustomEvent(accountId, { detail: workspaceId }),
+  );
+
+export const onItemAccessCheck = (
+  accountId: string,
+  signal: AbortSignal,
+  check: (workspaceId?: string) => void,
+) => {
+  accessChecks.addEventListener(
+    accountId,
+    (event) => check((event as CustomEvent<string | undefined>).detail),
+    { signal },
+  );
+  window.addEventListener?.("offline", () => check(), { signal });
+  window.addEventListener?.(
+    "pageshow",
+    (event) => {
+      if (event.persisted) check();
+    },
+    { signal },
+  );
+};
+
 export const itemChecks = (accountId: string) =>
   Stream.callback<void>(
     (queue) =>

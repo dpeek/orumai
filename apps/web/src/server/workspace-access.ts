@@ -8,6 +8,7 @@ import {
   type ItemSource,
 } from "../item-sync-contract.ts";
 import { WorkspaceId, workspaceIdHeader } from "../workspaces-contract.ts";
+import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { AppAuth } from "./auth.ts";
 
 export type WorkspaceActor = {
@@ -59,7 +60,7 @@ export const activeWorkspaceActor = (actor: WorkspaceActor) => ({
 // A roster entry is metadata access. Member item reads require a separate
 // grant, which has no public write path in this release.
 export const itemReadSources = `SELECT t.id AS workspaceId, r.revision AS accessRevision, t.name,
-    w.account_id AS initialAccount, a.id AS accountId
+    w.account_id AS initialAccount, a.id AS accountId, t.owner_id = a.id AS writable
   FROM active_actor a
   JOIN workspace_item_readers r ON r.account_id = a.id
   JOIN teams t ON t.id = r.workspace_id
@@ -78,7 +79,7 @@ export const listItemSources = async (
   const { results } = await db
     .prepare(
       `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-     SELECT r.workspaceId, r.accessRevision, r.initialAccount, r.name FROM active_actor LEFT JOIN readable r ON 1
+     SELECT r.workspaceId, r.accessRevision, r.initialAccount, r.name, r.writable FROM active_actor LEFT JOIN readable r ON 1
      ORDER BY r.initialAccount IS NULL, r.workspaceId`,
     )
     .bind(...active.bindings)
@@ -87,10 +88,11 @@ export const listItemSources = async (
       accessRevision: string;
       initialAccount: string | null;
       name: string | null;
+      writable: number;
     }>();
   if (!results.length) return null;
   return results.flatMap(
-    ({ workspaceId, accessRevision, initialAccount, name }) =>
+    ({ workspaceId, accessRevision, initialAccount, name, writable }) =>
       workspaceId === null
         ? []
         : [
@@ -98,28 +100,42 @@ export const listItemSources = async (
               workspaceId,
               accessRevision,
               initial: initialAccount !== null,
+              writable: Boolean(writable),
               name: name!,
             },
           ],
   );
 };
 
-export const otherItemReaders = async (
+export const workspaceItemReaders = async (
   db: D1Database,
   workspaceId: string,
-  accountId: string,
 ) => {
   const { results } = await db
     .prepare(
       `WITH active_actor AS (
        SELECT a.id FROM workspace_item_readers r JOIN accounts a ON a.id = r.account_id
-       WHERE r.workspace_id = ?1 AND a.id <> ?2 AND a.active = 1
+       WHERE r.workspace_id = ?1 AND a.active = 1
      ), readable AS (${itemReadSources})
-     SELECT accountId FROM readable WHERE workspaceId = ?1`,
+     SELECT accountId, accessRevision FROM readable WHERE workspaceId = ?1`,
     )
-    .bind(workspaceId, accountId)
-    .all<{ accountId: string }>();
-  return results.map((row) => row.accountId);
+    .bind(workspaceId)
+    .all<{ accountId: string; accessRevision: string }>();
+  return results;
+};
+
+export const notifyWorkspaceItems = async (
+  db: D1Database,
+  workspaceId: string,
+  notify: NotifyItemChange,
+) => {
+  const readers = await workspaceItemReaders(db, workspaceId);
+  for (const { accountId, accessRevision } of readers)
+    notify(accountId, {
+      type: "items.workspace-changed",
+      workspaceId,
+      accessRevision,
+    });
 };
 
 export const readableWorkspaceIndexes = (
@@ -129,7 +145,7 @@ export const readableWorkspaceIndexes = (
   const active = activeWorkspaceActor(actor);
   return {
     sql: `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-      SELECT workspaceId AS id, name, initialAccount IS NOT NULL AS initial, accessRevision FROM readable
+      SELECT workspaceId AS id, name, initialAccount IS NOT NULL AS initial, accessRevision, writable FROM readable
       ${revision === undefined ? "" : "WHERE accessRevision = ?"}`,
     bindings:
       revision === undefined ? active.bindings : [...active.bindings, revision],

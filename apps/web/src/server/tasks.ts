@@ -77,15 +77,13 @@ import {
   readProjectsWithVersion,
   updateTaskProject,
 } from "./task-projects-store.ts";
-import {
-  itemSourcesChanged,
-  type NotifyItemChange,
-} from "../workspace-change-contract.ts";
+import { type NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
 import { ownerId, type authHttp } from "./auth.ts";
 import {
   listItemSources,
-  otherItemReaders,
+  notifyWorkspaceItems,
+  readableWorkspaceIndexes,
   requireWorkspaceAccess,
   requestedItemAccess,
   allowsInitialItemAccess,
@@ -416,20 +414,28 @@ export const tasksRoutes = (
           400,
           "Choose a different item in this workspace.",
         );
+      const grant = readableWorkspaceIndexes(actor, scope?.accessRevision);
+      const writable = yield* Effect.tryPromise(async () =>
+        db
+          .prepare(
+            `SELECT accessRevision, initial FROM (${grant.sql}) WHERE id = ? AND writable`,
+          )
+          .bind(...grant.bindings, item.workspaceId)
+          .first<{ accessRevision: string; initial: number }>(),
+      );
+      if (!writable) return yield* jsonError(404, "Item not found.");
       const add = method === "PUT";
       const changed = yield* Effect.tryPromise(() => {
         if (kind === "tag")
-          return scope
-            ? changeWorkspaceItemTag(
-                db,
-                actor,
-                item.workspaceId,
-                item.id,
-                target.id,
-                scope.accessRevision,
-                add,
-              )
-            : Promise.resolve(null);
+          return changeWorkspaceItemTag(
+            db,
+            actor,
+            item.workspaceId,
+            item.id,
+            target.id,
+            writable.accessRevision,
+            add,
+          );
         const write = kind === "related" ? setItemRelation : setTaskDependency;
         return write(
           db,
@@ -438,13 +444,13 @@ export const tasksRoutes = (
           target.id,
           add,
           actor,
-          scope?.accessRevision,
+          writable.accessRevision,
         );
       });
       if (changed === null) return yield* jsonError(404, "Item not found.");
       if (changed === "cycle")
         return yield* jsonError(409, "This dependency would create a cycle.");
-      if (changed) {
+      if (changed && writable.initial) {
         notifyItemChange(
           actor.accountId,
           kind === "tag"
@@ -453,17 +459,12 @@ export const tasksRoutes = (
               ? itemRelationsChanged
               : taskDependenciesChanged,
         );
+      } else if (changed)
         defer(
-          otherItemReaders(db, item.workspaceId, actor.accountId)
-            .then((readers) => {
-              for (const reader of readers)
-                notifyItemChange(reader, itemSourcesChanged);
-            })
-            .catch(() =>
-              console.warn("Could not notify workspace item readers"),
-            ),
+          notifyWorkspaceItems(db, item.workspaceId, notifyItemChange).catch(
+            () => console.warn("Could not notify workspace item readers"),
+          ),
         );
-      }
       return HttpServerResponse.empty({ status: 204, headers: privateHeaders });
     });
     return HttpRouter.add(

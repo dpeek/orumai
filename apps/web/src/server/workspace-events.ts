@@ -8,6 +8,7 @@ import { projectChatQueued } from "../project-chat-contract.ts";
 import { inboxChanged } from "../inbox-contract.ts";
 import { defaultMailboxId } from "../mail-settings-contract.ts";
 import {
+  itemSourcesChanged,
   isRunnerWake,
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
@@ -15,6 +16,7 @@ import { ownerId } from "./auth.ts";
 import { canReadConversation } from "./chat.ts";
 import { hasCliScope } from "./cli-tokens.ts";
 import { mailboxAccess } from "./mailbox.ts";
+import { workspaceItemReaders } from "./workspace-access.ts";
 
 export const workspaceSocketName = (accountId: string) =>
   accountId === ownerId ? defaultMailboxId : `workspace:${accountId}`;
@@ -129,6 +131,7 @@ export const publishWorkspaceChange = async (
   accountId?: string,
   sourceMailbox?: string,
 ) => {
+  const scoped = typeof change === "object" && "workspaceId" in change;
   const browserSessions: BrowserSocketSession[] = [];
   const runnerIds = new Set<string>();
   const clients = sockets.flatMap((socket) => {
@@ -140,6 +143,12 @@ export const publishWorkspaceChange = async (
       runnerIds.add(session.runnerTokenId);
     } else if (session?.accountId) {
       if (change === projectChatQueued) return [];
+      if (
+        scoped &&
+        session.mailboxId !== null &&
+        session.mailboxId !== defaultMailboxId
+      )
+        return [];
       if (change === inboxChanged) {
         if (accountId && session.accountId !== accountId) return [];
         if (
@@ -171,6 +180,16 @@ export const publishWorkspaceChange = async (
     activeRunnerTokens(db, runnerIds, now),
   ]);
   if (
+    scoped &&
+    change.type === "items.workspace-changed" &&
+    !(await workspaceItemReaders(db, change.workspaceId)).some(
+      (reader) =>
+        reader.accountId === accountId &&
+        reader.accessRevision === change.accessRevision,
+    )
+  )
+    return;
+  if (
     isChatChannelChange(change) &&
     (!accountId ||
       !(await canReadConversation(db, changedChatChannel(change), accountId)))
@@ -183,11 +202,18 @@ export const publishWorkspaceChange = async (
         ? runners.has(session.runnerTokenId)
         : !!session.accountId && browser.has(index));
     try {
-      if (active)
+      if (active) {
+        // Older tabs use this wakeup to rediscover their grants.
+        if (scoped && change.type === "items.access-changed")
+          socket.send(itemSourcesChanged);
         socket.send(
-          typeof change === "string" ? change : JSON.stringify(change),
+          scoped && change.type === "items.workspace-changed"
+            ? itemSourcesChanged
+            : typeof change === "string"
+              ? change
+              : JSON.stringify(change),
         );
-      else if (
+      } else if (
         !sourceMailbox ||
         !session ||
         "runnerTokenId" in session ||

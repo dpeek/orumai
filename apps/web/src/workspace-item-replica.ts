@@ -4,6 +4,7 @@ import {
   decodeItemPage,
   initialItemReplica,
   itemChecks,
+  onItemAccessCheck,
   readLegacyItemPage,
   replayItems,
   type ItemReplicaUpdate,
@@ -85,6 +86,8 @@ type Feed = {
   unwatch?: () => void;
   restoring?: boolean;
   persisted?: boolean;
+  checking?: boolean;
+  request?: AbortController;
 };
 
 const makeFeed = (
@@ -112,8 +115,11 @@ const syncWorkspaces = (
   let discoveryPending = false;
   let discovering = false;
   let expired = false;
+  let accessCheck = 0;
   const live = () => !signal.aborted && !expired && current();
   const publish = (feed: Feed, status: WorkspaceItemSync["status"]) => {
+    if (feed.checking) status = "checking-access";
+    const snapshot = feed.checking ? null : feed.snapshot;
     if (feed.source) {
       const progress =
         feed.replay?.after ??
@@ -123,13 +129,13 @@ const syncWorkspaces = (
       if (
         feed.published?.status !== status ||
         feed.published.progress !== progress ||
-        feed.published.snapshot !== feed.snapshot
+        feed.published.snapshot !== snapshot
       ) {
         feed.published = {
           source: feed.source,
           status,
           progress,
-          snapshot: feed.snapshot,
+          snapshot,
         };
         emit(feed.published);
       }
@@ -147,11 +153,19 @@ const syncWorkspaces = (
   };
   const lost = (feed: Feed) => {
     remove(feed);
+    feed.checking = false;
     feed.snapshot = null;
     feed.replay = undefined;
     if (feed.source?.initial) initial = null;
     if (feed.source) void invalidateReplicaScope(accountId, feed.source);
     publish(feed, "access-lost");
+  };
+  const hold = (feed: Feed) => {
+    if (feed.checking) return;
+    feed.checking = true;
+    feed.request?.abort();
+    feed.replay = undefined;
+    publish(feed, "checking-access");
   };
   const expire = () => {
     expired = true;
@@ -163,7 +177,12 @@ const syncWorkspaces = (
       if (running.size >= parallelPages) break;
       if (running.has(feed)) continue;
       pending.delete(feed);
-      if (feed.blocked || feed.restoring || feed.controller.signal.aborted)
+      if (
+        feed.blocked ||
+        feed.checking ||
+        feed.restoring ||
+        feed.controller.signal.aborted
+      )
         continue;
       running.add(feed);
       void read(feed).finally(() => {
@@ -173,7 +192,13 @@ const syncWorkspaces = (
     }
   };
   const read = async (feed: Feed) => {
-    const pageSignal = AbortSignal.any([signal, feed.controller.signal]);
+    const request = new AbortController();
+    feed.request = request;
+    const pageSignal = AbortSignal.any([
+      signal,
+      feed.controller.signal,
+      request.signal,
+    ]);
     const { source } = feed;
     const scope = source ? replicaScope(accountId, source) : null;
     const active = () =>
@@ -202,12 +227,11 @@ const syncWorkspaces = (
         return;
       }
       if (result === "cursor-stale") {
-        if (after === 0) throw new Error("Workspace cursor is unavailable");
+        const rewound = after === 0 && feed.rewind;
         feed.blocked = true;
         feed.rewind = true;
-        feed.replay = undefined;
-        publish(feed, "syncing");
-        discover();
+        hold(feed);
+        if (!rewound) discover();
         return;
       }
       let step: ReturnType<typeof pages.next>;
@@ -267,6 +291,8 @@ const syncWorkspaces = (
       publish(feed, "ready");
     } catch {
       if (active()) publish(feed, "unavailable");
+    } finally {
+      feed.request = undefined;
     }
   };
   let stopWatchingInitial: (() => void) | undefined;
@@ -300,6 +326,11 @@ const syncWorkspaces = (
     for (const source of sources) {
       const prior = feeds.get(source.workspaceId);
       if (prior) {
+        if (prior.checking) {
+          prior.checking = false;
+          if (prior.rewind) prior.snapshot = null;
+          publish(prior, "syncing");
+        }
         prior.blocked = false;
         pending.add(prior);
         continue;
@@ -345,6 +376,8 @@ const syncWorkspaces = (
       try {
         while (discoveryPending && live()) {
           discoveryPending = false;
+          if (globalThis.navigator?.onLine === false) return;
+          const check = accessCheck;
           try {
             const previous = await cachedItemScopes(accountId).catch(() => []);
             if (!live()) return;
@@ -369,6 +402,7 @@ const syncWorkspaces = (
               throw new Error("Could not discover item sources");
             const sources = decodeSources(await response.json());
             if (!live()) return;
+            if (check !== accessCheck) continue;
             mode = "scoped";
             remove(legacy);
             reconcile(sources);
@@ -382,7 +416,10 @@ const syncWorkspaces = (
           } catch {
             if (!live()) return;
             if (mode === "unknown") publish(legacy, "unavailable");
-            for (const feed of feeds.values()) pending.add(feed);
+            for (const feed of feeds.values()) {
+              if (feed.source?.initial) pending.add(feed);
+              else hold(feed);
+            }
             pump();
           }
         }
@@ -391,6 +428,17 @@ const syncWorkspaces = (
       }
     })();
   };
+  onItemAccessCheck(accountId, signal, (workspaceId) => {
+    accessCheck++;
+    for (const feed of feeds.values()) {
+      if (
+        !feed.source?.initial &&
+        (!workspaceId || feed.source?.workspaceId === workspaceId)
+      )
+        hold(feed);
+    }
+    discover();
+  });
   if (initial?.source) {
     const source = initial.source;
     stopWatchingInitial = onScopeRevoked(

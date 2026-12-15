@@ -151,6 +151,7 @@ import {
   sameItemSource,
 } from "./item-sync-contract.ts";
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
+import { readableSource } from "./workspace-search-sources.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -1486,10 +1487,24 @@ const startCreation = (
   };
 };
 
+const writableCreationWorkspace = (model: Model, workspaceId: string) => {
+  if (!model.search.sources) return true;
+  const source = model.search.sources.find(
+    (source) => source.workspaceId === workspaceId,
+  );
+  return (
+    source &&
+    source.writable !== false &&
+    readableSource(source, model.search.workspaceSync[workspaceId])
+  );
+};
+
 const saveCreation = (model: Model): Update.Return<Model, Message> => {
   const draft = model.creationDraft;
   const destination = CreationDraft.binding(draft);
   if (!draft || !destination || model.pending) return { model };
+  if (!writableCreationWorkspace(model, destination.workspaceId))
+    return { model };
   const next = {
     ...model,
     creationDraft: { ...draft, notice: null, locked: true },
@@ -1582,6 +1597,36 @@ const finishScopedCreation = (
 const isScopedCreation = (model: Model) =>
   model.creationDraft &&
   CreationDraft.selected(model.creationDraft)?.initial === false;
+
+const withoutCreationWorkspace = (model: Model, workspaceId: string): Model => {
+  const draft = model.creationDraft;
+  if (!draft) return model;
+  const creationDraft = CreationDraft.withoutWorkspace(draft, workspaceId);
+  const affected = creationDraft.id !== draft.id;
+  return {
+    ...model,
+    creationDraft,
+    tasks:
+      affected &&
+      draft.kind === "task" &&
+      model.tasks.request?.operation._tag === "Create"
+        ? { ...model.tasks, request: null }
+        : model.tasks,
+    files:
+      affected &&
+      (draft.kind === "document" || draft.kind === "upload") &&
+      (model.files.request?.operation._tag === "CreateDocument" ||
+        model.files.request?.operation._tag === "Upload")
+        ? { ...model.files, request: null }
+        : model.files,
+    links:
+      affected &&
+      draft.kind === "link" &&
+      model.links.request?.kind === "create"
+        ? { ...model.links, request: null }
+        : model.links,
+  };
+};
 
 const pickCreationOption = (
   model: Model,
@@ -2445,12 +2490,28 @@ const loadPage = (
   }
   if (model.itemRoute) return { model };
   if (model.scopedItem) {
+    const source = model.search.sources?.find(
+      ({ workspaceId }) => workspaceId === model.scopedItem?.workspaceId,
+    );
+    if (
+      !source ||
+      !readableSource(source, model.search.workspaceSync[source.workspaceId])
+    ) {
+      const waiting = WorkspaceItem.waiting(
+        model.account.id,
+        model.scopedItem,
+        source,
+      );
+      const workspaceItem =
+        !model.search.sources || source
+          ? WorkspaceItem.checkingAccess(waiting)
+          : WorkspaceItem.unavailable(waiting);
+      return { model: { ...model, workspaceItem } };
+    }
     const opened = WorkspaceItem.open(
       model.account.id,
       model.scopedItem,
-      model.search.sources?.find(
-        ({ workspaceId }) => workspaceId === model.scopedItem?.workspaceId,
-      ),
+      source,
     );
     return {
       model: { ...model, workspaceItem: opened.model },
@@ -3658,7 +3719,7 @@ const update = (
           change.sources,
           searchActive,
         );
-        const next = change.sources.some(({ initial }) => initial)
+        let next = change.sources.some(({ initial }) => initial)
           ? { ...model, search: search.model }
           : {
               ...model,
@@ -3684,6 +3745,16 @@ const update = (
               activeView: model.savedRoute?.personal ? model.activeView : null,
               related: null,
             };
+        for (const previous of model.search.sources ?? []) {
+          if (
+            previous.writable !== false &&
+            !change.sources.some(
+              (source) =>
+                sameItemSource(previous, source) && source.writable !== false,
+            )
+          )
+            next = withoutCreationWorkspace(next, previous.workspaceId);
+        }
         if (next.workspaceItem) {
           const item = next.workspaceItem;
           const source = change.sources.find(
@@ -3707,7 +3778,7 @@ const update = (
           change,
           searchActive,
         );
-        const next = { ...model, search: search.model };
+        let next = { ...model, search: search.model };
         const commands =
           search.commands?.map((command) =>
             Command.mapMessage(command, toSearchMessage),
@@ -3737,6 +3808,8 @@ const update = (
           next.itemSyncFailed = true;
           if (!next.savedRoute?.personal) next.activeView = null;
         }
+        if (change.status === "access-lost")
+          next = withoutCreationWorkspace(next, workspaceId);
         const detail = next.workspaceItem;
         if (detail?.item.workspaceId !== workspaceId)
           return { model: next, commands };
@@ -3744,8 +3817,13 @@ const update = (
           next.workspaceItem = WorkspaceItem.unavailable(detail);
           return { model: next, commands };
         }
+        if (change.status === "checking-access") {
+          next.workspaceItem = WorkspaceItem.checkingAccess(detail);
+          return { model: next, commands };
+        }
         if (
           !sameItemSource(detail.source, change.source) ||
+          previous?.status === "checking-access" ||
           (change.status === "ready" &&
             !detail.request &&
             change.snapshot !== previous?.snapshot)
@@ -3927,7 +4005,21 @@ const update = (
       if (model.creationDraft?.id !== id) return { model };
       const creationDraft = CreationDraft.loaded(
         model.creationDraft,
-        workspaces,
+        model.search.sources && workspaces
+          ? workspaces.filter((workspace) =>
+              model.search.sources?.some(
+                (source) =>
+                  source.workspaceId === workspace.id &&
+                  source.writable !== false &&
+                  (workspace.accessRevision === undefined ||
+                    source.accessRevision === workspace.accessRevision) &&
+                  readableSource(
+                    source,
+                    model.search.workspaceSync[source.workspaceId],
+                  ),
+              ),
+            )
+          : workspaces,
       );
       const destination = CreationDraft.binding(creationDraft);
       const task = model.tasks.creation;
@@ -4953,7 +5045,10 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   h,
                 );
               const draft = model.creationDraft;
-              const blocked = !CreationDraft.binding(draft);
+              const destination = CreationDraft.binding(draft);
+              const blocked =
+                !destination ||
+                !writableCreationWorkspace(model, destination.workspaceId);
               const busy = Boolean(
                 model.tasks.request ||
                 model.files.request ||
@@ -5039,6 +5134,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                           [
                             "File",
                             h.input([
+                              h.Key(draft?.id ?? "upload"),
                               h.Id(Files.createUploadInputId),
                               h.Type("file"),
                               h.Disabled(blocked || busy),

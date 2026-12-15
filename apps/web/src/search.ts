@@ -69,6 +69,7 @@ import {
 import {
   loadSearchFallbacks,
   mergeWorkspaceResults,
+  readableSource,
   SearchFallback,
   workspaceQuery,
 } from "./workspace-search-sources.ts";
@@ -558,10 +559,10 @@ const requestResults = (
   const request = (
     query
       ? query.fallbacks.length
-      : model.filters.workspaceIds !== undefined ||
-        (!restoringTags(model) &&
-          requested(model.filters) &&
-          remoteKinds(model).length)
+      : model.filters.workspaceIds === undefined &&
+        !restoringTags(model) &&
+        requested(model.filters) &&
+        remoteKinds(model).length
   )
     ? crypto.randomUUID()
     : null;
@@ -703,7 +704,17 @@ const requestChoices = (
     sort: "title",
   };
   const local = queryFor(model, filters, false);
-  if (local && !local.fallbacks.length)
+  if (!local)
+    return {
+      model: {
+        ...model,
+        choicePicker: picker,
+        choiceQuery: query,
+        choiceRequest: null,
+        choices: [],
+      },
+    };
+  if (!local.fallbacks.length)
     return {
       model: {
         ...model,
@@ -729,12 +740,8 @@ const requestChoices = (
         request,
         accountId: model.accountId,
         filters,
-        ...(local
-          ? {
-              fallbacks: local.fallbacks,
-              local: local.local.flatMap(({ rows }) => rows),
-            }
-          : {}),
+        fallbacks: local.fallbacks,
+        local: local.local.flatMap(({ rows }) => rows),
       }),
     ],
   };
@@ -812,19 +819,49 @@ export const receiveWorkspaceSources = (
         ?.name ??
       (source.initial ? "Personal" : source.workspaceId),
   }));
+  const changed = new Set(
+    (model.sources ?? [])
+      .filter(
+        (previous) =>
+          !sources.some((source) => sameItemSource(previous, source)),
+      )
+      .map(({ workspaceId }) => workspaceId),
+  );
   return refreshWorkspaceQuery(
     model,
     {
       ...model,
       sources,
       workspaceCatalog,
-      serverResponse: null,
+      serverResponse: model.sources
+        ? withoutWorkspaceResults(model, changed)
+        : null,
       request: null,
       choiceRequest: null,
-      choices: null,
+      choices:
+        model.choices?.filter(
+          (row) => !row.workspaceId || !changed.has(row.workspaceId),
+        ) ?? null,
     },
     active,
     true,
+  );
+};
+
+const withoutWorkspaceResults = (model: Model, ids: ReadonlySet<string>) => {
+  const response = model.serverResponse;
+  return (
+    response && {
+      ...response,
+      results: response.results.filter(
+        (row) => row.kind === "mail" || !ids.has(row.workspaceId ?? ""),
+      ),
+      ...(response.groups && {
+        groups: response.groups.filter(
+          ({ workspaceId }) => workspaceId === null || !ids.has(workspaceId),
+        ),
+      }),
+    }
   );
 };
 
@@ -839,35 +876,32 @@ export const receiveWorkspaceSync = (
     ...model,
     workspaceSync: { ...model.workspaceSync, [workspaceId]: sync },
   };
-  if (sync.status === "access-lost") {
-    const { results, groups } = model.serverResponse ?? {};
+  if (sync.status === "access-lost" || sync.status === "checking-access") {
+    const pruned = {
+      ...next,
+      serverResponse: withoutWorkspaceResults(model, new Set([workspaceId])),
+      request: null,
+      choiceRequest: null,
+      choices:
+        model.choices?.filter((row) => row.workspaceId !== workspaceId) ?? null,
+    };
+    const response = responseFor(pruned);
     return refreshWorkspaceQuery(
       model,
-      {
-        ...next,
-        serverResponse: model.serverResponse && {
-          ...model.serverResponse,
-          results:
-            results?.filter(
-              (row) => row.kind === "mail" || row.workspaceId !== workspaceId,
-            ) ?? [],
-          ...(groups
-            ? {
-                groups: groups.filter(
-                  (group) => group.workspaceId !== workspaceId,
-                ),
-              }
-            : {}),
-        },
-        choiceRequest: null,
-        choices:
-          model.choices?.filter((row) => row.workspaceId !== workspaceId) ??
-          null,
-      },
+      response?.total !== undefined && model.offset >= response.total
+        ? {
+            ...pruned,
+            offset:
+              Math.max(0, Math.ceil(response.total / searchLimit) - 1) *
+              searchLimit,
+          }
+        : pruned,
       active,
+      true,
     );
   }
-  return previous?.snapshot === sync.snapshot
+  return previous?.snapshot === sync.snapshot &&
+    previous.status !== "checking-access"
     ? { model: next }
     : refreshWorkspaceQuery(model, next, active);
 };
@@ -1544,6 +1578,10 @@ const workspaceFilter = <ParentMessage>(
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
+  const available = model.workspaceCatalog.filter(({ id }) => {
+    const source = model.sources?.find(({ workspaceId }) => workspaceId === id);
+    return source && readableSource(source, model.workspaceSync[id]);
+  });
   const selected = model.filters.workspaceIds ?? [];
   const label = selected.length
     ? `Workspace: ${selected.length} selected`
@@ -1557,12 +1595,12 @@ const workspaceFilter = <ParentMessage>(
       triggerIconPaths: [],
       searchLabel: "Search workspaces",
       open: model.workspacePickerOpen,
-      disabled: !model.workspaceCatalog.length,
+      disabled: !available.length && !selected.length,
       selected,
       emptyMessage: "No matching workspaces.",
       feedback: null,
       items: [
-        ...model.workspaceCatalog
+        ...available
           .filter(({ name }) =>
             name
               .toLocaleLowerCase()
@@ -1572,7 +1610,7 @@ const workspaceFilter = <ParentMessage>(
             value: source.id,
             label: source.initial
               ? `${source.name} (personal)`
-              : workspaceSourceLabel(source, model.workspaceCatalog),
+              : workspaceSourceLabel(source, available),
           })),
         ...(selected.length
           ? [

@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   creationAudienceHeader,
+  creationAccessHeader,
   creationDestinationsApi,
   creationProjectHeader,
   creationProblems,
@@ -11,7 +12,6 @@ import {
   resolveDestination,
 } from "../creation-destination.ts";
 import {
-  itemSourcesChanged,
   type ItemChange,
   type NotifyItemChange,
 } from "../workspace-change-contract.ts";
@@ -21,7 +21,7 @@ import { validItemId } from "./items-store.ts";
 import { jsonError, privateHeaders } from "./api-response.ts";
 import {
   activeWorkspaceActor,
-  otherItemReaders,
+  notifyWorkspaceItems,
   requestedItemAccess,
   requireWorkspaceActor,
   type WorkspaceActor,
@@ -220,9 +220,11 @@ export const requestCreation = (
     );
     if (
       !("error" in result) &&
-      access !== undefined &&
-      (access?.workspaceId !== result.workspaceId ||
-        access.accessRevision !== result.accessRevision)
+      ((access !== undefined &&
+        (access?.workspaceId !== result.workspaceId ||
+          access.accessRevision !== result.accessRevision)) ||
+        (request.headers[creationAccessHeader] !== undefined &&
+          request.headers[creationAccessHeader] !== result.accessRevision))
     )
       return { error: creationProblems.changed };
     return result;
@@ -259,7 +261,7 @@ export const creationRoutes = (db: D1Database) =>
           Map.groupBy(entries, ({ workspaceId }) => workspaceId);
         const projectIndex = byWorkspace(projects.results);
         const tagIndex = byWorkspace(tags.results);
-        return workspaces.map(({ accessRevision: _, ...row }) => ({
+        return workspaces.map((row) => ({
           ...row,
           projects: projectIndex.get(row.id) ?? [],
           tags: tagIndex.get(row.id) ?? [],
@@ -282,13 +284,9 @@ export const notifyCreation = async (
   notify: NotifyItemChange,
   change: ItemChange,
 ) => {
-  notify(scope.accountId, scope.initial ? change : itemSourcesChanged);
-  if (!scope.initial) {
-    const readers = await otherItemReaders(
-      db,
-      scope.workspaceId,
-      scope.accountId,
-    ).catch(() => []);
-    for (const reader of readers) notify(reader, itemSourcesChanged);
-  }
+  if (scope.initial) notify(scope.accountId, change);
+  else
+    await notifyWorkspaceItems(db, scope.workspaceId, notify).catch(() =>
+      console.warn("Could not notify workspace item readers"),
+    );
 };

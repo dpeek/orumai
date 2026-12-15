@@ -11,6 +11,7 @@ export const workspaceMembershipPaths = <Base extends `/${string}`>(
     invitations: (id: string) => `${detail(id)}/invitations` as const,
     accept: (id: string) => `${base}/invitations/${id}/accept` as const,
     members,
+    leave: (id: string) => `${detail(id)}/leave` as const,
     member: (id: string, accountId: string) =>
       `${members(id)}/${accountId}` as const,
   };
@@ -24,6 +25,7 @@ export const {
   accept: acceptWorkspaceInvitationApi,
   members: workspaceMembersApi,
   member: workspaceMemberApi,
+  leave: leaveWorkspaceApi,
 } = workspaceMembershipPaths(workspacesApi);
 
 export const WorkspaceId = Schema.String.check(Schema.isUUID(4));

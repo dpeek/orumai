@@ -21,7 +21,8 @@ import {
 } from "./item-relations-contract.ts";
 import { projectsChanged } from "./task-projects-contract.ts";
 import { viewsChanged } from "./saved-views-contract.ts";
-import { refreshItems } from "./item-replica.ts";
+import { recheckItemAccess, refreshItems } from "./item-replica.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 import {
   latestTaskDeploymentPath,
   TaskDeployment,
@@ -55,6 +56,14 @@ const decodeDeployment = Schema.decodeUnknownSync(
 );
 const decodeLeaseChange = Schema.decodeUnknownOption(
   Schema.fromJsonString(TaskRunLeaseChanged),
+);
+const decodeAccessChange = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("items.access-changed"),
+      workspaceId: WorkspaceId,
+    }),
+  ),
 );
 
 const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
@@ -233,6 +242,14 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   return;
                 }
                 if (typeof data === "string" && data.startsWith("{")) {
+                  const accessChange = decodeAccessChange(data);
+                  if (accessChange._tag === "Some") {
+                    recheckItemAccess(
+                      accountId,
+                      accessChange.value.workspaceId,
+                    );
+                    return;
+                  }
                   const leaseChange = decodeLeaseChange(data);
                   if (leaseChange._tag === "Some")
                     changed({ taskRunLeases: [leaseChange.value.lease] });
@@ -249,6 +266,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
               };
               socket.onclose = (event) => {
                 if (stopped) return;
+                if (watchWorkspace) recheckItemAccess(accountId);
                 if (event.code === 1008) refresh();
                 retry = window.setTimeout(open, delay);
                 delay = Math.min(delay * 2, 30_000);

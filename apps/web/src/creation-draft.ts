@@ -76,11 +76,36 @@ export const binding = (draft: Draft | null) => {
         workspaceId: workspace.id,
         audience: workspace.audience,
         initial: workspace.initial,
+        ...(workspace.accessRevision
+          ? { accessRevision: workspace.accessRevision }
+          : {}),
         ...(draft.kind !== "task" && draft.projectId
           ? { projectId: draft.projectId }
           : {}),
       }
     : undefined;
+};
+
+export const withoutWorkspace = (draft: Draft, workspaceId: string): Draft => {
+  const affected =
+    draft.workspaceId === workspaceId ||
+    draft.parent?.workspaceId === workspaceId ||
+    draft.projectWorkspace === workspaceId ||
+    (draft.filter.length === 1 && draft.filter[0] === workspaceId);
+  const workspaces =
+    draft.workspaces?.filter(({ id }) => id !== workspaceId) ?? null;
+  return affected
+    ? {
+        ...draft,
+        id: crypto.randomUUID(),
+        workspaces,
+        workspaceId,
+        loading: false,
+        tagIds: [],
+        uploadId: null,
+        error: creationProblems.unavailable,
+      }
+    : { ...draft, workspaces };
 };
 
 export const loaded = (

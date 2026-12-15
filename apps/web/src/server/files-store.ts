@@ -16,6 +16,10 @@ import {
 import { type Tag, tagNameKey } from "../items-contract.ts";
 import { markdownImageIds } from "../markdown-images.ts";
 import { accountSoup, workspaceSoup, type SoupTables } from "./soup-scope.ts";
+import {
+  readableWorkspaceIndexes,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
 import { putWorkspaceFileObject } from "./account-object-writes.ts";
 import {
   contentCreationGuard,
@@ -99,6 +103,30 @@ const fileStatement = (
   db
     .prepare(`${fileProjection} AND i.id = ?3`)
     .bind(scope.workspaceId, scope.accountId, id);
+
+export const scopedFileDownload = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  workspaceId: string,
+  id: string,
+  accessRevision?: string,
+) => {
+  const scope = readableWorkspaceIndexes(actor, accessRevision);
+  return db
+    .prepare(
+      `WITH readable AS (${scope.sql})
+     SELECT ${fileColumns}, w.accessRevision
+     FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
+     JOIN workspace_files f ON f.workspace_id = w.id AND f.item_id = i.id
+     WHERE w.id = ? AND i.id = ? AND i.kind = 'file'`,
+    )
+    .bind(...scope.bindings, workspaceId, id)
+    .first<
+      Pick<FileRow, "name" | "uploadKey" | "bodyKey"> & {
+        accessRevision: string;
+      }
+    >();
+};
 
 const decodeFile = ({
   tagIds,

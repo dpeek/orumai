@@ -99,4 +99,32 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
     ),
   ).toEqual(["Private record"]);
   expect(indexes[first.workspaceId]?.progress).toBe(7);
+
+  for (const scope of [
+    { workspaceIds: [first.workspaceId, second.workspaceId] },
+    { workspaceTags: [{ workspaceId: second.workspaceId, id }] },
+    { workspaceRelated: { workspaceId: second.workspaceId, id } },
+  ]) {
+    const inaccessible = workspaceQuery(
+      [],
+      sources,
+      {
+        ...indexes,
+        [second.workspaceId]: {
+          ...indexes[second.workspaceId]!,
+          status: "checking-access",
+        },
+      },
+      { ...filters, ...scope },
+      true,
+    );
+    expect(
+      mergeWorkspaceResults(inaccessible, remote, 0, "title"),
+    ).toMatchObject({
+      results: [],
+      groups: [],
+      total: 0,
+      unavailable: true,
+    });
+  }
 });
