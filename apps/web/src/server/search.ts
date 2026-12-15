@@ -18,6 +18,7 @@ import {
 } from "../search-contract.ts";
 import { privateHeaders } from "./api-response.ts";
 import { visibleItem } from "./items-store.ts";
+import { initialSoup } from "./soup-scope.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
 
@@ -32,7 +33,8 @@ const searchItems = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
+      `WITH ${initialSoup("items", "item_tags", "item_relations")}
+       SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
        FROM items i
        WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visibleItem}
          AND NOT EXISTS (

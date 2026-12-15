@@ -44,13 +44,20 @@ const projectChild = (table: string): InventoryEntry => ({
 });
 const retained = (entry: InventoryEntry) => ({ ...entry, retained: true });
 
+const mailboxEndpoint = (endpoint: string) => `EXISTS (
+  SELECT 1 FROM items i WHERE i.account_id=s.account_id AND i.kind='mail-conversation'
+    AND i.id IN (${endpoint})
+)`;
+const mailTag = mailboxEndpoint("s.item_id");
+const mailRelation = mailboxEndpoint("s.first_id, s.second_id");
+
 const inventory = {
   items: account("items", "s.kind <> 'mail-conversation'"),
   saved_views: account("saved_views"),
   task_views: account("task_views"),
   tags: account("tags"),
-  item_tags: account("item_tags"),
-  item_relations: account("item_relations"),
+  item_tags: account("item_tags", `NOT ${mailTag}`),
+  item_relations: account("item_relations", `NOT ${mailRelation}`),
   item_edges: account("item_edges"),
   item_changes: account("item_changes"),
   tasks: account("tasks"),
@@ -70,6 +77,8 @@ const inventory = {
   project_chat_images: projectChild("project_chat_images"),
   object_keys: { from: `(${objectKeys}) s`, owner: "s.account_id" },
   mail_items: retained(account("items", "s.kind = 'mail-conversation'")),
+  mail_item_tags: retained(account("item_tags", mailTag)),
+  mail_item_relations: retained(account("item_relations", mailRelation)),
   mail_conversations: retained(account("mail_conversations")),
   teams: retained({ from: "teams s", owner: "s.owner_id" }),
   team_memberships: retained(account("team_memberships")),
@@ -92,15 +101,29 @@ const inventory = {
   ),
 } satisfies Record<string, InventoryEntry>;
 
-const relatedTables = [
+const workspaceTables = new Map([
+  ["items", "workspace_items"],
+  ["tags", "workspace_tags"],
+  ["item_tags", "workspace_item_tags"],
+  ["item_relations", "workspace_item_relations"],
+  ["item_edges", "workspace_item_edges"],
+  ["item_changes", "workspace_item_changes"],
+]);
+
+const sourceTables = [
   ...Object.keys(inventory).filter(
-    (name) => name !== "object_keys" && name !== "mail_items",
+    (name) =>
+      ![
+        "object_keys",
+        "mail_items",
+        "mail_item_tags",
+        "mail_item_relations",
+      ].includes(name),
   ),
   "accounts",
   "account_initial_workspaces",
   "workspace_items",
 ];
-const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
 
 type Fingerprint = { count: number; digest: string };
 type Fingerprints = Record<string, Fingerprint>;
@@ -173,6 +196,39 @@ function fingerprints(
 export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   if (key.length !== 32) throw new Error("Expected a 32-byte audit key.");
   const issues = db.query<Record<string, number>, []>(checksSql).get()!;
+  const migrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_item_changes'",
+      )
+      .get() !== null;
+  const relatedTables = [
+    ...new Set([
+      ...sourceTables,
+      ...(migrated ? [...workspaceTables.values()] : []),
+    ]),
+  ];
+  const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
+  const dependentTables = [...relatedTables, "workspace_item_publications"];
+  const schemaNames = dependentTables.map((name) => `'${name}'`).join(",");
+  const inheritedRows = new Map<string, number>();
+  if (migrated) {
+    issues.populatedWorkspaceItems = 0;
+    for (const table of workspaceTables.values()) {
+      const rows = db.query<{ workspace_id: string; total: number }, []>(
+        `SELECT workspace_id, count(*) AS total FROM ${table} s
+         WHERE NOT EXISTS (SELECT 1 FROM account_initial_workspaces m WHERE m.workspace_id=s.workspace_id)
+         GROUP BY workspace_id`,
+      );
+      for (const { workspace_id, total } of rows.iterate()) {
+        inheritedRows.set(
+          workspace_id,
+          (inheritedRows.get(workspace_id) ?? 0) + total,
+        );
+        issues.populatedWorkspaceItems += total;
+      }
+    }
+  }
   issues.invalidMappings! += count(
     db,
     `SELECT count(*) FROM account_initial_workspaces
@@ -201,7 +257,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     `SELECT count(*) FROM sqlite_schema t
       JOIN pragma_foreign_key_list(t.name) f
       WHERE t.type='table' AND f."table" IN (
-        'items','tasks','files','task_projects','tags','file_objects','workspace_items'
+        'items','tasks','files','task_projects','tags','file_objects','workspace_items','workspace_tags'
       ) AND t.name NOT IN (${tableNames})`,
   );
   issues.missingMappingsForRows = 0;
@@ -248,7 +304,15 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
       if (owner === null || !scopes.has(owner))
         issues.missingMappingsForRows += digest.count;
     if (!canProject) continue;
-    const projected = fingerprints(db, name, entry, key, true);
+    const destination = migrated ? workspaceTables.get(name) : undefined;
+    const projected = destination
+      ? fingerprints(
+          db,
+          name,
+          { from: destination + " s", owner: "s.workspace_id" },
+          key,
+        )
+      : fingerprints(db, name, entry, key, true);
     const empty = { count: 0, digest: mac(key, name).digest("hex") };
     for (const [owner, { workspaceId, report: scope }] of scopes) {
       const before = source.get(owner) ?? empty;
@@ -266,13 +330,16 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
       )`,
     )
     .all()
-    .map(({ id }) => fingerprint("workspace", id))
-    .sort();
+    .map(({ id }) => ({
+      workspace: fingerprint("workspace", id),
+      inheritedRows: inheritedRows.get(id) ?? 0,
+    }))
+    .sort((a, b) => a.workspace.localeCompare(b.workspace));
   const schema = mac(key, "schema");
   for (const row of db
     .query(
       `SELECT type, name, tbl_name, sql FROM sqlite_schema
-       WHERE tbl_name IN (${tableNames})
+       WHERE tbl_name IN (${schemaNames})
        ORDER BY type, name`,
     )
     .iterate())
@@ -296,10 +363,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     initialWorkspaces: [...scopes.values()]
       .map(({ report }) => report)
       .sort((a, b) => a.account.localeCompare(b.account)),
-    unassignedWorkspaces: otherWorkspaces.map((workspace) => ({
-      workspace,
-      inheritedRows: 0,
-    })),
+    unassignedWorkspaces: otherWorkspaces,
     retainedAccountData: Object.fromEntries(
       [...retainedScopes].sort(([a], [b]) => a.localeCompare(b)),
     ),

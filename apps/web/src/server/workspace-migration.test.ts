@@ -120,13 +120,21 @@ it("upgrades the roster in place, keeps each Soup private, and accepts previous 
     "team_memberships",
     "chat_channels",
   ]);
-  const readSoups = () =>
-    Promise.all(accountIds.map((id) => readItemPage(env.DB, id, 0)));
-  const beforeFeeds = await readSoups();
 
   await fixture.applyRemainingMigrations();
   expect(readRows(soupTables)).toEqual(beforeSoup);
-  expect(await readSoups()).toEqual(beforeFeeds);
+  for (const account of accountIds) {
+    const feed = await readItemPage(env.DB, account, 0);
+    expect(feed.changes).toHaveLength(2);
+    expect(feed.changes).toContainEqual(
+      expect.objectContaining({
+        value: expect.objectContaining({
+          kind: "link",
+          title: `https://example.net/${account}`,
+        }),
+      }),
+    );
+  }
   expect(
     db
       .query("SELECT * FROM teams WHERE id IN (?, ?) ORDER BY id")
@@ -151,7 +159,11 @@ it("upgrades the roster in place, keeps each Soup private, and accepts previous 
   expect(
     initial.some(({ account_id }) => account_id === invite.accountId),
   ).toBe(false);
-  expect(db.query("SELECT * FROM workspace_items").all()).toEqual([]);
+  expect(
+    db
+      .query("SELECT * FROM workspace_items WHERE workspace_id IN (?, ?)")
+      .all(first!, second!),
+  ).toEqual([]);
   expect(
     db
       .query(

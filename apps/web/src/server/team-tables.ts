@@ -58,19 +58,3 @@ export const accountInitialWorkspaces = sqliteTable(
       '-' || hex(randomblob(6))))`),
   },
 );
-
-export const workspaceItems = sqliteTable(
-  "workspace_items",
-  {
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "restrict" }),
-    id: text().notNull(),
-    kind: text().notNull(),
-    title: text().notNull(),
-    revision: text().notNull(),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
-);

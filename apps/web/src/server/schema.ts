@@ -87,6 +87,12 @@ export {
   itemTags,
   savedViews,
   tags,
+  workspaceItems,
+  workspaceItemChanges,
+  workspaceItemEdges,
+  workspaceItemRelations,
+  workspaceItemTags,
+  workspaceTags,
 } from "./item-tables.ts";
 export {
   deletedTaskAttachments,
@@ -101,7 +107,6 @@ export {
 export { fileChanges, fileObjects, files } from "./file-tables.ts";
 export {
   accountInitialWorkspaces,
-  workspaceItems,
   workspaceMemberships,
   workspaces,
 } from "./team-tables.ts";

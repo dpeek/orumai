@@ -83,7 +83,7 @@ it("fails closed on broken reads and reports incomplete projections separately",
     });
     sqlite.exec("ROLLBACK TO orphan; RELEASE orphan");
   }
-  sqlite.exec("DROP TABLE item_changes");
+  sqlite.exec("DROP TABLE workspace_item_changes");
   expect(
     Object.values(await probeItemFeed(db, "owner")).every((flag) => !flag),
   ).toBe(true);

@@ -36,6 +36,7 @@ import {
 } from "./items-store.ts";
 import { latestRunExpression } from "./tasks-store.ts";
 import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
+import { initialSoup } from "./soup-scope.ts";
 
 const tagsComplete = `NOT EXISTS (
   SELECT 1 FROM tags t
@@ -418,7 +419,7 @@ export const readItemPage = async (
   // was an excluded item, fall back without exposing its ID.
   const { results } = await db
     .prepare(
-      `WITH pending AS (
+      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges")}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
            AND ${legacyTags ? legacyCursorCondition : itemCursorCondition}
          ORDER BY version LIMIT ?3

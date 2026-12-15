@@ -7,6 +7,13 @@ import {
   TagName,
   type Tag,
 } from "../items-contract.ts";
+import {
+  accountSoup,
+  initialSoup,
+  soupWriteScope,
+  type SoupScope,
+  type SoupTables,
+} from "./soup-scope.ts";
 
 // Scope items i to the reader's account before applying this predicate.
 // Mail requires mailbox grants, and deleted task views can still be undone.
@@ -43,9 +50,9 @@ export const tagCatalog = (db: D1Database, account: string) =>
 
 // Read the tag's own key after its triggers, in the same batch as the
 // write. A concurrent rename must not advance another client's receipt.
-const tagItemVersion = (id: "tags.id" | "?2") => `(
-  SELECT version FROM item_changes
-  WHERE account_id = ?1 AND resource = 'item' AND id = ${id} AND second_id = ''
+const tagItemVersion = ({ prefix, column }: SoupTables, id: string) => `(
+  SELECT version FROM ${prefix}item_changes
+  WHERE ${column} = ?1 AND resource = 'item' AND id = ${id} AND second_id = ''
 ) AS itemVersion`;
 type TagReceipt = { itemVersion: number | null };
 
@@ -103,28 +110,35 @@ const recordTagChange = (db: D1Database, account: string) => [
 
 export const listTags = async (
   db: D1Database,
-  account: string,
+  collection: SoupScope,
   query: string,
   limit: number,
   offset: number,
 ) => {
+  const { prefix, column, id } = await soupWriteScope(db, collection);
+  const withSoup = column === "account_id" ? `WITH ${initialSoup("tags")}` : "";
   const { results } = await db
     .prepare(
-      `${tagProjection} AND instr(name_key, ?2) > 0 ORDER BY name_key LIMIT ?3 OFFSET ?4`,
+      `${withSoup} SELECT id, name FROM ${prefix}tags
+       WHERE ${column} = ?1 AND instr(name_key, ?2) > 0 ORDER BY name_key LIMIT ?3 OFFSET ?4`,
     )
-    .bind(account, tagNameKey(query), limit, offset)
+    .bind(id, tagNameKey(query), limit, offset)
     .all<Tag>();
   return results;
 };
 
-export const tagsAreAvailable = (idsParameter: string) => `NOT EXISTS (
+export const tagsAreAvailable = (
+  idsParameter: string,
+  { prefix, column }: SoupTables = accountSoup,
+) => `NOT EXISTS (
   SELECT 1 FROM json_each(${idsParameter}) AS requested
-  WHERE NOT EXISTS (SELECT 1 FROM tags WHERE account_id = ?1 AND id = requested.value)
+  WHERE NOT EXISTS (SELECT 1 FROM ${prefix}tags WHERE ${column} = ?1 AND id = requested.value)
 )`;
 // Subsequent statements can write only if this batch claimed the item's revision.
-export const claimed = `EXISTS (
-  SELECT 1 FROM items WHERE account_id = ?1 AND id = ?2 AND revision = ?3
+export const claimedIn = ({ prefix, column }: SoupTables) => `EXISTS (
+  SELECT 1 FROM ${prefix}items WHERE ${column} = ?1 AND id = ?2 AND revision = ?3
 )`;
+export const claimed = claimedIn(accountSoup);
 export const insertTags = (
   db: D1Database,
   account: string,
@@ -151,37 +165,80 @@ export const deleteTags = (
     )
     .bind(account, id, revision);
 
+// Replace memberships as a set. Validate every target in the same batch as
+// the writes and keep the cursor steady when an identical request is retried.
+export const setWorkspaceItemTags = async (
+  db: D1Database,
+  workspaceId: string,
+  id: string,
+  revision: string,
+  tagIds: readonly string[],
+) => {
+  const scope = await soupWriteScope(db, { workspaceId });
+  const { prefix, column } = scope;
+  const guard = `${claimedIn(scope)} AND ${tagsAreAvailable("?4", scope)}`;
+  const tagsJson = JSON.stringify(tagIds);
+  const bind = (sql: string) =>
+    db.prepare(sql).bind(scope.id, id, revision, tagsJson);
+  const [valid] = await db.batch([
+    bind(`SELECT 1 WHERE ${guard}`),
+    ...(column === "account_id"
+      ? [
+          incrementItemVersion(
+            db,
+            "task",
+            `${guard} AND (
+        EXISTS (SELECT tag_id FROM item_tags WHERE account_id = ?1 AND item_id = ?2
+          EXCEPT SELECT value FROM json_each(?4))
+        OR EXISTS (SELECT value FROM json_each(?4)
+          EXCEPT SELECT tag_id FROM item_tags WHERE account_id = ?1 AND item_id = ?2)
+      )`,
+          ).bind(scope.id, id, revision, tagsJson),
+          incrementItemVersion(db, "file", "changes() = 1").bind(scope.id),
+        ]
+      : []),
+    bind(`DELETE FROM ${prefix}item_tags WHERE ${column} = ?1 AND item_id = ?2
+      AND tag_id NOT IN (SELECT value FROM json_each(?4)) AND ${guard}`),
+    bind(`INSERT INTO ${prefix}item_tags (${column}, item_id, tag_id)
+      SELECT ?1, ?2, value FROM json_each(?4) WHERE ${guard}
+      ON CONFLICT DO NOTHING`),
+  ]);
+  return Boolean(valid!.results.length);
+};
+
 export const createTag = async (
   db: D1Database,
-  account: string,
+  collection: SoupScope,
   input: string,
 ) => {
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return null;
+  const scope = await soupWriteScope(db, collection);
+  const { id, prefix, column } = scope;
   const nameKey = tagNameKey(name);
-  const [inserted, , , result] = await db.batch<
+  const accountCounters = column === "account_id";
+  const insert = db
+    .prepare(
+      `INSERT INTO ${prefix}tags (${column}, id, name, name_key) VALUES (?, ?, ?, ?)
+     ON CONFLICT (${column}, name_key) DO NOTHING`,
+    )
+    .bind(id, crypto.randomUUID(), name, nameKey);
+  const read = db
+    .prepare(
+      `SELECT id, name, ${tagItemVersion(scope, `${prefix}tags.id`)},
+      ${accountCounters ? `coalesce((SELECT version FROM file_changes WHERE account_id = ?1), 0)` : "0"} AS filesVersion,
+      ${accountCounters ? `coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0)` : "0"} AS version
+     FROM ${prefix}tags WHERE ${column} = ?1 AND name_key = ?2`,
+    )
+    .bind(id, nameKey);
+  const results = await db.batch<
     Tag & TagReceipt & { version: number; filesVersion: number }
-  >([
-    db
-      .prepare(
-        `INSERT INTO tags (account_id, id, name, name_key) VALUES (?, ?, ?, ?)
-         ON CONFLICT (account_id, name_key) DO NOTHING`,
-      )
-      .bind(account, crypto.randomUUID(), name, nameKey),
-    ...recordTagChange(db, account),
-    db
-      .prepare(
-        `SELECT id, name, ${tagItemVersion("tags.id")},
-          coalesce((SELECT version FROM file_changes WHERE account_id = ?1), 0) AS filesVersion,
-          coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
-         FROM tags WHERE account_id = ?1 AND name_key = ?2`,
-      )
-      .bind(account, nameKey),
-  ]);
-  const { version, itemVersion, filesVersion, ...tag } = result!.results[0]!;
+  >([insert, ...(accountCounters ? recordTagChange(db, id) : []), read]);
+  const { version, itemVersion, filesVersion, ...tag } =
+    results.at(-1)!.results[0]!;
   return {
     tag,
-    changed: inserted!.meta.changes > 0,
+    changed: results[0]!.meta.changes > 0,
     version,
     itemVersion,
     filesVersion,
@@ -190,48 +247,55 @@ export const createTag = async (
 
 export const renameTag = async (
   db: D1Database,
-  account: string,
+  collection: SoupScope,
   id: string,
   input: string,
 ) => {
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return "invalid";
-  const [updated, , , existing] = await db.batch<Tag & TagReceipt>([
+  const scope = await soupWriteScope(db, collection);
+  const { prefix, column } = scope;
+  const results = await db.batch<Tag & TagReceipt>([
     db
       .prepare(
-        `UPDATE tags SET name = ?3, name_key = ?4
-         WHERE account_id = ?1 AND id = ?2
+        `UPDATE ${prefix}tags SET name = ?3, name_key = ?4
+         WHERE ${column} = ?1 AND id = ?2
            AND NOT EXISTS (
-             SELECT 1 FROM tags WHERE account_id = ?1 AND name_key = ?4 AND id <> ?2
+             SELECT 1 FROM ${prefix}tags WHERE ${column} = ?1 AND name_key = ?4 AND id <> ?2
            )
          RETURNING id, name`,
       )
-      .bind(account, id, name, tagNameKey(name)),
-    ...recordTagChange(db, account),
+      .bind(scope.id, id, name, tagNameKey(name)),
+    ...(column === "account_id" ? recordTagChange(db, scope.id) : []),
     db
       .prepare(
-        `SELECT id, name, ${tagItemVersion("tags.id")} ${tagSource} AND id = ?2`,
+        `SELECT id, name, ${tagItemVersion(scope, "?2")}
+         FROM ${prefix}tags WHERE ${column} = ?1 AND id = ?2`,
       )
-      .bind(account, id),
+      .bind(scope.id, id),
   ]);
-  const current = existing!.results[0];
+  const current = results.at(-1)!.results[0];
   if (!current) return null;
-  if (!updated!.results.length) return "conflict";
+  if (!results[0]!.results.length) return "conflict";
   const { itemVersion, ...tag } = current;
   return { tag, itemVersion };
 };
 
 export const removeTag = async (
   db: D1Database,
-  account: string,
+  collection: SoupScope,
   id: string,
 ) => {
-  const [removed, , , receipt] = await db.batch<TagReceipt>([
+  const scope = await soupWriteScope(db, collection);
+  const { prefix, column } = scope;
+  const results = await db.batch<TagReceipt>([
     db
-      .prepare("DELETE FROM tags WHERE account_id = ? AND id = ? RETURNING id")
-      .bind(account, id),
-    ...recordTagChange(db, account),
-    db.prepare(`SELECT ${tagItemVersion("?2")}`).bind(account, id),
+      .prepare(
+        `DELETE FROM ${prefix}tags WHERE ${column} = ? AND id = ? RETURNING id`,
+      )
+      .bind(scope.id, id),
+    ...(column === "account_id" ? recordTagChange(db, scope.id) : []),
+    db.prepare(`SELECT ${tagItemVersion(scope, "?2")}`).bind(scope.id, id),
   ]);
-  return removed!.results.length ? receipt!.results[0] : undefined;
+  return results[0]!.results.length ? results.at(-1)!.results[0] : undefined;
 };

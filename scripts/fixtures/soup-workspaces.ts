@@ -140,7 +140,24 @@ export async function seedSoupWorkspaceFixture(db: Database) {
     INSERT INTO account_object_writes VALUES ('old-lease','already-deleted','file','already-deleted/old-file',1);
   `);
 
-  await migrate(migrations.slice(workspace));
+  const soup = migrations.findIndex((path) =>
+    path.endsWith("_workspace_soup/migration.sql"),
+  );
+  if (soup <= workspace) throw new Error("Expected Soup after workspaces.");
+  await migrate(migrations.slice(workspace, soup));
+}
+
+export async function upgradeSoupWorkspaceFixture(db: Database) {
+  const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
+  const migrations = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
+  const start = migrations.findIndex((path) =>
+    path.endsWith("_workspace_soup/migration.sql"),
+  );
+  if (start < 0) throw new Error("Missing workspace Soup migration.");
+  for (const path of migrations.slice(start)) {
+    const sql = await Bun.file(root + path).text();
+    db.transaction(() => db.exec(sql))();
+  }
 }
 
 const objectBodies = new Map<string, BlobPart>([

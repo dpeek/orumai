@@ -13,6 +13,7 @@ import {
   seedSoupWorkspaceFixture,
   soupFixture as f,
   writeSoupWorkspaceFixture,
+  upgradeSoupWorkspaceFixture,
 } from "./fixtures/soup-workspaces.ts";
 
 const key = new Uint8Array(32).fill(47);
@@ -67,6 +68,8 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
   ).toBe(true);
   expect(audit(db)).toEqual(report);
 
+  db.exec("PRAGMA query_only=OFF");
+  await upgradeSoupWorkspaceFixture(db);
   const d1 = testD1Database(db);
   expect(await probeItemFeed(d1, f.owner)).toEqual({
     items: true,
