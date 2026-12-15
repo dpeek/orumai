@@ -27,9 +27,19 @@ export const McpTaskSummary = Schema.Struct({
   attachments: Schema.Array(TaskAttachment),
   url: Schema.String,
 });
+const dependencies = Schema.Array(
+  Schema.Struct({
+    id: Task.fields.id,
+    title: Task.fields.title,
+    status: Task.fields.status,
+    url: Schema.String,
+  }),
+);
 export const McpTask = Schema.Struct({
   ...McpTaskSummary.fields,
   description,
+  dependsOn: dependencies,
+  blocks: dependencies,
 });
 export const McpTaskPage = Schema.Struct({
   tasks: Schema.Array(McpTaskSummary),

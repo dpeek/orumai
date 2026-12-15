@@ -4,6 +4,12 @@ import type { TaskAttachment } from "../task-attachment-contract.ts";
 import { taskImageIds } from "../task-image-markdown.ts";
 import type { Project } from "../task-projects-contract.ts";
 import {
+  type DependencyEdit,
+  type DependencyProblem,
+  dependencyProblem,
+  dependencyStatements,
+} from "./item-relations-store.ts";
+import {
   claimed,
   deleteTags,
   incrementItemVersion,
@@ -416,20 +422,30 @@ export const createTask = async (
   };
 };
 
+type TaskEdit =
+  | (typeof TaskUpdate.Type & { dependencies?: DependencyEdit | undefined })
+  | { revision: string; dependencies: DependencyEdit };
+
 type TaskUpdateResult =
-  | { status: "updated"; task: Task; version: number }
+  | {
+      status: "updated";
+      task: Task;
+      version: number;
+      dependenciesChanged: boolean;
+    }
   | { status: "missing" }
   | { status: "stale"; task: Task; version: number }
-  | { status: "unavailable" };
+  | { status: "unavailable"; dependencyProblem?: DependencyProblem };
 
-export const updateTask = async (
+const taskFieldStatements = async (
   db: D1Database,
   account: string,
   id: string,
   input: typeof TaskUpdate.Type,
   now: number,
-): Promise<TaskUpdateResult> => {
-  const revision = crypto.randomUUID();
+  revision: string,
+  patch: string | undefined,
+) => {
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
   const previous = await db
     .prepare(
@@ -446,7 +462,7 @@ export const updateTask = async (
     : new Set<string>();
   const added = [...linked].filter((image) => !previousImages.has(image));
   const unlinked = [...previousImages].filter((image) => !linked.has(image));
-  const [item, ...writes] = await db.batch<TaskRow & { version: number }>([
+  return [
     db
       .prepare(
         `UPDATE items SET title = ?4, revision = ?5, updated_at = ?6
@@ -454,6 +470,7 @@ export const updateTask = async (
          AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2)
          AND ${tagsAreAvailable("?7")}
          AND ${projectIsAvailable("?10")}
+         ${patch ? `AND ${dependencyProblem("?11")} IS NULL` : ""}
          AND NOT EXISTS (
            SELECT 1 FROM json_each(?8) requested
            WHERE NOT EXISTS (
@@ -481,6 +498,7 @@ export const updateTask = async (
         JSON.stringify(added),
         input.status,
         input.projectId ?? null,
+        ...(patch ? [patch] : []),
       ),
     db
       .prepare(
@@ -506,16 +524,43 @@ export const updateTask = async (
     insertTags(db, account, id, revision, tagIds),
     ...reconcileTaskImages(db, account, id, revision, added, unlinked, now),
     recordTaskChange(db, account, id, revision),
-    versionedTaskStatement(db, account, id),
-  ]);
+  ];
+};
+
+export const updateTask = async (
+  db: D1Database,
+  account: string,
+  id: string,
+  input: TaskEdit,
+  now: number,
+): Promise<TaskUpdateResult> => {
+  const fields = "title" in input ? input : undefined;
+  const revision = fields ? crypto.randomUUID() : input.revision;
+  const patch = input.dependencies && JSON.stringify(input.dependencies);
+  const fieldWrites = fields
+    ? await taskFieldStatements(db, account, id, fields, now, revision, patch)
+    : [];
+  const dependencies = patch
+    ? dependencyStatements(db, account, id, revision, patch, !!fields)
+    : [];
+  const writes = await db.batch<
+    TaskRow & { version: number; problem?: DependencyProblem | null }
+  >([...fieldWrites, ...dependencies, versionedTaskStatement(db, account, id)]);
   const row = writes.at(-1)!.results[0];
   if (!row) return { status: "missing" };
   const { version, ...task } = row;
-  if (item!.meta.changes > 0)
-    return { status: "updated", task: decodeTask(task), version };
-  if (task.revision !== input.revision)
+  if (task.revision !== revision && task.revision !== input.revision)
     return { status: "stale", task: decodeTask(task), version };
-  return { status: "unavailable" };
+  const [check, ...edgeWrites] = writes.slice(fieldWrites.length, -1);
+  const problem = check?.results[0]?.problem;
+  if (problem) return { status: "unavailable", dependencyProblem: problem };
+  if (task.revision !== revision) return { status: "unavailable" };
+  return {
+    status: "updated",
+    task: decodeTask(task),
+    version,
+    dependenciesChanged: edgeWrites.some((write) => write.meta.changes > 0),
+  };
 };
 
 export const deleteTask = async (

@@ -789,6 +789,8 @@ codex mcp login orumai --scopes links:read,tasks:read
 
 `tasks:write` exposes `create_task`, `update_task`, `delete_task`, `create_tag`, and `upload_task_screenshot`. Pass the task's latest `revision` when updating or deleting it. Deletion permanently removes the task and its screenshots. Set `projectId` to assign a project or pass `null` to clear it. Use `addTagIds` or `removeTagIds` to change tags on an existing task. Omitted update fields keep their values. A UUID `requestId` lets a client safely retry task creation.
 
+To make **Deploy** depend on **Build**, call `update_task` with Deploy’s `id` and `revision` and pass `addDependencyIds: [buildId]`. Use `removeDependencyIds` to unlink prerequisites. `get_task` then shows direct prerequisites in `dependsOn` and direct dependents in `blocks`, each with ID, title, status, and URL. Dependency-only edits keep the task revision unchanged. When you edit fields and dependencies together, they succeed or fail together.
+
 ### Inline task screenshots
 
 `upload_task_screenshot` stages one PNG or JPEG of up to 5 MiB. Send the local bytes as standard padded base64 in `base64`, together with `attachmentId` (a UUID), `filename`, `altText`, and a `target` of either `{ mode: "new", requestId }` or `{ mode: "existing", taskId }`. The tool returns `attachment`, `expiresAt` in Unix milliseconds, and a ready-to-paste `markdown` image block. Staging expires after one hour. Retry an upload with the same target, attachment ID, filename, and bytes. If it has expired, stage it with a fresh attachment ID and use the new block.

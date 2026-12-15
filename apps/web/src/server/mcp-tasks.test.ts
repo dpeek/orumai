@@ -460,9 +460,12 @@ it("discovers projects and pages through task associations within the current ac
     expect(page.nextOffset).toBe(offset === 0 ? 1 : null);
     expect(page.tasks).toHaveLength(1);
     const summary = page.tasks[0]!;
-    const { description, ...detail } = await read(summary.id);
-    expect(description).toBe("");
-    expect(detail).toEqual(summary);
+    expect(await read(summary.id)).toEqual({
+      ...summary,
+      description: "",
+      dependsOn: [],
+      blocks: [],
+    });
     expect(summary).toMatchObject({
       project,
       tags: [tag],

@@ -3,13 +3,13 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { taskRunnerMcpPath } from "@orumai/core/cli-auth";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import { Tag, tagNameKey } from "../../apps/web/src/items-contract.ts";
 import {
   McpProjectPage,
+  McpTask,
   McpTaskPage,
   McpTaskReceipt,
-  McpTaskResult,
 } from "../../apps/web/src/mcp-tasks-contract.ts";
 import {
   TaskAttachment,
@@ -26,6 +26,11 @@ import {
 const TagPage = Schema.Struct({
   tags: Schema.Array(Tag),
   nextOffset: Schema.NullOr(Schema.Int),
+});
+// Older workers omit the dependency lists. Eligibility is checked by
+// list_tasks and again when claiming the run, independently of get_task.
+const RunnerTaskResult = Schema.Struct({
+  task: Schema.Struct(Struct.omit(McpTask.fields, ["dependsOn", "blocks"])),
 });
 const readyTag = "ready";
 
@@ -170,7 +175,7 @@ export class TaskQueue {
   }
 
   async get(id: string) {
-    const { task } = await this.read(McpTaskResult, "get_task", { id });
+    const { task } = await this.read(RunnerTaskResult, "get_task", { id });
     if (task.id !== id) throw new Error("MCP returned a different task ID.");
     return task;
   }
