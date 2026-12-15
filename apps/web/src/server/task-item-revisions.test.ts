@@ -1,10 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import type { TaskRunUpdate } from "../task-run-contract.ts";
-import { testD1Database } from "./d1-test-adapter.ts";
 import { createTaskProject, updateTaskProject } from "./task-projects-store.ts";
 import { claimTaskRun, updateTaskRun } from "./task-runs-store.ts";
 import { createTask, getTask, taskVersion, updateTask } from "./tasks-store.ts";
+import { setupWorker } from "./worker-test-fixture.ts";
 
 const owner = { accountId: "owner", kind: "owner" } as const;
 const runner = { accountId: "owner", kind: "oru" } as const;
@@ -34,9 +34,9 @@ const prepareUpgrade = async (sqlite: Database) => {
 };
 
 const fixture = async (sqlite: Database) => {
-  const upgrade = await prepareUpgrade(sqlite);
-  upgrade();
-  const db = testD1Database(sqlite);
+  const {
+    env: { DB: db },
+  } = await setupWorker(sqlite);
   const id = crypto.randomUUID();
   await createTaskProject(db, "owner", project, 10);
   const { task } = await createTask(
@@ -61,8 +61,11 @@ it("backfills valid task and project keys per account without exposing private f
   const task = crypto.randomUUID();
   const missing = crypto.randomUUID();
   const wrong = crypto.randomUUID();
-  const db = testD1Database(sqlite);
-  await createTaskProject(db, "owner", project, 10);
+  sqlite.run(
+    `INSERT INTO task_projects (id, account_id, name, repository_url, base_branch, created_at)
+     VALUES (?, 'owner', ?, ?, ?, 10)`,
+    [project.id, project.name, project.repositoryUrl, project.baseBranch],
+  );
   sqlite.exec(`
     INSERT INTO items VALUES ('owner','${task}','task','Task','r',2,2),
       ('owner','${missing}','task','No details','r',1,1),('owner','${wrong}','file','Wrong kind','r',1,1),

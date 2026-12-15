@@ -9,16 +9,23 @@ import {
   type TaskRunUpdateReceipt,
 } from "../task-run-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
+import { ownerId } from "./auth.ts";
+import { initialWorkspace } from "./soup-scope.ts";
+import { runnerProject } from "./task-projects-store.ts";
 import { claimed } from "./items-store.ts";
-import { incrementTaskVersion, taskIsUnblocked } from "./tasks-store.ts";
+import {
+  incrementTaskVersion,
+  runnerReadyTag,
+  runnerTaskIsUnblocked,
+} from "./tasks-store.ts";
 
 export const latestTaskDeployment = (db: D1Database, account: string) =>
   db
     .prepare(
       `SELECT r.id, r.finished_at AS finishedAt, i.title
-       FROM task_runs r JOIN items i
-         ON i.account_id = r.account_id AND i.id = r.task_id
-       WHERE r.account_id = ?1 AND r.outcome = 'deployed'
+       FROM workspace_task_runs r JOIN workspace_items i
+         ON i.workspace_id = r.workspace_id AND i.id = r.task_id
+       WHERE r.workspace_id = (${initialWorkspace}) AND r.runner_account_id = ?1 AND r.outcome = 'deployed'
          AND r.finished_at IS NOT NULL
        ORDER BY r.finished_at DESC, r.id DESC LIMIT 1`,
     )
@@ -33,7 +40,8 @@ export const activeTaskRunLeases = async (
   const { results } = await db
     .prepare(
       `SELECT task_id AS taskId, id AS runId, expires_at AS expiresAt
-       FROM task_runs WHERE account_id = ?1 AND expires_at > ?2`,
+       FROM workspace_task_runs WHERE workspace_id = (${initialWorkspace})
+         AND runner_account_id = ?1 AND expires_at > ?2`,
     )
     .bind(account, now)
     .all<TaskRunLease>();
@@ -49,10 +57,11 @@ export const claimTaskRun = async (
     runId,
     projectId = null,
     source = "ready-tag",
+    repository,
   }: typeof TaskRunClaim.Type,
   now: number,
 ) => {
-  if (kind !== "oru" || projectId === null) return null;
+  if (kind !== "oru" || account !== ownerId || projectId === null) return null;
   const claimRevision = crypto.randomUUID();
   // Persist the request revision for exact retries and for failure handoff.
   const assignmentRequestRevision = source === "assignment" ? revision : null;
@@ -64,11 +73,16 @@ export const claimTaskRun = async (
          AND EXISTS (SELECT 1 FROM tasks t
            WHERE account_id = ?1 AND item_id = ?2 AND status = 'not-started'
              AND project_id = ?8
+             AND ${runnerProject("?8", "?9 IS NULL OR (authorized.repository_url = ?9 AND authorized.base_branch = ?10)")}
+             AND EXISTS (SELECT 1 FROM workspace_tasks w
+               JOIN workspace_items wi ON wi.workspace_id = w.workspace_id AND wi.id = w.item_id
+               WHERE w.workspace_id = (${initialWorkspace}) AND w.item_id = ?2
+                 AND wi.revision = ?3 AND w.status = t.status
+                 AND wi.title = items.title AND w.description = t.description
+                 AND w.project_id = t.project_id AND w.assignee IS t.assignee)
              AND (?7 IS NULL OR assignee = 'oru')
-             AND ${taskIsUnblocked})
-         AND (?7 IS NOT NULL OR EXISTS (SELECT 1 FROM item_tags it JOIN tags tag
-           ON tag.account_id = it.account_id AND tag.id = it.tag_id
-           WHERE it.account_id = ?1 AND it.item_id = ?2 AND tag.name_key = 'ready'))
+             AND ${runnerTaskIsUnblocked})
+         AND (?7 IS NOT NULL OR ${runnerReadyTag("?2")})
          AND NOT EXISTS (SELECT 1 FROM task_runs
            WHERE account_id = ?1 AND task_id = ?2 AND id = ?6)`,
       )
@@ -81,6 +95,8 @@ export const claimTaskRun = async (
         runId,
         assignmentRequestRevision,
         projectId,
+        repository?.url ?? null,
+        repository?.baseBranch ?? null,
       ),
     db
       .prepare(
@@ -119,10 +135,19 @@ export const claimTaskRun = async (
        JOIN tasks t ON t.account_id = r.account_id AND t.item_id = r.task_id
        WHERE r.account_id = ?1 AND r.task_id = ?2 AND r.id = ?3
          AND t.project_id = ?5
+         AND ${runnerProject("?5", "?6 IS NULL OR (authorized.repository_url = ?6 AND authorized.base_branch = ?7)")}
          AND i.revision = r.claim_revision AND r.phase = 'setup'
          AND r.assignment_request_revision IS ?4`,
       )
-      .bind(account, taskId, runId, assignmentRequestRevision, projectId),
+      .bind(
+        account,
+        taskId,
+        runId,
+        assignmentRequestRevision,
+        projectId,
+        repository?.url ?? null,
+        repository?.baseBranch ?? null,
+      ),
   ]);
   return run!.results[0]?.revision ?? null;
 };
@@ -152,8 +177,11 @@ export const updateTaskRun = async (
   update: TaskRunUpdate,
   now: number,
 ): Promise<typeof TaskRunUpdateReceipt.Type & { lease?: TaskRunLease }> => {
-  if (kind !== "oru") return { status: "stale" };
-  const match = "account_id = ?1 AND task_id = ?2 AND id = ?3";
+  if (kind !== "oru" || account !== ownerId) return { status: "stale" };
+  const match = `account_id = ?1 AND task_id = ?2 AND id = ?3
+    AND EXISTS (SELECT 1 FROM workspace_task_runs r
+      WHERE r.workspace_id = (${initialWorkspace}) AND r.task_id = ?2
+        AND r.id = ?3 AND r.runner_account_id = ?1)`;
   const taskIsCompleted = `EXISTS (SELECT 1 FROM tasks
     WHERE account_id = ?1 AND item_id = ?2 AND status = 'completed')`;
   if (update.phase !== "finished") {

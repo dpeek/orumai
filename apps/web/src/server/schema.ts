@@ -103,6 +103,12 @@ export {
   taskRuns,
   taskViews,
   taskProjects,
+  workspaceDeletedTaskAttachments,
+  workspaceTaskAttachmentDrafts,
+  workspaceTaskAttachments,
+  workspaceTaskProjects,
+  workspaceTaskRuns,
+  workspaceTasks,
 } from "./task-tables.ts";
 export {
   fileChanges,

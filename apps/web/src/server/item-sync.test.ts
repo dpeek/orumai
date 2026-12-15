@@ -922,7 +922,6 @@ it("isolates malformed task data and missing publications from the shared feed",
     "UPDATE tasks SET priority='unknown'",
     "UPDATE tasks SET due_on='2027-02-29'",
     `UPDATE tasks SET description=hex(zeroblob(${itemPageBytes}))`,
-    `UPDATE tasks SET project_id='${id(20)}'`,
     "UPDATE task_runs SET phase='bad'",
     "UPDATE task_runs SET deployment_url='file:///secret'",
     "UPDATE task_runs SET summary=zeroblob(9)",
@@ -935,6 +934,16 @@ it("isolates malformed task data and missing publications from the shared feed",
     expect(invalid.changes).toContainEqual(missing.changes[0]);
     sqlite.exec("ROLLBACK TO malformed; RELEASE malformed");
   }
+  sqlite.run("UPDATE tasks SET project_id = ?", [id(20)]);
+  expect((await page()).changes).toContainEqual(
+    expect.objectContaining({
+      id: id(1),
+      value: expect.objectContaining({
+        task: expect.objectContaining({ projectId: null }),
+      }),
+    }),
+  );
+  sqlite.exec("UPDATE tasks SET project_id = NULL");
   for (const field of [
     "updated_at='invalid'",
     `title=hex(zeroblob(${itemPageBytes}))`,

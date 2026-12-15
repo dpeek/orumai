@@ -68,7 +68,8 @@ import {
 } from "./task-projects-store.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { jsonError, privateHeaders, readFileName } from "./api-response.ts";
-import { AppAuth, ownerId, type authHttp } from "./auth.ts";
+import { ownerId, type authHttp } from "./auth.ts";
+import { requireWorkspaceAccess } from "./workspace-access.ts";
 import {
   listItemRelations,
   setItemRelation,
@@ -130,8 +131,13 @@ export const tasksRoutes = (
     ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ) =>
     Effect.gen(function* () {
-      const auth = yield* AppAuth;
-      const { subjectId } = yield* auth.requireSession;
+      // The default selection remains the caller's immutable initial workspace.
+      const { context, allowed } = yield* requireWorkspaceAccess(
+        db,
+        "item-write",
+      );
+      const subjectId = context.actor.accountId;
+      if (!allowed) return yield* jsonError(403, "Request not allowed");
       const request = yield* HttpServerRequest.HttpServerRequest;
       for (const header of [itemsAccountHeader, tasksAccountHeader]) {
         const expected = request.headers[header];
@@ -152,7 +158,12 @@ export const tasksRoutes = (
             : null;
         if (tag === "AuthenticationRequired")
           return jsonError(401, "Sign in required");
-        if (tag === "HookDenied") return jsonError(403, "Request not allowed");
+        if (
+          tag === "HookDenied" ||
+          tag === "WorkspaceNotFound" ||
+          tag === "WorkspaceAccountMismatch"
+        )
+          return jsonError(403, "Request not allowed");
         return jsonError(503, unavailable);
       }),
     );

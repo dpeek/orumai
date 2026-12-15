@@ -644,7 +644,7 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   expect(await feed(first.cookie, "?source=tasks")).toEqual({
     tasks: firstHome.tasks,
   });
-  sqlite.exec("ALTER TABLE tasks RENAME TO tasks_unavailable");
+  sqlite.exec("ALTER TABLE workspace_tasks RENAME TO tasks_unavailable");
   expect(await feed(first.cookie, "?source=documents-and-mail")).toEqual({
     documents: firstHome.documents,
     mail: firstUnread.mail,

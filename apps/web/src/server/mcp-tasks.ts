@@ -10,7 +10,6 @@ import {
   McpTaskPage,
   McpTaskReceipt,
   McpTaskResult,
-  TaskActor,
 } from "../mcp-tasks-contract.ts";
 import {
   TaskAttachment,
@@ -141,8 +140,12 @@ const TagPage = Schema.Struct({
 });
 const TagResult = Schema.Struct({ tag: Tag });
 
-const actorLabels = { owner: "Workspace owner", oru: "Oru" };
-const presentActor = (kind: Task["author"]): typeof TaskActor.Type =>
+const actorLabels = {
+  owner: "Workspace owner",
+  oru: "Oru",
+  contributor: "Contributor",
+};
+const presentActor = <K extends Task["author"]>(kind: K) =>
   kind === null ? null : { kind, label: actorLabels[kind] };
 
 const readOnly = { readOnlyHint: true, openWorldHint: false };
@@ -256,6 +259,12 @@ export const registerTaskTools = (
             unblockedOnly:
               filters.unblockedOnly ??
               (actor.kind === "oru" && filters.status === "not-started"),
+            runnerQueue:
+              actor.kind === "oru" &&
+              filters.status === "not-started" &&
+              typeof filters.projectId === "string" &&
+              filters.unblockedOnly !== false &&
+              (filters.tagId !== undefined || filters.assignee === "oru"),
             query: query?.trim(),
             limit: limit + 1,
             offset,
@@ -359,7 +368,8 @@ export const registerTaskTools = (
       ({ query = "", limit = 50, offset = 0 }) =>
         runTool("Could not list projects.", async () => {
           const projects = await listTaskProjects(db, account, {
-            query,
+            query: query?.trim() ?? "",
+            runner: actor.kind === "oru",
             limit: limit + 1,
             offset,
           });

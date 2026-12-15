@@ -117,7 +117,30 @@ const workspaceContent = new Map<string, string>([
   ["file_objects", "workspace_file_objects"],
 ]);
 
-const contentInventory = (name: string, table: string): InventoryEntry => {
+const workspaceTaskContent = new Map([
+  ["tasks", "workspace_tasks"],
+  ["task_projects", "workspace_task_projects"],
+  ["task_runs", "workspace_task_runs"],
+  ["task_attachments", "workspace_task_attachments"],
+  ["task_attachment_drafts", "workspace_task_attachment_drafts"],
+  ["deleted_task_attachments", "workspace_deleted_task_attachments"],
+]);
+
+const contentInventory = (
+  db: Database,
+  name: string,
+  table: string,
+): InventoryEntry => {
+  if (workspaceTaskContent.has(name)) {
+    const columns = db
+      .query(`SELECT * FROM ${quote(name)} LIMIT 0`)
+      .columnNames.filter((column) => column !== "account_id")
+      .map(quote);
+    return {
+      from: `(SELECT workspace_id, ${columns.join(", ")} FROM ${quote(table)}) s`,
+      owner: "s.workspace_id",
+    };
+  }
   if (name === "files")
     return {
       from: "(SELECT workspace_id, item_id, media_type, size, preview_type, document_key FROM workspace_files) s",
@@ -264,9 +287,16 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_file_objects'",
       )
       .get() !== null;
+  const tasksMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_tasks'",
+      )
+      .get() !== null;
   const destinations = new Map([
     ...(migrated ? workspaceTables : []),
     ...(contentMigrated ? workspaceContent : []),
+    ...(tasksMigrated ? workspaceTaskContent : []),
   ]);
   Object.assign(issues, contentItemGaps(db, contentMigrated));
   issues.workspaceObjectReferenceGaps = contentMigrated
@@ -339,7 +369,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     `SELECT count(*) FROM sqlite_schema t
       JOIN pragma_foreign_key_list(t.name) f
       WHERE t.type='table' AND f."table" IN (
-        'items','tasks','files','task_projects','tags','file_objects','workspace_items','workspace_tags'
+        'items','tasks','files','task_projects','tags','file_objects','workspace_items','workspace_tags','workspace_tasks','workspace_task_projects'
       ) AND t.name NOT IN (${tableNames})`,
   );
   issues.missingMappingsForRows = 0;
@@ -388,7 +418,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     if (!canProject) continue;
     const destination = destinations.get(name);
     const projected = destination
-      ? fingerprints(db, name, contentInventory(name, destination), key)
+      ? fingerprints(db, name, contentInventory(db, name, destination), key)
       : fingerprints(db, name, entry, key, true);
     const empty = { count: 0, digest: mac(key, name).digest("hex") };
     for (const [owner, { workspaceId, report: scope }] of scopes) {

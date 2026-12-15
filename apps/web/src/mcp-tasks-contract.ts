@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { ItemId, Tag } from "./items-contract.ts";
 import { TaskAttachment } from "./task-attachment-contract.ts";
 import { ProjectSummary } from "./task-projects-contract.ts";
-import { Task, WorkspaceActorKind } from "./tasks-contract.ts";
+import { Task, TaskAuthorKind, WorkspaceActorKind } from "./tasks-contract.ts";
 
 export const McpProjectPage = Schema.Struct({
   projects: Schema.Array(ProjectSummary),
@@ -22,7 +22,9 @@ export const McpTaskSummary = Schema.Struct({
   ...summaryFields,
   project: Schema.NullOr(ProjectSummary),
   tags: Schema.Array(Tag),
-  author: TaskActor,
+  author: Schema.NullOr(
+    Schema.Struct({ kind: TaskAuthorKind, label: Schema.NonEmptyString }),
+  ),
   assignee: TaskActor,
   attachments: Schema.Array(TaskAttachment),
   url: Schema.String,

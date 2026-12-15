@@ -9,11 +9,12 @@ import {
 } from "../task-attachment-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed } from "./items-store.ts";
+import { initialWorkspace } from "./soup-scope.ts";
 
 const columns =
   "id, name, media_type AS mediaType, size, created_at AS createdAt";
-const visibleAttachmentSource = `FROM task_attachments
-  WHERE account_id = ? AND state = 'ready' AND inline_delete_after IS NULL`;
+const visibleAttachmentSource = `FROM workspace_task_attachments
+  WHERE workspace_id = (${initialWorkspace}) AND state = 'ready' AND inline_delete_after IS NULL`;
 const pendingLifetime = 60 * 60_000;
 const imageUndoWindow = 60 * 60_000;
 
@@ -52,13 +53,13 @@ const getAttachment = (
 ) =>
   db
     .prepare(
-      `SELECT ${columns}, object_id AS objectId FROM task_attachments
-       WHERE account_id = ? AND task_id = ? AND id = ?
+      `SELECT ${columns}, object_id AS objectId, object_key AS objectKey
+       FROM workspace_task_attachments WHERE workspace_id = (${initialWorkspace}) AND task_id = ? AND id = ?
          AND ((state = 'staged' AND object_id IS NULL)
            OR (state = 'ready' AND inline_delete_after IS NULL))`,
     )
     .bind(account, taskId, id)
-    .first<TaskAttachment & { objectId: string | null }>();
+    .first<TaskAttachment & { objectId: string | null; objectKey: string }>();
 
 export const readTaskAttachment = async (
   db: D1Database,
@@ -69,10 +70,8 @@ export const readTaskAttachment = async (
 ) => {
   const stored = await getAttachment(db, account, taskId, id);
   if (!stored) return null;
-  const { objectId, ...attachment } = stored;
-  const object = await bucket.get(
-    taskAttachmentObjectKey(account, taskId, objectId ?? id),
-  );
+  const { objectId: _, objectKey, ...attachment } = stored;
+  const object = await bucket.get(objectKey);
   if (!object) return null;
   return { attachment, object };
 };
@@ -169,7 +168,7 @@ const readWebAttachmentMetadata = async (
 ) => {
   const stored = await getAttachment(db, account, taskId, id);
   if (!stored || stored.objectId !== null) return null;
-  const { objectId: _, ...attachment } = stored;
+  const { objectId: _, objectKey: _key, ...attachment } = stored;
   return attachment;
 };
 
@@ -194,6 +193,9 @@ export const stageTaskScreenshot = async (
 ) => {
   const draft = target.mode === "new";
   const table = draft ? "task_attachment_drafts" : "task_attachments";
+  const scopedTable = draft
+    ? "workspace_task_attachment_drafts"
+    : "workspace_task_attachments";
   const taskId = target.mode === "new" ? target.requestId : target.taskId;
   const size = bytes.byteLength;
   const sha256 = new Uint8Array(
@@ -204,23 +206,25 @@ export const stageTaskScreenshot = async (
     ? `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10
        WHERE NOT EXISTS (SELECT 1 FROM items WHERE account_id = ?1 AND id = ?2)`
     : `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10
-       FROM tasks WHERE account_id = ?1 AND item_id = ?2
+       FROM workspace_tasks WHERE workspace_id = (${initialWorkspace}) AND item_id = ?2
          AND status IN ('not-started', 'in-review')`;
   const readReservation = () =>
     db
       .prepare(
-        `SELECT ${screenshotColumns} FROM ${table}
-         WHERE account_id = ?1 AND task_id = ?2 AND id = ?3 ${draft ? "AND author = ?4" : ""}`,
+        `SELECT ${screenshotColumns} FROM ${scopedTable}
+         WHERE workspace_id = (${initialWorkspace}) AND task_id = ?2 AND id = ?3
+           ${draft ? "AND author_account_id = ?1 AND author = ?4" : ""}`,
       )
       .bind(...(draft ? [account, taskId, id, author] : [account, taskId, id]))
       .first<ScreenshotReservation>();
   const readCommittedDraft = () =>
     db
       .prepare(
-        `SELECT ${screenshotColumns} FROM task_attachments
-         WHERE account_id = ?1 AND task_id = ?2 AND id = ?3
+        `SELECT ${screenshotColumns} FROM workspace_task_attachments
+         WHERE workspace_id = (${initialWorkspace}) AND task_id = ?2 AND id = ?3
            AND state = 'ready' AND object_id IS NOT NULL
-           AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2 AND author = ?4)`,
+           AND EXISTS (SELECT 1 FROM workspace_tasks WHERE workspace_id = (${initialWorkspace})
+             AND item_id = ?2 AND author_account_id = ?1 AND author = ?4)`,
       )
       .bind(account, taskId, id, author)
       .first<ScreenshotReservation>();
@@ -321,8 +325,8 @@ export const draftImagesAvailable = (
   `NOT EXISTS (
     SELECT 1 FROM json_each(${ids}) requested
     WHERE NOT EXISTS (
-      SELECT 1 FROM task_attachment_drafts
-      WHERE account_id = ?1 AND task_id = ?2 AND id = requested.value
+      SELECT 1 FROM workspace_task_attachment_drafts
+      WHERE workspace_id = (${initialWorkspace}) AND author_account_id = ?1 AND task_id = ?2 AND id = requested.value
         AND author = ${author} AND state = 'staged' AND created_at > ${now} - ${pendingLifetime}
     )
   )`;
@@ -435,13 +439,14 @@ export const purgeTaskAttachment = async (
 ) => {
   const row = await db
     .prepare(
-      `SELECT COALESCE(object_id, id) AS objectId FROM task_attachments
-     WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'removed'`,
+      `SELECT COALESCE(object_id, id) AS objectId, object_key AS objectKey
+       FROM workspace_task_attachments
+       WHERE workspace_id = (${initialWorkspace}) AND task_id = ? AND id = ? AND state = 'removed'`,
     )
     .bind(account, taskId, id)
-    .first<{ objectId: string }>();
+    .first<{ objectId: string; objectKey: string }>();
   if (!row) return;
-  await bucket.delete(taskAttachmentObjectKey(account, taskId, row.objectId));
+  await bucket.delete(row.objectKey);
   await deleteRemoved(
     db,
     "task_attachments",
@@ -499,18 +504,19 @@ const collectDeletedTaskAttachments = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT account_id AS account, task_id AS taskId, id
-       FROM deleted_task_attachments WHERE delete_after <= ?
-       ORDER BY delete_after LIMIT 100`,
+      `SELECT a.account_id AS account, a.task_id AS taskId, a.id,
+         COALESCE(w.object_key, 'task-attachments/' || a.account_id || '/' || a.task_id || '/' || a.id) AS objectKey
+       FROM deleted_task_attachments a
+       LEFT JOIN account_initial_workspaces m ON m.account_id = a.account_id
+       LEFT JOIN workspace_deleted_task_attachments w
+         ON w.workspace_id = m.workspace_id AND w.task_id = a.task_id AND w.id = a.id
+       WHERE a.delete_after <= ?
+       ORDER BY a.delete_after LIMIT 100`,
     )
     .bind(now)
-    .all<{ account: string; taskId: string; id: string }>();
+    .all<{ account: string; taskId: string; id: string; objectKey: string }>();
   if (!results.length) return;
-  await bucket.delete(
-    results.map(({ account, taskId, id }) =>
-      taskAttachmentObjectKey(account, taskId, id),
-    ),
-  );
+  await bucket.delete(results.map(({ objectKey }) => objectKey));
   await db.batch(
     results.map(({ account, taskId, id }) =>
       db

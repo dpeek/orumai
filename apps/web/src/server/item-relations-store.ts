@@ -79,11 +79,13 @@ export const getTaskDependencies = async (
     const other = endpoint === "source_id" ? "target_id" : "source_id";
     return db
       .prepare(
-        `WITH ${initialSoup("items", "item_edges", "links")}
+        `WITH ${initialSoup("items", "item_edges", "tasks")}
          SELECT i.id, i.title, t.status FROM item_edges e
          JOIN items i ON i.account_id = e.account_id AND i.id = e.${other} AND i.kind = 'task'
          JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id
-         WHERE e.account_id = ?1 AND e.kind = 'dependency' AND e.${endpoint} = ?2
+         WHERE e.account_id = ?1
+           AND EXISTS (SELECT 1 FROM tasks source WHERE source.account_id = ?1 AND source.item_id = ?2)
+           AND e.kind = 'dependency' AND e.${endpoint} = ?2
          ORDER BY i.title COLLATE NOCASE, i.id`,
       )
       .bind(account, id);

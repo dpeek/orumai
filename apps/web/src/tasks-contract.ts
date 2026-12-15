@@ -70,11 +70,13 @@ export const TaskStatus = Schema.Literals(taskStatuses);
 export const taskPriorities = ["low", "medium", "high", "urgent"] as const;
 export const TaskPriority = Schema.NullOr(Schema.Literals(taskPriorities));
 export const workspaceActorKinds = ["owner", "oru"] as const;
+export const taskAuthorKinds = [...workspaceActorKinds, "contributor"] as const;
+export const TaskAuthorKind = Schema.Literals(taskAuthorKinds);
 export const WorkspaceActorKind = Schema.Literals(workspaceActorKinds);
 export const TaskAssignee = Schema.NullOr(WorkspaceActorKind);
 export const TaskProjectId = Schema.NullOr(ItemId);
 
-// Actor kinds are identities within a workspace, keyed by the existing account ID.
+// Legacy authenticated task writers act in their original private workspace.
 export type WorkspaceActor = {
   accountId: string;
   kind: typeof WorkspaceActorKind.Type;
@@ -126,7 +128,7 @@ export const TaskUpdate = Schema.Struct({
 export const TaskDelete = Schema.Struct({ revision: ItemId });
 export const Task = Schema.Struct({
   ...TaskUpdate.fields,
-  author: Schema.NullOr(WorkspaceActorKind),
+  author: Schema.NullOr(TaskAuthorKind),
   assignee: TaskAssignee,
   id: ItemId,
   createdAt: Schema.Number,

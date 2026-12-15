@@ -42,7 +42,9 @@ import {
 import {
   projectIsAvailable,
   projectsByIdsStatement,
+  runnerProject,
 } from "./task-projects-store.ts";
+import { initialSoup, initialWorkspace } from "./soup-scope.ts";
 
 type TaskSummary = Omit<Task, "description">;
 type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
@@ -71,7 +73,8 @@ const taskSource = `
   FROM items i JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id
   LEFT JOIN task_runs r ON r.account_id = i.account_id AND r.task_id = i.id
   WHERE i.account_id = ?1 AND i.kind = 'task'`;
-const taskProjection = `SELECT ${taskColumns}, t.description ${taskSource}`;
+const taskSoup = initialSoup("items", "tasks", "task_runs", "item_tags");
+const taskProjection = `WITH ${taskSoup} SELECT ${taskColumns}, t.description ${taskSource}`;
 const taskOrder = "ORDER BY i.updated_at DESC, i.id DESC";
 
 const taskStatement = (db: D1Database, account: string, id: string) =>
@@ -80,7 +83,7 @@ const taskStatement = (db: D1Database, account: string, id: string) =>
 const versionedTaskStatement = (db: D1Database, account: string, id: string) =>
   db
     .prepare(
-      `SELECT ${taskColumns}, t.description,
+      `WITH ${taskSoup} SELECT ${taskColumns}, t.description,
     coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
     ${taskSource} AND i.id = ?2`,
     )
@@ -269,21 +272,32 @@ export const taskPage = async (
   );
 };
 
-// Both the runner queue and a new claim scope task t to account ?1. Walk
-// through completed tasks too, since a prerequisite may have reopened.
-// UNION visits each prerequisite once even when several paths reach it.
-export const taskIsUnblocked = `NOT EXISTS (
-  WITH RECURSIVE prerequisites(id) AS (
-    SELECT target_id FROM item_edges
-    WHERE account_id = ?1 AND source_id = t.item_id AND kind = 'dependency'
-    UNION
-    SELECT e.target_id FROM prerequisites p JOIN item_edges e
-      ON e.account_id = ?1 AND e.source_id = p.id AND e.kind = 'dependency'
-  )
-  SELECT 1 FROM prerequisites p LEFT JOIN tasks required
-    ON required.account_id = ?1 AND required.item_id = p.id
-  WHERE required.status IS NOT 'completed'
-)`;
+// Walk through completed tasks too, since an indirect prerequisite may reopen.
+const taskIsUnblockedIn = (prefix: "main." | "workspace_", scope: string) =>
+  `NOT EXISTS (
+    WITH RECURSIVE prerequisites(id) AS (
+      SELECT target_id FROM ${prefix}item_edges
+      WHERE ${scope} AND source_id = t.item_id AND kind = 'dependency'
+      UNION
+      SELECT e.target_id FROM prerequisites p JOIN ${prefix}item_edges e
+        ON e.${scope} AND e.source_id = p.id AND e.kind = 'dependency'
+    )
+    SELECT 1 FROM prerequisites p LEFT JOIN ${prefix}tasks required
+      ON required.${scope} AND required.item_id = p.id
+    WHERE required.status IS NOT 'completed'
+  )`;
+
+const taskIsUnblocked = taskIsUnblockedIn(
+  "workspace_",
+  `workspace_id = (${initialWorkspace})`,
+);
+export const runnerTaskIsUnblocked = `${taskIsUnblocked} AND ${taskIsUnblockedIn("main.", "account_id = ?1")}`;
+
+export const runnerReadyTag = (taskId: string, tagId?: string) =>
+  `EXISTS (SELECT 1 FROM main.item_tags it JOIN main.tags tag
+    ON tag.account_id = it.account_id AND tag.id = it.tag_id
+    WHERE it.account_id = ?1 AND it.item_id = ${taskId}
+      AND tag.name_key = 'ready'${tagId ? ` AND it.tag_id = ${tagId}` : ""})`;
 
 type TaskFilters = {
   query?: string | undefined;
@@ -293,6 +307,7 @@ type TaskFilters = {
   projectId?: Task["projectId"];
   tagId?: string | undefined;
   unblockedOnly?: boolean | undefined;
+  runnerQueue?: boolean;
   dueOnOrAfter?: string | undefined;
   dueOnOrBefore?: string | undefined;
   limit: number;
@@ -310,6 +325,7 @@ export const listTasks = async (
     projectId,
     tagId,
     unblockedOnly,
+    runnerQueue,
     dueOnOrAfter,
     dueOnOrBefore,
     limit,
@@ -335,16 +351,31 @@ export const listTasks = async (
     );
   if (tagId)
     filter(
-      "EXISTS (SELECT 1 FROM item_tags WHERE account_id = i.account_id AND item_id = i.id AND tag_id = ?)",
+      runnerQueue
+        ? runnerReadyTag("i.id", "?")
+        : "EXISTS (SELECT 1 FROM item_tags WHERE account_id = i.account_id AND item_id = i.id AND tag_id = ?)",
       tagId,
     );
   if (dueOnOrAfter) filter("t.due_on >= ?", dueOnOrAfter);
   if (dueOnOrBefore) filter("t.due_on <= ?", dueOnOrBefore);
-  if (unblockedOnly) filters.push(taskIsUnblocked);
+  if (runnerQueue)
+    filters.push(
+      `EXISTS (SELECT 1 FROM main.tasks original
+      JOIN main.items original_item ON original_item.account_id = original.account_id
+        AND original_item.id = original.item_id
+      WHERE original.account_id = ?1 AND original.item_id = t.item_id
+        AND original_item.revision = i.revision AND original_item.title = i.title
+        AND original.status = 'not-started' AND original.assignee IS t.assignee
+        AND original.description = t.description
+        AND original.project_id = t.project_id AND ${runnerProject("t.project_id")}
+        AND (original.assignee = 'oru' OR ${runnerReadyTag("i.id")}))`,
+      runnerTaskIsUnblocked,
+    );
+  else if (unblockedOnly) filters.push(taskIsUnblocked);
   const conditions = filters.map((clause) => `AND ${clause}`).join("\n");
   const { results } = await db
     .prepare(
-      `SELECT ${taskColumns} ${taskSource} ${conditions} ${taskOrder} LIMIT ? OFFSET ?`,
+      `WITH ${taskSoup} SELECT ${taskColumns} ${taskSource} ${conditions} ${taskOrder} LIMIT ? OFFSET ?`,
     )
     .bind(...parameters, limit, offset)
     .all<TaskRow<TaskSummary>>();
@@ -474,13 +505,13 @@ const taskFieldStatements = async (
          AND NOT EXISTS (
            SELECT 1 FROM json_each(?8) requested
            WHERE NOT EXISTS (
-             SELECT 1 FROM task_attachments
-             WHERE account_id = ?1 AND task_id = ?2 AND id = requested.value
+             SELECT 1 FROM workspace_task_attachments
+             WHERE workspace_id = (${initialWorkspace}) AND task_id = ?2 AND id = requested.value
                AND state IN ('ready', 'staged')
                AND (state = 'ready' OR object_id IS NULL OR (
                  inline_delete_after > ?6 AND ?9 IN ('not-started', 'in-review')
                  AND EXISTS (
-                   SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2
+                   SELECT 1 FROM workspace_tasks WHERE workspace_id = (${initialWorkspace}) AND item_id = ?2
                      AND status IN ('not-started', 'in-review')
                  )
                ))
@@ -582,7 +613,9 @@ export const deleteTask = async (
       )
       .bind(account, id, revision),
     incrementTaskVersion(db, "changes() = 1").bind(account),
-    db.prepare(`SELECT i.id ${taskSource} AND i.id = ?2`).bind(account, id),
+    db
+      .prepare(`WITH ${taskSoup} SELECT i.id ${taskSource} AND i.id = ?2`)
+      .bind(account, id),
     versionStatement(db, account),
   ]);
   const status = deleted!.results.length

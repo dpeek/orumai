@@ -9,7 +9,7 @@ export const workspaceSoup = {
 } as const;
 export type SoupTables = typeof accountSoup | typeof workspaceSoup;
 
-const initialWorkspace =
+export const initialWorkspace =
   "SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?1";
 
 // Keep the old account-shaped detail joins while reading workspace Soup.
@@ -23,6 +23,15 @@ const columns = {
   item_changes: "resource, id, second_id, version",
   links: "id, url, saved_at",
   files: "item_id, media_type, size, preview_type, document_key",
+  tasks: `item_id, description, status, priority, due_on,
+    CASE WHEN author = 'owner' AND author_account_id IS NOT (
+      SELECT owner_id FROM teams WHERE id = workspace_tasks.workspace_id
+    ) THEN 'contributor' ELSE author END AS author,
+    assignee, project_id`,
+  task_projects:
+    "id, name, repository_url, base_branch, created_at, description",
+  task_runs:
+    "task_id, id, phase, started_at, updated_at, expires_at, finished_at, outcome, summary, reason, deployment_url",
 };
 
 export const initialSoup = (...tables: (keyof typeof columns)[]) =>

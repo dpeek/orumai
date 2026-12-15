@@ -27,6 +27,7 @@ import {
   taskStatuses,
   taskTitleLimit,
   workspaceActorKinds,
+  taskAuthorKinds,
 } from "../tasks-contract.ts";
 import {
   itemTagIdsColumn,
@@ -186,7 +187,7 @@ const validTaskDetails = `(typeof(i.revision) = 'text' AND ${validItemId("i.revi
   AND (t.priority IS NULL OR t.priority IN (${literals(taskPriorities)}))
   AND (t.due_on IS NULL OR (length(t.due_on) = 10 AND substr(t.due_on,1,4) <> '0000'
     AND date(t.due_on,'+0 days') IS t.due_on))
-  AND (t.author IS NULL OR t.author IN (${literals(workspaceActorKinds)}))
+  AND (t.author IS NULL OR t.author IN (${literals(taskAuthorKinds)}))
   AND (t.assignee IS NULL OR t.assignee IN (${literals(workspaceActorKinds)}))
   AND (t.project_id IS NULL OR (typeof(t.project_id) = 'text' AND ${validItemId("t.project_id")}
     AND EXISTS (SELECT 1 FROM task_projects p WHERE p.id = t.project_id AND p.account_id = t.account_id)))
@@ -419,7 +420,7 @@ export const readItemPage = async (
   // was an excluded item, fall back without exposing its ID.
   const { results } = await db
     .prepare(
-      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges", "links", "files")}, pending AS (
+      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges", "links", "files", "tasks", "task_projects", "task_runs")}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
            AND ${legacyTags ? legacyCursorCondition : itemCursorCondition}
          ORDER BY version LIMIT ?3

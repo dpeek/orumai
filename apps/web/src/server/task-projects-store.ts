@@ -4,10 +4,11 @@ import type {
 } from "@cloudflare/workers-types";
 import type { Project } from "../task-projects-contract.ts";
 import { itemCursorStatement } from "./item-cursor.ts";
+import { initialWorkspace } from "./soup-scope.ts";
 
 const projectColumns =
   "id, name, repository_url AS repositoryUrl, base_branch AS baseBranch";
-const projectSource = "FROM task_projects WHERE account_id = ?";
+const projectSource = `FROM workspace_task_projects WHERE workspace_id = (${initialWorkspace})`;
 const projectSummary = `SELECT ${projectColumns} ${projectSource}`;
 const projectDetails = `SELECT ${projectColumns}, description ${projectSource}`;
 const projectFromRow = ({ description, ...project }: Project): Project =>
@@ -32,14 +33,19 @@ export const readProjectsWithVersion = async (
 export const listTaskProjects = async (
   db: D1Database,
   account: string,
-  page?: { query: string; limit: number; offset: number },
+  page?: { query: string; limit: number; offset: number; runner?: boolean },
 ) => {
   const query = page?.query.trim().toLowerCase();
   // MCP catalog pages and embedded task references retain their summary
   // projection. The project editor and detail pane read full records.
   const projection = page ? projectSummary : projectDetails;
+  const authority = page?.runner
+    ? `AND ${runnerProject("workspace_task_projects.id")}`
+    : "";
   const { results } = await db
-    .prepare(`${projection} ORDER BY created_at, id LIMIT ? OFFSET ?`)
+    .prepare(
+      `${projection} ${authority} ORDER BY created_at, id LIMIT ? OFFSET ?`,
+    )
     .bind(
       account,
       query ? -1 : (page?.limit ?? -1),
@@ -126,5 +132,16 @@ export const updateTaskProject = (
 
 export const projectIsAvailable = (parameter: string) =>
   `(${parameter} IS NULL OR EXISTS (
-     SELECT 1 FROM task_projects WHERE account_id = ?1 AND id = ${parameter}
+     SELECT 1 FROM workspace_task_projects p JOIN main.task_projects legacy
+       ON legacy.account_id = ?1 AND legacy.id = p.id
+     WHERE p.workspace_id = (${initialWorkspace}) AND p.id = ${parameter}
    ))`;
+
+// Only the original account-keyed project authorizes execution. The workspace
+// copy alone cannot grant access or substitute a different repository/ref.
+export const runnerProject = (id: string, configuration = "1") =>
+  `EXISTS (SELECT 1 FROM main.task_projects authorized
+    JOIN workspace_task_projects p ON p.workspace_id = (${initialWorkspace})
+      AND p.id = authorized.id
+      AND p.repository_url = authorized.repository_url AND p.base_branch = authorized.base_branch
+    WHERE authorized.account_id = ?1 AND authorized.id = ${id} AND (${configuration}))`;

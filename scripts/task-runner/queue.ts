@@ -193,6 +193,10 @@ export class TaskQueue {
       runId,
       projectId: this.project.id,
       source,
+      repository: {
+        url: this.project.repositoryUrl,
+        baseBranch: this.project.baseBranch,
+      },
     });
     return claim.revision ?? undefined;
   }

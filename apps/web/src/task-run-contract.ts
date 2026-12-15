@@ -71,6 +71,12 @@ export const TaskRunClaim = Schema.Struct({
   runId: ItemId,
   projectId: Schema.optionalKey(Schema.NullOr(ItemId)),
   source: Schema.optionalKey(Schema.Literals(taskRunClaimSources)),
+  repository: Schema.optionalKey(
+    Schema.Struct({
+      url: Schema.String.check(Schema.isMaxLength(2048)),
+      baseBranch: Schema.String.check(Schema.isMaxLength(255)),
+    }),
+  ),
 });
 export const TaskRunClaimReceipt = Schema.Struct({
   revision: Schema.NullOr(ItemId),
