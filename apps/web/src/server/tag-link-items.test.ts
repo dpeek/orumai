@@ -31,18 +31,23 @@ const setup = async (sqlite: Database, beforeProjection = false) => {
 
 it("rolls back the whole backfill on a collision without changing source IDs or saved links", async () => {
   using sqlite = new Database(":memory:");
-  const db = await setup(sqlite, true);
+  await setup(sqlite, true);
   const id = crypto.randomUUID();
-  await recordLinkInsert(db, "owner", {
-    id,
-    url: "https://example.org/",
-    savedAt: 12,
-  });
+  sqlite.run(
+    "INSERT INTO links VALUES (?, 'owner', 'https://example.org/', 12)",
+    [id],
+  );
   sqlite.exec(`
     INSERT INTO tags VALUES ('owner', '${id}', 'Tag', 'tag');
     INSERT INTO items VALUES ('owner', '${id}', 'file', 'Keep', 'r', 1, 1), ('other', '${id}', 'task', 'Private', 'r', 1, 1);
   `);
-  const { links } = await readLinks(db, "owner");
+  const links = () =>
+    sqlite
+      .query(
+        "SELECT * FROM links WHERE owner_id = 'owner' ORDER BY saved_at DESC",
+      )
+      .all();
+  const before = links();
   const sql = await Bun.file(root + migration).text();
   const migrate = sqlite.transaction(() => sqlite.exec(sql));
   expect(migrate).toThrow();
@@ -62,7 +67,7 @@ it("rolls back the whole backfill on a collision without changing source IDs or 
     { id, kind: "task", title: "Private" },
     { id, kind: "link", title: "https://example.org" },
   ]);
-  expect((await readLinks(db, "owner")).links).toEqual(links);
+  expect(links()).toEqual(before);
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
 });
 

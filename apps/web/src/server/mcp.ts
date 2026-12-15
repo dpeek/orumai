@@ -155,7 +155,7 @@ const createServer = async (
       },
       ({ limit = 50, offset = 0 }, { mcpReq: { signal } }) =>
         run(
-          listSavedLinks(ownerId, limit + 1, offset).pipe(
+          listSavedLinks(db, ownerId, limit + 1, offset).pipe(
             Effect.match({
               onSuccess: (links) =>
                 result({

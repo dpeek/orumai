@@ -25,7 +25,7 @@ export const listItemRelations = async (
   const { prefix, column } = scope;
   const withSoup =
     column === "account_id"
-      ? `WITH ${initialSoup("items", "item_relations")}`
+      ? `WITH ${initialSoup("items", "item_relations", "links")}`
       : "";
   const select = projection(scope);
   const [item, related] = await db.batch<ItemSummary>([
@@ -79,7 +79,7 @@ export const getTaskDependencies = async (
     const other = endpoint === "source_id" ? "target_id" : "source_id";
     return db
       .prepare(
-        `WITH ${initialSoup("items", "item_edges")}
+        `WITH ${initialSoup("items", "item_edges", "links")}
          SELECT i.id, i.title, t.status FROM item_edges e
          JOIN items i ON i.account_id = e.account_id AND i.id = e.${other} AND i.kind = 'task'
          JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id

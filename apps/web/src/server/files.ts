@@ -40,7 +40,7 @@ import {
   createFileWithVersion,
   deleteFileWithVersion,
   fileIndex,
-  fileObjectKey,
+  getUploadedFile,
   fileVersion,
   getFile,
   readDocument,
@@ -114,13 +114,16 @@ export const filesRoutes = (
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
-        const file = yield* Effect.tryPromise(() => getFile(db, account, id));
-        if (!file || file.authored) return yield* notFound();
+        const uploaded = yield* Effect.tryPromise(() =>
+          getUploadedFile(db, account, id),
+        );
+        if (!uploaded) return yield* notFound();
+        const { file, key } = uploaded;
         const preview = action === "preview" ? file.previewType : null;
         if (action === "preview" && !preview)
           return yield* jsonError(415, "Preview is unavailable for this file.");
         const object = yield* Effect.tryPromise<R2ObjectBody | null>(() =>
-          bucket.get(fileObjectKey(account, id)),
+          bucket.get(key),
         );
         if (!object) return yield* notFound();
         return HttpServerResponse.fromWeb(

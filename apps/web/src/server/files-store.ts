@@ -1,7 +1,3 @@
-import {
-  putImmutableFileObject,
-  withAccountObjectWrite,
-} from "./account-object-writes.ts";
 import type {
   D1Database,
   D1PreparedStatement,
@@ -17,38 +13,62 @@ import {
   type FileTagUpdate,
   type StoredFile,
 } from "../files-contract.ts";
-import { markdownImageIds } from "../markdown-images.ts";
 import { type Tag, tagNameKey } from "../items-contract.ts";
+import { markdownImageIds } from "../markdown-images.ts";
+import { accountSoup, workspaceSoup, type SoupTables } from "./soup-scope.ts";
+import { putWorkspaceFileObject } from "./account-object-writes.ts";
 import {
-  claimed,
-  deleteTags,
+  contentOwner,
+  contentWriteGuard,
+  resolveContentScope,
+  type ContentScope,
+  type ResolvedContentScope,
+} from "./content-scope.ts";
+import {
+  claimedIn,
   incrementItemVersion,
-  insertTags,
-  itemTagIdsColumn,
   itemVersionStatement,
-  tagCatalog,
   tagsAreAvailable,
+  validItemId,
 } from "./items-store.ts";
 
 type FileRow = Omit<StoredFile, "tagIds" | "authored"> & {
   tagIds: string;
   documentKey: string | null;
+  bodyKey: string | null;
+  uploadKey: string | null;
 };
 type FileWithTagsRow = Omit<FileRow, "tagIds"> & { tags: string };
 
+const objectForFile = `o.workspace_id = f.workspace_id AND o.item_id = f.item_id`;
+const readableUpload = `(
+  f.upload_key = (
+    SELECT account_id || '/' || f.item_id FROM account_initial_workspaces
+    WHERE workspace_id = f.workspace_id
+  ) OR EXISTS (
+    SELECT 1 FROM workspace_file_objects o WHERE ${objectForFile}
+      AND o.key = f.upload_key AND o.kind = 'upload' AND o.state = 'live'
+  )
+)`;
 const fileColumns = `i.id, i.title AS name, i.revision, i.created_at AS createdAt,
-  i.updated_at AS updatedAt,
-  f.media_type AS mediaType, f.size, f.preview_type AS previewType, f.document_key AS documentKey`;
+  i.updated_at AS updatedAt, f.media_type AS mediaType, f.size,
+  f.preview_type AS previewType, f.document_key AS documentKey,
+  CASE WHEN ${readableUpload} THEN f.upload_key END AS uploadKey,
+  (SELECT o.key FROM workspace_file_objects o WHERE ${objectForFile}
+    AND o.key = f.document_key AND o.kind = 'body' AND o.state = 'live') AS bodyKey`;
 const fileSource = `
-  FROM items i JOIN files f ON f.account_id = i.account_id AND f.item_id = i.id
-  WHERE i.account_id = ?1 AND i.kind = 'file'`;
-const fileProjection = `SELECT ${fileColumns}, ${itemTagIdsColumn} ${fileSource}`;
-const fileWithTagsProjection = `
-  SELECT ${fileColumns}, (
-    SELECT json_group_array(json_object('id', t.id, 'name', t.name) ORDER BY t.name_key)
-    FROM item_tags it JOIN tags t ON t.account_id = it.account_id AND t.id = it.tag_id
-    WHERE it.account_id = i.account_id AND it.item_id = i.id
-  ) AS tags ${fileSource}`;
+  FROM workspace_items i JOIN workspace_files f
+    ON f.workspace_id = i.workspace_id AND f.item_id = i.id
+  WHERE i.workspace_id = ?1 AND i.kind = 'file' AND ${contentOwner("?1", "?2")}`;
+const fileTags = `FROM workspace_item_tags it JOIN workspace_tags t
+  ON t.workspace_id = it.workspace_id AND t.id = it.tag_id
+  WHERE it.workspace_id = i.workspace_id AND it.item_id = i.id`;
+const fileProjection = `SELECT ${fileColumns}, (
+  SELECT json_group_array(it.tag_id) ${fileTags} AND ${validItemId("it.tag_id")}
+) AS tagIds ${fileSource}`;
+const fileWithTagsProjection = `SELECT ${fileColumns}, (
+  SELECT json_group_array(json_object('id', t.id, 'name', t.name) ORDER BY t.name_key) ${fileTags}
+) AS tags ${fileSource}`;
 const fileOrder = "ORDER BY i.created_at DESC, i.id DESC";
 
 export const recentDocuments = async (
@@ -58,20 +78,34 @@ export const recentDocuments = async (
   now: number,
   limit: number,
 ) => {
+  const scope = await resolveContentScope(db, account);
   const { results } = await db
     .prepare(
       `SELECT i.id, i.title, i.updated_at AS updatedAt ${fileSource}
-       AND f.document_key IS NOT NULL AND i.updated_at BETWEEN ?2 AND ?3
-       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?4`,
+       AND f.document_key IS NOT NULL AND i.updated_at BETWEEN ?3 AND ?4
+       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?5`,
     )
-    .bind(account, since, now, limit)
+    .bind(scope.workspaceId, scope.accountId, since, now, limit)
     .all<{ id: string; title: string; updatedAt: number }>();
   return results;
 };
 
-const fileStatement = (db: D1Database, account: string, id: string) =>
-  db.prepare(`${fileProjection} AND i.id = ?2`).bind(account, id);
-const decodeFile = ({ tagIds, documentKey, ...file }: FileRow): StoredFile => ({
+const fileStatement = (
+  db: D1Database,
+  scope: ResolvedContentScope,
+  id: string,
+) =>
+  db
+    .prepare(`${fileProjection} AND i.id = ?3`)
+    .bind(scope.workspaceId, scope.accountId, id);
+
+const decodeFile = ({
+  tagIds,
+  documentKey,
+  uploadKey: _,
+  bodyKey: _body,
+  ...file
+}: FileRow): StoredFile => ({
   ...file,
   authored: documentKey !== null,
   tagIds: JSON.parse(tagIds) as readonly string[],
@@ -81,29 +115,44 @@ const decodeFileWithTags = ({ tags, ...file }: FileWithTagsRow) => ({
   tags: JSON.parse(tags) as readonly Tag[],
 });
 
-export const fileObjectKey = (account: string, id: string) =>
-  `${account}/${id}`;
-
-export const getFile = async (db: D1Database, account: string, id: string) => {
-  const row = await fileStatement(db, account, id).first<FileRow>();
+export const getFile = async (
+  db: D1Database,
+  collection: ContentScope,
+  id: string,
+) => {
+  const scope = await resolveContentScope(db, collection);
+  const row = await fileStatement(db, scope, id).first<FileRow>();
   return row ? decodeFile(row) : null;
+};
+
+export const getUploadedFile = async (
+  db: D1Database,
+  collection: ContentScope,
+  id: string,
+) => {
+  const scope = await resolveContentScope(db, collection);
+  const row = await fileStatement(db, scope, id).first<FileRow>();
+  return row && row.documentKey === null && row.uploadKey
+    ? { file: decodeFile(row), key: row.uploadKey }
+    : null;
 };
 
 export const getFileWithTags = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   id: string,
 ) => {
+  const scope = await resolveContentScope(db, collection);
   const row = await db
-    .prepare(`${fileWithTagsProjection} AND i.id = ?2`)
-    .bind(account, id)
+    .prepare(`${fileWithTagsProjection} AND i.id = ?3`)
+    .bind(scope.workspaceId, scope.accountId, id)
     .first<FileWithTagsRow>();
   return row ? decodeFileWithTags(row) : null;
 };
 
 export const searchFiles = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   {
     query,
     tag,
@@ -116,19 +165,17 @@ export const searchFiles = async (
     offset: number;
   },
 ) => {
+  const scope = await resolveContentScope(db, collection);
   const { results } = await db
     .prepare(
       `${fileWithTagsProjection}
-      AND instr(lower(i.title), lower(?2)) > 0
-      AND (?3 IS NULL OR EXISTS (
-        SELECT 1 FROM tags t JOIN item_tags it
-          ON it.account_id = t.account_id AND it.tag_id = t.id
-        WHERE t.account_id = i.account_id AND it.item_id = i.id AND t.name_key = ?3
-      ))
-      ${fileOrder} LIMIT ?4 OFFSET ?5`,
+      AND instr(lower(i.title), lower(?3)) > 0
+      AND (?4 IS NULL OR EXISTS (SELECT 1 ${fileTags} AND t.name_key = ?4))
+      ${fileOrder} LIMIT ?5 OFFSET ?6`,
     )
     .bind(
-      account,
+      scope.workspaceId,
+      scope.accountId,
       query,
       tag === undefined ? null : tagNameKey(tag),
       limit,
@@ -138,19 +185,37 @@ export const searchFiles = async (
   return results.map(decodeFileWithTags);
 };
 
-const versionStatement = (db: D1Database, account: string) =>
-  itemVersionStatement(db, "file", account);
+const versionStatement = (db: D1Database, scope: ResolvedContentScope) =>
+  scope.column === "account_id"
+    ? itemVersionStatement(db, "file", scope.id)
+    : db
+        .prepare(
+          `SELECT coalesce(max(version), 0) AS version FROM workspace_item_changes
+       WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}`,
+        )
+        .bind(scope.workspaceId, scope.accountId);
 
-export const fileVersion = async (db: D1Database, account: string) =>
-  (await versionStatement(db, account).first<number>("version")) ?? 0;
+export const fileVersion = async (db: D1Database, collection: ContentScope) =>
+  (await versionStatement(
+    db,
+    await resolveContentScope(db, collection),
+  ).first<number>("version")) ?? 0;
 
-export const fileIndex = async (db: D1Database, account: string) => {
+export const fileIndex = async (db: D1Database, collection: ContentScope) => {
+  const scope = await resolveContentScope(db, collection);
   const [fileRows, tagRows, versionRows] = await db.batch<
     FileRow | Tag | { version: number }
   >([
-    db.prepare(`${fileProjection} ${fileOrder}`).bind(account),
-    tagCatalog(db, account),
-    versionStatement(db, account),
+    db
+      .prepare(`${fileProjection} ${fileOrder}`)
+      .bind(scope.workspaceId, scope.accountId),
+    db
+      .prepare(
+        `SELECT id, name FROM workspace_tags WHERE workspace_id = ?1
+       AND ${contentOwner("?1", "?2")} AND ${validItemId("id")} ORDER BY name_key`,
+      )
+      .bind(scope.workspaceId, scope.accountId),
+    versionStatement(db, scope),
   ]);
   return {
     files: (fileRows!.results as FileRow[]).map(decodeFile),
@@ -161,18 +226,26 @@ export const fileIndex = async (db: D1Database, account: string) => {
   };
 };
 
-// Read the result and its account cursor together, before any other write can
-// advance the cursor. An empty batch of writes also covers idempotent retries.
+const advanceVersion = (
+  db: D1Database,
+  scope: ResolvedContentScope,
+  condition: string,
+  ...bindings: string[]
+) =>
+  scope.column === "account_id"
+    ? [incrementItemVersion(db, "file", condition).bind(scope.id, ...bindings)]
+    : [];
+
 const fileBatch = async (
   db: D1Database,
-  account: string,
+  scope: ResolvedContentScope,
   id: string,
   writes: D1PreparedStatement[] = [],
 ) => {
   const results = await db.batch<FileRow | { version: number }>([
     ...writes,
-    fileStatement(db, account, id),
-    versionStatement(db, account),
+    fileStatement(db, scope, id),
+    versionStatement(db, scope),
   ]);
   const row = results[writes.length]!.results[0] as FileRow | undefined;
   const clock = results[writes.length + 1]!.results[0] as
@@ -180,74 +253,180 @@ const fileBatch = async (
   return { results, row, version: clock?.version ?? 0 };
 };
 
+const objectLifetime = 60 * 60_000;
+const markdownType = "text/markdown";
+const objectPrefix = (scope: ResolvedContentScope) =>
+  scope.prefix ? `workspace-content/${scope.workspaceId}` : scope.id;
+const documentKey = (
+  scope: ResolvedContentScope,
+  id: string,
+  revision: string,
+) => `documents/${objectPrefix(scope)}/${id}/${revision}.md`;
+
+const reserveObject = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  scope: ResolvedContentScope,
+  id: string,
+  object: {
+    key: string;
+    kind: "body" | "image" | "upload";
+    imageId?: string;
+    mediaType?: string;
+    bytes: Uint8Array | ArrayBuffer;
+  },
+  now: number,
+) => {
+  const { prefix, column } = scope;
+  const imageColumn = prefix ? ", image_id" : "";
+  const imageValue = prefix ? ", ?7" : "";
+  const reserved = await db
+    .prepare(
+      `INSERT INTO ${prefix}file_objects (${column}, item_id, key, kind, state, expires_at${imageColumn})
+     SELECT ?1, ?2, ?3, ?4, 'pending', ?5${imageValue}
+     WHERE ${contentWriteGuard(scope, "?6")} AND (?4 <> 'image' OR EXISTS (
+       SELECT 1 FROM workspace_files f JOIN workspace_items i
+         ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
+       WHERE f.workspace_id = ${prefix ? "?1" : "(SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?1)"}
+         AND f.item_id = ?2 AND f.document_key IS NOT NULL
+     ))
+     ON CONFLICT DO NOTHING`,
+    )
+    .bind(
+      scope.id,
+      id,
+      object.key,
+      object.kind,
+      now + objectLifetime,
+      scope.accountId,
+      ...(prefix ? [object.imageId ?? null] : []),
+    )
+    .run();
+  if (!reserved.meta.changes) return false;
+  const stored = await putWorkspaceFileObject(db, bucket, scope, id, object);
+  if (!stored) throw new Error("Could not store the reserved file object.");
+  return true;
+};
+
+const pendingObject = (
+  scope: ResolvedContentScope,
+  key: string,
+  kind: "body" | "upload",
+) =>
+  `EXISTS (SELECT 1 FROM ${scope.prefix}file_objects WHERE ${scope.column} = ?1
+    AND item_id = ?2 AND key = ${key} AND kind = '${kind}' AND state = 'pending')`;
+
+const publishObject = (
+  db: D1Database,
+  scope: ResolvedContentScope,
+  id: string,
+  revision: string,
+  key: string,
+) =>
+  db
+    .prepare(
+      `UPDATE ${scope.prefix}file_objects SET state = 'live', expires_at = NULL
+     WHERE ${scope.column} = ?1 AND item_id = ?2 AND key = ?4 AND state = 'pending'
+       AND ${claimedIn(scope)}`,
+    )
+    .bind(scope.id, id, revision, key);
+
 export const createFileWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   metadata: Pick<StoredFile, "name" | "mediaType" | "previewType">,
   bytes: ArrayBuffer,
   now: number,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
   const id = crypto.randomUUID();
   const revision = crypto.randomUUID();
-  const key = fileObjectKey(account, id);
-  const size = bytes.byteLength;
-  const stored = await withAccountObjectWrite(db, account, "file", key, () =>
-    bucket.put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } }),
+  const key = `${objectPrefix(scope)}/${id}`;
+  if (
+    !(await reserveObject(
+      db,
+      bucket,
+      scope,
+      id,
+      { key, kind: "upload", bytes },
+      now,
+    ))
+  )
+    throw new Error("Could not reserve an upload key.");
+
+  const writes = [
+    db
+      .prepare(
+        `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
+       SELECT ?1, ?2, 'file', ?3, ?4, ?5, ?5
+       WHERE ${contentWriteGuard(scope, "?7")} AND ${pendingObject(scope, "?6", "upload")}`,
+      )
+      .bind(scope.id, id, metadata.name, revision, now, key, scope.accountId),
+    db
+      .prepare(
+        `INSERT INTO ${prefix}files (${column}, item_id, media_type, size, preview_type${prefix ? ", upload_key" : ""})
+       SELECT ?1, ?2, ?4, ?5, ?6${prefix ? ", ?7" : ""} WHERE ${claimedIn(scope)}`,
+      )
+      .bind(
+        scope.id,
+        id,
+        revision,
+        metadata.mediaType,
+        bytes.byteLength,
+        metadata.previewType,
+        ...(prefix ? [key] : []),
+      ),
+    publishObject(db, scope, id, revision, key),
+    ...advanceVersion(db, scope, claimedIn(scope), id, revision),
+  ];
+  const { row, version } = await fileBatch(db, scope, id, writes).catch(
+    async (error) => {
+      // A lost response can leave a committed batch. The reservation stays
+      // collectible if the transaction did not publish the object.
+      const snapshot = await fileBatch(db, scope, id);
+      if (!snapshot.row) throw error;
+      return snapshot;
+    },
   );
-  if (!stored) throw new Error("Could not reserve an upload key.");
-  let snapshot;
-  try {
-    snapshot = await fileBatch(db, account, id, [
-      db
-        .prepare(
-          `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
-         VALUES (?, ?, 'file', ?, ?, ?, ?)`,
-        )
-        .bind(account, id, metadata.name, revision, now, now),
-      db
-        .prepare(
-          `INSERT INTO files (account_id, item_id, media_type, size, preview_type)
-         VALUES (?, ?, ?, ?, ?)`,
-        )
-        .bind(account, id, metadata.mediaType, size, metadata.previewType),
-      incrementItemVersion(db, "file", "changes() = 1").bind(account),
-    ]);
-  } catch (error) {
-    // An interrupted response can leave a committed batch. Check before deleting its bytes.
-    snapshot = await fileBatch(db, account, id);
-    if (!snapshot.row) {
-      await bucket.delete(key);
-      throw error;
-    }
-  }
-  if (!snapshot.row) throw new Error("The uploaded file is unavailable.");
-  return { value: decodeFile(snapshot.row), version: snapshot.version };
+  if (!row) throw new Error("The uploaded file is unavailable.");
+  return { value: decodeFile(row), version };
 };
 
 export const renameFileWithVersion = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   id: string,
   input: typeof FileRename.Type,
   now: number,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
   const revision = crypto.randomUUID();
   const {
     results: [item],
     row,
     version,
-  } = await fileBatch(db, account, id, [
+  } = await fileBatch(db, scope, id, [
     db
       .prepare(
-        `UPDATE items SET revision = ?4, title = ?5, updated_at = ?6
-       WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
-       AND title <> ?5 AND EXISTS (
-         SELECT 1 FROM files WHERE account_id = ?1 AND item_id = ?2 AND document_key IS NULL
+        `UPDATE ${prefix}items SET revision = ?4, title = ?5, updated_at = ?6
+       WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
+       AND ${contentWriteGuard(scope, "?7")} AND title <> ?5 AND EXISTS (
+         SELECT 1 FROM ${prefix}files WHERE ${column} = ?1 AND item_id = ?2 AND document_key IS NULL
        )`,
       )
-      .bind(account, id, input.revision, revision, input.name, now),
-    incrementItemVersion(db, "file", "changes() = 1").bind(account),
+      .bind(
+        scope.id,
+        id,
+        input.revision,
+        revision,
+        input.name,
+        now,
+        scope.accountId,
+      ),
+    ...advanceVersion(db, scope, "changes() = 1"),
   ]);
   return {
     version,
@@ -258,31 +437,60 @@ export const renameFileWithVersion = async (
   };
 };
 
+const insertFileTags = (
+  db: D1Database,
+  scope: ResolvedContentScope,
+  id: string,
+  revision: string,
+  ids: string,
+) =>
+  db
+    .prepare(
+      `INSERT INTO ${scope.prefix}item_tags (${scope.column}, item_id, tag_id)
+     SELECT ?1, ?2, value FROM json_each(?4) WHERE ${claimedIn(scope)}`,
+    )
+    .bind(scope.id, id, revision, ids);
+
 export const updateFileTagsWithVersion = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   id: string,
   input: typeof FileTagUpdate.Type,
   now: number,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
   const revision = crypto.randomUUID();
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
   const {
     results: [item],
     row,
     version,
-  } = await fileBatch(db, account, id, [
+  } = await fileBatch(db, scope, id, [
     db
       .prepare(
-        `UPDATE items SET revision = ?4, updated_at = ?5
-       WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
-       AND EXISTS (SELECT 1 FROM files WHERE account_id = ?1 AND item_id = ?2)
-       AND ${tagsAreAvailable("?6")}`,
+        `UPDATE ${prefix}items SET revision = ?4, updated_at = ?5
+       WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
+       AND ${contentWriteGuard(scope, "?7")}
+       AND EXISTS (SELECT 1 FROM ${prefix}files WHERE ${column} = ?1 AND item_id = ?2)
+       AND ${tagsAreAvailable("?6", scope)}`,
       )
-      .bind(account, id, input.revision, revision, now, tagIds),
-    deleteTags(db, account, id, revision),
-    insertTags(db, account, id, revision, tagIds),
-    incrementItemVersion(db, "file", claimed).bind(account, id, revision),
+      .bind(
+        scope.id,
+        id,
+        input.revision,
+        revision,
+        now,
+        tagIds,
+        scope.accountId,
+      ),
+    db
+      .prepare(
+        `DELETE FROM ${prefix}item_tags WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)}`,
+      )
+      .bind(scope.id, id, revision),
+    insertFileTags(db, scope, id, revision, tagIds),
+    ...advanceVersion(db, scope, claimedIn(scope), id, revision),
   ]);
   return {
     version,
@@ -293,50 +501,23 @@ export const updateFileTagsWithVersion = async (
   };
 };
 
-const objectLifetime = 60 * 60_000;
-const markdownType = "text/markdown";
-const documentKey = (account: string, id: string, revision: string) =>
-  `documents/${account}/${id}/${revision}.md`;
-
-const reserveObject = async (
-  db: D1Database,
+const documentFromRow = async (
   bucket: R2Bucket,
-  account: string,
-  id: string,
-  key: string,
-  kind: "body" | "image",
-  mediaType: string,
-  bytes: Uint8Array | ArrayBuffer,
-  now: number,
-) => {
-  const reserved = await db
-    .prepare(
-      `INSERT INTO file_objects (key, account_id, item_id, kind, state, expires_at)
-       SELECT ?1, ?2, ?3, ?4, 'pending', ?5
-       WHERE ?4 = 'body' OR EXISTS (
-         SELECT 1 FROM files WHERE account_id = ?2 AND item_id = ?3 AND document_key IS NOT NULL
-       )
-       ON CONFLICT DO NOTHING`,
-    )
-    .bind(key, account, id, kind, now + objectLifetime)
-    .run();
-  if (!reserved.meta.changes) return false;
-  const stored = await putImmutableFileObject(
-    db,
-    bucket,
-    account,
-    key,
-    bytes,
-    mediaType,
+  row: FileRow | undefined | null,
+): Promise<FileDocument | null> => {
+  if (!row?.documentKey) return null;
+  const object = row.bodyKey ? await bucket.get(row.bodyKey) : null;
+  if (!object) throw new Error("The document body is unavailable.");
+  const markdown = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    await object.arrayBuffer(),
   );
-  if (!stored) throw new Error("Could not reserve a document object.");
-  return true;
+  return { file: decodeFile(row), markdown };
 };
 
 export const createDocumentWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   {
     id = crypto.randomUUID(),
     title = "Untitled document",
@@ -345,52 +526,47 @@ export const createDocumentWithVersion = async (
   }: typeof FileDocumentCreate.Type,
   now: number,
 ) => {
-  const existing = await fileBatch(db, account, id);
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
+  const existing = await fileBatch(db, scope, id);
   const document = await documentFromRow(bucket, existing.row);
   if (document)
     return { value: { document, changed: false }, version: existing.version };
+
   const revision = crypto.randomUUID();
-  const key = documentKey(account, id, revision);
+  const key = documentKey(scope, id, revision);
   const bytes = new TextEncoder().encode(markdown);
   const ids = JSON.stringify([...new Set(tagIds)]);
   if (
     !(await reserveObject(
       db,
       bucket,
-      account,
+      scope,
       id,
-      key,
-      "body",
-      markdownType,
-      bytes,
+      { key, kind: "body", mediaType: markdownType, bytes },
       now,
     ))
   )
     throw new Error("Could not reserve the document body.");
-  const { row, version } = await fileBatch(db, account, id, [
+  const { row, version } = await fileBatch(db, scope, id, [
     db
       .prepare(
-        `INSERT INTO items (account_id, id, kind, title, revision, created_at, updated_at)
+        `INSERT INTO ${prefix}items (${column}, id, kind, title, revision, created_at, updated_at)
        SELECT ?1, ?2, 'file', ?3, ?4, ?5, ?5
-       WHERE EXISTS (SELECT 1 FROM file_objects WHERE key = ?6 AND state = 'pending')
-         AND ${tagsAreAvailable("?7")}
+       WHERE ${contentWriteGuard(scope, "?8")} AND ${pendingObject(scope, "?6", "body")}
+         AND ${tagsAreAvailable("?7", scope)}
        ON CONFLICT DO NOTHING`,
       )
-      .bind(account, id, title, revision, now, key, ids),
+      .bind(scope.id, id, title, revision, now, key, ids, scope.accountId),
     db
       .prepare(
-        `INSERT INTO files (account_id, item_id, media_type, size, document_key)
-       SELECT ?1, ?2, ?4, ?5, ?6 WHERE ${claimed}`,
+        `INSERT INTO ${prefix}files (${column}, item_id, media_type, size, document_key)
+       SELECT ?1, ?2, ?4, ?5, ?6 WHERE ${claimedIn(scope)}`,
       )
-      .bind(account, id, revision, markdownType, bytes.byteLength, key),
-    insertTags(db, account, id, revision, ids),
-    db
-      .prepare(
-        `UPDATE file_objects SET state = 'live', expires_at = NULL
-       WHERE key = ?4 AND ${claimed}`,
-      )
-      .bind(account, id, revision, key),
-    incrementItemVersion(db, "file", claimed).bind(account, id, revision),
+      .bind(scope.id, id, revision, markdownType, bytes.byteLength, key),
+    insertFileTags(db, scope, id, revision, ids),
+    publishObject(db, scope, id, revision, key),
+    ...advanceVersion(db, scope, claimedIn(scope), id, revision),
   ]);
   const value =
     row?.revision === revision
@@ -399,91 +575,87 @@ export const createDocumentWithVersion = async (
   return { value, version };
 };
 
-const documentFromRow = async (
-  bucket: R2Bucket,
-  row: FileRow | undefined | null,
-): Promise<FileDocument | null> => {
-  if (!row?.documentKey) return null;
-  const object = await bucket.get(row.documentKey);
-  if (!object) throw new Error("The document body is unavailable.");
-  const markdown = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-    await object.arrayBuffer(),
-  );
-  return { file: decodeFile(row), markdown };
-};
-
 export const readDocument = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   id: string,
 ) =>
   documentFromRow(
     bucket,
-    await fileStatement(db, account, id).first<FileRow>(),
+    await fileStatement(
+      db,
+      await resolveContentScope(db, collection),
+      id,
+    ).first<FileRow>(),
   );
 
 export const updateDocumentWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   id: string,
   input: typeof FileDocumentUpdate.Type,
   now: number,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
   const conflict = (row: FileRow, version: number) => ({
     value: "conflict" as const,
     version,
-    readCurrent: () => documentFromRow(bucket, row),
+    readCurrent: async () => {
+      await resolveContentScope(db, collection);
+      return documentFromRow(bucket, row);
+    },
   });
-  const initial = await fileBatch(db, account, id);
+  const initial = await fileBatch(db, scope, id);
   if (!initial.row?.documentKey)
     return { value: "missing" as const, version: initial.version };
   if (initial.row.revision !== input.revision)
     return conflict(initial.row, initial.version);
 
   const revision = crypto.randomUUID();
-  const key = documentKey(account, id, revision);
+  const key = documentKey(scope, id, revision);
   const bytes = new TextEncoder().encode(input.markdown);
-  const linked = JSON.stringify(
-    [...markdownImageIds(input.markdown, fileImagesApi(id))].map((image) =>
-      fileImageKey(account, id, image),
-    ),
-  );
+  const linked = JSON.stringify([
+    ...markdownImageIds(input.markdown, fileImagesApi(id)),
+  ]);
   if (
     !(await reserveObject(
       db,
       bucket,
-      account,
+      scope,
       id,
-      key,
-      "body",
-      markdownType,
-      bytes,
+      { key, kind: "body", mediaType: markdownType, bytes },
       now,
     ))
   )
     throw new Error("Could not reserve the document body.");
-
+  const linkedImages = `SELECT o.key FROM workspace_file_objects o
+    JOIN json_each(?4) linked ON linked.value = o.image_id
+    WHERE o.workspace_id = ?5 AND o.item_id = ?2 AND o.kind = 'image'
+      AND o.state IN ('staged', 'live')`;
   const {
     results: [item],
     row: current,
     version,
-  } = await fileBatch(db, account, id, [
+  } = await fileBatch(db, scope, id, [
     db
       .prepare(
-        `UPDATE items SET revision = ?4, title = ?5, updated_at = ?6
-       WHERE account_id = ?1 AND id = ?2 AND revision = ?3
-         AND EXISTS (SELECT 1 FROM file_objects WHERE key = ?7 AND state = 'pending')
+        `UPDATE ${prefix}items SET revision = ?4, title = ?5, updated_at = ?6
+       WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
+         AND ${contentWriteGuard(scope, "?10")} AND ${pendingObject(scope, "?7", "body")}
+         AND EXISTS (SELECT 1 FROM ${prefix}files WHERE ${column} = ?1 AND item_id = ?2 AND document_key IS NOT NULL)
          AND NOT EXISTS (
-           SELECT 1 FROM json_each(?8) AS linked
+           SELECT 1 FROM json_each(?8) linked
            WHERE NOT EXISTS (
-             SELECT 1 FROM file_objects WHERE key = linked.value AND state IN ('staged', 'live')
+             SELECT 1 FROM workspace_file_objects o WHERE o.workspace_id = ?9 AND o.item_id = ?2
+               AND o.kind = 'image' AND o.image_id = linked.value AND o.state IN ('staged', 'live')
            )
          )`,
       )
       .bind(
-        account,
+        scope.id,
         id,
         input.revision,
         revision,
@@ -491,30 +663,40 @@ export const updateDocumentWithVersion = async (
         now,
         key,
         linked,
+        scope.workspaceId,
+        scope.accountId,
       ),
     db
       .prepare(
-        `UPDATE files SET document_key = ?4, size = ?5
-       WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}`,
+        `UPDATE ${prefix}files SET document_key = ?4, size = ?5
+       WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)}`,
       )
-      .bind(account, id, revision, key, bytes.byteLength),
+      .bind(scope.id, id, revision, key, bytes.byteLength),
+    publishObject(db, scope, id, revision, key),
     db
       .prepare(
-        `UPDATE file_objects
-       SET state = 'live', expires_at = NULL
-       WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}
-         AND (key = ?4 OR key IN (SELECT value FROM json_each(?5)))`,
+        `UPDATE ${prefix}file_objects SET state = 'live', expires_at = NULL
+       WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)}
+         AND key IN (${linkedImages})`,
       )
-      .bind(account, id, revision, key, linked),
+      .bind(scope.id, id, revision, linked, scope.workspaceId),
     db
       .prepare(
-        `UPDATE file_objects SET expires_at = ?6
-       WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}
-         AND state = 'live' AND expires_at IS NULL AND key <> ?4
-         AND key NOT IN (SELECT value FROM json_each(?5))`,
+        `UPDATE ${prefix}file_objects SET expires_at = ?6
+       WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)}
+         AND kind IN ('body', 'image') AND state = 'live' AND expires_at IS NULL AND key <> ?7
+         AND key NOT IN (${linkedImages})`,
       )
-      .bind(account, id, revision, key, linked, now + objectLifetime),
-    incrementItemVersion(db, "file", claimed).bind(account, id, revision),
+      .bind(
+        scope.id,
+        id,
+        revision,
+        linked,
+        scope.workspaceId,
+        now + objectLifetime,
+        key,
+      ),
+    ...advanceVersion(db, scope, claimedIn(scope), id, revision),
   ]);
   if (!current) return { value: "missing" as const, version };
   if (!item!.meta.changes)
@@ -530,36 +712,38 @@ export const updateDocumentWithVersion = async (
 export const createDocumentImage = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   id: string,
   image: string,
   mediaType: string,
   bytes: ArrayBuffer,
   now: number,
 ) => {
-  const key = fileImageKey(account, id, image);
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
+  const key = fileImageKey(objectPrefix(scope), id, image);
   if (
     !(await reserveObject(
       db,
       bucket,
-      account,
+      scope,
       id,
-      key,
-      "image",
-      mediaType,
-      bytes,
+      { key, kind: "image", imageId: image, mediaType, bytes },
       now,
     ))
   )
     return false;
   const saved = await db
     .prepare(
-      `UPDATE file_objects SET state = 'staged'
-     WHERE key = ?3 AND state = 'pending' AND EXISTS (
-       SELECT 1 FROM files WHERE account_id = ?1 AND item_id = ?2 AND document_key IS NOT NULL
-     ) RETURNING key`,
+      `UPDATE ${prefix}file_objects SET state = 'staged'
+     WHERE ${column} = ?1 AND item_id = ?2 AND key = ?3 AND kind = 'image' AND state = 'pending'
+       AND ${contentWriteGuard(scope, "?4")} AND EXISTS (
+         SELECT 1 FROM workspace_files f JOIN workspace_items i
+           ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
+         WHERE f.workspace_id = ?5 AND f.item_id = ?2 AND f.document_key IS NOT NULL
+       ) RETURNING key`,
     )
-    .bind(account, id, key)
+    .bind(scope.id, id, key, scope.accountId, scope.workspaceId)
     .first();
   return saved !== null;
 };
@@ -567,92 +751,124 @@ export const createDocumentImage = async (
 export const readDocumentImage = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   id: string,
   image: string,
 ) => {
-  const key = fileImageKey(account, id, image);
-  const row = await db
+  const scope = await resolveContentScope(db, collection);
+  const key = await db
     .prepare(
-      `SELECT 1 FROM file_objects
-     WHERE key = ?3 AND (state = 'staged' OR (state = 'live' AND expires_at IS NULL))
-       AND EXISTS (SELECT 1 FROM files WHERE account_id = ?1 AND item_id = ?2 AND document_key IS NOT NULL)`,
+      `SELECT o.key FROM workspace_file_objects o
+     JOIN workspace_files f ON ${objectForFile}
+     JOIN workspace_items i ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
+     WHERE o.workspace_id = ?1 AND o.item_id = ?2 AND o.kind = 'image' AND o.image_id = ?3
+       AND ${contentOwner("?1", "?4")} AND f.document_key IS NOT NULL
+       AND (o.state = 'staged' OR (o.state = 'live' AND o.expires_at IS NULL))`,
     )
-    .bind(account, id, key)
-    .first();
-  return row ? bucket.get(key) : null;
+    .bind(scope.workspaceId, id, image, scope.accountId)
+    .first<string>("key");
+  return key ? bucket.get(key) : null;
 };
 
 const purgeFileObjects = async (
   db: D1Database,
   bucket: R2Bucket,
   now: number,
-  owner?: { account: string; id: string },
+  { prefix, column }: SoupTables,
+  owner?: { scope: ResolvedContentScope; id: string },
 ) => {
-  const where = owner ? "AND account_id = ?2 AND item_id = ?3" : "";
+  const table = `${prefix}file_objects`;
+  const where = owner
+    ? `AND o.${column} = ?3 AND o.item_id = ?4 AND o.kind <> 'project-chat-image'`
+    : "";
+  // The previous Worker still collects its legacy reservations. Process a
+  // mirrored reservation through that same row and let the trigger remove it.
+  const unmapped = prefix
+    ? "AND NOT EXISTS (SELECT 1 FROM file_objects legacy WHERE legacy.key = o.key)"
+    : "";
+  const retryAt = Date.now() + 5 * 60_000;
   const query = db.prepare(
-    `UPDATE file_objects SET state = 'removed'
+    `UPDATE ${table} SET state = 'removed', expires_at = ?2
      WHERE key IN (
-       SELECT key FROM file_objects WHERE expires_at <= ?1 ${where}
-       ORDER BY expires_at LIMIT 100
+       SELECT o.key FROM ${table} o WHERE o.expires_at <= ?1 ${where} ${unmapped}
+       AND NOT EXISTS (SELECT 1 FROM workspace_files f WHERE f.upload_key = o.key OR f.document_key = o.key)
+       AND NOT EXISTS (
+         SELECT 1 FROM account_object_writes w WHERE w.bucket = 'file' AND w.key = o.key AND w.expires_at > ?1
+       )
+       ORDER BY o.expires_at LIMIT 100
      ) RETURNING key`,
   );
-  const { results } = await (
-    owner ? query.bind(now, owner.account, owner.id) : query.bind(now)
-  ).all<{ key: string }>();
+  const { results } = await query
+    .bind(now, retryAt, ...(owner ? [owner.scope.id, owner.id] : []))
+    .all<{ key: string }>();
   if (!results.length) return;
-  await bucket.delete(results.map(({ key }) => key));
-  await db.batch(
-    results.map(({ key }) =>
-      db
-        .prepare("DELETE FROM file_objects WHERE key = ? AND state = 'removed'")
-        .bind(key),
-    ),
-  );
+  const keys = results.map(({ key }) => key);
+  const claim =
+    "state = 'removed' AND expires_at = ?1 AND key IN (SELECT value FROM json_each(?2))";
+  try {
+    await bucket.delete(keys);
+  } catch (error) {
+    await db
+      .prepare(`UPDATE ${table} SET expires_at = ?3 WHERE ${claim}`)
+      .bind(retryAt, JSON.stringify(keys), now)
+      .run();
+    throw error;
+  }
+  await db
+    .prepare(`DELETE FROM ${table} WHERE ${claim}`)
+    .bind(retryAt, JSON.stringify(keys))
+    .run();
 };
 
-export const collectFileObjects = (db: D1Database, bucket: R2Bucket) =>
-  purgeFileObjects(db, bucket, Date.now());
+export const collectFileObjects = async (db: D1Database, bucket: R2Bucket) => {
+  const now = Date.now();
+  await purgeFileObjects(db, bucket, now, accountSoup);
+  await purgeFileObjects(db, bucket, now, workspaceSoup);
+};
 
 export const deleteFileWithVersion = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   id: string,
   revision: string,
   now: number,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const { prefix, column } = scope;
+  const authorized = contentWriteGuard(scope, "?5");
   const {
     results: [, , removed],
     row,
     version,
-  } = await fileBatch(db, account, id, [
+  } = await fileBatch(db, scope, id, [
     db
       .prepare(
-        `INSERT INTO file_objects (key, account_id, item_id, kind, state, expires_at)
-       SELECT ?4, ?1, ?2, 'upload', 'removed', ?5 FROM files
-       WHERE account_id = ?1 AND item_id = ?2 AND document_key IS NULL AND ${claimed}
+        `INSERT INTO ${prefix}file_objects (key, ${column}, item_id, kind, state, expires_at)
+       SELECT f.upload_key, ?1, ?2, 'upload', 'removed', ?4 FROM workspace_files f
+       WHERE f.workspace_id = ?6 AND f.item_id = ?2 AND ${readableUpload}
+         AND f.document_key IS NULL AND ${claimedIn(scope)} AND ${authorized}
        ON CONFLICT DO NOTHING`,
       )
-      .bind(account, id, revision, fileObjectKey(account, id), now),
+      .bind(scope.id, id, revision, now, scope.accountId, scope.workspaceId),
     db
       .prepare(
-        `UPDATE file_objects SET expires_at = ?4
-       WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}
-         AND state <> 'pending'`,
+        `UPDATE ${prefix}file_objects SET expires_at = ?4
+       WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)} AND ${authorized}
+         AND kind <> 'project-chat-image' AND state <> 'pending'`,
       )
-      .bind(account, id, revision, now),
+      .bind(scope.id, id, revision, now, scope.accountId),
     db
       .prepare(
-        `DELETE FROM items WHERE account_id = ? AND id = ? AND revision = ? AND kind = 'file'`,
+        `DELETE FROM ${prefix}items WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
+       AND ${contentWriteGuard(scope, "?4")}`,
       )
-      .bind(account, id, revision),
-    incrementItemVersion(db, "file", "changes() = 1").bind(account),
+      .bind(scope.id, id, revision, scope.accountId),
+    ...advanceVersion(db, scope, "changes() = 1"),
   ]);
-  if (!removed!.meta.changes) {
+  if (!removed!.meta.changes)
     return { value: row ? decodeFile(row) : null, version };
-  }
-  await purgeFileObjects(db, bucket, now, { account, id }).catch(() =>
+  await purgeFileObjects(db, bucket, now, scope, { scope, id }).catch(() =>
     console.warn("Could not collect deleted file objects"),
   );
   return { value: "deleted" as const, version };

@@ -24,12 +24,18 @@ const prepareUpgrade = async (sqlite: Database) => {
     INSERT INTO accounts (id, active, security_revision) VALUES ('owner', 1, 'r'), ('other', 1, 'r');
   `);
   const sql = await Bun.file(root + upgrade).text();
-  return sqlite.transaction(() => sqlite.exec(sql));
+  return {
+    upgrade: sqlite.transaction(() => sqlite.exec(sql)),
+    migrateToCurrent: async () => {
+      for (const file of migrations.filter((file) => file > upgrade))
+        sqlite.exec(await Bun.file(root + file).text());
+    },
+  };
 };
 
 it("restores missing cursor keys only for valid, complete files in the same account", async () => {
   using sqlite = new Database(":memory:");
-  const upgrade = await prepareUpgrade(sqlite);
+  const { upgrade } = await prepareUpgrade(sqlite);
   const upload = crypto.randomUUID();
   const document = crypto.randomUUID();
   const missing = crypto.randomUUID();
@@ -51,8 +57,11 @@ it("restores missing cursor keys only for valid, complete files in the same acco
     DELETE FROM item_changes WHERE account_id='owner' AND id <> '${task}';
     INSERT INTO item_changes (account_id,resource,id,version) VALUES ('owner','tag','old-tag',100);
   `);
-  const db = testD1Database(sqlite);
-  const existing = await fileIndex(db, "owner");
+  const files = () =>
+    ["items", "files", "file_changes"].map((table) =>
+      sqlite.query("SELECT * FROM " + table + " ORDER BY 1").all(),
+    );
+  const existing = files();
   const keys = () =>
     sqlite
       .query(
@@ -67,7 +76,7 @@ it("restores missing cursor keys only for valid, complete files in the same acco
       .sort()
       .map((id, i) => ({ account_id: "owner", id, version: 101 + i })),
   ]);
-  expect(await fileIndex(db, "owner")).toEqual(existing);
+  expect(files()).toEqual(existing);
   expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
   sqlite.exec(`
     UPDATE items SET revision='unchanged-task-time' WHERE kind='task';
@@ -87,8 +96,9 @@ it("restores missing cursor keys only for valid, complete files in the same acco
 
 it("publishes each same-millisecond document edit and revision-only file tag write once", async () => {
   using sqlite = new Database(":memory:");
-  const upgrade = await prepareUpgrade(sqlite);
+  const { upgrade, migrateToCurrent } = await prepareUpgrade(sqlite);
   upgrade();
+  await migrateToCurrent();
   const db = testD1Database(sqlite);
   const bucket = { put: async () => ({}) } as unknown as R2Bucket;
   const { document } = await createDocument(

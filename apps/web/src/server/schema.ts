@@ -104,7 +104,13 @@ export {
   taskViews,
   taskProjects,
 } from "./task-tables.ts";
-export { fileChanges, fileObjects, files } from "./file-tables.ts";
+export {
+  fileChanges,
+  fileObjects,
+  files,
+  workspaceFileObjects,
+  workspaceFiles,
+} from "./file-tables.ts";
 export {
   accountInitialWorkspaces,
   workspaceMemberships,
@@ -123,3 +129,4 @@ export {
   projectChatSessions,
   projectChatTurns,
 } from "./project-chat-tables.ts";
+export { workspaceLinks } from "./link-tables.ts";

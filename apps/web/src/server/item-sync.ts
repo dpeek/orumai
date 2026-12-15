@@ -51,7 +51,7 @@ const tagsComplete = `NOT EXISTS (
 
 // Match normalizeLinkUrl and the link item triggers: a bare HTTP(S) origin
 // drops its final slash, while paths, fragments and queries keep theirs.
-const normalizedUrl = `CASE WHEN (l.url LIKE 'http://_%/' OR l.url LIKE 'https://_%/')
+export const normalizedLinkSql = `CASE WHEN (l.url LIKE 'http://_%/' OR l.url LIKE 'https://_%/')
     AND substr(l.url, instr(l.url, '://') + 3) NOT GLOB '*[/?#\\ ]?*'
   THEN substr(l.url, 1, length(l.url) - 1) ELSE l.url END`;
 
@@ -66,7 +66,7 @@ export const linksCoverAccount = (
   LEFT JOIN item_changes c ON c.account_id = l.owner_id AND c.resource = 'item'
     AND c.id = l.id AND c.second_id = ''
   WHERE l.owner_id = ${account} AND (NOT ${validItemId("l.id")} OR c.id IS NULL
-    OR i.title IS NOT ${normalizedUrl} OR i.created_at IS NOT l.saved_at
+    OR i.title IS NOT ${normalizedLinkSql} OR i.created_at IS NOT l.saved_at
     OR typeof(l.saved_at) <> 'integer' OR l.saved_at NOT BETWEEN -${maxDate} AND ${maxDate})
 ) AND NOT EXISTS (
   SELECT 1 FROM items i WHERE i.account_id = ${account} AND i.kind = 'link' AND NOT ${ownedLink}
@@ -419,7 +419,7 @@ export const readItemPage = async (
   // was an excluded item, fall back without exposing its ID.
   const { results } = await db
     .prepare(
-      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges")}, pending AS (
+      `WITH ${initialSoup("items", "tags", "item_tags", "item_changes", "item_relations", "item_edges", "links", "files")}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
            AND ${legacyTags ? legacyCursorCondition : itemCursorCondition}
          ORDER BY version LIMIT ?3

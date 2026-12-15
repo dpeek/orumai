@@ -1,55 +1,105 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { normalizeLinkUrl, type Link } from "@orumai/core/links";
+import {
+  contentOwner,
+  contentWriteGuard,
+  resolveContentScope,
+  type ContentScope,
+  type ResolvedContentScope,
+} from "./content-scope.ts";
 import { itemCursorStatement } from "./item-cursor.ts";
 
 type LinkRow = typeof Link.Type;
 type ItemVersion = { itemVersion: number };
 
-export const readLinks = async (db: D1Database, accountId: string) => {
+const cursor = (db: D1Database, scope: ResolvedContentScope) =>
+  scope.column === "account_id"
+    ? itemCursorStatement(db, scope.id)
+    : db
+        .prepare(
+          `SELECT coalesce(max(version), 0) AS itemVersion
+         FROM workspace_item_changes WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}`,
+        )
+        .bind(scope.workspaceId, scope.accountId);
+
+const linksStatement = (
+  db: D1Database,
+  scope: ResolvedContentScope,
+  limit: number,
+  offset: number,
+) =>
+  db
+    .prepare(
+      `SELECT id, url, saved_at AS savedAt FROM workspace_links
+       WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}
+       ORDER BY saved_at DESC, id DESC LIMIT ?3 OFFSET ?4`,
+    )
+    .bind(scope.workspaceId, scope.accountId, limit, offset);
+
+const decodeLink = (link: LinkRow) => ({
+  ...link,
+  url: normalizeLinkUrl(link.url),
+});
+
+export const listLinksPage = async (
+  db: D1Database,
+  collection: ContentScope,
+  limit: number,
+  offset: number,
+) => {
+  const scope = await resolveContentScope(db, collection);
+  return (
+    await linksStatement(db, scope, limit, offset).all<LinkRow>()
+  ).results.map(decodeLink);
+};
+
+export const readLinks = async (db: D1Database, collection: ContentScope) => {
+  const scope = await resolveContentScope(db, collection);
   const [watermark, links] = await db.batch<ItemVersion | LinkRow>([
-    itemCursorStatement(db, accountId),
-    db
-      .prepare(
-        `SELECT id, url, saved_at AS savedAt FROM links
-         WHERE owner_id = ? ORDER BY saved_at DESC, id DESC`,
-      )
-      .bind(accountId),
+    cursor(db, scope),
+    linksStatement(db, scope, -1, 0),
   ]);
   return {
     ...(watermark!.results[0]! as ItemVersion),
-    links: (links!.results as LinkRow[]).map((link) => ({
-      ...link,
-      url: normalizeLinkUrl(link.url),
-    })),
+    links: (links!.results as LinkRow[]).map(decodeLink),
   };
 };
 
 export const recordLinkInsert = async (
   db: D1Database,
-  accountId: string,
+  collection: ContentScope,
   link: LinkRow,
 ) => {
-  const [, watermark] = await db.batch<ItemVersion>([
+  const scope = await resolveContentScope(db, collection);
+  const owner = scope.prefix ? "workspace_id" : "owner_id";
+  const [change, watermark] = await db.batch<ItemVersion>([
     db
       .prepare(
-        "INSERT INTO links (id, owner_id, url, saved_at) VALUES (?, ?, ?, ?)",
+        `INSERT INTO ${scope.prefix}links (${owner}, id, url, saved_at)
+         SELECT ?1, ?2, ?3, ?4 WHERE ${contentWriteGuard(scope, "?5")}`,
       )
-      .bind(link.id, accountId, link.url, link.savedAt),
-    itemCursorStatement(db, accountId),
+      .bind(scope.id, link.id, link.url, link.savedAt, scope.accountId),
+    cursor(db, scope),
   ]);
+  if (!change!.meta.changes) throw new Error("Workspace unavailable");
   return watermark!.results[0]!;
 };
 
 export const recordLinkDelete = async (
   db: D1Database,
-  accountId: string,
+  collection: ContentScope,
   id: string,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const owner = scope.prefix ? "workspace_id" : "owner_id";
   const [change, watermark] = await db.batch<ItemVersion>([
     db
-      .prepare("DELETE FROM links WHERE owner_id = ? AND id = ?")
-      .bind(accountId, id),
-    itemCursorStatement(db, accountId),
+      .prepare(
+        `DELETE FROM ${scope.prefix}links WHERE ${owner} = ?1 AND id = ?2
+         AND ${contentWriteGuard(scope, "?3")}`,
+      )
+      .bind(scope.id, id, scope.accountId),
+    cursor(db, scope),
   ]);
   return {
     removed: change!.meta.changes > 0,

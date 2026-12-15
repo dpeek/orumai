@@ -1,4 +1,5 @@
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
+import { contentOwner, type ResolvedContentScope } from "./content-scope.ts";
 
 export type AccountObjectBucket = "vault" | "photo" | "file";
 
@@ -45,3 +46,40 @@ export const putImmutableFileObject = (
       httpMetadata: { contentType: mediaType },
     }),
   );
+
+// File reservations are workspace-owned. Initial workspaces also lease the
+// put through the account table for the previous Worker's deletion sweep.
+export const putWorkspaceFileObject = async (
+  db: D1Database,
+  bucket: R2Bucket,
+  scope: ResolvedContentScope,
+  itemId: string,
+  {
+    key,
+    bytes,
+    mediaType,
+  }: {
+    key: string;
+    bytes: Uint8Array | ArrayBuffer;
+    mediaType?: string;
+  },
+) => {
+  const reservation = await db
+    .prepare(
+      `SELECT 1 FROM workspace_file_objects WHERE workspace_id = ?1 AND item_id = ?2
+       AND key = ?3 AND state = 'pending' AND ${contentOwner("?1", "?4")}`,
+    )
+    .bind(scope.workspaceId, itemId, key, scope.accountId)
+    .first();
+  if (!reservation) throw new Error("Workspace file reservation unavailable");
+  const put = () =>
+    bucket.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      ...(mediaType === undefined
+        ? {}
+        : { httpMetadata: { contentType: mediaType } }),
+    });
+  return scope.column === "account_id"
+    ? withAccountObjectWrite(db, scope.id, "file", key, put)
+    : put();
+};

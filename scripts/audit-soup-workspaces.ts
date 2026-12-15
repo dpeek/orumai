@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { normalizedLinkSql } from "../apps/web/src/server/item-sync.ts";
 import { validItemId } from "../apps/web/src/server/items-store.ts";
 
 const checksSql = readFileSync(
@@ -110,6 +111,61 @@ const workspaceTables = new Map([
   ["item_changes", "workspace_item_changes"],
 ]);
 
+const workspaceContent = new Map<string, string>([
+  ["links", "workspace_links"],
+  ["files", "workspace_files"],
+  ["file_objects", "workspace_file_objects"],
+]);
+
+const contentInventory = (name: string, table: string): InventoryEntry => {
+  if (name === "files")
+    return {
+      from: "(SELECT workspace_id, item_id, media_type, size, preview_type, document_key FROM workspace_files) s",
+      owner: "s.workspace_id",
+    };
+  if (name === "file_objects")
+    return {
+      from: `(SELECT key, workspace_id, item_id, kind, state, expires_at FROM workspace_file_objects
+      UNION ALL SELECT o.key, m.workspace_id, o.item_id, o.kind, o.state, o.expires_at
+      FROM file_objects o JOIN account_initial_workspaces m ON m.account_id = o.account_id
+      WHERE o.kind = 'project-chat-image') s`,
+      owner: "s.workspace_id",
+    };
+  return { from: table + " s", owner: "s.workspace_id" };
+};
+
+function contentItemGaps(db: Database, workspace: boolean) {
+  const prefix = workspace ? "workspace_" : "";
+  const scope = workspace ? "workspace_id" : "account_id";
+  const linkScope = workspace ? "workspace_id" : "owner_id";
+  const link = `l.${linkScope}=i.${scope} AND l.id=i.id`;
+  const file = `f.${scope}=i.${scope} AND f.item_id=i.id`;
+  return {
+    missingLinkItems: count(
+      db,
+      `SELECT count(*) FROM ${prefix}links l
+      WHERE ${validItemId("l.id")} AND NOT EXISTS (
+        SELECT 1 FROM ${prefix}items i WHERE ${link}
+        AND i.kind='link' AND i.title=${normalizedLinkSql} AND i.created_at=l.saved_at)`,
+    ),
+    orphanLinkItems: count(
+      db,
+      `SELECT count(*) FROM ${prefix}items i WHERE i.kind='link'
+      AND NOT EXISTS (SELECT 1 FROM ${prefix}links l WHERE ${link})`,
+    ),
+    missingFileItems: count(
+      db,
+      `SELECT count(*) FROM ${prefix}files f
+      WHERE NOT EXISTS (SELECT 1 FROM ${prefix}items i WHERE ${file} AND i.kind='file')`,
+    ),
+    orphanFileItems: count(
+      db,
+      `SELECT count(*) FROM ${prefix}items i WHERE i.kind='file'
+      AND NOT EXISTS (SELECT 1 FROM ${prefix}files f WHERE ${file})`,
+    ),
+  };
+}
+
 const sourceTables = [
   ...Object.keys(inventory).filter(
     (name) =>
@@ -202,11 +258,37 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_item_changes'",
       )
       .get() !== null;
+  const contentMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_file_objects'",
+      )
+      .get() !== null;
+  const destinations = new Map([
+    ...(migrated ? workspaceTables : []),
+    ...(contentMigrated ? workspaceContent : []),
+  ]);
+  Object.assign(issues, contentItemGaps(db, contentMigrated));
+  issues.workspaceObjectReferenceGaps = contentMigrated
+    ? count(
+        db,
+        `
+    SELECT count(*) FROM workspace_files f
+    LEFT JOIN account_initial_workspaces m ON m.workspace_id=f.workspace_id
+    WHERE (f.document_key IS NULL AND (
+      f.upload_key IS NULL OR (m.account_id IS NOT NULL AND f.upload_key <> m.account_id || '/' || f.item_id)
+      OR (m.account_id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM workspace_file_objects o WHERE o.workspace_id=f.workspace_id
+          AND o.item_id=f.item_id AND o.key=f.upload_key AND o.kind='upload' AND o.state='live'
+      ))
+    )) OR (f.document_key IS NOT NULL AND (f.upload_key IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM workspace_file_objects o WHERE o.workspace_id=f.workspace_id
+        AND o.item_id=f.item_id AND o.key=f.document_key AND o.kind='body' AND o.state='live'
+    )))`,
+      )
+    : 0;
   const relatedTables = [
-    ...new Set([
-      ...sourceTables,
-      ...(migrated ? [...workspaceTables.values()] : []),
-    ]),
+    ...new Set([...sourceTables, ...destinations.values()]),
   ];
   const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
   const dependentTables = [...relatedTables, "workspace_item_publications"];
@@ -214,7 +296,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   const inheritedRows = new Map<string, number>();
   if (migrated) {
     issues.populatedWorkspaceItems = 0;
-    for (const table of workspaceTables.values()) {
+    for (const table of destinations.values()) {
       const rows = db.query<{ workspace_id: string; total: number }, []>(
         `SELECT workspace_id, count(*) AS total FROM ${table} s
          WHERE NOT EXISTS (SELECT 1 FROM account_initial_workspaces m WHERE m.workspace_id=s.workspace_id)
@@ -304,14 +386,9 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
       if (owner === null || !scopes.has(owner))
         issues.missingMappingsForRows += digest.count;
     if (!canProject) continue;
-    const destination = migrated ? workspaceTables.get(name) : undefined;
+    const destination = destinations.get(name);
     const projected = destination
-      ? fingerprints(
-          db,
-          name,
-          { from: destination + " s", owner: "s.workspace_id" },
-          key,
-        )
+      ? fingerprints(db, name, contentInventory(name, destination), key)
       : fingerprints(db, name, entry, key, true);
     const empty = { count: 0, digest: mac(key, name).digest("hex") };
     for (const [owner, { workspaceId, report: scope }] of scopes) {

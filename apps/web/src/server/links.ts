@@ -12,7 +12,6 @@ import {
 } from "@orumai/core/links";
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { SqlClient } from "effect/sql";
 import { itemsVersionHeader } from "../item-sync-contract.ts";
 import { linksAccountHeader } from "../links-contract.ts";
 import {
@@ -31,6 +30,7 @@ import {
   requireExtensionToken,
 } from "./extension-access.ts";
 import {
+  listLinksPage,
   readLinks,
   recordLinkDelete,
   recordLinkInsert,
@@ -68,21 +68,12 @@ const linkOwner = (scope: typeof LinkScope.Type, allowExtension = false) =>
 
 const authRequired = () => jsonError(401, "Sign in required");
 
-export const listSavedLinks = Effect.fnUntraced(function* (
+export const listSavedLinks = (
+  db: D1Database,
   ownerId: string,
   limit = -1,
   offset = 0,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const links = yield* sql<typeof Link.Type>`
-    SELECT id, url, saved_at AS "savedAt"
-    FROM links
-    WHERE owner_id = ${ownerId}
-    ORDER BY saved_at DESC, id DESC
-    LIMIT ${limit} OFFSET ${offset}
-  `;
-  return links.map((link) => ({ ...link, url: normalizeLinkUrl(link.url) }));
-});
+) => Effect.tryPromise(() => listLinksPage(db, ownerId, limit, offset));
 
 const listLinks = (db: D1Database) =>
   Effect.gen(function* () {

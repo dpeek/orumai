@@ -21,13 +21,15 @@ const columns = {
   item_relations: "first_id, second_id",
   item_edges: "kind, source_id, target_id",
   item_changes: "resource, id, second_id, version",
+  links: "id, url, saved_at",
+  files: "item_id, media_type, size, preview_type, document_key",
 };
 
 export const initialSoup = (...tables: (keyof typeof columns)[]) =>
   tables
     .map(
       (table) => `${table} AS NOT MATERIALIZED (
-        SELECT ?1 AS account_id, ${columns[table]}
+        SELECT ?1 AS ${table === "links" ? "owner_id" : "account_id"}, ${columns[table]}
         FROM workspace_${table} WHERE workspace_id = (${initialWorkspace})
         ${
           table === "items"

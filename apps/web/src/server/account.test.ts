@@ -408,6 +408,12 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
     authored = true,
   ) => {
     const id = addItem(account, "file", title, updatedAt);
+    const key = authored ? `body/${id}` : null;
+    if (key)
+      sqlite.run(
+        "INSERT INTO file_objects (key, account_id, item_id, kind, state) VALUES (?, ?, ?, 'body', 'live')",
+        [key, account, id],
+      );
     sqlite
       .query(
         `
@@ -415,7 +421,7 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
       VALUES (?, ?, 'text/markdown', 10, ?)
     `,
       )
-      .run(account, id, authored ? `body/${id}` : null);
+      .run(account, id, key);
     return id;
   };
   const changed = document("owner", "Recently edited", now - 13 * day);
@@ -618,7 +624,7 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   expect(await feed(owner, "?source=mail")).toEqual({
     mail: all.mail?.slice(0, 2),
   });
-  sqlite.exec("ALTER TABLE files RENAME TO files_unavailable");
+  sqlite.exec("ALTER TABLE workspace_files RENAME TO files_unavailable");
   expect(await feed(first.cookie, "?source=tasks-and-mail")).toEqual({
     tasks: firstHome.tasks,
     mail: firstUnread.mail,
@@ -631,7 +637,7 @@ it("loads bounded Home sources independently using account, Inbox and unread sta
   expect(await feed(first.cookie, "?source=documents")).toEqual({
     documents: null,
   });
-  sqlite.exec("ALTER TABLE files_unavailable RENAME TO files");
+  sqlite.exec("ALTER TABLE files_unavailable RENAME TO workspace_files");
   expect(await feed(first.cookie, "?source=documents")).toEqual({
     documents: firstHome.documents,
   });

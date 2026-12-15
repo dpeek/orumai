@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { StoredFile, filePath } from "../files-contract.ts";
 import { ItemId, Tag, tagNameLimit } from "../items-contract.ts";
-import { fileObjectKey, getFileWithTags, searchFiles } from "./files-store.ts";
+import { getFileWithTags, searchFiles } from "./files-store.ts";
 import {
   pageFields,
   result,
@@ -138,9 +138,10 @@ export const registerFileTools = (
         if (!imageType && !isText) return respond("unsupported");
         if (file.size > fileContentLimit) return respond("too_large");
 
+        if (!file.uploadKey) return respond("unavailable");
         const truncated = isText && file.size > textPreviewLimit;
         const object = await bucket.get(
-          fileObjectKey(account, file.id),
+          file.uploadKey,
           truncated
             ? { range: { offset: 0, length: textPreviewLimit } }
             : undefined,

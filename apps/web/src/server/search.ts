@@ -33,7 +33,7 @@ const searchItems = async (
 ) => {
   const { results } = await db
     .prepare(
-      `WITH ${initialSoup("items", "item_tags", "item_relations")}
+      `WITH ${initialSoup("items", "item_tags", "item_relations", "links")}
        SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
        FROM items i
        WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visibleItem}

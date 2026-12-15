@@ -65,7 +65,12 @@ const beginDeletion = (db: D1Database, account: string) => {
         WHERE directory_owner_id = ?1 AND photo IS NOT NULL`),
     sql(`INSERT OR IGNORE INTO account_deletion_objects (account_id, bucket, key)
       SELECT ?1, 'file', key FROM file_objects WHERE account_id = ?1
-      UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1`),
+      UNION ALL SELECT ?1, bucket, key FROM account_object_writes WHERE account_id = ?1
+      UNION ALL
+        SELECT ?1, 'file', coalesce(f.document_key, f.upload_key) FROM workspace_files f
+        JOIN account_initial_workspaces m ON m.workspace_id = f.workspace_id
+        JOIN teams t ON t.id = m.workspace_id AND t.owner_id = m.account_id
+        WHERE m.account_id = ?1 AND coalesce(f.document_key, f.upload_key) IS NOT NULL`),
 
     // The deletion manifest trigger checks owned workspaces before cleanup.
     remove("team_memberships", "account_id = ?1"),
@@ -164,12 +169,31 @@ const beginDeletion = (db: D1Database, account: string) => {
   ]);
 };
 
-const removePrefix = async (bucket: R2Bucket, prefix: string) => {
+// A physical key can retain an old account prefix. Only sweep keys that no
+// surviving workspace references, including its staged and cleanup records.
+const unreferencedFileKeys = async (db: D1Database, keys: string[]) => {
+  const { results } = await db
+    .prepare(
+      `SELECT value AS key FROM json_each(?)
+     WHERE NOT EXISTS (SELECT 1 FROM workspace_files WHERE upload_key = value OR document_key = value)
+       AND NOT EXISTS (SELECT 1 FROM workspace_file_objects WHERE key = value)`,
+    )
+    .bind(JSON.stringify(keys))
+    .all<{ key: string }>();
+  return results.map(({ key }) => key);
+};
+
+const removePrefix = async (
+  bucket: R2Bucket,
+  prefix: string,
+  filter?: (keys: string[]) => Promise<string[]>,
+) => {
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, cursor, limit: 256 });
-    if (page.objects.length)
-      await bucket.delete(page.objects.map(({ key }) => key));
+    const keys = page.objects.map(({ key }) => key);
+    const removable = filter && keys.length ? await filter(keys) : keys;
+    if (removable.length) await bucket.delete(removable);
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 };
@@ -236,7 +260,9 @@ export const deleteAccount = async (env: DeletionEnv, account: string) => {
         .filter(({ bucket }) => bucket === kind)
         .map(({ key }) => key);
       if (keys.length) {
-        await buckets[kind].delete(keys);
+        const removable =
+          kind === "file" ? await unreferencedFileKeys(db, keys) : keys;
+        if (removable.length) await buckets[kind].delete(removable);
         await db
           .prepare(
             `DELETE FROM account_deletion_objects WHERE account_id = ? AND bucket = ?
@@ -253,7 +279,9 @@ export const deleteAccount = async (env: DeletionEnv, account: string) => {
     "document-images/",
     "task-attachments/",
   ])
-    await removePrefix(env.FILE_UPLOADS, `${prefix}${account}/`);
+    await removePrefix(env.FILE_UPLOADS, `${prefix}${account}/`, (keys) =>
+      unreferencedFileKeys(db, keys),
+    );
   for (const mailbox of JSON.parse(deletion.mailboxes) as string[]) {
     if (mailbox === defaultMailboxId)
       throw new Error("Cannot delete the default mailbox");
