@@ -17,7 +17,7 @@ import {
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
-import { ThemePreference } from "../account-contract.ts";
+import { ChangeTaskField, ThemePreference } from "../account-contract.ts";
 import {
   AppAuth,
   AccountActionEvidence,
@@ -35,6 +35,18 @@ export const accounts = sqliteTable("accounts", {
   securityRevision: text("security_revision").notNull(),
   theme: text({ enum: ThemePreference.literals }).notNull().default("system"),
 });
+
+export const accountTaskFields = sqliteTable(
+  "account_task_fields",
+  {
+    accountId: text("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    field: text({ enum: ChangeTaskField.fields.field.literals }).notNull(),
+    hidden: integer({ mode: "boolean" }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.field] })],
+);
 
 // Kept until storage, replicas, and notifications have been processed.
 export const accountDeletions = sqliteTable("account_deletions", {

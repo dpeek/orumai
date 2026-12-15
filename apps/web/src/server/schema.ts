@@ -39,6 +39,7 @@ export {
   accountEmailChanges,
   accountInvitations,
   accounts,
+  accountTaskFields,
   cliLogins,
   cliTokens,
   extensionTokens,

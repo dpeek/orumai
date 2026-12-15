@@ -13,10 +13,13 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import {
   ChangePassword,
+  ChangeTaskField,
   ChangeTheme,
   EmailVerification,
   emailVerificationPath,
+  type HiddenTaskFields,
   passwordChangePath,
+  taskFieldPreferencePath,
   type ThemePreference,
   themePreferencePath,
   VerifyEmail,
@@ -79,6 +82,11 @@ export const accountRoutes = (
             (yield* readAccount(session.subjectId, session.claims.email)) ??
             account;
         }
+        const sql = yield* SqlClient.SqlClient;
+        const hidden = yield* sql<{ field: keyof HiddenTaskFields }>`
+          SELECT field FROM account_task_fields
+          WHERE account_id = ${session.subjectId} AND hidden = 1
+        `;
         return yield* HttpServerResponse.schemaJson(Account)(
           {
             id: Account.fields.id.make(session.subjectId),
@@ -86,6 +94,10 @@ export const accountRoutes = (
             emailVerified: account.verified_at !== null,
             emailDeliveryEnabled: email.enabled,
             theme: account.theme,
+            hiddenTaskFields: {
+              priority: hidden.some(({ field }) => field === "priority"),
+              dueOn: hidden.some(({ field }) => field === "dueOn"),
+            },
           },
           { headers: privateHeaders },
         );
@@ -115,6 +127,45 @@ export const accountRoutes = (
               UPDATE accounts SET theme = ${input.value.theme}
               WHERE id = ${session.subjectId} AND active = 1
               RETURNING id
+            `;
+            if (!account) return yield* sessionRequired();
+            return noContent();
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            AuthenticationRequired: sessionRequired,
+            HookDenied: notAllowed,
+          }),
+        ),
+    ),
+    HttpRouter.add(
+      "POST",
+      taskFieldPreferencePath,
+      http
+        .protect(
+          Effect.gen(function* () {
+            const auth = yield* AppAuth;
+            const session = yield* auth.requireSession;
+            const input = yield* HttpServerRequest.schemaBodyJson(
+              ChangeTaskField,
+            ).pipe(
+              Effect.provideService(
+                HttpServerRequest.MaxBodySize,
+                ByteSize.kibibytes(2),
+              ),
+              Effect.option,
+            );
+            if (input._tag === "None")
+              return yield* jsonError(400, "Invalid task field preference");
+            const { field, hidden } = input.value;
+            const sql = yield* SqlClient.SqlClient;
+            const [account] = yield* sql<{ account_id: string }>`
+              INSERT INTO account_task_fields (account_id, field, hidden)
+              SELECT id, ${field}, ${Number(hidden)} FROM accounts
+              WHERE id = ${session.subjectId} AND active = 1
+              ON CONFLICT (account_id, field) DO UPDATE SET hidden = excluded.hidden
+              RETURNING account_id
             `;
             if (!account) return yield* sessionRequired();
             return noContent();

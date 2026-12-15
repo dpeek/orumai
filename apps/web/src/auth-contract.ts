@@ -1,6 +1,6 @@
 import * as AuthContract from "@yielded/auth/AuthContract";
 import { Schema } from "effect";
-import { ThemePreference } from "./account-contract.ts";
+import { HiddenTaskFields, ThemePreference } from "./account-contract.ts";
 
 export const instanceOwnerId = "owner";
 
@@ -10,6 +10,7 @@ export const Account = Schema.Struct({
   emailVerified: Schema.Boolean,
   emailDeliveryEnabled: Schema.Boolean,
   theme: ThemePreference,
+  hiddenTaskFields: HiddenTaskFields,
 });
 
 export const AuthApi = AuthContract.make("oneapp/Auth", {

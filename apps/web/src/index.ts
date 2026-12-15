@@ -256,6 +256,7 @@ const Model = Schema.Struct({
   navigation: AppNavigation.Model,
   account: Schema.NullOr(Account),
   appearance: AccountSettings.Appearance,
+  taskFieldSettings: AccountSettings.TaskFieldSettings,
   sessionCheck: Schema.Literals(["checking", "failed", "resolved"]),
   offlineUntil: Schema.NullOr(Schema.Number),
   sessionRequest: Schema.NullOr(Schema.String),
@@ -348,6 +349,7 @@ const Message = defineMessageUnion({
     searchReturn: Schema.optionalKey(Search.MailReturn),
   },
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
+  GotTaskFieldMessage: { message: AccountSettings.TaskFieldMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
   GotUserSettingsMessage: { message: UserSettings.Message },
@@ -479,6 +481,9 @@ const foldUserSettings = Update.foldChild({
 const toAppearanceMessage = (
   message: typeof AccountSettings.AppearanceMessage.Type,
 ) => Message.GotAppearanceMessage({ message });
+const toTaskFieldMessage = (
+  message: typeof AccountSettings.TaskFieldMessage.Type,
+) => Message.GotTaskFieldMessage({ message });
 const isThemePreference = Schema.is(ThemePreference);
 const isVaultAutoLock = Schema.is(VaultAutoLock);
 const foldAccountDialog = Update.foldChild({
@@ -2412,6 +2417,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     navigation: AppNavigation.init(),
     account: null,
     appearance: AccountSettings.initialAppearance,
+    taskFieldSettings: AccountSettings.initialTaskFieldSettings,
     sessionCheck: "checking",
     offlineUntil: null,
     sessionRequest: null,
@@ -2790,6 +2796,7 @@ const update = (
         navigation: AppNavigation.init(),
         account,
         appearance: AccountSettings.initialAppearance,
+        taskFieldSettings: AccountSettings.initialTaskFieldSettings,
         sessionCheck: "resolved",
         offlineUntil: null,
         sessionRequest: null,
@@ -2923,6 +2930,53 @@ const update = (
                   },
           };
       }
+    },
+    GotTaskFieldMessage: ({ message }) => {
+      const { account, taskFieldSettings } = model;
+      if (!account) return { model };
+      if (message._tag === "Changed") {
+        const { field, hidden } = message;
+        if (
+          model.pending ||
+          taskFieldSettings._tag === "Saving" ||
+          account.hiddenTaskFields[field] === hidden
+        )
+          return { model };
+        const request = crypto.randomUUID();
+        const change = { field, hidden };
+        return {
+          model: {
+            ...model,
+            taskFieldSettings: { _tag: "Saving", request, change },
+          },
+          commands: [
+            Command.mapMessage(
+              AccountSettings.SaveTaskField({ requestId: request, change }),
+              toTaskFieldMessage,
+            ),
+          ],
+        };
+      }
+      if (
+        taskFieldSettings._tag !== "Saving" ||
+        taskFieldSettings.request !== message.request
+      )
+        return { model };
+      if (message.outcome === "signed-out")
+        return update(model, Message.SessionDenied());
+      if (message.outcome === "failed")
+        return { model: { ...model, taskFieldSettings: { _tag: "Failed" } } };
+      const { field, hidden } = taskFieldSettings.change;
+      return {
+        model: {
+          ...model,
+          account: {
+            ...account,
+            hiddenTaskFields: { ...account.hiddenTaskFields, [field]: hidden },
+          },
+          taskFieldSettings: AccountSettings.initialTaskFieldSettings,
+        },
+      };
     },
     CompletedAccountSettingsRequest: ({ request, message }) =>
       model.accountSettings.request === request &&
@@ -3869,6 +3923,13 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
           h,
           toAppearanceMessage,
         ),
+        AccountSettings.taskFieldsView(
+          account.hiddenTaskFields,
+          model.taskFieldSettings,
+          model.pending,
+          h,
+          toTaskFieldMessage,
+        ),
         ...(isOwner(model)
           ? [
               AccountSettings.row(
@@ -4412,8 +4473,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                 itemSyncFailed: model.itemSyncFailed,
                                 viewRelated: () => viewRelated(model, h),
                                 relationFilter: () => relationFilter(model, h),
-                                owner: model.people.self,
-                                ownerEmail: model.account?.email ?? "",
+                                ...taskViewInputs(model),
                               },
                               toParentMessage: toTasksMessage,
                             }),
@@ -4535,8 +4595,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     model: model.tasks,
                     viewInputs: {
                       initialFocus,
-                      owner: model.people.self,
-                      ownerEmail: model.account?.email ?? "",
+                      ...taskViewInputs(model),
                     },
                     toParentMessage: toTasksMessage,
                   });
@@ -4713,6 +4772,15 @@ const dependencySlot =
         })
       : h.empty;
 
+const taskViewInputs = (model: Model) => ({
+  owner: model.people.self,
+  ownerEmail: model.account?.email ?? "",
+  hiddenTaskFields: model.account?.hiddenTaskFields ?? {
+    priority: false,
+    dueOn: false,
+  },
+});
+
 const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
   if (
     !model.homeSelection ||
@@ -4728,8 +4796,7 @@ const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
         viewInputs: {
           related: relatedSlot(model, h),
           dependencies: dependencySlot(model, h),
-          owner: model.people.self,
-          ownerEmail: model.account?.email ?? "",
+          ...taskViewInputs(model),
         },
         toParentMessage: toTasksMessage,
       });

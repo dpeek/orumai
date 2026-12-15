@@ -30,6 +30,7 @@ import {
 import { Option } from "effect";
 import { Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
+import type { HiddenTaskFields } from "./account-contract.ts";
 import * as Attachments from "./task-attachments.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { taskDescriptionView } from "./task-description-view.ts";
@@ -606,13 +607,15 @@ const retryTasksButton = (h: HtmlBuilder<Message>) =>
     h,
   );
 
+type TaskDocumentInputs = ViewInputs & { hiddenTaskFields: HiddenTaskFields };
+
 export const createView = Submodel.defineView(
   (
     model: Model,
     {
       initialFocus,
       ...viewInputs
-    }: ViewInputs & { initialFocus: ReadonlyArray<ChildAttribute> },
+    }: TaskDocumentInputs & { initialFocus: ReadonlyArray<ChildAttribute> },
     h: HtmlBuilder<Message>,
   ) => {
     const creation = model.creation;
@@ -871,7 +874,7 @@ const taskDocument = (
   task: Pick<Task, "id" | TextField | Property> &
     Partial<Pick<Task, "revision">>,
   tags: readonly Tag[],
-  viewInputs: ViewInputs,
+  viewInputs: TaskDocumentInputs,
   h: HtmlBuilder<Message>,
   creation?: CreationForm,
 ) => [
@@ -890,17 +893,23 @@ const taskDocument = (
             "projectId",
             "dueOn",
           ] as const
-        ).map((field) =>
-          taskProperty(
-            model,
-            task,
-            field,
-            creation ? "creation" : "detail",
-            tags,
-            viewInputs,
-            h,
+        )
+          .filter(
+            (field) =>
+              (field !== "priority" && field !== "dueOn") ||
+              !viewInputs.hiddenTaskFields[field],
+          )
+          .map((field) =>
+            taskProperty(
+              model,
+              task,
+              field,
+              creation ? "creation" : "detail",
+              tags,
+              viewInputs,
+              h,
+            ),
           ),
-        ),
       ),
     ],
   ),
@@ -999,7 +1008,7 @@ const taskDetail = (
   id: string,
   model: Model,
   tags: readonly Tag[],
-  viewInputs: ViewInputs & TaskDetailInputs,
+  viewInputs: TaskDocumentInputs & TaskDetailInputs,
   h: HtmlBuilder<Message>,
   header?: Html,
 ) => {
@@ -1070,7 +1079,7 @@ const taskEditStatus = (model: Model, h: HtmlBuilder<Message>) => [
 export const detailView = Submodel.defineView<
   Model,
   Message,
-  ViewInputs & TaskDetailInputs
+  TaskDocumentInputs & TaskDetailInputs
 >((model, viewInputs, h) =>
   model.selectedId
     ? taskDetail(
@@ -1194,7 +1203,7 @@ const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
 
 export const view = Submodel.defineView(function tasksView(
   model: Model,
-  viewInputs: ViewInputs &
+  viewInputs: TaskDocumentInputs &
     TaskDetailInputs &
     ScreenSwitcherInputs & {
       viewRelated: () => Html;

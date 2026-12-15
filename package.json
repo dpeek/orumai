@@ -21,7 +21,7 @@
     "tasks:runner": "bun --no-env-file apps/cli/src/index.ts runner",
     "orumai:setup": "bun --no-env-file install --frozen-lockfile",
     "orumai:session": "bun --no-env-file scripts/session.ts",
-    "orumai:verify": "oru verify",
+    "orumai:verify": "VITEST_MAX_WORKERS=4 oru verify",
     "orumai:deploy": "bun --no-env-file scripts/production-release.ts",
     "pilot:account": "bun --no-env-file scripts/pilot-account.ts",
     "push:keys": "bun apps/web/push-keys.ts",

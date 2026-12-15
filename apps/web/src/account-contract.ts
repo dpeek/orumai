@@ -7,10 +7,21 @@ export const emailVerificationPath = `${accountPath}/email-verification`;
 export const passwordChangePath = `${accountPath}/password`;
 export const emailChangePath = `${accountPath}/email`;
 export const themePreferencePath = `${accountPath}/theme`;
+export const taskFieldPreferencePath = `${accountPath}/task-fields`;
 
 export const ThemePreference = Schema.Literals(["system", "light", "dark"]);
 export type ThemePreference = typeof ThemePreference.Type;
 export const ChangeTheme = Schema.Struct({ theme: ThemePreference });
+
+export const HiddenTaskFields = Schema.Struct({
+  priority: Schema.Boolean,
+  dueOn: Schema.Boolean,
+});
+export type HiddenTaskFields = typeof HiddenTaskFields.Type;
+export const ChangeTaskField = Schema.Struct({
+  field: Schema.Literals(["priority", "dueOn"]),
+  hidden: Schema.Boolean,
+});
 
 export const EmailVerification = Schema.Struct({
   flowId: Operations.RequestBindingFlowId,

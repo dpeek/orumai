@@ -49,6 +49,7 @@ import {
   emailChangePath,
   emailVerificationPath,
   passwordChangePath,
+  taskFieldPreferencePath,
   themePreferencePath,
 } from "../account-contract.ts";
 import { bitwardenDevicesPath } from "../bitwarden-device-contract.ts";
@@ -6829,6 +6830,81 @@ it("stores the validated theme for the authenticated account across sessions", a
   ).toEqual({
     theme: "light",
   });
+});
+
+it("saves task field visibility independently for the signed-in account", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, signIn, cookies } = await setup(sqlite);
+  const session = cookies(await signIn(password));
+  const otherSession = cookies(await signIn(password));
+  sqlite.run(
+    "INSERT INTO accounts (id, active, security_revision) VALUES ('other', 1, 'revision')",
+  );
+
+  const preference = { field: "priority", hidden: true };
+  const dueDate = { field: "dueOn", hidden: true };
+  const read = async (cookie: string) =>
+    (await call("/api/me", undefined, cookie)).json();
+
+  expect(await read(session)).toMatchObject({
+    hiddenTaskFields: { priority: false, dueOn: false },
+  });
+  expect((await call(taskFieldPreferencePath, preference)).status).toBe(401);
+  expect(
+    (
+      await call(
+        taskFieldPreferencePath,
+        preference,
+        session,
+        "https://another.example",
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await call(
+        taskFieldPreferencePath,
+        { ...preference, field: "status" },
+        session,
+      )
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await call(
+        taskFieldPreferencePath,
+        { ...preference, hidden: "true" },
+        session,
+      )
+    ).status,
+  ).toBe(400);
+
+  expect(
+    (await call(taskFieldPreferencePath, preference, session)).status,
+  ).toBe(204);
+  expect(await read(otherSession)).toMatchObject({
+    hiddenTaskFields: { priority: true, dueOn: false },
+  });
+  expect(
+    (await call(taskFieldPreferencePath, dueDate, otherSession)).status,
+  ).toBe(204);
+  expect(
+    (
+      await call(
+        taskFieldPreferencePath,
+        { ...preference, hidden: false },
+        session,
+      )
+    ).status,
+  ).toBe(204);
+  expect(await read(otherSession)).toMatchObject({
+    hiddenTaskFields: { priority: false, dueOn: true },
+  });
+  expect(
+    sqlite
+      .query("SELECT field FROM account_task_fields WHERE account_id = 'other'")
+      .all(),
+  ).toEqual([]);
 });
 
 it("verifies email and changes passwords", async () => {

@@ -1,6 +1,7 @@
 import {
   alert,
   button,
+  checkbox,
   Dialog,
   field,
   input,
@@ -14,11 +15,14 @@ import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
   ChangedEmail,
+  ChangeTaskField,
   emailChangePath,
   EmailVerification,
   emailVerificationPath,
+  type HiddenTaskFields,
   passwordChangePath,
   PendingEmailChange,
+  taskFieldPreferencePath,
   ThemePreference,
   themePreferencePath,
 } from "./account-contract.ts";
@@ -92,15 +96,34 @@ type Appearance = typeof Appearance.Type;
 
 export const initialAppearance: Appearance = { _tag: "Idle" };
 
+const SaveOutcome = Schema.Literals(["saved", "failed", "signed-out"]);
+
 export const AppearanceMessage = defineMessageUnion({
   SelectedTheme: { value: Schema.String },
   RetriedTheme: {},
   FinishedSavingTheme: {
     request: Schema.String,
-    outcome: Schema.Literals(["saved", "failed", "signed-out"]),
+    outcome: SaveOutcome,
   },
 });
 type AppearanceMessage = typeof AppearanceMessage.Type;
+
+export const TaskFieldSettings = Schema.Union([
+  Schema.TaggedStruct("Idle", {}),
+  Schema.TaggedStruct("Saving", {
+    request: Schema.String,
+    change: ChangeTaskField,
+  }),
+  Schema.TaggedStruct("Failed", {}),
+]);
+type TaskFieldSettings = typeof TaskFieldSettings.Type;
+export const initialTaskFieldSettings: TaskFieldSettings = { _tag: "Idle" };
+
+export const TaskFieldMessage = defineMessageUnion({
+  Changed: ChangeTaskField.fields,
+  FinishedSaving: { request: Schema.String, outcome: SaveOutcome },
+});
+type TaskFieldMessage = typeof TaskFieldMessage.Type;
 
 export const displayedTheme = (
   saved: ThemePreference,
@@ -204,12 +227,30 @@ export const SaveTheme = Command.define("SaveAccountTheme", {
       Effect.map((result) =>
         AppearanceMessage.FinishedSavingTheme({
           request: requestId,
-          outcome:
-            result === null
-              ? "saved"
-              : result._tag === "SignedOut"
-                ? "signed-out"
-                : "failed",
+          outcome: saveOutcome(result),
+        }),
+      ),
+    ),
+});
+
+const saveOutcome = (
+  result: ReturnType<typeof Message.SignedOut | typeof Message.Failed> | null,
+): typeof SaveOutcome.Type =>
+  result === null
+    ? "saved"
+    : result._tag === "SignedOut"
+      ? "signed-out"
+      : "failed";
+
+export const SaveTaskField = Command.define("SaveAccountTaskField", {
+  args: { requestId: Schema.String, change: ChangeTaskField },
+  messages: [TaskFieldMessage.FinishedSaving],
+  execute: ({ requestId, change }) =>
+    request(taskFieldPreferencePath, change, async () => null).pipe(
+      Effect.map((result) =>
+        TaskFieldMessage.FinishedSaving({
+          request: requestId,
+          outcome: saveOutcome(result),
         }),
       ),
     ),
@@ -410,6 +451,69 @@ export const appearanceView = <Parent>(
                   h,
                 )
               : undefined,
+        },
+        h,
+      ),
+    ],
+    h,
+  );
+};
+
+const taskFieldLabels = {
+  priority: "Hide priority",
+  dueOn: "Hide due date",
+} satisfies Record<keyof HiddenTaskFields, string>;
+
+export const taskFieldsView = <Parent>(
+  saved: HiddenTaskFields,
+  settings: TaskFieldSettings,
+  busy: boolean,
+  h: HtmlBuilder<Parent>,
+  emit: (message: TaskFieldMessage) => Parent,
+) => {
+  const saving = settings._tag === "Saving";
+  return row(
+    h.span([h.Id("account-task-fields")], ["Task fields"]),
+    [
+      h.div(
+        [
+          h.Class("account-editor"),
+          h.Role("group"),
+          h.AriaLabelledBy("account-task-fields"),
+          h.AriaDescribedBy("account-task-fields-description"),
+        ],
+        [
+          h.p(
+            [h.Id("account-task-fields-description")],
+            ["Applies to task details and creation."],
+          ),
+          ...ChangeTaskField.fields.field.literals.map((field) =>
+            checkbox(
+              {
+                id: `account-task-field-${field}`,
+                label: taskFieldLabels[field],
+                checked:
+                  saving && settings.change.field === field
+                    ? settings.change.hidden
+                    : saved[field],
+                disabled: busy || saving,
+                onToggle: (hidden) =>
+                  emit(TaskFieldMessage.Changed({ field, hidden })),
+              },
+              h,
+            ),
+          ),
+        ],
+      ),
+      ...(saving ? [h.p([h.Role("status")], ["Saving task settings…"])] : []),
+      alert(
+        {
+          message:
+            settings._tag === "Failed"
+              ? "Could not save task field settings. Try again."
+              : null,
+          severity: "error",
+          announcement: "alert",
         },
         h,
       ),
