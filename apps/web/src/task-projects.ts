@@ -1,3 +1,11 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+} from "./item-sync-contract.ts";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Update } from "foldkit";
@@ -156,22 +164,48 @@ type Result = Update.ReturnWithOutMessage<
   typeof OutMessage.Type
 >;
 
-const requestArgs = { accountId: Schema.String, request: ItemId };
+const requestArgs = {
+  accountId: Schema.String,
+  request: ItemId,
+  source: Schema.optionalKey(ItemSource),
+  epoch: Schema.NullOr(Schema.String),
+};
+const accessHeaders = (source?: ItemSource): Record<string, string> =>
+  source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {};
+const checkAccess = ({
+  epoch,
+  accountId,
+  source,
+}: {
+  epoch: string | null;
+  accountId: string;
+  source?: ItemSource | undefined;
+}) => {
+  if (
+    epoch !== readSessionChange() ||
+    (source && scopeRevoked(replicaScope(accountId, source)))
+  )
+    throw new Error("Workspace access changed");
+};
 const Load = Command.define("LoadTaskProjects", {
   args: requestArgs,
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ accountId, request }) =>
+  execute: ({ accountId, request, source, epoch }) =>
     Effect.tryPromise(async (signal) => {
+      checkAccess({ epoch, accountId, source });
       const response = await fetch(taskProjectsApi, {
         signal,
         cache: "no-store",
         headers: {
           [tasksAccountHeader]: accountId,
+          ...accessHeaders(source),
           [itemsFallbackHeader]: "1",
         },
       });
+      checkReplicaAccess(response, accountId, source);
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
+      checkAccess({ epoch, accountId, source });
       if (!response.ok) throw new Error("Project list request failed");
       return Message.Loaded({
         request,
@@ -187,21 +221,25 @@ const Load = Command.define("LoadTaskProjects", {
 const Save = Command.define("SaveTaskProject", {
   args: { ...requestArgs, project: Project, editing: Schema.Boolean },
   messages: [Message.Saved, Message.SessionExpired],
-  execute: ({ accountId, request, project, editing }) =>
+  execute: ({ accountId, request, project, editing, source, epoch }) =>
     Effect.tryPromise(async (signal) => {
+      checkAccess({ epoch, accountId, source });
       const response = await fetch(taskProjectsApi, {
         method: editing ? "PUT" : "POST",
         signal,
         headers: {
           [tasksAccountHeader]: accountId,
+          ...accessHeaders(source),
           "content-type": "application/json",
           "x-effect-auth-csrf": "1",
         },
         body: JSON.stringify(project),
       });
+      checkReplicaAccess(response, accountId, source);
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Project save failed");
+      checkAccess({ epoch, accountId, source });
       refreshItems(accountId);
       return Message.Saved({
         request,
@@ -249,12 +287,23 @@ const edit = (model: Model, id: string | null): Result => {
 };
 
 const sameProjects = Schema.toEquivalence(Projects);
-const loadProjects = (model: Model, accountId: string): Result => {
+const loadProjects = (
+  model: Model,
+  accountId: string,
+  source?: ItemSource,
+): Result => {
   if (model.load || model.save) return { model };
   const request = crypto.randomUUID();
   return {
     model: { ...model, load: request, loadError: false },
-    commands: [Load({ accountId, request })],
+    commands: [
+      Load({
+        accountId,
+        request,
+        epoch: readSessionChange(),
+        ...(source ? { source } : {}),
+      }),
+    ],
   };
 };
 
@@ -262,6 +311,7 @@ export const update = (
   model: Model,
   message: Message,
   accountId: string,
+  source?: ItemSource,
 ): Result =>
   Message.match(message, {
     Synced: ({ version, projects }) => {
@@ -274,7 +324,7 @@ export const update = (
         model.projects &&
         !sameProjects(model.projects, projects)
       )
-        return loadProjects(model, accountId);
+        return loadProjects(model, accountId, source);
       return {
         model: {
           ...model,
@@ -287,7 +337,9 @@ export const update = (
       };
     },
     Load: ({ refresh }) =>
-      model.projects && !refresh ? { model } : loadProjects(model, accountId),
+      model.projects && !refresh
+        ? { model }
+        : loadProjects(model, accountId, source),
     Loaded: ({ request, projects, itemVersion }) => {
       if (model.load !== request) return { model };
       const next = {
@@ -379,7 +431,14 @@ export const update = (
           save: { request, startedAt: model.itemVersion },
         },
         commands: [
-          Save({ accountId, request, project, editing: form.editing }),
+          Save({
+            accountId,
+            request,
+            project,
+            editing: form.editing,
+            epoch: readSessionChange(),
+            ...(source ? { source } : {}),
+          }),
         ],
       };
     },
@@ -421,7 +480,7 @@ export const update = (
       );
       if (itemVersion !== null)
         return { ...closed, outMessage: OutMessage.Saved() };
-      const checked = loadProjects(closed.model, accountId);
+      const checked = loadProjects(closed.model, accountId, source);
       return {
         ...checked,
         commands: [...(closed.commands ?? []), ...(checked.commands ?? [])],

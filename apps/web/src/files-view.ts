@@ -1,3 +1,4 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import {
   alert,
   alertDialog,
@@ -30,6 +31,7 @@ import {
   matchesImagePreview,
   readCachedImagePreview,
 } from "./file-image-preview-cache.ts";
+import { onScopeRevoked } from "./replica-scope.ts";
 import { cacheConfirmedImagePreview } from "./file-item-caches.ts";
 import { filterMenu } from "./filter-menu.ts";
 import {
@@ -39,7 +41,6 @@ import {
   FileCategory,
   fileImagesApi,
   fileListPath,
-  filesAccountHeader,
   fileNameLimit,
   filePreviewRevisionHeader,
   FileIndex,
@@ -64,6 +65,8 @@ import {
   Message,
   Session,
   sessionSignal,
+  fileCacheScope,
+  fileRequestHeaders,
   renameFileButtonId,
   selectedFile,
   tagPickerId,
@@ -94,14 +97,18 @@ import {
 } from "./workspace.ts";
 
 const RenderPdf = Mount.define("RenderFilePdf", {
-  args: { id: ItemId },
+  args: { id: ItemId, session: Session },
   messages: [Message.PreviewReady, Message.PreviewFailed],
-  execute: ({ element, id }) =>
-    Effect.tryPromise(async (signal) => {
+  execute: ({ element, id, session }) =>
+    Effect.tryPromise(async (lifetime) => {
+      const signal = AbortSignal.any([lifetime, sessionSignal(session)]);
+      signal.throwIfAborted();
       const response = await fetch(fileContentApi(id, "preview"), {
         cache: "no-store",
+        headers: fileRequestHeaders(session),
         signal,
       });
+      checkReplicaAccess(response, session.accountId, session.source);
       if (!response.ok) return Message.PreviewFailed({ id });
       const canvas = await renderPdf(await response.arrayBuffer());
       if (!signal.aborted && element.isConnected)
@@ -127,12 +134,18 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
     return Stream.fromEffect(
       Effect.gen(function* () {
         let url: string | undefined;
+        const removeImage = () => {
+          if (url) {
+            element.removeAttribute("src");
+            URL.revokeObjectURL(url);
+            url = undefined;
+          }
+        };
+        const unwatch = onScopeRevoked(fileCacheScope(session), removeImage);
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            if (url) {
-              element.removeAttribute("src");
-              URL.revokeObjectURL(url);
-            }
+            unwatch();
+            removeImage();
           }),
         );
         return yield* Effect.tryPromise(async (lifetime) => {
@@ -145,7 +158,7 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
           const cached =
             file.size <= imagePreviewLimit
               ? await readCachedImagePreview(
-                  session.accountId,
+                  fileCacheScope(session),
                   file,
                   isCurrent,
                 ).catch(() => null)
@@ -155,9 +168,10 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
           if (!body) {
             const response = await fetch(fileContentApi(id, "preview"), {
               cache: "no-store",
-              headers: { [filesAccountHeader]: session.accountId },
+              headers: fileRequestHeaders(session),
               signal,
             });
+            checkReplicaAccess(response, session.accountId, session.source);
             if (response.status === 401 || response.status === 403)
               return isCurrent() ? Message.ImagePreviewDenied(target) : null;
             if (
@@ -176,7 +190,7 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
           await element.decode();
           if (!cached?.body && cached && isCurrent()) {
             void cacheConfirmedImagePreview(
-              session.accountId,
+              fileCacheScope(session),
               file,
               body,
               version,
@@ -831,12 +845,15 @@ const fileDetail = (
           : []),
         ...(model.previewFailed
           ? []
-          : file.previewType === "application/pdf"
+          : model.session && file.previewType === "application/pdf"
             ? [
                 h.div(
                   [
                     h.Class("file-preview"),
-                    h.OnMount(RenderPdf({ id: file.id })),
+                    h.Key(`${fileCacheScope(model.session)}:${file.revision}`),
+                    h.OnMount(
+                      RenderPdf({ id: file.id, session: model.session }),
+                    ),
                   ],
                   [h.p([h.Role("status")], ["Loading PDF preview…"])],
                 ),
@@ -848,7 +865,9 @@ const fileDetail = (
                 Schema.is(ImagePreviewType)(file.previewType)
               ? [
                   h.img([
-                    h.Key(`${model.session.id}:${file.revision}`),
+                    h.Key(
+                      `${fileCacheScope(model.session)}:${model.session.id}:${file.revision}`,
+                    ),
                     h.Class("file-preview-image"),
                     h.Alt(file.name),
                     h.OnMount(

@@ -19,6 +19,8 @@ export const itemsFormat = "5";
 export const workspaceItemsFormat = "6";
 export const itemsCursorHeader = "x-orumai-items-cursor";
 export const itemsFallbackHeader = "x-orumai-items-fallback";
+export const itemsAccessChangedStatus = 412;
+export const itemsAccessHeader = "x-orumai-items-access";
 export const itemsAccountHeader = "x-orumai-items-account";
 export const itemPageRecords = 256;
 export const itemPageBytes = 192 * 1024;
@@ -28,9 +30,12 @@ export const ItemSource = Schema.Struct({
   workspaceId: WorkspaceId,
   accessRevision: AccessRevision,
   initial: Schema.Boolean,
+  name: Schema.optionalKey(Schema.String),
 });
 export type ItemSource = typeof ItemSource.Type;
 export const ItemSources = Schema.Array(ItemSource);
+export const ItemSourceInventory = Schema.Struct({ sources: ItemSources });
+export type ItemSourceInventory = typeof ItemSourceInventory.Type;
 
 export const itemCursor = (
   {

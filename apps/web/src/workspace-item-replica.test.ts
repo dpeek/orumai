@@ -1,6 +1,7 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
+import { readScopedItemCache, writeScopedItemCache } from "./item-cache.ts";
 import { refreshItems } from "./item-replica.ts";
 import {
   itemCursor,
@@ -24,10 +25,11 @@ const source = (): ItemSource => ({
   initial: false,
 });
 
-it("keeps a stalled replay independent and retains confirmed data through grant renewal", async () => {
+it("keeps a stalled replay independent and fences a replaced grant", async () => {
   const slow = source();
   const healthy = source();
   const rotated = { ...slow, accessRevision: "b".repeat(32) };
+  const rejoined = { ...slow, accessRevision: "c".repeat(32) };
   const id = crypto.randomUUID();
   const item = (title: string): IndexedItem => ({
     kind: "tag",
@@ -66,6 +68,7 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
   };
   const stalled = Promise.withResolvers<Response>();
   const replacement = Promise.withResolvers<Response>();
+  const late = Promise.withResolvers<Response>();
   const calls: { id: string; version: number }[] = [];
   let discoveries = 0;
   let phase = "initial";
@@ -77,7 +80,11 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
     if (path === itemSourcesApi) {
       discoveries++;
       return Response.json(
-        phase === "rotate" ? [rotated, healthy] : [slow, healthy],
+        phase === "rotate"
+          ? [rotated, healthy]
+          : phase === "rejoin"
+            ? [rejoined, healthy]
+            : [slow, healthy],
         {
           headers: { [itemsFormatHeader]: workspaceItemsFormat },
         },
@@ -95,6 +102,11 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
     }
     if (cursor.accessRevision === rotated.accessRevision)
       return replacement.promise;
+    if (cursor.accessRevision === rejoined.accessRevision)
+      return cursor.version === 0
+        ? response(rejoined, 4, "Rejoined")
+        : response(rejoined, cursor.version);
+    if (cursor.version === 9 && phase === "stale") return late.promise;
     if (cursor.version === 0) return response(slow, 8, "Slow draft", true);
     if (phase === "initial") return stalled.promise;
     if (cursor.version === 8) return response(slow, 9, "Slow confirmed");
@@ -151,6 +163,11 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
         .map((call) => call.version),
     ).toEqual([0, 8, 8]);
 
+    phase = "stale";
+    refreshItems("owner");
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual({ id: slow.workspaceId, version: 9 }),
+    );
     phase = "rotate";
     refreshItems("owner");
     await vi.waitFor(() => {
@@ -158,7 +175,7 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
         source: rotated,
         status: "syncing",
         progress: 0,
-        snapshot: { version: 9, items: [item("Slow confirmed")] },
+        snapshot: null,
       });
       expect(
         calls.filter((call) => call.id === slow.workspaceId).at(-1)?.version,
@@ -174,9 +191,106 @@ it("keeps a stalled replay independent and retains confirmed data through grant 
         item("Healthy edit"),
       ]);
     });
+
+    phase = "rejoin";
+    refreshItems("owner");
+    await vi.waitFor(() =>
+      expect(latest.get(slow.workspaceId)).toMatchObject({
+        source: rejoined,
+        status: "ready",
+        progress: 4,
+        snapshot: { items: [item("Rejoined")] },
+      }),
+    );
+    late.resolve(response(slow, 10, "Late response from removed grant"));
+    expect(await readScopedItemCache("owner", slow)).toBeNull();
+    expect((await readScopedItemCache("owner", rejoined))?.items).toEqual([
+      item("Rejoined"),
+    ]);
+    expect(latest.get(healthy.workspaceId)?.progress).toBe(4);
   } finally {
     controller.abort();
     await stream;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("restores only private cache while discovery is offline, then restores matching shared cursors", async () => {
+  const personal = { ...source(), initial: true };
+  const shared = source();
+  const discovery = Promise.withResolvers<Response>();
+  const page = Promise.withResolvers<Response>();
+  const calls: string[] = [];
+  vi.stubGlobal("window", { setInterval: vi.fn(), clearInterval: vi.fn() });
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  let offline = true;
+  vi.stubGlobal("fetch", async (path: string) => {
+    calls.push(path);
+    if (path === itemSourcesApi) {
+      if (offline) throw new Error("offline");
+      return discovery.promise;
+    }
+    return page.promise;
+  });
+  const controller = new AbortController();
+  for (const scope of [personal, shared])
+    await writeScopedItemCache(
+      "owner",
+      scope,
+      { source: scope, version: 7, items: [], relations: [] },
+      controller.signal,
+      () => true,
+      false,
+    );
+  const updates: unknown[] = [];
+  const running = Effect.runPromise(
+    Stream.runForEach(workspaceItemReplica("owner"), (update) =>
+      Effect.sync(() => {
+        updates.push(update);
+      }),
+    ),
+    { signal: controller.signal },
+  ).catch((error) => {
+    if (!controller.signal.aborted) throw error;
+  });
+  try {
+    await vi.waitFor(() => expect(updates).toContain("unavailable"));
+    expect(updates).toContainEqual({
+      source: personal,
+      version: 7,
+      items: [],
+      relations: [],
+    });
+    expect(updates).not.toContainEqual(
+      expect.objectContaining({ source: shared }),
+    );
+    offline = false;
+    refreshItems("owner");
+    discovery.resolve(
+      Response.json([personal, shared], {
+        headers: { [itemsFormatHeader]: workspaceItemsFormat },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(updates).toContainEqual(
+        expect.objectContaining({
+          source: shared,
+          progress: 7,
+          snapshot: { source: shared, items: [], relations: [], version: 7 },
+        }),
+      );
+      expect(calls).toContain(
+        `/api/items/changes?after=${itemCursor(shared, 7)}`,
+      );
+      expect(calls).toContain(
+        `/api/items/changes?after=${itemCursor(personal, 7)}`,
+      );
+    });
+  } finally {
+    controller.abort();
+    page.resolve(new Response(null, { status: 503 }));
+    await running;
     vi.unstubAllGlobals();
   }
 });

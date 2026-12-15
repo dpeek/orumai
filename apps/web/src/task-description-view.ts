@@ -1,5 +1,6 @@
 import { documentTypography } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
+import type { ItemSource } from "./item-sync-contract.ts";
 import { markdownTemplate } from "./markdown-view.ts";
 import { RenderTaskImages } from "./task-description-images.ts";
 import { taskImageId, taskImageIds } from "./task-image-markdown.ts";
@@ -8,7 +9,12 @@ import type { Message } from "./tasks.ts";
 
 export const taskDescriptionView = (
   task: Pick<Task, "id" | "description">,
-  confirmed: { accountId: string; description: string; version: number } | null,
+  confirmed: {
+    accountId: string;
+    source?: ItemSource;
+    description: string;
+    version: number;
+  } | null,
   h: HtmlBuilder<Message>,
 ) => {
   if (!task.description.trim()) return h.empty;
@@ -39,6 +45,8 @@ export const taskDescriptionView = (
           task.id,
           task.description,
           confirmed?.accountId,
+          confirmed?.source?.workspaceId,
+          confirmed?.source?.accessRevision,
           confirmed?.description,
         ]),
       ),
@@ -51,6 +59,7 @@ export const taskDescriptionView = (
             h.OnMount(
               RenderTaskImages({
                 accountId: confirmed.accountId,
+                ...(confirmed.source ? { source: confirmed.source } : {}),
                 taskId: task.id,
                 version: confirmed.version,
               }),

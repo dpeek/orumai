@@ -1,3 +1,4 @@
+import { itemsAccessChangedStatus } from "../item-sync-contract.ts";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -60,6 +61,12 @@ const json = (value: unknown, status = 200, version?: number) =>
     headers: version === undefined ? privateHeaders : writeHeaders(version),
   });
 const notFound = () => jsonError(404, "File not found.");
+import {
+  allowsInitialItemAccess,
+  requireWorkspaceActor,
+  requestedItemAccess,
+} from "./workspace-access.ts";
+
 const isId = Schema.is(ItemId);
 
 export const filesRoutes = (
@@ -79,6 +86,20 @@ export const filesRoutes = (
       const expectedAccount = request.headers[filesAccountHeader];
       if (expectedAccount !== undefined && expectedAccount !== subjectId)
         return yield* jsonError(403, "Files access denied");
+      const access = yield* requestedItemAccess;
+      if (access !== undefined) {
+        const actor = yield* requireWorkspaceActor;
+        if (
+          !access ||
+          !(yield* Effect.tryPromise(() =>
+            allowsInitialItemAccess(db, actor, access),
+          ))
+        )
+          return yield* jsonError(
+            itemsAccessChangedStatus,
+            "Workspace access changed",
+          );
+      }
       return yield* handler(subjectId);
     });
 

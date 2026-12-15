@@ -824,6 +824,7 @@ const taskDocumentDescription = (
       confirmed && model.accountId && model.index
         ? {
             accountId: model.accountId,
+            ...(model.source ? { source: model.source } : {}),
             description: confirmed.description,
             version: model.writeVersions.tasks[task.id] ?? model.index.version,
           }

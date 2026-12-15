@@ -164,62 +164,18 @@ export const searchWorkspaceIndexes = (
   )
     return null;
 
-  const kinds = requested(filters) ? searchKinds(type) : [];
   const rows: ItemSearchResult[] = [];
   const groups: { workspaceId: string; count: number }[] = [];
   for (const workspace of workspaces) {
-    if (workspaceIds?.length && !workspaceIds.includes(workspace.id)) continue;
-    if (
-      workspaceRelated
-        ? workspaceRelated.workspaceId !== workspace.id
-        : relatedTo && !workspace.initial
-    )
-      continue;
-    const tags = [
-      ...(workspace.initial ? tagIds : []),
-      ...workspaceTags
-        .filter((ref) => ref.workspaceId === workspace.id)
-        .map(({ id }) => id),
-    ];
-    const projects = workspaceProjects
-      .filter((ref) => ref.workspaceId === workspace.id)
-      .map(({ id }) => id);
-    if (
-      ((tagIds.length || workspaceTags.length) && !tags.length) ||
-      (workspaceProjects.length && !projects.length) ||
-      !kinds.length
-    )
-      continue;
-    const index = sources.get(workspace.id);
-    if (
-      !index ||
-      ((kinds.includes("tag") || tags.length) &&
-        index.tagsComplete === false) ||
-      (kinds.includes("link") && index.linksComplete === false) ||
-      ((kinds.includes("project") || projects.length) &&
-        index.projectsComplete === false) ||
-      (kinds.includes("file") && index.filesVersion === null) ||
-      (kinds.includes("task") &&
-        (index.tasksVersion === null || (ready && !index.edges)))
-    )
-      return null;
-    const matches = queryItemIndex(index, {
-      query: filters.query,
-      tagIds: tags,
-      projectIds: projects,
-      ready,
-      relatedTo: workspaceRelated?.id ?? relatedTo,
-      kind: kinds.length === 1 ? kinds[0] : undefined,
-    }).filter(({ kind }) => kinds.includes(kind));
+    const matches = searchWorkspaceIndex(
+      workspace,
+      sources.get(workspace.id),
+      filters,
+    );
+    if (!matches) return null;
     if (matches.length)
       groups.push({ workspaceId: workspace.id, count: matches.length });
-    rows.push(
-      ...matches.map((row) => ({
-        ...row,
-        workspaceId: workspace.id,
-        workspaceName: workspace.name,
-      })),
-    );
+    rows.push(...matches);
   }
   return {
     workspaces,
@@ -232,6 +188,69 @@ export const searchWorkspaceIndexes = (
     nextOffset:
       offset + searchLimit < rows.length ? offset + searchLimit : null,
   };
+};
+
+export const searchWorkspaceIndex = (
+  workspace: SearchWorkspace,
+  index: ItemIndex | undefined,
+  filters: SearchFilters,
+): ItemSearchResult[] | null => {
+  const { workspaceIds, workspaceRelated, relatedTo, ready, tagIds, type } =
+    filters;
+  const workspaceTags = filters.workspaceTags ?? [];
+  const workspaceProjects = filters.workspaceProjects ?? [];
+  const kinds = requested(filters)
+    ? searchKinds(type).filter(
+        (kind) => !(ready || workspaceProjects.length) || kind === "task",
+      )
+    : [];
+  if (
+    !kinds.length ||
+    (workspaceIds?.length && !workspaceIds.includes(workspace.id)) ||
+    (workspaceRelated
+      ? workspaceRelated.workspaceId !== workspace.id
+      : relatedTo && !workspace.initial)
+  )
+    return [];
+  const tags = [
+    ...(workspace.initial ? tagIds : []),
+    ...workspaceTags
+      .filter((ref) => ref.workspaceId === workspace.id)
+      .map(({ id }) => id),
+  ];
+  const projects = workspaceProjects
+    .filter((ref) => ref.workspaceId === workspace.id)
+    .map(({ id }) => id);
+  if (
+    ((tagIds.length || workspaceTags.length) && !tags.length) ||
+    (workspaceProjects.length && !projects.length)
+  )
+    return [];
+  if (
+    !index ||
+    ((kinds.includes("tag") || tags.length) && index.tagsComplete === false) ||
+    (kinds.includes("link") && index.linksComplete === false) ||
+    ((kinds.includes("project") || projects.length) &&
+      index.projectsComplete === false) ||
+    (kinds.includes("file") && index.filesVersion === null) ||
+    (kinds.includes("task") &&
+      (index.tasksVersion === null || (ready && !index.edges && !index.source)))
+  )
+    return null;
+  return queryItemIndex(index, {
+    query: filters.query,
+    tagIds: tags,
+    projectIds: projects,
+    ready,
+    relatedTo: workspaceRelated?.id ?? relatedTo,
+    kind: kinds.length === 1 ? kinds[0] : undefined,
+  })
+    .filter(({ kind }) => kinds.includes(kind))
+    .map((row) => ({
+      ...row,
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+    }));
 };
 
 export class ItemQuerySessionExpired extends Error {}

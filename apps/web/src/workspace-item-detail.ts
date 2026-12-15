@@ -5,7 +5,15 @@ import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { itemLabels, itemLink } from "./item-detail.ts";
 import { queryItems } from "./item-query.ts";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
+import { refreshItems } from "./item-replica.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+  itemsAccountHeader,
+} from "./item-sync-contract.ts";
 import {
   ItemSearchResult,
   decodeWorkspaceSearchPage,
@@ -24,6 +32,8 @@ const Choices = Schema.Array(ItemSearchResult);
 export const Model = Schema.Struct({
   item: WorkspaceItemRef,
   accountId: Schema.String,
+  source: Schema.optionalKey(ItemSource),
+  epoch: Schema.NullOr(Schema.String),
   detail: Schema.NullOr(WorkspaceItemDetail),
   request: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
@@ -58,46 +68,76 @@ const Load = Command.define("LoadWorkspaceItemDetail", {
   args: {
     request: Schema.String,
     accountId: Schema.String,
+    source: Schema.optionalKey(ItemSource),
+    epoch: Schema.NullOr(Schema.String),
     item: WorkspaceItemRef,
     edit: Schema.NullOr(Edit),
   },
   messages: [Message.Completed],
-  execute: ({ request, accountId, item, edit }) =>
-    Effect.tryPromise(async (signal) => {
-      const headers = { [itemsAccountHeader]: accountId };
-      let error: string | null = null;
-      if (edit) {
-        const path = workspaceItemApi(edit.source.workspaceId, edit.source.id);
-        const result = await fetch(
-          `${path}/${edit.kind}/${edit.target.workspaceId}/${edit.target.id}`,
+  execute: ({ request, accountId, source, epoch, item, edit }) =>
+    Effect.tryPromise(async (lifetime) => {
+      const scope = source && replicaScope(accountId, source);
+      const controller = new AbortController();
+      const signal = AbortSignal.any([lifetime, controller.signal]);
+      const stop = scope
+        ? onScopeRevoked(scope, () => controller.abort())
+        : () => {};
+      const check = () => {
+        signal.throwIfAborted();
+        if (epoch !== readSessionChange() || (scope && scopeRevoked(scope)))
+          throw new Error("Workspace access changed");
+      };
+      const headers = {
+        [itemsAccountHeader]: accountId,
+        ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+      };
+      try {
+        check();
+        let error: string | null = null;
+        if (edit) {
+          const path = workspaceItemApi(
+            edit.source.workspaceId,
+            edit.source.id,
+          );
+          const result = await fetch(
+            `${path}/${edit.kind}/${edit.target.workspaceId}/${edit.target.id}`,
+            {
+              signal,
+              method: edit.remove ? "DELETE" : "PUT",
+              headers: { ...headers, "x-effect-auth-csrf": "1" },
+            },
+          );
+          if (result.status === 404) refreshItems(accountId);
+          check();
+          if (!result.ok)
+            error =
+              result.status === 409
+                ? "This dependency would create a cycle."
+                : "The relationship could not be changed.";
+        }
+        const response = await fetch(
+          workspaceItemApi(item.workspaceId, item.id),
           {
             signal,
-            method: edit.remove ? "DELETE" : "PUT",
-            headers: { ...headers, "x-effect-auth-csrf": "1" },
+            headers,
+            cache: "no-store",
           },
         );
-        if (!result.ok)
-          error =
-            result.status === 409
-              ? "This dependency would create a cycle."
-              : "The relationship could not be changed.";
-      }
-      const response = await fetch(
-        workspaceItemApi(item.workspaceId, item.id),
-        {
-          signal,
-          headers,
-          cache: "no-store",
-        },
-      );
-      if (!response.ok) throw new Error("Workspace item unavailable");
-      return Message.Completed({
-        request,
-        error,
-        detail: Schema.decodeUnknownSync(WorkspaceItemDetail)(
+        if (response.status === 404) refreshItems(accountId);
+        if (!response.ok) throw new Error("Workspace item unavailable");
+        const detail = Schema.decodeUnknownSync(WorkspaceItemDetail)(
           await response.json(),
-        ),
-      });
+        );
+        check();
+        if (
+          detail.item.workspaceId !== item.workspaceId ||
+          detail.item.id !== item.id
+        )
+          throw new Error("Workspace item changed");
+        return Message.Completed({ request, error, detail });
+      } finally {
+        stop();
+      }
     }).pipe(
       Effect.orElseSucceed(() =>
         Message.Completed({
@@ -174,14 +214,27 @@ const load = (
   return {
     model: { ...model, request, error: null },
     commands: [
-      Load({ request, accountId: model.accountId, item: model.item, edit }),
+      Load({
+        request,
+        accountId: model.accountId,
+        item: model.item,
+        epoch: model.epoch,
+        ...(model.source ? { source: model.source } : {}),
+        edit,
+      }),
     ],
   };
 };
 
-export const open = (accountId: string, item: WorkspaceItemRef) =>
+export const open = (
+  accountId: string,
+  item: WorkspaceItemRef,
+  source?: ItemSource,
+) =>
   load({
     accountId,
+    epoch: readSessionChange(),
+    ...(source ? { source } : {}),
     item,
     detail: null,
     request: null,
@@ -190,6 +243,16 @@ export const open = (accountId: string, item: WorkspaceItemRef) =>
     choices: null,
     choiceRequest: null,
   });
+
+export const unavailable = (model: Model): Model => ({
+  ...model,
+  detail: null,
+  request: null,
+  picker: null,
+  choices: null,
+  choiceRequest: null,
+  error: "This workspace item is unavailable.",
+});
 
 const find = (model: Model, kind: typeof Kind.Type, query: string) => {
   if (!model.detail) return { model };
@@ -217,43 +280,49 @@ export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Completed: ({ request, detail, error }) =>
-      request === model.request
-        ? { model: { ...model, detail, error, request: null } }
-        : { model },
-    LoadedChoices: ({ request, choices }) =>
-      request === model.choiceRequest
-        ? { model: { ...model, choices, choiceRequest: null } }
-        : { model },
-    Retry: () => load(model),
-    ChangedPicker: ({ kind, open }) =>
-      open
-        ? find(model, kind, "")
-        : model.picker === kind
-          ? { model: { ...model, picker: null, choiceRequest: null } }
-          : { model },
-    Queried: ({ query }) =>
-      model.picker ? find(model, model.picker, query) : { model },
-    Picked: ({ workspaceId, id }) =>
-      model.picker &&
-      !model.request &&
-      model.choices?.some(
-        (choice) => choice.workspaceId === workspaceId && choice.id === id,
-      )
-        ? load(
-            { ...model, picker: null, choiceRequest: null },
-            {
-              kind: model.picker,
-              source: model.item,
-              target: { workspaceId, id },
-              remove: false,
-            },
+  model.epoch !== readSessionChange() ||
+  (model.source && scopeRevoked(replicaScope(model.accountId, model.source)))
+    ? { model: unavailable(model) }
+    : Message.match<Update.Return<Model, Message>>(message, {
+        Completed: ({ request, detail, error }) =>
+          request === model.request
+            ? { model: { ...model, detail, error, request: null } }
+            : { model },
+        LoadedChoices: ({ request, choices }) =>
+          request === model.choiceRequest
+            ? { model: { ...model, choices, choiceRequest: null } }
+            : { model },
+        Retry: () => load(model),
+        ChangedPicker: ({ kind, open }) =>
+          open
+            ? find(model, kind, "")
+            : model.picker === kind
+              ? { model: { ...model, picker: null, choiceRequest: null } }
+              : { model },
+        Queried: ({ query }) =>
+          model.picker ? find(model, model.picker, query) : { model },
+        Picked: ({ workspaceId, id }) =>
+          model.source &&
+          model.picker &&
+          !model.request &&
+          model.choices?.some(
+            (choice) => choice.workspaceId === workspaceId && choice.id === id,
           )
-        : { model },
-    Removed: (edit) =>
-      model.request ? { model } : load(model, { ...edit, remove: true }),
-  });
+            ? load(
+                { ...model, picker: null, choiceRequest: null },
+                {
+                  kind: model.picker,
+                  source: model.item,
+                  target: { workspaceId, id },
+                  remove: false,
+                },
+              )
+            : { model },
+        Removed: (edit) =>
+          model.request || !model.source || !model.detail
+            ? { model }
+            : load(model, { ...edit, remove: true }),
+      });
 
 export const view = <ParentMessage>(
   model: Model,

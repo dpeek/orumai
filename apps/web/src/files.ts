@@ -1,3 +1,4 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Dialog, DropdownMenu, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Dom, Update } from "foldkit";
@@ -56,7 +57,15 @@ import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { refreshItems } from "./item-replica.ts";
-import { filesVersionHeader, itemVersionOf } from "./item-sync-contract.ts";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+  filesVersionHeader,
+  itemVersionOf,
+  sameItemSource,
+} from "./item-sync-contract.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -119,7 +128,20 @@ const Operation = Schema.Union([
   }),
 ]);
 type Operation = typeof Operation.Type;
-export const Session = Schema.Struct({ accountId: Schema.String, id: ItemId });
+export const Session = Schema.Struct({
+  accountId: Schema.String,
+  id: ItemId,
+  source: Schema.optionalKey(ItemSource),
+});
+export const fileCacheScope = ({ accountId, source }: typeof Session.Type) =>
+  source ? replicaScope(accountId, source) : accountId;
+export const fileRequestHeaders = ({
+  accountId,
+  source,
+}: typeof Session.Type) => ({
+  [filesAccountHeader]: accountId,
+  ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+});
 const DocumentRevision = Schema.Struct({ id: ItemId, revision: ItemId });
 
 // Commands can outlive the Files model. The storage marker also fences
@@ -127,13 +149,16 @@ const DocumentRevision = Schema.Struct({ id: ItemId, revision: ItemId });
 let activeSession: {
   id: string;
   version: string | null;
+  source?: ItemSource;
   lifetime: AbortController;
 } | null = null;
 
 export const sessionSignal = (session: typeof Session.Type) => {
   if (
     activeSession?.id !== session.id ||
-    activeSession.version !== readSessionChange()
+    activeSession.version !== readSessionChange() ||
+    (activeSession.source &&
+      scopeRevoked(replicaScope(session.accountId, activeSession.source)))
   )
     return AbortSignal.abort();
   return activeSession.lifetime.signal;
@@ -218,6 +243,20 @@ export const init = (accountId?: string): Model => {
     lifetime: new AbortController(),
   };
   return { ...initial, session, layout: readWorkspaceLayout(splitViewKey) };
+};
+
+export const bindSource = (
+  model: Model,
+  accountId: string,
+  source?: ItemSource,
+): Model => {
+  if (!source || sameItemSource(model.session?.source, source)) return model;
+  const next = model.session && !model.session.source ? model : init(accountId);
+  if (activeSession && next.session && activeSession.id === next.session.id) {
+    activeSession.source = source;
+    return { ...next, session: { ...next.session, source } };
+  }
+  return next;
 };
 
 export const isListVisible = (model: Model) =>
@@ -399,7 +438,7 @@ const LookupDocument = Command.define("LookupFileDocument", {
     Effect.tryPromise(() =>
       sessionSignal(session).aborted
         ? Promise.resolve(null)
-        : readCachedDocument(session.accountId, id, revision),
+        : readCachedDocument(fileCacheScope(session), id, revision),
     ).pipe(
       Effect.timeoutOrElse({
         duration: "1 second",
@@ -435,13 +474,15 @@ const Request = Command.define("RequestFiles", {
       const send = async (path: string, init?: RequestInit) => {
         sessionSignal(session).throwIfAborted();
         const headers = new Headers(init?.headers);
-        headers.set(filesAccountHeader, session.accountId);
+        for (const [name, value] of Object.entries(fileRequestHeaders(session)))
+          headers.set(name, value);
         const response = await fetch(path, {
           ...init,
           headers,
           signal,
           cache: "no-store",
         });
+        checkReplicaAccess(response, session.accountId, session.source);
         if (init?.method && !signal.aborted && !denied(response))
           refreshItems(session.accountId);
         return response;
@@ -645,10 +686,11 @@ const UploadDocumentImage = Command.define("UploadFileDocumentImage", {
         signal: AbortSignal.any([sessionSignal(session), signal]),
         headers: {
           "x-effect-auth-csrf": "1",
-          [filesAccountHeader]: session.accountId,
+          ...fileRequestHeaders(session),
         },
         body: file,
       });
+      checkReplicaAccess(response, session.accountId, session.source);
       if (response.ok) return finish(true);
       if (response.status === 413 || response.status === 415)
         return finish(invalidImage);
@@ -677,7 +719,7 @@ const CacheDocument = Command.define("CacheFileDocument", {
   execute: ({ session, document, version }) =>
     Effect.tryPromise(() =>
       cacheDocument(
-        session.accountId,
+        fileCacheScope(session),
         document,
         version,
         () => !sessionSignal(session).aborted,
@@ -695,7 +737,7 @@ const RemoveCachedDocuments = Command.define("RemoveCachedFileDocuments", {
   execute: ({ session, ids, version }) =>
     Effect.tryPromise(() =>
       removeCachedDocuments(
-        session.accountId,
+        fileCacheScope(session),
         ids,
         version,
         () => !sessionSignal(session).aborted,
@@ -709,7 +751,7 @@ const RemoveCachedImagePreview = Command.define("RemoveCachedImagePreview", {
   execute: ({ session, id }) =>
     Effect.tryPromise(() =>
       removeCachedImagePreview(
-        session.accountId,
+        fileCacheScope(session),
         id,
         () => !sessionSignal(session).aborted,
       ),

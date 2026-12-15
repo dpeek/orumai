@@ -1,3 +1,12 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+} from "./item-sync-contract.ts";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
+import { tasksAccountHeader } from "./tasks-contract.ts";
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
@@ -82,16 +91,29 @@ const readFailure = Schema.decodeUnknownOption(
 );
 
 export const Run = Command.define("UploadTaskImage", {
-  args: { taskId: ItemId, ...InlineImagePaste.fields, name: FileName },
+  args: {
+    taskId: ItemId,
+    ...InlineImagePaste.fields,
+    name: FileName,
+    accountId: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(ItemSource),
+    epoch: Schema.NullOr(Schema.String),
+  },
   messages: [Message.Uploaded, Message.Failed, Message.SessionExpired],
-  execute: ({ taskId, id, file, name }) => {
+  execute: ({ taskId, id, file, name, accountId, source, epoch }) => {
     const fail = (error: string) => Message.Failed({ request: id, error });
     return Effect.tryPromise(async (signal) => {
+      const current = () =>
+        epoch === readSessionChange() &&
+        !(accountId && source && scopeRevoked(replicaScope(accountId, source)));
+      if (!current()) return fail(uploadFailed);
       const response = await fetch(taskAttachmentsApi(taskId), {
         method: "POST",
         cache: "no-store",
         signal,
         headers: {
+          ...(accountId ? { [tasksAccountHeader]: accountId } : {}),
+          ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
           [fileNameHeader]: encodeURIComponent(name),
           [taskAttachmentIdHeader]: id,
           [taskInlineImageHeader]: "1",
@@ -99,7 +121,9 @@ export const Run = Command.define("UploadTaskImage", {
         },
         body: file,
       });
-      if (response.status === 401)
+      if (!current()) return fail(uploadFailed);
+      if (accountId) checkReplicaAccess(response, accountId, source);
+      if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request: id });
       if (!response.ok) {
         const problem = readFailure(await response.json());
@@ -126,6 +150,8 @@ const settle = (model: Model, id: string, outcome: true | string): Model => ({
 export const update = (
   model: Model,
   message: Message,
+  accountId?: string,
+  source?: ItemSource,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   if ("request" in message && !model.pending.includes(message.request))
     return { model };
@@ -138,7 +164,17 @@ export const update = (
         ? { model: settle(current, id, error) }
         : {
             model: { ...current, pending: [...current.pending, id] },
-            commands: [Run({ taskId, id, file, name })],
+            commands: [
+              Run({
+                taskId,
+                id,
+                file,
+                name,
+                epoch: readSessionChange(),
+                ...(accountId ? { accountId } : {}),
+                ...(source ? { source } : {}),
+              }),
+            ],
           };
     },
     Uploaded: ({ request }) => ({ model: settle(model, request, true) }),

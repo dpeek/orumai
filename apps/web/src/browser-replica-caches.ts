@@ -1,8 +1,19 @@
 import { clearCalendarCache } from "./calendar-cache.ts";
 import { Effect } from "effect";
-import { clearCachedDocuments } from "./file-document-cache.ts";
-import { clearCachedImagePreviews } from "./file-image-preview-cache.ts";
-import { itemCache } from "./item-cache.ts";
+import {
+  clearCachedDocuments,
+  dropCachedDocuments,
+} from "./file-document-cache.ts";
+import {
+  clearCachedImagePreviews,
+  dropCachedImagePreviews,
+} from "./file-image-preview-cache.ts";
+import { dropScopedItemCache, itemCache } from "./item-cache.ts";
+import {
+  itemsAccessChangedStatus,
+  type ItemSource,
+} from "./item-sync-contract.ts";
+import { replicaScope, revokeScope } from "./replica-scope.ts";
 import { browserCacheStore, requestResult } from "./replica-cache.ts";
 
 // Older tabs can still use these indexes. Clear by account key without
@@ -38,3 +49,27 @@ export const clearReplicaCaches = (keep?: string) =>
       clearCachedImagePreviews(keep),
     ]),
   ).pipe(Effect.asVoid);
+
+export const invalidateReplicaScope = (
+  accountId: string,
+  source: ItemSource,
+) => {
+  const scope = replicaScope(accountId, source);
+  revokeScope(scope);
+  return Promise.allSettled([
+    dropScopedItemCache(accountId, source),
+    dropCachedDocuments(scope),
+    dropCachedImagePreviews(scope),
+  ]);
+};
+
+export const checkReplicaAccess = (
+  response: Response,
+  accountId: string,
+  source?: ItemSource,
+) => {
+  if (response.status === itemsAccessChangedStatus && source) {
+    void invalidateReplicaScope(accountId, source);
+    throw new Error("Workspace access changed");
+  }
+};

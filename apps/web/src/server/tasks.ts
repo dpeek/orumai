@@ -12,6 +12,7 @@ import {
   filesVersionHeader,
   itemChangesApi,
   itemSourcesApi,
+  itemsAccessChangedStatus,
   itemCursor,
   itemsAccountHeader,
   itemsCursorHeader,
@@ -86,6 +87,8 @@ import {
   listItemSources,
   otherItemReaders,
   requireWorkspaceAccess,
+  requestedItemAccess,
+  allowsInitialItemAccess,
   requireWorkspaceActor,
 } from "./workspace-access.ts";
 import { workspaceItemApi, WorkspaceItemRef } from "../search-contract.ts";
@@ -158,6 +161,18 @@ export const tasksRoutes = (
         "item-write",
       );
       const subjectId = context.actor.accountId;
+      const access = yield* requestedItemAccess;
+      if (
+        access !== undefined &&
+        (!access ||
+          !(yield* Effect.tryPromise(() =>
+            allowsInitialItemAccess(db, context.actor, access),
+          )))
+      )
+        return yield* jsonError(
+          itemsAccessChangedStatus,
+          "Workspace access changed",
+        );
       if (!allowed) return yield* jsonError(403, "Request not allowed");
       const request = yield* HttpServerRequest.HttpServerRequest;
       for (const header of [itemsAccountHeader, tasksAccountHeader]) {
@@ -363,11 +378,15 @@ export const tasksRoutes = (
       const { workspaceId, id, kind, targetWorkspaceId, targetId } =
         yield* HttpRouter.params;
       const item = { workspaceId, id };
-      if (!Schema.is(WorkspaceItemRef)(item))
+      const scope = yield* requestedItemAccess;
+      if (
+        !Schema.is(WorkspaceItemRef)(item) ||
+        (scope !== undefined && scope?.workspaceId !== item.workspaceId)
+      )
         return yield* jsonError(404, "Item not found.");
       if (method === "GET") {
         const detail = yield* Effect.tryPromise(() =>
-          readWorkspaceItem(db, actor, item),
+          readWorkspaceItem(db, actor, item, scope?.accessRevision),
         );
         return yield* detail ? json(detail) : jsonError(404, "Item not found.");
       }
@@ -391,6 +410,7 @@ export const tasksRoutes = (
           target.id,
           method === "PUT",
           actor,
+          scope?.accessRevision,
         ),
       );
       if (changed === null) return yield* jsonError(404, "Item not found.");

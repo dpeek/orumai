@@ -134,7 +134,9 @@ import {
 import {
   ItemIndex,
   itemsAccountHeader,
+  ItemSourceInventory,
   WorkspaceItemSync,
+  sameItemSource,
 } from "./item-sync-contract.ts";
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import * as People from "./people.ts";
@@ -278,7 +280,6 @@ const Model = Schema.Struct({
   relationFilter: RelationFilter.Model,
   activeView: Schema.NullOr(SavedView),
   itemSyncFailed: Schema.Boolean,
-  workspaceItemSync: Schema.Record(Schema.String, WorkspaceItemSync),
   related: Schema.NullOr(Related.Model),
   dependencies: Schema.NullOr(Dependencies.Model),
   home: Home.Model,
@@ -372,6 +373,7 @@ const Message = defineMessageUnion({
     generation: Schema.Int,
     change: Schema.Union([
       ItemIndex,
+      ItemSourceInventory,
       WorkspaceItemSync,
       Schema.Literals(["session-expired", "unavailable"]),
     ]),
@@ -629,7 +631,7 @@ const foldTagSettings = (
     ) =>
       TagSettings.update(model, message, {
         visible: parent.settingsSection === "tags",
-        index: parent.search.itemIndex,
+        index: parent.search.initialIndex,
         failed: parent.itemSyncFailed,
         accountId: parent.account!.id,
       }),
@@ -924,7 +926,7 @@ const foldLinksFeature = (index: ItemIndex | null) =>
         if (out._tag === "Created")
           return model.page === "links" &&
             !model.itemRoute &&
-            Links.linksFor(model.links, model.search.itemIndex) !== null
+            Links.linksFor(model.links, model.search.initialIndex) !== null
             ? { model }
             : applyNotification(model, {
                 _tag: "Notify",
@@ -1127,7 +1129,7 @@ const receiveTaskIndex = (
     : result;
 };
 const receiveItemTasks: Update.Step<Model, Message> = (model) => {
-  const snapshot = tasksFromItems(model.search.itemIndex);
+  const snapshot = tasksFromItems(model.search.initialIndex);
   return snapshot ? receiveTaskIndex(model, snapshot) : { model };
 };
 
@@ -1136,7 +1138,7 @@ const foldCalendar = (model: Model, message: typeof Calendar.Message.Type) =>
 
 const foldLinks = (model: Model, message: Links.Message) =>
   foldCreationEditor(model, (next) =>
-    foldLinksFeature(next.search.itemIndex)(next, message),
+    foldLinksFeature(next.search.initialIndex)(next, message),
   );
 
 const receiveLinks: Update.Step<Model, Message> = (model) =>
@@ -1266,7 +1268,7 @@ const receiveFileIndex = (
 };
 
 const receiveItemFiles: Update.Step<Model, Message> = (model) => {
-  const index = filesFromItems(model.search.itemIndex);
+  const index = filesFromItems(model.search.initialIndex);
   return index ? receiveFileIndex(model, index) : { model };
 };
 
@@ -1477,16 +1479,26 @@ const needsProjects = (model: Model) =>
   model.homeSelection?.source === "tasks" ||
   (model.page === "chat" && isOwner(model));
 
+const mayUseInitialFallback = (model: Model) =>
+  model.search.sources === null ||
+  model.search.sources.some(
+    ({ workspaceId, initial }) =>
+      initial &&
+      model.search.workspaceSync[workspaceId]?.status !== "access-lost",
+  );
+
 const usesFileFallback = (model: Model) =>
   needsFiles(model) &&
-  needsFileFallback(model.search.itemIndex, model.itemSyncFailed);
+  mayUseInitialFallback(model) &&
+  needsFileFallback(model.search.initialIndex, model.itemSyncFailed);
 
 const usesTaskFallback = (model: Model) =>
   needsTasks(model) &&
-  needsTaskFallback(model.search.itemIndex, model.itemSyncFailed);
+  mayUseInitialFallback(model) &&
+  needsTaskFallback(model.search.initialIndex, model.itemSyncFailed);
 
 const subscriptions = Subscription.make<Model, Message>()((entry) => ({
-  itemIndex: entry(
+  itemReplicas: entry(
     { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
       modelToDependencies: (model) => ({
@@ -1517,7 +1529,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         sourceId: active?.id ?? "",
         kind: active?.kind ?? null,
         excludeIds: active?.items?.map(({ id }) => id) ?? [],
-        index: active ? model.search.itemIndex : null,
+        index: active ? model.search.initialIndex : null,
       };
     },
     dependenciesToStream: (args) =>
@@ -1995,7 +2007,7 @@ const receiveTaskViews: Update.Step<Model, Message> = (model) => {
   if (model.page !== "tasks") return { model };
   if (model.itemSyncFailed)
     return foldTasks(model, Tasks.toViewMessage(TaskViews.Message.Load()));
-  const index = model.search.itemIndex;
+  const index = model.search.initialIndex;
   return index
     ? foldTasks(
         model,
@@ -2075,7 +2087,7 @@ const syncSavedView = (
     activeView,
     currentDefinition(model),
     previous,
-    viewFor(model.search.itemIndex, savedRoute.id),
+    viewFor(model.search.initialIndex, savedRoute.id),
   );
   if (view === activeView) return { model };
   if (
@@ -2137,7 +2149,13 @@ const loadPage = (
   }
   if (model.itemRoute) return { model };
   if (model.scopedItem) {
-    const opened = WorkspaceItem.open(model.account.id, model.scopedItem);
+    const opened = WorkspaceItem.open(
+      model.account.id,
+      model.scopedItem,
+      model.search.sources?.find(
+        ({ workspaceId }) => workspaceId === model.scopedItem?.workspaceId,
+      ),
+    );
     return {
       model: { ...model, workspaceItem: opened.model },
       commands: Command.mapMessages(
@@ -2152,7 +2170,7 @@ const loadPage = (
       : openSavedView(
           model,
           model.activeView ??
-            viewFor(model.search.itemIndex, model.savedRoute.id) ??
+            viewFor(model.search.initialIndex, model.savedRoute.id) ??
             null,
           previousPage,
         );
@@ -2319,7 +2337,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     relationFilter: RelationFilter.initial,
     activeView: null,
     itemSyncFailed: false,
-    workspaceItemSync: {},
     related: null,
     dependencies: null,
     home: Home.initial,
@@ -2491,7 +2508,10 @@ const update = (
                 route.page === "search" && !route.savedRoute && next.savedRoute
                   ? {
                       ...Search.init(next.account?.id, undefined, true),
-                      itemIndex: next.search.itemIndex,
+                      initialIndex: next.search.initialIndex,
+                      sources: next.search.sources,
+                      workspaceSync: next.search.workspaceSync,
+                      workspaceCatalog: next.search.workspaceCatalog,
                       mailAvailable: next.search.mailAvailable,
                     }
                   : next.search,
@@ -2693,7 +2713,6 @@ const update = (
         related: null,
         dependencies: null,
         itemSyncFailed: false,
-        workspaceItemSync: {},
         search: Search.init(
           account?.id,
           model.page === "search" ? searchReturn : undefined,
@@ -3176,7 +3195,7 @@ const update = (
         model.savedViews.draft &&
         !result.model.savedViews.draft &&
         model.activeView &&
-        model.search.itemIndex
+        model.search.initialIndex
       )
         return Update.combine(model, [
           () => result,
@@ -3212,57 +3231,97 @@ const update = (
           (next) => foldRelated(next, Related.Message.Refresh()),
           receiveTaskViews,
         ]);
+      const searchActive =
+        model.page === "search" &&
+        !model.itemRoute &&
+        !model.scopedItem &&
+        (!model.savedRoute || !!model.activeView);
+      if ("sources" in change) {
+        const search = Search.receiveWorkspaceSources(
+          model.search,
+          change.sources,
+          searchActive,
+        );
+        return {
+          model: change.sources.some(({ initial }) => initial)
+            ? { ...model, search: search.model }
+            : {
+                ...model,
+                search: {
+                  ...search.model,
+                  initialIndex: null,
+                  tags: null,
+                  tagsRequest: null,
+                },
+                files: Files.init(),
+                tasks: Tasks.init(),
+                related: null,
+              },
+          commands: search.commands?.map((command) =>
+            Command.mapMessage(command, toSearchMessage),
+          ),
+        };
+      }
       if ("status" in change) {
         const { workspaceId, initial } = change.source;
-        const previous = model.workspaceItemSync[workspaceId];
-        const next = {
-          ...model,
-          workspaceItemSync: {
-            ...model.workspaceItemSync,
-            [workspaceId]: change,
-          },
-        };
+        const previous = model.search.workspaceSync[workspaceId];
+        const search = Search.receiveWorkspaceSync(
+          model.search,
+          change,
+          searchActive,
+        );
+        const next = { ...model, search: search.model };
+        const commands =
+          search.commands?.map((command) =>
+            Command.mapMessage(command, toSearchMessage),
+          ) ?? [];
         if (change.status === "access-lost" && initial) {
           next.search = {
             ...next.search,
-            itemIndex: null,
+            initialIndex: null,
             tags: null,
             tagsRequest: null,
           };
           next.related = null;
+          next.files = Files.init();
+          next.tasks = Tasks.init();
           next.itemSyncFailed = true;
         }
         const detail = next.workspaceItem;
-        if (detail?.item.workspaceId !== workspaceId) return { model: next };
+        if (detail?.item.workspaceId !== workspaceId)
+          return { model: next, commands };
         if (change.status === "access-lost") {
-          next.workspaceItem = {
-            ...detail,
-            detail: null,
-            request: null,
-            picker: null,
-            choices: null,
-            choiceRequest: null,
-            error: "This workspace item is unavailable.",
-          };
-          return { model: next };
+          next.workspaceItem = WorkspaceItem.unavailable(detail);
+          return { model: next, commands };
         }
         if (
-          change.status === "ready" &&
-          !detail.request &&
-          change.snapshot !== previous?.snapshot
-        )
-          return update(
-            next,
-            toWorkspaceItemMessage(WorkspaceItem.Message.Retry()),
+          !sameItemSource(detail.source, change.source) ||
+          (change.status === "ready" &&
+            !detail.request &&
+            change.snapshot !== previous?.snapshot)
+        ) {
+          const opened = WorkspaceItem.open(
+            accountId,
+            detail.item,
+            change.source,
           );
-        return { model: next };
+          return {
+            model: { ...next, workspaceItem: opened.model },
+            commands: [
+              ...commands,
+              ...Command.mapMessages(
+                opened.commands ?? [],
+                toWorkspaceItemMessage,
+              ),
+            ],
+          };
+        }
+        return { model: next, commands };
       }
       const search = Search.receiveItemIndex(
         model.search,
         change,
-        model.page === "search" &&
-          !model.itemRoute &&
-          (!model.savedRoute || !!model.activeView),
+        searchActive,
       );
       return Update.combine(model, [
         () => ({
@@ -3270,8 +3329,13 @@ const update = (
             ...model,
             search: search.model,
             itemSyncFailed: false,
+            files: Files.bindSource(model.files, accountId, change.source),
+            tasks: Tasks.bindSource(model.tasks, accountId, change.source),
             related: model.related
-              ? Related.receiveItemIndex(model.related, search.model.itemIndex!)
+              ? Related.receiveItemIndex(
+                  model.related,
+                  search.model.initialIndex!,
+                )
               : null,
           },
           commands: search.commands?.map((command) =>
@@ -3287,7 +3351,7 @@ const update = (
           next.savedRoute
             ? syncSavedView(
                 next,
-                viewFor(model.search.itemIndex, next.savedRoute.id),
+                viewFor(next.search.initialIndex, next.savedRoute.id),
               )
             : { model: next },
       ]);
@@ -3767,7 +3831,7 @@ const settingsView = (
         slotId: "tag-settings",
         view: TagSettings.view,
         model: model.tagSettings,
-        viewInputs: { index: model.search.itemIndex },
+        viewInputs: { index: model.search.initialIndex },
         toParentMessage: toTagSettingsMessage,
       }),
     ],
@@ -4069,7 +4133,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   ? tagLinkDetail(
                       {
                         ...model.itemRoute,
-                        index: model.search.itemIndex,
+                        index: model.search.initialIndex,
                         failed: model.itemSyncFailed,
                         related: relatedSlot(model, h),
                         screenSwitcher,
@@ -4105,7 +4169,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         view: Links.view,
                         model: model.links,
                         viewInputs: {
-                          index: model.search.itemIndex,
+                          index: model.search.initialIndex,
                           disabled: model.pending,
                           screenSwitcher,
                         },
@@ -4345,7 +4409,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
 };
 
 const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
-  const index = model.search.itemIndex;
+  const index = model.search.initialIndex;
   const saved = model.savedRoute && viewFor(index, model.savedRoute.id);
   const awaitingAccess =
     saved?.definition.source === "search" &&
@@ -4375,7 +4439,7 @@ const relationFilter = (model: Model, h: HtmlBuilder<Message>) =>
       ...(model.page === "tasks"
         ? { taskRelation: model.tasks.filters.relationType ?? null }
         : {}),
-      index: model.search.itemIndex,
+      index: model.search.initialIndex,
       failed: model.itemSyncFailed,
       selected:
         model.page === "tasks"
@@ -4396,7 +4460,7 @@ const viewControl = (model: Model, h: HtmlBuilder<Message>) =>
           accountId: model.account.id,
           source: model.page === "files" ? "files" : "search",
           views: [
-            ...savedViewCatalog(model.search.itemIndex),
+            ...savedViewCatalog(model.search.initialIndex),
             ...(model.personalViews ?? []),
           ],
           active: model.activeView,
@@ -4464,8 +4528,8 @@ const dependencySlot =
           model: model.dependencies,
           viewInputs: {
             tasks: model.tasks.index?.tasks ?? [],
-            edges: model.search.itemIndex
-              ? (model.search.itemIndex.edges ?? noEdges)
+            edges: model.search.initialIndex
+              ? (model.search.initialIndex.edges ?? noEdges)
               : null,
             failed: model.itemSyncFailed,
           },
@@ -4567,8 +4631,8 @@ const selectRelated: Update.Step<Model, Message> = (model) => {
   const related = Related.init(model.account.id, id);
   const next = {
     ...model,
-    related: model.search.itemIndex
-      ? Related.receiveItemIndex(related, model.search.itemIndex)
+    related: model.search.initialIndex
+      ? Related.receiveItemIndex(related, model.search.initialIndex)
       : related,
   };
   return model.itemSyncFailed
@@ -4601,7 +4665,7 @@ const selectDependencies: Update.Step<Model, Message> = (model) => {
 // Keep the property editors and row action menus scoped to the same live
 // query as the rendered list, even when a link is removed in another tab.
 const selectMembers: Update.Step<Model, Message> = (model) => {
-  const index = model.search.itemIndex;
+  const index = model.search.initialIndex;
   if (model.page === "files") {
     const { relatedTo, relationMembers: previous } = model.files;
     const members = relationMembers(index, relatedTo, previous);
@@ -4637,12 +4701,12 @@ const selectProjects =
       (previous.tasks.projects.save !== null && !model.tasks.projects.save);
     const changed =
       !needsProjects(previous) ||
-      previous.search.itemIndex !== model.search.itemIndex ||
+      previous.search.initialIndex !== model.search.initialIndex ||
       previous.itemSyncFailed !== model.itemSyncFailed ||
       previous.taskRoute?.projectId !== model.taskRoute?.projectId;
     if (!changed && !refresh) return { model };
     const update = Projects.projectSource(
-      model.search.itemIndex,
+      model.search.initialIndex,
       model.itemSyncFailed,
       model.taskRoute?.projectId ?? null,
     );

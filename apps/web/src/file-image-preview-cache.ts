@@ -1,6 +1,11 @@
 import { Schema } from "effect";
 import { ImagePreviewType, type FileIndex } from "./files-contract.ts";
-import { browserCacheStore, requestResult } from "./replica-cache.ts";
+import { cacheViewer, scopeRevoked } from "./replica-scope.ts";
+import {
+  browserCacheStore,
+  moveCachePrefix,
+  requestResult,
+} from "./replica-cache.ts";
 
 export const imagePreviewLimit = 1024 * 1024;
 const accountLimit = 16 * imagePreviewLimit;
@@ -68,10 +73,10 @@ export const readCachedImagePreview = (
       version: -1,
       access: 0,
     };
-    if (!isCurrent()) return null;
+    if (!isCurrent() || scopeRevoked(account)) return null;
     const key = previewKey(account, file);
     const decoded = decodeEntry(await requestResult(store.get(key)));
-    if (!isCurrent()) return null;
+    if (!isCurrent() || scopeRevoked(account)) return null;
     const entry =
       decoded._tag === "Some" &&
       matchesImagePreview(decoded.value.body, file) &&
@@ -83,7 +88,7 @@ export const readCachedImagePreview = (
       requestResult(store.put({ ...state, access }, [account])),
       ...(entry ? [requestResult(store.put({ ...entry, access }, key))] : []),
     ]);
-    return isCurrent()
+    return isCurrent() && !scopeRevoked(account)
       ? { body: entry?.body ?? null, generation: state.generation }
       : null;
   });
@@ -102,12 +107,13 @@ export const cacheImagePreview = (
     const state = await readState(store, account);
     if (
       !isCurrent() ||
+      scopeRevoked(account) ||
       state?.generation !== generation ||
       state.version > version
     )
       return;
     const entries = await accountEntries(store, account);
-    if (!isCurrent()) return;
+    if (!isCurrent() || scopeRevoked(account)) return;
     const obsolete = entries.filter(({ key }) => key[1] === file.id);
     const retained = entries
       .filter(({ key }) => key[1] !== file.id)
@@ -138,10 +144,16 @@ export const reconcileCachedImagePreviews = (
 ) =>
   withStore("readwrite", async (store) => {
     const state = await readState(store, account);
-    if (!isCurrent() || !state || state.version >= index.version) return;
+    if (
+      !isCurrent() ||
+      scopeRevoked(account) ||
+      !state ||
+      state.version >= index.version
+    )
+      return;
     const entries = await accountEntries(store, account);
     const files = new Map(index.files.map((file) => [file.id, file]));
-    if (!isCurrent()) return;
+    if (!isCurrent() || scopeRevoked(account)) return;
     await Promise.all([
       requestResult(store.put({ ...state, version: index.version }, [account])),
       ...entries
@@ -167,7 +179,7 @@ export const removeCachedImagePreview = (
 ) =>
   withStore("readwrite", async (store) => {
     const state = await readState(store, account);
-    if (!isCurrent() || !state) return;
+    if (!isCurrent() || scopeRevoked(account) || !state) return;
     // A request in another tab may have started before the delete completed.
     await Promise.all([
       requestResult(store.delete(keysFor(account, id))),
@@ -186,7 +198,18 @@ export const clearCachedImagePreviews = (keep?: string) =>
     const keys = await requestResult(store.getAllKeys());
     await Promise.all(
       keys
-        .filter((key) => !Array.isArray(key) || key[0] !== keep)
+        .filter((key) => !Array.isArray(key) || cacheViewer(key[0]) !== keep)
         .map((key) => requestResult(store.delete(key))),
     );
   });
+
+export const dropCachedImagePreviews = (scope: string) =>
+  withStore("readwrite", (store) =>
+    requestResult(store.delete(keysFor(scope))),
+  );
+
+export const moveCachedImagePreviews = (
+  from: string,
+  to: string,
+  current: () => boolean,
+) => moveCachePrefix(withStore, from, to, () => current() && !scopeRevoked(to));

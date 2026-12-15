@@ -1,3 +1,4 @@
+import { scopeRevoked } from "./replica-scope.ts";
 import { Schema } from "effect";
 import { ImageMediaType } from "./image-upload.ts";
 import { itemCache } from "./item-cache.ts";
@@ -16,6 +17,7 @@ const accountImageLimit = 64;
 
 export type TaskImage = {
   accountId: string;
+  scope?: string;
   taskId: string;
   imageId: string;
   version: number;
@@ -31,11 +33,11 @@ type ImageLease = {
 
 const readReference = async (
   store: IDBObjectStore,
-  { accountId, taskId, imageId, version }: TaskImage,
+  { accountId, scope = accountId, taskId, imageId, version }: TaskImage,
 ) => {
   const [index, state] = await Promise.all([
-    itemCache.readInStore(store, accountId),
-    readImages(store, accountId),
+    itemCache.readInStore(store, scope),
+    readImages(store, scope),
   ]);
   const snapshot = tasksFromItems(index);
   const tasksVersion = snapshot?.version ?? 0;
@@ -69,7 +71,12 @@ export const beginTaskImageRead = (
         store,
         image,
       );
-      if (reference === "unlinked" || !isCurrent()) return null;
+      if (
+        reference === "unlinked" ||
+        !isCurrent() ||
+        scopeRevoked(image.scope ?? image.accountId)
+      )
+        return null;
       if (state)
         return {
           generation: state.generation,
@@ -80,7 +87,7 @@ export const beginTaskImageRead = (
       await requestResult(
         store.put(
           { generation, version: tasksVersion, entries: [], invalidations: {} },
-          taskImagesKey(image.accountId),
+          taskImagesKey(image.scope ?? image.accountId),
         ),
       );
       return { generation, version: tasksVersion, invalidation: undefined };
@@ -107,6 +114,7 @@ export const resolveTaskImage = (
     const { state, reference } = await readReference(store, image);
     if (
       !isCurrent() ||
+      scopeRevoked(image.scope ?? image.accountId) ||
       state?.generation !== lease.generation ||
       state.invalidations[imageKey(image)] !== lease.invalidation ||
       reference === "unlinked" ||

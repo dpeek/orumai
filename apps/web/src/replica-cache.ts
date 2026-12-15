@@ -50,12 +50,14 @@ export const createReplicaCache = <A extends object>({
   versionOf,
   mergeEqualVersion,
   sidecar,
+  viewerOfKey,
 }: {
   databaseName: string;
   cacheVersion: number;
   schema: Schema.Decoder<A>;
   versionOf: (snapshot: A) => number;
   mergeEqualVersion?: (cached: A, incoming: A) => A;
+  viewerOfKey?: (key: IDBValidKey) => unknown;
   sidecar?: {
     key: (accountId: string) => IDBValidKey;
     reconcile: (
@@ -97,6 +99,8 @@ export const createReplicaCache = <A extends object>({
     snapshot: A,
     signal: AbortSignal,
     isCurrent = () => true,
+    keysToRetire: readonly IDBValidKey[] = [],
+    initialKey?: IDBValidKey,
   ) =>
     withStore("readwrite", async (store) => {
       const cached = decodeCachedSnapshot(
@@ -119,6 +123,8 @@ export const createReplicaCache = <A extends object>({
         if (value !== undefined) store.put(value, sidecar.key(accountId));
       }
       await requestResult(store.put({ ...snapshot, cacheVersion }, accountId));
+      if (initialKey) store.put(accountId, initialKey);
+      for (const key of keysToRetire) store.delete(key);
       return cached.snapshot;
     });
 
@@ -133,6 +139,7 @@ export const createReplicaCache = <A extends object>({
         keys
           .filter(
             (key) =>
+              viewerOfKey?.(key) !== keep &&
               key !== keep &&
               (!sidecar || indexedDB.cmp(key, sidecar.key(keep)) !== 0),
           )
@@ -142,3 +149,25 @@ export const createReplicaCache = <A extends object>({
 
   return { read, write, clear, withStore, readInStore };
 };
+
+export const moveCachePrefix = (
+  withStore: ReturnType<typeof browserCacheStore>,
+  from: string,
+  to: string,
+  current: () => boolean,
+) =>
+  withStore("readwrite", async (store) => {
+    const range = IDBKeyRange.bound([from], [from, []], false, true);
+    const keys = await requestResult(store.getAllKeys(range));
+    for (const key of keys) {
+      if (!Array.isArray(key) || !current()) return;
+      const target = [to, ...key.slice(1)];
+      const [value, existing] = await Promise.all([
+        requestResult(store.get(key)),
+        requestResult(store.get(target)),
+      ]);
+      if (!current()) return;
+      if (existing === undefined) store.put(value, target);
+      store.delete(key);
+    }
+  });

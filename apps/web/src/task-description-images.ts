@@ -1,9 +1,16 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount } from "foldkit";
 import {
   readSessionChange,
   sessionChangeKey,
 } from "./browser-session-change.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+} from "./item-sync-contract.ts";
+import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { detectFilePreviewType } from "./file-preview-type.ts";
 import { ImageMediaType, imageUploadLimit } from "./image-upload.ts";
 import { ItemId } from "./items-contract.ts";
@@ -19,14 +26,19 @@ import { Message } from "./tasks.ts";
 const requestImage = async (
   { accountId, taskId, imageId }: TaskImage,
   signal: AbortSignal,
+  source?: ItemSource,
 ) => {
   try {
     const response = await fetch(taskAttachmentApi(taskId, imageId), {
       cache: "no-store",
       redirect: "error",
-      headers: { [tasksAccountHeader]: accountId },
+      headers: {
+        [tasksAccountHeader]: accountId,
+        ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+      },
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     });
+    checkReplicaAccess(response, accountId, source);
     if (response.status === 401 || response.status === 403)
       return { kind: "denied" } as const;
     if (response.status === 404) return { kind: "missing" } as const;
@@ -57,15 +69,17 @@ const requestImage = async (
 export const RenderTaskImages = Mount.defineStream("RenderTaskImages", {
   args: {
     accountId: Schema.String,
+    source: Schema.optionalKey(ItemSource),
     taskId: ItemId,
     version: TaskSnapshot.fields.version,
   },
   messages: [Message.ImageAccessDenied],
-  execute: ({ element, accountId, taskId, version }) =>
+  execute: ({ element, accountId, taskId, version, source }) =>
     Stream.callback<typeof Message.ImageAccessDenied.Type>((queue) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           const session = readSessionChange();
+          const scope = source && replicaScope(accountId, source);
           const lifetime = new AbortController();
           const urls = new Map<HTMLImageElement, string>();
           const stop = () => {
@@ -84,14 +98,25 @@ export const RenderTaskImages = Mount.defineStream("RenderTaskImages", {
             const isCurrent = () =>
               !lifetime.signal.aborted &&
               image.isConnected &&
-              readSessionChange() === session;
+              readSessionChange() === session &&
+              (!scope || !scopeRevoked(scope));
             if (!isCurrent()) return;
-            const target = { accountId, taskId, version, imageId };
+            const target = {
+              accountId,
+              taskId,
+              version,
+              imageId,
+              ...(scope ? { scope } : {}),
+            };
             const lease = await beginTaskImageRead(target, isCurrent).catch(
               () => undefined,
             );
             if (lease === null || !isCurrent()) return;
-            const response = await requestImage(target, lifetime.signal);
+            const response = await requestImage(
+              target,
+              lifetime.signal,
+              source,
+            );
             if (!isCurrent()) return;
             if (response.kind === "denied") {
               stop();
@@ -131,7 +156,9 @@ export const RenderTaskImages = Mount.defineStream("RenderTaskImages", {
           for (const image of element.querySelectorAll("img[data-task-image]"))
             observer.observe(image);
           window.addEventListener("storage", onSessionChange);
+          const unwatch = scope ? onScopeRevoked(scope, stop) : () => {};
           return () => {
+            unwatch();
             window.removeEventListener("storage", onSessionChange);
             stop();
           };

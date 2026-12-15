@@ -5,6 +5,9 @@ import { vi } from "vitest";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { searchWorkspaceIndexes } from "../item-query.ts";
 import {
+  itemCursor,
+  itemsAccessChangedStatus,
+  itemsAccessHeader,
   itemsAccountHeader,
   type ItemIndex,
   type IndexedItem,
@@ -302,13 +305,14 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     (await call(workspaceItemApi(denied.id, duplicate), undefined, cookie))
       .status,
   ).toBe(404);
-  const edit = (path: string, method = "PUT") =>
+  const edit = (path: string, method = "PUT", access?: string) =>
     request(path, {
       method,
       headers: {
         cookie,
         "x-effect-auth-csrf": "1",
         origin: "https://oneapp.example",
+        ...(access ? { [itemsAccessHeader]: access } : {}),
       },
     });
   expect(
@@ -337,6 +341,40 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   ).toMatchObject([{ id: middle, workspaceId: extra.id }]);
   expect(
     (await edit(`${itemPath}/related/${extra.id}/${middle}`, "DELETE")).status,
+  ).toBe(204);
+
+  const grant = sqlite
+    .query<{ revision: string }, [string]>(
+      "SELECT revision FROM workspace_item_readers WHERE account_id = 'owner' AND workspace_id = ?",
+    )
+    .get(extra.id)!;
+  const previous = itemCursor(
+    { workspaceId: extra.id, accessRevision: grant.revision },
+    0,
+  );
+  const current = "b".repeat(32);
+  sqlite.run(
+    "UPDATE workspace_item_readers SET revision = ? WHERE account_id = 'owner' AND workspace_id = ?",
+    [current, extra.id],
+  );
+  const lookup = (accessRevision: string) =>
+    request(
+      `${searchApi}?${workspaceSearchParams({ ...base, workspaceIds: [extra.id] })}`,
+      { headers: { cookie, [itemsAccessHeader]: accessRevision } },
+    );
+  expect((await lookup(previous)).status).toBe(itemsAccessChangedStatus);
+  expect(
+    (await edit(`${itemPath}/related/${extra.id}/${middle}`, "PUT", previous))
+      .status,
+  ).toBe(404);
+  const active = itemCursor(
+    { workspaceId: extra.id, accessRevision: current },
+    0,
+  );
+  expect((await lookup(active)).status).toBe(200);
+  expect(
+    (await edit(`${itemPath}/related/${extra.id}/${middle}`, "PUT", active))
+      .status,
   ).toBe(204);
 });
 

@@ -1,6 +1,11 @@
 import { Schema } from "effect";
 import { DocumentMarkdown, type FileDocument } from "./files-contract.ts";
-import { browserCacheStore, requestResult } from "./replica-cache.ts";
+import { cacheViewer, scopeRevoked } from "./replica-scope.ts";
+import {
+  browserCacheStore,
+  moveCachePrefix,
+  requestResult,
+} from "./replica-cache.ts";
 
 const withStore = browserCacheStore("orumai-file-documents");
 // Bump for incompatible changes to persisted Markdown bodies.
@@ -26,7 +31,9 @@ export const readCachedDocument = async (
     const body = decodeBody(
       await requestResult(store.get([accountId, id, revision])),
     );
-    return body._tag === "Some" ? body.value.markdown : null;
+    return !scopeRevoked(accountId) && body._tag === "Some"
+      ? body.value.markdown
+      : null;
   });
 
 export const cacheDocument = (
@@ -40,6 +47,7 @@ export const cacheDocument = (
     const deletedAt: unknown = await requestResult(store.get(prefix));
     if (
       !isCurrent() ||
+      scopeRevoked(accountId) ||
       (typeof deletedAt === "number" && deletedAt >= indexVersion)
     )
       return;
@@ -47,6 +55,7 @@ export const cacheDocument = (
     const existing = await requestResult(store.getAll(range));
     if (
       !isCurrent() ||
+      scopeRevoked(accountId) ||
       existing.some((value: unknown) => {
         const body = decodeBody(value);
         return body._tag === "Some" && body.value.indexVersion > indexVersion;
@@ -79,11 +88,11 @@ export const removeCachedDocuments = (
             const prefix = [accountId, id];
             const range = keysFor(...prefix);
             const keys = await requestResult(store.getAllKeys(range));
-            if (!isCurrent()) return;
+            if (!isCurrent() || scopeRevoked(accountId)) return;
             await Promise.all(
               keys.map(async (key) => {
                 const value: unknown = await requestResult(store.get(key));
-                if (!isCurrent()) return;
+                if (!isCurrent() || scopeRevoked(accountId)) return;
                 const body = decodeBody(value);
                 if (
                   body._tag === "Some" &&
@@ -98,6 +107,7 @@ export const removeCachedDocuments = (
             // Fence requests from another tab that started before the deletion.
             if (
               isCurrent() &&
+              !scopeRevoked(accountId) &&
               (typeof deletedAt !== "number" || deletedAt < indexVersion)
             )
               await requestResult(store.put(indexVersion, prefix));
@@ -114,7 +124,18 @@ export const clearCachedDocuments = (keep?: string) =>
     const keys = await requestResult(store.getAllKeys());
     await Promise.all(
       keys
-        .filter((key) => !Array.isArray(key) || key[0] !== keep)
+        .filter((key) => !Array.isArray(key) || cacheViewer(key[0]) !== keep)
         .map((key) => requestResult(store.delete(key))),
     );
   });
+
+export const dropCachedDocuments = (scope: string) =>
+  withStore("readwrite", (store) =>
+    requestResult(store.delete(keysFor(scope))),
+  );
+
+export const moveCachedDocuments = (
+  from: string,
+  to: string,
+  current: () => boolean,
+) => moveCachePrefix(withStore, from, to, () => current() && !scopeRevoked(to));

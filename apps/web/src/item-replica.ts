@@ -10,14 +10,10 @@ import {
   itemsFormat,
   itemsFormatHeader,
   mergeCollectionVersion,
-  sameItemSource,
-  type ItemSource,
 } from "./item-sync-contract.ts";
 import { itemCache } from "./item-cache.ts";
 import { filesFromItems } from "./item-files.ts";
 import { reconcileFileCaches } from "./file-item-caches.ts";
-import { requestResult } from "./replica-cache.ts";
-import { taskImagesKey } from "./task-image-sidecar.ts";
 export { itemCache };
 
 export const decodeItemPage = Schema.decodeUnknownSync(ItemPage);
@@ -216,9 +212,11 @@ export const itemChecks = (accountId: string) =>
           const timer = window.setInterval(() => {
             if (document.visibilityState === "visible") check();
           }, 30_000);
+          window.addEventListener?.("online", check);
           check();
           return () => {
             refreshes.removeEventListener(accountId, check);
+            window.removeEventListener?.("online", check);
             clearTimeout(pending);
             window.clearInterval(timer);
           };
@@ -258,19 +256,6 @@ export const initialItemReplica = (
           () => {},
         );
       }
-    },
-    async drop(source: ItemSource) {
-      files = null;
-      await itemCache
-        .withStore("readwrite", async (store) => {
-          const cached = await itemCache.readInStore(store, accountId);
-          if (!current() || !sameItemSource(cached?.source, source)) return;
-          await Promise.all([
-            requestResult(store.delete(accountId)),
-            requestResult(store.delete(taskImagesKey(accountId))),
-          ]);
-        })
-        .catch(() => {});
     },
   };
 };

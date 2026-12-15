@@ -19,12 +19,17 @@ import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
 import {
   ItemIndex,
+  ItemSources,
+  WorkspaceItemSync,
+  sameItemSource,
+  type ItemSource,
   itemsAccountHeader,
   itemsFallbackHeader,
   mergeItemCoverage,
 } from "./item-sync-contract.ts";
+import { refreshItems } from "./item-replica.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
-import { searchItemIndex, searchWorkspaceIndexes } from "./item-query.ts";
+import { searchItemIndex } from "./item-query.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
 import * as CollectionView from "./collection-view.ts";
 import { itemKey, itemLabels, itemLink } from "./item-detail.ts";
@@ -59,6 +64,12 @@ import {
   ItemSearchResult,
   type SearchResult,
 } from "./search-contract.ts";
+import {
+  loadSearchFallbacks,
+  mergeWorkspaceResults,
+  SearchFallback,
+  workspaceQuery,
+} from "./workspace-search-sources.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import { toggleFilter } from "./tasks-filters.ts";
 import { screenHeader, workspace } from "./workspace.ts";
@@ -91,7 +102,9 @@ export const takeMailReturn = () => {
 export const Model = Schema.Struct({
   accountId: Schema.String,
   mailAvailable: Schema.Boolean,
-  itemIndex: Schema.NullOr(ItemIndex),
+  initialIndex: Schema.NullOr(ItemIndex),
+  sources: Schema.NullOr(ItemSources),
+  workspaceSync: Schema.Record(Schema.String, WorkspaceItemSync),
   collectionView: CollectionView.Model,
   filters: SearchFilters,
   savedTagIds: SearchFilters.fields.tagIds,
@@ -122,7 +135,9 @@ export const init = (
     accountId,
     // Until mailbox access is known, HTTP can check it for a cold search.
     mailAvailable: true,
-    itemIndex: null,
+    initialIndex: null,
+    sources: null,
+    workspaceSync: {},
     collectionView: CollectionView.initial,
     filters: {
       query: resume?.query ?? "",
@@ -207,6 +222,16 @@ const FocusInput = Mount.define("FocusSearchInput", {
     }),
 });
 
+const RefreshReplicas = Command.define("RefreshSearchReplicas", {
+  args: { accountId: Schema.String },
+  messages: [Message.FocusedInput],
+  execute: ({ accountId }) =>
+    Effect.sync(() => {
+      refreshItems(accountId);
+      return Message.FocusedInput();
+    }),
+});
+
 const Debounce = Command.define("DebounceSearch", {
   args: { request: Schema.String },
   messages: [Message.Debounced],
@@ -219,30 +244,40 @@ const Load = Command.define("LoadSearchResults", {
     accountId: Schema.String,
     filters: SearchFilters,
     offset: Schema.Natural,
+    fallbacks: Schema.optionalKey(Schema.Array(SearchFallback)),
   },
   messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ request, accountId, filters, offset }) =>
-    Effect.tryPromise(async (signal) => {
-      const params = workspaceSearchParams(filters, offset);
-      const response = await fetch(`${searchApi}?${params}`, {
-        signal,
-        cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
-      });
-      if (response.status === 401 || response.status === 403)
-        return Message.SessionExpired({ request });
-      if (!response.ok) throw new Error("Search failed");
-      const payload: unknown = await response.json();
-      return Message.Loaded({
-        request,
-        response:
-          filters.workspaceIds === undefined
-            ? Schema.decodeUnknownSync(SearchResponse)(payload)
-            : decodeWorkspaceSearchPage(payload),
-      });
-    }).pipe(
-      Effect.orElseSucceed(() => Message.Loaded({ request, response: null })),
-    ),
+  execute: ({ request, accountId, filters, offset, fallbacks }) =>
+    fallbacks
+      ? loadSearchFallbacks(accountId, fallbacks, offset).pipe(
+          Effect.match({
+            onFailure: () => Message.SessionExpired({ request }),
+            onSuccess: (response) => Message.Loaded({ request, response }),
+          }),
+        )
+      : Effect.tryPromise(async (signal) => {
+          const params = workspaceSearchParams(filters, offset);
+          const response = await fetch(`${searchApi}?${params}`, {
+            signal,
+            cache: "no-store",
+            headers: { [itemsAccountHeader]: accountId },
+          });
+          if (response.status === 401 || response.status === 403)
+            return Message.SessionExpired({ request });
+          if (!response.ok) throw new Error("Search failed");
+          const payload: unknown = await response.json();
+          return Message.Loaded({
+            request,
+            response:
+              filters.workspaceIds === undefined
+                ? Schema.decodeUnknownSync(SearchResponse)(payload)
+                : decodeWorkspaceSearchPage(payload),
+          });
+        }).pipe(
+          Effect.orElseSucceed(() =>
+            Message.Loaded({ request, response: null }),
+          ),
+        ),
 });
 
 const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
@@ -250,34 +285,56 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
     request: Schema.String,
     accountId: Schema.String,
     filters: SearchFilters,
+    fallbacks: Schema.optionalKey(Schema.Array(SearchFallback)),
+    local: Schema.optionalKey(WorkspaceChoices),
   },
   messages: [Message.LoadedChoices, Message.SessionExpired],
-  execute: ({ request, accountId, filters }) =>
-    Effect.tryPromise(async (signal) => {
-      const response = await fetch(
-        `${searchApi}?${workspaceSearchParams(filters)}`,
-        {
-          signal,
-          cache: "no-store",
-          headers: { [itemsAccountHeader]: accountId },
-        },
-      );
-      if (response.status === 401 || response.status === 403)
-        return Message.SessionExpired({ request });
-      if (!response.ok) throw new Error("Could not load filter choices");
-      const page = decodeWorkspaceSearchPage(await response.json());
-      return Message.LoadedChoices({
-        request,
-        choices:
-          page.unavailable || page.indexIncomplete
-            ? null
-            : page.results.filter(Schema.is(ItemSearchResult)),
-      });
-    }).pipe(
-      Effect.orElseSucceed(() =>
-        Message.LoadedChoices({ request, choices: null }),
-      ),
-    ),
+  execute: ({ request, accountId, filters, fallbacks, local }) =>
+    fallbacks
+      ? loadSearchFallbacks(accountId, fallbacks, 0).pipe(
+          Effect.match({
+            onFailure: () => Message.SessionExpired({ request }),
+            onSuccess: (response) =>
+              Message.LoadedChoices({
+                request,
+                choices: mergeWorkspaceResults(
+                  {
+                    local: [{ workspaceId: "", rows: [...(local ?? [])] }],
+                    fallbacks: [...fallbacks],
+                    unavailable: false,
+                  },
+                  response,
+                  0,
+                  "title",
+                ).results.filter(Schema.is(ItemSearchResult)),
+              }),
+          }),
+        )
+      : Effect.tryPromise(async (signal) => {
+          const response = await fetch(
+            `${searchApi}?${workspaceSearchParams(filters)}`,
+            {
+              signal,
+              cache: "no-store",
+              headers: { [itemsAccountHeader]: accountId },
+            },
+          );
+          if (response.status === 401 || response.status === 403)
+            return Message.SessionExpired({ request });
+          if (!response.ok) throw new Error("Could not load filter choices");
+          const page = decodeWorkspaceSearchPage(await response.json());
+          return Message.LoadedChoices({
+            request,
+            choices:
+              page.unavailable || page.indexIncomplete
+                ? null
+                : page.results.filter(Schema.is(ItemSearchResult)),
+          });
+        }).pipe(
+          Effect.orElseSucceed(() =>
+            Message.LoadedChoices({ request, choices: null }),
+          ),
+        ),
 });
 
 const LoadTags = Command.define("LoadSearchTags", {
@@ -315,15 +372,17 @@ const showTags = ({ filters }: Model) =>
 const restoringTags = (model: Model) =>
   supportsTags(model.filters.type) && model.savedTagIds.length > 0;
 
-const localTags = ({ filters, itemIndex }: Model) =>
-  filters.type !== "mail" && itemIndex && itemTagCatalogComplete(itemIndex)
-    ? itemTagCatalog(itemIndex)
+const localTags = ({ filters, initialIndex }: Model) =>
+  filters.type !== "mail" &&
+  initialIndex &&
+  itemTagCatalogComplete(initialIndex)
+    ? itemTagCatalog(initialIndex)
     : null;
 
 const remoteKinds = (model: Model): SearchResult["kind"][] => {
   const { type, tagIds, relatedTo } = model.filters;
   const kinds: SearchResult["kind"][] =
-    model.itemIndex && model.filters.workspaceIds === undefined
+    model.initialIndex && model.filters.workspaceIds === undefined
       ? []
       : searchKinds(type);
   if (
@@ -341,18 +400,58 @@ const queryFilters = (model: Model): SearchFilters =>
     ? { ...model.filters, sort: model.collectionView.sort }
     : model.filters;
 
+const queryFor = (
+  model: Model,
+  filters = queryFilters(model),
+  mailAvailable = model.mailAvailable,
+) => {
+  if (filters.workspaceIds === undefined || !model.sources) return null;
+  return workspaceQuery(
+    model.workspaceCatalog,
+    model.sources,
+    model.workspaceSync,
+    filters,
+    mailAvailable,
+  );
+};
+
+const responseFor = (model: Model) => {
+  const query = queryFor(model);
+  return query
+    ? mergeWorkspaceResults(
+        query,
+        model.serverResponse,
+        model.offset,
+        queryFilters(model).sort,
+      )
+    : model.serverResponse;
+};
+
 export const resultsFor = (model: Model) => {
-  if (model.filters.workspaceIds !== undefined)
-    return model.serverResponse?.results ?? [];
+  if (model.filters.workspaceIds !== undefined) {
+    const response = responseFor(model);
+    if (response) return response.results;
+    const { workspaceIds, workspaceTags, workspaceProjects, workspaceRelated } =
+      model.filters;
+    return !model.sources &&
+      model.initialIndex &&
+      !workspaceIds.length &&
+      !workspaceTags?.length &&
+      !workspaceProjects?.length &&
+      !workspaceRelated &&
+      !model.filters.ready
+      ? searchItemIndex(model.initialIndex, queryFilters(model))
+      : [];
+  }
   if (restoringTags(model)) return [];
   const kinds = remoteKinds(model);
   const remote =
     model.serverResponse?.results.filter(({ kind }) => kinds.includes(kind)) ??
     [];
-  if (!model.itemIndex) return remote;
+  if (!model.initialIndex) return remote;
   const filters = queryFilters(model);
   return rankSearchResults(
-    [...searchItemIndex(model.itemIndex, filters), ...remote],
+    [...searchItemIndex(model.initialIndex, filters), ...remote],
     filters.sort,
   );
 };
@@ -367,13 +466,14 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
 };
 
 const loadResults = (model: Model, request: string) => {
-  const { filters, itemIndex, mailAvailable } = model;
+  const { filters, initialIndex, mailAvailable } = model;
+  const query = queryFor(model);
   const type =
     filters.type !== "all"
       ? filters.type
       : !mailAvailable || filters.relatedTo
         ? "items"
-        : itemIndex && filters.workspaceIds === undefined
+        : initialIndex && filters.workspaceIds === undefined
           ? "mail"
           : "all";
   return Load({
@@ -381,6 +481,7 @@ const loadResults = (model: Model, request: string) => {
     filters: { ...queryFilters(model), type },
     accountId: model.accountId,
     offset: model.offset,
+    ...(query ? { fallbacks: query.fallbacks } : {}),
   });
 };
 
@@ -388,13 +489,17 @@ const requestResults = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
-  const request =
-    model.filters.workspaceIds !== undefined ||
-    (!restoringTags(model) &&
-      requested(model.filters) &&
-      remoteKinds(model).length)
-      ? crypto.randomUUID()
-      : null;
+  const query = queryFor(model);
+  const request = (
+    query
+      ? query.fallbacks.length
+      : model.filters.workspaceIds !== undefined ||
+        (!restoringTags(model) &&
+          requested(model.filters) &&
+          remoteKinds(model).length)
+  )
+    ? crypto.randomUUID()
+    : null;
   return {
     model: { ...model, request, failed: false },
     commands: request
@@ -532,25 +637,19 @@ const requestChoices = (
     tagIds: [],
     sort: "title",
   };
-  const initial = model.workspaceCatalog.find(({ initial }) => initial);
-  if (initial && model.itemIndex) {
-    const local = searchWorkspaceIndexes(
-      model.workspaceCatalog,
-      new Map([[initial.id, model.itemIndex]]),
-      filters,
-    );
-    if (local && !local.unavailable)
-      return {
-        model: {
-          ...model,
-          choicePicker: picker,
-          choiceQuery: query,
-          choiceRequest: null,
-          choices: local.results.filter(Schema.is(ItemSearchResult)),
-        },
-        commands: [],
-      };
-  }
+  const local = queryFor(model, filters, false);
+  if (local && !local.fallbacks.length)
+    return {
+      model: {
+        ...model,
+        choicePicker: picker,
+        choiceQuery: query,
+        choiceRequest: null,
+        choices: mergeWorkspaceResults(local, null, 0, "title").results.filter(
+          Schema.is(ItemSearchResult),
+        ),
+      },
+    };
   const request = crypto.randomUUID();
   return {
     model: {
@@ -565,6 +664,12 @@ const requestChoices = (
         request,
         accountId: model.accountId,
         filters,
+        ...(local
+          ? {
+              fallbacks: local.fallbacks,
+              local: local.local.flatMap(({ rows }) => rows),
+            }
+          : {}),
       }),
     ],
   };
@@ -605,20 +710,121 @@ const pickChoice = (
   });
 };
 
+const refreshWorkspaceQuery = (
+  previous: Model,
+  next: Model,
+  active: boolean,
+  force = false,
+) => {
+  if (!active || next.filters.workspaceIds === undefined)
+    return { model: next };
+  return Update.combine(next, [
+    (model) => {
+      const old = queryFor(previous)?.fallbacks;
+      const current = queryFor(model)?.fallbacks;
+      return !force && JSON.stringify(old) === JSON.stringify(current)
+        ? { model }
+        : requestResults(model);
+    },
+    (model) =>
+      model.choicePicker
+        ? requestChoices(model, model.choicePicker, model.choiceQuery)
+        : { model },
+  ]);
+};
+
+export const receiveWorkspaceSources = (
+  model: Model,
+  sources: readonly ItemSource[],
+  active: boolean,
+) => {
+  const workspaceCatalog = sources.map((source) => ({
+    id: source.workspaceId,
+    initial: source.initial,
+    name:
+      source.name ??
+      model.workspaceCatalog.find(({ id }) => id === source.workspaceId)
+        ?.name ??
+      (source.initial ? "Personal" : source.workspaceId),
+  }));
+  return refreshWorkspaceQuery(
+    model,
+    {
+      ...model,
+      sources,
+      workspaceCatalog,
+      serverResponse: null,
+      request: null,
+      choiceRequest: null,
+      choices: null,
+    },
+    active,
+    true,
+  );
+};
+
+export const receiveWorkspaceSync = (
+  model: Model,
+  sync: WorkspaceItemSync,
+  active: boolean,
+) => {
+  const { workspaceId } = sync.source;
+  const previous = model.workspaceSync[workspaceId];
+  const next = {
+    ...model,
+    workspaceSync: { ...model.workspaceSync, [workspaceId]: sync },
+  };
+  if (sync.status === "access-lost") {
+    const { results, groups } = model.serverResponse ?? {};
+    return refreshWorkspaceQuery(
+      model,
+      {
+        ...next,
+        serverResponse: model.serverResponse && {
+          ...model.serverResponse,
+          results:
+            results?.filter(
+              (row) => row.kind === "mail" || row.workspaceId !== workspaceId,
+            ) ?? [],
+          ...(groups
+            ? {
+                groups: groups.filter(
+                  (group) => group.workspaceId !== workspaceId,
+                ),
+              }
+            : {}),
+        },
+        choiceRequest: null,
+        choices:
+          model.choices?.filter((row) => row.workspaceId !== workspaceId) ??
+          null,
+      },
+      active,
+    );
+  }
+  return previous?.snapshot === sync.snapshot
+    ? { model: next }
+    : refreshWorkspaceQuery(model, next, active);
+};
+
 export const receiveItemIndex = (
   model: Model,
   index: ItemIndex,
   searchActive: boolean,
 ): Update.Return<Model, Message> => {
-  const previous = model.itemIndex;
-  if (previous && previous.version > index.version) return { model };
-  if (previous?.version === index.version) {
+  const previous = model.initialIndex;
+  const sameSource = index.source
+    ? sameItemSource(previous?.source, index.source)
+    : !previous?.source;
+  if (sameSource && previous && previous.version > index.version)
+    return { model };
+  if (sameSource && previous?.version === index.version) {
     index = mergeItemCoverage(previous, index);
     if (previous === index) return { model };
     const tags = previous.tagsComplete !== index.tagsComplete;
-    if (!tags) return { model: { ...model, itemIndex: index } };
+    if (!tags) return { model: { ...model, initialIndex: index } };
   }
-  const next = { ...model, itemIndex: index, tags: null, tagsRequest: null };
+  const next = { ...model, initialIndex: index, tags: null, tagsRequest: null };
   if (model.filters.workspaceIds !== undefined) return { model: next };
   if (!searchActive || model.filters.type === "mail") return { model: next };
   const tags = localTags(next);
@@ -723,7 +929,18 @@ export const update = (
         ? { model: next }
         : runSearch(next);
     },
-    RetriedSearch: () => requestResults(model),
+    RetriedSearch: () => {
+      const result = requestResults(model);
+      return {
+        ...result,
+        commands: [
+          ...(result.commands ?? []),
+          ...(model.sources
+            ? [RefreshReplicas({ accountId: model.accountId })]
+            : []),
+        ],
+      };
+    },
     RequestedTags: () => requestTags(model),
     Debounced: ({ request }) =>
       request === model.request
@@ -735,6 +952,7 @@ export const update = (
     Loaded: ({ request, response }) => {
       if (request !== model.request) return { model };
       if (
+        !model.sources &&
         response?.total !== undefined &&
         model.offset > 0 &&
         model.offset >= response.total
@@ -748,7 +966,9 @@ export const update = (
         });
       const next = {
         ...model,
-        workspaceCatalog: response?.workspaces ?? model.workspaceCatalog,
+        workspaceCatalog: model.sources
+          ? model.workspaceCatalog
+          : (response?.workspaces ?? model.workspaceCatalog),
         request: null,
         serverResponse:
           model.filters.workspaceIds === undefined &&
@@ -761,13 +981,26 @@ export const update = (
             : (response ?? model.serverResponse),
         failed: response === null,
       };
+      const total = responseFor(next)?.total;
+      if (
+        model.sources &&
+        response &&
+        total !== undefined &&
+        model.offset > 0 &&
+        model.offset >= total
+      )
+        return requestResults({
+          ...next,
+          serverResponse: null,
+          offset: Math.max(0, Math.ceil(total / searchLimit) - 1) * searchLimit,
+        });
       return refillRemoteResults(next);
     },
     LoadedTags: ({ request, tags }) => {
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
       // Failed loads and incomplete snapshots cannot confirm tag deletions.
-      const reconciled = reconcileTags(next, model.itemIndex ? null : tags);
+      const reconciled = reconcileTags(next, model.initialIndex ? null : tags);
       return reconciled.filters === model.filters
         ? { model: reconciled }
         : runSearch(
@@ -860,7 +1093,10 @@ export const applyView = (
     {
       ...init(model.accountId),
       mailAvailable: model.mailAvailable,
-      itemIndex: model.itemIndex,
+      initialIndex: model.initialIndex,
+      sources: model.sources,
+      workspaceSync: model.workspaceSync,
+      workspaceCatalog: model.workspaceCatalog,
       filters:
         saved.query.type === "mail"
           ? { ...saved.query, ...mailFilters(saved.query.query) }
@@ -922,7 +1158,7 @@ const resultCollection = <ParentMessage>(
   const view = model.collectionView;
   const aggregate = model.filters.workspaceIds !== undefined;
   const groupCounts = new Map(
-    model.serverResponse?.groups?.map(({ workspaceId, count }) => [
+    responseFor(model)?.groups?.map(({ workspaceId, count }) => [
       workspaceId,
       count,
     ]),
@@ -1067,12 +1303,28 @@ const searchResults = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const results = resultsFor(model);
+  const response = responseFor(model);
+  const stale = model.workspaceCatalog.filter(
+    ({ id }) =>
+      (!model.filters.workspaceIds?.length ||
+        model.filters.workspaceIds.includes(id)) &&
+      model.workspaceSync[id]?.status === "unavailable",
+  );
+  const syncing = model.workspaceCatalog.filter(
+    ({ id }) =>
+      (!model.filters.workspaceIds?.length ||
+        model.filters.workspaceIds.includes(id)) &&
+      model.workspaceSync[id]?.status === "syncing",
+  );
   const remaining = remoteKinds(model);
-  const failure = model.serverResponse?.unavailable
-    ? "A workspace used by these filters is unavailable."
-    : model.failed
-      ? `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
-      : null;
+  const failure =
+    stale.length && model.filters.type !== "mail"
+      ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
+      : response?.unavailable
+        ? "A workspace used by these filters is unavailable."
+        : model.failed
+          ? `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
+          : null;
   const status = restoringTags(model)
     ? "Loading tags…"
     : !requested(model.filters)
@@ -1083,9 +1335,9 @@ const searchResults = <ParentMessage>(
         ? "Searching…"
         : !results.length &&
             !failure &&
-            !model.serverResponse?.indexIncomplete &&
-            !model.serverResponse?.mailIncomplete &&
-            (model.serverResponse || !remaining.length)
+            !response?.indexIncomplete &&
+            !response?.mailIncomplete &&
+            (response || !remaining.length)
           ? model.filters.relatedTo
             ? "No matching related items."
             : "No results found."
@@ -1096,7 +1348,15 @@ const searchResults = <ParentMessage>(
       h.div(
         [h.Class("search-feedback")],
         [
-          model.serverResponse?.mailIncomplete
+          syncing.length && model.filters.type !== "mail"
+            ? h.p(
+                [h.Role("status")],
+                [
+                  `Updating results for ${syncing.map(({ name }) => name).join(", ")}…`,
+                ],
+              )
+            : h.empty,
+          response?.mailIncomplete
             ? h.p(
                 [h.Role("status")],
                 [
@@ -1104,7 +1364,7 @@ const searchResults = <ParentMessage>(
                 ],
               )
             : h.empty,
-          model.serverResponse?.indexIncomplete
+          response?.indexIncomplete
             ? h.p(
                 [h.Role("status")],
                 [
@@ -1138,16 +1398,15 @@ const searchResults = <ParentMessage>(
         h,
       ),
       resultCollection(results, model, h),
-      model.serverResponse?.total
+      response?.total
         ? h.nav(
             [h.AriaLabel("Search pages")],
             [
               h.p(
                 [h.Role("status")],
                 [
-                  `${model.offset + 1}–${model.offset + results.length} of ${model.serverResponse.total}${
-                    model.serverResponse.indexIncomplete ||
-                    model.serverResponse.mailIncomplete
+                  `${model.offset + 1}–${model.offset + results.length} of ${response.total}${
+                    response.indexIncomplete || response.mailIncomplete
                       ? " indexed"
                       : ""
                   } results`,
@@ -1170,7 +1429,7 @@ const searchResults = <ParentMessage>(
                     ),
                   ]
                 : []),
-              ...(model.serverResponse.nextOffset == null
+              ...(response.nextOffset == null
                 ? []
                 : [
                     button(
@@ -1180,7 +1439,7 @@ const searchResults = <ParentMessage>(
                         children: ["Next page"],
                         onClick: toParent(
                           Message.PickedPage({
-                            offset: model.serverResponse.nextOffset,
+                            offset: response.nextOffset,
                           }),
                         ),
                       },

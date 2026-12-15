@@ -1,7 +1,12 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Data, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { itemsAccountHeader, type ItemSource } from "../item-sync-contract.ts";
+import {
+  itemsAccountHeader,
+  itemsAccessHeader,
+  parseItemCursor,
+  type ItemSource,
+} from "../item-sync-contract.ts";
 import { WorkspaceId, workspaceIdHeader } from "../workspaces-contract.ts";
 import { AppAuth } from "./auth.ts";
 
@@ -53,7 +58,7 @@ export const activeWorkspaceActor = (actor: WorkspaceActor) => ({
 
 // A roster entry is metadata access. Member item reads require a separate
 // grant, which has no public write path in this release.
-export const itemReadSources = `SELECT t.id AS workspaceId, r.revision AS accessRevision,
+export const itemReadSources = `SELECT t.id AS workspaceId, r.revision AS accessRevision, t.name,
     w.account_id AS initialAccount, a.id AS accountId
   FROM active_actor a
   JOIN workspace_item_readers r ON r.account_id = a.id
@@ -73,7 +78,7 @@ export const listItemSources = async (
   const { results } = await db
     .prepare(
       `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-     SELECT r.workspaceId, r.accessRevision, r.initialAccount FROM active_actor LEFT JOIN readable r ON 1
+     SELECT r.workspaceId, r.accessRevision, r.initialAccount, r.name FROM active_actor LEFT JOIN readable r ON 1
      ORDER BY r.initialAccount IS NULL, r.workspaceId`,
     )
     .bind(...active.bindings)
@@ -81,12 +86,21 @@ export const listItemSources = async (
       workspaceId: string | null;
       accessRevision: string;
       initialAccount: string | null;
+      name: string | null;
     }>();
   if (!results.length) return null;
-  return results.flatMap(({ workspaceId, accessRevision, initialAccount }) =>
-    workspaceId === null
-      ? []
-      : [{ workspaceId, accessRevision, initial: initialAccount !== null }],
+  return results.flatMap(
+    ({ workspaceId, accessRevision, initialAccount, name }) =>
+      workspaceId === null
+        ? []
+        : [
+            {
+              workspaceId,
+              accessRevision,
+              initial: initialAccount !== null,
+              name: name!,
+            },
+          ],
   );
 };
 
@@ -106,6 +120,38 @@ export const otherItemReaders = async (
     .bind(workspaceId, accountId)
     .all<{ accountId: string }>();
   return results.map((row) => row.accountId);
+};
+
+export const readableWorkspaceIndexes = (
+  actor: WorkspaceActor,
+  revision?: string,
+) => {
+  const active = activeWorkspaceActor(actor);
+  return {
+    sql: `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
+      SELECT workspaceId AS id, name, initialAccount IS NOT NULL AS initial, accessRevision FROM readable
+      ${revision === undefined ? "" : "WHERE accessRevision = ?"}`,
+    bindings:
+      revision === undefined ? active.bindings : [...active.bindings, revision],
+  };
+};
+
+export const requestedItemAccess = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const cursor = request.headers[itemsAccessHeader];
+  return cursor === undefined ? undefined : parseItemCursor(cursor);
+});
+
+export const allowsInitialItemAccess = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  access: NonNullable<ReturnType<typeof parseItemCursor>>,
+) => {
+  const scope = readableWorkspaceIndexes(actor, access.accessRevision);
+  return db
+    .prepare(`SELECT id FROM (${scope.sql}) WHERE initial AND id = ?`)
+    .bind(...scope.bindings, access.workspaceId)
+    .first();
 };
 
 // Workspace content currently grants access to owners only. Initial

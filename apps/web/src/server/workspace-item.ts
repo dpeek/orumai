@@ -6,7 +6,7 @@ import type {
 } from "../search-contract.ts";
 import { validItemId, workspaceVisibleItem } from "./items-store.ts";
 import {
-  ownedWorkspaceIndexes,
+  readableWorkspaceIndexes,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -14,8 +14,9 @@ export const readWorkspaceItem = async (
   db: D1Database,
   actor: WorkspaceActor,
   { workspaceId, id }: WorkspaceItemRef,
+  accessRevision?: string,
 ): Promise<WorkspaceItemDetail | null> => {
-  const scope = ownedWorkspaceIndexes(actor);
+  const scope = readableWorkspaceIndexes(actor, accessRevision);
   const withScope = `WITH readable AS (${scope.sql}),
     selected AS (SELECT * FROM readable WHERE id = ?),
     source AS (

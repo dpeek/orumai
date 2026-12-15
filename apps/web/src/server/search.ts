@@ -1,7 +1,12 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import { filesAccountHeader } from "../files-contract.ts";
-import { itemsAccountHeader } from "../item-sync-contract.ts";
+import {
+  itemsAccessChangedStatus,
+  itemsAccessHeader,
+  itemsAccountHeader,
+  parseItemCursor,
+} from "../item-sync-contract.ts";
 import { ItemId, ItemSummary } from "../items-contract.ts";
 import {
   compareSearchResults,
@@ -29,7 +34,7 @@ import { initialSoup } from "./soup-scope.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
 import {
-  ownedWorkspaceIndexes,
+  readableWorkspaceIndexes,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -172,6 +177,8 @@ const search = async (
   };
 };
 
+class SearchAccessChanged extends Error {}
+
 type SearchOptions = Parameters<typeof search>[3];
 
 const aggregateSearch = async (
@@ -180,6 +187,7 @@ const aggregateSearch = async (
   filters: SearchFilters,
   options: SearchOptions,
   offset: number,
+  access: ReturnType<typeof parseItemCursor> | undefined,
 ): Promise<typeof SearchResponse.Type> => {
   const {
     workspaceIds = [],
@@ -193,11 +201,11 @@ const aggregateSearch = async (
     type,
     query,
   } = filters;
-  const scope = ownedWorkspaceIndexes(actor);
+  const scope = readableWorkspaceIndexes(actor);
   const withScope = `WITH readable AS (${scope.sql})`;
   const metadata = db
     .prepare(
-      `${withScope} SELECT * FROM readable ORDER BY name COLLATE NOCASE, id`,
+      `${withScope} SELECT id, name, initial, accessRevision FROM readable ORDER BY name COLLATE NOCASE, id`,
     )
     .bind(...scope.bindings);
   const selected = workspaceIds.length ? JSON.stringify(workspaceIds) : null;
@@ -385,12 +393,25 @@ const aggregateSearch = async (
       )
       .bind(...scope.bindings, selected, json(coverageKinds)),
   ]);
-  const workspaces = (catalog!.results as unknown as SearchWorkspace[]).map(
-    (workspace) => ({ ...workspace, initial: Boolean(workspace.initial) }),
-  );
+  const readable = catalog!.results as unknown as (SearchWorkspace & {
+    accessRevision: string;
+  })[];
+  const workspaces = readable.map(({ id, name, initial }) => ({
+    id,
+    name,
+    initial: Boolean(initial),
+  }));
   if (!workspaces.some(({ initial }) => initial))
     throw new Error("Initial workspace index unavailable");
   const authorized = new Set(workspaces.map(({ id }) => id));
+  if (
+    access &&
+    !readable.some(
+      ({ id, accessRevision }) =>
+        id === access.workspaceId && accessRevision === access.accessRevision,
+    )
+  )
+    throw new SearchAccessChanged();
   if (needed.some((id) => !authorized.has(id)))
     return {
       results: [],
@@ -485,9 +506,16 @@ export const searchResponse = async (
           }
         : {}),
     };
+    const expectedAccess = request.headers.get(itemsAccessHeader);
+    const access =
+      expectedAccess === null ? undefined : parseItemCursor(expectedAccess);
     const linkFrom = params.get("linkFrom");
     const linkKind = params.get(searchLinkKindParam);
     if (
+      (expectedAccess !== null &&
+        (!access ||
+          workspaces.length !== 1 ||
+          workspaces[0] !== access.workspaceId)) ||
       !Schema.is(SearchFilters)(filters) ||
       !/^\d+$/u.test(offset) ||
       !Number.isSafeInteger(Number(offset) + searchLimit) ||
@@ -529,10 +557,16 @@ export const searchResponse = async (
             filters,
             options,
             Number(offset),
+            access,
           )
         : await search(db, session.subjectId, filters, options),
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof SearchAccessChanged)
+      return reply(
+        { error: "Workspace access changed" },
+        itemsAccessChangedStatus,
+      );
     return reply({ error: "Search is unavailable. Try again." }, 503);
   }
 };

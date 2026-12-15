@@ -230,7 +230,7 @@ it("reopens a saved search against current tags and drops stale requests and res
   } as const;
   const current = {
     ...Search.init("owner"),
-    itemIndex: {
+    initialIndex: {
       ...index,
       items: [tagItem(tag), doc, { ...task, tagIds: [tag.id] }],
     },
@@ -273,7 +273,7 @@ it("reopens a saved search against current tags and drops stale requests and res
 it("keeps a saved mail search scoped to Mail with no mailbox grant", () => {
   const current = {
     ...Search.init("owner"),
-    itemIndex: index,
+    initialIndex: index,
     mailAvailable: false,
   };
   const saved = {
@@ -522,7 +522,7 @@ it("preserves filters if a skipped tag invalidates coverage at the same cursor",
     { ...snapshot, tagsComplete: false, linksComplete: false },
     true,
   );
-  expect(partial.model.itemIndex).toMatchObject({
+  expect(partial.model.initialIndex).toMatchObject({
     tagsComplete: false,
     linksComplete: false,
   });
@@ -620,7 +620,7 @@ it.each([
     expect(Search.receiveItemIndex(deleted, index, true).model).toBe(deleted);
     const switched = Search.init("another-account");
     expect(Search.update(switched, unavailable).model).toBe(switched);
-    expect(switched.itemIndex).toBeNull();
+    expect(switched.initialIndex).toBeNull();
   },
 );
 

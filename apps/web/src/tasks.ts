@@ -1,3 +1,12 @@
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+  sameItemSource,
+} from "./item-sync-contract.ts";
+import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { Dialog, DropdownMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
@@ -126,6 +135,7 @@ const emptyWriteVersions = { tasks: {}, tags: {} };
 const loadError = "Could not load tasks. Try again.";
 export const Model = Schema.Struct({
   accountId: Schema.NullOr(Schema.String),
+  source: Schema.optionalKey(ItemSource),
   writeVersions: Schema.Struct({ tasks: WriteVersions, tags: WriteVersions }),
   index: Schema.NullOr(TaskSnapshot),
   layout: WorkspaceLayout,
@@ -244,6 +254,18 @@ export const init = (accountId?: string): Model => ({
 export const isListVisible = (model: Model) =>
   model.selectedId === null || isWorkspaceSplit(model.layout);
 
+export const bindSource = (
+  model: Model,
+  accountId: string,
+  source?: ItemSource,
+): Model =>
+  !source || sameItemSource(model.source, source)
+    ? model
+    : {
+        ...(model.source || !model.accountId ? init(accountId) : model),
+        source,
+      };
+
 export const Message = defineMessageUnion({
   Opened: { ...TaskRoute.fields, refresh: Schema.Boolean },
   ...workspaceLayoutMessages,
@@ -359,7 +381,12 @@ export const toProjectMessage = (message: Projects.Message) =>
 
 const foldProjects = (model: Model, message: Projects.Message) => {
   if (!model.accountId) return { model };
-  const result = Projects.update(model.projects, message, model.accountId);
+  const result = Projects.update(
+    model.projects,
+    message,
+    model.accountId,
+    model.source,
+  );
   return {
     model: { ...model, projects: result.model },
     commands: Command.mapMessages(result.commands ?? [], toProjectMessage),
@@ -424,16 +451,20 @@ export const toAttachmentsMessage = (
   message: typeof Attachments.Message.Type,
 ) => Message.GotAttachmentsMessage({ message });
 
-const foldAttachments = Update.foldChild({
-  update: Attachments.update,
-  read: (model: Model) => Option.some(model.attachments),
-  write: (model, attachments) => ({ ...model, attachments }),
-  toParentMessage: toAttachmentsMessage,
-  foldOutMessage: () => (model) => ({
-    model,
-    outMessage: OutMessage.SessionExpired(),
-  }),
-});
+const foldAttachments = (accountId?: string, source?: ItemSource) =>
+  Update.foldChild({
+    update: (
+      model: typeof Attachments.Model.Type,
+      message: typeof Attachments.Message.Type,
+    ) => Attachments.update(model, message, accountId, source),
+    read: (model: Model) => Option.some(model.attachments),
+    write: (model, attachments) => ({ ...model, attachments }),
+    toParentMessage: toAttachmentsMessage,
+    foldOutMessage: () => (model) => ({
+      model,
+      outMessage: OutMessage.SessionExpired(),
+    }),
+  });
 
 export const toFolderSheetMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotFolderSheetMessage({ message });
@@ -570,6 +601,8 @@ const responseVersion = (response: Response) => {
 const Request = Command.define("RequestTasks", {
   args: {
     accountId: Schema.String,
+    source: Schema.optionalKey(ItemSource),
+    epoch: Schema.NullOr(Schema.String),
     request: Schema.String,
     operation: Operation,
   },
@@ -582,56 +615,79 @@ const Request = Command.define("RequestTasks", {
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ accountId, request, operation }) =>
-    Effect.tryPromise(async (signal) => {
-      const path =
-        operation._tag === "AddTag"
-          ? tagsApi
-          : operation._tag === "Create"
-            ? tasksApi
-            : taskApi(operation.id);
-      const method =
-        operation._tag === "Delete"
-          ? "DELETE"
-          : operation._tag === "Save"
-            ? "PUT"
-            : "POST";
-      const response = await fetch(path, {
-        method,
-        signal,
-        cache: "no-store",
-        headers: {
-          [tasksAccountHeader]: accountId,
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
-        },
-        body: JSON.stringify(operation.input),
-      });
-      if (response.status === 401 || response.status === 403)
-        return Message.SessionExpired({ request });
-      const version = responseVersion(response);
-      const conflict = response.status === 409;
-      if (operation._tag === "Delete") {
-        if (conflict) return Message.DeleteConflict({ request });
-        if (response.status === 204 || response.status === 404)
-          return Message.TaskDeleted({ request, id: operation.id, version });
-      }
-      if (!response.ok && !(operation._tag === "Save" && conflict))
-        throw new Error("Task request failed.");
-      if (operation._tag === "AddTag")
-        return Message.TagCreated({
-          request,
-          tag: Schema.decodeUnknownSync(Tag)(await response.json()),
-          version,
+  execute: ({ accountId, source, epoch, request, operation }) =>
+    Effect.tryPromise(async (lifetime) => {
+      const scope = source && replicaScope(accountId, source);
+      const controller = new AbortController();
+      const signal = AbortSignal.any([lifetime, controller.signal]);
+      const stop = scope
+        ? onScopeRevoked(scope, () => controller.abort())
+        : () => {};
+      const check = () => {
+        signal.throwIfAborted();
+        if (epoch !== readSessionChange() || (scope && scopeRevoked(scope)))
+          throw new Error("Workspace access changed");
+      };
+      try {
+        check();
+        const path =
+          operation._tag === "AddTag"
+            ? tagsApi
+            : operation._tag === "Create"
+              ? tasksApi
+              : taskApi(operation.id);
+        const method =
+          operation._tag === "Delete"
+            ? "DELETE"
+            : operation._tag === "Save"
+              ? "PUT"
+              : "POST";
+        const response = await fetch(path, {
+          method,
+          signal,
+          cache: "no-store",
+          headers: {
+            [tasksAccountHeader]: accountId,
+            ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify(operation.input),
         });
-      const task = Schema.decodeUnknownSync(Task)(await response.json());
-      return operation._tag === "Create"
-        ? Message.TaskCreated({ request, task, version })
-        : Message.TaskSaved({ request, task, conflict, version });
+        check();
+        checkReplicaAccess(response, accountId, source);
+        if (response.status === 401 || response.status === 403)
+          return Message.SessionExpired({ request });
+        const version = responseVersion(response);
+        const conflict = response.status === 409;
+        if (operation._tag === "Delete") {
+          if (conflict) return Message.DeleteConflict({ request });
+          if (response.status === 204 || response.status === 404)
+            return Message.TaskDeleted({ request, id: operation.id, version });
+        }
+        if (!response.ok && !(operation._tag === "Save" && conflict))
+          throw new Error("Task request failed.");
+        if (operation._tag === "AddTag")
+          return Message.TagCreated({
+            request,
+            tag: Schema.decodeUnknownSync(Tag)(await response.json()),
+            version,
+          });
+        const task = Schema.decodeUnknownSync(Task)(await response.json());
+        return operation._tag === "Create"
+          ? Message.TaskCreated({ request, task, version })
+          : Message.TaskSaved({ request, task, conflict, version });
+      } finally {
+        stop();
+      }
     }).pipe(
       // The write and workspace notification may arrive in either order.
       // Check the shared feed after conflicts and interrupted responses too.
-      Effect.ensuring(Effect.sync(() => refreshItems(accountId))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (epoch === readSessionChange()) refreshItems(accountId);
+        }),
+      ),
       Effect.catch(() =>
         Effect.succeed(
           Message.Failed({
@@ -664,7 +720,15 @@ const start = (
       request: { id, operation },
       error: isCreationWrite(model, operation) ? model.error : null,
     },
-    commands: [Request({ accountId: model.accountId, request: id, operation })],
+    commands: [
+      Request({
+        accountId: model.accountId,
+        ...(model.source ? { source: model.source } : {}),
+        epoch: readSessionChange(),
+        request: id,
+        operation,
+      }),
+    ],
   };
 };
 
@@ -1074,6 +1138,9 @@ const uploadDraftScreenshots = (
       [
         Attachments.Run({
           taskId: creation.draft.id,
+          epoch: readSessionChange(),
+          ...(model.accountId ? { accountId: model.accountId } : {}),
+          ...(model.source ? { source: model.source } : {}),
           id,
           name,
           file,
@@ -1259,7 +1326,10 @@ const transition = (
         message._tag === "Picked" &&
         (message.taskId !== model.selectedId || model.creation !== null)
           ? { model }
-          : foldAttachments(model, message),
+          : foldAttachments(model.accountId ?? undefined, model.source)(
+              model,
+              message,
+            ),
       FocusUpdated: () => ({ model }),
       RunLeasesRenewed: ({ leases }) => ({
         model: renewRunLeases(model, leases),
@@ -1934,7 +2004,13 @@ const drainEdits = (model: Model): Update.Return<Model, Message> => {
       flight: { request, patch: draft.pending },
     });
     commands.push(
-      Request({ accountId, request, operation: { _tag: "Save", id, input } }),
+      Request({
+        accountId,
+        ...(next.source ? { source: next.source } : {}),
+        epoch: readSessionChange(),
+        request,
+        operation: { _tag: "Save", id, input },
+      }),
     );
   }
   return { model: next, commands };

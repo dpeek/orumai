@@ -18,15 +18,29 @@ const projection = ({ prefix, column }: SoupTables) =>
   `SELECT i.id, i.kind, i.title FROM ${prefix}items i WHERE i.${column} = ?1
    AND ${column === "account_id" ? visibleItem : workspaceVisibleItem}`;
 
-const relationAccess = (collection: SoupScope, actor?: WorkspaceActor) => {
+const relationAccess = (
+  collection: SoupScope,
+  actor?: WorkspaceActor,
+  revision?: string,
+) => {
   if (typeof collection === "string" || !actor)
     return { sql: "1", bindings: [] };
   const access = ownedWorkspaceIndexes(actor);
   let parameter = 3;
   const sql = access.sql.replace(/\?/gu, () => `?${++parameter}`);
   return {
-    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1})`,
-    bindings: [...access.bindings, collection.workspaceId],
+    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1})
+      ${
+        revision === undefined
+          ? ""
+          : `AND EXISTS (SELECT 1 FROM workspace_item_readers
+        WHERE workspace_id = ?${parameter + 1} AND account_id = ?4 AND revision = ?${parameter + 2})`
+      }`,
+    bindings: [
+      ...access.bindings,
+      collection.workspaceId,
+      ...(revision === undefined ? [] : [revision]),
+    ],
   };
 };
 
@@ -64,11 +78,12 @@ export const setItemRelation = async (
   targetId: string,
   linked: boolean,
   actor?: WorkspaceActor,
+  accessRevision?: string,
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
   const select = projection(scope);
-  const access = relationAccess(collection, actor);
+  const access = relationAccess(collection, actor, accessRevision);
   const bothVisible = `${access.sql} AND EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
   // Check both endpoints in the write and distinguish missing items from
   // an idempotent retry in the same batch.
@@ -205,12 +220,13 @@ export const setTaskDependency = async (
   targetId: string,
   linked: boolean,
   actor?: WorkspaceActor,
+  accessRevision?: string,
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
   const task = (id: "?2" | "?3") =>
     `EXISTS (SELECT 1 FROM ${prefix}items WHERE ${column} = ?1 AND id = ${id} AND kind = 'task')`;
-  const access = relationAccess(collection, actor);
+  const access = relationAccess(collection, actor, accessRevision);
   const bothTasks = `${access.sql} AND ${task("?2")} AND ${task("?3")}`;
   const dependency = `${column} = ?1 AND kind = 'dependency' AND source_id = ?2 AND target_id = ?3`;
   const sql = linked

@@ -19,12 +19,23 @@ import {
   workspaceItemsFormat,
   workspaceItemVersionOf,
   type ItemIndex,
+  type ItemSourceInventory,
   type ItemSource,
   type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
+import { invalidateReplicaScope } from "./browser-replica-caches.ts";
+import {
+  cachedItemScopes,
+  readInitialItemCache,
+  readScopedItemCache,
+  writeScopedItemCache,
+} from "./item-cache.ts";
+import { reconcileFileCaches } from "./file-item-caches.ts";
+import { filesFromItems } from "./item-files.ts";
+import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { workspaceIdHeader } from "./workspaces-contract.ts";
 
-type Update = ItemReplicaUpdate | WorkspaceItemSync;
+type Update = ItemReplicaUpdate | WorkspaceItemSync | ItemSourceInventory;
 const decodeSources = Schema.decodeUnknownSync(ItemSources);
 const parallelPages = 4;
 const requestSignal = (signal: AbortSignal) =>
@@ -71,6 +82,9 @@ type Feed = {
   blocked?: boolean;
   rewind?: boolean;
   published?: WorkspaceItemSync;
+  unwatch?: () => void;
+  restoring?: boolean;
+  persisted?: boolean;
 };
 
 const makeFeed = (
@@ -91,7 +105,7 @@ const syncWorkspaces = (
   const feeds = new Map<string, Feed>();
   const pending = new Set<Feed>();
   const running = new Set<Feed>();
-  const legacy = makeFeed(null, cached);
+  const legacy = makeFeed(null, cached?.source ? null : cached);
   let mode: "unknown" | "legacy" | "scoped" = "unknown";
   let initial = cached;
   let primaryFailed = false;
@@ -126,6 +140,7 @@ const syncWorkspaces = (
     }
   };
   const remove = (feed: Feed) => {
+    feed.unwatch?.();
     feed.controller.abort();
     pending.delete(feed);
     if (feed.source) feeds.delete(feed.source.workspaceId);
@@ -134,10 +149,8 @@ const syncWorkspaces = (
     remove(feed);
     feed.snapshot = null;
     feed.replay = undefined;
-    if (feed.source?.initial) {
-      initial = null;
-      void primary.drop(feed.source);
-    }
+    if (feed.source?.initial) initial = null;
+    if (feed.source) void invalidateReplicaScope(accountId, feed.source);
     publish(feed, "access-lost");
   };
   const expire = () => {
@@ -150,7 +163,8 @@ const syncWorkspaces = (
       if (running.size >= parallelPages) break;
       if (running.has(feed)) continue;
       pending.delete(feed);
-      if (feed.blocked || feed.controller.signal.aborted) continue;
+      if (feed.blocked || feed.restoring || feed.controller.signal.aborted)
+        continue;
       running.add(feed);
       void read(feed).finally(() => {
         running.delete(feed);
@@ -161,7 +175,9 @@ const syncWorkspaces = (
   const read = async (feed: Feed) => {
     const pageSignal = AbortSignal.any([signal, feed.controller.signal]);
     const { source } = feed;
-    const active = () => live() && !pageSignal.aborted;
+    const scope = source ? replicaScope(accountId, source) : null;
+    const active = () =>
+      live() && !pageSignal.aborted && (!scope || !scopeRevoked(scope));
     try {
       if (!feed.replay) {
         const base =
@@ -182,9 +198,11 @@ const syncWorkspaces = (
       if (result === "session-expired") return expire();
       if (result === "access-lost") {
         lost(feed);
+        discover();
         return;
       }
       if (result === "cursor-stale") {
+        if (after === 0) throw new Error("Workspace cursor is unavailable");
         feed.blocked = true;
         feed.rewind = true;
         feed.replay = undefined;
@@ -211,15 +229,39 @@ const syncWorkspaces = (
         step.value === feed.snapshot || !source
           ? step.value
           : { ...step.value, source };
+      const previous = feed.snapshot;
       feed.snapshot = snapshot;
+      const changed = snapshot !== previous;
+      if (scope && source && (changed || !feed.persisted)) {
+        await writeScopedItemCache(
+          accountId,
+          source,
+          snapshot,
+          pageSignal,
+          active,
+          Boolean(source.initial && previous && !feed.persisted),
+        ).then(
+          () => {
+            feed.persisted = true;
+          },
+          () => {},
+        );
+        if (!active()) return;
+        const files = filesFromItems(snapshot);
+        if (files)
+          void reconcileFileCaches(
+            scope,
+            filesFromItems(previous),
+            files,
+            active,
+          );
+      } else if (!source && snapshot !== initial) {
+        await primary.save(snapshot, pageSignal);
+        if (!active()) return;
+      }
       if (!source || source.initial) {
-        const changed = snapshot !== initial;
-        if (changed) {
-          await primary.save(snapshot, pageSignal);
-          if (!active()) return;
-          initial = snapshot;
-        }
-        if (changed || primaryFailed) emit(snapshot);
+        if (snapshot !== initial || primaryFailed) emit(snapshot);
+        initial = snapshot;
         primaryFailed = false;
       }
       publish(feed, "ready");
@@ -227,22 +269,70 @@ const syncWorkspaces = (
       if (active()) publish(feed, "unavailable");
     }
   };
-  const reconcile = (sources: readonly ItemSource[]) => {
-    const discovered = new Set(sources.map(({ workspaceId }) => workspaceId));
-    for (const [id, feed] of feeds) if (!discovered.has(id)) lost(feed);
-    if (initial?.source && !discovered.has(initial.source.workspaceId))
+  let stopWatchingInitial: (() => void) | undefined;
+  let inventory: string | undefined;
+  const reconcile = (discovered: readonly ItemSource[]) => {
+    stopWatchingInitial?.();
+    const sources = discovered.filter(
+      (source) => !scopeRevoked(replicaScope(accountId, source)),
+    );
+    const next = JSON.stringify(sources);
+    if (inventory !== next) {
+      inventory = next;
+      emit({ sources });
+    }
+    const authorized = new Map(
+      sources.map((source) => [source.workspaceId, source]),
+    );
+    for (const [id, feed] of feeds) {
+      const source = authorized.get(id);
+      if (!source || !sameItemSource(feed.source ?? undefined, source))
+        lost(feed);
+    }
+    if (
+      initial?.source &&
+      !sameItemSource(
+        authorized.get(initial.source.workspaceId),
+        initial.source,
+      )
+    )
       lost(makeFeed(initial.source, initial));
     for (const source of sources) {
       const prior = feeds.get(source.workspaceId);
-      if (prior && sameItemSource(prior.source ?? undefined, source)) continue;
-      if (prior) remove(prior);
-      const feed = makeFeed(
-        source,
-        prior?.snapshot ?? (source.initial ? initial : null),
-      );
+      if (prior) {
+        prior.blocked = false;
+        pending.add(prior);
+        continue;
+      }
+      const scope = replicaScope(accountId, source);
+      const feed = makeFeed(source, source.initial ? initial : null);
+      feed.restoring = true;
+      const restore = async () => {
+        const cached = await readScopedItemCache(accountId, source).catch(
+          () => null,
+        );
+        if (!live() || feed.controller.signal.aborted) return;
+        if (cached) {
+          feed.snapshot = cached;
+          feed.persisted = true;
+        }
+        feed.restoring = false;
+        publish(feed, "syncing");
+        pending.add(feed);
+        pump();
+      };
       feeds.set(source.workspaceId, feed);
+      feed.unwatch = onScopeRevoked(scope, () => {
+        if (!live() || feed.controller.signal.aborted) return;
+        lost(feed);
+        discover();
+      });
+      signal.addEventListener("abort", feed.unwatch, {
+        once: true,
+        signal: feed.controller.signal,
+      });
       publish(feed, "syncing");
-      pending.add(feed);
+      void restore();
     }
     pump();
   };
@@ -256,6 +346,8 @@ const syncWorkspaces = (
         while (discoveryPending && live()) {
           discoveryPending = false;
           try {
+            const previous = await cachedItemScopes(accountId).catch(() => []);
+            if (!live()) return;
             const response = await fetch(itemSourcesApi, {
               headers: { [itemsAccountHeader]: accountId },
               cache: "no-store",
@@ -280,8 +372,18 @@ const syncWorkspaces = (
             mode = "scoped";
             remove(legacy);
             reconcile(sources);
+            for (const cached of previous) {
+              if (
+                !sources.some((source) => sameItemSource(cached, source)) &&
+                !scopeRevoked(replicaScope(accountId, cached))
+              )
+                void invalidateReplicaScope(accountId, cached);
+            }
           } catch {
-            if (live() && mode === "unknown") publish(legacy, "unavailable");
+            if (!live()) return;
+            if (mode === "unknown") publish(legacy, "unavailable");
+            for (const feed of feeds.values()) pending.add(feed);
+            pump();
           }
         }
       } finally {
@@ -289,14 +391,21 @@ const syncWorkspaces = (
       }
     })();
   };
-  return () => {
-    for (const feed of feeds.values()) {
-      feed.blocked = false;
-      pending.add(feed);
-    }
-    discover();
-    pump();
-  };
+  if (initial?.source) {
+    const source = initial.source;
+    stopWatchingInitial = onScopeRevoked(
+      replicaScope(accountId, source),
+      () => {
+        stopWatchingInitial?.();
+        if (live()) {
+          lost(makeFeed(source, initial));
+          discover();
+        }
+      },
+    );
+    signal.addEventListener("abort", stopWatchingInitial, { once: true });
+  }
+  return discover;
 };
 
 export const workspaceItemReplica = (
@@ -312,7 +421,9 @@ export const workspaceItemReplica = (
       );
       const emit = (update: Update) => Queue.offerUnsafe(queue, update);
       const primary = initialItemReplica(accountId, current);
-      const cached = yield* Effect.promise(primary.load);
+      const cached = yield* Effect.promise(() =>
+        readInitialItemCache(accountId).catch(() => null),
+      );
       if (!current() || controller.signal.aborted) return;
       if (cached) emit(cached);
       const check = syncWorkspaces(
