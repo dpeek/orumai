@@ -1,6 +1,6 @@
 import { Base64Url } from "effect/encoding";
 
-export const bitwardenClients = ["browser", "desktop"] as const;
+export const bitwardenClients = ["browser", "desktop", "mobile"] as const;
 export type BitwardenClient = (typeof bitwardenClients)[number];
 export const bitwardenScope = "api offline_access";
 export const accessLifetimeSeconds = 360;

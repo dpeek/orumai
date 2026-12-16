@@ -7224,7 +7224,36 @@ it("serves Bitwarden configuration for the canonical production origin", async (
   );
 });
 
-it("binds Bitwarden Desktop tokens to its client", async () => {
+it("discovers Bitwarden iOS SSO without disclosing account membership", async () => {
+  using sqlite = new Database(":memory:");
+  const { request } = await setup(sqlite, productionBindings);
+  const discovery = "/api/organizations/domain/sso/verified";
+  const prevalidate = "/identity/sso/prevalidate";
+  const device = await request("/api/devices/knowndevice", {});
+  expect(await device.json()).toBe(false);
+  for (const address of [email, "unregistered@example.org"]) {
+    const response = await request(discovery, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: address }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: [{ organizationIdentifier: "orumai" }],
+    });
+  }
+  expect((await request(discovery, {})).status).toBe(405);
+  expect((await request(prevalidate, { method: "POST" })).status).toBe(405);
+  expect((await request(prevalidate, {})).status).toBe(400);
+  expect((await request(`${prevalidate}?domainHint=other`, {})).status).toBe(
+    400,
+  );
+  const validated = await request(`${prevalidate}?domainHint=orumai`, {});
+  expect(validated.status).toBe(200);
+  expect(await validated.json()).toMatchObject({ token: expect.any(String) });
+});
+
+it.each(["desktop", "mobile"])("binds Bitwarden %s grants", async (client) => {
   using sqlite = new Database(":memory:");
   const { request, signIn, cookies, origin } = await setup(
     sqlite,
@@ -7244,7 +7273,7 @@ it("binds Bitwarden Desktop tokens to its client", async () => {
   const verifier = "v".repeat(64);
   const authorize = "/identity/connect/authorize";
   const query = new URLSearchParams({
-    client_id: "desktop",
+    client_id: client,
     redirect_uri: callback,
     response_type: "code",
     scope: "api offline_access",
@@ -7254,7 +7283,23 @@ it("binds Bitwarden Desktop tokens to its client", async () => {
   });
   const start = (params: URLSearchParams, headers = {}) =>
     request(`${authorize}?${params}`, { headers });
-  expect((await start(query)).status).toBe(303);
+  if (client === "mobile") {
+    const prevalidate = await request(
+      "/identity/sso/prevalidate?domainHint=orumai",
+      {},
+    );
+    expect(prevalidate.status).toBe(200);
+    const { token } = (await prevalidate.json()) as { token: string };
+    query.set("domain_hint", "orumai");
+    query.set("ssoToken", token);
+    query.set("response_mode", "query");
+  }
+  const guest = await start(query);
+  expect(guest.status).toBe(303);
+  const resumed = authorizationFromFragment(
+    new URL(guest.headers.get("location")!),
+  );
+  expect(resumed).toBeTruthy();
   for (const redirect_uri of [
     browserCallback,
     `${callback}?extra=1`,
@@ -7264,11 +7309,13 @@ it("binds Bitwarden Desktop tokens to its client", async () => {
     invalid.set("redirect_uri", redirect_uri);
     expect((await start(invalid, { cookie })).status).toBe(400);
   }
-  const page = await start(query, { cookie });
+  const page = await request(resumed!, { headers: { cookie } });
   expect(page.status).toBe(200);
-  const approval = (await page.text()).match(
-    /name="approval" value="([^"]+)"/u,
-  )?.[1];
+  const consent = await page.text();
+  expect(consent).toContain(
+    client === "mobile" ? "Bitwarden Mobile" : "Bitwarden Desktop",
+  );
+  const approval = consent.match(/name="approval" value="([^"]+)"/u)?.[1];
   expect(approval).toBeDefined();
   const form = (path: string, body: Record<string, string>, headers = {}) =>
     request(path, {
@@ -7307,15 +7354,17 @@ it("binds Bitwarden Desktop tokens to its client", async () => {
   );
   const code = target.searchParams.get("code")!;
   const token = (body: Record<string, string>) =>
-    form("/identity/connect/token", { client_id: "desktop", ...body });
+    form("/identity/connect/token", { client_id: client, ...body });
+  const otherClient = client === "mobile" ? "desktop" : "mobile";
   const redeem = {
     grant_type: "authorization_code",
     redirect_uri: callback,
     code,
     code_verifier: verifier,
     deviceIdentifier: crypto.randomUUID(),
-    deviceName: "Mac desktop",
+    deviceName: client === "mobile" ? "iPhone16,2" : "Mac desktop",
   };
+  expect((await token({ ...redeem, client_id: otherClient })).status).toBe(400);
   expect(
     (await token({ ...redeem, redirect_uri: browserCallback })).status,
   ).toBe(400);
@@ -7337,17 +7386,24 @@ it("binds Bitwarden Desktop tokens to its client", async () => {
   const checkClient = (jwt: string) =>
     JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString())
       .client_id;
-  expect(checkClient(issued.access_token)).toBe("desktop");
+  expect(checkClient(issued.access_token)).toBe(client);
+  const devices = await request(bitwardenDevicesPath, { headers: { cookie } });
+  expect(await devices.json()).toMatchObject([
+    { id: redeem.deviceIdentifier, name: redeem.deviceName },
+  ]);
   expect((await token(redeem)).status).toBe(400);
   const refresh = {
     grant_type: "refresh_token",
     refresh_token: issued.refresh_token,
   };
   expect((await token({ ...refresh, client_id: "browser" })).status).toBe(400);
+  expect((await token({ ...refresh, client_id: otherClient })).status).toBe(
+    400,
+  );
   const refreshed = await token(refresh);
   expect(refreshed.status).toBe(200);
   const successor = (await refreshed.json()) as typeof issued;
-  expect(checkClient(successor.access_token)).toBe("desktop");
+  expect(checkClient(successor.access_token)).toBe(client);
   expect(
     (
       await request("/api/sync", {

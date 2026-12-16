@@ -56,11 +56,14 @@ import {
 import { vaultPath, workspacePath } from "@orumai/core";
 
 const connectorScript = "/identity/oneapp-connector.js";
+const ssoDiscoveryPath = "/api/organizations/domain/sso/verified";
+const ssoIdentifier = "orumai";
 const ciphersPath = "/api/ciphers";
 const cipherItemPath =
   /^\/api\/ciphers\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(delete|restore|details))?$/u;
 const apiPaths = [
   "/api/config",
+  "/api/devices/knowndevice",
   ciphersPath,
   "/api/sync",
   "/api/accounts/profile",
@@ -69,6 +72,7 @@ const apiPaths = [
 ];
 export const isBitwardenPath = (path: string) =>
   path === bitwardenConnectorPath ||
+  path === ssoDiscoveryPath ||
   path.startsWith("/identity/") ||
   path.startsWith("/notifications/") ||
   apiPaths.includes(path) ||
@@ -96,20 +100,26 @@ const redirect = (location: URL) =>
     status: 303,
     headers: { ...privateHeaders, location: location.href },
   });
-const clientState = {
-  browser: /^[a-zA-Z0-9]{64}:clientId=browser$/u,
-  desktop: /^[a-zA-Z0-9]{64}$/u,
+const nativeClient = {
+  callback: "bitwarden://sso-callback",
+  state: /^[a-zA-Z0-9]{64}$/u,
+};
+const clients = {
+  browser: {
+    label: "the Bitwarden extension",
+    callback: bitwardenConnectorPath,
+    state: /^[a-zA-Z0-9]{64}:clientId=browser$/u,
+  },
+  desktop: { ...nativeClient, label: "Bitwarden Desktop" },
+  mobile: { ...nativeClient, label: "Bitwarden Mobile" },
 };
 const isClient = Schema.is(Schema.Literals(bitwardenClients));
 const callbackFor = (origin: string, client: BitwardenClient) =>
-  new URL(
-    client === "desktop" ? "bitwarden://sso-callback" : bitwardenConnectorPath,
-    origin,
-  );
+  new URL(clients[client].callback, origin);
 const secretShape = /^[a-zA-Z0-9_-]{43}$/u;
 const verifierShape = /^[a-zA-Z0-9._~-]{43,128}$/u;
 const isDeviceId = Schema.is(BitwardenDeviceId);
-const deviceNameShape = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,63}$/u;
+const deviceNameShape = /^[\p{L}\p{N}][\p{L}\p{N} ,._()-]{0,63}$/u;
 
 const readForm = async (request: Request) => {
   if (contentType(request) !== "application/x-www-form-urlencoded") return null;
@@ -214,7 +224,7 @@ const authorize = async (
       url.searchParams.get("response_type") !== "code" ||
       url.searchParams.get("scope") !== bitwardenScope ||
       url.searchParams.get("code_challenge_method") !== "S256" ||
-      !clientState[clientId].test(state) ||
+      !clients[clientId].state.test(state) ||
       !secretShape.test(challenge)
     )
       return error("invalid_request");
@@ -245,11 +255,9 @@ const authorize = async (
       challenge,
       await digest(consent),
     );
-    const client =
-      clientId === "desktop" ? "Bitwarden Desktop" : "the Bitwarden extension";
     return html(
       {
-        title: `Connect ${client}`,
+        title: `Connect ${clients[clientId].label}`,
         account,
         content: `
         <section aria-labelledby="connection-permissions">
@@ -378,6 +386,21 @@ export const bitwardenFetch = async (
 ) => {
   const path = url.pathname;
   if (url.origin !== env.APP_ORIGIN) return error("invalid_origin", 403);
+  // iOS discovers the single SSO provider before opening the browser. Ignore
+  // the submitted email so discovery never reveals whether an account exists.
+  if (path === ssoDiscoveryPath) {
+    if (request.method !== "POST") return error("method_not_allowed", 405);
+    return json(Wire.list([{ organizationIdentifier: ssoIdentifier }]));
+  }
+  if (path === "/identity/sso/prevalidate") {
+    if (request.method !== "GET") return error("method_not_allowed", 405);
+    if (
+      url.searchParams.get("domainHint")?.trim().toLowerCase() !== ssoIdentifier
+    )
+      return error("invalid_request");
+    // This is a public routing hint. Authorization requires owner consent and PKCE.
+    return json({ token: ssoIdentifier });
+  }
   if (path === bitwardenAuthorizePath || path === bitwardenTokenPath) {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     if (!(await env.AUTH_LIMIT.limit({ key: `bitwarden:${ip}` })).success)
@@ -430,6 +453,8 @@ export const bitwardenFetch = async (
   if (!management && !isAttachment && !methods.includes(request.method))
     return error("method_not_allowed", 405);
   if (path === "/api/config") return json(Wire.config(env.APP_ORIGIN));
+  // Orumai only supports SSO, so never offer "Log in with device".
+  if (path === "/api/devices/knowndevice") return json(false);
   const access = request.headers
     .get("authorization")
     ?.match(/^Bearer ([\w.-]{1,4096})$/iu)?.[1];
