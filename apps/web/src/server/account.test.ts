@@ -7600,9 +7600,17 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
       })
     ).status,
   ).toBe(409);
-  expect(
-    (await save(issued.access_token, { ...login, name: "plaintext" })).status,
-  ).toBe(400);
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(
+      (await save(issued.access_token, { ...login, name: "plaintext" })).status,
+    ).toBe(400);
+    expect(warning.mock.calls).toEqual([
+      ["Rejected Bitwarden cipher", { reason: "schema" }],
+    ]);
+  } finally {
+    warning.mockRestore();
+  }
   expect(
     (
       await save(issued.access_token, {
@@ -7611,6 +7619,8 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
       })
     ).status,
   ).toBe(400);
+  const fixedTime = Math.ceil(Date.now() / 1000) * 1000 + 123;
+  using clock = vi.spyOn(Date, "now").mockReturnValue(fixedTime);
   const saves = await Promise.all([
     save(issued.access_token),
     save(issued.access_token),
@@ -7630,20 +7640,28 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
     login: login.login,
   });
   expect(await saves[1]!.json()).toEqual(created);
-  expect(
-    sqlite
+  const wireDate = (ms: number) =>
+    new Date(Math.ceil(ms / 1000) * 1000).toISOString();
+  const storedRevision = ({
+    id,
+    revisionDate,
+  }: {
+    id: string;
+    revisionDate: string;
+  }) => {
+    const row = sqlite
       .query(
-        "SELECT vault_id, revision_at FROM personal_vault_logins WHERE id = ?",
+        "SELECT revision_at FROM personal_vault_logins WHERE vault_id = ? AND id = ?",
       )
-      .get(created.id),
-  ).toEqual({
-    vault_id: vaultId,
-    revision_at: Date.parse(created.revisionDate),
-  });
+      .get(vaultId, id) as { revision_at: number };
+    expect(revisionDate).toBe(wireDate(row.revision_at));
+    return row.revision_at;
+  };
+  const createdRevision = storedRevision(created);
   const revision = await request("/api/accounts/revision-date", {
     headers: { authorization: `Bearer ${issued.access_token}` },
   });
-  expect(await revision.json()).toBe(Date.parse(created.revisionDate));
+  expect(await revision.json()).toBe(createdRevision);
   const afterSave = (await (
     await sync(issued.access_token)
   ).json()) as typeof snapshot;
@@ -7667,10 +7685,37 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   expect((await edit({ ...changed, encryptedFor: otherVaultId })).status).toBe(
     400,
   );
+  // The Rust passkey client drops fractions. Even rapid edits from the
+  // same sync must have exactly one winner, including across SDK versions.
+  expect(createdRevision).toBe(fixedTime);
+  // A cached pre-upgrade revision truncated to seconds is ambiguous.
+  const truncated = new Date(fixedTime - 123)
+    .toISOString()
+    .replace(".000Z", "Z");
+  expect(
+    (await edit({ ...changed, lastKnownRevisionDate: truncated })).status,
+  ).toBe(409);
+  const seconds = created.revisionDate.replace(/\.\d{3}Z$/u, "Z");
+  for (const invalid of [
+    "2026-02-30T00:00:00Z",
+    "2026-12-16T22:16:29+02:00",
+    seconds.replace("Z", ".000001Z"),
+  ]) {
+    const response = await edit({ ...changed, lastKnownRevisionDate: invalid });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: "invalid_cipher_revision",
+    });
+  }
   const edits = await Promise.all([
-    edit(),
-    edit({ ...changed, login: { ...login.login, password: encrypted(16, 7) } }),
+    edit({ ...changed, lastKnownRevisionDate: seconds }),
+    edit({
+      ...changed,
+      lastKnownRevisionDate: new Date(createdRevision).toISOString(),
+      login: { ...login.login, password: encrypted(16, 7) },
+    }),
   ]);
+  clock.mockRestore();
   expect(edits.map((response) => response.status).sort()).toEqual([200, 409]);
   const winner = edits.findIndex((response) => response.ok);
   const edited = (await edits[winner]!.json()) as typeof created;
@@ -7689,6 +7734,9 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   });
   expect(await (await save(issued.access_token)).json()).toEqual(edited);
   expect((await edit()).status).toBe(409);
+  expect(
+    (await edit({ ...changed, lastKnownRevisionDate: seconds })).status,
+  ).toBe(409);
   const afterEdit = (await (
     await sync(issued.access_token)
   ).json()) as typeof snapshot;
@@ -7697,7 +7745,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
     sqlite
       .query("SELECT revision_at FROM personal_vaults WHERE id = ?")
       .get(vaultId),
-  ).toEqual({ revision_at: Date.parse(edited.revisionDate) });
+  ).toEqual({ revision_at: storedRevision(edited) });
 
   const lifecycle = (
     action: "delete" | "restore",
@@ -7723,7 +7771,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   const trashed = await readLogin();
   expect(trashed).toEqual({
     ...edited,
-    deletedDate: trashed.revisionDate,
+    deletedDate: new Date(storedRevision(trashed)).toISOString(),
     revisionDate: trashed.revisionDate,
     permissions: { delete: false, restore: true },
   });
@@ -7745,7 +7793,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
     sqlite
       .query("SELECT revision_at FROM personal_vaults WHERE id = ?")
       .get(vaultId),
-  ).toEqual({ revision_at: Date.parse(trashed.revisionDate) });
+  ).toEqual({ revision_at: storedRevision(trashed) });
 
   const restore = await lifecycle("restore");
   expect(restore.status).toBe(200);
@@ -7764,7 +7812,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
     sqlite
       .query("SELECT revision_at FROM personal_vaults WHERE id = ?")
       .get(vaultId),
-  ).toEqual({ revision_at: Date.parse(restored.revisionDate) });
+  ).toEqual({ revision_at: storedRevision(restored) });
 
   const noteMetadata = {
     favorite: true,
@@ -7877,7 +7925,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
         wrappedKey: login.key,
         notes: login.notes,
         requiresMasterPassword: false,
-        revision: Date.parse(restored.revisionDate),
+        revision: storedRevision(restored),
         username: null,
         password: encrypted(16, 6 + winner),
         uris: login.login.uris.map(({ uri }) => uri),
@@ -7889,7 +7937,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
         wrappedKey: note.key,
         notes: nextNote.notes,
         requiresMasterPassword: true,
-        revision: Date.parse(updatedNote.revisionDate),
+        revision: storedRevision(updatedNote),
       },
     ].sort((a, b) => a.id.localeCompare(b.id)),
     trash: [
@@ -7981,7 +8029,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
 
   const webEdit = {
     keyId,
-    expectedRevision: Date.parse(updatedNote.revisionDate),
+    expectedRevision: storedRevision(updatedNote),
     name: encrypted(16, 13),
     notes: null,
   };
@@ -8064,7 +8112,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
     name: webEdit.name,
     notes: null,
     key: note.key,
-    revisionDate: new Date(editedInWeb.revision).toISOString(),
+    revisionDate: wireDate(editedInWeb.revision),
   });
 
   expect((await lifecycle("delete", savedNote.id)).status).toBe(204);
@@ -8171,7 +8219,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   const editWebLogin = {
     type: 1,
     keyId,
-    expectedRevision: Date.parse(restored.revisionDate),
+    expectedRevision: storedRevision(restored),
     name: encrypted(16, 19),
     username: encrypted(16, 20),
     password: encrypted(32, 21),
@@ -8252,7 +8300,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   const afterClear = await readLogin();
   expect(afterClear).toMatchObject({
     ...afterWebRotation,
-    revisionDate: new Date(clearedWebLogin.revision).toISOString(),
+    revisionDate: wireDate(clearedWebLogin.revision),
     login: { ...afterWebRotation.login, uris: [login.login.uris[1]] },
   });
 
@@ -8260,7 +8308,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   const latestDeviceEdit = await edit({
     ...login,
     name: editWebLogin.name,
-    lastKnownRevisionDate: afterClear.revisionDate,
+    lastKnownRevisionDate: afterClear.revisionDate.replace("Z", "+00:00"),
     login: { ...afterClear.login, password: newestPassword },
   });
   expect(latestDeviceEdit.status).toBe(200);
@@ -8276,7 +8324,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   ).toBe(409);
   expect(await readLogin()).toEqual(beforeStaleSave);
 
-  const loginRevision = Date.parse(beforeStaleSave.revisionDate);
+  const loginRevision = storedRevision(beforeStaleSave);
   const webLifecycle = (
     action: VaultLifecycleAction,
     expectedRevision: number,
@@ -8342,7 +8390,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   expect(visibleInBitwardenTrash).toEqual({
     ...beforeStaleSave,
     deletedDate: new Date(trashedInWeb.revision).toISOString(),
-    revisionDate: new Date(trashedInWeb.revision).toISOString(),
+    revisionDate: wireDate(trashedInWeb.revision),
     permissions: { delete: false, restore: true },
   });
   expect((await webLifecycle("restore", loginRevision)).status).toBe(409);
@@ -8367,7 +8415,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   });
   expect(await readLogin()).toEqual({
     ...beforeStaleSave,
-    revisionDate: new Date(restoredInWeb.revision).toISOString(),
+    revisionDate: wireDate(restoredInWeb.revision),
   });
   const restoredSnapshot = await readWebVault();
   expect(restoredSnapshot.items).toContainEqual(restoredInWeb);
@@ -8460,7 +8508,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
         keyId,
         type,
         name: properties.name,
-        expectedRevision: Date.parse(original.revisionDate),
+        expectedRevision: storedRevision(original),
         details: { data: { [firstKey]: null } },
       }),
     });
@@ -8646,6 +8694,8 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   const moved = await Promise.all([browse(restored.id), browse(webItem.id)]);
   expect(moved.every(({ folderId }) => folderId === folder.id)).toBe(true);
   expect(moved[0]!.revision).toBe(moved[1]!.revision);
+  for (const previous of initial)
+    expect(moved[0]!.revision - previous.revision).toBeGreaterThanOrEqual(1000);
   expect((await select(initial, "move", { folderId: folder.id })).status).toBe(
     200,
   );
@@ -8691,7 +8741,9 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   );
   const detached = await Promise.all([browse(restored.id), browse(webItem.id)]);
   expect(detached.every(({ folderId }) => folderId === null)).toBe(true);
-  expect(detached[0]!.revision).toBeGreaterThan(unarchived[0]!.revision);
+  expect(
+    detached[0]!.revision - unarchived[0]!.revision,
+  ).toBeGreaterThanOrEqual(1000);
   expect((await readWebVault()).folders).toEqual([]);
 
   expect((await select(detached, "purge")).status).toBe(409);
@@ -8856,6 +8908,29 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   expect(await (await reserve(fileItem.id)).json()).toMatchObject({
     id: file.id,
   });
+  const reserveViaDevice = (lastKnownRevisionDate: string) =>
+    request(`/api/ciphers/${fileItem.id}/attachment/v2`, {
+      method: "POST",
+      headers: deviceJson,
+      body: JSON.stringify({
+        fileName: initialFile.name,
+        key: initialFile.wrappedKey,
+        fileSize: initialFile.size,
+        lastKnownRevisionDate,
+      }),
+    });
+  const beforeUpload = wireDate(fileItem.revision);
+  expect(
+    (await reserveViaDevice(wireDate(fileItem.revision - 1000))).status,
+  ).toBe(409);
+  const pending = await reserveViaDevice(beforeUpload.replace(".000Z", "Z"));
+  expect(pending.status).toBe(200);
+  // A reservation must not issue a future revision that may also be
+  // assigned to a concurrent edit before the upload commits.
+  expect(await pending.json()).toMatchObject({
+    attachmentId: file.id,
+    cipherResponse: { revisionDate: beforeUpload },
+  });
   const wireFilePath = `/api/ciphers/${fileItem.id}/attachment/${file.id}`;
   const webFilePath = vaultAttachmentPath(fileItem.id, file.id);
   expect((await request(wireFilePath, { headers: authorized })).status).toBe(
@@ -8883,7 +8958,7 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   expect((await putFile(bytes)).status).toBe(204);
   expect(objects.size).toBe(1);
   const revised = await browse(fileItem.id);
-  expect(revised.revision).toBeGreaterThan(fileItem.revision);
+  expect(revised.revision - fileItem.revision).toBeGreaterThanOrEqual(1000);
   expect(await (await getCipher(fileItem.id)).json()).toMatchObject({
     attachments: [
       {
@@ -8941,6 +9016,68 @@ it("scopes Bitwarden and web writes to the current account and vault", async () 
   expect(
     (await request(transfer.url.replace(file.id, "f".repeat(32)), {})).status,
   ).toBe(401);
+  // Stock 2026.11.1 omits all absent options when replacing a login.
+  const sdkLogin = {
+    ...login,
+    name: encrypted(16, 112),
+    reprompt: 0,
+    fields: [],
+    attachments2: {},
+    login: {
+      username: encrypted(16, 113),
+      uris: login.login.uris,
+      httpAuthenticationEnabled: false,
+    },
+  };
+  const passkey = {
+    credentialId: encrypted(16, 114),
+    keyType: encrypted(16, 115),
+    keyAlgorithm: encrypted(16, 116),
+    keyCurve: encrypted(16, 117),
+    keyValue: encrypted(32, 118),
+    rpId: encrypted(16, 119),
+    counter: encrypted(16, 120),
+    discoverable: encrypted(16, 121),
+    creationDate: "2026-12-16T22:16:29.123+00:00",
+  };
+  const source = await save(issued.access_token, {
+    ...sdkLogin,
+    login: { ...sdkLogin.login, fido2Credentials: [passkey] },
+  });
+  expect(source.status).toBe(200);
+  const registered = (await source.json()) as typeof created;
+  const revisionOf = (item: typeof created) =>
+    item.revisionDate.replace(".000Z", "Z");
+  const patch = await edit(
+    {
+      ...sdkLogin,
+      login: { username: sdkLogin.login.username },
+      lastKnownRevisionDate: revisionOf(registered),
+    },
+    registered.id,
+  );
+  expect(patch.status).toBe(200);
+  const patched = (await patch.json()) as typeof created;
+  expect(patched).toMatchObject({ login: { fido2Credentials: [passkey] } });
+  const removal = {
+    ...sdkLogin,
+    key: encrypted(80, 122),
+    lastKnownRevisionDate: revisionOf(patched),
+  };
+  for (const incomplete of [
+    { ...removal, lastKnownRevisionDate: revisionOf(registered) },
+    { ...removal, login: { username: sdkLogin.login.username } },
+    { ...removal, attachments2: undefined },
+  ])
+    expect((await edit(incomplete, registered.id)).status).toBe(409);
+  expect(await (await getCipher(registered.id)).json()).toEqual(patched);
+  const removed = await edit(removal, registered.id);
+  expect(removed.status).toBe(200);
+  expect(await (await getCipher(registered.id)).json()).toMatchObject({
+    key: removal.key,
+    login: { ...sdkLogin.login, fido2Credentials: [] },
+  });
+
   const realNow = Date.now();
   const later = vi.spyOn(Date, "now").mockReturnValue(realNow + 61_000);
   try {

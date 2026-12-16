@@ -1,3 +1,4 @@
+import { isRevisionDate } from "../../vault-item-content.ts";
 import { digest } from "../digest.ts";
 import type { WorkerEnv } from "../../../../../alchemy.run.ts";
 import { Schema } from "effect";
@@ -163,6 +164,23 @@ const itemChangeResponse = (
   }
 };
 
+// Use fixed categories only. Schema errors may contain complete input values.
+const rejectCipher = (
+  reason: "body" | "schema" | "owner" | "attachments" | "revision",
+) => {
+  console.warn("Rejected Bitwarden cipher", { reason });
+  return reason === "revision"
+    ? json(
+        {
+          error: "invalid_cipher_revision",
+          message:
+            "Sync your vault to get the current version, then reopen the item and try again.",
+        },
+        400,
+      )
+    : error("invalid_cipher");
+};
+
 const writeItem = async (
   request: Request,
   db: WorkerEnv["DB"],
@@ -173,36 +191,28 @@ const writeItem = async (
   if (contentType(request) !== "application/json")
     return error("invalid_request");
   const body = await readBody(request, 128 * 1024);
-  const item = body === null ? null : decodeItem(body, cipherId !== undefined);
-  if (!item || (item.encryptedFor != null && item.encryptedFor !== vault.id))
-    return error("invalid_cipher");
+  if (body === null) return rejectCipher("body");
+  const item = decodeItem(body, cipherId !== undefined);
+  if (!item) return rejectCipher("schema");
+  if (item.encryptedFor != null && item.encryptedFor !== vault.id)
+    return rejectCipher("owner");
   if (item.encryptedByKeyId != null && item.encryptedByKeyId !== vault.keyId)
     return error("stale_vault_key", 409);
   if (item.folderId != null && !(await readFolder(db, vault.id, item.folderId)))
     return error("folder_not_found", 404);
   if (!cipherId) {
-    if (item.attachmentIds.length) return error("invalid_cipher");
+    if (item.attachmentIds.length) return rejectCipher("attachments");
     const saved = await savePersonalItem(db, accessDigest, vault, item);
     return saved ? json(Wire.cipher(saved)) : error("invalid_token", 401);
   }
 
-  const revision = Date.parse(item.lastKnownRevisionDate ?? "");
-  if (
-    !Number.isFinite(revision) ||
-    new Date(revision).toISOString() !== item.lastKnownRevisionDate
-  )
-    return json(
-      {
-        error: "invalid_cipher_revision",
-        message:
-          "Sync your vault to get the current version, then reopen the item and try again.",
-      },
-      400,
-    );
+  if (!isRevisionDate(item.lastKnownRevisionDate))
+    return rejectCipher("revision");
   return itemChangeResponse(
     await editPersonalItem(db, accessDigest, vault, cipherId, {
       ...item,
-      expectedRevision: revision,
+      expectedRevision: Date.parse(item.lastKnownRevisionDate),
+      bitwardenRevision: true,
     }),
   );
 };

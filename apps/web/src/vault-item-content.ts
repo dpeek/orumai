@@ -4,13 +4,25 @@ export { EncryptedVaultValue, WrappedItemKey } from "@orumai/core/vault";
 
 const Encrypted = EncryptedVaultValue;
 const optionalEncrypted = Schema.optionalKey(Schema.NullOr(Encrypted));
+// Chrono emits +00:00 and up to nine fractional digits. Check the
+// calendar separately because Date.parse normalizes e.g. February 30.
 const utcDate = Schema.String.check(
-  Schema.isMaxLength(40),
-  Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$/u),
+  Schema.isPattern(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|\+00:00)$/u,
+  ),
+  Schema.makeFilter((date) => {
+    const time = Date.parse(date);
+    return (
+      Number.isFinite(time) &&
+      new Date(time).toISOString().slice(0, 19) === date.slice(0, 19)
+    );
+  }),
 );
 export const optionalDate = Schema.optionalKey(Schema.NullOr(utcDate));
-export const PasskeyCreationDate = utcDate.check(
-  Schema.makeFilter((date) => Number.isFinite(Date.parse(date))),
+export const PasskeyCreationDate = utcDate;
+// Reject sub-millisecond revisions instead of losing precision in Date.parse.
+export const isRevisionDate = Schema.is(
+  utcDate.check(Schema.makeFilter((date) => !/\.\d{3}\d*[1-9]/u.test(date))),
 );
 
 const EncryptedPasskey = Schema.Struct({
@@ -39,6 +51,7 @@ const EditableLogin = Schema.Struct({
   password: optionalEncrypted,
   totp: optionalEncrypted,
   passwordRevisionDate: optionalDate,
+  httpAuthenticationEnabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   autofillOnPageLoad: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   uris: Schema.optionalKey(
     Schema.NullOr(

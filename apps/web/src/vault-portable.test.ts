@@ -26,7 +26,7 @@ const passkey = {
   rpName: null,
   userHandle: "dGVzdA",
   userName: "disposable-user",
-  creationDate: "2026-01-01T00:00:00.000Z",
+  creationDate: "2026-01-01T00:00:00.123+00:00",
 };
 
 const vault = {
@@ -50,6 +50,7 @@ const vault = {
         username: "disposable-user",
         password: "Synthetic password",
         totp: "SYNTHETICSEED",
+        httpAuthenticationEnabled: false,
         fido2Credentials: [passkey],
         uris: [
           { uri: "https://one.example/a,b", match: 3 },
@@ -72,6 +73,9 @@ Object.assign(vault.items[0]!, { folderId: vault.folders[0]!.id });
 
 it("round-trips portable JSON, CSV and password-protected JSON on the client", async () => {
   const original = await readPortableVault(JSON.stringify(vault));
+  expect(
+    original.items[0]?.details.credentials?.httpAuthenticationEnabled,
+  ).toBe(false);
   expect(await readPortableVault(writePortableJson(original))).toEqual(
     original,
   );

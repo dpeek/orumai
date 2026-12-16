@@ -43,6 +43,7 @@ export const decryptItemDetails = async (
     ...(credentials && {
       credentials: {
         autofillOnPageLoad: credentials.autofillOnPageLoad,
+        httpAuthenticationEnabled: credentials.httpAuthenticationEnabled,
         passwordRevisionDate: credentials.passwordRevisionDate,
         username: await read(credentials.username),
         password: await read(credentials.password),

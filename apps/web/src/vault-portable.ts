@@ -91,6 +91,7 @@ const plainLogin = Schema.Struct({
   password: PlainText,
   totp: PlainText,
   autofillOnPageLoad: optionalBoolean,
+  httpAuthenticationEnabled: optionalBoolean,
   passwordRevisionDate: optionalDate,
   uris: listOf(
     Schema.Struct({

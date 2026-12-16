@@ -1,4 +1,5 @@
 import type { AttachmentMetadata } from "../../vault-attachment-contract.ts";
+import { cipherRevision } from "../vault/revision.ts";
 import { itemTypes } from "../../vault-item-content.ts";
 import type { PersonalFolder } from "../vault/folders.ts";
 import type { PersonalItem, PersonalVault } from "../vault/personal.ts";
@@ -88,7 +89,7 @@ export const cipher = (item: PersonalItem) => ({
   name: item.name,
   key: item.wrappedKey,
   creationDate: new Date(item.createdAt).toISOString(),
-  revisionDate: new Date(item.revisionAt).toISOString(),
+  revisionDate: new Date(cipherRevision(item.revisionAt)).toISOString(),
   deletedDate:
     item.deletedAt === null ? null : new Date(item.deletedAt).toISOString(),
   organizationId: null,

@@ -1,3 +1,4 @@
+import { itemRevisionStep } from "./revision.ts";
 import type { WorkerEnv } from "../../../../../alchemy.run.ts";
 import { digest } from "../digest.ts";
 import type { VaultAuthorization } from "./personal.ts";
@@ -89,7 +90,12 @@ export const changeFolder = async (
   const [, , changed, current] = await db.batch<PersonalFolder | { id: null }>([
     db
       .prepare(
-        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, ?)
+        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, ?${
+          rename
+            ? ""
+            : `, coalesce((SELECT max(i.revision_at) + ${itemRevisionStep}
+            FROM personal_vault_logins i WHERE i.vault_id = v.id AND i.folder_id = f.id), 0)`
+        })
        FROM ${eligible} WHERE personal_vaults.id = v.id${rename ? " AND f.name IS NOT ?" : ""}`,
       )
       .bind(now, ...bind, ...(rename ? [change.name] : [])),
