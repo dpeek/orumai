@@ -1,3 +1,4 @@
+import { itemRevisionStep } from "./revision.ts";
 import { withAccountObjectWrite } from "../account-object-writes.ts";
 import type { WorkerEnv } from "../../../../../alchemy.run.ts";
 import {
@@ -62,7 +63,7 @@ export const reserveAttachment = async (
     db
       .prepare(
         `INSERT INTO personal_vault_attachments (id, item_id, name, wrapped_key, size, item_key, revision_at, expires_at, create_digest, owner_id)
-       SELECT ?, i.id, ?, ?, ?, i.wrapped_key, max(v.revision_at + 1, i.revision_at + 1, ?), ?, ?,
+       SELECT ?, i.id, ?, ?, ?, i.wrapped_key, max(v.revision_at + 1, i.revision_at + ${itemRevisionStep}, ?), ?, ?,
          (SELECT owner_id FROM personal_vaults WHERE id = i.vault_id)
        FROM ${current}
        WHERE i.deleted_at IS NULL AND i.revision_at = ? AND
@@ -227,13 +228,13 @@ export const saveAttachmentBytes = async (
   const [, , changed] = await db.batch<{ id: string }>([
     db
       .prepare(
-        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, i.revision_at + 1, a.revision_at, ?)
+        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, i.revision_at + ${itemRevisionStep}, a.revision_at, ?)
        FROM ${current} AND personal_vaults.id = v.id`,
       )
       .bind(now, ...bind),
     db
       .prepare(
-        `UPDATE personal_vault_logins SET revision_at = max(i.revision_at + 1, a.revision_at)
+        `UPDATE personal_vault_logins SET revision_at = max(i.revision_at + ${itemRevisionStep}, a.revision_at)
        FROM ${current} AND personal_vault_logins.id = i.id`,
       )
       .bind(...bind),
@@ -274,7 +275,7 @@ export const deleteAttachment = async (
   const [, , removed, visible] = await db.batch<{ id: string }>([
     db
       .prepare(
-        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, i.revision_at + 1, ?)
+        `UPDATE personal_vaults SET revision_at = max(personal_vaults.revision_at + 1, i.revision_at + ${itemRevisionStep}, ?)
        FROM ${current} WHERE personal_vaults.id = v.id AND a.ready_at IS NOT NULL`,
       )
       .bind(now, ...bind),

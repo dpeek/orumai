@@ -14,10 +14,10 @@ import {
 } from "./fixture.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const release = "2026.10.2";
+const release = "2026.11.1";
 const seeded = process.argv.includes("--seeded");
 const releaseDigest =
-  "2ebc61246a2ea82a65c589b8484e26a5678253fa6474c26dc5b6a7a7fcacbda4";
+  "d1e9400834d399b0d00cba86984f8e43feeaf008fb8c08fc010f9ed0f9da51fd";
 const chromeVersion = "158.0.8127.36";
 const playwrightVersion = "1.57.0";
 const miniflareVersion = "4.20260730.0";
@@ -45,7 +45,7 @@ const prepareExtension = async () => {
   const archive = join(work, "extension.zip");
   const directory = join(work, "extension");
   await download(
-    `https://github.com/bitwarden/clients/releases/download/browser-v${release}/dist-chrome-${release}.zip`,
+    `https://github.com/bitwarden/clients/releases/download/browser-v${release}/bit-dist-chrome-${release}.zip`,
     archive,
   );
   const sha = createHash("sha256")
@@ -109,7 +109,10 @@ try {
       "bun",
       "build",
       "apps/web/src/server/worker.ts",
-      "--target=browser",
+      "--target=node",
+      // Bun uses createRequire(import.meta.url) for CommonJS in the Worker bundle.
+      "--banner",
+      "import.meta.url ??= 'file:///worker.mjs';",
       "--external",
       "node:*",
       "--outfile",
@@ -222,6 +225,7 @@ try {
         origin,
         fixtureEmail,
         seeded,
+        passkeys: process.argv.includes("--passkeys"),
         ownerPassword,
         restartKey,
         masterPassword,

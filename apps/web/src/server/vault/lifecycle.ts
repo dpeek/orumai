@@ -1,3 +1,4 @@
+import { itemRevisionStep } from "./revision.ts";
 import type { WorkerEnv } from "../../../../../alchemy.run.ts";
 import {
   decodeStoredItem,
@@ -89,7 +90,8 @@ export const changeItemSelection = async (
   const advance = db
     .prepare(
       `${state}
-    UPDATE personal_vaults SET revision_at = max(revision_at + 1, ?)
+    UPDATE personal_vaults SET revision_at = max(revision_at + 1, ?,
+      (SELECT max(i.revision_at) + ${itemRevisionStep} FROM personal_vault_logins i JOIN changes ON changes.id = i.id))
     WHERE id IN (SELECT id FROM v) AND EXISTS (SELECT 1 FROM changes)`,
     )
     .bind(...bind, now);

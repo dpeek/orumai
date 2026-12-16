@@ -8,6 +8,7 @@ import {
   type VaultSetup,
   vaultKdfIterations,
 } from "../../vault-setup-contract.ts";
+import { itemRevisionStep, matchesCipherRevision } from "./revision.ts";
 import { digest } from "../digest.ts";
 import { itemContent, type ItemContent } from "../../vault-item-content.ts";
 import type { personalVaultItems, personalVaults } from "./tables.ts";
@@ -324,7 +325,7 @@ export const changePersonalItem = async (
       .prepare(
         `
       UPDATE personal_vaults
-      SET revision_at = max(personal_vaults.revision_at + 1, l.revision_at + 1, ?)
+      SET revision_at = max(personal_vaults.revision_at + 1, l.revision_at + ${itemRevisionStep}, ?)
       FROM personal_vault_logins l JOIN (${authorization.query}) v ON l.vault_id = v.id
       WHERE personal_vaults.id = v.id AND l.id = ? AND ${filter}
     `,
@@ -410,6 +411,8 @@ export const editPersonalItem = async (
     attachmentIds?: readonly string[];
     attachmentUpdates?: readonly AttachmentEdit[];
     keepPasswordHistory?: boolean;
+    bitwardenRevision?: boolean;
+    fullLoginReplacement?: boolean;
   },
 ) => {
   const now = Date.now();
@@ -431,6 +434,7 @@ export const editPersonalItem = async (
     ((attachments.size > 0 &&
       edit.attachmentUpdates?.length !== attachments.size) ||
       (item.details.credentials?.fido2Credentials?.length &&
+        !edit.fullLoginReplacement &&
         edit.details.credentials?.fido2Credentials === undefined))
   )
     return { status: "conflict" } as const;
@@ -450,7 +454,11 @@ export const editPersonalItem = async (
     JSON.stringify(current.details) === JSON.stringify(details);
   if (edit.keepPasswordHistory && matches(item))
     return { status: "updated", item } as const;
-  if (item.revisionAt !== edit.expectedRevision)
+  if (
+    edit.bitwardenRevision
+      ? !matchesCipherRevision(item.revisionAt, edit.expectedRevision)
+      : item.revisionAt !== edit.expectedRevision
+  )
     return { status: "conflict" } as const;
   const previousPassword = old.credentials?.password;
   const newPassword = details.credentials?.password;
@@ -471,7 +479,7 @@ export const editPersonalItem = async (
   }
   return changePersonalItem(db, authorization, id, {
     kind: "edit",
-    expectedRevision: edit.expectedRevision,
+    expectedRevision: item.revisionAt,
     item: { name: edit.name, wrappedKey, ...itemContent(item.type, details) },
     alreadyApplied: edit.keepPasswordHistory ? matches : undefined,
     folderId: edit.folderId,

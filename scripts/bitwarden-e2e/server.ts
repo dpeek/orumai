@@ -48,9 +48,8 @@ const makeRuntime = () =>
     httpsCertPath: join(directory, "cert.pem"),
     httpsKeyPath: join(directory, "key.pem"),
     cf: false,
-    modules: true,
+    modules: [{ type: "ESModule", path: join(directory, "worker.mjs") }],
     modulesRoot: directory,
-    scriptPath: join(directory, "worker.mjs"),
     compatibilityDate: "2026-11-01",
     compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
     d1Databases: { DB: "oneapp-bitwarden-e2e" },
@@ -127,11 +126,14 @@ const provision = (target: WorkerEnv["DB"]) =>
       ),
     ),
   );
-await provision(db);
-
 if (fixture) {
+  // Current auth registration needs tables that postdate the login migration.
+  // Stage the legacy row under an inactive fixture account until then.
   const { vault, login } = fixture;
   await db.batch([
+    db.prepare(
+      "INSERT INTO accounts (id, active, security_revision) VALUES ('legacy-vault', 0, '1')",
+    ),
     db
       .prepare(
         `
@@ -142,7 +144,7 @@ if (fixture) {
       )
       .bind(
         vault.id,
-        vault.ownerId,
+        "legacy-vault",
         vault.kdfSalt,
         vault.kdfIterations,
         vault.wrappedKey,
@@ -172,6 +174,13 @@ if (fixture) {
       ),
   ]);
   await applyMigrations(migrations.slice(beforeSeed));
+}
+await provision(db);
+if (fixture) {
+  await db
+    .prepare("UPDATE personal_vaults SET owner_id = ? WHERE id = ?")
+    .bind(fixture.vault.ownerId, fixture.vault.id)
+    .run();
 }
 
 let restart: Promise<void> | undefined;

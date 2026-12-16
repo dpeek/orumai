@@ -6,7 +6,8 @@ import {
   AttachmentMetadata,
 } from "../../vault-attachment-contract.ts";
 import { VaultItemId } from "../../vault-items-contract.ts";
-import { optionalDate } from "../../vault-item-content.ts";
+import { matchesCipherRevision } from "../vault/revision.ts";
+import { isRevisionDate, optionalDate } from "../../vault-item-content.ts";
 import {
   deleteAttachment,
   downloadAttachment,
@@ -146,14 +147,22 @@ export const bitwardenAttachments = async (
     if (!handshake(body)) return error("invalid_attachment");
     const cipher = await readPersonalItem(env.DB, vault.id, item);
     if (!cipher) return error("cipher_not_found", 404);
-    const expected = body.lastKnownRevisionDate
-      ? Date.parse(body.lastKnownRevisionDate)
-      : cipher.revisionAt;
+    if (body.lastKnownRevisionDate != null) {
+      if (!isRevisionDate(body.lastKnownRevisionDate))
+        return error("invalid_cipher_revision");
+      if (
+        !matchesCipherRevision(
+          cipher.revisionAt,
+          Date.parse(body.lastKnownRevisionDate),
+        )
+      )
+        return attachmentError("stale");
+    }
     const result = await reserveAttachment(
       env.DB,
       authorization,
       item,
-      expected,
+      cipher.revisionAt,
       {
         name: body.fileName,
         wrappedKey: body.key,
@@ -169,9 +178,9 @@ export const bitwardenAttachments = async (
       attachmentId: attachment.id,
       fileUploadType: 0,
       url: `/ciphers/${item}/attachment/${attachment.id}`,
+      // Only issue committed revisions. A concurrent edit can win before upload.
       cipherResponse: Wire.cipher({
         ...latest,
-        revisionAt: Math.max(latest.revisionAt, attachment.revisionAt),
         attachments: [
           ...latest.attachments.filter(({ id }) => id !== attachment.id),
           attachment,

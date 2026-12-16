@@ -105,11 +105,27 @@ export const decodeCipher = (input: unknown, allowPartial = false) => {
     } = Schema.decodeUnknownSync(envelope)(cipher);
     const properties = Schema.decodeUnknownSync(metadata)(cipher);
     const payload = cipher[payloadKey];
+    let fullLoginReplacement = false;
     if (type === 1) {
       if (payload != null) {
         const credentials = decodeLogin(payload);
-        // Stock Bitwarden omits the list when saving a full login after passkey removal.
+        // The Rust edit client omits absent options, including a removed
+        // passkey. Recognize its complete replacement envelope only on PUT.
+        // A same-key patch must still preserve omitted credentials.
+        fullLoginReplacement =
+          allowPartial &&
+          encryptedFor != null &&
+          encryptedByKeyId != null &&
+          properties.favorite != null &&
+          properties.reprompt != null &&
+          properties.fields != null &&
+          attachments2 != null &&
+          credentials.uris != null &&
+          credentials.httpAuthenticationEnabled != null;
+        // Older full edits include explicit nulls for unset fields. Imports
+        // can have the same shape but must preserve an absent passkey list.
         const removesPasskeys =
+          allowPartial &&
           credentials.fido2Credentials === undefined &&
           fullLoginFields.every((field) =>
             Object.hasOwn(payload as object, field),
@@ -148,6 +164,7 @@ export const decodeCipher = (input: unknown, allowPartial = false) => {
     return {
       name,
       wrappedKey: key,
+      fullLoginReplacement,
       attachmentIds,
       attachmentUpdates: Object.entries(attachments2 ?? {}).map(
         ([id, record]) => ({

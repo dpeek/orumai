@@ -82,7 +82,10 @@ export const checkAttachments = async ({
 }) => {
   const base = `/api/vault/attachments/${item}`;
   const wire = `/api/ciphers/${item}/attachment`;
-  await button(webVault, itemName).press("Enter");
+  await webVault
+    .locator(".vault-row")
+    .filter({ hasText: itemName })
+    .press("Enter");
   await button(webVault, "Edit").press("Enter");
   await webVault.getByLabel("Choose attachment").setInputFiles(webFile);
   const uploadIndex = first.responses.length;
@@ -191,6 +194,9 @@ export const checkAttachments = async ({
     stockUpload.request().postDataBuffer().includes(stockFile.buffer),
     false,
   );
+  await button(secondClient, /Download.*fixture-from-bitwarden/u).waitFor();
+  // Fetch the committed revision after the attachment reservation.
+  await syncNow(second, secondClient);
   await openItem(secondClient, itemName);
   await button(secondClient, "Edit").click();
   await secondClient
@@ -210,13 +216,18 @@ export const checkAttachments = async ({
     [attachment.id, attachmentId].sort(),
   );
 
-  await button(webVault, "Lock vault").press("Enter");
+  await button(webVault, "Cancel").press("Enter");
+  await button(webVault, "Back").press("Enter");
+  await button(webVault, "Lock vault now").press("Enter");
   const unlockPassword = webVault.getByLabel("Vault master password", {
     exact: true,
   });
   await unlockPassword.fill(password);
   await unlockPassword.press("Enter");
-  await button(webVault, itemName).press("Enter");
+  await webVault
+    .locator(".vault-row")
+    .filter({ hasText: itemName })
+    .press("Enter");
   const fileRow = webVault.locator("li").filter({ hasText: stockFile.name });
   const webDownload = await downloadBytes(app, () =>
     button(fileRow, `Download ${stockFile.name}`).press("Enter"),
@@ -229,6 +240,7 @@ export const checkAttachments = async ({
   );
   assert.deepEqual(Buffer.from(persisted), stockFile.buffer);
   assertZip(await exportStockZip(secondClient, password));
+  await button(webVault, "Back").press("Enter");
   await button(webVault, "Export").press("Enter");
   await webVault.getByLabel("File format").selectOption("zip");
   await webVault.getByLabel("Vault master password").fill(password);
@@ -259,6 +271,9 @@ export const checkAttachmentCleanup = async ({
 }) => {
   await syncNow(second, secondClient);
   await openStockAttachments(secondClient, itemName, openItem);
+  const unlockPassword = webVault.getByLabel("Vault master password", {
+    exact: true,
+  });
   const deletionIndex = second.responses.length;
   await button(secondClient, /Delete.*fixture-from-bitwarden/u).click();
   const dialog = secondClient.getByRole("dialog");
@@ -275,7 +290,7 @@ export const checkAttachmentCleanup = async ({
     [webAttachment],
   );
 
-  await button(webVault, "Lock vault").press("Enter");
+  await button(webVault, "Lock vault now").press("Enter");
   const next = await syncNow(second, secondClient);
   assert.equal(
     next.ciphers.find(({ id }) => id === item)?.attachments.length,
@@ -285,7 +300,7 @@ export const checkAttachmentCleanup = async ({
   await unlockPassword.press("Enter");
   await webVault.getByRole("checkbox", { name: `Select ${itemName}` }).check();
   await button(
-    webVault.getByRole("group", { name: "Selected item actions" }),
+    webVault.getByRole("toolbar", { name: "Selected item actions" }),
     "Delete",
   ).press("Enter");
   await webVault

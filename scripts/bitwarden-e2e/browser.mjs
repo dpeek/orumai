@@ -15,6 +15,7 @@ const {
   origin,
   fixtureEmail,
   seeded,
+  passkeys,
   ownerPassword,
   restartKey,
   masterPassword,
@@ -24,6 +25,7 @@ const {
   release,
 } = JSON.parse(process.env.ONEAPP_BITWARDEN_E2E_BROWSER);
 
+const wireDate = (ms) => new Date(Math.ceil(ms / 1000) * 1000).toISOString();
 const endpoint = (response, path, method = "GET") =>
   new URL(response.url()).pathname === path &&
   response.request().method() === method;
@@ -52,7 +54,7 @@ const openProfile = async () => {
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,
       `--ignore-certificate-errors-spki-list=${certificatePin}`,
-      "--host-resolver-rules=MAP bitwarden.com ~NOTFOUND, MAP login.oneapp.test 127.0.0.1, MAP login.oneapp-vault.test 127.0.0.1",
+      "--host-resolver-rules=MAP login.oneapp.test 127.0.0.1, MAP login.oneapp-vault.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     ],
   });
   profiles.add(context);
@@ -112,10 +114,8 @@ const connectBitwarden = async ({ context, responses, localResponse }) => {
   await popup.goto(popupUrl);
   await popup.bringToFront();
   const email = popup.getByTestId("login-email-input");
-  const skip = popup.locator(
-    "#default-password-manager-prompt_button_skip-for-now",
-  );
-  const introLogin = button(popup.locator("app-intro-carousel"), "Log in");
+  const skip = button(popup, "Skip");
+  const introLogin = button(popup, "Log in");
   const onboardingDeadline = Date.now() + 60_000;
   while (!(await email.isVisible())) {
     if (Date.now() >= onboardingDeadline)
@@ -135,12 +135,28 @@ const connectBitwarden = async ({ context, responses, localResponse }) => {
     endpoint(response, "/api/config"),
   );
   assert.equal(config.status(), 200);
-  await email.fill(fixtureEmail);
+  await button(popup, "bitwarden.com").waitFor({ state: "hidden" });
 
   step = "authorizing Bitwarden with the existing Orumai session";
-  const consentPage = context.waitForEvent("page", { timeout: 15_000 });
-  await popup.getByTestId("login-sso-button").click();
-  const consent = await consentPage;
+  // New extension installs can open an unrelated welcome tab. Only accept
+  // the local consent page and retry if the login form stays open.
+  const sso = popup.getByTestId("login-sso-button");
+  let consent;
+  for (let attempt = 0; attempt < 2 && !consent; attempt++) {
+    await popup.bringToFront();
+    await email.fill(fixtureEmail);
+    await sso.click();
+    const deadline = Date.now() + 12_000;
+    while (!consent && Date.now() < deadline) {
+      consent = context
+        .pages()
+        .find((page) =>
+          page.url().startsWith(origin + "/identity/connect/authorize"),
+        );
+      if (!consent) await popup.waitForTimeout(100);
+    }
+  }
+  if (!consent) throw new Error("The local consent page did not open");
   await button(consent, "Connect vault").waitFor();
   const popoutPage = context.waitForEvent("page", { timeout: 20_000 });
   await button(consent, "Connect vault").click();
@@ -197,6 +213,8 @@ const syncNow = async (profile, client) => {
       profile.responses.indexOf(response) >= index,
   );
   assert.equal(synced.status(), 200);
+  // The response arrives before the extension updates its local repository.
+  await client.getByText("Syncing complete", { exact: true }).first().waitFor();
   return synced.json();
 };
 
@@ -349,7 +367,28 @@ try {
     );
   }
 
-  if (!seeded) {
+  const registerPasskey = async (web) => {
+    step = "registering and exporting a stock Bitwarden passkey";
+    const passkey = await captureFixturePasskey({
+      app,
+      web,
+      source: first,
+      client,
+      password: masterPassword,
+      siteUrl: webLoginUrl,
+      syncNow,
+    });
+    vault.ciphers = passkey.sync.ciphers;
+    return passkey;
+  };
+
+  if (passkeys) {
+    const web = app.locator("orumai-vault-reader");
+    const input = web.getByLabel("Vault master password", { exact: true });
+    await input.fill(masterPassword);
+    await input.press("Enter");
+    transfer = { passkey: await registerPasskey(web) };
+  } else if (!seeded) {
     step = "saving a personal login in the first Bitwarden profile";
     const formUrl = new URL(client.url());
     formUrl.hash = "/add-cipher?type=1";
@@ -395,7 +434,7 @@ try {
     );
   }
 
-  if (!seeded) {
+  if (!seeded && !passkeys) {
     step = "starting an independent second Chrome profile";
     const second = await openProfile();
     context = second.context;
@@ -445,7 +484,10 @@ try {
       "The updated password left Chrome as plaintext.",
     );
     const updateBody = JSON.parse(submittedUpdate);
-    assert.equal(updateBody.lastKnownRevisionDate, original.revisionDate);
+    assert.equal(
+      Date.parse(updateBody.lastKnownRevisionDate),
+      Date.parse(original.revisionDate),
+    );
     assert.equal(updated.id, original.id);
     assert.equal(updated.creationDate, original.creationDate);
     assert.ok(
@@ -470,8 +512,8 @@ try {
       endpoint(response, cipherPath, "PUT"),
     );
     assert.equal(
-      JSON.parse(conflict.request().postData()).lastKnownRevisionDate,
-      original.revisionDate,
+      Date.parse(conflict.request().postDataJSON().lastKnownRevisionDate),
+      Date.parse(original.revisionDate),
     );
     assert.equal(conflict.status(), 409);
     const { message } = await conflict.json();
@@ -518,15 +560,24 @@ try {
       expectedPassword = rotatedPassword,
     ) => {
       await target.bringToFront();
-      await target.reload();
-      await target.waitForFunction(
-        ({ expectedUsername, expectedPassword }) =>
-          document.querySelector('input[name="username"]')?.value ===
-            expectedUsername &&
-          document.querySelector('input[name="password"]')?.value ===
-            expectedPassword,
-        { expectedUsername, expectedPassword },
-      );
+      // The extension may still be applying a just-changed autofill setting.
+      for (let attempt = 1; ; attempt++) {
+        await target.reload();
+        try {
+          await target.waitForFunction(
+            ({ expectedUsername, expectedPassword }) =>
+              document.querySelector('input[name="username"]')?.value ===
+                expectedUsername &&
+              document.querySelector('input[name="password"]')?.value ===
+                expectedPassword,
+            { expectedUsername, expectedPassword },
+            { timeout: 5_000 },
+          );
+          return;
+        } catch (error) {
+          if (error.name !== "TimeoutError" || attempt === 3) throw error;
+        }
+      }
     };
     const assertNoAutofill = async (target) => {
       await target.bringToFront();
@@ -576,8 +627,8 @@ try {
         second.responses.indexOf(response) >= afterDelete,
     );
     assert.equal(
-      JSON.parse(trashedEdit.request().postData()).lastKnownRevisionDate,
-      updated.revisionDate,
+      Date.parse(trashedEdit.request().postDataJSON().lastKnownRevisionDate),
+      Date.parse(updated.revisionDate),
     );
     assert.equal(trashedEdit.status(), 409);
     const rejectedEdit = await trashedEdit.json();
@@ -591,10 +642,14 @@ try {
     await restartWorker(app);
     const afterTrash = await syncNow(second, secondClient);
     const [trashed] = afterTrash.ciphers;
+    assert.equal(
+      wireDate(Date.parse(trashed.deletedDate)),
+      trashed.revisionDate,
+    );
     assert.deepEqual(afterTrash.ciphers, [
       {
         ...updated,
-        deletedDate: trashed.revisionDate,
+        deletedDate: trashed.deletedDate,
         revisionDate: trashed.revisionDate,
         permissions: { delete: false, restore: true },
       },
@@ -686,7 +741,10 @@ try {
     const submittedEdit = noteChanged.request().postData();
     assert.ok(!submittedEdit.includes(revisedNote.split("\n")[1]));
     const editedBody = JSON.parse(submittedEdit);
-    assert.equal(editedBody.lastKnownRevisionDate, createdNote.revisionDate);
+    assert.equal(
+      Date.parse(editedBody.lastKnownRevisionDate),
+      Date.parse(createdNote.revisionDate),
+    );
     const updatedNote = await noteChanged.json();
     assert.equal(updatedNote.id, createdNote.id);
     assert.equal(updatedNote.type, 2);
@@ -729,19 +787,25 @@ try {
       await unlockPassword.press("Enter");
     };
     await unlockWeb("Incorrect test master password");
-    await webVault
-      .getByRole("alert")
-      .filter({ hasText: /check your master password/iu })
-      .waitFor();
+    await webVault.getByText(/check your master password/iu).waitFor();
     assert.equal(
       await unlockPassword.evaluate(
         (input) => input === document.activeElement,
       ),
       true,
     );
-    assert.equal(await button(webVault, itemName).count(), 0);
+    assert.equal(
+      await webVault
+        .locator(".vault-row")
+        .filter({ hasText: itemName })
+        .count(),
+      0,
+    );
     await unlockWeb(masterPassword);
-    await button(webVault, itemName).waitFor();
+    await webVault
+      .locator(".vault-row")
+      .filter({ hasText: itemName })
+      .waitFor();
     const snapshot = await localResponse((response) =>
       endpoint(response, "/api/vault/items"),
     );
@@ -762,15 +826,19 @@ try {
     );
 
     step = "reading the login and Secure Note in Orumai";
-    await button(webVault, noteName).press("Enter");
-    const noteText = webVault
-      .locator("dd")
-      .filter({ hasText: "Revised in profile one." });
+    await webVault
+      .locator(".vault-row")
+      .filter({ hasText: noteName })
+      .press("Enter");
+    const noteText = webVault.getByText("Revised in profile one.");
     await noteText.waitFor();
     assert.equal(await noteText.textContent(), revisedNote);
-    await button(webVault, "Back to items").press("Enter");
+    await button(webVault, "Back").press("Enter");
     assert.equal(await webVault.getByRole("alert").count(), 0);
-    await button(webVault, itemName).press("Enter");
+    await webVault
+      .locator(".vault-row")
+      .filter({ hasText: itemName })
+      .press("Enter");
     await webVault.getByText(itemUsername, { exact: true }).waitFor();
     await webVault.getByText(siteUrl, { exact: true }).waitFor();
     assert.equal(
@@ -781,7 +849,8 @@ try {
     await webVault.getByText(rotatedPassword, { exact: true }).waitFor();
 
     step = "clearing the web vault on lock and navigation";
-    await button(webVault, "Lock vault").press("Enter");
+    await button(webVault, "Back").press("Enter");
+    await button(webVault, "Lock vault now").press("Enter");
     await unlockPassword.waitFor();
     const lockedContent = await webVault.textContent();
     assert.ok(
@@ -802,14 +871,23 @@ try {
       "",
     );
     await unlockWeb(masterPassword);
-    await button(webVault, noteName).press("Enter");
+    await webVault
+      .locator(".vault-row")
+      .filter({ hasText: noteName })
+      .press("Enter");
     await noteText.waitFor();
     await app.getByRole("link", { name: "Links", exact: true }).press("Enter");
     await webVault.waitFor({ state: "detached" });
     await app.getByRole("link", { name: "Vault", exact: true }).press("Enter");
     await unlockPassword.waitFor();
     assert.equal(await noteText.count(), 0);
-    assert.equal(await button(webVault, noteName).count(), 0);
+    assert.equal(
+      await webVault
+        .locator(".vault-row")
+        .filter({ hasText: noteName })
+        .count(),
+      0,
+    );
     console.log(
       "PASS Orumai opened both Bitwarden items locally and cleared decrypted values on lock and navigation.",
     );
@@ -821,7 +899,10 @@ try {
     const itemsPath = "/api/vault/items";
     const isWebSave = (response) => endpoint(response, itemsPath, "POST");
     await unlockWeb(masterPassword);
-    await button(webVault, "New Secure Note").press("Enter");
+    await button(webVault, "Add item").click();
+    await app
+      .getByRole("menuitem", { name: "Secure Note", exact: true })
+      .click();
     await webVault.getByLabel("Title", { exact: true }).fill(webNoteTitle);
     await webVault.getByLabel("Note", { exact: true }).fill(webNoteBody);
     await app.evaluate((path) => {
@@ -848,16 +929,17 @@ try {
     );
     const sealed = JSON.parse(submitted);
     assert.deepEqual(Object.keys(sealed).sort(), [
+      "details",
       "keyId",
       "name",
-      "notes",
+      "type",
       "wrappedKey",
     ]);
-    for (const value of [sealed.name, sealed.notes, sealed.wrappedKey])
+    for (const value of [sealed.name, sealed.details.notes, sealed.wrappedKey])
       assert.match(value, /^2\./u);
     await webVault
       .getByRole("alert")
-      .getByText("Could not save your note. Try again.")
+      .filter({ hasText: "Could not save your note. Try again." })
       .waitFor({ timeout: 10_000 });
     assert.equal(
       await webVault.getByLabel("Note", { exact: true }).inputValue(),
@@ -875,7 +957,9 @@ try {
       .getByRole("heading", { name: webNoteTitle, exact: true })
       .waitFor({ timeout: 10_000 });
     assert.equal(
-      await webVault.locator("dd").textContent({ timeout: 10_000 }),
+      await webVault
+        .getByText(webNoteBody, { exact: true })
+        .textContent({ timeout: 10_000 }),
       webNoteBody,
     );
 
@@ -891,7 +975,7 @@ try {
     assert.equal(syncedWebNote.type, 2);
     assert.deepEqual(syncedWebNote.secureNote, { type: 0 });
     assert.equal(syncedWebNote.name, sealed.name);
-    assert.equal(syncedWebNote.notes, sealed.notes);
+    assert.equal(syncedWebNote.notes, sealed.details.notes);
     assert.equal(syncedWebNote.key, sealed.wrappedKey);
     vault.ciphers = afterWebSave.ciphers;
     await context.setOffline(true);
@@ -928,13 +1012,14 @@ try {
     );
     const editedFields = JSON.parse(submittedWebEdit);
     assert.deepEqual(Object.keys(editedFields).sort(), [
+      "details",
       "expectedRevision",
       "keyId",
       "name",
-      "notes",
+      "type",
     ]);
     assert.match(editedFields.name, /^2\./u);
-    assert.match(editedFields.notes, /^2\./u);
+    assert.match(editedFields.details.notes, /^2\./u);
     assert.equal(editedFields.expectedRevision, savedWebNote.revision);
     const editedWebNote = await savedWebEdit.json();
     assert.equal(editedWebNote.id, savedWebNote.id);
@@ -943,7 +1028,10 @@ try {
     await webVault
       .getByRole("heading", { name: editedWebTitle, exact: true })
       .waitFor({ timeout: 10_000 });
-    assert.equal(await webVault.locator("dd").textContent(), editedWebBody);
+    assert.equal(
+      await webVault.getByText(editedWebBody, { exact: true }).textContent(),
+      editedWebBody,
+    );
 
     step = "syncing the Orumai edit into Bitwarden";
     const afterWebEdit = await syncNow(second, secondClient);
@@ -953,8 +1041,8 @@ try {
     assert.deepEqual(syncedWebEdit, {
       ...syncedWebNote,
       name: editedFields.name,
-      notes: editedFields.notes,
-      revisionDate: new Date(editedWebNote.revision).toISOString(),
+      notes: editedFields.details.notes,
+      revisionDate: wireDate(editedWebNote.revision),
     });
     await context.setOffline(true);
     await openItem(secondClient, editedWebTitle);
@@ -1021,8 +1109,9 @@ try {
     const webLoginTitle = "Personal login created in Orumai";
     const webLoginUsername = "oneapp-login-test@example.net";
     const webLoginPassword = "Synthetic-Orumai-Login-Password!37";
-    await button(webVault, "Back to items").press("Enter");
-    await button(webVault, "New Login").press("Enter");
+    await button(webVault, "Back").press("Enter");
+    await button(webVault, "Add item").click();
+    await app.getByRole("menuitem", { name: "Login", exact: true }).click();
     await webVault.getByLabel("Title", { exact: true }).fill(webLoginTitle);
     await webVault
       .getByLabel("Username", { exact: true })
@@ -1052,24 +1141,25 @@ try {
     const encryptedLogin = JSON.parse(submittedLogin);
     assert.equal(encryptedLogin.type, 1);
     assert.deepEqual(Object.keys(encryptedLogin).sort(), [
+      "details",
       "keyId",
       "name",
-      "password",
       "type",
-      "username",
-      "website",
       "wrappedKey",
     ]);
-    assert.deepEqual(Object.keys(encryptedLogin.website).sort(), [
+    const credentials = encryptedLogin.details.credentials;
+    const [website] = credentials.uris;
+    assert.deepEqual(Object.keys(website).sort(), [
+      "match",
       "uri",
       "uriChecksum",
     ]);
     for (const value of [
       encryptedLogin.name,
-      encryptedLogin.username,
-      encryptedLogin.password,
-      encryptedLogin.website.uri,
-      encryptedLogin.website.uriChecksum,
+      credentials.username,
+      credentials.password,
+      website.uri,
+      website.uriChecksum,
       encryptedLogin.wrappedKey,
     ]) {
       assert.match(value, /^2\./u);
@@ -1106,11 +1196,9 @@ try {
     assert.equal(syncedWebLogin.type, 1);
     assert.equal(syncedWebLogin.name, encryptedLogin.name);
     assert.equal(syncedWebLogin.key, encryptedLogin.wrappedKey);
-    assert.equal(syncedWebLogin.login.username, encryptedLogin.username);
-    assert.equal(syncedWebLogin.login.password, encryptedLogin.password);
-    assert.deepEqual(syncedWebLogin.login.uris, [
-      { ...encryptedLogin.website, match: 1 },
-    ]);
+    assert.equal(syncedWebLogin.login.username, credentials.username);
+    assert.equal(syncedWebLogin.login.password, credentials.password);
+    assert.deepEqual(syncedWebLogin.login.uris, [{ ...website, match: 1 }]);
     vault.ciphers = afterWebLogin.ciphers;
     const webLoginSite = await context.newPage();
     await webLoginSite.goto(webLoginUrl);
@@ -1154,10 +1242,10 @@ try {
     const loginEdit = JSON.parse(loginEditRequest);
     assert.equal(loginEdit.expectedRevision, savedLogin.revision);
     assert.equal(loginEdit.name, encryptedLogin.name);
-    assert.equal(loginEdit.username, encryptedLogin.username);
-    assert.ok(loginEdit.password !== encryptedLogin.password);
-    assert.match(loginEdit.password, /^2\./u);
-    assert.equal(loginEdit.website, undefined);
+    assert.equal(loginEdit.details.credentials.username, credentials.username);
+    assert.ok(loginEdit.details.credentials.password !== credentials.password);
+    assert.match(loginEdit.details.credentials.password, /^2\./u);
+    assert.deepEqual(loginEdit.details.credentials.uris, credentials.uris);
     const editedLogin = await loginEditResponse.json();
     assert.equal(editedLogin.id, savedLogin.id);
     assert.equal(editedLogin.wrappedKey, savedLogin.wrappedKey);
@@ -1179,15 +1267,15 @@ try {
     );
     assert.deepEqual(rotatedLogin, {
       ...syncedWebLogin,
-      revisionDate: new Date(editedLogin.revision).toISOString(),
+      revisionDate: wireDate(editedLogin.revision),
       login: {
         ...syncedWebLogin.login,
-        password: loginEdit.password,
+        password: loginEdit.details.credentials.password,
         passwordRevisionDate: rotatedLogin.login.passwordRevisionDate,
       },
       passwordHistory: [
         {
-          password: encryptedLogin.password,
+          password: credentials.password,
           lastUsedDate: rotatedLogin.login.passwordRevisionDate,
         },
       ],
@@ -1253,10 +1341,12 @@ try {
       endpoint(response, `${lifecyclePath}/trash`, "PUT"),
     );
     assert.equal(movedToTrash.status(), 200);
-    assert.deepEqual(JSON.parse(movedToTrash.request().postData()), {
-      keyId: encryptedLogin.keyId,
-      expectedRevision: Date.parse(latestLogin.revisionDate),
-    });
+    const trashRequest = movedToTrash.request().postDataJSON();
+    assert.equal(trashRequest.keyId, encryptedLogin.keyId);
+    assert.equal(
+      wireDate(trashRequest.expectedRevision),
+      latestLogin.revisionDate,
+    );
     const trashedWebLogin = await movedToTrash.json();
     assert.equal(trashedWebLogin.id, savedLogin.id);
     assert.ok(trashedWebLogin.revision > Date.parse(latestLogin.revisionDate));
@@ -1264,7 +1354,13 @@ try {
       .getByRole("status")
       .filter({ hasText: "Moved to Trash." })
       .waitFor();
-    assert.equal(await button(webVault, webLoginTitle).count(), 0);
+    assert.equal(
+      await webVault
+        .locator(".vault-row")
+        .filter({ hasText: webLoginTitle })
+        .count(),
+      0,
+    );
 
     step = "loading Trash after the Worker restarts";
     await restartWorker(app, vault.ciphers.length);
@@ -1272,9 +1368,9 @@ try {
     await unlockWeb(masterPassword);
     await button(webVault, "Trash").press("Enter");
     await webVault
-      .getByRole("heading", { name: "Trash", exact: true })
-      .waitFor();
-    await button(webVault, webLoginTitle).press("Enter");
+      .locator(".vault-row")
+      .filter({ hasText: webLoginTitle })
+      .press("Enter");
     await button(webVault, "Restore").waitFor();
     assert.equal(await editWebLogin.count(), 0);
 
@@ -1288,7 +1384,7 @@ try {
           ? {
               ...item,
               deletedDate: trashDate,
-              revisionDate: trashDate,
+              revisionDate: wireDate(trashedWebLogin.revision),
               permissions: { delete: false, restore: true },
             }
           : item,
@@ -1322,15 +1418,24 @@ try {
       .getByRole("status")
       .filter({ hasText: "Restored to your vault." })
       .waitFor();
-    assert.equal(await button(webVault, webLoginTitle).count(), 0);
-    await button(webVault, "Back to items").press("Enter");
-    await button(webVault, webLoginTitle).waitFor();
+    assert.equal(
+      await webVault
+        .locator(".vault-row")
+        .filter({ hasText: webLoginTitle })
+        .count(),
+      0,
+    );
+    await button(webVault, "All items").press("Enter");
+    await webVault
+      .locator(".vault-row")
+      .filter({ hasText: webLoginTitle })
+      .waitFor();
     const afterWebRestore = await syncNow(second, secondClient);
     vault.ciphers = vault.ciphers.map((item) =>
       item.id === savedLogin.id
         ? {
             ...item,
-            revisionDate: new Date(restoredWebLogin.revision).toISOString(),
+            revisionDate: wireDate(restoredWebLogin.revision),
           }
         : item,
     );
@@ -1383,17 +1488,7 @@ try {
       openItem,
       syncNow,
     });
-    step = "registering and exporting a stock Bitwarden passkey";
-    transfer.passkey = await captureFixturePasskey({
-      app,
-      web: webVault,
-      source: first,
-      client,
-      password: masterPassword,
-      siteUrl: webLoginUrl,
-      syncNow,
-    });
-    vault.ciphers = transfer.passkey.sync.ciphers;
+    transfer.passkey = await registerPasskey(webVault);
 
     step = "revoking the second Bitwarden profile in Orumai Settings";
     const devicesPath = "/api/bitwarden/devices";
@@ -1472,59 +1567,61 @@ try {
     "PASS Local workerd restarted with the same vault, item count, and device session in D1.",
   );
 
-  step = "refreshing the access token via Sync now";
-  const currentGrant = await latestGrant(first, token);
-  const beforeRefresh = responses.length;
-  const { exp } = claims(currentGrant);
-  const refreshDelay = Math.max(0, (exp - 298) * 1000 - Date.now());
-  await new Promise((resolve) => setTimeout(resolve, refreshDelay));
-  const settings = new URL(client.url());
-  settings.hash = "/vault-settings";
-  await client.goto(settings.href);
-  await client.getByRole("button", { name: /^Sync now/u }).click();
-  const refreshed = await localResponse(
-    (response) =>
-      isRefresh(response) && responses.indexOf(response) >= beforeRefresh,
-  );
-  assert.equal(refreshed.status(), 200);
-  const renewal = await refreshed.json();
-  assert.notEqual(renewal.access_token, currentGrant.access_token);
-  assert.notEqual(renewal.refresh_token, currentGrant.refresh_token);
+  if (!passkeys) {
+    step = "refreshing the access token via Sync now";
+    const currentGrant = await latestGrant(first, token);
+    const beforeRefresh = responses.length;
+    const { exp } = claims(currentGrant);
+    const refreshDelay = Math.max(0, (exp - 298) * 1000 - Date.now());
+    await new Promise((resolve) => setTimeout(resolve, refreshDelay));
+    const settings = new URL(client.url());
+    settings.hash = "/vault-settings";
+    await client.goto(settings.href);
+    await client.getByRole("button", { name: /^Sync now/u }).click();
+    const refreshed = await localResponse(
+      (response) =>
+        isRefresh(response) && responses.indexOf(response) >= beforeRefresh,
+    );
+    assert.equal(refreshed.status(), 200);
+    const renewal = await refreshed.json();
+    assert.notEqual(renewal.access_token, currentGrant.access_token);
+    assert.notEqual(renewal.refresh_token, currentGrant.refresh_token);
 
-  // Reproduce the duplicate grant seen when two extension contexts refresh together.
-  const retried = await client.evaluate(
-    async ({ origin, body }) => {
-      const response = await fetch(`${origin}/identity/connect/token`, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body,
-      });
-      return { status: response.status, payload: await response.json() };
-    },
-    { origin, body: refreshed.request().postData() },
-  );
-  assert.equal(retried.status, 200);
-  assert.ok(
-    retried.payload.access_token === renewal.access_token &&
-      retried.payload.refresh_token === renewal.refresh_token,
-    "A duplicate refresh issued different successor tokens.",
-  );
+    // Reproduce the duplicate grant seen when two extension contexts refresh together.
+    const retried = await client.evaluate(
+      async ({ origin, body }) => {
+        const response = await fetch(`${origin}/identity/connect/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body,
+        });
+        return { status: response.status, payload: await response.json() };
+      },
+      { origin, body: refreshed.request().postData() },
+    );
+    assert.equal(retried.status, 200);
+    assert.ok(
+      retried.payload.access_token === renewal.access_token &&
+        retried.payload.refresh_token === renewal.refresh_token,
+      "A duplicate refresh issued different successor tokens.",
+    );
 
-  const resync = await localResponse(
-    (response) =>
-      endpoint(response, "/api/sync") &&
-      response.ok() &&
-      responses.indexOf(response) > responses.indexOf(refreshed),
-  );
-  assert.ok(
-    (await resync.request().headerValue("authorization")) ===
-      `Bearer ${renewal.access_token}`,
-    "Sync did not use the newly issued access token.",
-  );
-  assert.deepEqual((await resync.json()).ciphers, vault.ciphers);
-  console.log(
-    "PASS Bitwarden rotated both tokens and synced again with the refreshed access token.",
-  );
+    const resync = await localResponse(
+      (response) =>
+        endpoint(response, "/api/sync") &&
+        response.ok() &&
+        responses.indexOf(response) > responses.indexOf(refreshed),
+    );
+    assert.ok(
+      (await resync.request().headerValue("authorization")) ===
+        `Bearer ${renewal.access_token}`,
+      "Sync did not use the newly issued access token.",
+    );
+    assert.deepEqual((await resync.json()).ciphers, vault.ciphers);
+    console.log(
+      "PASS Bitwarden rotated both tokens and synced again with the refreshed access token.",
+    );
+  }
   if (transfer) {
     step = "reimporting both clients' exports into a new D1 vault";
     const status = await app.evaluate(
@@ -1569,12 +1666,13 @@ try {
   }
 } catch (error) {
   console.error(`Bitwarden browser check failed while ${step}.`);
-  for (const page of context?.pages() ?? []) {
-    const url = new URL(page.url());
-    if (url.protocol === "chrome-extension:")
-      console.error("Extension route", url.hash.split("?")[0]);
-  }
-  throw error;
+  // Playwright reports input values and assertion diffs can contain whole ciphers.
+  // Print only locations in this harness, even when a synthetic fixture fails.
+  const location = error.stack?.match(
+    /(?:browser|transfers|attachments)\.mjs:\d+:\d+/u,
+  );
+  if (location) console.error(location[0]);
+  process.exitCode = 1;
 } finally {
   await Promise.all(Array.from(profiles, (profile) => profile.close()));
 }

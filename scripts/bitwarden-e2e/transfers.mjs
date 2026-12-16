@@ -176,12 +176,18 @@ export const checkTransfers = async ({
     3,
   );
 
-  await button(web, "Lock vault").press("Enter");
+  await button(web, "Lock vault now").press("Enter");
   await unlockWeb(web, password);
-  await button(web, "Imported fixture note").press("Enter");
+  await web
+    .locator(".vault-row")
+    .filter({ hasText: "Imported fixture note" })
+    .press("Enter");
   await web.getByText("Synthetic imported note.", { exact: true }).waitFor();
-  await web.getByText(folderName, { exact: true }).waitFor();
-  await button(web, "Back to items").press("Enter");
+  await web
+    .locator(".vault-item-sections")
+    .getByText(folderName, { exact: true })
+    .waitFor();
+  await button(web, "Back").press("Enter");
 
   await openItem(secondClient, "Imported fixture card");
   await button(secondClient, "Edit").click();
@@ -192,7 +198,15 @@ export const checkTransfers = async ({
   const archivedNote = "Imported fixture note";
   await openItem(secondClient, archivedNote);
   await button(secondClient, "Archive").click();
+  const beforeArchive = second.responses.length;
   await button(secondClient.getByRole("dialog"), "Archive").click();
+  const archive = await second.localResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname.startsWith("/api/ciphers/") &&
+      second.responses.indexOf(response) >= beforeArchive,
+  );
+  assert.ok(archive.ok());
   const archived = await syncNow(first, client);
   assert.ok(
     archived.ciphers.some(
@@ -200,17 +214,17 @@ export const checkTransfers = async ({
     ),
   );
 
-  await button(web, "Lock vault").press("Enter");
+  await button(web, "Lock vault now").press("Enter");
   await unlockWeb(web, password);
   await button(web, "Archive").press("Enter");
-  await button(web, archivedNote).waitFor();
+  await web.locator(".vault-row").filter({ hasText: archivedNote }).waitFor();
   const selectionActions = web.getByRole("toolbar", {
     name: "Selected item actions",
   });
   await web.getByRole("checkbox", { name: `Select ${archivedNote}` }).check();
   await button(selectionActions, "Unarchive").press("Enter");
   await web.getByRole("status").filter({ hasText: "Items updated." }).waitFor();
-  await button(web, "Back to items").press("Enter");
+  await button(web, "All items").press("Enter");
 
   const titles = ["Imported fixture login", "Edited fixture card"];
   for (const title of titles)
@@ -243,12 +257,14 @@ export const checkTransfers = async ({
       restored.ciphers.find(({ id }) => id === item.id)?.folderId,
       null,
     );
-  await button(web, "Back to items").press("Enter");
+  await button(web, "All items").press("Enter");
 
   // The release-gated types are exercised as encrypted wire
   // fixtures by the Worker test. Create one through the real web form too.
-  await button(web, "Other item types").press("Enter");
-  await button(web, "Driver’s License").press("Enter");
+  await button(web, "Add item").click();
+  await app
+    .getByRole("menuitem", { name: "Driver’s License", exact: true })
+    .click();
   await web
     .getByLabel("Title", { exact: true })
     .fill("Fixture driver’s license");
@@ -257,7 +273,7 @@ export const checkTransfers = async ({
   await web
     .getByRole("heading", { name: "Fixture driver’s license" })
     .waitFor();
-  await button(web, "Back to items").press("Enter");
+  await button(web, "Back").press("Enter");
   const withLicense = await syncNow(second, secondClient);
   assert.ok(
     withLicense.ciphers.some(
@@ -356,6 +372,7 @@ export const restoreIntoFreshVault = async ({
     .fill(password);
   await button(app, "Create vault").click();
   await unlockWeb(web, password);
+  if (!plain) return;
   await importWeb(web, toRestore, protectedPassword);
   const restored = JSON.parse(await webExport(app, web, password, "json"));
   assert.ok(
@@ -365,7 +382,13 @@ export const restoreIntoFreshVault = async ({
   const oldIds = new Set(plain.items.map(({ id }) => id));
   assert.ok(restored.items.every(({ id }) => !oldIds.has(id)));
   await importWeb(web, stockProtected, protectedPassword);
-  assert.equal(await button(web, "Imported fixture login").count(), 2);
+  assert.equal(
+    await web
+      .locator(".vault-row")
+      .filter({ hasText: "Imported fixture login" })
+      .count(),
+    2,
+  );
   console.log(
     "PASS A fresh vault recovered all supported Orumai export fields and accepted Bitwarden’s password-protected export.",
   );
@@ -398,12 +421,13 @@ export const captureFixturePasskey = async ({
   syncNow,
 }) => {
   await app.bringToFront();
-  await button(web, "New Login").press("Enter");
+  await button(web, "Add item").click();
+  await app.getByRole("menuitem", { name: "Login", exact: true }).click();
   await web.getByLabel("Title", { exact: true }).fill(passkeyName);
   await web.getByLabel("Username", { exact: true }).fill(fixtureUser);
   await web.getByLabel("Website", { exact: true }).fill(siteUrl);
   await button(web, "Save").press("Enter");
-  await button(web, "Back to items").press("Enter");
+  await button(web, "Back").press("Enter");
   await syncNow(source, client);
 
   const site = await source.context.newPage();
@@ -411,7 +435,7 @@ export const captureFixturePasskey = async ({
   await site.bringToFront();
   const challenge = randomBytes(32).toString("base64url");
   const userHandle = randomBytes(32).toString("base64url");
-  const [{ publicKey, rawId }] = await Promise.all([
+  const [{ publicKey, rawId, verified }] = await Promise.all([
     site.evaluate(
       async ({ challenge, userHandle, fixtureUser, relyingPartyName }) => {
         const credential = await navigator.credentials.create({
@@ -426,13 +450,16 @@ export const captureFixturePasskey = async ({
             pubKeyCredParams: [{ type: "public-key", alg: -7 }],
             authenticatorSelection: {
               residentKey: "required",
-              userVerification: "discouraged",
+              userVerification: "required",
             },
             attestation: "none",
             timeout: 30_000,
           }),
         });
         return {
+          verified: Boolean(
+            new Uint8Array(credential.response.getAuthenticatorData())[32] & 4,
+          ),
           publicKey: credential.toJSON().response.publicKey,
           rawId: credential.id,
         };
@@ -442,6 +469,7 @@ export const captureFixturePasskey = async ({
     selectPasskey(site),
   ]);
   await site.close();
+  assert.ok(verified, "Registration did not verify the user");
   const sync = await syncNow(source, client);
   await client.bringToFront();
   const exported = JSON.parse(await stockExport(client, password, "json"));
@@ -450,11 +478,16 @@ export const captureFixturePasskey = async ({
   assert.equal(passkey.rpId, new URL(siteUrl).hostname);
   assert.equal(passkey.userHandle, userHandle);
   assert.equal(passkey.counter, "0");
-  assert.ok(
-    sync.ciphers.some(({ login }) =>
-      login?.fido2Credentials?.[0]?.keyValue.startsWith("2."),
-    ),
-  );
+  const stored = sync.ciphers.find(({ id }) => id === item.id)?.login
+    .fido2Credentials[0];
+  assert.ok(stored, "Sync did not return the registered passkey");
+  for (const [field, value] of Object.entries(passkey)) {
+    if (field !== "creationDate" && value != null)
+      assert.ok(
+        stored[field]?.startsWith("2."),
+        "A passkey field was not encrypted on sync",
+      );
+  }
   // Exercise legacy nonzero counters with the same registered signing key.
   passkey.counter = "1";
   console.log(
@@ -482,13 +515,16 @@ export const importFixturePasskey = async ({
   await app.bringToFront();
   const web = app.locator("orumai-vault-reader");
   await importWeb(web, fixture.contents);
-  await button(web, passkeyName).press("Enter");
+  await web
+    .locator(".vault-row")
+    .filter({ hasText: passkeyName })
+    .press("Enter");
   await web.getByText("Saved in this login", { exact: true }).waitFor();
   await button(web, "Edit").press("Enter");
   await web.getByLabel("Username", { exact: true }).fill("edited@example.net");
   await button(web, "Save").press("Enter");
   await web.getByText("edited@example.net", { exact: true }).waitFor();
-  await button(web, "Back to items").press("Enter");
+  await button(web, "Back").press("Enter");
   const imported = (await syncNow(profile, client)).ciphers.find(
     ({ login }) => login?.fido2Credentials?.length,
   );
@@ -551,8 +587,19 @@ export const importFixturePasskey = async ({
     .fido2Credentials;
   const [original] = JSON.parse(fixture.contents).items[0].login
     .fido2Credentials;
+  // The SDK serializes UTC differently on export and on edit.
+  const normalize = (passkey) => ({
+    ...passkey,
+    creationDate: passkey.creationDate
+      .replace(/\+00:00$/u, "Z")
+      .replace(/(\.\d*?)0+Z$/u, "$1Z")
+      .replace(".Z", "Z"),
+  });
   assert.ok(
-    isDeepStrictEqual(saved, { ...original, counter: "2" }),
+    isDeepStrictEqual(normalize(saved), {
+      ...normalize(original),
+      counter: "2",
+    }),
     "The re-exported passkey changed beyond the signature counter",
   );
   console.log(
@@ -567,7 +614,10 @@ export const importFixturePasskey = async ({
   const removed = (await syncNow(profile, client)).ciphers.find(
     ({ id }) => id === imported.id,
   );
-  assert.deepEqual(removed.login.fido2Credentials, []);
+  assert.ok(
+    removed.login.fido2Credentials.length === 0,
+    "The passkey was not removed",
+  );
   console.log(
     "PASS Removing the passkey in Bitwarden kept the login and cleared the passkey on sync.",
   );
