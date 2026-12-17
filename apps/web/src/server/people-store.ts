@@ -180,15 +180,55 @@ export const readContact = async (
   db: PeopleDb,
   accountId: string,
   id: string,
+  scope?: ContactWriteScope,
 ) => {
   const row = await db
     .prepare(
-      `SELECT ${fieldsWithAddresses} FROM people p WHERE ${inDirectory("?")} AND p.id = ?`,
+      `SELECT ${fieldsWithAddresses} FROM people p
+       WHERE ${inDirectory("?")} AND p.id = ?
+         ${contactWriteGuard(scope, "p.id")}`,
     )
-    .bind(accountId, id)
+    .bind(accountId, id, ...(scope?.bindings ?? []))
     .first<PersonWithEmails>();
   return row ? describe(row) : null;
 };
+
+export const scopedContactStatement = (
+  db: PeopleDb,
+  withScope: string,
+  accountId: string,
+  bindings: readonly unknown[],
+) =>
+  db
+    .prepare(
+      `${withScope} SELECT ${fieldsWithAddresses}
+     FROM selected w JOIN workspace_contact_sources c ON c.workspace_id = w.id
+     JOIN source s ON s.id = c.id AND s.kind = 'contact'
+     JOIN people p ON p.id = c.id AND p.revision = c.revision
+     WHERE c.account_id = ? AND p.directory_owner_id = c.account_id
+       AND p.account_id IS NULL`,
+    )
+    .bind(...bindings, accountId);
+
+export const scopedContactFrom = (row: unknown) =>
+  row ? describe(row as PersonWithEmails) : undefined;
+
+// This query runs inside the domain write transaction, including after photo
+// preparation, so a revoked grant cannot race the revision-checked write.
+export type ContactWriteScope = {
+  sql: string;
+  bindings: readonly unknown[];
+};
+const contactWriteGuard = (
+  scope: ContactWriteScope | undefined,
+  id?: string,
+) =>
+  scope
+    ? `AND EXISTS (
+       SELECT 1 FROM (${scope.sql}) grant
+       ${id ? `JOIN workspace_contact_sources c ON c.workspace_id = grant.id AND c.id = ${id}` : ""}
+     )`
+    : "";
 
 export const readMailProfile = async (
   db: PeopleDb,
@@ -385,6 +425,7 @@ export const writeProfileWithVersion = async (
   noise?: { mailboxId: string; on: string[]; off: string[] },
   avatarStyle: CompanyAvatarStyle | null = null,
   mailProfile = false,
+  contactScope?: ContactWriteScope,
 ) => {
   const revision = crypto.randomUUID();
   const scope = (account: string) =>
@@ -395,7 +436,8 @@ export const writeProfileWithVersion = async (
       ? db
           .prepare(
             `UPDATE people AS p SET name = ?, photo = ?, revision = ?, kind = ?, avatar_style = ?
-             WHERE id = ? AND revision = ? AND ${scope("?")} RETURNING id`,
+             WHERE id = ? AND revision = ? AND ${scope("?")}
+             ${contactWriteGuard(contactScope, "p.id")} RETURNING id`,
           )
           .bind(
             name,
@@ -406,6 +448,7 @@ export const writeProfileWithVersion = async (
             id,
             currentRevision,
             accountId,
+            ...(contactScope?.bindings ?? []),
           )
       : db
           .prepare(
@@ -491,6 +534,7 @@ export const deleteContact = async (
   id: string,
   revision: string,
   now = Date.now(),
+  scope?: ContactWriteScope,
 ) => {
   // Store the snapshot before the cascading delete releases addresses and domains.
   const [, , deleted, clock] = await db.batch<{
@@ -508,6 +552,7 @@ export const deleteContact = async (
            (SELECT json_group_array(domain ORDER BY position) FROM company_domains WHERE company_id = p.id),
            ?4, ?5
          FROM people p WHERE p.id = ?1 AND p.revision = ?2 AND ${inDirectory("?5")}
+         ${contactWriteGuard(scope, "p.id")}
          ON CONFLICT(id) DO NOTHING`,
       )
       .bind(
@@ -516,18 +561,21 @@ export const deleteContact = async (
         crypto.randomUUID(),
         now + contactUndoLifetime,
         accountId,
+        ...(scope?.bindings ?? []),
       ),
     db
       .prepare(
         `DELETE FROM people AS p WHERE id = ?1 AND revision = ?2 AND ${inDirectory("?3")}
+           ${contactWriteGuard(scope)}
            AND EXISTS (SELECT 1 FROM contact_deletions WHERE id = ?1 AND revision = ?2 AND directory_owner_id = ?3)`,
       )
-      .bind(id, revision, accountId),
+      .bind(id, revision, accountId, ...(scope?.bindings ?? [])),
     db
       .prepare(
-        "SELECT receipt FROM contact_deletions WHERE id = ? AND revision = ? AND directory_owner_id = ? AND expires_at > ?",
+        `SELECT receipt FROM contact_deletions WHERE id = ? AND revision = ? AND directory_owner_id = ? AND expires_at > ?
+         ${contactWriteGuard(scope)}`,
       )
-      .bind(id, revision, accountId, now),
+      .bind(id, revision, accountId, now, ...(scope?.bindings ?? [])),
     contactVersion(db, accountId, id),
   ]);
   const receipt = deleted?.results[0]?.receipt;
@@ -537,10 +585,7 @@ export const deleteContact = async (
       receipt,
       version: clock?.results[0]?.version ?? null,
     } as const;
-  const current = await db
-    .prepare(`SELECT 1 FROM people p WHERE id = ? AND ${inDirectory("?")}`)
-    .bind(id, accountId)
-    .first();
+  const current = await readContact(db, accountId, id, scope);
   return { status: current ? "stale" : "missing" } as const;
 };
 
@@ -549,6 +594,7 @@ export const restoreContactWithVersion = async (
   accountId: string,
   receipt: string,
   now = Date.now(),
+  scope?: ContactWriteScope,
 ) => {
   const revision = crypto.randomUUID();
   const restored = `d.receipt = ?1 AND d.directory_owner_id = ?3 AND EXISTS (
@@ -560,9 +606,10 @@ export const restoreContactWithVersion = async (
       .prepare(
         `INSERT INTO people (id, name, kind, photo, avatar_style, revision, directory_owner_id)
          SELECT id, name, kind, photo, avatar_style, ?2, directory_owner_id FROM contact_deletions
-         WHERE receipt = ?1 AND directory_owner_id = ?3 AND expires_at > ?4`,
+         WHERE receipt = ?1 AND directory_owner_id = ?3 AND expires_at > ?4
+         ${contactWriteGuard(scope)}`,
       )
-      .bind(receipt, revision, accountId, now),
+      .bind(receipt, revision, accountId, now, ...(scope?.bindings ?? [])),
     db
       .prepare(
         `INSERT INTO person_addresses (email, person_id, owner_account_id)

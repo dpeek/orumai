@@ -1455,7 +1455,7 @@ nav > ul + .workspace-sidebar-groups {
   min-block-size: 100%;
 }
 
-.people-detail {
+.people-workspace .contact-detail {
   padding-inline: 0;
 }
 

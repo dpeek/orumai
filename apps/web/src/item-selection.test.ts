@@ -159,6 +159,75 @@ it("allows a verified direct load to resolve before the initial replica", () => 
   ).toBeNull();
 });
 
+it("requires a contact detail from the selected workspace and grant", () => {
+  const model = state("contact");
+  expect(embeddedDetailFor(model)).toBeNull();
+  const detail = {
+    item: {
+      ...item,
+      kind: "contact" as const,
+      title: "Company",
+      timestamp: 1,
+      workspaceName: "Personal",
+    },
+    initial: true,
+    canEdit: true,
+    contact: {
+      id,
+      revision: crypto.randomUUID(),
+      kind: "company" as const,
+      name: "Company",
+      self: false,
+      photo: null,
+      addresses: [],
+      managedAddresses: [],
+    },
+    description: null,
+    url: null,
+    related: [],
+    dependsOn: [],
+    blocks: [],
+  };
+  const opened = { ...model, workspaceItem: { source, detail } };
+  const selected = embeddedDetailFor(opened);
+  expect(selected).toEqual({ id, kind: "contact", source });
+  expect(
+    embeddedDetailFor({
+      ...opened,
+      searchSelection: null,
+      scopedItem: item,
+      search: { ...model.search, initialIndex: null },
+    }),
+  ).toEqual(selected);
+  expect(
+    embeddedDetailFor({
+      ...opened,
+      embeddedDetail: selected,
+      searchSelection: { id, workspaceId: shared.workspaceId },
+    }),
+  ).toBeNull();
+  expect(
+    embeddedDetailFor({
+      ...opened,
+      embeddedDetail: selected,
+      search: {
+        ...model.search,
+        initialIndex: null,
+        sources: [{ ...source, accessRevision: "b".repeat(32) }],
+      },
+    }),
+  ).toBeNull();
+  expect(
+    embeddedDetailFor({
+      ...opened,
+      workspaceItem: {
+        source,
+        detail: { ...detail, contact: { ...detail.contact, self: true } },
+      },
+    }),
+  ).toBeNull();
+});
+
 it("uses Home's task and document selections without taking ownership of mail", () => {
   const model = { ...state(), searchSelection: null };
   expect(

@@ -14,10 +14,9 @@ import {
   spinner,
   trashIconPaths,
 } from "@orumai/ui";
-import { Effect } from "effect";
 import { Submodel } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
-import * as Mount from "foldkit/mount";
+import { itemDetail } from "./item-detail.ts";
 import {
   contactsListPath,
   contactPath,
@@ -76,16 +75,6 @@ const directoryNavigation = (
     },
     h,
   );
-
-const FocusDetail = Mount.define("FocusPersonDetail", {
-  messages: [Message.Mounted],
-  execute: ({ element }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLElement)
-        element.focus({ preventScroll: true });
-      return Message.Mounted();
-    }),
-});
 
 const loadFeedback = (
   directory: Directory,
@@ -300,7 +289,9 @@ const detailView = (
   directory: Directory,
   feedback: readonly Html[],
   isOwner: boolean,
+  split: boolean,
   h: HtmlBuilder<DirectoryMessage>,
+  navigation?: () => readonly Html[],
 ) => {
   const { records, editRequest, editError } = directory;
   const edit = directory.edit?.id === selected ? directory.edit : null;
@@ -322,7 +313,7 @@ const detailView = (
                 size: "lg",
                 imageMounted: Message.Mounted(),
               }),
-              isWorkspaceSplit(directory.layout)
+              split
                 ? h.empty
                 : h.div(
                     [h.Class("people-detail-actions")],
@@ -343,17 +334,31 @@ const detailView = (
     : records && !directory.listRequest && !directory.listFailed
       ? [h.p([], ["Contact not found."])]
       : [];
-  return h.article(
-    [
-      h.Key(selected),
-      h.Class("workspace-detail people-detail"),
-      h.AriaLabel("Contact details"),
-      h.Tabindex(-1),
-      ...(edit ? [] : [h.OnMount(FocusDetail())]),
-    ],
-    [h.div([h.Class("people-detail-content")], [...feedback, ...content])],
+  return itemDetail(
+    {
+      id: selected,
+      kind: "contact",
+      header:
+        navigation &&
+        screenHeader({ pane: "detail", navigation: navigation() }, h),
+      body: {
+        sections: [
+          h.div([h.Class("people-detail-content")], [...feedback, ...content]),
+        ],
+        related: null,
+      },
+    },
+    h,
   );
 };
+
+export const scopedDetail = Submodel.defineView<
+  Directory,
+  DirectoryMessage,
+  { person: Person; isOwner: boolean; navigation?: () => readonly Html[] }
+>((directory, { person, isOwner, navigation }, h) =>
+  detailView(person.id, person, directory, [], isOwner, false, h, navigation),
+);
 
 export const view = Submodel.defineView<
   Directory,
@@ -457,6 +462,7 @@ export const view = Submodel.defineView<
               directory,
               listVisible ? [] : feedback,
               isOwner,
+              split,
               h,
             ),
           }

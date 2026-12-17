@@ -1,6 +1,7 @@
 import { workspacePath } from "@orumai/core";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Schema } from "effect";
+import { Person } from "./people-contract.ts";
 import { MailMessageId } from "./inbox-contract.ts";
 import {
   itemCatalog,
@@ -118,6 +119,7 @@ export const WorkspaceItemSearchResult = Schema.Struct({
 export type WorkspaceItemSearchResult = typeof WorkspaceItemSearchResult.Type;
 export const WorkspaceItemDetail = Schema.Struct({
   item: WorkspaceItemSearchResult,
+  contact: Schema.optionalKey(Person),
   initial: Schema.Boolean,
   canEdit: Schema.optionalKey(Schema.Boolean),
   downloadable: Schema.optionalKey(Schema.Boolean),

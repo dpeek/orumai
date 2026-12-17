@@ -57,7 +57,13 @@ import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
 import { readSessionChange } from "./browser-session-change.ts";
-import { itemsAccountHeader, itemVersionOf } from "./item-sync-contract.ts";
+import {
+  editorHeaders,
+  ItemSource,
+  itemsAccountHeader,
+  itemVersionOf,
+} from "./item-sync-contract.ts";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -145,6 +151,7 @@ export const Model = Schema.Struct({
         name: Schema.String,
         kind: ContactKind,
         neighborId: Schema.NullOr(PersonId),
+        source: Schema.optionalKey(ItemSource),
       }),
     ),
     restorations: Schema.Record(Schema.String, ContactUndo),
@@ -229,6 +236,7 @@ export const Message = defineMessageUnion({
   SelectedLinkPerson: { id: Schema.String },
   Closed: {},
   Mounted: {},
+  FocusUpdated: {},
   Retried: {},
   Loaded: {
     request: Schema.String,
@@ -237,9 +245,14 @@ export const Message = defineMessageUnion({
   },
   Submitted: {},
   Saved: { request: Schema.String, person: Person, ...ContactVersion },
-  Failed: { request: Schema.String, error: Schema.String },
+  Failed: {
+    request: Schema.String,
+    error: Schema.String,
+    status: Schema.optionalKey(Schema.Int),
+  },
   SessionExpired: { request: Schema.String },
   VisitedDirectory: { id: ContactsRoute.fields.id, refresh: Schema.Boolean },
+  LeftScopedDetail: {},
   ReceivedDirectorySource: { source: DirectorySource },
   ...workspaceLayoutMessages,
   ToggledDirectorySplitView: {},
@@ -534,21 +547,47 @@ const ContactMutation = defineMessageUnion({
   Restore: { receipt: PersonId },
 });
 
+const ContactRequestScope = Schema.Struct({
+  accountId: Schema.String,
+  source: Schema.optionalKey(ItemSource),
+});
+type ContactRequestScope = typeof ContactRequestScope.Type;
+
+const contactRequestHeaders = (scope?: ContactRequestScope) =>
+  scope
+    ? { ...editorHeaders(scope.source), [itemsAccountHeader]: scope.accountId }
+    : {};
+
+const contactRequestIsCurrent = (
+  session: ReturnType<typeof readSessionChange>,
+  scope?: ContactRequestScope,
+) =>
+  session === readSessionChange() &&
+  (!scope?.source ||
+    !scopeRevoked(replicaScope(scope.accountId, scope.source)));
+
 const MutateContact = Command.define("MutateContact", {
-  args: { request: Schema.String, mutation: ContactMutation },
+  args: {
+    request: Schema.String,
+    mutation: ContactMutation,
+    scope: Schema.optionalKey(ContactRequestScope),
+  },
   messages: [
     Message.DeletedRecord,
     Message.RestoredRecord,
     Message.ContactMutationFailed,
     Message.SessionExpired,
   ],
-  execute: ({ request, mutation }) =>
+  execute: ({ request, mutation, scope }) =>
     Effect.promise(async (signal) => {
       const deleting = mutation._tag === "Delete";
       const error = deleting
         ? "Could not delete the contact. Try again."
         : "Could not restore the contact. Try Undo again.";
+      const session = readSessionChange();
       try {
+        if (!contactRequestIsCurrent(session, scope))
+          return Message.ContactMutationFailed({ request, error, status: 404 });
         const response = await fetch(
           deleting
             ? personApiPath(mutation.id)
@@ -558,6 +597,7 @@ const MutateContact = Command.define("MutateContact", {
             headers: {
               "x-effect-auth-csrf": "1",
               "content-type": "application/json",
+              ...contactRequestHeaders(scope),
             },
             ...(deleting
               ? { body: JSON.stringify({ revision: mutation.revision }) }
@@ -565,6 +605,8 @@ const MutateContact = Command.define("MutateContact", {
             signal,
           },
         );
+        if (!contactRequestIsCurrent(session, scope))
+          return Message.ContactMutationFailed({ request, error, status: 404 });
         if (response.status === 401) return Message.SessionExpired({ request });
         if (!response.ok) {
           const problem = decodeError(await response.json().catch(() => null));
@@ -672,7 +714,16 @@ const saveDraft = async (
   person: Person | null,
   draft: typeof PersonDraft.Type,
   signal: AbortSignal,
+  scope?: ContactRequestScope,
+  session = readSessionChange(),
 ) => {
+  const unavailable = () =>
+    Message.Failed({
+      request,
+      error: "This contact is no longer available. Reopen it to try again.",
+      status: 404,
+    });
+  if (!contactRequestIsCurrent(session, scope)) return unavailable();
   const response = await fetch(
     person?.self
       ? mailProfileApiPath(person.id)
@@ -684,11 +735,13 @@ const saveDraft = async (
       headers: {
         "content-type": "application/json",
         "x-effect-auth-csrf": "1",
+        ...contactRequestHeaders(scope),
       },
       body: JSON.stringify(draft),
       signal,
     },
   );
+  if (!contactRequestIsCurrent(session, scope)) return unavailable();
   if (response.status === 401) return Message.SessionExpired({ request });
   if (response.ok)
     return Message.Saved({
@@ -699,6 +752,7 @@ const saveDraft = async (
   const problem = decodeError(await response.json());
   return Message.Failed({
     request,
+    status: response.status,
     error:
       problem._tag === "Some"
         ? problem.value.error
@@ -791,16 +845,23 @@ const Save = Command.define("SavePersonProfile", {
     person: Schema.NullOr(Person),
     formId: Schema.String,
     linkAddress: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(ContactRequestScope),
   },
   messages: [Message.Saved, Message.Failed, Message.SessionExpired],
-  execute: ({ request, person, formId, linkAddress }) =>
+  execute: ({ request, person, formId, linkAddress, scope }) =>
     Effect.promise(async (signal) => {
       const fail = (error: string) => Message.Failed({ request, error });
+      const session = readSessionChange();
       try {
         const form = document.getElementById(formId);
         if (!(form instanceof HTMLFormElement))
           return fail("Reopen the profile and try again.");
         const fields = new FormData(form);
+        if (
+          formId === editFormId &&
+          fields.get("revision") !== person?.revision
+        )
+          return fail("Reopen the contact and try again.");
         const kind = fields.get("kind") === "company" ? "company" : "person";
         const mode =
           kind === "company" ? fields.get("companyAvatarSource") : null;
@@ -871,7 +932,14 @@ const Save = Command.define("SavePersonProfile", {
               ? "Enter a valid company name and website domains."
               : `Enter a valid name and up to ${personAddressLimit} email addresses.`,
           );
-        return await saveDraft(request, person, decoded.value, signal);
+        return await saveDraft(
+          request,
+          person,
+          decoded.value,
+          signal,
+          scope,
+          session,
+        );
       } catch {
         return fail("Could not save the profile. Try again.");
       }
@@ -965,6 +1033,7 @@ const afterDirectoryWrite = (
 const editContact = (
   model: Model,
   person: Person,
+  scoped = false,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   if (!canEditContact(model.directory, person)) return { model };
   return {
@@ -977,7 +1046,7 @@ const editContact = (
         editError: null,
       },
     },
-    ...(model.directory.selected === person.id
+    ...(scoped || model.directory.selected === person.id
       ? { commands: [FocusDirectoryEdit({ editing: true })] }
       : { outMessage: OutMessage.OpenContact({ id: person.id }) }),
   };
@@ -986,6 +1055,7 @@ const editContact = (
 const deleteContact = (
   model: Model,
   person: Person,
+  scope?: ContactRequestScope,
 ): Update.Return<Model, Message> => {
   if (!canDeleteContact(model.directory, person)) return { model };
   const request = crypto.randomUUID();
@@ -1004,12 +1074,14 @@ const deleteContact = (
           name: displayName(person),
           kind,
           neighborId: section[index + 1]?.id ?? section[index - 1]?.id ?? null,
+          ...(scope?.source ? { source: scope.source } : {}),
         },
       },
     },
     commands: [
       MutateContact({
         request,
+        ...(scope ? { scope } : {}),
         mutation: ContactMutation.Delete({
           id: person.id,
           revision: person.revision,
@@ -1146,8 +1218,16 @@ export const update = (
   message: Message,
   directoryVisible = true,
   accountId: string | null = null,
+  scoped?: { person: Person; source: ItemSource },
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   const directory = model.directory;
+  const selected =
+    scoped?.person.id ?? (directoryVisible ? directory.selected : null);
+  const selectedRecord =
+    scoped?.person ?? directory.records?.find(({ id }) => id === selected);
+  const scope = accountId
+    ? { accountId, ...(scoped ? { source: scoped.source } : {}) }
+    : undefined;
   return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
     message,
     {
@@ -1302,6 +1382,7 @@ export const update = (
           ? update(model, Message.Closed(), directoryVisible)
           : foldDialog(model, message),
       Mounted: () => ({ model }),
+      FocusUpdated: () => ({ model }),
       Retried: () =>
         model.dialog.isOpen && !model.loadRequest
           ? loadDialog(model)
@@ -1380,8 +1461,7 @@ export const update = (
             ...(synced.commands ?? []),
             ...(closed.commands ?? []),
             ...(editing &&
-            directoryVisible &&
-            directory.selected === person.id &&
+            selected === person.id &&
             directory.edit?.id === person.id
               ? [FocusDirectoryEdit({ editing: false })]
               : []),
@@ -1400,9 +1480,8 @@ export const update = (
         if (request === directory.editRequest) {
           const target = directory.editTarget;
           const visible =
-            directoryVisible &&
             target &&
-            directory.selected === target.id &&
+            selected === target.id &&
             directory.edit?.id === target.id;
           return {
             model: {
@@ -1507,6 +1586,12 @@ export const update = (
             }
           : result;
       },
+      LeftScopedDetail: () => ({
+        model: {
+          ...model,
+          directory: { ...directory, edit: null, editError: null },
+        },
+      }),
       ReceivedDirectorySource: ({ source }) => {
         if (directory.source === "denied" && directory.listFailed)
           return { model };
@@ -1575,14 +1660,10 @@ export const update = (
           directory: { ...directory, actions: closedActions },
         },
       }),
-      EditedRecord: () => {
-        const person = directory.records?.find(
-          ({ id }) => id === directory.selected,
-        );
-        return directoryVisible && person
-          ? editContact(model, person)
-          : { model };
-      },
+      EditedRecord: () =>
+        selectedRecord
+          ? editContact(model, selectedRecord, Boolean(scoped))
+          : { model },
       CanceledEdit: () =>
         directory.editRequest
           ? { model }
@@ -1594,7 +1675,12 @@ export const update = (
               commands: [FocusDirectoryEdit({ editing: false })],
             },
       SubmittedEdit: () => {
-        if (!directory.edit || directory.editRequest) return { model };
+        if (
+          !directory.edit ||
+          directory.edit.id !== selected ||
+          directory.editRequest
+        )
+          return { model };
         const request = crypto.randomUUID();
         return {
           model: {
@@ -1607,18 +1693,19 @@ export const update = (
             },
           },
           commands: [
-            Save({ request, person: directory.edit, formId: editFormId }),
+            Save({
+              request,
+              person: directory.edit,
+              formId: editFormId,
+              ...(scope ? { scope } : {}),
+            }),
           ],
         };
       },
-      RequestedDelete: () => {
-        const person = directory.records?.find(
-          ({ id }) => id === directory.selected,
-        );
-        return directoryVisible && person
-          ? deleteContact(model, person)
-          : { model };
-      },
+      RequestedDelete: () =>
+        selectedRecord
+          ? deleteContact(model, selectedRecord, scope)
+          : { model },
       DeletedRecord: ({ request, receipt, version }) => {
         const deletion = directory.deletion;
         if (request !== deletion?.request) return { model };
@@ -1653,12 +1740,17 @@ export const update = (
               title: "Contact deleted.",
               description: name,
               durationMs: undoDuration,
-              action: Action.RestoreContact({ id, receipt, name }),
+              action: Action.RestoreContact({
+                id,
+                receipt,
+                name,
+                ...(deletion.source ? { source: deletion.source } : {}),
+              }),
             },
           }),
         };
       },
-      RequestedRestore: ({ id, receipt, name }) => {
+      RequestedRestore: ({ id, receipt, name, source }) => {
         if (
           Object.values(directory.restorations).some(
             (undo) => undo.receipt === receipt,
@@ -1673,13 +1765,16 @@ export const update = (
               ...directory,
               restorations: {
                 ...directory.restorations,
-                [request]: { id, receipt, name },
+                [request]: { id, receipt, name, ...(source ? { source } : {}) },
               },
             },
           },
           commands: [
             MutateContact({
               request,
+              ...(accountId
+                ? { scope: { accountId, ...(source ? { source } : {}) } }
+                : {}),
               mutation: ContactMutation.Restore({ receipt }),
             }),
           ],
@@ -2166,6 +2261,15 @@ const profileForm = (
       h.OnMount(PrepareForm({ name })),
     ],
     [
+      ...(options.formId === editFormId && person
+        ? [
+            h.input([
+              h.Type("hidden"),
+              h.Name("revision"),
+              h.Value(person.revision),
+            ]),
+          ]
+        : []),
       ...(options.heading
         ? [profileHeader(h, options.heading, photo, buttonGroup(actions, h))]
         : photo

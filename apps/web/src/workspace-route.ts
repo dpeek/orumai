@@ -237,6 +237,15 @@ export const sameTaskList = Schema.toEquivalence(
   WorkspaceRoute.mapFields(Struct.omit(["taskSelection"])),
 );
 
+// Native contact URLs identify an account directory record. Only explicit
+// workspace references can select the same ID from a Search collection.
+export const workspaceDetailSelection = ({
+  scopedItem,
+  taskSelection,
+  searchSelection,
+}: Pick<WorkspaceRoute, "scopedItem" | "taskSelection" | "searchSelection">) =>
+  scopedItem ?? taskSelection ?? searchSelection;
+
 export const searchCollectionFor = (
   route: WorkspaceRoute,
   sources: readonly ItemSource[] | null,

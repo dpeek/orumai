@@ -20,6 +20,7 @@ import type {
 import { filesFromItems } from "./item-files.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
+import { workspaceDetailSelection } from "./workspace-route.ts";
 
 type EditorKind = {
   [K in ItemKind]: (typeof itemCatalog)[K]["editor"] extends "none" ? never : K;
@@ -81,7 +82,11 @@ export const embeddedDetailFor = ({
       : { kind, id };
   }
 
-  const item = scopedItem ?? taskSelection ?? searchSelection;
+  const item = workspaceDetailSelection({
+    scopedItem,
+    taskSelection: taskSelection ?? null,
+    searchSelection,
+  });
   if (!item || !("workspaceId" in item)) return null;
   const { workspaceId, id } = item;
   const source = search.sources?.find(
@@ -99,12 +104,13 @@ export const embeddedDetailFor = ({
   const index = editorIndex(search, source);
   if (index?.source && !sameItemSource(index.source, source)) return null;
   if (!source.initial && !index) return null;
-  if (
+  const current =
     embeddedDetail?.id === id &&
     (!taskSelection || embeddedDetail.kind === "task") &&
     sameItemSource(embeddedDetail.source, source)
-  )
-    return embeddedDetail;
+      ? embeddedDetail
+      : null;
+  if (current && current.kind !== "contact") return current;
   const record = index?.items.find((row) => row.id === id);
   if (taskSelection && record?.kind !== "task") return null;
   // A partial shared snapshot cannot use the account-only list fallbacks.
@@ -115,11 +121,11 @@ export const embeddedDetailFor = ({
       (record.kind === "file" && !filesFromItems(index)))
   )
     return null;
-  if (record)
+  if (record && record.kind !== "contact" && !current)
     return hasEditor(record.kind) ? { kind: record.kind, id, source } : null;
 
-  // Tasks, documents and projects can fetch their data separately. Tags and
-  // links need their index row, so keep the scoped detail until it arrives.
+  // Fetchable editors can resolve cold links from a verified scoped response.
+  // Contacts also need that response when their summary is already indexed.
   const detail = workspaceItem?.detail;
   if (
     !detail?.initial ||
@@ -130,6 +136,11 @@ export const embeddedDetailFor = ({
   )
     return null;
   const { kind } = detail.item;
+  if (kind === "contact")
+    return detail.contact?.id === id && !detail.contact.self
+      ? (current ?? { kind, id, source })
+      : null;
+  if (current?.kind === "contact") return null;
   return hasEditor(kind) && itemCatalog[kind].editor === "fetch"
     ? { kind, id, source }
     : null;

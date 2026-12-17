@@ -29,6 +29,7 @@ import {
   itemsVersionHeader,
 } from "../item-sync-contract.ts";
 import {
+  type ContactWriteScope,
   deleteContact,
   listPeople,
   listPeopleWithVersion,
@@ -43,6 +44,11 @@ import {
   writeProfileWithVersion,
   writeSelfProfile,
 } from "./people-store.ts";
+import {
+  readableWorkspaceIndexes,
+  requestedItemAccess,
+  requireWorkspaceActor,
+} from "./workspace-access.ts";
 
 import { normalizeCompanyDomain } from "../company-domains.ts";
 import type { NotifyItemChange } from "../workspace-change-contract.ts";
@@ -79,6 +85,10 @@ const staleProfile = () =>
 const writeErrors = {
   ...routeErrors,
   HookDenied: () => jsonError(403, "Request not allowed"),
+};
+const contactWriteErrors = {
+  ...writeErrors,
+  WorkspaceAccountMismatch: routeErrors.AuthenticationRequired,
 };
 const contactHeaders = (version: number | null) =>
   version === null
@@ -217,13 +227,14 @@ const savePerson = async (
   input: typeof PersonDraft.Type,
   defer: (work: Promise<unknown>) => void,
   mailProfile: boolean,
+  scope?: ContactWriteScope,
 ) => {
   const isOwner = accountId === ownerId;
   const managed = isOwner ? await managedPersonAddresses(env.DB) : [];
   const current = id
     ? await (mailProfile
         ? readMailProfile(env.DB, managed)
-        : readContact(env.DB, accountId, id))
+        : readContact(env.DB, accountId, id, scope))
     : null;
   if (id && current?.id !== id) return { status: "missing" } as const;
   if (input.revision !== current?.revision) return { status: "stale" } as const;
@@ -318,6 +329,7 @@ const savePerson = async (
             : undefined,
           avatarStyle,
           mailProfile,
+          scope,
         );
         return saved ? { ...saved, photo, avatarStyle } : null;
       },
@@ -363,6 +375,22 @@ export const peopleRoutes = (
   notifyItemChange: NotifyItemChange,
 ) => {
   const managed = () => managedPersonAddresses(env.DB);
+  const contactWriteAccess = Effect.gen(function* () {
+    const actor = yield* requireWorkspaceActor;
+    const access = yield* requestedItemAccess;
+    if (access === undefined) return { accountId: actor.accountId };
+    if (!access) return null;
+    const grant = readableWorkspaceIndexes(actor, access.accessRevision);
+    return {
+      accountId: actor.accountId,
+      scope: {
+        sql: `SELECT w.id FROM (${grant.sql}) w
+          JOIN private_contact_workspaces c ON c.workspace_id = w.id
+          WHERE w.id = ? AND w.writable AND c.account_id = ?`,
+        bindings: [...grant.bindings, access.workspaceId, actor.accountId],
+      },
+    };
+  });
   const notifyContactChange = (accountId: string, id?: string) => {
     if (accountId === ownerId)
       defer(
@@ -399,7 +427,11 @@ export const peopleRoutes = (
 
   const save = (existing: boolean, mailProfile = false) =>
     Effect.gen(function* () {
-      const accountId = yield* requireAccount;
+      const access = mailProfile
+        ? { accountId: yield* requireAccount, scope: undefined }
+        : yield* contactWriteAccess;
+      if (!access || (!existing && access.scope)) return yield* notFound();
+      const { accountId, scope } = access;
       if (mailProfile && accountId !== ownerId)
         return yield* jsonError(403, "Access denied");
       return yield* http.protect(
@@ -428,6 +460,7 @@ export const peopleRoutes = (
               body.value,
               defer,
               mailProfile,
+              scope,
             ),
           );
           switch (result.status) {
@@ -478,7 +511,7 @@ export const peopleRoutes = (
           }
         }),
       );
-    }).pipe(Effect.catchTags(writeErrors));
+    }).pipe(Effect.catchTags(contactWriteErrors));
 
   const list = (forMail: boolean) =>
     Effect.gen(function* () {
@@ -646,7 +679,9 @@ export const peopleRoutes = (
       "DELETE",
       `${peopleApiPath}/:id`,
       Effect.gen(function* () {
-        const accountId = yield* requireAccount;
+        const access = yield* contactWriteAccess;
+        if (!access) return yield* notFound();
+        const { accountId, scope } = access;
         return yield* http.protect(
           Effect.gen(function* () {
             const { id } = yield* HttpRouter.params;
@@ -664,7 +699,14 @@ export const peopleRoutes = (
             if (body._tag === "None")
               return yield* jsonError(400, "Reopen the contact and try again.");
             const result = yield* Effect.tryPromise(() =>
-              deleteContact(env.DB, accountId, id, body.value.revision),
+              deleteContact(
+                env.DB,
+                accountId,
+                id,
+                body.value.revision,
+                undefined,
+                scope,
+              ),
             );
             switch (result.status) {
               case "missing":
@@ -683,13 +725,15 @@ export const peopleRoutes = (
             }
           }),
         );
-      }).pipe(Effect.catchTags(writeErrors)),
+      }).pipe(Effect.catchTags(contactWriteErrors)),
     ),
     HttpRouter.add(
       "POST",
       restoreContactPath(":receipt"),
       Effect.gen(function* () {
-        const accountId = yield* requireAccount;
+        const access = yield* contactWriteAccess;
+        if (!access) return yield* notFound();
+        const { accountId, scope } = access;
         return yield* http.protect(
           Effect.gen(function* () {
             const { receipt } = yield* HttpRouter.params;
@@ -700,6 +744,8 @@ export const peopleRoutes = (
                   env.DB,
                   accountId,
                   receipt,
+                  undefined,
+                  scope,
                 );
               } catch (error) {
                 if (isAssignmentConflict(error)) return "conflict" as const;
@@ -725,7 +771,7 @@ export const peopleRoutes = (
             );
           }),
         );
-      }).pipe(Effect.catchTags(writeErrors)),
+      }).pipe(Effect.catchTags(contactWriteErrors)),
     ),
     HttpRouter.add(
       "GET",

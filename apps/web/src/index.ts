@@ -267,6 +267,7 @@ import {
   sameSearchList,
   sameTaskList,
   sameWorkspaceRoute,
+  workspaceDetailSelection,
   searchCollectionFor,
   WorkspaceRoute,
   workspaceRouteFor,
@@ -648,6 +649,17 @@ const foldNavigation = Update.foldChild({
 });
 const toPeopleMessage = (message: typeof People.Message.Type) =>
   Message.GotPeopleMessage({ message });
+const scopedContact = (model: Model) => {
+  const selected = model.embeddedDetail;
+  const item = model.workspaceItem;
+  const person = item?.detail?.contact;
+  return selected?.kind === "contact" &&
+    selected.source &&
+    sameItemSource(item?.source, selected.source) &&
+    person?.id === selected.id
+    ? { person, source: selected.source }
+    : undefined;
+};
 const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
   Update.foldChild({
     update: (
@@ -659,6 +671,7 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
         message,
         parent.page === "contacts",
         parent.account?.id,
+        scopedContact(parent),
       ),
     read: (model: Model) =>
       model.account ? Option.some(model.people) : Option.none(),
@@ -786,6 +799,8 @@ const hasUnsavedEditor = (model: Model) => {
   const editor = selectedEditor(model);
   if (!editor) return false;
   switch (model.embeddedDetail?.kind) {
+    case "contact":
+      return model.people.directory.edit !== null;
     case "task":
       return Tasks.hasUnsavedSelectedTask(editor.tasks);
     case "file":
@@ -886,6 +901,7 @@ const foldNotifications = Update.foldChild({
             id: action.id,
             receipt: action.receipt,
             name: action.name,
+            ...(action.source ? { source: action.source } : {}),
           }),
         );
       case "RestoreTaskView":
@@ -2557,8 +2573,7 @@ const receiveTaskViews: Update.Step<Model, Message> = (model) => {
 
 const loadFallbackDetail: Update.Step<Model, Message> = (model) => {
   if (!model.account) return { model };
-  const selection =
-    model.scopedItem ?? model.taskSelection ?? model.searchSelection;
+  const selection = workspaceDetailSelection(model);
   if (!selection) return { model };
   if ("mailboxId" in selection) {
     if (!canReadMail(model)) return { model: { ...model, searchMail: null } };
@@ -2710,7 +2725,9 @@ const leaveEmbeddedDetail: Update.Step<Model, Message> = (model) => {
       ? detailTask(model, Tasks.Message.LeftDetail())
       : detail.kind === "file"
         ? detailFile(model, Files.Message.LeftDetail())
-        : { model };
+        : detail.kind === "contact"
+          ? foldPeople(model, People.Message.LeftScopedDetail())
+          : { model };
   return { ...result, model: { ...result.model, embeddedDetail: null } };
 };
 
@@ -2738,11 +2755,14 @@ const selectEmbeddedDetail: Update.Step<Model, Message> = (model) => {
   return Update.combine(model, [
     leaveEmbeddedDetail,
     (next) => {
-      if (!detail) return scoped ? loadFallbackDetail(next) : { model: next };
+      if (!detail)
+        return scoped && !next.workspaceItem && !next.searchMail
+          ? loadFallbackDetail(next)
+          : { model: next };
       const selected: Model = {
         ...next,
         embeddedDetail: detail,
-        workspaceItem: null,
+        workspaceItem: detail.kind === "contact" ? next.workspaceItem : null,
       };
       return source
         ? foldWorkspaceEditor(selected, source)
@@ -4347,11 +4367,11 @@ const update = (
             !detail.request &&
             change.snapshot !== previous?.snapshot)
         ) {
-          const opened = WorkspaceItem.open(
-            accountId,
-            detail.item,
-            change.source,
-          );
+          const opened =
+            detail.detail?.contact &&
+            sameItemSource(detail.source, change.source)
+              ? WorkspaceItem.refresh(detail)
+              : WorkspaceItem.open(accountId, detail.item, change.source);
           return {
             model: { ...next, workspaceItem: opened.model },
             commands: [
@@ -4723,7 +4743,8 @@ const update = (
           Object.hasOwn(directory.restorations, message.request))
       )
         return update(model, Message.SessionDenied());
-      const result = foldPeople(model, message);
+      let result = foldPeople(model, message);
+      const scoped = scopedContact(model);
       const deleted =
         message._tag === "DeletedRecord" &&
         message.request === directory.deletion?.request
@@ -4739,6 +4760,29 @@ const update = (
         message._tag === "RestoredRecord" &&
         directory.restorations[message.request]?.id === message.person.id;
       if (
+        scoped &&
+        message._tag === "Saved" &&
+        message.request === directory.editRequest &&
+        message.person.id === scoped.person.id &&
+        scoped.person.revision === directory.editTarget?.revision &&
+        model.workspaceItem?.detail
+      ) {
+        result = {
+          ...result,
+          model: {
+            ...result.model,
+            workspaceItem: {
+              ...model.workspaceItem,
+              request: null,
+              detail: {
+                ...model.workspaceItem.detail,
+                contact: message.person,
+              },
+            },
+          },
+        };
+      }
+      if (
         model.account &&
         (deleted ||
           restored ||
@@ -4748,6 +4792,33 @@ const update = (
             (message.status === 404 || message.status === 409)))
       )
         refreshItems(model.account.id);
+      if (
+        scoped &&
+        model.workspaceItem &&
+        ((message._tag === "Failed" &&
+          message.request === directory.editRequest &&
+          (message.status === 404 || message.status === 409)) ||
+          (message._tag === "ContactMutationFailed" &&
+            message.request === directory.deletion?.request &&
+            (message.status === 404 || message.status === 409)))
+      ) {
+        const detail =
+          message.status === 404
+            ? WorkspaceItem.checkingAccess(model.workspaceItem)
+            : model.workspaceItem;
+        const refreshed = WorkspaceItem.refresh(detail);
+        result = {
+          ...result,
+          model: { ...result.model, workspaceItem: refreshed.model },
+          commands: [
+            ...(result.commands ?? []),
+            ...Command.mapMessages(
+              refreshed.commands ?? [],
+              toWorkspaceItemMessage,
+            ),
+          ],
+        };
+      }
       if (
         deleted &&
         model.page === "contacts" &&
@@ -4760,6 +4831,22 @@ const update = (
             Navigate({ href: contactsListPath(deleted.kind), mode: "replace" }),
           ],
         };
+      if (
+        deleted?.source &&
+        model.workspaceItem?.item.id === deleted.id &&
+        sameItemSource(model.workspaceItem.source, deleted.source)
+      ) {
+        const href = model.scopedItem
+          ? (model.collectionReturn ?? contactsListPath(deleted.kind))
+          : window.location.pathname + window.location.search;
+        return {
+          ...result,
+          commands: [
+            ...(result.commands ?? []),
+            Navigate({ href, mode: "replace" }),
+          ],
+        };
+      }
       if (
         (model.page !== "mail" && !showsHomeSource(model, "mail")) ||
         !(saved || deleted || restored)
@@ -5394,12 +5481,15 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       h,
     );
   };
-  const selectedTitle = model.embeddedDetail
-    ? editorIndex(model.search, sharedSource(model))?.items.find(
-        ({ id }) => id === model.embeddedDetail?.id,
-      )?.title
-    : (model.workspaceItem?.detail?.item.title ??
-      model.searchMail?.entry?.subject);
+  const contact = scopedContact(model);
+  const selectedTitle = contact
+    ? People.displayName(contact.person)
+    : model.embeddedDetail
+      ? editorIndex(model.search, sharedSource(model))?.items.find(
+          ({ id }) => id === model.embeddedDetail?.id,
+        )?.title
+      : (model.workspaceItem?.detail?.item.title ??
+        model.searchMail?.entry?.subject);
   return {
     title: `${selectedTitle ?? model.activeView?.name ?? title} · ${appName}`,
     body: h.div(
@@ -6121,6 +6211,22 @@ const embeddedDetailView = (
   const related = relatedSlot(model, h, href);
   const slotId = `detail-${kind}-${source?.workspaceId ?? "home"}-${source?.accessRevision ?? ""}`;
   switch (kind) {
+    case "contact": {
+      const scoped = scopedContact(model);
+      return scoped
+        ? h.submodel({
+            slotId,
+            view: PeopleDirectory.scopedDetail,
+            model: model.people.directory,
+            viewInputs: {
+              person: scoped.person,
+              isOwner: isOwner(model),
+              navigation,
+            },
+            toParentMessage: toPeopleMessage,
+          })
+        : h.empty;
+    }
     case "task":
       return h.submodel({
         slotId,

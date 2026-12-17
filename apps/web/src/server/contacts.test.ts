@@ -26,15 +26,20 @@ import {
   type SelfProfile,
 } from "../people-contract.ts";
 import {
+  itemCursor,
   itemFormatOffer,
   itemReadHeaders,
   itemsAcceptFormatHeader,
+  itemsAccessHeader,
   itemsAccountHeader,
   itemVersionOf,
   workspaceCatalogItemsFormat,
 } from "../item-sync-contract.ts";
+import { searchWorkspaceIndex } from "../item-query.ts";
 import {
+  compareSearchResults,
   searchApi,
+  searchLimit,
   workspaceItemApi,
   workspaceSearchParams,
 } from "../search-contract.ts";
@@ -978,6 +983,201 @@ it("deletes contacts immediately and restores their details with Undo", async ()
   await collectDeletedContacts(env);
   expect(photos.size).toBe(0);
   expect(sqlite.query("SELECT id FROM contact_deletions").all()).toEqual([]);
+});
+
+it("opens and mutates a Search contact only in its private workspace grant", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, signIn, request, origin, finishWork } =
+    await setupWorker(sqlite);
+  const cookie = cookies(await signIn(password));
+  const { workspaceId, accessRevision } = sqlite
+    .query<
+      {
+        workspaceId: string;
+        accessRevision: string;
+      },
+      []
+    >(
+      `SELECT w.workspace_id AS workspaceId, r.revision AS accessRevision
+    FROM account_initial_workspaces w JOIN workspace_item_readers r USING (workspace_id, account_id)
+    WHERE w.account_id = 'owner'`,
+    )
+    .get()!;
+  const other = crypto.randomUUID();
+  sqlite.run(
+    "INSERT INTO teams (id, owner_id, name) VALUES (?, 'owner', 'Other')",
+    [other],
+  );
+  const otherRevision = sqlite
+    .query<{ revision: string }, [string]>(
+      "SELECT revision FROM workspace_item_readers WHERE workspace_id = ?",
+    )
+    .get(other)!.revision;
+  const address = "nameless@example.net";
+  const create = async (draft: object): Promise<Person> => {
+    const response = await call(peopleApiPath, draft, cookie);
+    expect(response.status).toBe(201);
+    return response.json();
+  };
+  const person = await create({ name: "", addresses: [address] });
+  const company = await create({
+    name: "Fixture Company",
+    kind: "company",
+    domains: ["company.example.com"],
+  });
+  sqlite.run("INSERT INTO workspace_links VALUES (?, ?, ?, 1)", [
+    other,
+    person.id,
+    "https://example.net/",
+  ]);
+  const firstAccess = itemCursor({ workspaceId, accessRevision }, 0);
+  const otherAccess = itemCursor(
+    { workspaceId: other, accessRevision: otherRevision },
+    0,
+  );
+  const read = (path: string, access?: string) =>
+    request(path, {
+      headers: {
+        cookie,
+        ...itemReadHeaders,
+        ...(access ? { [itemsAccessHeader]: access } : {}),
+      },
+    });
+  const path = workspaceItemApi(workspaceId, person.id);
+  expect(await (await read(path, firstAccess)).json()).toMatchObject({
+    item: { id: person.id, kind: "contact", title: address, workspaceId },
+    contact: person,
+  });
+  expect(
+    await (
+      await read(workspaceItemApi(workspaceId, company.id), firstAccess)
+    ).json(),
+  ).toMatchObject({ contact: company });
+  const duplicate = workspaceItemApi(other, person.id);
+  const duplicateDetail = await (await read(duplicate, otherAccess)).json();
+  expect(duplicateDetail).toMatchObject({
+    item: { id: person.id, kind: "link", workspaceId: other },
+  });
+  expect(duplicateDetail).not.toHaveProperty("contact");
+  expect((await read(path, otherAccess)).status).toBe(404);
+
+  for (let n = 0; n < searchLimit; n++)
+    sqlite.run(
+      `INSERT INTO people (id, directory_owner_id, name, revision)
+      VALUES (?, 'owner', ?, ?)`,
+      [crypto.randomUUID(), `Paging contact ${n}`, crypto.randomUUID()],
+    );
+  const filters = {
+    type: "contacts",
+    tagIds: [],
+    query: "",
+    workspaceIds: [] as string[],
+    sort: "title",
+  } as const;
+  const search = (
+    offset = 0,
+    selected: readonly string[] = [],
+    type: "contacts" | "all" = "contacts",
+  ) =>
+    read(
+      searchApi +
+        "?" +
+        workspaceSearchParams(
+          { ...filters, type, workspaceIds: selected },
+          offset,
+        ),
+    );
+  const first = await (await search()).json();
+  const second = await (await search(searchLimit)).json();
+  expect(first).toMatchObject({
+    total: searchLimit + 2,
+    nextOffset: searchLimit,
+    groups: [{ workspaceId, count: searchLimit + 2 }],
+  });
+  expect(second).toMatchObject({ nextOffset: null, total: searchLimit + 2 });
+  const items = sqlite
+    .query<
+      {
+        id: string;
+        title: string;
+        kind: "contact";
+        updatedAt: number;
+      },
+      [string]
+    >(
+      `SELECT id, title, kind, updated_at AS updatedAt FROM workspace_items
+    WHERE workspace_id = ? AND kind = 'contact'`,
+    )
+    .all(workspaceId);
+  const local = searchWorkspaceIndex(
+    { id: workspaceId, name: first.results[0].workspaceName, initial: true },
+    {
+      version: 1,
+      relations: [],
+      items: items.map((item) => ({ ...item, tagIds: [] })),
+    },
+    filters,
+  );
+  expect(local?.toSorted(compareSearchResults("title"))).toEqual([
+    ...first.results,
+    ...second.results,
+  ]);
+  expect(await (await search(0, [other])).json()).toMatchObject({
+    results: [],
+    total: 0,
+  });
+  expect(await (await search(0, [other], "all")).json()).toMatchObject({
+    results: [{ kind: "link", id: person.id }],
+  });
+
+  const write = (path: string, method: string, access: string, body?: object) =>
+    request(path, {
+      method,
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        [itemsAccountHeader]: "owner",
+        [itemsAccessHeader]: access,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  const edit = (access: string) =>
+    write(personApiPath(person.id), "PUT", access, {
+      name: "Renamed contact",
+      addresses: [address],
+      revision: person.revision,
+    });
+  expect((await edit(otherAccess)).status).toBe(404);
+  const saved = await edit(firstAccess);
+  expect(saved.status).toBe(200);
+  expect((await edit(firstAccess)).status).toBe(409);
+  const { revision } = await saved.json();
+  const removed = await write(personApiPath(person.id), "DELETE", firstAccess, {
+    revision,
+  });
+  expect(removed.status).toBe(200);
+  expect((await read(path, firstAccess)).status).toBe(404);
+  expect(await (await search()).json()).toMatchObject({
+    total: searchLimit + 1,
+  });
+  const undo = restoreContactPath((await removed.json()).receipt);
+  expect((await write(undo, "POST", otherAccess)).status).toBe(404);
+  expect((await write(undo, "POST", firstAccess)).status).toBe(200);
+  expect(await (await read(path, firstAccess)).json()).toMatchObject({
+    contact: { name: "Renamed contact" },
+  });
+  sqlite.run(
+    "UPDATE workspace_item_readers SET revision = ? WHERE workspace_id = ? AND account_id = 'owner'",
+    ["0".repeat(32), workspaceId],
+  );
+  expect((await read(path, firstAccess)).status).toBe(404);
+  expect((await edit(firstAccess)).status).toBe(404);
+  expect(await (await read(duplicate, otherAccess)).json()).toEqual(
+    duplicateDetail,
+  );
+  await finishWork();
 });
 
 it("accepts name-only companies and matches companies by configured domains", async () => {

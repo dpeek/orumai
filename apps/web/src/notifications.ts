@@ -9,11 +9,13 @@ import { defineMessageUnion } from "foldkit/message";
 import { MailMessageId, TrashBatchId } from "./inbox-contract.ts";
 import { TaskViewUndo } from "./task-views-contract.ts";
 import { PersonId } from "./people-contract.ts";
+import { ItemSource } from "./item-sync-contract.ts";
 
 export const ContactUndo = Schema.Struct({
   id: PersonId,
   receipt: PersonId,
   name: Schema.String,
+  source: Schema.optionalKey(ItemSource),
 });
 export const Action = defineMessageUnion({
   RestoreMail: {

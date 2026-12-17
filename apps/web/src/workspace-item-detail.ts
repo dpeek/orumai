@@ -264,6 +264,8 @@ export const open = (
   source: ItemSource,
 ) => load(waiting(accountId, item, source));
 
+export const refresh = (model: Model) => load(model);
+
 export const unavailable = (model: Model): Model => ({
   ...model,
   detail: null,
