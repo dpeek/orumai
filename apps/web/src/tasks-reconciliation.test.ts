@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { vi } from "vitest";
 import { refreshItems } from "./item-replica.ts";
 import {
+  itemReadHeaders,
   itemsAccountHeader,
   itemsFallbackHeader,
 } from "./item-sync-contract.ts";
@@ -261,7 +262,11 @@ it("retains confirmed views when the fallback GET fails and accepts a successful
   expect(get).toHaveBeenCalledWith(
     taskViewsApi,
     expect.objectContaining({
-      headers: { [itemsAccountHeader]: "owner", [itemsFallbackHeader]: "1" },
+      headers: {
+        ...itemReadHeaders,
+        [itemsAccountHeader]: "owner",
+        [itemsFallbackHeader]: "1",
+      },
     }),
   );
   expect(Tasks.selectedView(failed.model)).toEqual(view);

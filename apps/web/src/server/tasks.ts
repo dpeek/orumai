@@ -9,17 +9,22 @@ import {
   taskDependenciesChanged,
 } from "../item-relations-contract.ts";
 import {
+  catalogItemsFormat,
   filesVersionHeader,
   itemChangesApi,
   itemSourcesApi,
   itemsAccessChangedStatus,
   itemCursor,
+  itemReadFormat,
+  isWorkspaceItemsFormat,
+  itemsAcceptFormatHeader,
   itemsAccountHeader,
   itemsCursorHeader,
   itemsFormat,
   itemsFormatHeader,
   itemsVersionHeader,
   parseItemCursor,
+  workspaceCatalogItemsFormat,
   workspaceItemsFormat,
 } from "../item-sync-contract.ts";
 import {
@@ -88,6 +93,7 @@ import {
   requestedItemAccess,
   allowsInitialItemAccess,
   requireWorkspaceActor,
+  type WorkspaceActor,
 } from "./workspace-access.ts";
 import { workspaceItemApi, WorkspaceItemRef } from "../search-contract.ts";
 import { readWorkspaceItem } from "./workspace-item.ts";
@@ -167,6 +173,7 @@ export const tasksRoutes = (
   const authenticated = <E, R>(
     handler: (
       account: string,
+      actor: WorkspaceActor,
     ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ) =>
     Effect.gen(function* () {
@@ -195,7 +202,7 @@ export const tasksRoutes = (
         if (expected !== undefined && expected !== subjectId)
           return yield* jsonError(403, "Request not allowed");
       }
-      return yield* handler(subjectId);
+      return yield* handler(subjectId, context.actor);
     });
   const editor = <E, R>(
     handler: (
@@ -292,8 +299,14 @@ export const tasksRoutes = (
         const { id, targetId } = yield* HttpRouter.params;
         if (!isId(id)) return yield* jsonError(404, "Item not found.");
         if (method === "GET") {
+          const { headers } = yield* HttpServerRequest.HttpServerRequest;
           const related = yield* Effect.tryPromise(() =>
-            listItemRelations(db, account, id),
+            listItemRelations(
+              db,
+              account,
+              id,
+              itemReadFormat(headers[itemsAcceptFormatHeader]),
+            ),
           );
           return yield* related
             ? json(related)
@@ -427,8 +440,15 @@ export const tasksRoutes = (
       )
         return yield* jsonError(404, "Item not found.");
       if (method === "GET") {
+        const { headers } = yield* HttpServerRequest.HttpServerRequest;
         const detail = yield* Effect.tryPromise(() =>
-          readWorkspaceItem(db, actor, item, scope?.accessRevision),
+          readWorkspaceItem(
+            db,
+            actor,
+            item,
+            scope?.accessRevision,
+            itemReadFormat(headers[itemsAcceptFormatHeader]),
+          ),
         );
         return yield* detail ? json(detail) : jsonError(404, "Item not found.");
       }
@@ -522,9 +542,21 @@ export const tasksRoutes = (
 
   const readChanges = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const format = request.headers[itemsFormatHeader] ?? "";
+    const requested = request.headers[itemsFormatHeader] ?? "";
+    const accepted = itemReadFormat(request.headers[itemsAcceptFormatHeader]);
+    const baseline = isWorkspaceItemsFormat(requested)
+      ? workspaceItemsFormat
+      : requested === catalogItemsFormat
+        ? itemsFormat
+        : requested;
+    const format =
+      (baseline === itemsFormat && accepted === catalogItemsFormat) ||
+      (baseline === workspaceItemsFormat &&
+        accepted === workspaceCatalogItemsFormat)
+        ? accepted
+        : baseline;
     const { after = "0" } = yield* HttpServerRequest.ParsedSearchParams;
-    if (format === workspaceItemsFormat) {
+    if (isWorkspaceItemsFormat(format)) {
       const actor = yield* requireWorkspaceActor;
       if (request.headers[itemsAccountHeader] !== actor.accountId)
         return yield* jsonError(403, "Request not allowed");
@@ -533,7 +565,7 @@ export const tasksRoutes = (
       if (request.headers[workspaceIdHeader] !== cursor.workspaceId)
         return yield* jsonError(409, "Item cursor scope changed.");
       const page = yield* Effect.tryPromise(() =>
-        readWorkspaceItemPage(db, actor, cursor),
+        readWorkspaceItemPage(db, actor, cursor, format),
       );
       if (page === "session-expired")
         return yield* jsonError(401, "Sign in required");
@@ -545,7 +577,7 @@ export const tasksRoutes = (
         headers: {
           ...privateHeaders,
           [workspaceIdHeader]: cursor.workspaceId,
-          [itemsFormatHeader]: workspaceItemsFormat,
+          [itemsFormatHeader]: format,
           [itemsVersionHeader]: String(page.version),
           [itemsCursorHeader]: itemCursor(cursor, page.version),
         },
@@ -568,7 +600,9 @@ export const tasksRoutes = (
           headers: {
             ...privateHeaders,
             [itemsVersionHeader]: String(page.version),
-            ...(format === itemsFormat || format === "4"
+            ...(format === itemsFormat ||
+            format === catalogItemsFormat ||
+            format === "4"
               ? { [itemsFormatHeader]: format }
               : {}),
           },
@@ -602,13 +636,17 @@ export const tasksRoutes = (
       "GET",
       personalViewsApi,
       handle(
-        authenticated((account) =>
+        authenticated((account, actor) =>
           Effect.gen(function* () {
             const request = yield* HttpServerRequest.HttpServerRequest;
             if (request.headers[itemsAccountHeader] !== account)
               return yield* jsonError(403, "Request not allowed");
             const views = yield* Effect.tryPromise(() =>
-              listPersonalViews(db, account),
+              listPersonalViews(
+                db,
+                actor,
+                itemReadFormat(request.headers[itemsAcceptFormatHeader]),
+              ),
             );
             return yield* json(views);
           }),
@@ -664,9 +702,17 @@ export const tasksRoutes = (
       taskViewsApi,
       handle(
         authenticated((account) =>
-          Effect.tryPromise(() => listTaskViews(db, account)).pipe(
-            Effect.flatMap((views) => json(views)),
-          ),
+          Effect.gen(function* () {
+            const { headers } = yield* HttpServerRequest.HttpServerRequest;
+            const views = yield* Effect.tryPromise(() =>
+              listTaskViews(
+                db,
+                account,
+                itemReadFormat(headers[itemsAcceptFormatHeader]),
+              ),
+            );
+            return yield* json(views);
+          }),
         ),
       ),
     ),

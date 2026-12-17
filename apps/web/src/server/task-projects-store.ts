@@ -9,7 +9,10 @@ import {
   resolveContentScope,
   type ContentScope,
 } from "./content-scope.ts";
-import { itemCursorStatement } from "./item-cursor.ts";
+import {
+  itemCursorStatement,
+  workspaceItemCursorStatement,
+} from "./item-cursor.ts";
 import { accountSoup, initialWorkspace } from "./soup-scope.ts";
 
 // Both project and task editors bind ?1 to the selected storage identity.
@@ -50,12 +53,7 @@ const projectReceipt = (
   { prefix, id, access }: TaskEditorScope,
 ) =>
   prefix
-    ? db
-        .prepare(
-          `SELECT coalesce(max(version), 0) AS itemVersion FROM workspace_item_changes
-           WHERE workspace_id = ?1 AND ${access.sql}`,
-        )
-        .bind(id, ...access.bindings)
+    ? workspaceItemCursorStatement(db, id, access)
     : itemCursorStatement(db, id);
 
 export const readProjectsWithVersion = async (

@@ -24,6 +24,7 @@ import {
   WorkspaceItemSync,
   sameItemSource,
   type ItemSource,
+  itemReadHeaders,
   itemsAccountHeader,
   itemsFallbackHeader,
   mergeItemCoverage,
@@ -391,7 +392,7 @@ const Load = Command.define("LoadSearchResults", {
           const response = await fetch(`${searchApi}?${params}`, {
             signal,
             cache: "no-store",
-            headers: { [itemsAccountHeader]: accountId },
+            headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
           });
           if (response.status === 401 || response.status === 403)
             return Message.SessionExpired({ request });
@@ -447,7 +448,7 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
             {
               signal,
               cache: "no-store",
-              headers: { [itemsAccountHeader]: accountId },
+              headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
             },
           );
           if (response.status === 401 || response.status === 403)
@@ -1067,9 +1068,10 @@ export const receiveItemIndex = (
   const sameSource = index.source
     ? sameItemSource(previous?.source, index.source)
     : !previous?.source;
-  if (sameSource && previous && previous.version > index.version)
+  const sameFormat = previous?.format === index.format;
+  if (sameSource && sameFormat && previous && previous.version > index.version)
     return { model };
-  if (sameSource && previous?.version === index.version) {
+  if (sameSource && sameFormat && previous?.version === index.version) {
     index = mergeItemCoverage(previous, index);
     if (previous === index) return { model };
     const tags = previous.tagsComplete !== index.tagsComplete;

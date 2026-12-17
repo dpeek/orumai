@@ -94,10 +94,25 @@ bun run orumai:verify
 ```
 
 The item schema uses a closed set of kinds. Before publishing a new one,
-plan how older clients and Workers will handle it in sync, Search, saved
-queries and Related. Stage compatible readers first. Gate new responses for
-older formats and replay from zero on upgrade if an earlier reader could
-have skipped keys. Retain the last confirmed cache until replay succeeds.
+stage the compatible readers and Worker first. Account and workspace readers
+offer formats 7 and 8 with their sorted catalog in
+`x-orumai-items-accept-format`. The Worker accepts the offer only if it has the
+same catalog. Formats 5 and 6 keep the original six kinds and their respective
+numeric and workspace cursors. Search, saved queries, item detail and Related
+use the same catalog check. Replicas rebuild from zero when the accepted
+format or catalog changes and keep the confirmed snapshot until the replay
+finishes.
+
+For each item beyond the original six kinds, publication must reserve a change
+key with resource `kind`, the item ID in `id`, and its kind in `second_id`.
+Give the key its own version in the same source and transaction as the first
+item publication. Retain it through deletion and undo so older readers can
+filter both item tombstones and relationship changes after an endpoint row is
+gone. The marker is internal to the feed. Do not reuse the same ID for another
+kind in the same workspace. For an initial workspace, publish the key through
+the account feed so the mirror keeps it alongside the existing change keys.
+Once publishing additional kinds, use a Worker with this filtering when
+rolling back.
 
 Extend the [feed audit](../scripts/audit-soup.ts) and
 [release probe](../apps/web/src/server/replica-release-probe.ts) for new

@@ -3,7 +3,10 @@ import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { itemCache, itemReplica, refreshItems } from "./item-replica.ts";
 import {
+  catalogItemsFormat,
   itemChangesApi,
+  itemFormatOffer,
+  itemsAcceptFormatHeader,
   itemsAccountHeader,
   itemsFormat,
   itemsFormatHeader,
@@ -959,4 +962,73 @@ it("holds a project coverage gap until a later cursor confirms a complete list",
   const second = { ...gap, linksComplete: false };
   expect(await download(2)).toEqual([gap, second]);
   expect(await download(2)).toEqual([second, { ...before, version: 4 }]);
+});
+
+it("keeps the numeric account cursor separate and replaces its prior-format cache only after replay", async () => {
+  const prior = {
+    ...index,
+    projectsComplete: true,
+    filesVersion: 1,
+    tasksVersion: 1,
+  };
+  await browserCacheStore("orumai-item-index")("readwrite", (store) =>
+    requestResult(store.put({ ...prior, cacheVersion: 5 }, "owner")),
+  );
+  const recover = tagItem(alpha);
+  const reply = (
+    format: string,
+    version: number,
+    items: ItemIndex["items"] = [],
+    more = false,
+  ) =>
+    Response.json(
+      {
+        version,
+        more,
+        changes: items.map((value) => ({ kind: "item", id: value.id, value })),
+        ...(!more
+          ? { projectsComplete: true, filesVersion: 1, tasksVersion: 1 }
+          : {}),
+      },
+      { headers: { [itemsFormatHeader]: format } },
+    );
+  let phase = "fail";
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    expect(headers.get(itemsFormatHeader)).toBe(itemsFormat);
+    expect(headers.get(itemsAcceptFormatHeader)).toBe(
+      itemFormatOffer(catalogItemsFormat),
+    );
+    if (phase === "rollback")
+      return url === path(0)
+        ? reply(itemsFormat, 9, [task, file])
+        : reply(itemsFormat, 10);
+    if (url === path(10)) return reply(catalogItemsFormat, 10);
+    if (url === path(0)) return reply(catalogItemsFormat, 6, [recover], true);
+    expect(url).toBe(path(6));
+    return phase === "fail"
+      ? new Response(null, { status: 503 })
+      : reply(catalogItemsFormat, 10, [task, file]);
+  });
+  vi.stubGlobal("fetch", fetch);
+  expect(await download(2)).toEqual([prior, "unavailable"]);
+  expect(await itemCache.read("owner")).toEqual(prior);
+
+  phase = "retry";
+  const upgraded = {
+    ...prior,
+    format: itemFormatOffer(catalogItemsFormat),
+    items: [recover, task, file],
+    relations: [],
+  };
+  expect(await download(2)).toEqual([prior, upgraded]);
+  expect(await itemCache.read("owner")).toEqual(upgraded);
+
+  phase = "rollback";
+  const rollback = { ...prior, version: 9, relations: [] };
+  expect(await download(2)).toEqual([upgraded, rollback]);
+  expect(await itemCache.read("owner")).toEqual(rollback);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+    [10, 0, 6, 10, 0, 6, 10, 0].map(path),
+  );
 });

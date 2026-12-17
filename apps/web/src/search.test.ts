@@ -6,6 +6,7 @@ import * as CollectionView from "./collection-view.ts";
 import { itemLink } from "./item-detail.ts";
 import {
   itemsAccountHeader,
+  itemReadHeaders,
   itemsFallbackHeader,
   type IndexedItem,
   type ItemIndex,
@@ -631,6 +632,7 @@ it("scopes a cold relation query to items and keeps mail isolated when switching
   try {
     const loaded = await Effect.runPromise(selected.commands![0]!.effect);
     expect(fetchSearch.mock.lastCall![1].headers).toEqual({
+      ...itemReadHeaders,
       [itemsAccountHeader]: "owner",
     });
     const params = new URL(
@@ -1330,7 +1332,9 @@ it("runs Mail immediately without tags and restores the tagged All results after
     const loaded = await Effect.runPromise(mail.commands![0]!.effect);
     expect(fetchSearch).toHaveBeenCalledWith(
       "/api/search?q=Backlog&type=mail",
-      expect.objectContaining({ headers: { [itemsAccountHeader]: "owner" } }),
+      expect.objectContaining({
+        headers: { ...itemReadHeaders, [itemsAccountHeader]: "owner" },
+      }),
     );
     const result = Search.update(mail.model, loaded).model;
     expect(Search.resultsFor(result)).toEqual([message]);

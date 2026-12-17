@@ -4,6 +4,7 @@ import { Command, Render, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { refreshItems } from "./item-replica.ts";
 import {
+  itemReadHeaders,
   itemsAccountHeader,
   itemsFallbackHeader,
 } from "./item-sync-contract.ts";
@@ -132,6 +133,7 @@ const Load = Command.define("LoadTaskViews", {
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         cache: "no-store",
         headers: {
+          ...itemReadHeaders,
           [itemsAccountHeader]: accountId,
           [itemsFallbackHeader]: "1",
         },

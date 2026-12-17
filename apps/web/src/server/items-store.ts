@@ -11,6 +11,7 @@ import {
   TagName,
   type Tag,
 } from "../items-contract.ts";
+import { readableItemKinds } from "../item-sync-contract.ts";
 import {
   accountSoup,
   initialSoup,
@@ -25,7 +26,7 @@ import {
 
 // Scope items i to the reader's account before applying this predicate.
 // Mail requires mailbox grants, and deleted task views can still be undone.
-const kindList = (kinds: ItemKind[]) =>
+const kindList = (kinds: readonly ItemKind[]) =>
   kinds.map((kind) => `'${kind}'`).join(", ");
 const visibleKinds = kindList(itemKinds);
 const taggableKinds = kindList(
@@ -47,6 +48,71 @@ export const workspaceVisibleItem = `(i.kind IN (${visibleKinds})
     JOIN saved_views v ON v.account_id = w.account_id AND v.item_id = i.id
     WHERE w.workspace_id = i.workspace_id AND v.deleted_receipt IS NULL
   )))`;
+
+export const readableKindsSql = (format?: string | null) =>
+  kindList(readableItemKinds(format));
+
+// The type in a saved search is decoded along with the enclosing view.
+export const readableViewDefinition = (
+  column: string,
+  format: string | null | undefined,
+  initial: string,
+  readableWorkspaces?: string,
+) => {
+  const definition = `(CASE WHEN json_valid(${column}) THEN ${column} END)`;
+  const types = readableItemKinds(format)
+    .map((kind) => `'${itemCatalog[kind].search}'`)
+    .join(", ");
+  const reference = (workspace: string, id: string) => `NOT EXISTS (
+    SELECT 1 FROM main.workspace_items ref
+    WHERE ref.workspace_id = ${workspace} AND ref.id = ${id}
+      AND ref.kind NOT IN (${readableKindsSql(format)})
+  ) AND NOT EXISTS (
+    SELECT 1 FROM main.workspace_item_changes ref
+    WHERE ref.workspace_id = ${workspace} AND ref.id = ${id}
+      AND ref.resource = 'kind' AND ref.second_id NOT IN (${readableKindsSql(format)})
+  )`;
+  const scoped = `json_extract(${definition}, '$.query.workspaceRelated.workspaceId')`;
+  return `coalesce(((json_extract(${definition}, '$.source') <> 'search'
+    OR json_extract(${definition}, '$.query.type') IN ('all', 'mail', ${types}))
+    AND ${reference(
+      initial,
+      `coalesce(
+      json_extract(${definition}, '$.query.relatedTo'),
+      json_extract(${definition}, '$.query.filters.relatedTo')
+    )`,
+    )}
+    ${
+      readableWorkspaces
+        ? `AND (${scoped} IS NULL OR (
+      ${scoped} IN (${readableWorkspaces})
+      AND ${reference(scoped, `json_extract(${definition}, '$.query.workspaceRelated.id')`)}
+    ))`
+        : ""
+    }), 0)`;
+};
+
+export const readableItem = (
+  format?: string | null,
+  workspace = false,
+  viewWorkspace?: string,
+) => {
+  const views = workspace
+    ? `saved_views v JOIN account_initial_workspaces w ON w.account_id = v.account_id
+       WHERE w.workspace_id = i.workspace_id`
+    : "saved_views v WHERE v.account_id = i.account_id";
+  const initial =
+    viewWorkspace ??
+    (workspace
+      ? "i.workspace_id"
+      : "(SELECT workspace_id FROM account_initial_workspaces WHERE account_id = i.account_id)");
+  return `(${workspace ? workspaceVisibleItem : visibleItem}
+    AND i.kind IN (${readableKindsSql(format)})
+    AND (i.kind <> 'view' OR EXISTS (
+      SELECT 1 FROM ${views} AND v.item_id = i.id
+        AND ${readableViewDefinition("v.definition", format, initial)}
+    )))`;
+};
 
 // Legacy IDs remain in their source tables. Mirror the ItemId UUID v4
 // constraint when reading older rows and their membership references.

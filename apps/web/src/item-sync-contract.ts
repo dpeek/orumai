@@ -1,7 +1,14 @@
 import { Schema } from "effect";
 import { StoredFile } from "./files-contract.ts";
 import { ItemEdge } from "./item-relations-contract.ts";
-import { ItemId, ItemSummary, ItemTagIds, Tag } from "./items-contract.ts";
+import {
+  ItemId,
+  itemKinds,
+  ItemSummary,
+  ItemTagIds,
+  Tag,
+  type ItemKind,
+} from "./items-contract.ts";
 import { SavedView } from "./saved-views-contract.ts";
 import {
   ProjectFields,
@@ -17,6 +24,44 @@ export const itemsVersionHeader = "x-orumai-items-version";
 export const itemsFormatHeader = "x-orumai-items-format";
 export const itemsFormat = "5";
 export const workspaceItemsFormat = "6";
+export const itemsAcceptFormatHeader = "x-orumai-items-accept-format";
+export const catalogItemsFormat = "7";
+export const workspaceCatalogItemsFormat = "8";
+const CatalogFormat = Schema.Literals([
+  catalogItemsFormat,
+  workspaceCatalogItemsFormat,
+]);
+export const isCatalogFormat = Schema.is(CatalogFormat);
+export const isWorkspaceItemsFormat = (format: string | null | undefined) =>
+  format === workspaceItemsFormat || format === workspaceCatalogItemsFormat;
+
+const legacyItemKinds: readonly ItemKind[] = [
+  "file",
+  "link",
+  "project",
+  "tag",
+  "task",
+  "view",
+];
+export const readableItemKinds = (format?: string | null) =>
+  isCatalogFormat(format) ? itemKinds : legacyItemKinds;
+
+// A client can stay signed in across a release that grows the closed schema.
+// Only opt into the catalog when the client and Worker support the same kinds.
+const catalogKinds = [...itemKinds].sort().join(",");
+export const itemFormatOffer = (format: typeof CatalogFormat.Type) =>
+  `${format}:${catalogKinds}`;
+export const itemReadFormat = (offer?: string | null) => {
+  if (offer === itemFormatOffer(catalogItemsFormat)) return catalogItemsFormat;
+  if (offer === itemFormatOffer(workspaceCatalogItemsFormat))
+    return workspaceCatalogItemsFormat;
+};
+
+// Use a compatible request format with an opt-in so a rolled-back Worker
+// can serve the original protocol, including its collection projections.
+export const itemReadHeaders = {
+  [itemsAcceptFormatHeader]: itemFormatOffer(catalogItemsFormat),
+};
 export const itemsCursorHeader = "x-orumai-items-cursor";
 export const itemsFallbackHeader = "x-orumai-items-fallback";
 export const itemsAccessChangedStatus = 412;
@@ -97,7 +142,7 @@ export const workspaceItemVersionOf = (
   source: ItemSource,
 ) => {
   const version = itemVersionOf(response);
-  return response.headers.get(itemsFormatHeader) === workspaceItemsFormat &&
+  return isWorkspaceItemsFormat(response.headers.get(itemsFormatHeader)) &&
     response.headers.get(itemsCursorHeader) ===
       (version === null ? null : itemCursor(source, version))
     ? version
@@ -173,6 +218,7 @@ export type ItemPair = typeof ItemPair.Type;
 
 export const ItemIndex = Schema.Struct({
   version: Schema.Natural,
+  format: Schema.optionalKey(Schema.String),
   source: Schema.optionalKey(ItemSource),
   projectsComplete: Schema.optionalKey(Schema.Boolean),
   linksComplete: Schema.optionalKey(Schema.Boolean),
@@ -223,7 +269,10 @@ export const mergeItemCoverage = (
   previous: ItemIndex,
   index: ItemIndex,
 ): ItemIndex => {
-  if (index.source && !sameItemSource(previous.source, index.source))
+  if (
+    previous.format !== index.format ||
+    (index.source && !sameItemSource(previous.source, index.source))
+  )
     return index;
   const links =
     index.linksComplete === false && previous.linksComplete !== false;

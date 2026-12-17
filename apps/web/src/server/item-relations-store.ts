@@ -1,7 +1,12 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { ItemSummary } from "../items-contract.ts";
 import type { Task } from "../tasks-contract.ts";
-import { claimedIn, visibleItem, workspaceVisibleItem } from "./items-store.ts";
+import {
+  claimedIn,
+  readableItem,
+  visibleItem,
+  workspaceVisibleItem,
+} from "./items-store.ts";
 import {
   accountSoup,
   initialSoup,
@@ -14,9 +19,12 @@ import {
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
-const projection = ({ prefix, column }: SoupTables) =>
+const projection = (
+  { prefix, column }: SoupTables,
+  visible = column === "account_id" ? visibleItem : workspaceVisibleItem,
+) =>
   `SELECT i.id, i.kind, i.title FROM ${prefix}items i WHERE i.${column} = ?1
-   AND ${column === "account_id" ? visibleItem : workspaceVisibleItem}`;
+   AND ${visible}`;
 
 const relationAccess = (
   collection: SoupScope,
@@ -48,6 +56,7 @@ export const listItemRelations = async (
   db: D1Database,
   collection: SoupScope,
   id: string,
+  format?: string | null,
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
@@ -55,7 +64,10 @@ export const listItemRelations = async (
     column === "account_id"
       ? `WITH ${initialSoup("items", "item_relations", "links")}`
       : "";
-  const select = projection(scope);
+  const select = projection(
+    scope,
+    readableItem(format, column === "workspace_id"),
+  );
   const [item, related] = await db.batch<ItemSummary>([
     db.prepare(`${withSoup} ${select} AND id = ?2`).bind(scope.id, id),
     db

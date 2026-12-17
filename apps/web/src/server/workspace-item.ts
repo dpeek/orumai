@@ -5,7 +5,7 @@ import type {
   WorkspaceItemRef,
 } from "../search-contract.ts";
 import type { Tag } from "../items-contract.ts";
-import { validItemId, workspaceVisibleItem } from "./items-store.ts";
+import { readableItem, validItemId } from "./items-store.ts";
 import {
   readableWorkspaceIndexes,
   type WorkspaceActor,
@@ -16,13 +16,15 @@ export const readWorkspaceItem = async (
   actor: WorkspaceActor,
   { workspaceId, id }: WorkspaceItemRef,
   accessRevision?: string,
+  format?: string | null,
 ): Promise<WorkspaceItemDetail | null> => {
   const scope = readableWorkspaceIndexes(actor, accessRevision);
+  const visible = readableItem(format, true);
   const withScope = `WITH readable AS (${scope.sql}),
     selected AS (SELECT * FROM readable WHERE id = ?),
     source AS (
       SELECT i.id FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
-      WHERE i.id = ? AND ${workspaceVisibleItem}
+      WHERE i.id = ? AND ${visible}
     )`;
   const fields =
     "i.id, i.kind, i.title, i.updated_at AS timestamp, w.id AS workspaceId, w.name AS workspaceName";
@@ -32,7 +34,7 @@ export const readWorkspaceItem = async (
       .prepare(
         `${withScope} SELECT ${fields}
      FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
-     WHERE ${workspaceVisibleItem} AND ${validItemId("i.id")} AND i.id IN (${members})
+     WHERE ${visible} AND ${validItemId("i.id")} AND i.id IN (${members})
      ORDER BY i.title COLLATE NOCASE, i.id`,
       )
       .bind(...bindings);

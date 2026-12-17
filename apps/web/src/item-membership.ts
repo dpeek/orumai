@@ -10,6 +10,7 @@ export const RelationMembers = Schema.Struct({
   ids: Schema.Record(ItemId, Schema.Literal(true)),
 });
 export type RelationMembers = typeof RelationMembers.Type;
+const memberIndexes = new WeakMap<RelationMembers, ItemIndex>();
 
 export const relationMembers = (
   index: ItemIndex | null,
@@ -17,7 +18,7 @@ export const relationMembers = (
   previous?: RelationMembers | null,
 ): RelationMembers | null => {
   if (!index || !source) return null;
-  if (previous?.source === source && previous.version === index.version)
+  if (previous?.source === source && memberIndexes.get(previous) === index)
     return previous;
   const ids: Record<string, true> = {};
   if (index.items.some((item) => item.id === source)) {
@@ -26,7 +27,9 @@ export const relationMembers = (
       if (secondId === source) ids[firstId] = true;
     }
   }
-  return { source, version: index.version, ids };
+  const members = { source, version: index.version, ids };
+  memberIndexes.set(members, index);
+  return members;
 };
 
 export const matchesRelation = (

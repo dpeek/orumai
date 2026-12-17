@@ -12,11 +12,14 @@ import {
 import {
   itemChangesApi,
   itemCursor,
+  itemFormatOffer,
   itemSourcesApi,
+  itemsAcceptFormatHeader,
   itemsAccountHeader,
   itemsFormatHeader,
   ItemSources,
   sameItemSource,
+  workspaceCatalogItemsFormat,
   workspaceItemsFormat,
   workspaceItemVersionOf,
   type ItemIndex,
@@ -29,6 +32,7 @@ import {
   cachedItemScopes,
   readInitialItemCache,
   readScopedItemCache,
+  replaceReplayedItemCache,
   writeScopedItemCache,
 } from "./item-cache.ts";
 import { reconcileFileCaches } from "./file-item-caches.ts";
@@ -53,6 +57,7 @@ const readWorkspacePage = async (
     {
       headers: {
         [itemsAccountHeader]: accountId,
+        [itemsAcceptFormatHeader]: itemFormatOffer(workspaceCatalogItemsFormat),
         [itemsFormatHeader]: workspaceItemsFormat,
         [workspaceIdHeader]: source.workspaceId,
       },
@@ -72,7 +77,11 @@ const readWorkspacePage = async (
     page.changes.some(({ kind }) => kind === "tag")
   )
     throw new Error("Invalid workspace item page");
-  return { current: true, page };
+  return {
+    current: true,
+    format: response.headers.get(itemsFormatHeader),
+    page,
+  };
 };
 
 type Feed = {
@@ -248,6 +257,7 @@ const syncWorkspaces = (
         return;
       }
       feed.replay = undefined;
+      const rewind = feed.rewind;
       feed.rewind = false;
       const snapshot =
         step.value === feed.snapshot || !source
@@ -263,7 +273,10 @@ const syncWorkspaces = (
           snapshot,
           pageSignal,
           active,
-          Boolean(source.initial && previous && !feed.persisted),
+          Boolean(
+            source.initial && initial && !initial.source && !feed.persisted,
+          ),
+          replaceReplayedItemCache(previous, snapshot, rewind),
         ).then(
           () => {
             feed.persisted = true;
@@ -280,7 +293,7 @@ const syncWorkspaces = (
             active,
           );
       } else if (!source && snapshot !== initial) {
-        await primary.save(snapshot, pageSignal);
+        await primary.save(snapshot, pageSignal, previous);
         if (!active()) return;
       }
       if (!source || source.initial) {
@@ -328,7 +341,6 @@ const syncWorkspaces = (
       if (prior) {
         if (prior.checking) {
           prior.checking = false;
-          if (prior.rewind) prior.snapshot = null;
           publish(prior, "syncing");
         }
         prior.blocked = false;
@@ -336,7 +348,12 @@ const syncWorkspaces = (
         continue;
       }
       const scope = replicaScope(accountId, source);
-      const feed = makeFeed(source, source.initial ? initial : null);
+      const feed = makeFeed(
+        source,
+        source.initial && sameItemSource(initial?.source, source)
+          ? initial
+          : null,
+      );
       feed.restoring = true;
       const restore = async () => {
         const cached = await readScopedItemCache(accountId, source).catch(

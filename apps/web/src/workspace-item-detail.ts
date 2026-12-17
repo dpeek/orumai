@@ -16,6 +16,7 @@ import {
   ItemSource,
   itemCursor,
   itemsAccessHeader,
+  itemReadHeaders,
   itemsAccountHeader,
 } from "./item-sync-contract.ts";
 import {
@@ -94,6 +95,7 @@ const Load = Command.define("LoadWorkspaceItemDetail", {
           throw new Error("Workspace access changed");
       };
       const headers = {
+        ...itemReadHeaders,
         [itemsAccountHeader]: accountId,
         ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
       };
@@ -193,6 +195,7 @@ const Find = Command.define("FindWorkspaceItemRelationships", {
         signal,
         cache: "no-store",
         headers: {
+          ...itemReadHeaders,
           [itemsAccountHeader]: accountId,
           [itemsAccessHeader]: itemCursor(source, 0),
         },

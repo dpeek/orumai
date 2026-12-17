@@ -4,8 +4,12 @@ import { defaultTaskSort, type TaskViewWrite } from "../task-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { listSavedViews, writeSavedView } from "./saved-views-store.ts";
 
-export const listTaskViews = async (db: D1Database, account: string) =>
-  (await listSavedViews(db, account, "tasks")).flatMap(
+export const listTaskViews = async (
+  db: D1Database,
+  account: string,
+  format?: string,
+) =>
+  (await listSavedViews(db, account, "tasks", format)).flatMap(
     (view) => asTaskView(view) ?? [],
   );
 

@@ -17,15 +17,36 @@ import { taskImageSidecar, taskImagesKey } from "./task-image-sidecar.ts";
 
 export const itemCache = createReplicaCache({
   databaseName: "orumai-item-index",
-  // Project fields are optional on old caches. Keep confirmed data available
-  // offline until the first format 5 replay can replace it atomically.
-  cacheVersion: 5,
+  // Keep the previous confirmed snapshot until the new feed replay succeeds.
+  cacheVersion: 6,
+  previousCacheVersion: 5,
   schema: ItemIndex,
   mergeEqualVersion: mergeItemCoverage,
+  sameVersionDomain: (cached, incoming) =>
+    cached.format === incoming.format &&
+    (incoming.source
+      ? sameItemSource(cached.source, incoming.source)
+      : !cached.source),
   versionOf: (index) => index.version,
   sidecar: taskImageSidecar,
   viewerOfKey: (key) => cacheViewer(Array.isArray(key) ? key[0] : key),
 });
+
+// A replay can finish at a lower cursor after a Worker rollback. Replace
+// only the snapshot that the replay started from if another tab has synced.
+export const replaceReplayedItemCache = (
+  previous: ItemIndex | null,
+  next: ItemIndex,
+  rewind = false,
+) =>
+  previous && (rewind || previous.format !== next.format)
+    ? (cached: ItemIndex) =>
+        cached.version === previous.version &&
+        cached.format === previous.format &&
+        (previous.source
+          ? sameItemSource(cached.source, previous.source)
+          : !cached.source)
+    : undefined;
 
 const initialKey = (accountId: string) => [accountId, "initial"];
 
@@ -71,6 +92,7 @@ export const writeScopedItemCache = async (
   signal: AbortSignal,
   current: () => boolean,
   migrate: boolean,
+  replace?: (cached: ItemIndex) => boolean,
 ) => {
   if (!sameItemSource(snapshot.source, source))
     throw new Error("Snapshot belongs to a different workspace grant");
@@ -83,6 +105,7 @@ export const writeScopedItemCache = async (
     live,
     source.initial ? [accountId] : [],
     source.initial ? initialKey(accountId) : undefined,
+    replace,
   );
   if (source.initial && migrate && live()) {
     await Promise.allSettled([

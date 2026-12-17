@@ -2,16 +2,21 @@ import { Effect, Queue, Schema, Stream } from "effect";
 import { readSessionChange } from "./browser-session-change.ts";
 import type { ItemEdge } from "./item-relations-contract.ts";
 import {
+  catalogItemsFormat,
+  isCatalogFormat,
+  isWorkspaceItemsFormat,
   itemChangesApi,
+  itemFormatOffer,
   type ItemIndex,
   ItemPage,
   type ItemPair,
   itemsAccountHeader,
+  itemsAcceptFormatHeader,
   itemsFormat,
   itemsFormatHeader,
   mergeCollectionVersion,
 } from "./item-sync-contract.ts";
-import { itemCache } from "./item-cache.ts";
+import { itemCache, replaceReplayedItemCache } from "./item-cache.ts";
 import { filesFromItems } from "./item-files.ts";
 import { reconcileFileCaches } from "./file-item-caches.ts";
 export { itemCache };
@@ -34,6 +39,7 @@ export const readLegacyItemPage = async (
   const response = await fetch(`${itemChangesApi}?after=${version}`, {
     headers: {
       [itemsAccountHeader]: accountId,
+      [itemsAcceptFormatHeader]: itemFormatOffer(catalogItemsFormat),
       [itemsFormatHeader]: itemsFormat,
     },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
@@ -42,22 +48,32 @@ export const readLegacyItemPage = async (
   if (response.status === 401 || response.status === 403)
     return "session-expired" as const;
   if (!response.ok) throw new Error("Could not sync items");
+  const format = response.headers.get(itemsFormatHeader);
+  if (isWorkspaceItemsFormat(format))
+    throw new Error("Invalid account item format");
   return {
-    current: response.headers.get(itemsFormatHeader) === itemsFormat,
+    format,
+    current: format === itemsFormat || format === catalogItemsFormat,
     page: decodeItemPage(await response.json()),
   };
 };
 
 export function* replayItems(
   confirmed: ItemIndex | null,
-): Generator<number, ItemIndex, { current: boolean; page: ItemPage }> {
+  expectedFormat?: string | null,
+): Generator<
+  number,
+  ItemIndex,
+  { current: boolean; format: string | null; page: ItemPage }
+> {
   let version = confirmed?.version ?? 0;
   let linksComplete: boolean | undefined;
   let tagsComplete: boolean | undefined;
   let projectsComplete: boolean | undefined;
   let filesVersion: number | null | undefined;
   let tasksVersion: number | null | undefined;
-  let currentFormat: boolean | undefined;
+  let responseFormat = expectedFormat;
+  let catalogFormat: ItemIndex["format"];
   // Old workers can still send a tag and its item on separate pages. Check
   // for disagreement only after the whole download. Only items own data.
   const legacyTags = new Map<string, string | null>();
@@ -65,10 +81,15 @@ export function* replayItems(
   while (true) {
     // During a rolling update an earlier page can contain only summaries.
     // Never certify it with the counters from a newer worker's final page.
-    const { current, page } = yield version;
-    if (currentFormat !== undefined && current !== currentFormat)
+    const { current, format, page } = yield version;
+    if (responseFormat !== undefined && format !== responseFormat)
       throw new Error("Item format changed between pages");
-    currentFormat = current;
+    responseFormat = format;
+    catalogFormat = isCatalogFormat(format)
+      ? itemFormatOffer(format)
+      : undefined;
+    if (confirmed && confirmed.format !== catalogFormat)
+      return yield* replayItems(null, format);
     if (!page.more) {
       linksComplete = page.linksComplete;
       tagsComplete = page.tagsComplete;
@@ -87,7 +108,7 @@ export function* replayItems(
           (confirmed.tasksVersion === undefined &&
             (current || tasksVersion !== undefined)))
       )
-        return yield* replayItems(null);
+        return yield* replayItems(null, format);
     }
     if (!page.changes.length && !page.more && page.version === version) {
       if (!draft && confirmed && version > 0) {
@@ -162,6 +183,7 @@ export function* replayItems(
   }
   return {
     version,
+    ...(catalogFormat === undefined ? {} : { format: catalogFormat }),
     ...(linksComplete === undefined ? {} : { linksComplete }),
     ...(tagsComplete === undefined ? {} : { tagsComplete }),
     ...(projectsComplete === undefined ? {} : { projectsComplete }),
@@ -271,8 +293,22 @@ export const initialItemReplica = (
         );
       return confirmed;
     },
-    async save(next: ItemIndex, signal: AbortSignal) {
-      await itemCache.write(accountId, next, signal, current).catch(() => {});
+    async save(
+      next: ItemIndex,
+      signal: AbortSignal,
+      previous: ItemIndex | null,
+    ) {
+      await itemCache
+        .write(
+          accountId,
+          next,
+          signal,
+          current,
+          [],
+          undefined,
+          replaceReplayedItemCache(previous, next),
+        )
+        .catch(() => {});
       if (!current() || signal.aborted) return;
       const after = filesFromItems(next);
       if (after && (!files || files.version < after.version)) {
@@ -305,7 +341,7 @@ export const itemReplica = (
             );
             if (!current() || signal.aborted) return null;
             if (typeof next === "string" || next === confirmed) return next;
-            await replica.save(next, signal);
+            await replica.save(next, signal, confirmed);
             if (!current() || signal.aborted) return null;
             confirmed = next;
             return next;

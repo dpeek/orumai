@@ -5,7 +5,12 @@ import {
   type SavedViewDefinition,
   type SavedViewWrite,
 } from "../saved-views-contract.ts";
-import { claimed } from "./items-store.ts";
+import { claimed, readableViewDefinition } from "./items-store.ts";
+import { initialWorkspace } from "./soup-scope.ts";
+import {
+  readableWorkspaceIndexes,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
 
 type ViewRow = Omit<SavedView, "definition"> & {
   definition: string;
@@ -37,10 +42,12 @@ export const listSavedViews = async (
   db: D1Database,
   account: string,
   source: SavedViewDefinition["source"],
+  format?: string,
 ) => {
   const { results } = await db
     .prepare(
       `${projection} AND v.deleted_receipt IS NULL AND json_extract(v.definition, '$.source') = ?2
+       AND ${readableViewDefinition("v.definition", format, `(${initialWorkspace})`)}
      ORDER BY i.created_at, i.id`,
     )
     .bind(account, source)
@@ -136,12 +143,25 @@ export const writeSavedView = async (
 
 const personalProjection = `id, name, definition, revision, created_at AS createdAt, updated_at AS updatedAt`;
 
-export const listPersonalViews = async (db: D1Database, account: string) => {
+export const listPersonalViews = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  format?: string | null,
+) => {
+  const scope = readableWorkspaceIndexes(actor);
   const { results } = await db
     .prepare(
-      `SELECT ${personalProjection} FROM personal_views WHERE account_id = ?1 ORDER BY created_at, id`,
+      `WITH sources AS (${scope.sql})
+       SELECT ${personalProjection} FROM personal_views WHERE account_id = ?
+       AND ${readableViewDefinition(
+         "definition",
+         format,
+         "(SELECT id FROM sources WHERE initial)",
+         "SELECT id FROM sources",
+       )}
+       ORDER BY created_at, id`,
     )
-    .bind(account)
+    .bind(...scope.bindings, actor.accountId)
     .all<ViewRow>();
   return results.map(decode);
 };

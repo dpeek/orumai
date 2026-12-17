@@ -8,6 +8,7 @@ import {
   searchItemIndex,
 } from "./item-query.ts";
 import {
+  itemReadHeaders,
   itemsAccountHeader,
   type IndexedItem,
   type ItemIndex,
@@ -207,7 +208,10 @@ it("scopes cold picker searches, including projects and excluding mail", async (
   expect(searchParams.get("q")).toBe(query);
   expect(searchParams.get("type")).toBe("items");
   expect(searchParams.get("linkFrom")).toBe(sourceId);
-  expect(init.headers).toEqual({ [itemsAccountHeader]: input.accountId });
+  expect(init.headers).toEqual({
+    ...itemReadHeaders,
+    [itemsAccountHeader]: input.accountId,
+  });
   expect(init.signal).toBe(input.signal);
 });
 

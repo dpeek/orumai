@@ -5,6 +5,7 @@ import { itemTagLimit } from "../items-contract.ts";
 import {
   itemPageBytes,
   itemPageRecords,
+  isCatalogFormat,
   itemsFormat,
   workspaceItemsFormat,
   type IndexedFile,
@@ -34,12 +35,13 @@ import {
 import {
   itemTagIdsColumn,
   ownedLink,
+  readableItem,
+  readableViewDefinition,
   validItemId,
-  visibleItem,
 } from "./items-store.ts";
 import { latestRunExpression } from "./tasks-store.ts";
 import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
-import { initialSoup, scopedSoup } from "./soup-scope.ts";
+import { initialSoup, initialWorkspace, scopedSoup } from "./soup-scope.ts";
 import {
   activeWorkspaceActor,
   itemReadSources,
@@ -423,7 +425,9 @@ const readPage = async (
 ): Promise<ItemPage | "session-expired" | "access-lost" | "cursor-stale"> => {
   const scope = typeof source === "string" ? null : source;
   const projectMetadata =
-    format === itemsFormat || format === workspaceItemsFormat;
+    format === itemsFormat ||
+    format === workspaceItemsFormat ||
+    isCatalogFormat(format);
   const taskMetadata = projectMetadata || format === "4";
   const fileMetadata = taskMetadata || format === "3";
   const legacyTags = !fileMetadata && format !== "2";
@@ -452,6 +456,9 @@ const readPage = async (
        ${scopedSoup(...tables)}`
     : initialSoup(...tables);
   const counterAccount = scope ? "(SELECT initialAccount FROM granted)" : "?1";
+  const viewWorkspace = scope
+    ? "(SELECT workspaceId FROM granted)"
+    : `(${initialWorkspace})`;
   // Resolve keys and values in the same read. A subsequent write moves its
   // key past the cursor, even if this page already included its old value.
   // Bound view definitions, project and task descriptions and run text before
@@ -463,7 +470,7 @@ const readPage = async (
     .prepare(
       `WITH ${projection}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
-           AND ${legacyTags ? legacyCursorCondition : itemCursorCondition}
+           AND ${legacyTags ? legacyCursorCondition(format) : itemCursorCondition(format)}
          ORDER BY version LIMIT ?3
        ), measured AS (
          SELECT p.*, sum(coalesce(length(CAST(v.definition AS BLOB)), 0)
@@ -554,7 +561,7 @@ const readPage = async (
         (rel.first_id IS NOT NULL OR e.source_id IS NOT NULL) AS linked
        FROM status s LEFT JOIN measured c ON 1
        LEFT JOIN items i ON c.resource = 'item' AND i.account_id = c.account_id
-         AND i.id = c.id AND ${visibleItem}
+         AND i.id = c.id AND ${readableItem(format, false, viewWorkspace)}
          ${taskMetadata ? `AND (i.kind NOT IN (${projectMetadata ? "'task','project'" : "'task'"}) OR ${readableSummary})` : ""}
        ${
          projectMetadata
@@ -580,7 +587,9 @@ const readPage = async (
        LEFT JOIN item_relations rel ON c.resource = 'related' AND rel.account_id = c.account_id
          AND rel.first_id = c.id AND rel.second_id = c.second_id
          AND NOT EXISTS (SELECT 1 FROM saved_views hidden WHERE hidden.account_id = c.account_id
-           AND hidden.item_id IN (c.id, c.second_id) AND hidden.deleted_receipt IS NOT NULL)
+           AND hidden.item_id IN (c.id, c.second_id)
+           AND (hidden.deleted_receipt IS NOT NULL
+             OR NOT ${readableViewDefinition("hidden.definition", format, viewWorkspace)}))
        LEFT JOIN item_edges e ON c.resource = 'dependency' AND e.account_id = c.account_id
          AND e.kind = c.resource AND e.source_id = c.id AND e.target_id = c.second_id
        ORDER BY c.version`,
@@ -686,6 +695,7 @@ export const readWorkspaceItemPage = (
   db: D1Database,
   actor: WorkspaceActor,
   cursor: NonNullable<ReturnType<typeof parseItemCursor>>,
+  format = workspaceItemsFormat as string,
 ) =>
   readPage(
     db,
@@ -695,7 +705,7 @@ export const readWorkspaceItemPage = (
       active: activeWorkspaceActor(actor),
     },
     cursor.version,
-    workspaceItemsFormat,
+    format,
   );
 
 const probeActor = (account: string) => ({

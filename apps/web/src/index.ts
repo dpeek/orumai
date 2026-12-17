@@ -176,6 +176,7 @@ import {
 } from "./item-relations-contract.ts";
 import {
   ItemIndex,
+  itemReadHeaders,
   itemsAccountHeader,
   ItemSource,
   ItemSourceInventory,
@@ -2512,7 +2513,7 @@ const LoadPersonalViews = Command.define("LoadPersonalViews", {
       const response = await fetch(personalViewsApi, {
         signal,
         cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
+        headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
       });
       if (!response.ok) throw new Error("Could not load personal views");
       return Message.LoadedPersonalViews({

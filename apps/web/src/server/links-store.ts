@@ -8,7 +8,10 @@ import {
   type ContentScope,
   type ResolvedContentScope,
 } from "./content-scope.ts";
-import { itemCursorStatement } from "./item-cursor.ts";
+import {
+  itemCursorStatement,
+  workspaceItemCursorStatement,
+} from "./item-cursor.ts";
 
 type LinkRow = typeof Link.Type;
 type ItemVersion = { itemVersion: number };
@@ -16,12 +19,10 @@ type ItemVersion = { itemVersion: number };
 const cursor = (db: D1Database, scope: ResolvedContentScope) =>
   scope.column === "account_id"
     ? itemCursorStatement(db, scope.id)
-    : db
-        .prepare(
-          `SELECT coalesce(max(version), 0) AS itemVersion
-         FROM workspace_item_changes WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}`,
-        )
-        .bind(scope.workspaceId, scope.accountId);
+    : workspaceItemCursorStatement(db, scope.workspaceId, {
+        sql: contentOwner("?1", "?2"),
+        bindings: [scope.accountId],
+      });
 
 const linksStatement = (
   db: D1Database,

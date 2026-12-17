@@ -4,10 +4,18 @@ import { filesAccountHeader } from "../files-contract.ts";
 import {
   itemsAccessChangedStatus,
   itemsAccessHeader,
+  itemsAcceptFormatHeader,
   itemsAccountHeader,
+  itemReadFormat,
   parseItemCursor,
+  readableItemKinds,
 } from "../item-sync-contract.ts";
-import { ItemId, type ItemKind, ItemSummary } from "../items-contract.ts";
+import {
+  itemCatalog,
+  ItemId,
+  type ItemKind,
+  ItemSummary,
+} from "../items-contract.ts";
 import {
   compareSearchResults,
   type ItemSearchResult,
@@ -25,11 +33,7 @@ import {
 } from "../search-contract.ts";
 import { WorkspaceId } from "../workspaces-contract.ts";
 import { privateHeaders } from "./api-response.ts";
-import {
-  validItemId,
-  visibleItem,
-  workspaceVisibleItem,
-} from "./items-store.ts";
+import { readableItem, validItemId } from "./items-store.ts";
 import { initialSoup } from "./soup-scope.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
@@ -39,7 +43,7 @@ import {
 } from "./workspace-access.ts";
 
 // Check for missing rows in both directions before reporting complete results.
-// View definitions live in saved_views and are checked by workspaceVisibleItem.
+// View definitions live in saved_views and are checked by readableItem.
 const workspaceProjections = {
   task: { table: "workspace_tasks", key: "item_id" },
   file: { table: "workspace_files", key: "item_id" },
@@ -60,13 +64,15 @@ const searchItems = async (
   tagIds: readonly string[],
   relation: { id: string; linked: boolean } | null,
   sort: SearchFilters["sort"],
+  format: string | null | undefined,
 ) => {
+  const visible = readableItem(format);
   const { results } = await db
     .prepare(
       `WITH ${initialSoup("items", "item_tags", "item_relations", "links")}
        SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
        FROM items i
-       WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visibleItem}
+       WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visible}
          AND NOT EXISTS (
            SELECT 1 FROM json_each(?3) word
            WHERE instr(lower(i.title), lower(word.value)) = 0
@@ -80,7 +86,7 @@ const searchItems = async (
            relation
              ? `AND EXISTS (
                   SELECT 1 FROM items i
-                  WHERE i.account_id = ?1 AND i.id = ?6 AND ${visibleItem}
+                  WHERE i.account_id = ?1 AND i.id = ?6 AND ${visible}
                 )
                 AND i.id <> ?6 AND i.id ${relation.linked ? "IN" : "NOT IN"} (
                   SELECT second_id FROM item_relations WHERE account_id = ?1 AND first_id = ?6
@@ -148,11 +154,13 @@ const search = async (
     excludeTasks,
     linkFrom,
     linkKind,
+    format,
   }: {
     excludeFiles: boolean;
     excludeTasks: boolean;
     linkFrom: string | null;
     linkKind: ItemSummary["kind"] | null;
+    format: string | null | undefined;
   },
 ): Promise<typeof SearchResponse.Type> => {
   if (!requested(filters)) return { results: [], mailIncomplete: false };
@@ -163,8 +171,10 @@ const search = async (
   const relation =
     source === null ? null : { id: source, linked: relatedTo !== undefined };
   const mixedItems = type === "all" || type === "items";
+  const allowed = readableItemKinds(format);
   const kinds = searchKinds(type).filter(
     (kind) =>
+      allowed.includes(kind) &&
       (!linkKind || linkKind === kind) &&
       !(
         mixedItems &&
@@ -173,7 +183,7 @@ const search = async (
   );
   const [items, mail] = await Promise.all([
     kinds.length
-      ? searchItems(db, account, kinds, words, tagIds, relation, sort)
+      ? searchItems(db, account, kinds, words, tagIds, relation, sort, format)
       : [],
     !relation &&
     words.length &&
@@ -229,6 +239,8 @@ const aggregateSearch = async (
     ...(workspaceRelated ? [workspaceRelated] : []),
   ];
   const words = searchWords(query);
+  const allowed = readableItemKinds(options.format);
+  const visible = readableItem(options.format, true);
   const searchMailAllowed =
     !workspaceIds.length &&
     !workspaceRelated &&
@@ -243,6 +255,7 @@ const aggregateSearch = async (
   const kinds = requested(filters)
     ? searchKinds(type).filter(
         (kind) =>
+          allowed.includes(kind) &&
           (!options.linkKind || options.linkKind === kind) &&
           !(
             (type === "all" || type === "items") &&
@@ -276,7 +289,7 @@ const aggregateSearch = async (
         )
         AND i.kind IN (SELECT value FROM json_each(a.kinds))
         AND ${validItemId("i.id")}
-        AND ${workspaceVisibleItem}
+        AND ${visible}
         AND NOT EXISTS (
           SELECT 1 FROM json_each(a.words) word
           WHERE instr(lower(i.title), lower(word.value)) = 0
@@ -319,7 +332,7 @@ const aggregateSearch = async (
           (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
           AND i.id <> a.relatedId
           AND EXISTS (SELECT 1 FROM workspace_items i
-            WHERE i.workspace_id = w.id AND i.id = a.relatedId AND ${workspaceVisibleItem}
+            WHERE i.workspace_id = w.id AND i.id = a.relatedId AND ${visible}
           )
           AND a.linked = EXISTS (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id
@@ -521,12 +534,16 @@ export const searchResponse = async (
       expectedAccess === null ? undefined : parseItemCursor(expectedAccess);
     const linkFrom = params.get("linkFrom");
     const linkKind = params.get(searchLinkKindParam);
+    const format = itemReadFormat(request.headers.get(itemsAcceptFormatHeader));
+    const allowed = readableItemKinds(format);
     if (
       (expectedAccess !== null &&
         (!access ||
           workspaces.length !== 1 ||
           workspaces[0] !== access.workspaceId)) ||
       !Schema.is(SearchFilters)(filters) ||
+      (!["all", "items", "mail"].includes(filters.type) &&
+        !allowed.some((kind) => itemCatalog[kind].search === filters.type)) ||
       !/^\d+$/u.test(offset) ||
       !Number.isSafeInteger(Number(offset) + searchLimit) ||
       (ready !== null && ready !== "1") ||
@@ -547,7 +564,8 @@ export const searchResponse = async (
       (linkKind !== null &&
         (linkFrom === null ||
           params.getAll(searchLinkKindParam).length !== 1 ||
-          !Schema.is(ItemSummary.fields.kind)(linkKind))) ||
+          !Schema.is(ItemSummary.fields.kind)(linkKind) ||
+          !allowed.includes(linkKind))) ||
       (related.length && (linkFrom !== null || filters.type === "mail")) ||
       (linkFrom !== null &&
         (filters.type !== "items" || !Schema.is(ItemId)(linkFrom)))
@@ -558,6 +576,7 @@ export const searchResponse = async (
       excludeTasks: params.get(searchExcludeTasksParam) === "1",
       linkFrom,
       linkKind,
+      format,
     };
     return reply(
       aggregate

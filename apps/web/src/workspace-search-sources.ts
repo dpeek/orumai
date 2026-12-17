@@ -7,6 +7,7 @@ import {
   ItemSource,
   itemCursor,
   itemsAccessHeader,
+  itemReadHeaders,
   itemsAccountHeader,
   sameItemSource,
   type WorkspaceItemSync,
@@ -161,6 +162,7 @@ export const loadSearchFallbacks = (
                 signal,
                 cache: "no-store",
                 headers: {
+                  ...itemReadHeaders,
                   [itemsAccountHeader]: accountId,
                   ...(source
                     ? { [itemsAccessHeader]: itemCursor(source, 0) }

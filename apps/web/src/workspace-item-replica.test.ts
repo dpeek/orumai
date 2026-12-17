@@ -1,21 +1,32 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
-import { readScopedItemCache, writeScopedItemCache } from "./item-cache.ts";
+import { markBrowserSessionChanged } from "./browser-session-change.ts";
+import {
+  itemCache,
+  readScopedItemCache,
+  writeScopedItemCache,
+} from "./item-cache.ts";
 import { recheckItemAccess, refreshItems } from "./item-replica.ts";
 import {
   itemCursor,
+  itemFormatOffer,
   itemSourcesApi,
+  itemsAccountHeader,
+  itemsAcceptFormatHeader,
   itemsCursorHeader,
   itemsFormatHeader,
   itemsVersionHeader,
   parseItemCursor,
+  workspaceCatalogItemsFormat,
   workspaceItemsFormat,
   type IndexedItem,
   type ItemPage,
   type ItemSource,
   type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
+import { requestResult } from "./replica-cache.ts";
+import { replicaScope } from "./replica-scope.ts";
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import { workspaceIdHeader } from "./workspaces-contract.ts";
 
@@ -326,6 +337,189 @@ it("restores only private cache while discovery is offline, then restores matchi
     controller.abort();
     page.resolve(new Response(null, { status: 503 }));
     await running;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("replays format upgrades and rollbacks atomically inside the confirmed workspace grant", async () => {
+  const scope = source();
+  const rotated = { ...scope, accessRevision: "b".repeat(32) };
+  const item: IndexedItem = {
+    id: crypto.randomUUID(),
+    kind: "tag",
+    title: "Confirmed",
+    tagIds: [],
+    updatedAt: 1,
+  };
+  const recovered = {
+    ...item,
+    id: crypto.randomUUID(),
+    title: "Recovered on replay",
+  };
+  const prior = {
+    source: scope,
+    version: 12,
+    items: [item],
+    relations: [],
+    projectsComplete: true,
+    filesVersion: 1,
+    tasksVersion: 1,
+  };
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      setInterval: vi.fn(),
+      clearInterval: vi.fn(),
+    }),
+  );
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key),
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  await itemCache.withStore("readwrite", async (store) => {
+    for (const account of ["owner", "other"]) {
+      await requestResult(
+        store.put({ ...prior, cacheVersion: 5 }, replicaScope(account, scope)),
+      );
+    }
+  });
+
+  const calls: number[] = [];
+  const late = Promise.withResolvers<Response>();
+  let phase = "fail";
+  const page = (
+    source: ItemSource,
+    format: string,
+    version: number,
+    items: IndexedItem[] = [],
+    more = false,
+  ) =>
+    Response.json(
+      {
+        version,
+        more,
+        changes: items.map((value) => ({ kind: "item", id: value.id, value })),
+        ...(!more
+          ? { projectsComplete: true, filesVersion: 1, tasksVersion: 1 }
+          : {}),
+      },
+      {
+        headers: {
+          [itemsFormatHeader]: format,
+          [itemsVersionHeader]: String(version),
+          [itemsCursorHeader]: itemCursor(source, version),
+          [workspaceIdHeader]: source.workspaceId,
+        },
+      },
+    );
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    expect(headers.get(itemsAccountHeader)).toBe("owner");
+    if (path === itemSourcesApi) {
+      return Response.json([phase === "rotate" ? rotated : scope], {
+        headers: { [itemsFormatHeader]: workspaceItemsFormat },
+      });
+    }
+    expect(headers.get(itemsFormatHeader)).toBe(workspaceItemsFormat);
+    expect(headers.get(itemsAcceptFormatHeader)).toBe(
+      itemFormatOffer(workspaceCatalogItemsFormat),
+    );
+    const cursor = parseItemCursor(
+      new URL(path, "https://fixture.invalid").searchParams.get("after")!,
+    )!;
+    calls.push(cursor.version);
+    if (phase === "rotate") {
+      expect(cursor.accessRevision).toBe(rotated.accessRevision);
+      expect(cursor.version).toBe(0);
+      return late.promise;
+    }
+    if (phase === "rollback")
+      return cursor.version === 0
+        ? page(scope, workspaceItemsFormat, 9, [item])
+        : new Response(null, { status: 409 });
+    if (cursor.version === 12)
+      return page(scope, workspaceCatalogItemsFormat, 12);
+    if (cursor.version === 0)
+      return page(scope, workspaceCatalogItemsFormat, 6, [recovered], true);
+    expect(cursor.version).toBe(6);
+    return phase === "fail"
+      ? new Response(null, { status: 503 })
+      : page(scope, workspaceCatalogItemsFormat, 12, [item]);
+  });
+
+  let latest: WorkspaceItemSync | undefined;
+  const controller = new AbortController();
+  const stream = Effect.runPromise(
+    Stream.runForEach(workspaceItemReplica("owner"), (update) =>
+      Effect.sync(() => {
+        if (typeof update !== "string" && "status" in update) latest = update;
+      }),
+    ),
+    { signal: controller.signal },
+  ).catch((error) => {
+    if (!controller.signal.aborted) throw error;
+  });
+  try {
+    await vi.waitFor(() =>
+      expect(latest).toMatchObject({
+        status: "unavailable",
+        progress: 6,
+        snapshot: prior,
+      }),
+    );
+    expect(calls).toEqual([12, 0, 6]);
+    expect(await readScopedItemCache("owner", scope)).toEqual(prior);
+
+    phase = "retry";
+    refreshItems("owner");
+    await vi.waitFor(() =>
+      expect(latest).toMatchObject({
+        status: "ready",
+        snapshot: {
+          format: itemFormatOffer(workspaceCatalogItemsFormat),
+          version: 12,
+          items: [recovered, item],
+        },
+      }),
+    );
+    expect(calls).toEqual([12, 0, 6, 6]);
+    expect(await readScopedItemCache("owner", scope)).toEqual(latest?.snapshot);
+
+    phase = "rollback";
+    refreshItems("owner");
+    await vi.waitFor(() =>
+      expect(latest).toMatchObject({
+        status: "ready",
+        snapshot: { version: 9, items: [item] },
+      }),
+    );
+    expect(latest?.snapshot?.format).toBeUndefined();
+    expect(calls.slice(4)).toEqual([12, 0]);
+    expect(await readScopedItemCache("owner", scope)).toEqual(latest?.snapshot);
+
+    phase = "rotate";
+    recheckItemAccess("owner", scope.workspaceId);
+    await vi.waitFor(() => {
+      expect(latest).toMatchObject({
+        source: rotated,
+        status: "syncing",
+        snapshot: null,
+      });
+      expect(calls.slice(6)).toEqual([0]);
+    });
+    markBrowserSessionChanged();
+    late.resolve(page(rotated, workspaceCatalogItemsFormat, 13, [recovered]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(latest?.snapshot).toBeNull();
+    expect(await readScopedItemCache("owner", rotated)).toBeNull();
+    expect(await readScopedItemCache("owner", scope)).toBeNull();
+    expect(await readScopedItemCache("other", scope)).toEqual(prior);
+  } finally {
+    controller.abort();
+    await stream;
     vi.unstubAllGlobals();
   }
 });

@@ -12,6 +12,7 @@ import { workspaceRelationApi } from "./search-contract.ts";
 import {
   ItemSource,
   ItemIndex,
+  itemReadHeaders,
   itemsAccountHeader,
   itemsAccessHeader,
   itemCursor,
@@ -135,7 +136,7 @@ const Load = Command.define("LoadRelatedItems", {
       const response = await fetch(itemRelationsApi(id), {
         signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         cache: "no-store",
-        headers: { [itemsAccountHeader]: accountId },
+        headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });

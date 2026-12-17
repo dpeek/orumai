@@ -93,9 +93,9 @@ import { privateHeaders } from "./api-response.ts";
 import { workspaceIdHeader, workspacesApi } from "../workspaces-contract.ts";
 import {
   itemChangesApi,
+  isWorkspaceItemsFormat,
   itemsAccessHeader,
   itemsFormatHeader,
-  workspaceItemsFormat,
 } from "../item-sync-contract.ts";
 import { cliLoginRoutes } from "./cli-login.ts";
 import { cliTokenRoutes, requireCliScope } from "./cli-tokens.ts";
@@ -368,7 +368,7 @@ export default {
       ) &&
       !(
         path === itemChangesApi &&
-        request.headers.get(itemsFormatHeader) === workspaceItemsFormat
+        isWorkspaceItemsFormat(request.headers.get(itemsFormatHeader))
       )
     )
       return Response.json(

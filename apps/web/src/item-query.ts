@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import {
   itemCursor,
   itemsAccessHeader,
+  itemReadHeaders,
   itemsAccountHeader,
   type ItemIndex,
   type ItemSource,
@@ -314,6 +315,7 @@ export const queryItems = async ({
     signal,
     cache: "no-store",
     headers: {
+      ...itemReadHeaders,
       [itemsAccountHeader]: accountId,
       ...(access ? { [itemsAccessHeader]: itemCursor(access, 0) } : {}),
     },

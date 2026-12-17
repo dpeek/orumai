@@ -46,17 +46,21 @@ export const browserCacheStore = (databaseName: string) => {
 export const createReplicaCache = <A extends object>({
   databaseName,
   cacheVersion,
+  previousCacheVersion,
   schema,
   versionOf,
   mergeEqualVersion,
+  sameVersionDomain,
   sidecar,
   viewerOfKey,
 }: {
   databaseName: string;
   cacheVersion: number;
+  previousCacheVersion?: number;
   schema: Schema.Decoder<A>;
   versionOf: (snapshot: A) => number;
   mergeEqualVersion?: (cached: A, incoming: A) => A;
+  sameVersionDomain?: (cached: A, incoming: A) => boolean;
   viewerOfKey?: (key: IDBValidKey) => unknown;
   sidecar?: {
     key: (accountId: string) => IDBValidKey;
@@ -75,7 +79,7 @@ export const createReplicaCache = <A extends object>({
     return {
       newerVersion: version !== null && version > cacheVersion,
       snapshot:
-        version === cacheVersion
+        version === cacheVersion || version === previousCacheVersion
           ? Option.getOrNull(decodeSnapshot(value))
           : null,
     };
@@ -101,13 +105,16 @@ export const createReplicaCache = <A extends object>({
     isCurrent = () => true,
     keysToRetire: readonly IDBValidKey[] = [],
     initialKey?: IDBValidKey,
+    replace?: (cached: A) => boolean,
   ) =>
     withStore("readwrite", async (store) => {
       const cached = decodeCachedSnapshot(
         await requestResult(store.get(accountId)),
       );
       if (signal.aborted || !isCurrent() || cached.newerVersion) return;
-      if (cached.snapshot) {
+      if (cached.snapshot && !replace?.(cached.snapshot)) {
+        if (sameVersionDomain && !sameVersionDomain(cached.snapshot, snapshot))
+          return;
         const stored = versionOf(cached.snapshot);
         const incoming = versionOf(snapshot);
         if (stored > incoming) return;
