@@ -33,9 +33,12 @@ import {
 import { collectDeletedContacts } from "./people.ts";
 import {
   deleteContact,
+  listPeopleWithVersion,
   readContact,
   restoreContact,
+  restoreContactWithVersion,
   writeProfile,
+  writeProfileWithVersion,
 } from "./people-store.ts";
 import { probeItemFeed } from "./replica-release-probe.ts";
 
@@ -566,7 +569,7 @@ it("replays bounded private pages and applies address, domain, photo, deletion a
   const replicated = (id: string) =>
     contactsFromItems(confirmed)?.find((person) => person.id === id);
   const addresses = ["z-last@example.com", "a-first@example.com"];
-  const revision = (await writeProfile(
+  const updated = (await writeProfileWithVersion(
     db,
     f.owner,
     person.id,
@@ -575,7 +578,15 @@ it("replays bounded private pages and applies address, domain, photo, deletion a
     addresses,
     person.photo,
   ))!;
+  const { revision } = updated;
   confirmed = await sync(confirmed);
+  expect(updated.version).toBe(confirmed.version);
+  expect(await listPeopleWithVersion(db, f.owner)).toMatchObject({
+    version: confirmed.version,
+    people: expect.arrayContaining([
+      expect.objectContaining({ id: person.id, revision }),
+    ]),
+  });
   expect(replicated(person.id)).toMatchObject({
     name: person.name,
     revision,
@@ -624,10 +635,17 @@ it("replays bounded private pages and applies address, domain, photo, deletion a
   const removed = await deleteContact(db, f.owner, person.id, photoRevision);
   if (removed.status !== "ok") throw new Error(removed.status);
   confirmed = await sync(confirmed);
+  expect(removed.version).toBe(confirmed.version);
   expect(replicated(person.id)).toBeUndefined();
   expect(contactsFromItems(confirmed)).toHaveLength(43);
-  await restoreContact(db, f.owner, removed.receipt);
+  const restored = await restoreContactWithVersion(
+    db,
+    f.owner,
+    removed.receipt,
+  );
   confirmed = await sync(confirmed);
+  expect(restored?.version).toBe(confirmed.version);
+  expect(restored?.person.revision).toBe(replicated(person.id)?.revision);
   expect(contactsFromItems(confirmed)).toHaveLength(44);
   expect(replicated(person.id)?.addresses).toEqual(addresses.toSorted());
   expect(replicated(person.id)?.revision).not.toBe(photoRevision);

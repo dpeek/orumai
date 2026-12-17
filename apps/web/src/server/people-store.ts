@@ -124,19 +124,56 @@ const withAddresses = (
 const describe = (row: PersonWithEmails, managed: string[] = []) =>
   withAddresses(row, JSON.parse(row.emails), managed);
 
+const directoryRows = (
+  db: PeopleDb,
+  accountId: string,
+  ids?: readonly string[],
+) =>
+  db
+    .prepare(
+      `SELECT ${fieldsWithAddresses} FROM people p
+     WHERE ${inDirectory("?")} ${ids ? "AND p.id IN (SELECT value FROM json_each(?))" : ""}`,
+    )
+    .bind(accountId, ...(ids ? [JSON.stringify(ids)] : []));
+
 export const listPeople = async (
   db: PeopleDb,
   accountId: string,
   ids?: readonly string[],
 ) => {
-  const { results } = await db
-    .prepare(
-      `SELECT ${fieldsWithAddresses} FROM people p
-       WHERE ${inDirectory("?")} ${ids ? "AND p.id IN (SELECT value FROM json_each(?))" : ""}`,
-    )
-    .bind(accountId, ...(ids ? [JSON.stringify(ids)] : []))
-    .all<PersonWithEmails>();
+  const { results } = await directoryRows(
+    db,
+    accountId,
+    ids,
+  ).all<PersonWithEmails>();
   return results.map((row) => describe(row));
+};
+
+// The account feed mirrors these change keys into the owner's initial workspace.
+const contactVersionQuery = (id: "?2" | "p.id") =>
+  `SELECT c.version FROM item_changes c
+     JOIN item_changes k USING (account_id, id)
+     WHERE c.account_id = ?1 AND c.id = ${id} AND c.resource = 'item' AND c.second_id = ''
+       AND k.resource = 'kind' AND k.second_id = 'contact'`;
+const contactVersion = (db: PeopleDb, accountId: string, id: string) =>
+  db.prepare(contactVersionQuery("?2")).bind(accountId, id);
+
+export const listPeopleWithVersion = async (
+  db: PeopleDb,
+  accountId: string,
+) => {
+  const [rows, clock] = await db.batch<PersonWithEmails | { version: number }>([
+    directoryRows(db, accountId),
+    db
+      .prepare(
+        "SELECT coalesce(max(version), 0) AS version FROM item_changes WHERE account_id = ?",
+      )
+      .bind(accountId),
+  ]);
+  return {
+    people: (rows!.results as PersonWithEmails[]).map((row) => describe(row)),
+    version: (clock!.results[0] as { version: number }).version,
+  };
 };
 
 export const readContact = async (
@@ -335,7 +372,7 @@ export const searchPeople = async (
   return results.map((row) => describe(row));
 };
 
-export const writeProfile = async (
+export const writeProfileWithVersion = async (
   db: PeopleDb,
   accountId: string,
   id: string,
@@ -353,7 +390,7 @@ export const writeProfile = async (
   const scope = (account: string) =>
     mailProfile ? `p.account_id = ${account}` : inDirectory(account);
   const matchesRevision = `EXISTS (SELECT 1 FROM people p WHERE p.id = ?1 AND p.revision = ?2 AND ${scope("?3")})`;
-  const [saved] = await db.batch<{ id: string }>([
+  const results = await db.batch<{ id: string; version: number }>([
     currentRevision
       ? db
           .prepare(
@@ -430,9 +467,21 @@ export const writeProfile = async (
             ),
         ]
       : []),
+    ...(!mailProfile ? [contactVersion(db, accountId, id)] : []),
   ]);
-  return saved?.results.length ? revision : null;
+  return results[0]?.results.length
+    ? {
+        revision,
+        version: mailProfile
+          ? null
+          : (results.at(-1)?.results[0]?.version ?? null),
+      }
+    : null;
 };
+
+export const writeProfile = async (
+  ...args: Parameters<typeof writeProfileWithVersion>
+) => (await writeProfileWithVersion(...args))?.revision ?? null;
 
 const contactUndoLifetime = 60 * 60_000;
 
@@ -444,7 +493,10 @@ export const deleteContact = async (
   now = Date.now(),
 ) => {
   // Store the snapshot before the cascading delete releases addresses and domains.
-  const [, , deleted] = await db.batch<{ receipt: string }>([
+  const [, , deleted, clock] = await db.batch<{
+    receipt: string;
+    version: number;
+  }>([
     db
       .prepare(
         `INSERT INTO contact_deletions
@@ -476,9 +528,15 @@ export const deleteContact = async (
         "SELECT receipt FROM contact_deletions WHERE id = ? AND revision = ? AND directory_owner_id = ? AND expires_at > ?",
       )
       .bind(id, revision, accountId, now),
+    contactVersion(db, accountId, id),
   ]);
   const receipt = deleted?.results[0]?.receipt;
-  if (receipt) return { status: "ok", receipt } as const;
+  if (receipt)
+    return {
+      status: "ok",
+      receipt,
+      version: clock?.results[0]?.version ?? null,
+    } as const;
   const current = await db
     .prepare(`SELECT 1 FROM people p WHERE id = ? AND ${inDirectory("?")}`)
     .bind(id, accountId)
@@ -486,7 +544,7 @@ export const deleteContact = async (
   return { status: current ? "stale" : "missing" } as const;
 };
 
-export const restoreContact = async (
+export const restoreContactWithVersion = async (
   db: PeopleDb,
   accountId: string,
   receipt: string,
@@ -495,12 +553,14 @@ export const restoreContact = async (
   const revision = crypto.randomUUID();
   const restored = `d.receipt = ?1 AND d.directory_owner_id = ?3 AND EXISTS (
       SELECT 1 FROM people p WHERE p.id = d.id AND p.revision = ?2 AND ${inDirectory("?3")})`;
-  const [result] = await db.batch<{ id: string }>([
+  const [, , , , rows] = await db.batch<
+    PersonWithEmails & { version: number | null }
+  >([
     db
       .prepare(
         `INSERT INTO people (id, name, kind, photo, avatar_style, revision, directory_owner_id)
          SELECT id, name, kind, photo, avatar_style, ?2, directory_owner_id FROM contact_deletions
-         WHERE receipt = ?1 AND directory_owner_id = ?3 AND expires_at > ?4 RETURNING id`,
+         WHERE receipt = ?1 AND directory_owner_id = ?3 AND expires_at > ?4`,
       )
       .bind(receipt, revision, accountId, now),
     db
@@ -520,6 +580,17 @@ export const restoreContact = async (
     db
       .prepare(`DELETE FROM contact_deletions AS d WHERE ${restored}`)
       .bind(receipt, revision, accountId),
+    db
+      .prepare(
+        `SELECT ${fieldsWithAddresses}, (${contactVersionQuery("p.id")}) AS version
+       FROM people p WHERE p.revision = ?2 AND ${inDirectory("?1")}`,
+      )
+      .bind(accountId, revision),
   ]);
-  return result?.results[0]?.id ?? null;
+  const row = rows?.results[0];
+  return row ? { person: describe(row), version: row.version } : null;
 };
+
+export const restoreContact = async (
+  ...args: Parameters<typeof restoreContactWithVersion>
+) => (await restoreContactWithVersion(...args))?.person.id ?? null;

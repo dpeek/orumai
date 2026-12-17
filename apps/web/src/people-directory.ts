@@ -2,12 +2,11 @@ import {
   alert,
   buildingIconPaths,
   button,
+  collection,
   Dialog,
   editIconPaths,
   empty,
-  item,
   ItemActionMenu,
-  itemGroup,
   navigationDrawer,
   navigationLinks,
   outlineIcon,
@@ -95,29 +94,37 @@ const loadFeedback = (
 ): readonly Html[] => [
   alert(
     {
-      message: directory.listFailed ? `Could not load ${label}.` : null,
+      message:
+        directory.source === "denied"
+          ? "Contacts are unavailable for this account."
+          : directory.listFailed
+            ? `Could not load ${label}.`
+            : null,
       severity: "error",
       announcement: "alert",
-      action: directory.listFailed
-        ? button(
-            {
-              variant: "outline",
-              size: "sm",
-              onClick: Message.RetriedDirectory(),
-              children: ["Retry"],
-            },
-            h,
-          )
-        : undefined,
+      action:
+        directory.listFailed && directory.source === "fallback"
+          ? button(
+              {
+                variant: "outline",
+                size: "sm",
+                onClick: Message.RetriedDirectory(),
+                children: ["Retry"],
+              },
+              h,
+            )
+          : undefined,
     },
     h,
   ),
-  ...(!directory.records && !directory.listFailed
+  ...(!directory.records &&
+  !directory.listFailed &&
+  directory.source !== "denied"
     ? [h.div([h.Class("people-loading")], [spinner(`Loading ${label}…`, h)])]
     : []),
 ];
 
-const personItem = (
+const personRow = (
   person: Person,
   directory: Directory,
   h: HtmlBuilder<DirectoryMessage>,
@@ -126,6 +133,27 @@ const personItem = (
   const email = primaryEmail(person);
   const subtitle =
     person.kind === "company" ? (person.domains?.[0] ?? email) : email;
+  return {
+    href: contactPath(person.id),
+    title: name,
+    description:
+      subtitle && subtitle !== name ? h.span([], [subtitle]) : undefined,
+    media: profileAvatar(h, person, email, {
+      imageMounted: Message.Mounted(),
+    }),
+    attributes: ItemActionMenu.rowAttributes(h),
+    linkAttributes: [
+      ...ItemActionMenu.rowLinkAttributes(contactActionsId, person.id, h),
+      ...(directory.selected === person.id ? [h.AriaCurrent("page")] : []),
+    ],
+  };
+};
+
+const personActions = (
+  person: Person,
+  directory: Directory,
+  h: HtmlBuilder<DirectoryMessage>,
+) => {
   const items = [
     {
       action: "open",
@@ -151,31 +179,13 @@ const personItem = (
           },
         ] as const)),
   ] as const;
-  return item(
+  return contactActionMenu.view(
     {
-      key: person.id,
-      href: contactPath(person.id),
-      title: name,
-      description:
-        subtitle && subtitle !== name ? h.span([], [subtitle]) : undefined,
-      media: profileAvatar(h, person, email, {
-        imageMounted: Message.Mounted(),
-      }),
-      attributes: ItemActionMenu.rowAttributes(h),
-      linkAttributes: [
-        ...ItemActionMenu.rowLinkAttributes(contactActionsId, person.id, h),
-        ...(directory.selected === person.id ? [h.AriaCurrent("page")] : []),
-      ],
-      action: contactActionMenu.view(
-        {
-          model: directory.actions,
-          rowKey: person.id,
-          label: `Actions for ${name}`,
-          items,
-          toParentMessage: toContactActionMessage,
-        },
-        h,
-      ),
+      model: directory.actions,
+      rowKey: person.id,
+      label: `Actions for ${displayName(person)}`,
+      items,
+      toParentMessage: toContactActionMessage,
     },
     h,
   );
@@ -203,24 +213,26 @@ const listView = (
         [h.Class("workspace-results")],
         [
           ...feedback,
-          ...(records.length
-            ? [
-                itemGroup(
-                  records.map((person) => personItem(person, directory, h)),
-                  h,
-                ),
-              ]
-            : directory.records && !directory.listFailed
-              ? [
-                  empty(
-                    {
-                      title: `No ${labelLower} yet.`,
-                      icon: outlineIcon(h, peopleIconPaths),
-                    },
-                    h,
-                  ),
-                ]
-              : []),
+          collection(
+            {
+              layout: "list",
+              rows: records,
+              key: ({ id }) => id,
+              row: (person) => personRow(person, directory, h),
+              action: (person) => personActions(person, directory, h),
+              empty:
+                directory.records && !directory.listFailed
+                  ? empty(
+                      {
+                        title: `No ${labelLower} yet.`,
+                        icon: outlineIcon(h, peopleIconPaths),
+                      },
+                      h,
+                    )
+                  : undefined,
+            },
+            h,
+          ),
         ],
       ),
     ],

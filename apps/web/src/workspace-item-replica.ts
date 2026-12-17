@@ -493,6 +493,7 @@ export const workspaceItemReplica = (
       );
       if (!current() || controller.signal.aborted) return;
       if (cached) emit(cached);
+      else if (globalThis.navigator?.onLine === false) emit("unavailable");
       const check = syncWorkspaces(
         accountId,
         cached,

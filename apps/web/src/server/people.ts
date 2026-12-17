@@ -25,8 +25,13 @@ import {
 import { jsonError, privateHeaders } from "./api-response.ts";
 import { AppAuth, ownerId, type authHttp } from "./auth.ts";
 import {
+  itemsAccountHeader,
+  itemsVersionHeader,
+} from "../item-sync-contract.ts";
+import {
   deleteContact,
   listPeople,
+  listPeopleWithVersion,
   lookupContact,
   managedPersonAddresses,
   matchMailPeople,
@@ -34,8 +39,8 @@ import {
   readMailProfile,
   readSelfProfile,
   readSelfPhotoKey,
-  restoreContact,
-  writeProfile,
+  restoreContactWithVersion,
+  writeProfileWithVersion,
   writeSelfProfile,
 } from "./people-store.ts";
 
@@ -75,6 +80,10 @@ const writeErrors = {
   ...routeErrors,
   HookDenied: () => jsonError(403, "Request not allowed"),
 };
+const contactHeaders = (version: number | null) =>
+  version === null
+    ? privateHeaders
+    : { ...privateHeaders, [itemsVersionHeader]: String(version) };
 const isAssignmentConflict = (error: unknown) =>
   error instanceof Error &&
   (error.message.includes(
@@ -286,7 +295,7 @@ const savePerson = async (
               (input.photo === undefined ? current?.avatarStyle : undefined) ??
               null)
             : null;
-        const revision = await writeProfile(
+        const saved = await writeProfileWithVersion(
           env.DB,
           accountId,
           personId,
@@ -310,16 +319,17 @@ const savePerson = async (
           avatarStyle,
           mailProfile,
         );
-        return revision ? { revision, photo, avatarStyle } : null;
+        return saved ? { ...saved, photo, avatarStyle } : null;
       },
       defer,
       accountId,
     );
     if (result.status !== "ok") return result;
-    const { revision, photo, avatarStyle } = result.saved;
+    const { revision, version, photo, avatarStyle } = result.saved;
     const managedAddresses = current?.self ? managed : [];
     return {
       status: "ok",
+      version,
       profile: {
         id: personId,
         name: input.name,
@@ -428,7 +438,10 @@ export const peopleRoutes = (
               );
               return yield* HttpServerResponse.schemaJson(Person)(
                 result.profile,
-                { status: existing ? 200 : 201, headers: privateHeaders },
+                {
+                  status: existing ? 200 : 201,
+                  headers: contactHeaders(result.version),
+                },
               );
             case "missing":
               return yield* notFound();
@@ -476,13 +489,21 @@ export const peopleRoutes = (
         return yield* jsonError(400, "Enter a valid email address.");
       const { email, kind } = query.value;
       if (email === undefined) {
-        const people = yield* Effect.tryPromise(async () => {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const expected = request.headers[itemsAccountHeader];
+        if (!forMail && expected !== undefined && expected !== accountId)
+          return yield* routeErrors.AuthenticationRequired();
+        const { people, version } = yield* Effect.tryPromise(async () => {
+          if (!forMail && expected !== undefined)
+            return listPeopleWithVersion(env.DB, accountId);
           const contacts = await listPeople(env.DB, accountId);
-          if (!includeSelf || kind === "company") return contacts;
-          const self = await readMailProfile(env.DB, await managed(), {
-            create: true,
-          });
-          return self ? [...contacts, self] : contacts;
+          if (includeSelf && kind !== "company") {
+            const self = await readMailProfile(env.DB, await managed(), {
+              create: true,
+            });
+            if (self) contacts.push(self);
+          }
+          return { people: contacts, version: null };
         });
         return yield* HttpServerResponse.schemaJson(PeopleList)(
           {
@@ -490,7 +511,7 @@ export const peopleRoutes = (
               ? people.filter((person) => (person.kind ?? "person") === kind)
               : people,
           },
-          { headers: privateHeaders },
+          { headers: contactHeaders(version) },
         );
       }
       const person = yield* Effect.tryPromise(async () => {
@@ -657,7 +678,7 @@ export const peopleRoutes = (
                 notifyContactChange(accountId, id);
                 return yield* HttpServerResponse.schemaJson(DeletedContact)(
                   { receipt: result.receipt },
-                  { headers: privateHeaders },
+                  { headers: contactHeaders(result.version) },
                 );
             }
           }),
@@ -673,29 +694,35 @@ export const peopleRoutes = (
           Effect.gen(function* () {
             const { receipt } = yield* HttpRouter.params;
             if (!isId(receipt)) return yield* notFound();
-            const person = yield* Effect.tryPromise(async () => {
+            const restored = yield* Effect.tryPromise(async () => {
               try {
-                const id = await restoreContact(env.DB, accountId, receipt);
-                return id ? await readContact(env.DB, accountId, id) : null;
+                return await restoreContactWithVersion(
+                  env.DB,
+                  accountId,
+                  receipt,
+                );
               } catch (error) {
                 if (isAssignmentConflict(error)) return "conflict" as const;
                 throw error;
               }
             });
-            if (person === "conflict")
+            if (restored === "conflict")
               return yield* jsonError(
                 409,
                 "An email address or domain is already linked to another contact.",
               );
-            if (!person)
+            if (!restored)
               return yield* jsonError(
                 404,
                 "This contact is no longer available to restore.",
               );
-            notifyContactChange(accountId, person.id);
-            return yield* HttpServerResponse.schemaJson(Person)(person, {
-              headers: privateHeaders,
-            });
+            notifyContactChange(accountId, restored.person.id);
+            return yield* HttpServerResponse.schemaJson(Person)(
+              restored.person,
+              {
+                headers: contactHeaders(restored.version),
+              },
+            );
           }),
         );
       }).pipe(Effect.catchTags(writeErrors)),

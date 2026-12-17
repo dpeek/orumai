@@ -29,6 +29,8 @@ import {
   itemFormatOffer,
   itemReadHeaders,
   itemsAcceptFormatHeader,
+  itemsAccountHeader,
+  itemVersionOf,
   workspaceCatalogItemsFormat,
 } from "../item-sync-contract.ts";
 import {
@@ -672,6 +674,19 @@ it("lets invited accounts edit only their own identity and current photo", async
   expect(other.status).toBe(201);
   const otherContact: Person = await other.json();
   expect(otherContact.id).not.toBe(contact.id);
+  const fallback = (cookie: string, accountId: string) =>
+    request(peopleApiPath, {
+      headers: { cookie, [itemsAccountHeader]: accountId },
+    });
+  const directory = await fallback(first.cookie, first.id);
+  expect(await directory.json()).toEqual({ people: [contact] });
+  expect(itemVersionOf(directory)).toBeGreaterThanOrEqual(
+    itemVersionOf(created)!,
+  );
+  expect((await fallback(second.cookie, first.id)).status).toBe(401);
+  expect(await (await fallback(second.cookie, second.id)).json()).toEqual({
+    people: [otherContact],
+  });
   const detail = (id: string, cookie: string) =>
     call(personApiPath(id), undefined, cookie);
   const lookup = async (cookie: string) =>

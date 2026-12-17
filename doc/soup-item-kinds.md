@@ -106,8 +106,10 @@ finishes.
 The item feed also offers formats 9 and 10 for the private Contacts
 projection. Formats 7 and 8 still carry Contact summaries. The final page
 supplies a directory count when the source, items and change keys agree.
-The replica checks the assembled directory against that count. The
-directory routes still read through the Contacts API.
+The replica checks the assembled directory against that count. People and
+Companies use the confirmed private directory when it passes that check.
+Cold and incomplete replicas use the Contacts list API. Contact writes still
+use the domain API and its change keys reconcile those writes with the feed.
 
 For each item beyond the original six kinds, publication must reserve a change
 key with resource `kind`, the item ID in `id`, and its kind in `second_id`.

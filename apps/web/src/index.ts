@@ -180,6 +180,8 @@ import {
   sameItemSource,
 } from "./item-sync-contract.ts";
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
+import { refreshItems } from "./item-replica.ts";
+import { contactDirectorySource } from "./item-contacts.ts";
 import { readableSource } from "./workspace-search-sources.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
@@ -651,7 +653,13 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
     update: (
       model: typeof People.Model.Type,
       message: typeof People.Message.Type,
-    ) => People.update(model, message, parent.page === "contacts"),
+    ) =>
+      People.update(
+        model,
+        message,
+        parent.page === "contacts",
+        parent.account?.id,
+      ),
     read: (model: Model) =>
       model.account ? Option.some(model.people) : Option.none(),
     write: (model, people) => ({ ...model, people }),
@@ -4714,6 +4722,25 @@ const update = (
         message.request === directory.deletion?.request
           ? directory.deletion
           : null;
+      const saved =
+        (message._tag === "Saved" &&
+          (message.request === saveRequest ||
+            message.request === directory.editRequest)) ||
+        ((message._tag === "SavedSelf" || message._tag === "GotNameMessage") &&
+          result.model.people.self !== model.people.self);
+      const restored =
+        message._tag === "RestoredRecord" &&
+        directory.restorations[message.request]?.id === message.person.id;
+      if (
+        model.account &&
+        (deleted ||
+          restored ||
+          (saved && message._tag === "Saved" && !message.person.self) ||
+          (message._tag === "ContactMutationFailed" &&
+            result.model !== model &&
+            (message.status === 404 || message.status === 409)))
+      )
+        refreshItems(model.account.id);
       if (
         deleted &&
         model.page === "contacts" &&
@@ -4726,15 +4753,6 @@ const update = (
             Navigate({ href: contactsListPath(deleted.kind), mode: "replace" }),
           ],
         };
-      const saved =
-        (message._tag === "Saved" &&
-          (message.request === saveRequest ||
-            message.request === directory.editRequest)) ||
-        ((message._tag === "SavedSelf" || message._tag === "GotNameMessage") &&
-          result.model.people.self !== model.people.self);
-      const restored =
-        message._tag === "RestoredRecord" &&
-        directory.restorations[message.request]?.id === message.person.id;
       if (
         (model.page !== "mail" && !showsHomeSource(model, "mail")) ||
         !(saved || deleted || restored)
@@ -6343,6 +6361,37 @@ const selectProjects =
     return foldTasks(model, Tasks.toProjectMessage(update));
   };
 
+const selectContactDirectory =
+  (previous: Model): Update.Step<Model, Message> =>
+  (model) => {
+    if (
+      !model.account ||
+      (model.page !== "contacts" && model.people.directory.source === "pending")
+    )
+      return { model };
+    const { initialIndex, sources, workspaceSync } = model.search;
+    if (
+      (model.page !== "contacts" || previous.page === "contacts") &&
+      previous.account === model.account &&
+      previous.search.initialIndex === initialIndex &&
+      previous.search.sources === sources &&
+      previous.search.workspaceSync === workspaceSync &&
+      previous.itemSyncFailed === model.itemSyncFailed
+    )
+      return { model };
+    return foldPeople(
+      model,
+      People.Message.ReceivedDirectorySource({
+        source: contactDirectorySource({
+          initialIndex,
+          sources,
+          workspaceSync,
+          failed: model.itemSyncFailed,
+        }),
+      }),
+    );
+  };
+
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
@@ -6352,6 +6401,7 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectTaskEditors,
     selectEmbeddedDetail,
     selectProjects(model, message),
+    selectContactDirectory(model),
     selectRelated,
     selectDependencies,
     selectMembers,

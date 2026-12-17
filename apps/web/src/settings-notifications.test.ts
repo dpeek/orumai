@@ -250,6 +250,137 @@ it("silently clears an earlier hidden contact error after retry, rejects mismatc
   expect(applyOutcome(inline.outMessage, queue).entries).toEqual([]);
 });
 
+it("opens a confirmed directory without HTTP and reconciles type changes, tombstones and Undo by cursor", () => {
+  const step = (
+    model: typeof People.Model.Type,
+    message: typeof People.Message.Type,
+  ) => People.update(model, message, true, "owner");
+  const confirmed = (
+    version: number,
+    ...people: readonly (typeof person | typeof company)[]
+  ) =>
+    People.Message.ReceivedDirectorySource({
+      source: People.DirectorySource.Confirmed({ version, people }),
+    });
+  const company = {
+    ...person,
+    kind: "company" as const,
+    name: "Alex Studio",
+    addresses: [],
+    domains: ["alex-studio.example.com"],
+    revision: crypto.randomUUID(),
+  };
+  const opened = step(People.initial, confirmed(10, person));
+  expect(opened.commands).toBeUndefined();
+  const visited = step(
+    opened.model,
+    People.Message.VisitedDirectory({ id: person.id, refresh: true }),
+  );
+  expect(visited.commands).toBeUndefined();
+  const editing = step(visited.model, People.Message.EditedRecord());
+  const saving = step(editing.model, People.Message.SubmittedEdit());
+  const saved = step(
+    saving.model,
+    People.Message.Saved({
+      request: saving.model.directory.editRequest!,
+      person: company,
+      version: 12,
+    }),
+  );
+  const replayed = step(saved.model, confirmed(11, person)).model;
+  expect(People.directoryContacts(replayed.directory, "person")).toEqual([]);
+  expect(People.directoryContacts(replayed.directory, "company")).toEqual([
+    company,
+  ]);
+
+  const deletion = step(replayed, People.Message.RequestedDelete());
+  const receipt = crypto.randomUUID();
+  const deleted = step(
+    deletion.model,
+    People.Message.DeletedRecord({
+      request: deletion.model.directory.deletion!.request,
+      receipt,
+      version: 13,
+    }),
+  );
+  const preDelete = step(deleted.model, confirmed(12, company)).model;
+  expect(preDelete.directory.records).toEqual([]);
+
+  const restoring = step(
+    preDelete,
+    People.Message.RequestedRestore({
+      id: company.id,
+      name: company.name,
+      receipt,
+    }),
+  );
+  const restoredPerson = { ...company, revision: crypto.randomUUID() };
+  const restored = step(
+    restoring.model,
+    People.Message.RestoredRecord({
+      request: Object.keys(restoring.model.directory.restorations)[0]!,
+      person: restoredPerson,
+      version: 14,
+    }),
+  );
+  expect(step(restored.model, confirmed(13)).model.directory.records).toEqual([
+    restoredPerson,
+  ]);
+  const caughtUp = step(restored.model, confirmed(15)).model;
+  expect(caughtUp.directory.records).toEqual([]);
+  expect(caughtUp.directory.writes).toEqual({});
+});
+
+it("retries a cold fallback, keeps a newer HTTP snapshot, and fences denied or previous-session replies", () => {
+  const step = (
+    model: typeof People.Model.Type,
+    message: typeof People.Message.Type,
+  ) => People.update(model, message, true, "owner");
+  const cold = step(
+    People.initial,
+    People.Message.ReceivedDirectorySource({
+      source: People.DirectorySource.Fallback(),
+    }),
+  );
+  expect(cold.commands?.[0]?.args).toMatchObject({ accountId: "owner" });
+  const failed = step(
+    cold.model,
+    People.Message.DirectoryFailed({
+      request: cold.model.directory.listRequest!,
+    }),
+  );
+  expect(failed.model.directory.listFailed).toBe(true);
+  const retried = step(failed.model, People.Message.RetriedDirectory());
+  const legacy = { ...person, id: "00000000-0000-1000-8000-000000000001" };
+  const response = People.Message.LoadedDirectory({
+    request: retried.model.directory.listRequest!,
+    people: [legacy],
+    version: 12,
+  });
+  const loaded = step(retried.model, response);
+  const older = step(
+    loaded.model,
+    People.Message.ReceivedDirectorySource({
+      source: People.DirectorySource.Confirmed({ version: 11, people: [] }),
+    }),
+  );
+  expect(older.model.directory.records).toEqual([legacy]);
+  const denied = step(
+    retried.model,
+    People.Message.ReceivedDirectorySource({
+      source: People.DirectorySource.Denied(),
+    }),
+  );
+  expect(denied.model.directory.records).toBeNull();
+  expect(
+    step(denied.model, People.Message.RetriedDirectory()).commands,
+  ).toBeUndefined();
+  expect(step(denied.model, response).model).toBe(denied.model);
+  expect(People.update(People.initial, response, true, "member").model).toBe(
+    People.initial,
+  );
+});
+
 it.each([true, false])(
   "keeps revocation failure inline only while Clients is visible: %s",
   (visible) => {

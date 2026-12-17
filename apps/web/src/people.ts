@@ -56,6 +56,8 @@ import { Action, ContactUndo, Notification } from "./notifications.ts";
 import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
+import { readSessionChange } from "./browser-session-change.ts";
+import { itemsAccountHeader, itemVersionOf } from "./item-sync-contract.ts";
 import {
   isWorkspaceSplit,
   readWorkspaceLayout,
@@ -119,6 +121,15 @@ export const Model = Schema.Struct({
     folderSheet: Dialog.Model,
     selected: ContactsRoute.fields.id,
     records: Schema.NullOr(PeopleList.fields.people),
+    source: Schema.Literals(["pending", "fallback", "replica", "denied"]),
+    version: Schema.NullOr(Schema.Natural),
+    writes: Schema.Record(
+      PersonId,
+      Schema.Struct({
+        version: Schema.Natural,
+        person: Schema.NullOr(Person),
+      }),
+    ),
     actions: ItemActionMenu.Model,
     listRequest: Schema.NullOr(Schema.String),
     listFailed: Schema.Boolean,
@@ -130,8 +141,10 @@ export const Model = Schema.Struct({
       Schema.Struct({
         request: Schema.String,
         id: PersonId,
+        revision: PersonId,
         name: Schema.String,
         kind: ContactKind,
+        neighborId: Schema.NullOr(PersonId),
       }),
     ),
     restorations: Schema.Record(Schema.String, ContactUndo),
@@ -162,6 +175,9 @@ export const initial: Model = {
     folderSheet: Dialog.init({ id: "contact-folders" }),
     selected: null,
     records: null,
+    source: "pending",
+    version: null,
+    writes: {},
     actions: closedActions,
     listRequest: null,
     listFailed: false,
@@ -182,6 +198,13 @@ export const init = (): Model => ({
   },
 });
 
+const ContactVersion = { version: Schema.optionalKey(Schema.Natural) };
+export const DirectorySource = defineMessageUnion({
+  Pending: {},
+  Denied: {},
+  Fallback: {},
+  Confirmed: { ...PeopleList.fields, version: Schema.Natural },
+});
 export const Message = defineMessageUnion({
   GotFolderSheetMessage: { message: Dialog.Message },
   GotDialogMessage: { message: Dialog.Message },
@@ -213,24 +236,36 @@ export const Message = defineMessageUnion({
     linkPeople: Schema.optionalKey(Schema.Array(Person)),
   },
   Submitted: {},
-  Saved: { request: Schema.String, person: Person },
+  Saved: { request: Schema.String, person: Person, ...ContactVersion },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
   VisitedDirectory: { id: ContactsRoute.fields.id, refresh: Schema.Boolean },
+  ReceivedDirectorySource: { source: DirectorySource },
   ...workspaceLayoutMessages,
   ToggledDirectorySplitView: {},
   RetriedDirectory: {},
-  LoadedDirectory: { request: Schema.String, ...PeopleList.fields },
-  DirectoryFailed: { request: Schema.String },
+  LoadedDirectory: {
+    request: Schema.String,
+    ...PeopleList.fields,
+    ...ContactVersion,
+  },
+  DirectoryFailed: {
+    request: Schema.String,
+    denied: Schema.optionalKey(Schema.Boolean),
+  },
   GotActionMenu: { message: ItemActionMenu.Message },
   UnmountedDirectory: {},
   EditedRecord: {},
   CanceledEdit: {},
   SubmittedEdit: {},
   RequestedDelete: {},
-  DeletedRecord: { request: Schema.String, ...DeletedContact.fields },
+  DeletedRecord: {
+    request: Schema.String,
+    ...DeletedContact.fields,
+    ...ContactVersion,
+  },
   RequestedRestore: ContactUndo.fields,
-  RestoredRecord: { request: Schema.String, person: Person },
+  RestoredRecord: { request: Schema.String, person: Person, ...ContactVersion },
   ContactMutationFailed: {
     request: Schema.String,
     error: Schema.String,
@@ -296,6 +331,77 @@ export const directoryContacts = (directory: Directory, section: ContactKind) =>
   (directory.records ?? [])
     .filter(({ kind }) => (kind ?? "person") === section)
     .sort(compareContacts);
+
+const receiveDirectoryRecords = (
+  directory: Directory,
+  records: readonly Person[],
+  version: number | null,
+  source: "fallback" | "replica",
+): Directory => {
+  // The HTTP fallback can finish ahead of an in-flight replica replay.
+  if (
+    version !== null &&
+    directory.version !== null &&
+    version < directory.version
+  )
+    return source === "fallback"
+      ? { ...directory, listRequest: null }
+      : directory;
+  const writes = Object.entries(directory.writes).filter(
+    ([, write]) => version !== null && write.version > version,
+  );
+  const resolved = new Map(records.map((person) => [person.id, person]));
+  for (const [id, { person }] of writes) {
+    if (person) resolved.set(id, person);
+    else resolved.delete(id);
+  }
+  return {
+    ...directory,
+    source,
+    version,
+    records: [...resolved.values()],
+    writes: Object.fromEntries(writes),
+    actions:
+      directory.actions.row && resolved.has(directory.actions.row.key)
+        ? directory.actions
+        : closedActions,
+    listRequest: null,
+    listFailed: false,
+  };
+};
+
+const changeDirectoryRecord = (
+  directory: Directory,
+  id: string,
+  person: Person | null,
+  version: number | undefined,
+  before: string | undefined,
+): Directory => {
+  if (directory.source === "denied") return directory;
+  const { records, writes } = directory;
+  // Replicas and write replies can arrive in either order. Keep only writes
+  // whose change key is still ahead of the confirmed snapshot.
+  if (version !== undefined) {
+    if (
+      version <= (directory.version ?? -1) ||
+      version <= (writes[id]?.version ?? -1)
+    )
+      return directory;
+  } else if (
+    directory.source === "replica" ||
+    records?.find((row) => row.id === id)?.revision !== before
+  )
+    return directory;
+  return {
+    ...directory,
+    records: records && [
+      ...records.filter((row) => row.id !== id),
+      ...(person ? [person] : []),
+    ],
+    writes:
+      version === undefined ? writes : { ...writes, [id]: { version, person } },
+  };
+};
 
 export const canEditContact = (directory: Directory, person: Person) =>
   !directory.edit &&
@@ -386,28 +492,42 @@ const LoadSelf = Command.define("LoadAccountProfile", {
 });
 
 const LoadDirectory = Command.define("LoadPeopleDirectory", {
-  args: { request: Schema.String },
+  args: { request: Schema.String, accountId: Schema.String },
   messages: [
     Message.LoadedDirectory,
     Message.DirectoryFailed,
     Message.SessionExpired,
   ],
-  execute: ({ request }) =>
+  execute: ({ request, accountId }) =>
     Effect.tryPromise(async (signal) => {
+      const session = readSessionChange();
       const response = await fetch(peopleApiPath, {
         cache: "no-store",
+        headers: { [itemsAccountHeader]: accountId },
         signal,
       });
+      if (session !== readSessionChange())
+        return Message.DirectoryFailed({ request });
       if (response.status === 401) return Message.SessionExpired({ request });
-      if (!response.ok) return Message.DirectoryFailed({ request });
+      if (!response.ok)
+        return Message.DirectoryFailed({
+          request,
+          denied: response.status === 403,
+        });
       return Message.LoadedDirectory({
         request,
         ...Schema.decodeUnknownSync(PeopleList)(await response.json()),
+        ...contactVersion(response),
       });
     }).pipe(
       Effect.catch(() => Effect.succeed(Message.DirectoryFailed({ request }))),
     ),
 });
+
+const contactVersion = (response: Response) => {
+  const version = itemVersionOf(response);
+  return version === null ? {} : { version };
+};
 
 const ContactMutation = defineMessageUnion({
   Delete: { id: PersonId, revision: PersonId },
@@ -459,10 +579,12 @@ const MutateContact = Command.define("MutateContact", {
           ? Message.DeletedRecord({
               request,
               ...Schema.decodeUnknownSync(DeletedContact)(value),
+              ...contactVersion(response),
             })
           : Message.RestoredRecord({
               request,
               person: Schema.decodeUnknownSync(Person)(value),
+              ...contactVersion(response),
             });
       } catch {
         return Message.ContactMutationFailed({ request, error, status: 0 });
@@ -572,6 +694,7 @@ const saveDraft = async (
     return Message.Saved({
       request,
       person: Schema.decodeUnknownSync(Person)(await response.json()),
+      ...contactVersion(response),
     });
   const problem = decodeError(await response.json());
   return Message.Failed({
@@ -788,7 +911,11 @@ const resetEditor = (model: Model): Model => ({
 const canLinkAddress = ({ canLinkSender, person }: Model) =>
   canLinkSender && (!person || person.kind === "company");
 
-const loadDirectory = (model: Model): Update.Return<Model, Message> => {
+const loadDirectory = (
+  model: Model,
+  accountId: string | null,
+): Update.Return<Model, Message> => {
+  if (!accountId || model.directory.source !== "fallback") return { model };
   const request = crypto.randomUUID();
   return {
     model: {
@@ -799,9 +926,41 @@ const loadDirectory = (model: Model): Update.Return<Model, Message> => {
         listFailed: false,
       },
     },
-    commands: [LoadDirectory({ request })],
+    commands: [LoadDirectory({ request, accountId })],
   };
 };
+
+const withDirectorySource = (
+  directory: Directory,
+  source: Directory["source"],
+): Directory => ({
+  ...directory,
+  source,
+  records: null,
+  version: null,
+  writes: source === "denied" || source === "pending" ? {} : directory.writes,
+  actions: closedActions,
+  listRequest: null,
+  listFailed: false,
+  ...(source === "denied" || source === "pending"
+    ? { edit: null, editError: null }
+    : {}),
+});
+
+const afterDirectoryWrite = (
+  model: Model,
+  accountId: string | null,
+  visible: boolean,
+): Update.Return<Model, Message> =>
+  model.directory.listRequest
+    ? loadDirectory(
+        {
+          ...model,
+          directory: { ...model.directory, listRequest: null },
+        },
+        visible ? accountId : null,
+      )
+    : { model };
 
 const editContact = (
   model: Model,
@@ -830,6 +989,9 @@ const deleteContact = (
 ): Update.Return<Model, Message> => {
   if (!canDeleteContact(model.directory, person)) return { model };
   const request = crypto.randomUUID();
+  const kind = person.kind ?? "person";
+  const section = directoryContacts(model.directory, kind);
+  const index = section.findIndex(({ id }) => id === person.id);
   return {
     model: {
       ...model,
@@ -838,8 +1000,10 @@ const deleteContact = (
         deletion: {
           request,
           id: person.id,
+          revision: person.revision,
           name: displayName(person),
-          kind: person.kind ?? "person",
+          kind,
+          neighborId: section[index + 1]?.id ?? section[index - 1]?.id ?? null,
         },
       },
     },
@@ -911,14 +1075,6 @@ const withSelfProfile = (model: Model, profile: SelfProfile): Model => ({
   ...model,
   self: profile,
   selfRequest: null,
-  directory: {
-    ...model.directory,
-    records:
-      model.directory.records?.map((person) =>
-        person.id === profile.id ? { ...person, ...profile } : person,
-      ) ?? null,
-    listRequest: model.directory.records ? null : model.directory.listRequest,
-  },
 });
 
 const editSelfName = (
@@ -989,6 +1145,7 @@ export const update = (
   model: Model,
   message: Message,
   directoryVisible = true,
+  accountId: string | null = null,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   const directory = model.directory;
   return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
@@ -1182,25 +1339,25 @@ export const update = (
           ],
         };
       },
-      Saved: ({ request, person }) => {
+      Saved: ({ request, person, version }) => {
         const editing = request === directory.editRequest;
         if (!editing && request !== model.saveRequest) return { model };
         if (editing && directory.editTarget?.id !== person.id) return { model };
-        const records =
-          directory.records && !person.self
-            ? [
-                ...directory.records.filter(({ id }) => id !== person.id),
-                person,
-              ]
-            : directory.records;
+        const changed = person.self
+          ? directory
+          : changeDirectoryRecord(
+              directory,
+              person.id,
+              person,
+              version,
+              editing ? directory.editTarget?.revision : model.person?.revision,
+            );
         const next: Model = {
           ...(editing ? model : resetEditor(model)),
           self: person.self ? person : model.self,
           selfRequest: person.self ? null : model.selfRequest,
           directory: {
-            ...directory,
-            records,
-            listRequest: records && !person.self ? null : directory.listRequest,
+            ...changed,
             ...(editing
               ? {
                   edit: null,
@@ -1211,17 +1368,24 @@ export const update = (
               : {}),
           },
         };
+        const synced = person.self
+          ? { model: next }
+          : afterDirectoryWrite(next, accountId, directoryVisible);
+        const closed: Update.Return<Model, Message> = editing
+          ? { model: synced.model }
+          : foldDialog(synced.model, Dialog.Message.RequestedClose());
         return {
-          ...(editing
-            ? {
-                model: next,
-                ...(directoryVisible &&
-                directory.selected === person.id &&
-                directory.edit?.id === person.id
-                  ? { commands: [FocusDirectoryEdit({ editing: false })] }
-                  : {}),
-              }
-            : foldDialog(next, Dialog.Message.RequestedClose())),
+          model: closed.model,
+          commands: [
+            ...(synced.commands ?? []),
+            ...(closed.commands ?? []),
+            ...(editing &&
+            directoryVisible &&
+            directory.selected === person.id &&
+            directory.edit?.id === person.id
+              ? [FocusDirectoryEdit({ editing: false })]
+              : []),
+          ],
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(person.id),
           }),
@@ -1329,7 +1493,7 @@ export const update = (
         };
         const result =
           refresh || (directory.records === null && !directory.listRequest)
-            ? loadDirectory(next)
+            ? loadDirectory(next, accountId)
             : { model: next };
         const focusTarget = edit
           ? FocusDirectoryEdit({ editing: true })
@@ -1343,33 +1507,61 @@ export const update = (
             }
           : result;
       },
-      RetriedDirectory: () => loadDirectory(model),
-      LoadedDirectory: ({ request, people }) =>
+      ReceivedDirectorySource: ({ source }) => {
+        if (directory.source === "denied" && directory.listFailed)
+          return { model };
+        if (source._tag === "Confirmed")
+          return {
+            model: {
+              ...model,
+              directory: receiveDirectoryRecords(
+                directory,
+                source.people,
+                source.version,
+                "replica",
+              ),
+            },
+          };
+        const mode =
+          source._tag === "Pending"
+            ? "pending"
+            : source._tag === "Denied"
+              ? "denied"
+              : "fallback";
+        if (mode === directory.source) return { model };
+        const next = {
+          ...model,
+          directory: withDirectorySource(directory, mode),
+        };
+        return directoryVisible
+          ? loadDirectory(next, accountId)
+          : { model: next };
+      },
+      RetriedDirectory: () => loadDirectory(model, accountId),
+      LoadedDirectory: ({ request, people, version }) =>
         request !== directory.listRequest
           ? { model }
           : {
               model: {
                 ...model,
-                directory: {
-                  ...directory,
-                  records: people,
-                  listRequest: null,
-                  actions: people.some(
-                    ({ id }) => id === directory.actions.row?.key,
-                  )
-                    ? directory.actions
-                    : closedActions,
-                },
+                directory: receiveDirectoryRecords(
+                  directory,
+                  people,
+                  version ?? null,
+                  "fallback",
+                ),
               },
             },
-      DirectoryFailed: ({ request }) =>
+      DirectoryFailed: ({ request, denied }) =>
         request !== directory.listRequest
           ? { model }
           : {
               model: {
                 ...model,
                 directory: {
-                  ...directory,
+                  ...(denied
+                    ? withDirectorySource(directory, "denied")
+                    : directory),
                   listRequest: null,
                   listFailed: true,
                 },
@@ -1427,41 +1619,33 @@ export const update = (
           ? deleteContact(model, person)
           : { model };
       },
-      DeletedRecord: ({ request, receipt }) => {
+      DeletedRecord: ({ request, receipt, version }) => {
         const deletion = directory.deletion;
         if (request !== deletion?.request) return { model };
-        const { id, name, kind } = deletion;
-        const records =
-          directory.records?.filter((person) => person.id !== id) ?? null;
-        const sectionRecords = directoryContacts(directory, kind);
-        const deletedIndex = sectionRecords.findIndex(
-          (person) => person.id === id,
-        );
-        const neighbor =
-          sectionRecords[deletedIndex + 1] ?? sectionRecords[deletedIndex - 1];
-        return {
-          model: {
+        const { id, name, revision, neighborId } = deletion;
+        const synced = afterDirectoryWrite(
+          {
             ...model,
             directory: {
-              ...directory,
-              records,
+              ...changeDirectoryRecord(directory, id, null, version, revision),
               actions:
                 directory.actions.row?.key === id
                   ? closedActions
                   : directory.actions,
-              listRequest: records ? null : directory.listRequest,
               deletion: null,
             },
           },
-          ...(directoryVisible &&
-          directory.selected === null &&
-          deletedIndex >= 0
-            ? {
-                commands: [
-                  FocusDirectory({ id: neighbor?.id ?? null, recover: true }),
-                ],
-              }
-            : {}),
+          accountId,
+          directoryVisible,
+        );
+        return {
+          model: synced.model,
+          commands: [
+            ...(synced.commands ?? []),
+            ...(directoryVisible && directory.selected === null
+              ? [FocusDirectory({ id: neighborId, recover: true })]
+              : []),
+          ],
           outMessage: OutMessage.Notify({
             notification: {
               key: deletionKey(id),
@@ -1502,22 +1686,27 @@ export const update = (
           outMessage: OutMessage.DismissNotification({ key: deletionKey(id) }),
         };
       },
-      RestoredRecord: ({ request, person }) => {
+      RestoredRecord: ({ request, person, version }) => {
         const { [request]: undo, ...restorations } = directory.restorations;
         if (!undo || undo.id !== person.id) return { model };
-        const records = directory.records
-          ? [...directory.records.filter(({ id }) => id !== person.id), person]
-          : null;
         return {
-          model: {
-            ...model,
-            directory: {
-              ...directory,
-              records,
-              listRequest: records ? null : directory.listRequest,
-              restorations,
+          ...afterDirectoryWrite(
+            {
+              ...model,
+              directory: {
+                ...changeDirectoryRecord(
+                  directory,
+                  person.id,
+                  person,
+                  version,
+                  undefined,
+                ),
+                restorations,
+              },
             },
-          },
+            accountId,
+            directoryVisible,
+          ),
           outMessage: OutMessage.Notify({
             notification: {
               key: deletionKey(person.id),
@@ -1546,7 +1735,7 @@ export const update = (
         return {
           ...(directoryVisible &&
           (status === 404 || (deletion && status === 409))
-            ? loadDirectory(next)
+            ? loadDirectory(next, accountId)
             : { model: next }),
           outMessage: OutMessage.Notify({
             notification: {
