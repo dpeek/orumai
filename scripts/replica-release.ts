@@ -12,6 +12,7 @@ const checks = [
   "files",
   "links",
   "tags",
+  "contacts",
 ] as const;
 
 export const verifyLiveItemFeed = async (

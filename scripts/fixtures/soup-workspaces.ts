@@ -199,7 +199,10 @@ export async function seedSoupWorkspaceFixture(
   await migrate(migrations.slice(workspace, soup));
 }
 
-export async function upgradeSoupWorkspaceFixture(db: Database) {
+export async function upgradeSoupWorkspaceFixture(
+  db: Database,
+  { beforeContacts = false } = {},
+) {
   const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
   const migrations = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
   const start = migrations.findIndex((path) =>
@@ -207,9 +210,20 @@ export async function upgradeSoupWorkspaceFixture(db: Database) {
   );
   if (start < 0) throw new Error("Missing workspace Soup migration.");
   for (const path of migrations.slice(start)) {
+    if (beforeContacts && path.endsWith("_soup_contacts/migration.sql")) break;
     const sql = await Bun.file(root + path).text();
     db.transaction(() => db.exec(sql))();
   }
+}
+
+export async function upgradeSoupContactsFixture(db: Database) {
+  const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
+  const path = [...new Bun.Glob("*/migration.sql").scanSync(root)].find(
+    (file) => file.endsWith("_soup_contacts/migration.sql"),
+  );
+  if (!path) throw new Error("Missing Contacts Soup migration.");
+  const sql = await Bun.file(root + path).text();
+  db.transaction(() => db.exec(sql))();
 }
 
 const objectBodies = new Map<string, BlobPart>([
@@ -253,7 +267,7 @@ export async function writeSoupWorkspaceFixture(
   using db = new Database(database, { create: true });
   await chmod(database, 0o600);
   await seedSoupWorkspaceFixture(db, { contacts });
-  if (contacts) await upgradeSoupWorkspaceFixture(db);
+  if (contacts) await upgradeSoupWorkspaceFixture(db, { beforeContacts: true });
   const keyPath = join(directory, "audit.key");
   await Bun.write(keyPath, randomBytes(32));
   await chmod(keyPath, 0o600);

@@ -19,6 +19,7 @@ import {
 import { workspaceEventsPath } from "../workspace-change-contract.ts";
 import { transferWorkspaceApi, workspaceApi } from "../workspaces-contract.ts";
 import { withAccountObjectWrite } from "./account-object-writes.ts";
+import { deleteContact, writeProfile } from "./people-store.ts";
 import {
   invitePilot,
   password,
@@ -36,6 +37,8 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
   const memberPhoto = crypto.randomUUID();
   const peerPhoto = crypto.randomUUID();
   const contactPhoto = crypto.randomUUID();
+  const memberContact = crypto.randomUUID();
+  const removedContact = crypto.randomUUID();
   const deletedContactPhoto = crypto.randomUUID();
   const peerContactPhoto = crypto.randomUUID();
   const photoKeys = new Set([
@@ -171,8 +174,6 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       $private: privateChannel,
       $memberPhoto: memberPhoto,
       $peerPhoto: peerPhoto,
-      $contactPhoto: contactPhoto,
-      $deletedContactPhoto: deletedContactPhoto,
       $peerContactPhoto: peerContactPhoto,
       $tokenDigest: tokenDigest,
       $memberProfile: memberProfile,
@@ -183,16 +184,11 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO people (id, account_id, name, photo, revision) VALUES ($memberProfile, $member, 'Member', $memberPhoto, 'v'), ($peerProfile, $peer, 'Peer', $peerPhoto, 'v')",
     );
     seed(
-      "INSERT INTO people (id, directory_owner_id, name, photo, revision) VALUES ('member-contact', $member, 'Contact', $contactPhoto, 'v'), ('peer-contact', $peer, 'Peer contact', $peerContactPhoto, 'v')",
+      "INSERT INTO people (id, directory_owner_id, name, photo, revision) VALUES ('peer-contact', $peer, 'Peer contact', $peerContactPhoto, 'v')",
     );
     seed(`INSERT INTO person_addresses (email, owner_account_id, person_id) VALUES
       ('alias@example.net', $member, $memberProfile),
-      ('contact@example.net', $member, 'member-contact'),
       ('contact@example.net', $peer, 'peer-contact')`);
-    seed(
-      `INSERT INTO contact_deletions (id, directory_owner_id, receipt, name, kind, revision, photo, addresses, domains, expires_at)
-       VALUES ('deleted-contact', $member, 'receipt', 'Deleted', 'person', 'v', $deletedContactPhoto, '[]', '[]', 100)`,
-    );
     seed(
       "INSERT INTO chat_channels VALUES ($channel, $member, 'Shared'), ($private, $member, 'Private')",
     );
@@ -307,6 +303,38 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
       "INSERT INTO extension_tokens (id, owner_id, digest, scope, created_at) VALUES ('token', $member, $tokenDigest, 'links', 1)",
     );
   })();
+  const db = fixture.env.DB;
+  await writeProfile(
+    db,
+    member.id,
+    memberContact,
+    undefined,
+    "Contact",
+    ["contact@example.net"],
+    contactPhoto,
+  );
+  const deletedRevision = (await writeProfile(
+    db,
+    member.id,
+    removedContact,
+    undefined,
+    "Removed contact",
+    ["removed@example.net"],
+    deletedContactPhoto,
+  ))!;
+  expect(
+    await deleteContact(db, member.id, removedContact, deletedRevision),
+  ).toMatchObject({ status: "ok" });
+  expect(
+    sqlite.query("SELECT id FROM workspace_items WHERE kind='contact'").all(),
+  ).toEqual([{ id: memberContact }]);
+  expect(
+    sqlite
+      .query(
+        "SELECT count(*) FROM workspace_item_changes WHERE resource='kind' AND second_id='contact'",
+      )
+      .values(),
+  ).toEqual([[2]]);
   for (const key of [
     `${member.id}/file`,
     `documents/${member.id}/file/body`,

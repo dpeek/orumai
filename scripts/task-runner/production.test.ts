@@ -143,6 +143,7 @@ it.each([
           items: true,
           links: true,
           tags: true,
+          contacts: true,
           tasks: true,
           files: true,
           projects: scenario !== "item feed failed",

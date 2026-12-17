@@ -25,7 +25,7 @@ import {
 const key = new Uint8Array(32).fill(63);
 const seed = async (db: Database) => {
   await seedSoupWorkspaceFixture(db, { contacts: true });
-  await upgradeSoupWorkspaceFixture(db);
+  await upgradeSoupWorkspaceFixture(db, { beforeContacts: true });
 };
 
 it("counts both directory kinds while preserving private lookup, profiles, domain order and Undo", async () => {

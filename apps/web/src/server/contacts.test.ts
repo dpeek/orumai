@@ -25,6 +25,18 @@ import {
   type Person,
   type SelfProfile,
 } from "../people-contract.ts";
+import {
+  itemFormatOffer,
+  itemReadHeaders,
+  itemsAcceptFormatHeader,
+  workspaceCatalogItemsFormat,
+} from "../item-sync-contract.ts";
+import {
+  searchApi,
+  workspaceItemApi,
+  workspaceSearchParams,
+} from "../search-contract.ts";
+import type { WorkspaceChange } from "../workspace-change-contract.ts";
 import { collectDeletedContacts } from "./people.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import {
@@ -279,9 +291,13 @@ it("keeps owner aliases and managed addresses in Mail while preserving private c
 it("lets invited accounts edit only their own identity and current photo", async () => {
   using sqlite = new Database(":memory:");
   const photos = new Map<string, Uint8Array<ArrayBuffer>>();
+  const changes: { accountId: string; change: WorkspaceChange }[] = [];
   const fixture = await setupWorker(sqlite, {
     INBOX_UPDATES: {
-      getByName: () => ({ publish: async () => undefined }),
+      getByName: () => ({
+        publish: async (change: WorkspaceChange, accountId: string) =>
+          void changes.push({ accountId, change }),
+      }),
     } as unknown as WorkerEnv["INBOX_UPDATES"],
     PROFILE_PHOTOS: {
       put: async (key: string, bytes: Uint8Array<ArrayBuffer>) =>
@@ -575,6 +591,68 @@ it("lets invited accounts edit only their own identity and current photo", async
   const created = await call(peopleApiPath, draftContact, first.cookie);
   expect(created.status).toBe(201);
   const contact: Person = await created.json();
+  const initial = sqlite
+    .query<{ workspace_id: string }, [string]>(
+      "SELECT workspace_id FROM account_initial_workspaces WHERE account_id = ?",
+    )
+    .get(first.id)!.workspace_id;
+  const itemPath = workspaceItemApi(initial, contact.id);
+  const current = (path: string, cookie: string) =>
+    request(path, { headers: { cookie, ...itemReadHeaders } });
+  expect(await (await current(itemPath, first.cookie)).json()).toMatchObject({
+    initial: true,
+    item: {
+      id: contact.id,
+      kind: "contact",
+      workspaceId: initial,
+      title: contact.name,
+    },
+  });
+  expect((await current(itemPath, owner)).status).toBe(404);
+  expect((await current(itemPath, second.cookie)).status).toBe(404);
+  expect((await call(itemPath, undefined, first.cookie)).status).toBe(404);
+  const search =
+    searchApi +
+    "?" +
+    workspaceSearchParams({
+      type: "all",
+      query: "First address book",
+      tagIds: [],
+    });
+  expect(await (await current(search, first.cookie)).json()).toMatchObject({
+    results: [{ id: contact.id, kind: "contact" }],
+  });
+  const scopedSearch =
+    searchApi +
+    "?" +
+    workspaceSearchParams({
+      type: "all",
+      query: "First address book",
+      tagIds: [],
+      workspaceIds: [initial],
+    });
+  expect(
+    await (
+      await request(scopedSearch, {
+        headers: {
+          cookie: first.cookie,
+          [itemsAcceptFormatHeader]: itemFormatOffer(
+            workspaceCatalogItemsFormat,
+          ),
+        },
+      })
+    ).json(),
+  ).toMatchObject({
+    results: [{ id: contact.id, kind: "contact", workspaceId: initial }],
+  });
+  expect(
+    await (await call(search, undefined, first.cookie)).json(),
+  ).toMatchObject({
+    results: [],
+  });
+  expect(await (await current(search, second.cookie)).json()).toMatchObject({
+    results: [],
+  });
   expect(contact.addresses).toEqual([address]);
   expect((await call(peopleApiPath, draftContact, first.cookie)).status).toBe(
     409,
@@ -688,17 +766,61 @@ it("lets invited accounts edit only their own identity and current photo", async
 
   await finishWork();
   expect([...photos.keys()]).toEqual([original.photo, contact.photo]);
+  expect(
+    changes.filter(
+      ({ change }) =>
+        typeof change === "object" &&
+        "type" in change &&
+        change.type === "items.workspace-changed",
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      {
+        accountId: first.id,
+        change: {
+          type: "items.workspace-changed",
+          workspaceId: initial,
+          accessRevision: expect.any(String),
+        },
+      },
+      {
+        accountId: second.id,
+        change: {
+          type: "items.workspace-changed",
+          workspaceId: expect.any(String),
+          accessRevision: expect.any(String),
+        },
+      },
+    ]),
+  );
+  expect(
+    changes
+      .filter(
+        ({ change }) =>
+          typeof change === "object" &&
+          "workspaceId" in change &&
+          change.workspaceId === initial,
+      )
+      .every(({ accountId }) => accountId === first.id),
+  ).toBe(true);
 });
 
 it("deletes contacts immediately and restores their details with Undo", async () => {
   using sqlite = new Database(":memory:");
   const photos = new Set<string>();
-  const { call, request, signIn, cookies, env } = await setupWorker(sqlite, {
-    PROFILE_PHOTOS: {
-      put: async (key: string) => photos.add(key),
-      delete: async (key: string) => void photos.delete(key),
-    } as unknown as WorkerEnv["PROFILE_PHOTOS"],
-  });
+  const publish = vi.fn(async () => undefined);
+  const { call, request, signIn, cookies, env, finishWork } = await setupWorker(
+    sqlite,
+    {
+      INBOX_UPDATES: {
+        getByName: () => ({ publish }),
+      } as unknown as WorkerEnv["INBOX_UPDATES"],
+      PROFILE_PHOTOS: {
+        put: async (key: string) => photos.add(key),
+        delete: async (key: string) => void photos.delete(key),
+      } as unknown as WorkerEnv["PROFILE_PHOTOS"],
+    },
+  );
   const session = cookies(await signIn(password));
   const write = (
     path: string,
@@ -744,6 +866,11 @@ it("deletes contacts immediately and restores their details with Undo", async ()
   );
   expect(create.status).toBe(201);
   const company: Person = await create.json();
+  await finishWork();
+  expect(publish).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "items.workspace-changed" }),
+    "owner",
+  );
   const body = { revision: company.revision };
   expect(
     (

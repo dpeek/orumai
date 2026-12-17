@@ -10,6 +10,7 @@ vi.mock("@orumai/ui", () => ({
   backIcon: vi.fn(),
   buttonClassName: () => "button",
   filesIconPaths: [],
+  peopleIconPaths: [],
   linkIconPaths: [],
   outlineIcon: vi.fn(),
   squareChartGanttIconPaths: [],

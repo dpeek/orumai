@@ -945,7 +945,7 @@ export default {
             defer(publishChange(accountId, mailboxAccessChanged)),
           ),
           mailImportRoutes(env, defer),
-          peopleRoutes(http, env, defer),
+          peopleRoutes(http, env, defer, notifyItemChange),
           calendarRoutes(http, env),
           tasksRoutes(http, env, defer, notifyItemChange),
           filesRoutes(http, env, notifyItemChange),

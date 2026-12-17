@@ -45,6 +45,7 @@ import {
 // Check for missing rows in both directions before reporting complete results.
 // View definitions live in saved_views and are checked by readableItem.
 const workspaceProjections = {
+  contact: { table: "workspace_contact_sources", key: "id" },
   task: { table: "workspace_tasks", key: "item_id" },
   file: { table: "workspace_files", key: "item_id" },
   project: { table: "workspace_task_projects", key: "id" },
@@ -87,6 +88,7 @@ const searchItems = async (
              ? `AND EXISTS (
                   SELECT 1 FROM items i
                   WHERE i.account_id = ?1 AND i.id = ?6 AND ${visible}
+                    ${relation.linked ? "" : "AND i.kind <> 'contact'"}
                 )
                 AND i.id <> ?6 AND i.id ${relation.linked ? "IN" : "NOT IN"} (
                   SELECT second_id FROM item_relations WHERE account_id = ?1 AND first_id = ?6
@@ -175,6 +177,7 @@ const search = async (
   const kinds = searchKinds(type).filter(
     (kind) =>
       allowed.includes(kind) &&
+      (!linkFrom || kind !== "contact") &&
       (!linkKind || linkKind === kind) &&
       !(
         mixedItems &&
@@ -256,6 +259,7 @@ const aggregateSearch = async (
     ? searchKinds(type).filter(
         (kind) =>
           allowed.includes(kind) &&
+          (!options.linkFrom || kind !== "contact") &&
           (!options.linkKind || options.linkKind === kind) &&
           !(
             (type === "all" || type === "items") &&
@@ -333,6 +337,7 @@ const aggregateSearch = async (
           AND i.id <> a.relatedId
           AND EXISTS (SELECT 1 FROM workspace_items i
             WHERE i.workspace_id = w.id AND i.id = a.relatedId AND ${visible}
+              ${options.linkFrom ? "AND i.kind <> 'contact'" : ""}
           )
           AND a.linked = EXISTS (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id

@@ -63,6 +63,7 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
     tags: true,
     links: true,
     projects: true,
+    contacts: true,
   });
   expect(await probeItemFeed(db, fixture.teammate)).toMatchObject({
     items: true,
@@ -154,7 +155,9 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
     for (const change of replay.changes)
       if (change.kind === "item" && change.value) kinds.add(change.value.kind);
   }
-  expect(kinds).toEqual(new Set(itemKinds));
+  expect(kinds).toEqual(
+    new Set(itemKinds.filter((kind) => kind !== "contact")),
+  );
   expect(
     await listItemRelations(
       db,

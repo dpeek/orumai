@@ -64,7 +64,8 @@ it.each(["initial", "independent"])(
         );
     };
 
-    for (const kind of itemKinds) {
+    // The directory lifecycle test exercises Contacts through its private source.
+    for (const kind of itemKinds.filter((kind) => kind !== "contact")) {
       const a = crypto.randomUUID();
       const b = crypto.randomUUID();
       const [firstId, secondId] = a < b ? [a, b] : [b, a];

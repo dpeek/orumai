@@ -35,11 +35,24 @@ const taggableKinds = kindList(
 export const ownedLink = `EXISTS (
   SELECT 1 FROM links l WHERE l.id = i.id AND l.owner_id = i.account_id
 )`;
-export const visibleItem = `(i.kind IN (${visibleKinds}) AND (i.kind <> 'link' OR ${ownedLink}) AND (i.kind <> 'view' OR EXISTS (
+export const accountItemWorkspace =
+  "(SELECT workspace_id FROM account_initial_workspaces WHERE account_id = i.account_id)";
+export const privateContactWorkspace = (workspace: string) => `EXISTS (
+  SELECT 1 FROM private_contact_workspaces WHERE workspace_id = ${workspace}
+)`;
+const contactVisible = (workspace: string) => `(i.kind <> 'contact' OR EXISTS (
+  SELECT 1 FROM workspace_contact_sources s WHERE s.workspace_id = ${workspace}
+    AND s.id = i.id AND s.revision = i.revision AND s.title = i.title
+))`;
+export const visibleItem = (
+  workspace = accountItemWorkspace,
+) => `(i.kind IN (${visibleKinds}) AND (i.kind <> 'link' OR ${ownedLink})
+  AND ${contactVisible(workspace)} AND (i.kind <> 'view' OR EXISTS (
   SELECT 1 FROM saved_views v WHERE v.account_id = i.account_id AND v.item_id = i.id
     AND v.deleted_receipt IS NULL
 )))`;
 export const workspaceVisibleItem = `(i.kind IN (${visibleKinds})
+  AND ${contactVisible("i.workspace_id")}
   AND (i.kind <> 'link' OR EXISTS (
     SELECT 1 FROM workspace_links l WHERE l.workspace_id = i.workspace_id AND l.id = i.id
   ))
@@ -70,7 +83,10 @@ export const readableViewDefinition = (
   ) AND NOT EXISTS (
     SELECT 1 FROM main.workspace_item_changes ref
     WHERE ref.workspace_id = ${workspace} AND ref.id = ${id}
-      AND ref.resource = 'kind' AND ref.second_id NOT IN (${readableKindsSql(format)})
+      AND ref.resource = 'kind' AND (
+        ref.second_id NOT IN (${readableKindsSql(format)})
+        OR (ref.second_id = 'contact' AND NOT ${privateContactWorkspace(workspace)})
+      )
   )`;
   const scoped = `json_extract(${definition}, '$.query.workspaceRelated.workspaceId')`;
   return `coalesce(((json_extract(${definition}, '$.source') <> 'search'
@@ -102,11 +118,8 @@ export const readableItem = (
        WHERE w.workspace_id = i.workspace_id`
     : "saved_views v WHERE v.account_id = i.account_id";
   const initial =
-    viewWorkspace ??
-    (workspace
-      ? "i.workspace_id"
-      : "(SELECT workspace_id FROM account_initial_workspaces WHERE account_id = i.account_id)");
-  return `(${workspace ? workspaceVisibleItem : visibleItem}
+    viewWorkspace ?? (workspace ? "i.workspace_id" : accountItemWorkspace);
+  return `(${workspace ? workspaceVisibleItem : visibleItem(initial)}
     AND i.kind IN (${readableKindsSql(format)})
     AND (i.kind <> 'view' OR EXISTS (
       SELECT 1 FROM ${views} AND v.item_id = i.id

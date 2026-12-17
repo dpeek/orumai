@@ -264,7 +264,13 @@ async function runSnapshotAudit(
         code: 2,
         output: `The ${name} audit baseline uses a different report version or key.`,
       };
-    const matches = isDeepStrictEqual(baseline, report);
+    const comparable =
+      contacts && !("projection" in baseline) && "projection" in report
+        ? Object.fromEntries(
+            Object.entries(report).filter(([key]) => key !== "projection"),
+          )
+        : report;
+    const matches = isDeepStrictEqual(baseline, comparable);
     return {
       code: !matches || hasGaps ? 1 : 0,
       output: JSON.stringify({ ...report, comparison: { matches } }, null, 2),

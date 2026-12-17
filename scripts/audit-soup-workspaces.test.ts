@@ -78,6 +78,7 @@ it("accounts for both copies of a shared item ID, legacy rows and retained clean
     files: true,
     links: true,
     tags: true,
+    contacts: true,
   });
   const pages = await Promise.all(
     [f.owner, f.teammate].map((account) =>

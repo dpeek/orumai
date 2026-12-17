@@ -22,6 +22,17 @@ export type ItemRegistration = {
 };
 
 export const itemCatalog = {
+  contact: {
+    label: "Contact",
+    plural: "Contacts",
+    search: "contacts",
+    searchChoice: false,
+    browse: false,
+    taggable: false,
+    editor: "none",
+    publication: "revision",
+    coverage: null,
+  },
   file: {
     label: "File",
     plural: "Files",

@@ -18,6 +18,7 @@ import { taskProjectPath } from "./tasks-contract.ts";
 vi.mock("@orumai/ui", async () => {
   return {
     filesIconPaths: [],
+    peopleIconPaths: [],
     linkIconPaths: [],
     listFilterIconPaths: [],
     mailIconPaths: [],

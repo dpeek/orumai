@@ -7,6 +7,7 @@ import {
   itemPageRecords,
   isCatalogFormat,
   itemsFormat,
+  workspaceCatalogItemsFormat,
   workspaceItemsFormat,
   type IndexedFile,
   type IndexedItem,
@@ -444,12 +445,14 @@ const readPage = async (
     "task_projects",
     "task_runs",
   ] as const;
+  // Reuse the one authorized scope in the visibility and projection queries.
+  // Inlining it throughout the feed exceeds workerd's SQLite query limits.
   const projection = scope
     ? `cursor_input AS (SELECT ?5 AS revision),
        active_actor AS (${scope.active.sql}),
        readable AS (${itemReadSources}),
        selected AS (SELECT * FROM readable WHERE workspaceId = ?1),
-       granted AS (SELECT * FROM selected, cursor_input
+       granted AS MATERIALIZED (SELECT * FROM selected, cursor_input
          WHERE revision = accessRevision AND ?2 <= coalesce((
            SELECT max(version) FROM workspace_item_changes WHERE workspace_id = ?1
          ), 0)),
@@ -470,7 +473,7 @@ const readPage = async (
     .prepare(
       `WITH ${projection}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
-           AND ${legacyTags ? legacyCursorCondition(format) : itemCursorCondition(format)}
+           AND ${legacyTags ? legacyCursorCondition(format, viewWorkspace) : itemCursorCondition(format, viewWorkspace)}
          ORDER BY version LIMIT ?3
        ), measured AS (
          SELECT p.*, sum(coalesce(length(CAST(v.definition AS BLOB)), 0)
@@ -745,5 +748,5 @@ export const readProbeItemPage = (
       active: probeActor(account),
     },
     after,
-    workspaceItemsFormat,
+    workspaceCatalogItemsFormat,
   );

@@ -1982,7 +1982,9 @@ it("groups existing mail across Inbox and Sent as its threads are discovered", a
     session,
   );
   expect(customer.status).toBe(201);
-  expect(publish).toHaveBeenCalledOnce();
+  expect(publish.mock.calls.filter((args) => args.length === 0)).toHaveLength(
+    1,
+  );
   publish.mockClear();
   await setSenderRule(db, {
     address: "sender@example.net",

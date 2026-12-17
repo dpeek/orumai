@@ -2,6 +2,7 @@ import {
   filesIconPaths,
   linkIconPaths,
   outlineIcon,
+  peopleIconPaths,
   squareChartGanttIconPaths,
   taskIconPaths,
 } from "@orumai/ui";
@@ -20,9 +21,11 @@ import {
   tagPath,
 } from "./items-contract.ts";
 import { savedViewPath } from "./saved-views-contract.ts";
+import { contactPath } from "./people-contract.ts";
 import { taskPath, taskProjectPath } from "./tasks-contract.ts";
 
 export const itemIcons = {
+  contact: peopleIconPaths,
   file: filesIconPaths,
   link: linkIconPaths,
   tag: [
@@ -38,6 +41,7 @@ export const itemLabels = Object.fromEntries(
 ) as Record<ItemKind, string>;
 export const itemSearchLabel = "Search items";
 const itemPaths = {
+  contact: contactPath,
   file: filePath,
   link: savedLinkPath,
   tag: tagPath,

@@ -15,6 +15,7 @@ const failed = {
   files: false,
   links: false,
   tags: false,
+  contacts: false,
 };
 const validPage = Schema.is(ItemPage);
 const validUrl = Schema.is(Link.fields.url);
@@ -51,6 +52,17 @@ export const probeItemFeed = async (
       after = page.version;
       if (page.more) continue;
       const index = { ...page, items: [...items.values()], relations: [] };
+      const contacts = index.items.filter(({ kind }) => kind === "contact");
+      const { results: directory } = await db
+        .prepare(
+          `SELECT s.id, s.title, i.updated_at AS updatedAt
+           FROM workspace_contact_sources s LEFT JOIN workspace_items i
+             ON i.workspace_id = s.workspace_id AND i.id = s.id AND i.kind = 'contact'
+               AND i.title = s.title AND i.revision = s.revision
+           WHERE s.workspace_id = ? AND s.account_id = ?`,
+        )
+        .bind(scope.workspaceId, account)
+        .all<{ id: string; title: string; updatedAt: number | null }>();
       return {
         items: true,
         projects: projectsFromItems(index) !== null,
@@ -66,6 +78,17 @@ export const probeItemFeed = async (
                 Number.isFinite(new Date(savedAt).getTime())),
           ),
         tags: itemTagCatalogComplete(index),
+        contacts:
+          contacts.length === directory.length &&
+          directory.every(({ id, title, updatedAt }) => {
+            const item = items.get(id);
+            return (
+              item?.kind === "contact" &&
+              item.title === title &&
+              item.updatedAt === updatedAt &&
+              item.tagIds.length === 0
+            );
+          }),
       };
     }
   } catch {

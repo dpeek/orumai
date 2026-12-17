@@ -17,6 +17,7 @@ const healthy = {
   files: true,
   links: true,
   tags: true,
+  contacts: true,
 };
 
 it("accepts only a short-lived release proof for the expected SHA", async () => {
@@ -140,7 +141,7 @@ it("retries a stale Worker response and requires a successful, current item feed
     await verify();
     expect(requests).toBe(2);
     await expect(verify()).rejects.toThrow(
-      "items, projects, links, tags (HTTP 200)",
+      "items, projects, links, tags, contacts (HTTP 200)",
     );
     await expect(verify()).rejects.toThrow("projects (HTTP 200)");
     await expect(verify()).rejects.toThrow("HTTP 503");

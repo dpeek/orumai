@@ -25,6 +25,7 @@ const healthy = {
   files: true,
   links: true,
   tags: true,
+  contacts: true,
 };
 
 it("reads every current-format page from D1 without writing or exposing account data", async () => {

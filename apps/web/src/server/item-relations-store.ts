@@ -21,7 +21,7 @@ import {
 
 const projection = (
   { prefix, column }: SoupTables,
-  visible = column === "account_id" ? visibleItem : workspaceVisibleItem,
+  visible = column === "account_id" ? visibleItem() : workspaceVisibleItem,
 ) =>
   `SELECT i.id, i.kind, i.title FROM ${prefix}items i WHERE i.${column} = ?1
    AND ${visible}`;
@@ -94,7 +94,10 @@ export const setItemRelation = async (
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
-  const select = projection(scope);
+  const select = projection(
+    scope,
+    `i.kind <> 'contact' AND ${column === "account_id" ? visibleItem() : workspaceVisibleItem}`,
+  );
   const access = relationAccess(collection, actor, accessRevision);
   const bothVisible = `${access.sql} AND EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
   // Check both endpoints in the write and distinguish missing items from

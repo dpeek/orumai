@@ -40,6 +40,7 @@ import {
 } from "./people-store.ts";
 
 import { normalizeCompanyDomain } from "../company-domains.ts";
+import type { NotifyItemChange } from "../workspace-change-contract.ts";
 import { notifyInbox } from "./mail-delivery.ts";
 import {
   defaultMailboxId,
@@ -349,12 +350,40 @@ export const peopleRoutes = (
   http: ReturnType<typeof authHttp>,
   env: PeopleEnv,
   defer: (work: Promise<unknown>) => void,
+  notifyItemChange: NotifyItemChange,
 ) => {
   const managed = () => managedPersonAddresses(env.DB);
-  const notifyContactChange = (accountId: string) => {
+  const notifyContactChange = (accountId: string, id?: string) => {
     if (accountId === ownerId)
       defer(
         notifyInbox({ ...env, DB: mailDatabase(env.DB, defaultMailboxId) }),
+      );
+    if (id)
+      defer(
+        env.DB.prepare(
+          `SELECT w.workspace_id AS workspaceId, r.revision AS accessRevision
+           FROM private_contact_workspaces w
+           JOIN workspace_item_readers r USING (workspace_id, account_id)
+           JOIN item_changes c USING (account_id)
+           WHERE w.account_id = ? AND c.resource = 'kind' AND c.id = ?
+             AND c.second_id = 'contact'`,
+        )
+          .bind(accountId, id)
+          .first<{ workspaceId: string; accessRevision: string }>()
+          .then(
+            (
+              source: { workspaceId: string; accessRevision: string } | null,
+            ) => {
+              if (source)
+                notifyItemChange(accountId, {
+                  type: "items.workspace-changed",
+                  ...source,
+                });
+            },
+          )
+          .catch(() =>
+            console.warn("Could not notify the contact directory owner"),
+          ),
       );
   };
 
@@ -393,7 +422,10 @@ export const peopleRoutes = (
           );
           switch (result.status) {
             case "ok":
-              notifyContactChange(accountId);
+              notifyContactChange(
+                accountId,
+                mailProfile ? undefined : result.profile.id,
+              );
               return yield* HttpServerResponse.schemaJson(Person)(
                 result.profile,
                 { status: existing ? 200 : 201, headers: privateHeaders },
@@ -622,7 +654,7 @@ export const peopleRoutes = (
                   "This contact has changed. Review it and try again.",
                 );
               case "ok":
-                notifyContactChange(accountId);
+                notifyContactChange(accountId, id);
                 return yield* HttpServerResponse.schemaJson(DeletedContact)(
                   { receipt: result.receipt },
                   { headers: privateHeaders },
@@ -660,7 +692,7 @@ export const peopleRoutes = (
                 404,
                 "This contact is no longer available to restore.",
               );
-            notifyContactChange(accountId);
+            notifyContactChange(accountId, person.id);
             return yield* HttpServerResponse.schemaJson(Person)(person, {
               headers: privateHeaders,
             });

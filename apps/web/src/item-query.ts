@@ -291,7 +291,10 @@ export const queryItems = async ({
   signal: AbortSignal;
 }): Promise<readonly ItemSearchResult[]> => {
   signal.throwIfAborted();
-  const excluded = [sourceId, ...excludeIds];
+  const contacts = index?.items.filter((item) => item.kind === "contact") ?? [];
+  if (kind === "contact" || contacts.some((item) => item.id === sourceId))
+    return [];
+  const excluded = [sourceId, ...excludeIds, ...contacts.map(({ id }) => id)];
   if (index)
     return queryItemIndex(index, {
       query,

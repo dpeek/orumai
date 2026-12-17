@@ -13,7 +13,7 @@ Relationships to account identities stay in the account directory.
 | `legacyIds` and `legacyUndoIds` | IDs outside Soup's UUID v4 contract. Keep those records or receipts in the original directory with their IDs intact. `outsidePersonId` counts live IDs outside the current Contacts API contract. |
 | `missingNames` and `missingHistoricalTimestamps` | Blank names and unavailable source history. The directory stores neither creation nor update time. A revision, SQLite row order or receipt expiry cannot recover that history. |
 | `undoReceipts` | All stored Undo snapshots, including expired receipts awaiting cleanup. Preserve receipt ownership, expiry and exact snapshot values. |
-| `issues` | Integrity failures. Missing or conflicting mappings, a mismatch between the workspace owner and the directory owner, memberships or foreign grants, missing owner grants, and occupied item keys block migration. Occupied keys include item tombstones and IDs reserved by Undo. The same item ID in an unrelated workspace is allowed. |
+| `issues` | Integrity failures. Missing or conflicting mappings, a mismatch between the workspace owner and the directory owner, memberships or foreign grants, missing owner grants, and occupied item keys fail preflight. Occupied keys include item tombstones and IDs reserved by Undo. The same item ID in an unrelated workspace is allowed. |
 | `photoInventory` | With a restored manifest, counts and a keyed fingerprint of the referenced objects by key, size and checksum. The audit checks live photos and photos still needed for Undo at the manifest's capture time. Offline restore verifies the bytes. A `null` inventory means the audit checked only database references and key reuse. |
 
 Only counts and keyed fingerprints leave the audit process. Use the same private
@@ -59,23 +59,21 @@ keys, child references and photo coverage on disposable data. They also change
 stored domain order while leaving counts equal. Keep the immutable preflight
 copy and archive until the rehearsal is complete.
 
-## Compare a future backfill and rollback
+## Compare the Soup backfill and rollback
 
 1. Use an isolated copy of the restored database and photo objects for backfill.
    Stop local writers and cleanup while taking comparison points. Apply the
-   proposed migration to that copy and keep the preflight archive intact.
-2. Run the audit against the expanded database. Compare `owners`, `source` and
-   `photoInventory` with `preflight.json` at the same write boundary. This audit's
-   collision checks are for **preflight**. Occupied keys will be expected once
-   Contacts projections exist. A separate backfill check must verify what
-   occupies each key. Reconcile one summary per eligible live record, no
-   summaries for profiles, Undo snapshots or legacy IDs, and no Contacts items
-   in unrelated workspaces. Check kind, workspace, source ID, change key,
-   deletion state and retained detail values including domain order. Document
-   the timestamp rule separately from source parity.
+   `_soup_contacts` migration to that copy and keep the preflight archive intact.
+2. Run the audit against the expanded database with `--compare preflight.json`
+   at the same write boundary. The comparison checks the original directory
+   and photo inventory. On migrated databases, `projection` also reconciles
+   live summaries, tombstones and change keys across the account and workspace
+   tables. Expect zero summary and key gaps. The initial copy records a zero
+   creation and update time for eligible records with unavailable history.
+   Undo preserves a known creation time and uses zero for pre-migration receipts.
 3. Open a fresh disposable copy of the expanded database with the previous
-   Worker and the corresponding local photo objects. With local writers idle,
-   compare source fingerprints before making changes. Then exercise private
+   catalog-aware Worker and the corresponding local photo objects. With local
+   writers idle, compare source fingerprints before making changes. Then exercise private
    reads and writes, duplicate email lookup across accounts, profile aliases,
    company domain order and owner-only Undo. Re-audit after the writes and
    reconcile the intentional changes. Keep this copy separate from the

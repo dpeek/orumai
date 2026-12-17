@@ -410,7 +410,10 @@ const itemContent = <ParentMessage>(
     incoming = false,
   ) => {
     const existing = new Set(rows.map(({ id }) => id));
-    const editable = canEdit && !(kind === "tag" && detail?.initial);
+    const editable =
+      canEdit &&
+      detail?.item.kind !== "contact" &&
+      !(kind === "tag" && detail?.initial);
     return h.section(
       [],
       [

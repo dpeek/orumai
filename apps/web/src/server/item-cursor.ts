@@ -1,37 +1,48 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { itemsFormat, workspaceItemsFormat } from "../item-sync-contract.ts";
-import { readableKindsSql, validItemId, visibleItem } from "./items-store.ts";
-import { initialSoup, scopedSoup } from "./soup-scope.ts";
+import {
+  privateContactWorkspace,
+  readableKindsSql,
+  validItemId,
+  visibleItem,
+} from "./items-store.ts";
+import { initialSoup, initialWorkspace, scopedSoup } from "./soup-scope.ts";
 
 // Deleted items and hidden views still need tombstones. Other non-visible
 // items (including orphaned links and mail) must not disclose even an ID.
 // Kind markers apply after the live row is gone, including to pair tombstones.
 const visibleEndpoint = (
   column: "id" | "second_id",
-  format?: string,
+  format: string | undefined,
+  workspace: string,
 ) => `NOT EXISTS (
   SELECT 1 FROM items i WHERE i.account_id = item_changes.account_id
     AND i.id = item_changes.${column}
-    AND (i.kind NOT IN (${readableKindsSql(format)}) OR (i.kind <> 'view' AND NOT ${visibleItem}))
+    AND (i.kind NOT IN (${readableKindsSql(format)}) OR (i.kind <> 'view' AND NOT ${visibleItem(workspace)}))
 ) AND NOT EXISTS (
   SELECT 1 FROM item_changes endpoint WHERE endpoint.account_id = item_changes.account_id
     AND endpoint.resource = 'kind' AND endpoint.id = item_changes.${column}
-    AND endpoint.second_id NOT IN (${readableKindsSql(format)})
+    AND (endpoint.second_id NOT IN (${readableKindsSql(format)})
+      OR (endpoint.second_id = 'contact' AND NOT ${privateContactWorkspace(workspace)}))
 )`;
 
 const visibleKey = (
-  format?: string,
-) => `(${validItemId("id")} AND ${visibleEndpoint("id", format)}
-  AND (second_id = '' OR (${validItemId("second_id")} AND ${visibleEndpoint("second_id", format)})))`;
+  format: string | undefined,
+  workspace: string,
+) => `(${validItemId("id")} AND ${visibleEndpoint("id", format, workspace)}
+  AND (second_id = '' OR (${validItemId("second_id")} AND ${visibleEndpoint("second_id", format, workspace)})))`;
 
 // Filter before LIMIT. Write receipts use the same reachable cursor.
-export const itemCursorCondition = (format: string) =>
-  `(resource IN ('item', 'related', 'dependency') AND ${visibleKey(format)})`;
+export const itemCursorCondition = (
+  format: string,
+  workspace = `(${initialWorkspace})`,
+) =>
+  `(resource IN ('item', 'related', 'dependency') AND ${visibleKey(format, workspace)})`;
 
 // Batch this statement with account reads and writes so a concurrent edit
 // cannot make an older response appear newer than its contents.
-const cursor = (format: string) => `SELECT coalesce((
-  SELECT version FROM item_changes WHERE account_id = ?1 AND ${itemCursorCondition(format)}
+const cursor = (format: string, workspace?: string) => `SELECT coalesce((
+  SELECT version FROM item_changes WHERE account_id = ?1 AND ${itemCursorCondition(format, workspace)}
   ORDER BY version DESC LIMIT 1
 ), 0) AS itemVersion`;
 
@@ -52,7 +63,7 @@ export const workspaceItemCursorStatement = (
   db
     .prepare(
       `WITH granted AS (SELECT ?1 AS workspaceId, NULL AS initialAccount WHERE ${access.sql}),
-      ${scopedSoup("items", "links", "item_changes")} ${cursor(workspaceItemsFormat)}`,
+      ${scopedSoup("items", "links", "item_changes")} ${cursor(workspaceItemsFormat, "?1")}`,
     )
     .bind(workspaceId, ...access.bindings);
 
@@ -60,7 +71,8 @@ export const workspaceItemCursorStatement = (
 // The legacy response synthesizes all other catalog events from item rows.
 export const legacyCursorCondition = (
   format: string,
+  workspace = `(${initialWorkspace})`,
 ) => `((resource IN ('item', 'related', 'dependency') OR (resource = 'tag' AND NOT EXISTS (
   SELECT 1 FROM item_changes c WHERE c.account_id = item_changes.account_id
     AND c.resource = 'item' AND c.id = item_changes.id AND c.second_id = ''
-))) AND ${visibleKey(format)})`;
+))) AND ${visibleKey(format, workspace)})`;

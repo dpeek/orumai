@@ -1433,7 +1433,7 @@ const resultDate = <Message>(
   now: number,
   h: HtmlBuilder<Message>,
 ) =>
-  row.kind === "tag" && row.timestamp === 0
+  (row.kind === "tag" || row.kind === "contact") && row.timestamp === 0
     ? undefined
     : timestamp(row.timestamp, now, h);
 
