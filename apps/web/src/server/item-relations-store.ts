@@ -1,10 +1,15 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import { Schema } from "effect";
+import { sameItemReference } from "../item-reference-contract.ts";
+import { ItemRelationEndpoints } from "../item-relations-contract.ts";
+import { catalogItemsFormat } from "../item-sync-contract.ts";
 import type { ItemSummary } from "../items-contract.ts";
 import type { Task } from "../tasks-contract.ts";
 import {
   accountItemWorkspace,
   claimedIn,
-  readableItem,
+  readableItemReference,
+  validItemId,
   visibleItem,
   workspaceVisibleItem,
 } from "./items-store.ts";
@@ -16,7 +21,7 @@ import {
   type SoupTables,
 } from "./soup-scope.ts";
 import {
-  readableWorkspaceIndexes,
+  workspaceItemSourceAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -34,14 +39,27 @@ const relationAccess = (
 ) => {
   if (typeof collection === "string" || !actor)
     return { sql: "1", bindings: [] };
-  const access = readableWorkspaceIndexes(actor, revision);
+  const access = workspaceItemSourceAccess(
+    actor,
+    collection.workspaceId,
+    "write",
+    revision,
+  );
   let parameter = 3;
   const sql = access.sql.replace(/\?/gu, () => `?${++parameter}`);
   return {
-    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1} AND writable)`,
-    bindings: [...access.bindings, collection.workspaceId],
+    sql: `EXISTS (${sql})`,
+    bindings: access.bindings,
   };
 };
+
+const mirroredEndpoint = (
+  workspace: string,
+) => `AND ${accountItemWorkspace} = ${workspace}
+  AND EXISTS (
+    SELECT 1 FROM workspace_items w WHERE w.workspace_id = ${workspace}
+      AND w.id = i.id AND w.kind = i.kind AND w.revision = i.revision
+  )`;
 
 export const listItemRelations = async (
   db: D1Database,
@@ -57,7 +75,7 @@ export const listItemRelations = async (
       : "";
   const select = projection(
     scope,
-    readableItem(format, column === "workspace_id"),
+    readableItemReference(format, column === "workspace_id"),
   );
   const [item, related] = await db.batch<ItemSummary>([
     db.prepare(`${withSoup} ${select} AND id = ?2`).bind(scope.id, id),
@@ -90,14 +108,12 @@ export const setItemRelation = async (
   const scoped = typeof collection !== "string" && actor && accessRevision;
   const mirror =
     scoped && column === "account_id"
-      ? `AND ${accountItemWorkspace} = ?${3 + access.bindings.length}
-       AND EXISTS (
-         SELECT 1 FROM workspace_items w WHERE w.workspace_id = ${accountItemWorkspace}
-           AND w.id = i.id AND w.kind = i.kind AND w.revision = i.revision
-       )`
+      ? mirroredEndpoint(`?${3 + access.bindings.length}`)
       : "";
-  const visible =
-    column === "account_id" ? visibleItem() : workspaceVisibleItem;
+  const visible = readableItemReference(
+    catalogItemsFormat,
+    column === "workspace_id",
+  );
   const select = projection(
     scope,
     `${visible} ${scoped ? mirror : "AND i.kind <> 'contact'"}`,
@@ -136,6 +152,7 @@ export const getTaskDependencies = async (
          JOIN tasks t ON t.account_id = i.account_id AND t.item_id = i.id
          WHERE e.account_id = ?1
            AND EXISTS (SELECT 1 FROM tasks source WHERE source.account_id = ?1 AND source.item_id = ?2)
+           AND ${validItemId("i.id")}
            AND e.kind = 'dependency' AND e.${endpoint} = ?2
          ORDER BY i.title COLLATE NOCASE, i.id`,
       )
@@ -242,9 +259,13 @@ export const setTaskDependency = async (
 ) => {
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
-  const task = (id: "?2" | "?3") =>
-    `EXISTS (SELECT 1 FROM ${prefix}items WHERE ${column} = ?1 AND id = ${id} AND kind = 'task')`;
   const access = relationAccess(collection, actor, accessRevision);
+  const mirror =
+    typeof collection !== "string" && actor && column === "account_id"
+      ? mirroredEndpoint(`?${3 + access.bindings.length}`)
+      : "";
+  const task = (id: "?2" | "?3") =>
+    `EXISTS (SELECT 1 FROM ${prefix}items i WHERE i.${column} = ?1 AND i.id = ${id} AND i.kind = 'task' ${mirror})`;
   const bothTasks = `${access.sql} AND ${task("?2")} AND ${task("?3")}`;
   const dependency = `${column} = ?1 AND kind = 'dependency' AND source_id = ?2 AND target_id = ?3`;
   const sql = linked
@@ -267,4 +288,27 @@ export const setTaskDependency = async (
   if (!result) return null;
   if (linked && !result.linked) return "cycle" as const;
   return write!.meta.changes > 0;
+};
+
+// The legacy writers also serve trusted account callers. Reference callers
+// must supply both endpoints and the revision of the current writable grant.
+export const setItemReferenceRelation = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  endpoints: unknown,
+  kind: "related" | "dependency",
+  linked: boolean,
+  accessRevision: string,
+) => {
+  if (!Schema.is(ItemRelationEndpoints)(endpoints)) return null;
+  const { source, target } = endpoints;
+  if (
+    source.source !== "workspace" ||
+    target.source !== "workspace" ||
+    source.workspaceId !== target.workspaceId ||
+    sameItemReference(source, target)
+  )
+    return null;
+  const write = kind === "related" ? setItemRelation : setTaskDependency;
+  return write(db, source, source.id, target.id, linked, actor, accessRevision);
 };

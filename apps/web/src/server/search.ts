@@ -33,7 +33,7 @@ import {
 } from "../search-contract.ts";
 import { WorkspaceId } from "../workspaces-contract.ts";
 import { privateHeaders } from "./api-response.ts";
-import { readableItem, validItemId } from "./items-store.ts";
+import { readableItemReference, validItemId } from "./items-store.ts";
 import { initialSoup } from "./soup-scope.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
@@ -67,7 +67,7 @@ const searchItems = async (
   sort: SearchFilters["sort"],
   format: string | null | undefined,
 ) => {
-  const visible = readableItem(format);
+  const visible = readableItemReference(format);
   const { results } = await db
     .prepare(
       `WITH ${initialSoup("items", "item_tags", "item_relations", "links")}
@@ -236,14 +236,10 @@ const aggregateSearch = async (
     )
     .bind(...scope.bindings);
   const selected = workspaceIds.length ? JSON.stringify(workspaceIds) : null;
-  const references = [
-    ...workspaceTags,
-    ...workspaceProjects,
-    ...(workspaceRelated ? [workspaceRelated] : []),
-  ];
+  const references = [...workspaceTags, ...workspaceProjects];
   const words = searchWords(query);
   const allowed = readableItemKinds(options.format);
-  const visible = readableItem(options.format, true);
+  const visible = readableItemReference(options.format, true);
   const searchMailAllowed =
     !workspaceIds.length &&
     !workspaceRelated &&
@@ -276,10 +272,18 @@ const aggregateSearch = async (
           workspaceId: workspaceIds[0] ?? null,
         }
       : null);
-  const matching = `${withScope},
+  const withRelation = `${withScope},
     args AS (SELECT ? AS selected, ? AS kinds, ? AS words, ? AS tags, ? AS legacyTags,
       ? AS projects, ? AS relatedWorkspace, ? AS relatedId, ? AS linked, ? AS ready,
       ? AS referencesJson),
+    relation_sources AS (
+      SELECT w.id FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
+      CROSS JOIN args a
+      WHERE i.id = a.relatedId AND ${visible}
+        AND (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
+        AND (a.linked OR w.writable)
+    )`;
+  const matching = `${withRelation},
     matched AS (
       SELECT i.id, i.title, i.kind, i.updated_at AS timestamp,
         w.id AS workspaceId, w.name AS workspaceName
@@ -291,7 +295,6 @@ const aggregateSearch = async (
           WHERE value NOT IN (SELECT id FROM readable)
         )
         AND i.kind IN (SELECT value FROM json_each(a.kinds))
-        AND ${validItemId("i.id")}
         AND ${visible}
         AND NOT EXISTS (
           SELECT 1 FROM json_each(a.words) word
@@ -332,11 +335,8 @@ const aggregateSearch = async (
             ))
         ))
         AND (a.relatedId IS NULL OR (
-          (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
+          w.id IN (SELECT id FROM relation_sources)
           AND i.id <> a.relatedId
-          AND EXISTS (SELECT 1 FROM workspace_items i
-            WHERE i.workspace_id = w.id AND i.id = a.relatedId AND ${visible}
-          )
           AND a.linked = EXISTS (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id
               AND r.first_id = min(i.id, a.relatedId)
@@ -414,20 +414,24 @@ const aggregateSearch = async (
       .bind(...bindings),
     db
       .prepare(
-        `${withScope}, args AS (SELECT ? AS selected, ? AS kinds)
+        `${withRelation}, coverage AS (SELECT ? AS kinds)
        SELECT 1 FROM readable w CROSS JOIN args a
        WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
+       AND (a.relatedId IS NULL OR w.id IN (SELECT id FROM relation_sources))
+       AND NOT EXISTS (
+         SELECT 1 FROM json_each(a.referencesJson) WHERE value NOT IN (SELECT id FROM readable)
+       )
        AND (
          (w.initial AND EXISTS (
            SELECT 1 FROM main.items s WHERE s.account_id = ?1
-             AND s.kind IN (SELECT value FROM json_each(a.kinds)) AND ${validItemId("s.id")}
+             AND s.kind IN (SELECT value FROM json_each((SELECT kinds FROM coverage))) AND ${validItemId("s.id")}
              AND NOT EXISTS (SELECT 1 FROM workspace_items i
                WHERE i.workspace_id = w.id AND i.id = s.id AND i.kind = s.kind)
          ))
          ${sourceGaps.map((check) => `OR ${check}`).join("\n")}
        ) LIMIT 1`,
       )
-      .bind(...scope.bindings, selected, json(coverageKinds)),
+      .bind(...bindings, json(coverageKinds)),
   ]);
   const readable = catalog!.results as unknown as (SearchWorkspace & {
     accessRevision: string;
@@ -448,7 +452,7 @@ const aggregateSearch = async (
     )
   )
     throw new SearchAccessChanged();
-  if (needed.some((id) => !authorized.has(id)))
+  if (!relation && needed.some((id) => !authorized.has(id)))
     return {
       results: [],
       mailIncomplete: false,

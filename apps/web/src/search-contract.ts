@@ -1,8 +1,10 @@
 import { workspacePath } from "@orumai/core";
-import { MailboxId } from "@orumai/core/mail-import";
 import { Schema } from "effect";
 import { Person } from "./people-contract.ts";
-import { MailMessageId } from "./inbox-contract.ts";
+import {
+  MailMessageSelection,
+  WorkspaceItemRef,
+} from "./item-reference-contract.ts";
 import {
   itemCatalog,
   itemKinds,
@@ -37,11 +39,7 @@ export const workspaceFileContentApi = <W extends string, I extends string>(
   id: I,
 ) => `${workspaceItemApi(workspaceId, id)}/content` as const;
 
-export const WorkspaceItemRef = Schema.Struct({
-  workspaceId: WorkspaceId,
-  id: ItemId,
-});
-export type WorkspaceItemRef = typeof WorkspaceItemRef.Type;
+export { WorkspaceItemRef } from "./item-reference-contract.ts";
 export const SearchWorkspace = Schema.Struct({
   id: WorkspaceId,
   name: Schema.String,
@@ -137,8 +135,7 @@ export const SearchResult = Schema.Union([
     title: Schema.String,
     timestamp: Schema.Number,
     kind: Schema.Literal("mail"),
-    id: MailMessageId,
-    mailboxId: MailboxId,
+    ...MailMessageSelection.fields,
   }),
 ]);
 export type SearchResult = typeof SearchResult.Type;

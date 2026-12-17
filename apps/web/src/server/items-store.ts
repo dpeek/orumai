@@ -137,6 +137,12 @@ export const validItemId = (column: string) => `(
   AND replace(${column}, '-', '') NOT GLOB '*[^0-9a-fA-F]*'
 )`;
 
+// Related, dependency and picker readers use this before projecting endpoints.
+export const readableItemReference = (
+  format?: string | null,
+  workspace = false,
+) => `(${validItemId("i.id")} AND ${readableItem(format, workspace)})`;
+
 export const itemTagIdsColumn = `(
   SELECT json_group_array(tag_id)
   FROM item_tags WHERE account_id = i.account_id AND item_id = i.id

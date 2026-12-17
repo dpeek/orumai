@@ -414,6 +414,18 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   const memberPath = workspaceItemApi(denied.id, duplicate);
   expect(await readDetail(memberPath)).toMatchObject({ canEdit: false });
   expect(
+    (await edit(`${memberPath}/related/${denied.id}/${middle}`, "PUT", member))
+      .status,
+  ).toBe(404);
+  const picker = new URLSearchParams({
+    type: "items",
+    workspace: denied.id,
+    linkFrom: duplicate,
+  });
+  expect(
+    await (await call(`${searchApi}?${picker}`, undefined, cookie)).json(),
+  ).toMatchObject({ results: [], total: 0, groups: [] });
+  expect(
     (await edit(`${memberPath}/tag/${denied.id}/${tag}`, "DELETE", member))
       .status,
   ).toBe(404);

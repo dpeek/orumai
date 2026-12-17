@@ -10,14 +10,42 @@ the workspace and item IDs. Two workspaces can contain the same item ID.
 Register a kind only if **every reader of its workspace may see the summary,
 its ID and its relationships**. Check whether the record exists in a narrower
 scope. For example, a `mail-conversation` row in `items` still requires a
-mailbox grant. Keep that kind out of the catalog until permission-aware
-references can protect both ends of the link. Keep secrets, private view
+mailbox grant. Keep Mail outside the catalog, publication triggers and
+workspace replicas. Keep secrets, private view
 definitions and object keys out of shared summaries.
 
 Resolve creation to one writable workspace. Check the current grant and
 access revision when writing, including for both endpoints of a relationship.
 Use the source that selected the item when opening its detail or applying
 updates. Never look up a missing ID in a different workspace.
+
+### Resolve references on the server
+
+[ItemReference](../apps/web/src/item-reference-contract.ts) identifies a
+workspace item by workspace and item ID, or a Mail conversation by mailbox
+and conversation item ID. A Mail message ID selects a message for navigation
+and can change without changing the reference's identity. The existing API
+routes, saved filters and selection URLs continue to use their current shapes.
+
+Validate IDs and dispatch by source in the server resolver. The workspace
+reader joins the exact reference to the signed-in actor's current readable
+workspace grant and applies the item's visibility and client format checks.
+Missing, inaccessible and unsupported references resolve to the same absent
+result. Get titles, destinations and actions from the authorized source. A
+relationship grants no access to either endpoint. Apply both endpoint checks
+in the query that produces Related, dependency and picker rows, before sorting,
+counting, grouping or paging. On mutation, require writable access and recheck
+both endpoints and the grant revision in the write transaction.
+
+A future source should add a resolver branch that supplies its own scoped
+read and write predicates and resolves the record in that scope. Reuse the
+predicates when querying relationships and again inside the mutation. For
+Mail, use the mailbox's current read or management check and confirm the
+conversation and selected message belong to that mailbox. Private Mail links
+also require the signed-in actor to own the mailbox and the linked initial
+workspace, with current read access to both. Mutations also require current
+mailbox management and workspace write access. Store and query those links
+outside workspace sync. The current resolver and writer reject Mail.
 
 ## Register the reader
 

@@ -1,41 +1,49 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import type {
-  WorkspaceItemSearchResult,
-  WorkspaceItemDetail,
-  WorkspaceItemRef,
+import { Schema } from "effect";
+import { WorkspaceItemReference } from "../item-reference-contract.ts";
+import {
+  workspaceItemPath,
+  type WorkspaceItemSearchResult,
+  type WorkspaceItemDetail,
 } from "../search-contract.ts";
 import type { Tag } from "../items-contract.ts";
-import { readableItem, validItemId } from "./items-store.ts";
+import { readableItemReference, validItemId } from "./items-store.ts";
 import { scopedContactFrom, scopedContactStatement } from "./people-store.ts";
 import {
-  readableWorkspaceIndexes,
+  workspaceItemSourceAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
-export const readWorkspaceItem = async (
+export const resolveItemReference = async (
   db: D1Database,
   actor: WorkspaceActor,
-  { workspaceId, id }: WorkspaceItemRef,
+  reference: unknown,
   accessRevision?: string,
   format?: string | null,
-): Promise<WorkspaceItemDetail | null> => {
-  const scope = readableWorkspaceIndexes(actor, accessRevision);
-  const visible = readableItem(format, true);
-  const withScope = `WITH readable AS (${scope.sql}),
-    selected AS (SELECT * FROM readable WHERE id = ?),
+) => {
+  if (!Schema.is(WorkspaceItemReference)(reference)) return null;
+  const { workspaceId, id } = reference;
+  const scope = workspaceItemSourceAccess(
+    actor,
+    workspaceId,
+    "read",
+    accessRevision,
+  );
+  const visible = readableItemReference(format, true);
+  const withScope = `WITH selected AS (${scope.sql}),
     source AS (
       SELECT i.id, i.kind FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
       WHERE i.id = ? AND ${visible}
     )`;
   const fields =
     "i.id, i.kind, i.title, i.updated_at AS timestamp, w.id AS workspaceId, w.name AS workspaceName";
-  const bindings = [...scope.bindings, workspaceId, id];
+  const bindings = [...scope.bindings, id];
   const candidate = (members: string) =>
     db
       .prepare(
         `${withScope} SELECT ${fields}
      FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
-     WHERE ${visible} AND ${validItemId("i.id")} AND i.id IN (${members})
+     WHERE ${visible} AND i.id IN (${members})
      ORDER BY i.title COLLATE NOCASE, i.id`,
       )
       .bind(...bindings);
@@ -92,7 +100,7 @@ export const readWorkspaceItem = async (
   const { initial, canEdit, downloadable, description, url, ...item } = row;
   const contact = scopedContactFrom(contactRow?.results[0]);
   if (item.kind === "contact" && !contact) return null;
-  return {
+  const result: WorkspaceItemDetail = {
     item,
     ...(contact ? { contact } : {}),
     initial: Boolean(initial),
@@ -105,4 +113,5 @@ export const readWorkspaceItem = async (
     dependsOn: dependsOn!.results as WorkspaceItemSearchResult[],
     blocks: blocks!.results as WorkspaceItemSearchResult[],
   };
+  return { href: workspaceItemPath(workspaceId, id), detail: result };
 };

@@ -2,6 +2,10 @@ import type { WorkerEnv } from "../../../../alchemy.run.ts";
 import { ByteSize, Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  sameItemReference,
+  workspaceItemReference,
+} from "../item-reference-contract.ts";
+import {
   itemDependencyApi,
   itemRelationApi,
   itemRelationsApi,
@@ -94,12 +98,14 @@ import {
   requestedItemAccess,
   allowsInitialItemAccess,
   requireWorkspaceActor,
+  workspaceItemSourceAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 import { workspaceItemApi, WorkspaceItemRef } from "../search-contract.ts";
-import { readWorkspaceItem } from "./workspace-item.ts";
+import { resolveItemReference } from "./workspace-item.ts";
 import {
   listItemRelations,
+  setItemReferenceRelation,
   setItemRelation,
   setTaskDependency,
 } from "./item-relations-store.ts";
@@ -454,16 +460,18 @@ export const tasksRoutes = (
         return yield* jsonError(404, "Item not found.");
       if (method === "GET") {
         const { headers } = yield* HttpServerRequest.HttpServerRequest;
-        const detail = yield* Effect.tryPromise(() =>
-          readWorkspaceItem(
+        const resolved = yield* Effect.tryPromise(() =>
+          resolveItemReference(
             db,
             actor,
-            item,
+            workspaceItemReference(item),
             scope?.accessRevision,
             itemReadFormat(headers[itemsAcceptFormatHeader]),
           ),
         );
-        return yield* detail ? json(detail) : jsonError(404, "Item not found.");
+        return yield* resolved
+          ? json(resolved.detail)
+          : jsonError(404, "Item not found.");
       }
       const target = { workspaceId: targetWorkspaceId, id: targetId };
       if (
@@ -471,18 +479,28 @@ export const tasksRoutes = (
         (kind !== "related" && kind !== "dependency" && kind !== "tag")
       )
         return yield* jsonError(404, "Item not found.");
-      if (item.workspaceId !== target.workspaceId || item.id === target.id)
+      const endpoints = {
+        source: workspaceItemReference(item),
+        target: workspaceItemReference(target),
+      };
+      if (
+        item.workspaceId !== target.workspaceId ||
+        sameItemReference(endpoints.source, endpoints.target)
+      )
         return yield* jsonError(
           400,
           "Choose a different item in this workspace.",
         );
-      const grant = readableWorkspaceIndexes(actor, scope?.accessRevision);
+      const grant = workspaceItemSourceAccess(
+        actor,
+        item.workspaceId,
+        "write",
+        scope?.accessRevision,
+      );
       const writable = yield* Effect.tryPromise(async () =>
         db
-          .prepare(
-            `SELECT accessRevision, initial FROM (${grant.sql}) WHERE id = ? AND writable`,
-          )
-          .bind(...grant.bindings, item.workspaceId)
+          .prepare(grant.sql)
+          .bind(...grant.bindings)
           .first<{ accessRevision: string; initial: number }>(),
       );
       if (!writable) return yield* jsonError(404, "Item not found.");
@@ -498,14 +516,12 @@ export const tasksRoutes = (
             writable.accessRevision,
             add,
           );
-        const write = kind === "related" ? setItemRelation : setTaskDependency;
-        return write(
+        return setItemReferenceRelation(
           db,
-          { workspaceId: item.workspaceId },
-          item.id,
-          target.id,
-          add,
           actor,
+          endpoints,
+          kind,
+          add,
           writable.accessRevision,
         );
       });

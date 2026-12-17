@@ -1,19 +1,17 @@
 import { workspacePath } from "@orumai/core";
-import { MailboxId } from "@orumai/core/mail-import";
 import { Option, Schema } from "effect";
 import { fileListPath, filesPath } from "./files-contract.ts";
-import { MailMessageId } from "./inbox-contract.ts";
+import {
+  MailMessageSelection,
+  WorkspaceItemRef,
+} from "./item-reference-contract.ts";
 import { linksPage } from "./items-contract.ts";
 import {
   personalViewsPath,
   savedViewsPath,
   workspaceViewsPath,
 } from "./saved-views-contract.ts";
-import {
-  searchPath,
-  SearchFilters,
-  WorkspaceItemRef,
-} from "./search-contract.ts";
+import { searchPath, SearchFilters } from "./search-contract.ts";
 import { tasksPath } from "./tasks-contract.ts";
 
 export const CollectionPresentation = Schema.Struct({
@@ -34,7 +32,7 @@ export const sameCollectionLocation = Schema.toEquivalence(CollectionLocation);
 
 export const SearchSelection = Schema.Union([
   WorkspaceItemRef,
-  Schema.Struct({ mailboxId: MailboxId, id: MailMessageId }),
+  MailMessageSelection,
 ]);
 export type SearchSelection = typeof SearchSelection.Type;
 

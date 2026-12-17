@@ -177,6 +177,19 @@ export const readableWorkspaceIndexes = (
   };
 };
 
+export const workspaceItemSourceAccess = (
+  actor: WorkspaceActor,
+  workspaceId: string,
+  permission: "read" | "write",
+  revision?: string,
+) => {
+  const readable = readableWorkspaceIndexes(actor, revision);
+  return {
+    sql: `SELECT * FROM (${readable.sql}) WHERE id = ?${permission === "write" ? " AND writable" : ""}`,
+    bindings: [...readable.bindings, workspaceId],
+  };
+};
+
 export const requestedItemAccess = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const cursor = request.headers[itemsAccessHeader];
