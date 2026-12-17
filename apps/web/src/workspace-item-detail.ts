@@ -1,7 +1,7 @@
 import { button, combobox, outlineIcon } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as CollectionView from "./collection-view.ts";
 import { workspaceViewPath } from "./saved-views-contract.ts";
@@ -640,6 +640,7 @@ export const pane = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
   onCreatePrerequisite?: ParentMessage,
   relatedHref?: (item: WorkspaceItemRef) => string,
+  privateRelated?: Html,
 ) => ({
   title: itemTitle(model),
   detail: h.section(
@@ -656,14 +657,17 @@ export const pane = <ParentMessage>(
     [
       h.div(
         [h.Class("item-detail-content")],
-        itemContent(
-          model,
-          showWorkspace,
-          toParent,
-          h,
-          onCreatePrerequisite,
-          relatedHref,
-        ),
+        [
+          ...itemContent(
+            model,
+            showWorkspace,
+            toParent,
+            h,
+            onCreatePrerequisite,
+            relatedHref,
+          ),
+          ...(privateRelated ? [privateRelated] : []),
+        ],
       ),
     ],
   ),
@@ -676,6 +680,7 @@ export const view = <ParentMessage>(
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
   onCreatePrerequisite?: ParentMessage,
+  privateRelated?: Html,
 ) => {
   const back = screenHeaderBack(
     {
@@ -701,13 +706,16 @@ export const view = <ParentMessage>(
         [
           h.div(
             [h.Class("workspace-results item-detail-content")],
-            itemContent(
-              model,
-              showWorkspace,
-              toParent,
-              h,
-              onCreatePrerequisite,
-            ),
+            [
+              ...itemContent(
+                model,
+                showWorkspace,
+                toParent,
+                h,
+                onCreatePrerequisite,
+              ),
+              ...(privateRelated ? [privateRelated] : []),
+            ],
           ),
         ],
       ),

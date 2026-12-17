@@ -102,6 +102,9 @@ export const selectedSearchTypes = ({
 }: Pick<SearchFilters, "type" | "types">): readonly SearchFilterType[] =>
   types ?? (type === "all" || type === "items" ? [] : [type]);
 
+export const mailResultsOnly = ({ type, types }: SearchFilters) =>
+  type === "mail" || (types?.length === 1 && types[0] === "mail");
+
 export const searchKinds = (
   type: SearchRequest["type"],
   selection?: SearchFilters["types"],

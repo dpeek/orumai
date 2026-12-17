@@ -127,6 +127,8 @@ import * as SearchMail from "./search-mail-detail.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
 import {
   SearchFilters,
+  mailResultsOnly,
+  searchIncludesMail,
   workspaceItemPath,
   searchPath,
 } from "./search-contract.ts";
@@ -164,6 +166,7 @@ import * as WorkspaceEditor from "./workspace-editor.ts";
 import {
   EmbeddedDetail,
   embeddedDetailFor,
+  privateRelatedSelection,
   editorIndex,
 } from "./item-selection.ts";
 import { tagLinkDetail, tagLinkDetailPane } from "./tag-link-detail.ts";
@@ -454,6 +457,8 @@ const Message = defineMessageUnion({
   GotPrivateRelatedMessage: { message: Related.Message },
   GotPrivateFilterMessage: { message: RelationFilter.PrivateMessage },
   PrivateMailRelationsRefreshed: {},
+  RecheckedMailSearch: {},
+  ReturnedToSearchDetail: {},
   GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
@@ -1589,12 +1594,23 @@ const Navigate = Command.define("Navigate", {
     mode: Schema.Literals(["push", "replace", "load"]),
     searchReturn: Schema.optionalKey(Search.MailReturn),
     collectionReturn: Schema.optionalKey(Schema.String),
+    searchDetailBack: Schema.optionalKey(Schema.Boolean),
   },
   messages: [Message.NavigationFinished],
-  execute: ({ href, mode, searchReturn, collectionReturn }) => {
-    if (mode === "push" && collectionReturn)
+  execute: ({
+    href,
+    mode,
+    searchReturn,
+    collectionReturn,
+    searchDetailBack,
+  }) => {
+    if (mode === "push" && (collectionReturn || searchDetailBack))
       return Effect.sync(() => {
-        history.pushState({ collectionReturn }, "", href);
+        history.pushState(
+          collectionReturn ? { collectionReturn } : { searchDetailBack },
+          "",
+          href,
+        );
         window.dispatchEvent(new CustomEvent("foldkit:urlchange"));
         return Message.NavigationFinished();
       });
@@ -2330,6 +2346,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     }),
                   );
                 switch (change) {
+                  case "mail-search-changed":
+                    return Message.RecheckedMailSearch();
                   case privateMailRelationsChanged:
                     return Message.PrivateMailRelationsRefreshed();
                   case itemSourcesChanged:
@@ -2520,8 +2538,13 @@ const loadFallbackDetail: Update.Step<Model, Message> = (model) => {
   const selection = workspaceDetailSelection(model);
   if (!selection) return { model };
   if ("mailboxId" in selection) {
-    if (!canReadMail(model)) return { model: { ...model, searchMail: null } };
-    const opened = SearchMail.open(selection);
+    const opened = SearchMail.open(
+      selection,
+      navigator.onLine !== false &&
+        (model.sharedMailboxes
+          ? model.sharedMailboxes.some(({ id }) => id === selection.mailboxId)
+          : canReadMail(model)),
+    );
     return {
       model: { ...model, searchMail: opened.model },
       commands: Command.mapMessages(opened.commands ?? [], toSearchMailMessage),
@@ -3157,6 +3180,9 @@ const update = (
               window.location.pathname + window.location.search,
             ))
           : null;
+        const searchDetailBack =
+          Boolean(model.searchSelection && route.searchSelection) &&
+          sameSearchList(route, model);
         return {
           model: from.model,
           commands: [
@@ -3165,6 +3191,7 @@ const update = (
               href,
               mode: "push",
               ...(collectionReturn ? { collectionReturn } : {}),
+              ...(searchDetailBack ? { searchDetailBack } : {}),
             }),
           ],
         };
@@ -3750,23 +3777,14 @@ const update = (
         search: {
           ...model.search,
           mailAvailable: mailboxes.length > 0,
-          serverResponse: null,
-          request: null,
-          filters: {
-            ...model.search.filters,
-            type:
-              !mailboxes.length && model.search.filters.type === "mail"
-                ? "all"
-                : model.search.filters.type,
-          },
         },
       };
       return Update.combine(next, [
         (current) => foldInbox(current, refreshed),
         (current) =>
-          current.page === "mail" || current.page === "search"
+          current.page === "mail" || (current.savedRoute && !current.activeView)
             ? loadPage(current)
-            : { model: current },
+            : update(current, Message.RecheckedMailSearch()),
         (current) =>
           canReadMail(current)
             ? foldInbox(current, Inbox.Message.RefreshedUnread())
@@ -4191,6 +4209,14 @@ const update = (
       };
     },
     GotSavedViewsMessage: ({ message }) => {
+      if (
+        model.search.privateRelation &&
+        (message._tag === "Create" ||
+          message._tag === "Save" ||
+          (message._tag === "Submit" &&
+            model.savedViews.draft?._tag === "Create"))
+      )
+        return { model };
       const result = foldSavedViews(model, message);
       // A dialog owns its original revision. On cancel, pick up any sync
       // event that arrived while it was open, preserving local query edits.
@@ -4448,6 +4474,25 @@ const update = (
       )(model);
     },
     PrivateMailRelationsRefreshed: () => ({ model }),
+    RecheckedMailSearch: () =>
+      !model.account || !showsSearchCollection(model)
+        ? { model }
+        : Update.combine(model, [
+            (current) =>
+              current.searchSelection && "mailboxId" in current.searchSelection
+                ? loadFallbackDetail(current)
+                : { model: current },
+            (current) =>
+              !current.search.privateRelation &&
+              searchIncludesMail(current.search.filters)
+                ? foldSearch(current, Search.Message.RefreshedResults())
+                : { model: current },
+          ]),
+    ReturnedToSearchDetail: () => {
+      if (model.searchSelection && history.state?.searchDetailBack === true)
+        history.back();
+      return { model };
+    },
     GotDependenciesMessage: ({ message }) =>
       message._tag === "CreatedPrerequisite"
         ? startCreation(model, "task", {
@@ -4476,9 +4521,11 @@ const update = (
         return { model };
       const { pathname, search, hash } = window.location;
       const href = pathname + search + (closeDetail ? "" : hash);
+      const { searchDetailBack: _searchDetailBack, ...state } =
+        history.state ?? {};
       // Filtering replaces this entry. Loading another page keeps its selection.
       history.replaceState(
-        history.state,
+        closeDetail ? state : history.state,
         "",
         changed && !model.activeView?.workspaceId
           ? collectionHref(href, after)
@@ -5450,6 +5497,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       views,
       active: model.activeView,
       definition: currentDefinition(model),
+      privateFilterApplied: Boolean(model.search.privateRelation),
       toParentMessage: toSavedViewsMessage,
     } as const;
   };
@@ -5467,13 +5515,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           h,
           Message.OpenedPrerequisiteCreation(model.workspaceItem.item),
           (item) => listHref + searchSelectionHash(item),
+          privateRelatedSlot(model, model.workspaceItem.item.id, h, listHref),
         )
       : model.searchMail
         ? SearchMail.pane(
             model.searchMail,
             toSearchMailMessage,
             h,
-            privateRelatedSlot(model, model.searchMail.id, h),
+            privateRelatedSlot(model, model.searchMail.id, h, listHref),
           )
         : undefined;
     return Search.view(
@@ -5511,6 +5560,10 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         title: model.activeView?.name ?? title,
         listHref,
         selection: model.searchSelection,
+        backToDetail:
+          history.state?.searchDetailBack === true
+            ? Message.ReturnedToSearchDetail()
+            : undefined,
         pane,
         editor: model.embeddedDetail
           ? (navigation) => embeddedDetailView(model, h, navigation, listHref)
@@ -6026,7 +6079,7 @@ const relationFilter = (
   );
 
 const privateFilterKind = (model: Model) =>
-  showsSearchCollection(model) && Search.mailResultsOnly(model.search.filters)
+  showsSearchCollection(model) && mailResultsOnly(model.search.filters)
     ? "workspace"
     : "mail";
 
@@ -6081,6 +6134,7 @@ const relatedSlot =
     model: Model,
     h: HtmlBuilder<Message>,
     href?: (id: string) => string,
+    listHref?: string,
   ): ItemDetailInputs["related"] =>
   (id, collections) =>
     model.related?.id === id
@@ -6091,7 +6145,7 @@ const relatedSlot =
           viewInputs: {
             collections,
             href,
-            additional: () => privateRelatedSlot(model, id, h),
+            additional: () => privateRelatedSlot(model, id, h, listHref),
           },
           toParentMessage: toRelatedMessage,
         })
@@ -6101,6 +6155,7 @@ const privateRelatedSlot = (
   model: Model,
   id: string | null,
   h: HtmlBuilder<Message>,
+  listHref?: string,
 ) =>
   model.privateRelated?.id === id &&
   model.privateRelated.endpoint &&
@@ -6110,7 +6165,18 @@ const privateRelatedSlot = (
         slotId: "private-related-items",
         view: relatedItemsView,
         model: model.privateRelated,
-        viewInputs: { collections: undefined },
+        viewInputs: {
+          collections: undefined,
+          privateHref:
+            listHref && model.page === "search"
+              ? (row) => {
+                  const selection = privateRelatedSelection(row);
+                  return selection
+                    ? listHref + searchSelectionHash(selection)
+                    : row.href;
+                }
+              : undefined,
+        },
         toParentMessage: toPrivateRelatedMessage,
       })
     : undefined;
@@ -6299,7 +6365,7 @@ const embeddedDetailView = (
       : scope
         ? (id: string) => workspaceItemPath(scope.workspaceId, id)
         : undefined;
-  const related = relatedSlot(model, h, href);
+  const related = relatedSlot(model, h, href, listHref);
   const slotId = `detail-${kind}-${source?.workspaceId ?? "initial"}-${source?.accessRevision ?? ""}`;
   switch (kind) {
     case "contact": {
@@ -6397,6 +6463,7 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         toWorkspaceItemMessage,
         h,
         Message.OpenedPrerequisiteCreation(model.scopedItem),
+        privateRelatedSlot(model, model.scopedItem.id, h),
       )
     : h.empty;
 };
@@ -6508,9 +6575,14 @@ const selectPrivateRelated: Update.Step<Model, Message> = (model) => {
       }
     : searchMail && { id: searchMail.id, mailboxId: searchMail.mailboxId };
   const id =
-    mail?.id ?? (model.related?.source?.initial ? model.related.id : null);
+    mail?.id ??
+    (model.workspaceItem?.detail?.initial
+      ? model.workspaceItem.item.id
+      : null) ??
+    (model.related?.source?.initial ? model.related.id : null);
   if (
     !model.account ||
+    navigator.onLine === false ||
     !source ||
     !id ||
     !readableSource(source, model.search.workspaceSync[source.workspaceId])
@@ -6674,7 +6746,10 @@ const selectPrivateFilter =
     const supported =
       searching || model.page === "tasks" || model.page === "files";
     const source =
-      supported && canReadMail(model) && Search.initialActive(model.search)
+      supported &&
+      navigator.onLine !== false &&
+      canReadMail(model) &&
+      Search.initialActive(model.search)
         ? model.search.sources?.find(({ initial }) => initial)
         : undefined;
     const access =
@@ -6688,6 +6763,7 @@ const selectPrivateFilter =
     const kind = privateFilterKind(model);
     const invalidated =
       message._tag === "PrivateMailRelationsRefreshed" ||
+      message._tag === "RecheckedMailSearch" ||
       message._tag === "ItemViewsRefreshRequested" ||
       previous.search.initialIndex !== model.search.initialIndex ||
       previous.sharedMailboxes !== model.sharedMailboxes;
@@ -6740,6 +6816,8 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectRelated,
     selectPrivateRelated,
     ...(message._tag === "PrivateMailRelationsRefreshed" ||
+    message._tag === "RecheckedMailSearch" ||
+    message._tag === "LoadedSharedMailboxes" ||
     message._tag === "ItemViewsRefreshRequested" ||
     message._tag === "GotItemReplicaMessage"
       ? [

@@ -3,7 +3,13 @@ import { Effect } from "effect";
 import { inertHtml } from "foldkit/html";
 import { afterEach, vi } from "vitest";
 import { mailHtmlSandbox } from "./inbox-html.ts";
-import { Message, open, pane, update } from "./search-mail-detail.ts";
+import {
+  Message,
+  open,
+  pane,
+  unavailable,
+  update,
+} from "./search-mail-detail.ts";
 
 vi.mock("@orumai/ui", () => ({
   button: vi.fn(),
@@ -125,4 +131,20 @@ it("drops a loaded message when the browser session changes", async () => {
   expect(update(other.model, response).model).toBe(other.model);
   vi.stubGlobal("localStorage", { getItem: () => "changed" });
   expect(update(step.model, response).model.entry).toBeNull();
+});
+
+it("drops late Mail detail after going offline and reopens the same match on reconnect", async () => {
+  vi.stubGlobal("fetch", async () => Response.json(received));
+  const pending = open({ id, mailboxId });
+  const completed = await run(pending);
+  const offline = unavailable(pending.model);
+  expect(update(offline, completed).model.entry).toBeNull();
+  expect(JSON.stringify(pane(offline, send, inertHtml))).not.toContain(
+    "Open in Mail",
+  );
+  const reconnected = open(offline);
+  expect(update(reconnected.model, completed).model.entry).toBeNull();
+  expect(update(reconnected.model, await run(reconnected)).model.entry).toEqual(
+    received,
+  );
 });

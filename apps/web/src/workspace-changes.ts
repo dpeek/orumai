@@ -96,6 +96,7 @@ type Update =
   | { taskRunLeases: readonly TaskRunLease[] }
   | InboxChange
   | typeof ReadableMailboxes.Type
+  | "mail-search-changed"
   | "session-expired";
 
 const isIndexChange = (change: unknown) =>
@@ -201,7 +202,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
             changed(tagsChanged);
             changed(itemSourcesChanged);
             changed(chatMembershipsChanged);
-            changed(privateMailRelationsChanged);
+            changed("mail-search-changed");
           };
           const connect = (mailboxId: string | null, watchMail: boolean) => {
             const watchWorkspace =
@@ -228,7 +229,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   changed(tagsChanged);
                   changed(itemSourcesChanged);
                   changed(chatHistoryInvalidated);
-                  changed(privateMailRelationsChanged);
+                  changed("mail-search-changed");
                 }
               };
               socket.onmessage = ({ data }) => {
@@ -239,7 +240,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   checkMailAccess();
                 else if (watchMail && data === inboxChanged) checkMail();
                 if (data === mailboxAccessChanged || data === inboxChanged)
-                  changed(privateMailRelationsChanged);
+                  changed("mail-search-changed");
                 if (!watchWorkspace) return;
                 if (data === itemSourcesChanged) {
                   refreshItems(accountId);
@@ -273,7 +274,10 @@ export const changes = (accountId: string, isOwner: boolean) =>
               };
               socket.onclose = (event) => {
                 if (stopped) return;
-                if (watchWorkspace) recheckItemAccess(accountId);
+                if (watchWorkspace) {
+                  recheckItemAccess(accountId);
+                  changed("mail-search-changed");
+                }
                 if (event.code === 1008) refresh();
                 retry = window.setTimeout(open, delay);
                 delay = Math.min(delay * 2, 30_000);
@@ -288,11 +292,15 @@ export const changes = (accountId: string, isOwner: boolean) =>
           const resumed = () => {
             if (document.visibilityState !== "hidden") refresh();
           };
-          const offline = () => changed(privateMailRelationsChanged);
+          const offline = () => changed("mail-search-changed");
+          const restored = (event: PageTransitionEvent) => {
+            if (event.persisted) resumed();
+          };
           document.addEventListener("visibilitychange", resumed);
           window.addEventListener("online", resumed);
           window.addEventListener("offline", offline);
           window.addEventListener("focus", resumed);
+          window.addEventListener("pageshow", restored);
           const poll = window.setInterval(() => {
             if (document.visibilityState === "visible") {
               checkMailAccess();
@@ -314,6 +322,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
             window.removeEventListener("online", resumed);
             window.removeEventListener("offline", offline);
             window.removeEventListener("focus", resumed);
+            window.removeEventListener("pageshow", restored);
             stopped = true;
             checks.abort();
             window.clearInterval(poll);

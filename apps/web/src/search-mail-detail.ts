@@ -39,7 +39,10 @@ const Load = Command.define("LoadSearchMailDetail", {
   execute: ({ id, mailboxId, epoch, request }) =>
     Effect.tryPromise(async (signal) => {
       const failed = Message.Completed({ request, entry: null });
-      if (epoch !== readSessionChange()) return failed;
+      const unavailable = () =>
+        epoch !== readSessionChange() ||
+        (typeof navigator !== "undefined" && navigator.onLine === false);
+      if (unavailable()) return failed;
       const folder = Schema.is(SentMessageId)(id) ? "sent" : "inbox";
       const response = await fetch(
         mailboxUrl(mailMessageApi(folder, id), mailboxId),
@@ -48,11 +51,12 @@ const Load = Command.define("LoadSearchMailDetail", {
           signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         },
       );
-      if (epoch !== readSessionChange()) return failed;
+      if (unavailable()) return failed;
       if (response.status === 401) return Message.SessionExpired({ request });
       if (!response.ok) return failed;
       const entry = Schema.decodeUnknownSync(MailEntry)(await response.json());
       if (
+        unavailable() ||
         entry.id !== id ||
         ("mailboxId" in entry &&
           entry.mailboxId !== undefined &&
@@ -65,25 +69,33 @@ const Load = Command.define("LoadSearchMailDetail", {
     ),
 });
 
-export const open = ({
-  id,
-  mailboxId,
-}: Pick<Model, "id" | "mailboxId">): Update.Return<Model, Message> => {
+export const open = (
+  { id, mailboxId }: Pick<Model, "id" | "mailboxId">,
+  allowed = true,
+): Update.Return<Model, Message> => {
   const args = {
     id,
     mailboxId,
     epoch: readSessionChange(),
     request: crypto.randomUUID(),
   };
-  return { model: { ...args, entry: null }, commands: [Load(args)] };
+  return allowed
+    ? { model: { ...args, entry: null }, commands: [Load(args)] }
+    : { model: { ...args, request: null, entry: null } };
 };
+
+export const unavailable = (model: Model): Model => ({
+  ...model,
+  request: null,
+  entry: null,
+});
 
 export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
   model.epoch !== readSessionChange()
-    ? { model: { ...model, request: null, entry: null } }
+    ? { model: unavailable(model) }
     : Message.match<Update.Return<Model, Message>>(message, {
         Completed: ({ request, entry }) =>
           request === model.request
@@ -136,17 +148,23 @@ export const pane = <ParentMessage>(
       key: `${model.mailboxId}/${model.id}`,
       label: "Mail details",
       messages: model.entry ? [messageFromEntry(model.entry)] : [],
-      before: [
-        h.div(
-          [h.Class("inbox-conversation-heading")],
-          [
-            h.a(
-              [h.Href(mailboxUrl(mailMessageLink(model.id), model.mailboxId))],
-              ["Open in Mail"],
+      before: model.entry
+        ? [
+            h.div(
+              [h.Class("inbox-conversation-heading")],
+              [
+                h.a(
+                  [
+                    h.Href(
+                      mailboxUrl(mailMessageLink(model.id), model.mailboxId),
+                    ),
+                  ],
+                  ["Open in Mail"],
+                ),
+              ],
             ),
-          ],
-        ),
-      ],
+          ]
+        : [],
       ...(related ? { related } : {}),
       active: { id: model.id, content: content(model, toParent, h) },
       sender: ({ people }, address) => {

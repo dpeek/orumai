@@ -207,6 +207,7 @@ type ViewProps<ParentMessage> = {
   views: readonly SavedView[];
   active: SavedView | null;
   definition: SavedViewDefinition;
+  privateFilterApplied?: boolean;
   toParentMessage: (message: Message) => ParentMessage;
 };
 
@@ -218,6 +219,7 @@ export const searchNavigation = <ParentMessage>(
     views,
     active,
     definition,
+    privateFilterApplied,
     workspaceSources: sharedSources,
     activeWorkspaceSources: workspaceSources,
     initialActive,
@@ -291,7 +293,7 @@ export const searchNavigation = <ParentMessage>(
   ];
   const add = (surface: Surface) => {
     const [destination] = destinations;
-    if (!destination) return undefined;
+    if (!destination || privateFilterApplied) return undefined;
     const id = addViewId(surface);
     const label = "Add saved view";
     return multiple
@@ -404,6 +406,7 @@ export const searchNavigation = <ParentMessage>(
             disabled,
             saving: disabled && draft?._tag === "Save",
             save:
+              !privateFilterApplied &&
               editable &&
               isPersonalView(active.definition) === isPersonalView(definition)
                 ? send(
@@ -485,6 +488,7 @@ export const control = <ParentMessage>(
     views,
     active,
     definition,
+    privateFilterApplied,
     toParentMessage,
   }: ViewProps<ParentMessage> & {
     source: "search" | "files";
@@ -494,7 +498,9 @@ export const control = <ParentMessage>(
 ): Html => {
   const dirty = active && !sameDefinition(active.definition, definition);
   const canSave =
-    dirty && isPersonalView(active.definition) === isPersonalView(definition);
+    !privateFilterApplied &&
+    dirty &&
+    isPersonalView(active.definition) === isPersonalView(definition);
   const saving =
     model.pending !== null && !model.dialog.isOpen && !model.deleteDialogOpen;
   const saved = views.filter((view) => {
@@ -507,7 +513,8 @@ export const control = <ParentMessage>(
   });
   const hrefFor = (view: SavedView) => savedViewHref(view, workspaceId);
   const select = (action: string): Message => {
-    if (action === "create") return Message.Create({ accountId, definition });
+    if (action === "create" && !privateFilterApplied)
+      return Message.Create({ accountId, definition });
     if (active) {
       const args = { accountId, view: active, definition };
       if (action === "save" && canSave) return Message.Save(args);
@@ -565,12 +572,16 @@ export const control = <ParentMessage>(
                   },
                 ]
               : []),
-            {
-              action: "create",
-              label: "Save as new view…",
-              iconPaths: plusIconPaths,
-              separatorBefore: !dirty,
-            },
+            ...(!privateFilterApplied
+              ? [
+                  {
+                    action: "create",
+                    label: "Save as new view…",
+                    iconPaths: plusIconPaths,
+                    separatorBefore: !dirty,
+                  },
+                ]
+              : []),
             ...(active
               ? [
                   {

@@ -311,7 +311,10 @@ const readPrivateRelations = async <A>(
   decode: (payload: unknown) => A,
 ) => {
   const scope = replicaScope(accountId, source);
-  if (scopeRevoked(scope)) return null;
+  const unavailable = () =>
+    scopeRevoked(scope) ||
+    (typeof navigator !== "undefined" && navigator.onLine === false);
+  if (unavailable()) return null;
   const response = await privateRelationRequest(
     accountId,
     source,
@@ -326,7 +329,7 @@ const readPrivateRelations = async <A>(
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("Related items unavailable");
   const payload: unknown = await response.json();
-  return scopeRevoked(scope) ? null : decode(payload);
+  return unavailable() ? null : decode(payload);
 };
 
 export const readPrivateRelatedItems = (

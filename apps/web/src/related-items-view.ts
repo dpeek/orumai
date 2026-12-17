@@ -26,6 +26,7 @@ import {
   type DetailCollections,
 } from "./detail-collections.ts";
 import { itemCatalog, type ItemSummary } from "./items-contract.ts";
+import type { PrivateRelatedItem } from "./item-relations-contract.ts";
 import { searchQueryLimit } from "./search-contract.ts";
 import {
   choices,
@@ -109,7 +110,7 @@ const links = (
   kind: Model["kind"],
   rows: NonNullable<Model["items"]>,
   h: HtmlBuilder<Message>,
-  href?: (id: string) => string,
+  href?: (row: (typeof rows)[number]) => string | undefined,
   additional?: Html,
 ) => {
   const pending = model.write !== null;
@@ -154,15 +155,13 @@ const links = (
             row: (row) =>
               "reference" in row
                 ? {
-                    href: row.href,
+                    href: href?.(row) ?? row.href,
                     title: row.title,
                     media: outlineIcon(h, icons[row.kind]),
                   }
                 : {
                     ...itemRow(row, h),
-                    ...(href && row.kind !== "view"
-                      ? { href: href(row.id) }
-                      : {}),
+                    ...(href && row.kind !== "view" ? { href: href(row) } : {}),
                   },
             action: !canWrite
               ? undefined
@@ -201,9 +200,10 @@ export const view = Submodel.defineView<
   {
     collections: DetailCollections | undefined;
     href?: (id: string) => string;
+    privateHref?: (item: typeof PrivateRelatedItem.Type) => string;
     additional?: () => Html | undefined;
   }
->((model, { collections, href, additional }, h) => {
+>((model, { collections, href, additional, privateHref }, h) => {
   if (model.privateOrigin && !model.endpoint) return h.empty;
   if (model.privateOrigin && !model.canWrite && !model.items?.length)
     return h.empty;
@@ -219,6 +219,7 @@ export const view = Submodel.defineView<
                 : "mail-conversation",
               model.items ?? [],
               h,
+              (row) => ("reference" in row ? privateHref?.(row) : undefined),
             ),
           ]
         : detailCollections(
@@ -232,7 +233,7 @@ export const view = Submodel.defineView<
               kind,
               rows,
               h,
-              href,
+              href ? (row) => href(row.id) : undefined,
               kind === null ? additional?.() : undefined,
             ),
           )),

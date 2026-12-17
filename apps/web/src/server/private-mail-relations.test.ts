@@ -14,7 +14,11 @@ import {
   workspaceItemReference,
   type ItemReference,
 } from "../item-reference-contract.ts";
-import { searchLimit, decodeWorkspaceSearchPage } from "../search-contract.ts";
+import {
+  searchApi,
+  searchLimit,
+  decodeWorkspaceSearchPage,
+} from "../search-contract.ts";
 import { taskViewDefinition } from "../saved-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { auditSoupWorkspaces } from "../../../../scripts/audit-soup-workspaces.ts";
@@ -827,7 +831,7 @@ it("applies revocations at execution, checks current management and workspace gr
   } finally {
     vi.unstubAllGlobals();
   }
-  await f.signIn(pilotPassword, pilotEmail);
+  const delegateCookie = f.cookies(await f.signIn(pilotPassword, pilotEmail));
   const delegate = workspaceActorFixture(sqlite, accountId);
   sqlite.run("INSERT INTO mailbox_grants VALUES (?, ?, 1, 0, 1)", [
     accountId,
@@ -836,6 +840,44 @@ it("applies revocations at execution, checks current management and workspace gr
   expect(
     await canAccessMailbox(mailDatabase(f.d1, f.box.mailboxId!, accountId)),
   ).toBe(true);
+  const normalMail = await f.call(
+    `${searchApi}?q=Private+thread&type=mail&workspace=all`,
+    undefined,
+    delegateCookie,
+  );
+  expect(decodeWorkspaceSearchPage(await normalMail.json())).toMatchObject({
+    total: 1,
+    results: [{ kind: "mail", id: mail.id, mailboxId: ref.mailboxId }],
+  });
+  const delegateSource = (await listItemSources(f.d1, delegate))!.find(
+    ({ initial }) => initial,
+  )!;
+  const delegateCursor = itemCursor(delegateSource, 0);
+  const detail = await f.privateRequest(
+    privateMailRelationsApi,
+    { origin: { source: "mail", mailboxId: ref.mailboxId, id: mail.id } },
+    "POST",
+    delegateCookie,
+    delegateCursor,
+  );
+  expect(detail.status).toBe(404);
+  expect(await detail.text()).not.toContain(task.id);
+  const filtered = await f.privateRequest(
+    privateMailSearchApi,
+    {
+      reference: ref,
+      filters: { query: "", type: "all", tagIds: [] },
+      offset: 0,
+    },
+    "POST",
+    delegateCookie,
+    delegateCursor,
+  );
+  expect(await filtered.json()).toMatchObject({
+    total: 0,
+    results: [],
+    groups: [],
+  });
   expect(
     await listPrivateMailRelations(f.d1, delegate, ref, f.accessRevision),
   ).toEqual([]);
@@ -902,6 +944,79 @@ it("applies revocations at execution, checks current management and workspace gr
   expect(await f.read(ref, otherRevision)).toEqual([]);
   expect(await f.write(ref, task, false, otherRevision)).toBeNull();
   expect(f.pairs()).toHaveLength(1);
+});
+
+it("opens the newest matching message in mixed and private Search with a stable conversation relationship", async () => {
+  using sqlite = new Database(":memory:");
+  const f = await fixture(sqlite);
+  const oldest = { ...message(1, 1), subject: "Task launch plan" };
+  const match = { ...message(2, 1), subject: "Re: Task launch plan" };
+  const latest = { ...message(3, 1), subject: "Unrelated reply" };
+  await indexMail(f.box, oldest);
+  const conversation = await f.ref(oldest.id);
+  const linked = f.task(itemId("low", 1));
+  expect(await f.write(linked, conversation)).toBe(true);
+  await indexMail(f.box, match);
+  await indexMail(f.box, latest);
+  expect(await f.ref(match.id)).toEqual(conversation);
+  expect(await f.ref(latest.id)).toEqual(conversation);
+
+  for (let i = 0; i < searchLimit; i++) f.task(itemId("high", i + 1));
+  const fetchPage = async (offset: number) => {
+    const response = await f.call(
+      `${searchApi}?q=Task&workspace=all&offset=${offset}`,
+      undefined,
+      f.cookie,
+    );
+    expect(response.status).toBe(200);
+    return decodeWorkspaceSearchPage(await response.json());
+  };
+  const first = await fetchPage(0);
+  const second = await fetchPage(searchLimit);
+  expect(first).toMatchObject({
+    total: searchLimit + 2,
+    nextOffset: searchLimit,
+  });
+  expect(second).toMatchObject({ total: searchLimit + 2, nextOffset: null });
+  const results = [...first.results, ...second.results];
+  expect(new Set(results.map(({ id }) => id)).size).toBe(searchLimit + 2);
+  expect(results.filter(({ kind }) => kind === "mail")).toEqual([
+    {
+      kind: "mail",
+      mailboxId: conversation.mailboxId,
+      id: match.id,
+      title: match.subject,
+      timestamp: match.timestamp,
+    },
+  ]);
+  expect((await f.search(linked, { query: "Task" })).results).toEqual(
+    results.filter(({ kind }) => kind === "mail"),
+  );
+  expect(
+    (await f.search(linked, { query: "Unrelated" })).results,
+  ).toMatchObject([{ kind: "mail", id: latest.id }]);
+  const openSelected = () =>
+    f.privateRequest(privateMailRelationsApi, {
+      origin: {
+        source: "mail",
+        mailboxId: conversation.mailboxId,
+        id: match.id,
+      },
+    });
+  expect(await (await openSelected()).json()).toMatchObject({
+    origin: conversation,
+    items: [{ reference: linked, canUnlink: true }],
+  });
+  sqlite.run(
+    "UPDATE mailbox_grants SET can_read = 0, can_manage = 0 WHERE account_id = 'owner' AND mailbox_id = ?",
+    [conversation.mailboxId],
+  );
+  expect((await openSelected()).status).toBe(404);
+  expect(await f.search(linked, { query: "Task" })).toMatchObject({
+    results: [],
+    total: 0,
+    groups: [],
+  });
 });
 
 it("preserves links through contact and saved view Undo, and drops them on permanent endpoint deletion", async () => {

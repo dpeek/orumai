@@ -175,6 +175,22 @@ it("keeps private Related selections out of URLs and saved views and never falls
       sources: null,
     }),
   ).toEqual([]);
+
+  const paged = { ...filtered, offset: 50 };
+  const rechecked = Search.update(paged, select(personal)).model;
+  expect(rechecked.offset).toBe(paged.offset);
+  expect(rechecked.request).not.toBe(paged.request);
+  expect(Search.queryKey(rechecked)).toBe(Search.queryKey(paged));
+  expect(Search.queryKey(paged)).not.toContain(reference.conversationItemId);
+  expect(
+    Search.update(
+      rechecked,
+      Search.Message.Loaded({
+        request: paged.request!,
+        response: { results: [], mailIncomplete: false, total: 1 },
+      }),
+    ).model,
+  ).toBe(rechecked);
 });
 
 it("keeps selected search types across links and saved views", () => {

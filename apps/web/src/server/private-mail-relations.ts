@@ -135,7 +135,7 @@ export const privateMailMatches = (
         FROM neighbours n CROSS JOIN requested req
       ),
       private_matches AS (
-        SELECT ${mailConversationFields}, ${mailTimestamp} AS mailTimestamp,
+        SELECT ${mailConversationFields}, c.thread_id AS threadId,
           w.workspace_id AS workspaceId, i.id AS itemId, i.kind, i.title,
           w.writable AND ${mailboxAccess("c.mailbox_id", "w.account_id", "manage")} AS canUnlink
         ${eligibleEndpoints} AND ${fromMail ? "c.mailbox_id" : "w.workspace_id"} = req.scope_id
@@ -400,6 +400,8 @@ export const privateRelationChoices = async (
       SELECT i.id, i.title, i.kind
       FROM private_workspace w ${workspaceEndpoint("i.id")}
       WHERE ${eligibleWorkspaceItem} AND ${matches("i.title")}
+        AND EXISTS (SELECT 1 FROM mailboxes b WHERE b.owner_account_id = w.account_id
+          AND ${mailboxAccess("b.id", "w.account_id")})
       ORDER BY i.updated_at DESC, i.id LIMIT ${searchLimit}`,
     )
     .bind(...bindings)

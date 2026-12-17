@@ -381,7 +381,14 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
       load,
       loadError: false,
       // Private rows only come from the current online read.
-      ...(model.privateOrigin ? { items: null, matches: null } : {}),
+      ...(model.privateOrigin
+        ? {
+            items: null,
+            matches: null,
+            endpoint: undefined,
+            canWrite: undefined,
+          }
+        : {}),
       ...(model.dialog.isOpen
         ? { search: crypto.randomUUID() }
         : { search: null, matches: null }),
@@ -440,7 +447,23 @@ const save = (
 export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
     Refresh: () =>
-      model.write ? { model: { ...model, indexed: false } } : refresh(model),
+      model.write
+        ? {
+            model: {
+              ...model,
+              indexed: false,
+              ...(model.privateOrigin
+                ? {
+                    items: null,
+                    matches: null,
+                    search: null,
+                    endpoint: undefined,
+                    canWrite: undefined,
+                  }
+                : {}),
+            },
+          }
+        : refresh(model),
     Add: ({ kind }) =>
       !model.items ||
       model.write ||

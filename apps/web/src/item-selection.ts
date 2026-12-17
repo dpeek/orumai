@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 import type { SearchSelection } from "./collection-location.ts";
+import { mailRouteFor } from "./inbox-contract.ts";
+import type { PrivateRelatedItem } from "./item-relations-contract.ts";
 import {
   type ItemIndex,
   ItemSource,
@@ -20,6 +22,16 @@ import { filesFromItems } from "./item-files.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
 import { workspaceDetailSelection } from "./workspace-route.ts";
+
+export const privateRelatedSelection = ({
+  reference,
+  href,
+}: typeof PrivateRelatedItem.Type): SearchSelection | null => {
+  if (reference.source === "workspace")
+    return { workspaceId: reference.workspaceId, id: reference.id };
+  const route = mailRouteFor(new URL(href, "https://local.invalid").pathname);
+  return route?.id ? { mailboxId: reference.mailboxId, id: route.id } : null;
+};
 
 type EditorKind = {
   [K in ItemKind]: (typeof itemCatalog)[K]["editor"] extends "none" ? never : K;

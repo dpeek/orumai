@@ -571,10 +571,20 @@ export const mailIndexCoverage = async (db: MailDatabase) => {
   return row?.ready === 2 ? "complete" : "incomplete";
 };
 
-const matchesSubject = (alias: "m" | "newer") => `NOT EXISTS (
-  SELECT 1 FROM json_each(?1) word
+const matchesSubject = (alias: "m" | "newer", words = "?1") => `NOT EXISTS (
+  SELECT 1 FROM json_each(${words}) word
   WHERE instr(lower(${alias}.subject), lower(word.value)) = 0
 )`;
+
+// The candidate m is already scoped to a readable mailbox and is visible.
+export const newestMatchingMailSubject = (words = "?1") => `
+  ${matchesSubject("m", words)}
+  AND NOT EXISTS (
+    SELECT 1 FROM mail_index_messages newer
+    WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id
+      AND newer.deleted = 0 AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
+      AND ${matchesSubject("newer", words)}
+  )`;
 
 // Pick the newest matching message per thread before ordering and limiting.
 export const searchIndexedMailSubjects = async (
@@ -590,13 +600,7 @@ export const searchIndexedMailSubjects = async (
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
          AND ${scopedMailboxAccess(db, "m.mailbox_id")}
-         AND ${matchesSubject("m")}
-         AND NOT EXISTS (
-           SELECT 1 FROM mail_index_messages newer
-           WHERE newer.mailbox_id = m.mailbox_id AND newer.thread_id = m.thread_id
-             AND newer.deleted = 0 AND (newer.timestamp, newer.id) > (m.timestamp, m.id)
-             AND ${matchesSubject("newer")}
-         )
+         AND ${newestMatchingMailSubject()}
        ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)

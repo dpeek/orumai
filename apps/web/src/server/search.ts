@@ -28,6 +28,7 @@ import {
   searchExcludeTasksParam,
   searchIncludesMail,
   searchLinkKindParam,
+  mailResultsOnly,
   type SearchFilters,
   searchLimit,
   searchKinds,
@@ -42,7 +43,11 @@ import { privateHeaders } from "./api-response.ts";
 import { readableItemReference, validItemId } from "./items-store.ts";
 import { privateMailMatches } from "./private-mail-relations.ts";
 import { initialSoup } from "./soup-scope.ts";
-import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
+import {
+  mailIndexCoverage,
+  newestMatchingMailSubject,
+  searchIndexedMailSubjects,
+} from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
 import {
   readableWorkspaceIndexes,
@@ -314,14 +319,14 @@ const aggregateSearch = async (
       ${
         privateReference?.source === "workspace"
           ? `
-      SELECT p.messageId AS id, p.subject AS title, 'mail' AS kind,
-        p.mailTimestamp AS timestamp, NULL AS workspaceId, NULL AS workspaceName, p.mailboxId
-      FROM private_related p CROSS JOIN args a
+      SELECT m.id, m.subject AS title, 'mail' AS kind,
+        m.timestamp, NULL AS workspaceId, NULL AS workspaceName, p.mailboxId
+      FROM private_related p
+      JOIN mail_index_messages m ON m.mailbox_id = p.mailboxId AND m.thread_id = p.threadId
+      CROSS JOIN args a
       WHERE (a.selected IS NULL OR p.workspaceId IN (SELECT value FROM json_each(a.selected)))
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(a.words) word
-          WHERE instr(lower(p.subject), lower(word.value)) = 0
-        )
+        AND m.deleted = 0 AND ${newestMatchingMailSubject("a.words")}
+        AND ${searchIncludesMail({ ...filters, type: "mail" }) ? "1" : "0"}
       `
           : `
       SELECT i.id, i.title, i.kind, i.updated_at AS timestamp,
@@ -559,9 +564,8 @@ export const searchPrivateRelations = async (
   if (
     !Number.isSafeInteger(offset + searchLimit) ||
     (reference.source === "workspace" &&
-      (reference.workspaceId !== access.workspaceId ||
-        filters.type !== "mail")) ||
-    (reference.source === "mail" && filters.type === "mail")
+      reference.workspaceId !== access.workspaceId) ||
+    (reference.source === "workspace") !== mailResultsOnly(filters)
   )
     return null;
   try {

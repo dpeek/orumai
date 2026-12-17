@@ -1,5 +1,6 @@
 import {
   alert,
+  backIcon,
   button,
   checkbox,
   collection,
@@ -34,7 +35,7 @@ import {
 } from "./item-sync-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
-import { ItemReference } from "./item-reference-contract.ts";
+import { ItemReference, sameItemReference } from "./item-reference-contract.ts";
 import {
   ItemQuerySessionExpired,
   queryPrivateRelationPage,
@@ -66,6 +67,7 @@ import {
   compareSearchResults,
   searchApi,
   searchIncludesMail,
+  mailResultsOnly,
   searchKinds,
   SearchFilters,
   SearchFilterType,
@@ -146,12 +148,10 @@ export const takeMailReturn = () => {
   return entry.value.searchReturn;
 };
 
-const PrivateRelation = Schema.NullOr(
-  Schema.Struct({
-    reference: ItemReference,
-    access: Schema.NullOr(ItemSource),
-  }),
-);
+const PrivateRelation = Schema.Struct({
+  reference: ItemReference,
+  access: Schema.NullOr(ItemSource),
+});
 
 export const Model = Schema.Struct({
   accountId: Schema.String,
@@ -162,7 +162,9 @@ export const Model = Schema.Struct({
   collectionView: CollectionView.Model,
   layout: WorkspaceLayout,
   filters: SearchFilters,
-  privateRelation: PrivateRelation,
+  privateRelation: Schema.NullOr(
+    Schema.Struct({ ...PrivateRelation.fields, key: Schema.String }),
+  ),
   savedTagIds: SearchFilters.fields.tagIds,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
@@ -326,7 +328,8 @@ export const Message = defineMessageUnion({
   },
   ClearedFacet: { facet: ChoiceFacet },
   SelectedRelation: { id: Schema.NullOr(ItemId) },
-  SelectedPrivateRelation: { relation: PrivateRelation },
+  SelectedPrivateRelation: { relation: Schema.NullOr(PrivateRelation) },
+  RefreshedResults: {},
   GotCollectionView: { message: CollectionView.Message },
   RetriedSearch: {},
   RequestedTags: {},
@@ -715,7 +718,7 @@ export const queryKey = (model: Model) =>
   JSON.stringify([
     queryFilters(model),
     model.activeWorkspaceIds,
-    model.privateRelation,
+    model.privateRelation?.key,
   ]);
 
 const requestMore = (
@@ -769,28 +772,15 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
     : { ...filters, tagIds };
 };
 
-export const mailResultsOnly = ({ type, types }: SearchFilters) =>
-  type === "mail" || (types?.length === 1 && types[0] === "mail");
-
 const loadResults = (model: Model, request: string) => {
   if (model.privateRelation?.access) {
     const { access, reference } = model.privateRelation;
-    const filters = queryFilters(model);
     return LoadPrivate({
       accountId: model.accountId,
       request,
       access,
       reference,
-      filters:
-        reference.source === "workspace"
-          ? {
-              ...mailFilters(filters.query),
-              ...(filters.sort ? { sort: filters.sort } : {}),
-              ...(filters.workspaceIds
-                ? { workspaceIds: filters.workspaceIds }
-                : {}),
-            }
-          : filters,
+      filters: queryFilters(model),
       offset: model.offset,
     });
   }
@@ -1351,6 +1341,7 @@ export const update = (
         collectionView: { ...model.collectionView, open: false },
         request: null,
         privateRelation: null,
+        ...(model.privateRelation ? { serverResponse: null } : {}),
         tagsRequest: null,
         choiceRequest: null,
         choicePicker: null,
@@ -1407,8 +1398,24 @@ export const update = (
         filters: id === null ? filters : { ...filters, relatedTo: id },
       });
     },
-    SelectedPrivateRelation: ({ relation }) =>
-      runSearch({ ...model, privateRelation: relation }),
+    SelectedPrivateRelation: ({ relation }) => {
+      const current = model.privateRelation;
+      if (
+        relation &&
+        current &&
+        sameItemReference(current.reference, relation.reference)
+      )
+        return requestResults({
+          ...model,
+          privateRelation: { ...relation, key: current.key },
+          serverResponse: null,
+        });
+      return runSearch({
+        ...model,
+        privateRelation: relation && { ...relation, key: crypto.randomUUID() },
+      });
+    },
+    RefreshedResults: () => requestResults({ ...model, serverResponse: null }),
     RequestedMore: ({ query, offset }) => requestMore(model, query, offset),
     ChangedChoicePicker: ({ picker, open }) =>
       open
@@ -2140,6 +2147,9 @@ const searchResults = <ParentMessage>(
       h.div(
         [h.Class("search-feedback")],
         [
+          model.privateRelation
+            ? h.p([], ["Clear the private Related filter to save a view."])
+            : h.empty,
           syncing.length && model.filters.type !== "mail"
             ? h.p(
                 [h.Role("status")],
@@ -2349,6 +2359,7 @@ export const view = <ParentMessage>(
     screenSwitcher: ScreenSwitcherSlot;
     pane?: { title: string; detail: Html };
     editor?: (navigation: () => readonly Html[]) => Html;
+    backToDetail?: ParentMessage;
   },
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
@@ -2363,16 +2374,27 @@ export const view = <ParentMessage>(
     h,
   );
   const navigation = () => [
-    screenHeaderBack(
-      {
-        href: options.listHref,
-        label: "Back to results",
-        attributes: split
-          ? []
-          : [h.OnMount(mapMessage(FocusSearchElement(), toParent))],
-      },
-      h,
-    ),
+    options.backToDetail
+      ? button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: "Back to previous result",
+            onClick: options.backToDetail,
+            children: [backIcon(h)],
+          },
+          h,
+        )
+      : screenHeaderBack(
+          {
+            href: options.listHref,
+            label: "Back to results",
+            attributes: split
+              ? []
+              : [h.OnMount(mapMessage(FocusSearchElement(), toParent))],
+          },
+          h,
+        ),
     ...(!split ? (savedViews.navigation ?? []) : []),
   ];
   const detailHeader = (pane?: "detail") => {
