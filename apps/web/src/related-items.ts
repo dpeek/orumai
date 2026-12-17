@@ -8,7 +8,11 @@ import {
   itemRelationApi,
   itemRelationsApi,
 } from "./item-relations-contract.ts";
-import { workspaceRelationApi } from "./search-contract.ts";
+import {
+  WorkspaceItemDetail,
+  workspaceItemApi,
+  workspaceRelationApi,
+} from "./search-contract.ts";
 import {
   ItemSource,
   ItemIndex,
@@ -17,7 +21,8 @@ import {
   itemsAccessHeader,
   itemCursor,
 } from "./item-sync-contract.ts";
-import { refreshItems } from "./item-replica.ts";
+import { recheckItemAccess, refreshItems } from "./item-replica.ts";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
   ItemQuerySessionExpired,
   queryItems,
@@ -80,6 +85,7 @@ export const Message = defineMessageUnion({
   Unlink: { id: ItemId, ...scope },
   Saved: { ...request, success: Schema.Boolean },
   Loaded: { ...request, items: Schema.NullOr(ItemRelations) },
+  Unavailable: request,
   SessionExpired: request,
 });
 export type Message = typeof Message.Type;
@@ -89,6 +95,7 @@ export const queryDependencies = {
   search: Schema.NullOr(Schema.String),
   query: Schema.String,
   sourceId: Schema.String,
+  source: Schema.optionalKey(ItemSource),
   kind: Kind,
   excludeIds: Schema.Array(ItemId),
   index: Schema.NullOr(ItemIndex),
@@ -97,13 +104,30 @@ export const queryDependencies = {
 // Changing the input or closing the picker interrupts the previous query.
 export const searchItems = ({
   search,
+  source,
   ...args
 }: Schema.Struct.Type<typeof queryDependencies>) =>
   search === null
     ? Stream.empty
     : Stream.fromEffect(
         Effect.tryPromise(async (signal) => {
-          const items = await queryItems({ ...args, signal });
+          const scope = source && replicaScope(args.accountId, source);
+          const items = await queryItems({
+            ...args,
+            ...(source
+              ? {
+                  access: source,
+                  workspace: {
+                    id: source.workspaceId,
+                    name: source.name ?? "",
+                    initial: source.initial,
+                  },
+                }
+              : {}),
+            signal,
+          });
+          if (scope && scopeRevoked(scope))
+            throw new Error("Workspace access changed");
           return Message.Found({ request: search, items });
         }).pipe(
           Effect.delay(!args.index && args.query ? 180 : 0),
@@ -130,20 +154,47 @@ export const choices = (model: Model) => {
 
 const Load = Command.define("LoadRelatedItems", {
   args: { ...item, ...request },
-  messages: [Message.Loaded, Message.SessionExpired],
-  execute: ({ id, accountId, request }) =>
+  messages: [Message.Loaded, Message.Unavailable, Message.SessionExpired],
+  execute: ({ id, accountId, request, source }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(itemRelationsApi(id), {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        cache: "no-store",
-        headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
-      });
+      const scope = source && replicaScope(accountId, source);
+      const response = await fetch(
+        source
+          ? workspaceItemApi(source.workspaceId, id)
+          : itemRelationsApi(id),
+        {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+          cache: "no-store",
+          headers: {
+            ...itemReadHeaders,
+            [itemsAccountHeader]: accountId,
+            ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+          },
+        },
+      );
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
+      if (source && response.status === 404) {
+        recheckItemAccess(accountId, source.workspaceId);
+        return Message.Unavailable({ request });
+      }
       if (!response.ok) throw new Error("Could not load related items");
+      const payload: unknown = await response.json();
+      if (scope && scopeRevoked(scope)) return Message.Unavailable({ request });
+      const detail =
+        source && Schema.decodeUnknownSync(WorkspaceItemDetail)(payload);
+      if (
+        detail &&
+        (!detail.canEdit ||
+          detail.item.id !== id ||
+          detail.item.workspaceId !== source.workspaceId)
+      )
+        return Message.Unavailable({ request });
       return Message.Loaded({
         request,
-        items: Schema.decodeUnknownSync(ItemRelations)(await response.json()),
+        items: detail
+          ? detail.related
+          : Schema.decodeUnknownSync(ItemRelations)(payload),
       });
     }).pipe(
       Effect.orElseSucceed(() => Message.Loaded({ request, items: null })),
@@ -180,6 +231,8 @@ const Save = Command.define("SaveItemRelation", {
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
+      if (source && response.status === 404)
+        recheckItemAccess(accountId, source.workspaceId);
       refreshItems(accountId);
       if (
         response.ok &&
@@ -234,7 +287,6 @@ export const receiveItemIndex = (model: Model, index: ItemIndex): Model => ({
 });
 
 const refresh = (model: Model): Update.Return<Model, Message> => {
-  if (model.source) return { model };
   const load = crypto.randomUUID();
   return {
     model: {
@@ -248,7 +300,12 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
         : { search: null, matches: null }),
     },
     commands: [
-      Load({ id: model.id, accountId: model.accountId, request: load }),
+      Load({
+        id: model.id,
+        accountId: model.accountId,
+        request: load,
+        ...(model.source ? { source: model.source } : {}),
+      }),
     ],
   };
 };
@@ -348,6 +405,15 @@ export const update = (model: Model, message: Message): Result =>
               items: items ?? model.items,
             },
           },
+    Unavailable: ({ request }) =>
+      request === model.load
+        ? {
+            model: {
+              ...init(model.accountId, model.id, model.source),
+              loadError: true,
+            },
+          }
+        : { model },
     SessionExpired: ({ request }) =>
       [model.load, model.write, model.search].includes(request)
         ? { model, outMessage: "session-expired" }

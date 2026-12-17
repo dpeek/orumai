@@ -32,6 +32,7 @@ import {
   workspaceSearchParams,
 } from "./search-contract.ts";
 import { blockedTaskIds } from "./tasks-filters.ts";
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
 
 export type ItemQuery = {
   query?: string;
@@ -291,8 +292,13 @@ export const queryItems = async ({
   signal: AbortSignal;
 }): Promise<readonly ItemSearchResult[]> => {
   signal.throwIfAborted();
-  const contacts = index?.items.filter((item) => item.kind === "contact") ?? [];
-  if (kind === "contact" || contacts.some((item) => item.id === sourceId))
+  const contacts = !access
+    ? (index?.items.filter((item) => item.kind === "contact") ?? [])
+    : [];
+  if (
+    !access &&
+    (kind === "contact" || contacts.some(({ id }) => id === sourceId))
+  )
     return [];
   const excluded = [sourceId, ...excludeIds, ...contacts.map(({ id }) => id)];
   if (index)
@@ -323,6 +329,7 @@ export const queryItems = async ({
       ...(access ? { [itemsAccessHeader]: itemCursor(access, 0) } : {}),
     },
   });
+  checkReplicaAccess(response, accountId, access);
   if (response.status === 401 || response.status === 403)
     throw new ItemQuerySessionExpired();
   if (!response.ok) throw new Error("Item search failed");

@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import type { ItemSummary } from "../items-contract.ts";
 import type { Task } from "../tasks-contract.ts";
 import {
+  accountItemWorkspace,
   claimedIn,
   readableItem,
   visibleItem,
@@ -82,13 +83,25 @@ export const setItemRelation = async (
   actor?: WorkspaceActor,
   accessRevision?: string,
 ) => {
+  if (id === targetId) return null;
   const scope = await soupWriteScope(db, collection);
   const { prefix, column } = scope;
+  const access = relationAccess(collection, actor, accessRevision);
+  const scoped = typeof collection !== "string" && actor && accessRevision;
+  const mirror =
+    scoped && column === "account_id"
+      ? `AND ${accountItemWorkspace} = ?${3 + access.bindings.length}
+       AND EXISTS (
+         SELECT 1 FROM workspace_items w WHERE w.workspace_id = ${accountItemWorkspace}
+           AND w.id = i.id AND w.kind = i.kind AND w.revision = i.revision
+       )`
+      : "";
+  const visible =
+    column === "account_id" ? visibleItem() : workspaceVisibleItem;
   const select = projection(
     scope,
-    `i.kind <> 'contact' AND ${column === "account_id" ? visibleItem() : workspaceVisibleItem}`,
+    `${visible} ${scoped ? mirror : "AND i.kind <> 'contact'"}`,
   );
-  const access = relationAccess(collection, actor, accessRevision);
   const bothVisible = `${access.sql} AND EXISTS (${select} AND id = ?2) AND EXISTS (${select} AND id = ?3)`;
   // Check both endpoints in the write and distinguish missing items from
   // an idempotent retry in the same batch.

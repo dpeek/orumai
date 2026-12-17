@@ -41,11 +41,14 @@ import {
   searchApi,
   searchLimit,
   workspaceItemApi,
+  workspaceRelationApi,
   workspaceSearchParams,
 } from "../search-contract.ts";
+import { tasksApi } from "../tasks-contract.ts";
 import type { WorkspaceChange } from "../workspace-change-contract.ts";
 import { collectDeletedContacts } from "./people.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
+import { setItemRelation } from "./item-relations-store.ts";
 import {
   listPeople,
   lookupContact,
@@ -60,6 +63,7 @@ import {
   pilotPassword,
   screenPilotPasswords,
   setupWorker,
+  workspaceActorFixture,
 } from "./worker-test-fixture.ts";
 
 it("migrates owner contacts, company domains, photos, profile aliases and Undo receipts in place", async () => {
@@ -987,8 +991,8 @@ it("deletes contacts immediately and restores their details with Undo", async ()
 
 it("opens and mutates a Search contact only in its private workspace grant", async () => {
   using sqlite = new Database(":memory:");
-  const { call, cookies, signIn, request, origin, finishWork } =
-    await setupWorker(sqlite);
+  const fixture = await setupWorker(sqlite);
+  const { call, cookies, signIn, request, origin, finishWork, env } = fixture;
   const cookie = cookies(await signIn(password));
   const { workspaceId, accessRevision } = sqlite
     .query<
@@ -1025,6 +1029,8 @@ it("opens and mutates a Search contact only in its private workspace grant", asy
     kind: "company",
     domains: ["company.example.com"],
   });
+  const task = { id: crypto.randomUUID(), title: "Company planning" };
+  expect((await call(tasksApi, task, cookie)).status).toBe(201);
   sqlite.run("INSERT INTO workspace_links VALUES (?, ?, ?, 1)", [
     other,
     person.id,
@@ -1143,10 +1149,119 @@ it("opens and mutates a Search contact only in its private workspace grant", asy
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+  const relatedPath = (id: string, target: string) =>
+    workspaceRelationApi(workspaceId, id, "related", target);
+  const link = (id: string, target: string, method = "PUT") =>
+    write(relatedPath(id, target), method, firstAccess);
+  const related = async (id: string) =>
+    (
+      await (await read(workspaceItemApi(workspaceId, id), firstAccess)).json()
+    ).related.map((row: { id: string }) => row.id);
+  const revisions = () =>
+    sqlite
+      .query(
+        "SELECT id, revision FROM workspace_items WHERE workspace_id = ? ORDER BY id",
+      )
+      .all(workspaceId);
+  const before = revisions();
+  expect(await related(person.id)).toEqual([]);
+  const memberEmail = "related-member@example.net";
+  const member = await invitePilot(
+    { ...fixture, session: cookie },
+    memberEmail,
+  );
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await call(redeemInvitationPath, {
+          secret: member.secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const memberCookie = cookies(await signIn(pilotPassword, memberEmail));
+  const memberContact = await call(
+    peopleApiPath,
+    { name: "", addresses: [address] },
+    memberCookie,
+  );
+  expect(memberContact.status).toBe(201);
+  const matchingPerson: Person = await memberContact.json();
+  expect(matchingPerson.id).not.toBe(person.id);
+  expect(
+    (
+      await request(path, {
+        headers: { cookie: memberCookie, ...itemReadHeaders },
+      })
+    ).status,
+  ).toBe(404);
+  expect((await link(person.id, matchingPerson.id)).status).toBe(404);
+  const profile: SelfProfile = await (
+    await call(selfProfilePath, undefined, cookie)
+  ).json();
+  expect((await link(person.id, profile.id)).status).toBe(404);
+  const pickerParams = workspaceSearchParams({
+    query: "Company",
+    type: "items",
+    tagIds: [],
+    workspaceIds: [workspaceId],
+  });
+  pickerParams.set("linkFrom", person.id);
+  expect(
+    await (await read(`${searchApi}?${pickerParams}`, firstAccess)).json(),
+  ).toMatchObject({
+    results: expect.arrayContaining([
+      expect.objectContaining({ id: task.id }),
+      expect.objectContaining({ id: company.id }),
+    ]),
+  });
+  expect((await link(person.id, person.id)).status).toBe(400);
+  expect((await link(person.id, crypto.randomUUID())).status).toBe(404);
+  expect(
+    (await write(`${path}/related/${other}/${person.id}`, "PUT", firstAccess))
+      .status,
+  ).toBe(400);
+  expect(
+    (await write(relatedPath(person.id, company.id), "PUT", otherAccess))
+      .status,
+  ).toBe(404);
+  expect((await link(person.id, task.id)).status).toBe(204);
+  expect((await link(task.id, person.id)).status).toBe(204);
+  expect((await link(company.id, person.id)).status).toBe(204);
+  expect(await related(task.id)).toEqual([person.id]);
+  expect(await related(company.id)).toEqual([person.id]);
+  expect(revisions()).toEqual(before);
+  const filtered = async () =>
+    (
+      await (
+        await read(
+          `${searchApi}?${workspaceSearchParams({
+            query: "",
+            type: "items",
+            tagIds: [],
+            workspaceIds: [workspaceId],
+            workspaceRelated: { workspaceId, id: person.id },
+          })}`,
+          firstAccess,
+        )
+      ).json()
+    ).results.map((row: { id: string }) => row.id);
+  expect(await filtered()).toEqual(
+    expect.arrayContaining([task.id, company.id]),
+  );
+  expect((await link(task.id, person.id, "DELETE")).status).toBe(204);
+  expect((await link(person.id, task.id, "DELETE")).status).toBe(204);
+  expect(await related(task.id)).toEqual([]);
+  expect((await link(task.id, person.id)).status).toBe(204);
   const edit = (access: string) =>
     write(personApiPath(person.id), "PUT", access, {
       name: "Renamed contact",
-      addresses: [address],
+      kind: "company",
+      domains: ["company.example.net"],
       revision: person.revision,
     });
   expect((await edit(otherAccess)).status).toBe(404);
@@ -1154,17 +1269,27 @@ it("opens and mutates a Search contact only in its private workspace grant", asy
   expect(saved.status).toBe(200);
   expect((await edit(firstAccess)).status).toBe(409);
   const { revision } = await saved.json();
+  expect(await related(person.id)).toEqual(
+    expect.arrayContaining([task.id, company.id]),
+  );
   const removed = await write(personApiPath(person.id), "DELETE", firstAccess, {
     revision,
   });
   expect(removed.status).toBe(200);
   expect((await read(path, firstAccess)).status).toBe(404);
+  expect(await related(task.id)).toEqual([]);
+  expect(await related(company.id)).toEqual([]);
+  expect(await filtered()).toEqual([]);
+  expect((await link(task.id, person.id)).status).toBe(404);
   expect(await (await search()).json()).toMatchObject({
     total: searchLimit + 1,
   });
   const undo = restoreContactPath((await removed.json()).receipt);
   expect((await write(undo, "POST", otherAccess)).status).toBe(404);
   expect((await write(undo, "POST", firstAccess)).status).toBe(200);
+  expect((await write(undo, "POST", firstAccess)).status).toBe(404);
+  expect(await related(task.id)).toEqual([person.id]);
+  expect(await related(company.id)).toEqual([person.id]);
   expect(await (await read(path, firstAccess)).json()).toMatchObject({
     contact: { name: "Renamed contact" },
   });
@@ -1174,6 +1299,18 @@ it("opens and mutates a Search contact only in its private workspace grant", asy
   );
   expect((await read(path, firstAccess)).status).toBe(404);
   expect((await edit(firstAccess)).status).toBe(404);
+  expect((await link(task.id, person.id, "DELETE")).status).toBe(404);
+  expect(
+    await setItemRelation(
+      env.DB,
+      { workspaceId },
+      task.id,
+      person.id,
+      false,
+      workspaceActorFixture(sqlite, "owner"),
+      accessRevision,
+    ),
+  ).toBeNull();
   expect(await (await read(duplicate, otherAccess)).json()).toEqual(
     duplicateDetail,
   );

@@ -166,6 +166,7 @@ import {
   linksChanged,
 } from "./workspace-change-contract.ts";
 import { itemLabels, type ItemDetailInputs } from "./item-detail.ts";
+import { ItemId } from "./items-contract.ts";
 import {
   itemRelationsChanged,
   taskDependenciesChanged,
@@ -182,7 +183,7 @@ import {
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import { refreshItems } from "./item-replica.ts";
 import { contactDirectorySource } from "./item-contacts.ts";
-import { readableSource } from "./workspace-search-sources.ts";
+import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
@@ -2094,8 +2095,9 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         query: active?.query ?? "",
         sourceId: active?.id ?? "",
         kind: active?.kind ?? null,
+        ...(active?.source ? { source: active.source } : {}),
         excludeIds: active?.items?.map(({ id }) => id) ?? [],
-        index: active ? editorIndex(model.search, active.source) : null,
+        index: active ? relatedIndex(model, active.source) : null,
       };
     },
     dependenciesToStream: (args) =>
@@ -4345,7 +4347,7 @@ const update = (
           next.related?.source &&
           sameItemSource(next.related.source, change.source)
         ) {
-          const index = editorIndex(next.search, change.source);
+          const index = relatedIndex(next, change.source);
           if (index && index !== previous?.snapshot)
             next.related = Related.receiveItemIndex(next.related, index);
         }
@@ -5720,6 +5722,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                           screenSwitcher,
                           section: model.peopleRoute?.section ?? "person",
                           isOwner: isOwner(model),
+                          related: relatedSlot(model, h),
                         },
                         toParentMessage: toPeopleMessage,
                       }),
@@ -6222,6 +6225,7 @@ const embeddedDetailView = (
               person: scoped.person,
               isOwner: isOwner(model),
               navigation,
+              related,
             },
             toParentMessage: toPeopleMessage,
           })
@@ -6366,16 +6370,39 @@ const themeFor = (model: Model) =>
     ? AccountSettings.displayedTheme(model.account.theme, model.appearance)
     : "system";
 
+const relatedIndex = (model: Model, source?: ItemSource) =>
+  source
+    ? sourceSnapshot(source, model.search.workspaceSync[source.workspaceId])
+    : model.search.initialIndex;
+
 const selectRelated: Update.Step<Model, Message> = (model) => {
+  const directory = model.page === "contacts" ? model.people.directory : null;
+  const contact = directory?.records?.find(
+    ({ id, self }) =>
+      id === directory.selected && !self && Schema.is(ItemId)(id),
+  );
   const id =
     model.embeddedDetail?.id ??
     model.taskRoute?.id ??
     model.fileRoute?.id ??
     model.itemRoute?.id ??
+    contact?.id ??
     currentCollectionId(model);
-  if (!model.account || !id)
+  const source =
+    model.embeddedDetail?.source ??
+    model.search.sources?.find(({ initial }) => initial);
+  if (
+    !model.account ||
+    !id ||
+    (source
+      ? source.writable === false ||
+        !model.search.sources?.some((current) =>
+          sameItemSource(source, current),
+        ) ||
+        !readableSource(source, model.search.workspaceSync[source.workspaceId])
+      : contact || model.search.sources !== null)
+  )
     return { model: model.related ? { ...model, related: null } : model };
-  const source = sharedSource(model);
   if (
     id === model.related?.id &&
     model.account.id === model.related.accountId &&
@@ -6385,12 +6412,12 @@ const selectRelated: Update.Step<Model, Message> = (model) => {
   )
     return { model };
   const related = Related.init(model.account.id, id, source);
-  const index = editorIndex(model.search, source);
+  const index = relatedIndex(model, source);
   const next = {
     ...model,
     related: index ? Related.receiveItemIndex(related, index) : related,
   };
-  return !source && model.itemSyncFailed
+  return !index && (source || model.itemSyncFailed)
     ? foldRelated(next, Related.Message.Refresh())
     : { model: next };
 };

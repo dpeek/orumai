@@ -12,7 +12,7 @@ import {
   upgradeSoupContactsFixture,
   upgradeSoupWorkspaceFixture,
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
-import { searchWorkspaceIndex } from "../item-query.ts";
+import { relatedItems, searchWorkspaceIndex } from "../item-query.ts";
 import { contactsFromItems } from "../item-contacts.ts";
 import { decodeItemPage, replayItems } from "../item-replica.ts";
 import {
@@ -386,9 +386,17 @@ it("keeps future relationship keys and their tombstones away from old clients", 
   const other = f.sharedTask;
   const [first, second] = [c.person, other].sort();
   expect(await setItemRelation(db, f.owner, c.person, other, true)).toBeNull();
+  const reused = crypto.randomUUID();
+  const insertNeighbour = (createdAt: number) =>
+    sqlite.run(
+      "INSERT INTO items VALUES (?, ?, 'task', 'Replaceable', ?, ?, ?)",
+      [f.owner, reused, crypto.randomUUID(), createdAt, createdAt],
+    );
+  insertNeighbour(1);
   const previous = await readItemPage(db, f.owner, 0);
   const current = await readItemPage(db, f.owner, 0, catalogItemsFormat);
-  // Exercise storage directly as a future Related writer would.
+  // The populated fixture has no app sessions. Exercise publication and Undo
+  // with canonical pairs in the account tables.
   sqlite.run("INSERT INTO item_relations VALUES (?, ?, ?)", [
     f.owner,
     first!,
@@ -406,8 +414,47 @@ it("keeps future relationship keys and their tombstones away from old clients", 
   expect((await readItemPage(db, f.owner, previous.version)).changes).toEqual(
     [],
   );
+  sqlite.run("INSERT INTO item_relations VALUES (?, min(?, ?), max(?, ?))", [
+    f.owner,
+    c.person,
+    c.company,
+    c.person,
+    c.company,
+  ]);
+  sqlite.run("INSERT INTO item_relations VALUES (?, min(?, ?), max(?, ?))", [
+    f.owner,
+    c.person,
+    reused,
+    c.person,
+    reused,
+  ]);
+  const replay = async (confirmed: ItemIndex | null = null) => {
+    const feed = replayItems(confirmed, directoryItemsFormat);
+    let step = feed.next();
+    while (!step.done) {
+      const page = await readItemPage(
+        db,
+        f.owner,
+        step.value,
+        directoryItemsFormat,
+      );
+      step = feed.next({ current: true, format: directoryItemsFormat, page });
+    }
+    return step.value;
+  };
+  const beforeDelete = await replay();
+  expect(relatedItems(beforeDelete, c.person).map(({ id }) => id)).toEqual(
+    expect.arrayContaining([other, c.company, reused]),
+  );
   const contact = (await readContact(db, f.owner, c.person))!;
-  await deleteContact(db, f.owner, contact.id, contact.revision);
+  const removed = await deleteContact(
+    db,
+    f.owner,
+    contact.id,
+    contact.revision,
+  );
+  if (removed.status !== "ok")
+    throw new Error("Fixture contact was not deleted");
   expect(
     (await readItemPage(db, f.owner, linked.version, catalogItemsFormat))
       .changes,
@@ -419,6 +466,52 @@ it("keeps future relationship keys and their tombstones away from old clients", 
   });
   expect((await readItemPage(db, f.owner, previous.version)).changes).toEqual(
     [],
+  );
+  const afterDelete = await replay(beforeDelete);
+  const existing = relatedItems(beforeDelete, other).filter(
+    ({ id }) => id !== c.person,
+  );
+  expect(relatedItems(afterDelete, other)).toEqual(existing);
+  const company = (await readContact(db, f.owner, c.company))!;
+  await deleteContact(db, f.owner, company.id, company.revision);
+  sqlite.run("DELETE FROM items WHERE account_id = ? AND id = ?", [
+    f.owner,
+    reused,
+  ]);
+  insertNeighbour(2);
+  expect(await restoreContact(db, f.owner, removed.receipt)).toBe(c.person);
+  expect(await restoreContact(db, f.owner, removed.receipt)).toBeNull();
+  const afterUndo = await replay(afterDelete);
+  expect(
+    relatedItems(afterUndo, other).filter(({ id }) => id === c.person),
+  ).toHaveLength(1);
+  expect(relatedItems(afterUndo, c.person)).toMatchObject([{ id: other }]);
+  const restored = (await readContact(db, f.owner, c.person))!;
+  const again = await deleteContact(
+    db,
+    f.owner,
+    restored.id,
+    restored.revision,
+    10,
+  );
+  if (again.status !== "ok")
+    throw new Error("Restored fixture contact was not deleted");
+  await collectDeletedContacts(
+    {
+      DB: db,
+      PROFILE_PHOTOS: { delete: async () => {} } as Parameters<
+        typeof collectDeletedContacts
+      >[0]["PROFILE_PHOTOS"],
+    },
+    3_600_010,
+  );
+  expect(
+    await restoreContact(db, f.owner, again.receipt, 3_600_010),
+  ).toBeNull();
+  const afterCleanup = await replay(afterUndo);
+  expect(relatedItems(afterCleanup, other)).toEqual(existing);
+  expect(afterCleanup.items).toContainEqual(
+    expect.objectContaining({ id: other }),
   );
   expect(() =>
     sqlite.run("INSERT INTO items VALUES (?, ?, 'task', 'Reused', ?, 1, 1)", [
@@ -452,12 +545,16 @@ it("keeps the directory writable without private workspace proof and repairs the
     );
   upsert(f.invitee);
   expect(JSON.stringify(await read())).toContain(c.inviteePerson);
+  const previousScope = (await probeItemScope(db, f.invitee, initial))!;
 
   // Even if a foreign grant is introduced, it confers no access to the
   // original account's directory or feed. Its presence suspends projection.
   upsert(f.teammate);
   const hidden = await read();
   expect(JSON.stringify(hidden)).not.toContain(c.inviteePerson);
+  expect(await readProbeItemPage(db, f.invitee, previousScope, 0)).toBe(
+    "cursor-stale",
+  );
   expect(await probeItemScope(db, f.teammate, initial)).toBeNull();
   expect(await readContact(db, f.teammate, c.inviteePerson)).toBeNull();
   expect(() =>

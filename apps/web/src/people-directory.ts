@@ -16,7 +16,7 @@ import {
 } from "@orumai/ui";
 import { Submodel } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
-import { itemDetail } from "./item-detail.ts";
+import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import {
   contactsListPath,
   contactPath,
@@ -292,6 +292,7 @@ const detailView = (
   split: boolean,
   h: HtmlBuilder<DirectoryMessage>,
   navigation?: () => readonly Html[],
+  related?: ItemDetailInputs["related"],
 ) => {
   const { records, editRequest, editError } = directory;
   const edit = directory.edit?.id === selected ? directory.edit : null;
@@ -345,7 +346,7 @@ const detailView = (
         sections: [
           h.div([h.Class("people-detail-content")], [...feedback, ...content]),
         ],
-        related: null,
+        related: person && !person.self && !edit ? (related ?? null) : null,
       },
     },
     h,
@@ -355,16 +356,35 @@ const detailView = (
 export const scopedDetail = Submodel.defineView<
   Directory,
   DirectoryMessage,
-  { person: Person; isOwner: boolean; navigation?: () => readonly Html[] }
->((directory, { person, isOwner, navigation }, h) =>
-  detailView(person.id, person, directory, [], isOwner, false, h, navigation),
+  {
+    person: Person;
+    isOwner: boolean;
+    navigation?: () => readonly Html[];
+    related: ItemDetailInputs["related"];
+  }
+>((directory, { person, isOwner, navigation, related }, h) =>
+  detailView(
+    person.id,
+    person,
+    directory,
+    [],
+    isOwner,
+    false,
+    h,
+    navigation,
+    related,
+  ),
 );
 
 export const view = Submodel.defineView<
   Directory,
   DirectoryMessage,
-  ScreenSwitcherInputs & { section: ContactKind; isOwner: boolean }
->((directory, { section, screenSwitcher, isOwner }, h) => {
+  ScreenSwitcherInputs & {
+    section: ContactKind;
+    isOwner: boolean;
+    related: ItemDetailInputs["related"];
+  }
+>((directory, { section, screenSwitcher, isOwner, related }, h) => {
   const { selected, folderSheet, layout } = directory;
   const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(directory.layout);
@@ -464,6 +484,8 @@ export const view = Submodel.defineView<
               isOwner,
               split,
               h,
+              undefined,
+              related,
             ),
           }
         : {}),

@@ -259,7 +259,6 @@ const aggregateSearch = async (
     ? searchKinds(type).filter(
         (kind) =>
           allowed.includes(kind) &&
-          (!options.linkFrom || kind !== "contact") &&
           (!options.linkKind || options.linkKind === kind) &&
           !(
             (type === "all" || type === "items") &&
@@ -337,7 +336,6 @@ const aggregateSearch = async (
           AND i.id <> a.relatedId
           AND EXISTS (SELECT 1 FROM workspace_items i
             WHERE i.workspace_id = w.id AND i.id = a.relatedId AND ${visible}
-              ${options.linkFrom ? "AND i.kind <> 'contact'" : ""}
           )
           AND a.linked = EXISTS (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id

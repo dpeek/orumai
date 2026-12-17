@@ -74,6 +74,7 @@ export const contactDeletions = sqliteTable(
     domains: text().notNull(),
     expiresAt: integer("expires_at").notNull(),
     itemCreatedAt: integer("item_created_at"),
+    itemRelations: text("item_relations"),
   },
   (table) => [
     index("contact_deletions_expiry").on(table.expiresAt),
