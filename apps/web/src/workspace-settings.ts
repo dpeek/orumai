@@ -1,6 +1,7 @@
 import {
   alert,
   button,
+  checkbox,
   alertDialog,
   field,
   input,
@@ -70,6 +71,7 @@ export const Model = Schema.Struct({
   data: Schema.NullOr(ViewData),
   request: Schema.NullOr(WorkspaceId),
   value: Schema.String,
+  confirmSharedContent: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
   memberEmailError: Schema.NullOr(MemberEmailError),
   names: Schema.Record(Schema.String, Name.Draft),
@@ -86,6 +88,7 @@ export const initial: Model = {
   data: null,
   request: null,
   value: "",
+  confirmSharedContent: false,
   error: null,
   memberEmailError: null,
   names: {},
@@ -100,6 +103,7 @@ export const Message = defineMessageUnion({
   Refreshed: {},
   Left: {},
   Changed: { value: Schema.String },
+  ConfirmedContentSharing: { confirmed: Schema.Boolean },
   Submitted: {},
   SubmittedAdd: {},
   GotNameMessage: { workspaceId: WorkspaceId, message: Name.Message },
@@ -198,16 +202,17 @@ const save = Command.define("SaveWorkspaceSettings", {
         Invite: ({ workspaceId, email }) => [
           workspaceInvitationsApi(workspaceId),
           "POST",
-          { email },
+          { email, confirmSharedContent: true },
         ],
         Add: ({ workspaceId, email }) => [
           workspaceMembersApi(workspaceId),
           "POST",
-          { email },
+          { email, confirmSharedContent: true },
         ],
         Accept: ({ invitationId }) => [
           acceptWorkspaceInvitationApi(invitationId),
           "POST",
+          { confirmSharedContent: true },
         ],
         Remove: ({ workspaceId, accountId }) => [
           workspaceMemberApi(workspaceId, accountId),
@@ -217,7 +222,7 @@ const save = Command.define("SaveWorkspaceSettings", {
         Transfer: ({ workspaceId, accountId, email, revision }) => [
           transferWorkspaceApi(workspaceId),
           "POST",
-          { accountId, email, revision },
+          { accountId, email, revision, confirmSharedContent: true },
         ],
       });
       const response = await fetch(url, {
@@ -427,15 +432,23 @@ export const update = (model: Model, message: Message): Result => {
       model: {
         ...model,
         value,
+        confirmSharedContent: false,
         error: null,
         memberEmailError: null,
         status: null,
       },
     }),
+    ConfirmedContentSharing: ({ confirmed }) => ({
+      model: { ...model, confirmSharedContent: confirmed },
+    }),
     Submitted: () => {
       if (model.request || !model.data || model.membershipDialogOpen)
         return { model };
-      if (detail?.role === "owner" && detail.membershipOpen)
+      if (
+        detail?.role === "owner" &&
+        detail.membershipOpen &&
+        model.confirmSharedContent
+      )
         return submit(
           model,
           Action.Invite({ workspaceId: detail.id, email: model.value }),
@@ -453,7 +466,8 @@ export const update = (model: Model, message: Message): Result => {
         model.request ||
         model.membershipDialogOpen ||
         detail?.role !== "owner" ||
-        !detail.membershipOpen
+        !detail.membershipOpen ||
+        !model.confirmSharedContent
       )
         return { model };
       if (
@@ -646,6 +660,7 @@ export const update = (model: Model, message: Message): Result => {
             ? ""
             : model.value,
         status: statusFor[action._tag],
+        confirmSharedContent: false,
       };
       if (action._tag === "Leave")
         return { model: { ...next, data: null, membershipDialogOpen: false } };
@@ -677,7 +692,8 @@ const form = (
   const submitButton = button(
     {
       type: "submit",
-      disabled: model.request !== null,
+      disabled:
+        model.request !== null || (!!membership && !model.confirmSharedContent),
       focusableWhenDisabled: true,
       children: [membership ? "Send invitation" : "Create workspace"],
     },
@@ -714,6 +730,19 @@ const form = (
         h,
       ),
       membership
+        ? checkbox(
+            {
+              id: "workspace-content-consent",
+              label: "Give this person access to existing workspace content",
+              checked: model.confirmSharedContent,
+              disabled: model.request !== null,
+              onToggle: (confirmed) =>
+                Message.ConfirmedContentSharing({ confirmed }),
+            },
+            h,
+          )
+        : h.empty,
+      membership
         ? h.div(
             [h.Class("settings-workspace-actions")],
             [
@@ -721,7 +750,8 @@ const form = (
               button(
                 {
                   variant: "outline",
-                  disabled: model.request !== null,
+                  disabled:
+                    model.request !== null || !model.confirmSharedContent,
                   focusableWhenDisabled: true,
                   onClick: Message.SubmittedAdd(),
                   children: ["Add member"],
@@ -780,12 +810,7 @@ const workspaceListView = (
   const owned = data.workspaces.filter(({ role }) => role === "owner");
   const joined = data.workspaces.filter(({ role }) => role === "member");
   return [
-    h.p(
-      [],
-      [
-        "Workspaces currently manage membership only. Your personal data stays private.",
-      ],
-    ),
+    h.p([], ["Create an empty workspace to start a new collaboration."]),
     ...(data.initialWorkspace
       ? [
           h.section(
@@ -833,28 +858,39 @@ const workspaceListView = (
       [
         h.h2([], ["Pending invitations"]),
         data.invitations.length
-          ? itemGroup(
-              data.invitations.map(({ id, name }) =>
-                item(
-                  {
-                    key: id,
-                    title: name,
-                    variant: "outline",
-                    action: button(
+          ? h.div(
+              [],
+              [
+                h.p(
+                  [],
+                  [
+                    "Joining gives you access to existing workspace content and lets you contribute.",
+                  ],
+                ),
+                itemGroup(
+                  data.invitations.map(({ id, name }) =>
+                    item(
                       {
-                        size: "sm",
-                        ariaLabel: `Accept invitation to ${name}`,
-                        disabled: model.request !== null,
-                        onClick: Message.Accepted({ invitationId: id }),
-                        children: ["Accept"],
+                        key: id,
+                        title: name,
+                        variant: "outline",
+                        action: button(
+                          {
+                            size: "sm",
+                            ariaLabel: `Accept invitation to ${name}`,
+                            disabled: model.request !== null,
+                            onClick: Message.Accepted({ invitationId: id }),
+                            children: ["Accept"],
+                          },
+                          h,
+                        ),
                       },
                       h,
                     ),
-                  },
+                  ),
                   h,
                 ),
-              ),
-              h,
+              ],
             )
           : h.p([], ["You have no pending workspace invitations."]),
       ],
@@ -890,7 +926,7 @@ const membershipDialog = (model: Model, h: HtmlBuilder<Message>) => {
     Transfer: ({ accountId, email, workspaceName }) => ({
       triggerId: transferButtonId(accountId),
       title: "Transfer workspace ownership?",
-      description: `${email} will become the owner of ${workspaceName}. You’ll stay a member and lose ownership controls.`,
+      description: `${email} will become the owner of ${workspaceName} and gain access to its existing content. You’ll stay a member and lose ownership controls.`,
       confirmLabel: "Transfer ownership",
       pendingLabel: "Transferring…",
     }),

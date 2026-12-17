@@ -411,7 +411,16 @@ export const update = (
         baseBranch: form.fields.baseBranch.trim(),
       };
       const errors = { ...noErrors };
+      const noRepository =
+        source?.initial === false &&
+        (source.owner === false ||
+          (!project.repositoryUrl && !project.baseBranch));
       for (const field of Field.literals) {
+        if (
+          noRepository &&
+          (field === "repositoryUrl" || field === "baseBranch")
+        )
+          continue;
         if (!Schema.is(ProjectFields.fields[field])(project[field]))
           errors[field] = fieldErrors[field];
       }

@@ -402,7 +402,12 @@ it("revokes access atomically, preserves shared data and resumes an interrupted 
     (
       await call(
         transferWorkspaceApi(shared),
-        { accountId: peer.id, email: peerEmail, revision: 0 },
+        {
+          accountId: peer.id,
+          email: peerEmail,
+          revision: 0,
+          confirmSharedContent: true,
+        },
         member.cookie,
       )
     ).status,

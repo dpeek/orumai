@@ -24,6 +24,7 @@ import {
   notifyWorkspaceItems,
   requestedItemAccess,
   requireWorkspaceActor,
+  workspaceContentAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -33,6 +34,7 @@ export type CreationScope = {
   workspaceId: string;
   accountId: string;
   initial: boolean;
+  owner: boolean;
   accessRevision: string;
   guard: () => Guard;
 };
@@ -42,8 +44,8 @@ export type CreationParent = {
   workspaceId?: string;
 };
 
-// Track membership and read grants independently. Membership changes are
-// significant even while the rollout keeps member item reads gated.
+// Pending invitations and access changes invalidate a previously reviewed
+// destination, including between an upload reservation and publication.
 const audience = `(SELECT json_group_array(receipt ORDER BY receipt) FROM (
   SELECT 'member:' || m.invitation_id || ':' || coalesce(m.accepted_at, 'pending') AS receipt
     FROM team_memberships m WHERE m.team_id = t.id AND m.account_id <> t.owner_id
@@ -66,9 +68,9 @@ const writableWorkspaces = (
         };
   const scoped = "sessionId" in principal;
   return {
-    sql: `SELECT t.id, t.name, w.account_id IS NOT NULL AS initial,
+    sql: `SELECT t.id, t.name, w.account_id IS NOT NULL AS initial, t.owner_id = a.id AS owner,
       ${includeAudience ? audience : "NULL"} AS audience, r.revision AS accessRevision
-      FROM (${actor.sql}) a JOIN teams t ON t.owner_id = a.id
+      FROM (${actor.sql}) a JOIN teams t ON ${workspaceContentAccess("t.id", "a.id")}
       JOIN workspace_item_readers r ON r.workspace_id = t.id AND r.account_id = a.id
       LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
       WHERE ${scoped && !initialOnly ? "(w.account_id IS NULL OR w.account_id = a.id)" : "w.account_id = a.id"}`,
@@ -78,6 +80,7 @@ const writableWorkspaces = (
 
 type WorkspaceRow = Omit<CreationWorkspace, "initial"> & {
   initial: number;
+  owner: number;
   accessRevision: string;
 };
 const listWorkspaces = async (
@@ -90,7 +93,11 @@ const listWorkspaces = async (
     .prepare(`${sql} ORDER BY t.name COLLATE NOCASE, t.id`)
     .bind(...bindings)
     .all<WorkspaceRow>();
-  return results.map((row) => ({ ...row, initial: Boolean(row.initial) }));
+  return results.map((row) => ({
+    ...row,
+    initial: Boolean(row.initial),
+    owner: Boolean(row.owner),
+  }));
 };
 
 const parentCheck = ({ kind }: CreationParent, workspace: string) => {
@@ -170,6 +177,7 @@ export const resolveCreation = async (
     workspaceId,
     accountId: principal.accountId,
     initial: chosen.initial,
+    owner: workspaces.find(({ id }) => id === workspaceId)!.owner,
     accessRevision,
     guard: () => {
       const current = writableWorkspaces(principal, true, initialOnly);

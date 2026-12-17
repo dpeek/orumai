@@ -64,7 +64,20 @@ Use the offline restore for parity checks. The development snapshot importer int
 
 ## Rollout and rollback
 
-Shared item access in the rehearsal requires an active account, an accepted membership and a separate item grant. Use disposable local grants for the owner, member and outsider checks. The membership routes leave production sharing gated. When a member leaves or is removed, the reader grant is deleted with the roster entry. Re-inviting the account requires acceptance, a new item grant and a fresh replay.
+Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients must acknowledge the warning when accepting an invitation that includes item access. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay. Initial workspaces retain their private account storage and runner integration. Use an independently created workspace for collaboration.
+
+To pause shared access during a rollback, stop new grants by reverting the membership routes through the release runner. Remove the non-owner grants in one transaction. This preserves roster entries, workspace ownership, items, and object keys. Existing member sessions recheck access and discard the revoked workspace cache. Owners can continue to read their workspaces. Preserve the additive `can_edit` column while either Worker version may be serving requests.
+
+```sql
+DELETE FROM workspace_item_readers
+WHERE NOT EXISTS (
+  SELECT 1 FROM teams
+  WHERE teams.id = workspace_item_readers.workspace_id
+    AND teams.owner_id = workspace_item_readers.account_id
+);
+```
+
+After revoking grants, rerun the read-only health probe and confirm owners can still list and download workspace content. Confirm a former member receives a denial even when replaying an old cursor or download URL. To restore access after reviewing the rollout, the owner can confirm an add in Settings for each existing member or confirm an invitation again for a pending member.
 
 An offline device cannot receive a revocation or immediately erase its on-disk cache. Orumai hides shared items when access cannot be confirmed and only restores them after checking the current grant. On restart, it checks the grant before opening a shared cache. The next successful check removes any revoked workspace cache. Files already downloaded or copied outside the app remain on the device.
 

@@ -211,7 +211,7 @@ it("isolates links and content across workspaces and keeps bytes after the uploa
   const transfer = () =>
     call(
       transferWorkspaceApi(first.workspaceId),
-      { accountId: "owner", email, revision: 0 },
+      { accountId: "owner", email, revision: 0, confirmSharedContent: true },
       uploader,
     );
   const transferred = { ...first, accountId: "owner" };

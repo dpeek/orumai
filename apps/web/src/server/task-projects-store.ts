@@ -13,6 +13,7 @@ import {
   itemCursorStatement,
   workspaceItemCursorStatement,
 } from "./item-cursor.ts";
+import { claimedIn } from "./items-store.ts";
 import { accountSoup, initialWorkspace } from "./soup-scope.ts";
 
 // Both project and task editors bind ?1 to the selected storage identity.
@@ -22,6 +23,7 @@ export const taskEditorScope = async (db: D1Database, source: ContentScope) => {
     return {
       ...accountSoup,
       id: source,
+      owned: true,
       access: { sql: "1", bindings: [] },
     };
   const content = await resolveContentScope(db, source);
@@ -41,8 +43,8 @@ const projectColumns =
 const projectSource = (workspace: string) =>
   `FROM workspace_task_projects WHERE workspace_id = (${workspace})`;
 const projectSummary = `SELECT ${projectColumns} ${projectSource(initialWorkspace)}`;
-const projectDetails = (workspace = initialWorkspace) =>
-  `SELECT ${projectColumns}, description ${projectSource(workspace)}`;
+const projectDetails = (workspace = initialWorkspace, owned = true) =>
+  `SELECT ${owned ? projectColumns : "id, name, '' AS repositoryUrl, '' AS baseBranch"}, description ${projectSource(workspace)}`;
 const projectFromRow = ({ description, ...project }: Project): Project =>
   description ? { ...project, description } : project;
 
@@ -65,7 +67,7 @@ export const readProjectsWithVersion = async (
   const [read, receipt] = await db.batch<Project | Receipt>([
     db
       .prepare(
-        `${projectDetails(scope.prefix ? "?1" : initialWorkspace)}
+        `${projectDetails(scope.prefix ? "?1" : initialWorkspace, scope.owned)}
          AND ${access.sql} ORDER BY created_at, id`,
       )
       .bind(scope.id, ...access.bindings),
@@ -122,15 +124,15 @@ const writeProject = async (
   scope: TaskEditorScope,
   id: string,
   statement: D1PreparedStatement,
-  publish?: D1PreparedStatement,
+  relatedWrites: D1PreparedStatement[] = [],
 ) => {
   const { access } = scope;
   const results = await db.batch<Project | Receipt>([
     statement,
-    ...(publish ? [publish] : []),
+    ...relatedWrites,
     db
       .prepare(
-        `${projectDetails(scope.prefix ? "?1" : initialWorkspace)}
+        `${projectDetails(scope.prefix ? "?1" : initialWorkspace, scope.owned)}
          AND id = ?2 AND ${access.sql}`,
       )
       .bind(scope.id, id, ...access.bindings),
@@ -165,6 +167,37 @@ export const createTaskProject = async (
       .bind(id, account, name, repositoryUrl, baseBranch, now, description),
   );
 
+export const createWorkspaceProject = async (
+  db: D1Database,
+  source: Exclude<ContentScope, string>,
+  { id, name, description = "" }: Project,
+  now: number,
+) => {
+  const scope = await taskEditorScope(db, source);
+  const { access } = scope;
+  const revision = crypto.randomUUID();
+  return writeProject(
+    db,
+    scope,
+    id,
+    db
+      .prepare(
+        `INSERT INTO workspace_items (workspace_id, id, kind, title, revision, created_at, updated_at)
+      SELECT ?1, ?2, 'project', ?3, ?4, ?5, ?5 WHERE ${access.sql}
+      ON CONFLICT DO NOTHING`,
+      )
+      .bind(scope.id, id, name, revision, now, ...access.bindings),
+    [
+      db
+        .prepare(
+          `INSERT INTO workspace_task_projects (workspace_id, id, name, repository_url, base_branch, created_at, description)
+      SELECT ?1, ?2, ?4, '', '', ?5, ?6 WHERE ${claimedIn(scope)}`,
+        )
+        .bind(scope.id, id, revision, name, now, description),
+    ],
+  );
+};
+
 export const updateTaskProject = async (
   db: D1Database,
   source: ContentScope,
@@ -178,10 +211,12 @@ export const updateTaskProject = async (
     id,
     db
       .prepare(
-        `UPDATE ${prefix}task_projects SET name = ?3, repository_url = ?4, base_branch = ?5,
+        `UPDATE ${prefix}task_projects SET name = ?3,
+           repository_url = ${scope.owned ? "?4" : "repository_url"},
+           base_branch = ${scope.owned ? "?5" : "base_branch"},
            description = coalesce(?6, description)
          WHERE ${column} = ?1 AND id = ?2
-           AND (name <> ?3 OR repository_url <> ?4 OR base_branch <> ?5
+           AND (name <> ?3 ${scope.owned ? "OR repository_url <> ?4 OR base_branch <> ?5" : ""}
              OR (?6 IS NOT NULL AND description <> ?6))
            AND EXISTS (SELECT 1 FROM ${prefix}items
              WHERE ${column} = ?1 AND id = ?2 AND kind = 'project')
@@ -199,13 +234,15 @@ export const updateTaskProject = async (
     // Legacy project triggers already publish an item revision. Independent
     // workspaces must do this explicitly, including for description-only edits.
     prefix
-      ? db
-          .prepare(
-            `UPDATE workspace_items SET title = ?3, revision = ?4,
+      ? [
+          db
+            .prepare(
+              `UPDATE workspace_items SET title = ?3, revision = ?4,
                updated_at = max(updated_at + 1, CAST(unixepoch('subsec') * 1000 AS INTEGER))
              WHERE workspace_id = ?1 AND id = ?2 AND kind = 'project' AND changes() = 1`,
-          )
-          .bind(scope.id, id, name, crypto.randomUUID())
+            )
+            .bind(scope.id, id, name, crypto.randomUUID()),
+        ]
       : undefined,
   );
 };

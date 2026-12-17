@@ -2434,6 +2434,10 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   grid-column: 1 / -1;
 }
 
+.settings-workspace-member-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .settings-workspace-actions,
 .settings-name-actions {
   display: flex;
@@ -2442,10 +2446,6 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
 }
 
 @media (max-width: 40rem) {
-  .settings-workspace-member-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .settings-workspace-roster-actions {
     flex-direction: column;
     align-items: flex-end;

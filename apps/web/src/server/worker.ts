@@ -175,6 +175,7 @@ const editorPath = (method: string, path: string) => {
     case "POST":
       return (
         path === "/api/tags" ||
+        path === "/api/task-projects" ||
         /^\/api\/files\/[^/]+\/document\/images(?:\/[^/]+)?$/u.test(path)
       );
     default:

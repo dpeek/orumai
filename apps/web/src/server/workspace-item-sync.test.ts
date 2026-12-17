@@ -9,6 +9,7 @@ import {
 } from "../creation-destination.ts";
 import { fileNameHeader, filesApi } from "../files-contract.ts";
 import {
+  editorHeaders,
   itemChangesApi,
   itemCursor,
   ItemPage,
@@ -30,9 +31,14 @@ import {
   workspaceIdHeader,
   workspaceInvitationsApi,
   workspaceMemberApi,
+  workspaceMembersApi,
 } from "../workspaces-contract.ts";
+import { acceptTeamInvitationApi, teamMembersApi } from "../teams-contract.ts";
+import { taskApi, tasksApi } from "../tasks-contract.ts";
+import { taskProjectsApi } from "../task-projects-contract.ts";
 import { personalViewsApi } from "../saved-views-contract.ts";
 import {
+  searchApi,
   workspaceFileContentApi,
   workspaceItemApi,
 } from "../search-contract.ts";
@@ -387,7 +393,7 @@ it("revokes workspace notifications, downloads and sync without ending other acc
     (
       await call(
         workspaceInvitationsApi(workspaceId),
-        { email: pilotEmail },
+        { email: pilotEmail, confirmSharedContent: true },
         owner,
       )
     ).status,
@@ -397,22 +403,181 @@ it("revokes workspace notifications, downloads and sync without ending other acc
       "SELECT invitation_id FROM team_memberships WHERE team_id = ? AND account_id = ?",
     )
     .get(workspaceId, member)!;
+  expect(await list()).toEqual([initial]);
+  expect((await call(detailApi, undefined, cookie)).status).toBe(404);
+  expect(
+    (await call(acceptTeamInvitationApi(invitation.invitation_id), {}, cookie))
+      .status,
+  ).toBe(409);
+  expect(
+    (await call(teamMembersApi(workspaceId), { email: pilotEmail }, owner))
+      .status,
+  ).toBe(409);
   expect(
     (
       await call(
         acceptWorkspaceInvitationApi(invitation.invitation_id),
-        {},
+        { confirmSharedContent: true },
         cookie,
       )
     ).status,
   ).toBe(204);
-  expect(await list()).toEqual([initial]);
-  grant(workspaceId);
   const [, rejoined] = await list();
+  expect(rejoined).toMatchObject({ writable: true, owner: false });
   expect(rejoined!.accessRevision).not.toBe(shared!.accessRevision);
   expect((await read(shared!, first.version)).status).toBe(409);
   expect((await download(cookie, shared)).status).toBe(404);
   expect((await download(cookie, rejoined)).status).toBe(200);
+
+  const editAs =
+    (withCookie: string, account: string, source: ItemSource) =>
+    (
+      path: string,
+      method: string,
+      body?: unknown,
+      headers?: Record<string, string>,
+    ) =>
+      request(path, {
+        method,
+        headers: {
+          cookie: withCookie,
+          origin,
+          [itemsAccountHeader]: account,
+          "content-type": "application/json",
+          "x-effect-auth-csrf": "1",
+          ...editorHeaders(source),
+          ...headers,
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+  const asMember = editAs(cookie, member, rejoined!);
+  const asOwner = editAs(owner, "owner", ownerSource);
+  const workspaceDestination = (
+    (await (
+      await call("/api/creation-destinations", undefined, cookie)
+    ).json()) as { id: string; audience: string }[]
+  ).find((workspace) => workspace.id === workspaceId)!;
+  const creation = { [creationAudienceHeader]: workspaceDestination.audience };
+  const createdId = crypto.randomUUID();
+  const created = await asMember(
+    tasksApi,
+    "POST",
+    { id: createdId, title: "Member draft" },
+    creation,
+  );
+  expect(created.status).toBe(201);
+  const createdTask = await created.json();
+  expect(createdTask).toMatchObject({ author: "contributor" });
+  expect(
+    (
+      await asOwner(taskApi(createdId), "PUT", {
+        ...(createdTask as object),
+        title: "Owner edit",
+      })
+    ).status,
+  ).toBe(200);
+  const relate = (targetWorkspace: string, target: string) =>
+    request(
+      `${workspaceItemApi(workspaceId, createdId)}/related/${targetWorkspace}/${target}`,
+      {
+        method: "PUT",
+        headers: {
+          ...session,
+          origin,
+          "x-effect-auth-csrf": "1",
+          [itemsAccessHeader]: itemCursor(rejoined!, 0),
+        },
+      },
+    );
+  expect((await relate(workspaceId, file)).status).toBe(204);
+  expect((await relate(initial!.workspaceId, id)).status).toBe(400);
+  expect(
+    await (
+      await call(workspaceItemApi(workspaceId, createdId), undefined, cookie)
+    ).json(),
+  ).toMatchObject({
+    item: { title: "Owner edit" },
+    related: [{ id: file }],
+  });
+  expect(
+    (
+      await call(
+        workspaceItemApi(workspaceId, createdId),
+        undefined,
+        outsiderCookie,
+      )
+    ).status,
+  ).toBe(404);
+  const searchTasks = async (withCookie: string, scope = "all") => {
+    const response = await call(
+      `${searchApi}?workspace=${scope}&type=tasks`,
+      undefined,
+      withCookie,
+    );
+    expect(response.status).toBe(200);
+    return (
+      (await response.json()) as { results: { title: string }[] }
+    ).results.map(({ title }) => title);
+  };
+  expect(await searchTasks(cookie)).toEqual(
+    expect.arrayContaining(["Initial edit", "Owner edit"]),
+  );
+  expect(await searchTasks(cookie, initial!.workspaceId)).toEqual([
+    "Initial edit",
+  ]);
+  expect(await searchTasks(owner)).toContain("Owner edit");
+  expect(await searchTasks(outsiderCookie)).toEqual([]);
+  expect(
+    (
+      await asMember(
+        tasksApi,
+        "POST",
+        {
+          id: crypto.randomUUID(),
+          title: "No runner assignment",
+          assignee: "oru",
+        },
+        creation,
+      )
+    ).status,
+  ).toBe(422);
+  expect(
+    sqlite.query("SELECT 1 FROM tasks WHERE item_id = ?").get(createdId),
+  ).toBeNull();
+
+  const newProject = {
+    id: crypto.randomUUID(),
+    name: "Local project",
+    repositoryUrl: "",
+    baseBranch: "",
+  };
+  expect(
+    (await asMember(taskProjectsApi, "POST", newProject, creation)).status,
+  ).toBe(201);
+  const repository = {
+    repositoryUrl: "https://git.example.test/private",
+    baseBranch: "private",
+  };
+  expect(
+    (await asOwner(taskProjectsApi, "PUT", { ...newProject, ...repository }))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await asMember(taskProjectsApi, "PUT", {
+        ...newProject,
+        name: "Shared project edit",
+        repositoryUrl: "https://git.example.test/another",
+        baseBranch: "main",
+      })
+    ).status,
+  ).toBe(200);
+  expect(await (await asMember(taskProjectsApi, "GET")).json()).toEqual([
+    { ...newProject, name: "Shared project edit" },
+  ]);
+  expect(await (await asOwner(taskProjectsApi, "GET")).json()).toEqual([
+    { ...newProject, ...repository, name: "Shared project edit" },
+  ]);
 
   const replay = await page(rejoined!, 0);
   sqlite.run(
@@ -431,6 +596,15 @@ it("revokes workspace notifications, downloads and sync without ending other acc
   });
   expect(replacement.changes).toEqual(
     expect.arrayContaining([
+      expect.objectContaining({
+        id: newProject.id,
+        value: expect.objectContaining({
+          project: expect.objectContaining({
+            repositoryUrl: "",
+            baseBranch: "",
+          }),
+        }),
+      }),
       expect.objectContaining({
         id,
         value: expect.objectContaining({ title: "Shared edit" }),
@@ -457,11 +631,11 @@ it("revokes workspace notifications, downloads and sync without ending other acc
     ownership("owner");
   })();
   const [, demoted] = await list();
-  expect(demoted).toMatchObject({ workspaceId, writable: false });
+  expect(demoted).toMatchObject({ workspaceId, writable: true });
   expect(demoted!.accessRevision).not.toBe(promoted!.accessRevision);
   expect((await read(promoted!, 0)).status).toBe(409);
   expect(await (await call(detailApi, undefined, cookie)).json()).toMatchObject(
-    { canEdit: false },
+    { canEdit: true },
   );
   expect((await download(cookie, demoted)).status).toBe(200);
   expect(
@@ -473,6 +647,26 @@ it("revokes workspace notifications, downloads and sync without ending other acc
     ).status,
   ).toBe(204);
   expect(await list()).toEqual([initial]);
+  expect((await asMember(taskApi(createdId), "PUT", createdTask)).status).toBe(
+    412,
+  );
+  expect(
+    (
+      await call(
+        workspaceMembersApi(workspaceId),
+        {
+          email: pilotEmail,
+          confirmSharedContent: true,
+        },
+        owner,
+      )
+    ).status,
+  ).toBe(201);
+  const [, directlyAdded] = await list();
+  expect(directlyAdded).toMatchObject({ writable: true, owner: false });
+  expect((await asMember(taskApi(createdId), "PUT", createdTask)).status).toBe(
+    412,
+  );
   sqlite.run("UPDATE accounts SET active = 0 WHERE id = ?", [member]);
   const disabledGrant = sqlite
     .query<{ revision: string }, [string, string]>(

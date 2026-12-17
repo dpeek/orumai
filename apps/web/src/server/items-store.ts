@@ -21,6 +21,7 @@ import {
 } from "./soup-scope.ts";
 import {
   activeWorkspaceActor,
+  workspaceContentAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -327,7 +328,7 @@ export const changeWorkspaceItemTag = async (
   const accessParameter = `?${++parameter}`;
   const guard = `EXISTS (
     SELECT 1 FROM (${activeSql}) a
-      JOIN teams w ON w.id = ?1 AND w.owner_id = a.id
+      JOIN teams w ON w.id = ?1 AND ${workspaceContentAccess("w.id", "a.id")}
       JOIN workspace_item_readers r ON r.workspace_id = w.id AND r.account_id = a.id
       JOIN workspace_items i ON i.workspace_id = w.id AND i.id = ?2
       JOIN workspace_tags t ON t.workspace_id = w.id AND t.id = ?3

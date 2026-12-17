@@ -1,8 +1,8 @@
+import { workspaceContentAccess } from "./workspace-access.ts";
 import type { D1Database } from "@cloudflare/workers-types";
 import { normalizeLinkUrl, type Link } from "@orumai/core/links";
 import {
   contentCreationGuard,
-  contentOwner,
   contentWriteGuard,
   resolveContentScope,
   type ContentScope,
@@ -20,7 +20,7 @@ const cursor = (db: D1Database, scope: ResolvedContentScope) =>
   scope.column === "account_id"
     ? itemCursorStatement(db, scope.id)
     : workspaceItemCursorStatement(db, scope.workspaceId, {
-        sql: contentOwner("?1", "?2"),
+        sql: workspaceContentAccess("?1", "?2"),
         bindings: [scope.accountId],
       });
 
@@ -33,7 +33,7 @@ const linksStatement = (
   db
     .prepare(
       `SELECT id, url, saved_at AS savedAt FROM workspace_links
-       WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}
+       WHERE workspace_id = ?1 AND ${workspaceContentAccess("?1", "?2")}
        ORDER BY saved_at DESC, id DESC LIMIT ?3 OFFSET ?4`,
     )
     .bind(scope.workspaceId, scope.accountId, limit, offset);
@@ -97,7 +97,7 @@ export const recordLinkInsert = async (
           db
             .prepare(
               `SELECT id, url, saved_at AS savedAt FROM workspace_links
-       WHERE workspace_id = ?1 AND id = ?2 AND url = ?3 AND ${contentOwner("?1", "?4")} AND ${guard.sql}`,
+       WHERE workspace_id = ?1 AND id = ?2 AND url = ?3 AND ${workspaceContentAccess("?1", "?4")} AND ${guard.sql}`,
             )
             .bind(
               scope.workspaceId,

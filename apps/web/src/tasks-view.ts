@@ -595,7 +595,12 @@ export const projectDetailView = Submodel.defineView<
       activity: projectActivity({ ...model, projectId: id }, h, href),
       pane: {
         header,
-        dialog: projectDialog(model.projects, toProjectMessage, h),
+        dialog: projectDialog(
+          model.projects,
+          toProjectMessage,
+          h,
+          model.source?.owner !== false,
+        ),
       },
     },
     h,
@@ -1215,6 +1220,16 @@ const taskDetail = (
         ? {
             sections: [
               ...taskDocument(model, task, tags, viewInputs, h),
+              ...(model.source?.initial === false && task.author
+                ? [
+                    h.p(
+                      [],
+                      [
+                        `Created by ${task.authorName ?? (task.author === "owner" ? "the workspace owner" : "a workspace member")}`,
+                      ],
+                    ),
+                  ]
+                : []),
               taskMailSources(task.description, h),
               ...(run ? [latestRunDetails(run, model.runActivityTime, h)] : []),
               viewInputs.dependencies(id),

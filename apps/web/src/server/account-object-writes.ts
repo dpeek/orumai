@@ -1,7 +1,7 @@
+import { workspaceContentAccess } from "./workspace-access.ts";
 import type { D1Database, R2Bucket } from "@cloudflare/workers-types";
 import {
   contentCreationGuard,
-  contentOwner,
   type ResolvedContentScope,
 } from "./content-scope.ts";
 
@@ -74,7 +74,7 @@ export const putWorkspaceFileObject = async (
   const reservation = await db
     .prepare(
       `SELECT 1 FROM workspace_file_objects WHERE workspace_id = ?1 AND item_id = ?2
-       AND key = ?3 AND state = 'pending' AND ${contentOwner("?1", "?4")}
+       AND key = ?3 AND state = 'pending' AND ${workspaceContentAccess("?1", "?4")}
        AND (${guard.sql})`,
     )
     .bind(scope.workspaceId, itemId, key, scope.accountId, ...guard.bindings)

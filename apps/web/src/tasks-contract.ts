@@ -130,6 +130,7 @@ export const TaskDelete = Schema.Struct({ revision: ItemId });
 export const Task = Schema.Struct({
   ...TaskUpdate.fields,
   author: Schema.NullOr(TaskAuthorKind),
+  authorName: Schema.optionalKey(Schema.String),
   assignee: TaskAssignee,
   id: ItemId,
   createdAt: Schema.Number,

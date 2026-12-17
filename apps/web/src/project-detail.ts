@@ -86,25 +86,27 @@ export const projectDetail = (
               ...(description
                 ? [h.p([h.Class("project-description")], [description])]
                 : []),
-              detailProperties(
-                [
-                  {
-                    label: "Repository",
-                    value: repository
-                      ? h.a(
-                          [
-                            h.Href(repository),
-                            h.Target("_blank"),
-                            h.Rel("noreferrer"),
-                          ],
-                          [repository],
-                        )
-                      : repositoryUrl,
-                  },
-                  { label: "Base branch", value: h.code([], [baseBranch]) },
-                ],
-                h,
-              ),
+              repositoryUrl
+                ? detailProperties(
+                    [
+                      {
+                        label: "Repository",
+                        value: repository
+                          ? h.a(
+                              [
+                                h.Href(repository),
+                                h.Target("_blank"),
+                                h.Rel("noreferrer"),
+                              ],
+                              [repository],
+                            )
+                          : repositoryUrl,
+                      },
+                      { label: "Base branch", value: h.code([], [baseBranch]) },
+                    ],
+                    h,
+                  )
+                : h.empty,
             ],
           ),
           ...(tasks ? [tasks] : []),

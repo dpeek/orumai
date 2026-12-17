@@ -22,7 +22,7 @@ import {
   personNameLimit,
 } from "./people-contract.ts";
 import {
-  ProjectFields,
+  Project,
   projectDescriptionLimit,
 } from "./task-projects-contract.ts";
 import { Task } from "./tasks-contract.ts";
@@ -99,6 +99,7 @@ export const ItemSource = Schema.Struct({
   accessRevision: AccessRevision,
   initial: Schema.Boolean,
   writable: Schema.optionalKey(Schema.Boolean),
+  owner: Schema.optionalKey(Schema.Boolean),
   name: Schema.optionalKey(Schema.String),
 });
 export type ItemSource = typeof ItemSource.Type;
@@ -194,6 +195,7 @@ export const IndexedTask = Schema.Struct({
   priority: Task.fields.priority,
   dueOn: Task.fields.dueOn,
   author: Task.fields.author,
+  authorName: Task.fields.authorName,
   assignee: Task.fields.assignee,
   projectId: Task.fields.projectId,
   latestRun: Task.fields.latestRun,
@@ -204,8 +206,8 @@ export type IndexedTask = typeof IndexedTask.Type;
 // valid and must be distinguishable from an incomplete project download.
 export const IndexedProject = Schema.Struct({
   createdAt: Schema.Int,
-  repositoryUrl: ProjectFields.fields.repositoryUrl,
-  baseBranch: ProjectFields.fields.baseBranch,
+  repositoryUrl: Project.fields.repositoryUrl,
+  baseBranch: Project.fields.baseBranch,
   description: Schema.String.check(Schema.isMaxLength(projectDescriptionLimit)),
 });
 export type IndexedProject = typeof IndexedProject.Type;

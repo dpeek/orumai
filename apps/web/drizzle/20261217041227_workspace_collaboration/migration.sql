@@ -1,0 +1,1 @@
+ALTER TABLE `workspace_item_readers` ADD `can_edit` integer DEFAULT false NOT NULL;

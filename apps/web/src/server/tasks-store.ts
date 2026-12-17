@@ -58,9 +58,13 @@ import {
 } from "./soup-scope.ts";
 
 type TaskSummary = Omit<Task, "description">;
-type TaskRow<T extends TaskSummary = Task> = Omit<T, "tagIds" | "latestRun"> & {
+type TaskRow<T extends TaskSummary = Task> = Omit<
+  T,
+  "tagIds" | "latestRun" | "authorName"
+> & {
   tagIds: string;
   latestRun: string | null;
+  authorName: string | null;
 };
 // Public fields only. Both the item feed and the Tasks API use this
 // expression with task_runs r scoped by account and task.
@@ -77,7 +81,7 @@ export const latestRunExpression = `CASE WHEN r.id IS NOT NULL THEN json_patch(j
 const taskColumns = `
   i.id, i.title, i.revision, i.created_at AS createdAt,
     i.updated_at AS updatedAt, t.status, t.priority, t.due_on AS dueOn,
-    t.author, t.assignee, t.project_id AS projectId,
+    t.author, t.author_name AS authorName, t.assignee, t.project_id AS projectId,
     ${latestRunExpression} AS latestRun,
     ${itemTagIdsColumn}`;
 const taskSource = `
@@ -124,9 +128,11 @@ const recordTaskChange = (
 const decodeTask = <T extends TaskRow<TaskSummary>>({
   tagIds,
   latestRun,
+  authorName,
   ...fields
 }: T) => ({
   ...fields,
+  ...(authorName ? { authorName } : {}),
   tagIds: JSON.parse(tagIds) as readonly string[],
   latestRun:
     latestRun === null ? null : (JSON.parse(latestRun) as Task["latestRun"]),
@@ -436,6 +442,7 @@ export const createTask = async (
   const { prefix, column } = tables;
   const scope = prefix ? destination!.workspaceId : account;
   const guard = destination?.guard() ?? { sql: "1", bindings: [] };
+  const authorKind = destination?.owner === false ? "contributor" : author;
   if (
     prerequisiteFor === id ||
     (prefix && (images.length || assignee === "oru"))
@@ -479,7 +486,7 @@ export const createTask = async (
         status,
         priority,
         dueOn,
-        author,
+        authorKind,
         assignee,
         projectId,
         ...(prefix ? [account] : []),

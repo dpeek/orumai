@@ -15,7 +15,7 @@ import {
   type SoupTables,
 } from "./soup-scope.ts";
 import {
-  ownedWorkspaceIndexes,
+  readableWorkspaceIndexes,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
@@ -33,22 +33,12 @@ const relationAccess = (
 ) => {
   if (typeof collection === "string" || !actor)
     return { sql: "1", bindings: [] };
-  const access = ownedWorkspaceIndexes(actor);
+  const access = readableWorkspaceIndexes(actor, revision);
   let parameter = 3;
   const sql = access.sql.replace(/\?/gu, () => `?${++parameter}`);
   return {
-    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1})
-      ${
-        revision === undefined
-          ? ""
-          : `AND EXISTS (SELECT 1 FROM workspace_item_readers
-        WHERE workspace_id = ?${parameter + 1} AND account_id = ?4 AND revision = ?${parameter + 2})`
-      }`,
-    bindings: [
-      ...access.bindings,
-      collection.workspaceId,
-      ...(revision === undefined ? [] : [revision]),
-    ],
+    sql: `EXISTS (SELECT 1 FROM (${sql}) WHERE id = ?${parameter + 1} AND writable)`,
+    bindings: [...access.bindings, collection.workspaceId],
   };
 };
 

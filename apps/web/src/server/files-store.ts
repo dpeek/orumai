@@ -18,12 +18,12 @@ import { markdownImageIds } from "../markdown-images.ts";
 import { accountSoup, workspaceSoup, type SoupTables } from "./soup-scope.ts";
 import {
   readableWorkspaceIndexes,
+  workspaceContentAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
 import { putWorkspaceFileObject } from "./account-object-writes.ts";
 import {
   contentCreationGuard,
-  contentOwner,
   contentWriteGuard,
   resolveContentScope,
   type ContentScope,
@@ -64,7 +64,7 @@ const fileColumns = `i.id, i.title AS name, i.revision, i.created_at AS createdA
 const fileSource = `
   FROM workspace_items i JOIN workspace_files f
     ON f.workspace_id = i.workspace_id AND f.item_id = i.id
-  WHERE i.workspace_id = ?1 AND i.kind = 'file' AND ${contentOwner("?1", "?2")}`;
+  WHERE i.workspace_id = ?1 AND i.kind = 'file' AND ${workspaceContentAccess("?1", "?2")}`;
 const fileTags = `FROM workspace_item_tags it JOIN workspace_tags t
   ON t.workspace_id = it.workspace_id AND t.id = it.tag_id
   WHERE it.workspace_id = i.workspace_id AND it.item_id = i.id`;
@@ -222,7 +222,7 @@ const versionStatement = (db: D1Database, scope: ResolvedContentScope) =>
     : db
         .prepare(
           `SELECT coalesce(max(version), 0) AS version FROM workspace_item_changes
-       WHERE workspace_id = ?1 AND ${contentOwner("?1", "?2")}`,
+       WHERE workspace_id = ?1 AND ${workspaceContentAccess("?1", "?2")}`,
         )
         .bind(scope.workspaceId, scope.accountId);
 
@@ -243,7 +243,7 @@ export const fileIndex = async (db: D1Database, collection: ContentScope) => {
     db
       .prepare(
         `SELECT id, name FROM workspace_tags WHERE workspace_id = ?1
-       AND ${contentOwner("?1", "?2")} AND ${validItemId("id")} ORDER BY name_key`,
+       AND ${workspaceContentAccess("?1", "?2")} AND ${validItemId("id")} ORDER BY name_key`,
       )
       .bind(scope.workspaceId, scope.accountId),
     versionStatement(db, scope),
@@ -902,7 +902,7 @@ export const readDocumentImage = async (
      JOIN workspace_files f ON ${objectForFile}
      JOIN workspace_items i ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
      WHERE o.workspace_id = ?1 AND o.item_id = ?2 AND o.kind = 'image' AND o.image_id = ?3
-       AND ${contentOwner("?1", "?4")} AND f.document_key IS NOT NULL
+       AND ${workspaceContentAccess("?1", "?4")} AND f.document_key IS NOT NULL
        AND (o.state = 'staged' OR (o.state = 'live' AND o.expires_at IS NULL))
        AND ${guard.sql}`,
       )

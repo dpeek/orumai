@@ -65,6 +65,7 @@ import {
 } from "../tasks-contract.ts";
 import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
 import {
+  ConfiguredProject,
   Project,
   projectsChanged,
   taskProjectsApi,
@@ -78,6 +79,7 @@ import {
 } from "./saved-views-store.ts";
 import {
   createTaskProject,
+  createWorkspaceProject,
   readProjectsWithVersion,
   updateTaskProject,
 } from "./task-projects-store.ts";
@@ -102,10 +104,7 @@ import {
   setTaskDependency,
 } from "./item-relations-store.ts";
 import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
-import {
-  creationAudienceHeader,
-  creationProblems,
-} from "../creation-destination.ts";
+import { creationAudienceHeader } from "../creation-destination.ts";
 import {
   notifyCreation,
   requestCreation,
@@ -351,16 +350,31 @@ export const tasksRoutes = (
         http.protect(
           editor((account) =>
             Effect.gen(function* () {
-              if (method === "POST" && typeof account !== "string")
-                return yield* jsonError(400, "Choose a project to edit.");
-              const input = yield* readInput(Project);
+              const input = yield* readInput(
+                typeof account === "string" ? ConfiguredProject : Project,
+              );
               if (input._tag === "None")
                 return yield* jsonError(400, "Check the project details.");
               const now = yield* Clock.currentTimeMillis;
+              let scope = account;
+              if (method === "POST" && typeof account !== "string") {
+                const request = yield* HttpServerRequest.HttpServerRequest;
+                if (request.headers[creationAudienceHeader] === undefined)
+                  return yield* jsonError(
+                    400,
+                    "Review the workspace destination before creating a project.",
+                  );
+                const destination = yield* requestCreation(db);
+                if ("error" in destination)
+                  return yield* jsonError(422, destination.error);
+                scope = destination;
+              }
               const result = yield* Effect.tryPromise(() =>
-                method === "POST" && typeof account === "string"
-                  ? createTaskProject(db, account, input.value, now)
-                  : updateTaskProject(db, account, input.value),
+                method === "PUT"
+                  ? updateTaskProject(db, scope, input.value)
+                  : typeof scope === "string"
+                    ? createTaskProject(db, scope, input.value, now)
+                    : createWorkspaceProject(db, scope, input.value, now),
               );
               if (!result.project)
                 return yield* method === "POST"
@@ -913,19 +927,6 @@ export const tasksRoutes = (
             const expected = request.headers[tasksAccountHeader];
             if (expected !== undefined && expected !== actor.accountId)
               return yield* jsonError(403, "Request not allowed");
-            const access = yield* requestedItemAccess;
-            if (
-              access !== undefined &&
-              (!access ||
-                !(yield* Effect.tryPromise(() =>
-                  allowsInitialItemAccess(db, actor, access),
-                )))
-            )
-              return yield* jsonError(
-                itemsAccessChangedStatus,
-                "Workspace access changed",
-              );
-
             const input = yield* readInput(TaskCreate);
             if (input._tag === "None")
               return yield* jsonError(
@@ -940,8 +941,6 @@ export const tasksRoutes = (
             const destination = yield* requestCreation(db, { parents });
             if ("error" in destination)
               return yield* jsonError(failureStatus, destination.error);
-            if (access && destination.workspaceId !== access.workspaceId)
-              return yield* jsonError(failureStatus, creationProblems.conflict);
             const now = yield* Clock.currentTimeMillis;
             const { task, changed, version } = yield* Effect.tryPromise(() =>
               createTask(

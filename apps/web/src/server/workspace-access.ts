@@ -57,10 +57,33 @@ export const activeWorkspaceActor = (actor: WorkspaceActor) => ({
   ],
 });
 
-// A roster entry is metadata access. Member item reads require a separate
-// grant, which has no public write path in this release.
+// Content access requires a grant in addition to an accepted membership.
+// Initial workspaces use the account write path and remain owner-only.
+export const workspaceContentAccess = (
+  workspace: string,
+  actor: string,
+  allowMember = true,
+) => `EXISTS (
+  SELECT 1 FROM teams content_workspace
+  JOIN workspace_item_readers content_grant ON content_grant.workspace_id = content_workspace.id
+    AND content_workspace.id = ${workspace}
+  JOIN accounts content_actor ON content_actor.id = content_grant.account_id
+    AND content_actor.id = ${actor} AND content_actor.active = 1
+  WHERE (content_workspace.owner_id = content_actor.id${
+    allowMember
+      ? ` OR (
+    content_grant.can_edit = 1 AND NOT EXISTS (
+      SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = content_workspace.id
+    ) AND EXISTS (SELECT 1 FROM team_memberships m WHERE m.team_id = content_workspace.id
+      AND m.account_id = content_actor.id AND m.accepted_at IS NOT NULL)
+  )`
+      : ""
+  })
+)`;
+
 export const itemReadSources = `SELECT t.id AS workspaceId, r.revision AS accessRevision, t.name,
-    w.account_id AS initialAccount, a.id AS accountId, t.owner_id = a.id AS writable
+    w.account_id AS initialAccount, a.id AS accountId, t.owner_id = a.id AS owner,
+    (t.owner_id = a.id OR r.can_edit = 1) AS writable
   FROM active_actor a
   JOIN workspace_item_readers r ON r.account_id = a.id
   JOIN teams t ON t.id = r.workspace_id
@@ -79,7 +102,7 @@ export const listItemSources = async (
   const { results } = await db
     .prepare(
       `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-     SELECT r.workspaceId, r.accessRevision, r.initialAccount, r.name, r.writable FROM active_actor LEFT JOIN readable r ON 1
+     SELECT r.workspaceId, r.accessRevision, r.initialAccount, r.name, r.writable, r.owner FROM active_actor LEFT JOIN readable r ON 1
      ORDER BY r.initialAccount IS NULL, r.workspaceId`,
     )
     .bind(...active.bindings)
@@ -89,10 +112,11 @@ export const listItemSources = async (
       initialAccount: string | null;
       name: string | null;
       writable: number;
+      owner: number;
     }>();
   if (!results.length) return null;
   return results.flatMap(
-    ({ workspaceId, accessRevision, initialAccount, name, writable }) =>
+    ({ workspaceId, accessRevision, initialAccount, name, writable, owner }) =>
       workspaceId === null
         ? []
         : [
@@ -101,6 +125,7 @@ export const listItemSources = async (
               accessRevision,
               initial: initialAccount !== null,
               writable: Boolean(writable),
+              owner: Boolean(owner),
               name: name!,
             },
           ],
@@ -168,20 +193,6 @@ export const allowsInitialItemAccess = async (
     .prepare(`SELECT id FROM (${scope.sql}) WHERE initial AND id = ?`)
     .bind(...scope.bindings, access.workspaceId)
     .first();
-};
-
-// Workspace content currently grants access to owners only. Initial
-// workspaces remain private even if a historical membership exists.
-export const ownedWorkspaceIndexes = (actor: WorkspaceActor) => {
-  const active = activeWorkspaceActor(actor);
-  return {
-    sql: `SELECT t.id, t.name, w.workspace_id IS NOT NULL AS initial
-      FROM (${active.sql}) actor
-      JOIN teams t ON t.owner_id = actor.id
-      LEFT JOIN account_initial_workspaces w ON w.workspace_id = t.id
-      WHERE w.workspace_id IS NULL OR w.account_id = actor.id`,
-    bindings: active.bindings,
-  };
 };
 
 // Only the caller's initial workspace can use the private item scope.

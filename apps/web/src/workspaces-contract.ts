@@ -48,12 +48,19 @@ export const WorkspaceName = Schema.Struct({
   name: Schema.String,
   revision: WorkspaceNameRevision,
 });
-export const InviteWorkspaceMember = RequestPasswordReset;
-export const AddWorkspaceMember = RequestPasswordReset;
+export const WorkspaceContentConsent = Schema.Struct({
+  confirmSharedContent: Schema.Literal(true),
+});
+export const InviteWorkspaceMember = Schema.Struct({
+  ...RequestPasswordReset.fields,
+  confirmSharedContent: Schema.optionalKey(Schema.Literal(true)),
+});
+export const AddWorkspaceMember = InviteWorkspaceMember;
 export const TransferWorkspace = Schema.Struct({
   accountId: Schema.NonEmptyString,
   email: Schema.String,
   revision: WorkspaceNameRevision,
+  confirmSharedContent: Schema.optionalKey(Schema.Literal(true)),
 });
 export const workspaceInviteRecipientUnavailable =
   "workspace-invite-recipient-unavailable";

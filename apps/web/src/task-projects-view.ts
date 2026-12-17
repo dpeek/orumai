@@ -128,6 +128,7 @@ export const projectDialog = <Message>(
   model: Projects.Model,
   toProjectMessage: (message: Projects.Message) => Message,
   h: HtmlBuilder<Message>,
+  configureRepository = true,
 ) => {
   const { form } = model;
   const pending = model.save !== null;
@@ -150,54 +151,61 @@ export const projectDialog = <Message>(
                 h.OnSubmit(toProjectMessage(Projects.Message.Submitted())),
               ],
               [
-                ...fields.map(({ key, label, limit }) => {
-                  const id = `task-project-${key}`;
-                  const error = form.errors[key];
-                  const attributes = [
-                    h.Id(id),
-                    h.Maxlength(limit),
-                    h.Readonly(pending),
-                    h.Value(form.fields[key]),
-                    h.AriaInvalid(error !== null),
-                    ...(error ? [h.AriaDescribedBy(`${id}-error`)] : []),
-                    h.OnInput((value) =>
-                      toProjectMessage(
-                        Projects.Message.ChangedField({ field: key, value }),
+                ...fields
+                  .filter(
+                    ({ key }) =>
+                      configureRepository ||
+                      key === "name" ||
+                      key === "description",
+                  )
+                  .map(({ key, label, limit }) => {
+                    const id = `task-project-${key}`;
+                    const error = form.errors[key];
+                    const attributes = [
+                      h.Id(id),
+                      h.Maxlength(limit),
+                      h.Readonly(pending),
+                      h.Value(form.fields[key]),
+                      h.AriaInvalid(error !== null),
+                      ...(error ? [h.AriaDescribedBy(`${id}-error`)] : []),
+                      h.OnInput((value) =>
+                        toProjectMessage(
+                          Projects.Message.ChangedField({ field: key, value }),
+                        ),
                       ),
-                    ),
-                  ];
-                  return h.div(
-                    [h.Key(key)],
-                    [
-                      field(
-                        label,
-                        key === "description"
-                          ? textarea<Message>([...attributes, h.Rows(3)], h)
-                          : input<Message>(
-                              [
-                                ...(key === "name" ? initialFocus : []),
-                                h.Type("text"),
-                                ...attributes,
-                              ],
-                              h,
-                            ),
-                        h,
-                      ),
-                      ...(error
-                        ? [
-                            h.p(
-                              [
-                                h.Id(`${id}-error`),
-                                h.Class("task-project-field-error"),
-                                h.Role("alert"),
-                              ],
-                              [error],
-                            ),
-                          ]
-                        : []),
-                    ],
-                  );
-                }),
+                    ];
+                    return h.div(
+                      [h.Key(key)],
+                      [
+                        field(
+                          label,
+                          key === "description"
+                            ? textarea<Message>([...attributes, h.Rows(3)], h)
+                            : input<Message>(
+                                [
+                                  ...(key === "name" ? initialFocus : []),
+                                  h.Type("text"),
+                                  ...attributes,
+                                ],
+                                h,
+                              ),
+                          h,
+                        ),
+                        ...(error
+                          ? [
+                              h.p(
+                                [
+                                  h.Id(`${id}-error`),
+                                  h.Class("task-project-field-error"),
+                                  h.Role("alert"),
+                                ],
+                                [error],
+                              ),
+                            ]
+                          : []),
+                      ],
+                    );
+                  }),
                 alert(
                   {
                     message: form.error,

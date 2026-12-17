@@ -1,3 +1,4 @@
+import { workspaceContentAccess } from "./workspace-access.ts";
 import {
   putImmutableFileObject,
   withAccountObjectWrite,
@@ -11,7 +12,6 @@ import type { WorkspaceActor } from "../tasks-contract.ts";
 import { claimed, claimedIn } from "./items-store.ts";
 import {
   contentCreationGuard,
-  contentOwner,
   resolveContentScope,
   type ContentScope,
   type ResolvedContentScope,
@@ -30,7 +30,7 @@ const imageUndoWindow = 60 * 60_000;
 const attachmentGuard = (scope: ResolvedContentScope) => {
   const guard = contentCreationGuard(scope);
   return {
-    sql: `${contentOwner("?", "?")} AND (${guard.sql})`,
+    sql: `${workspaceContentAccess("?", "?")} AND (${guard.sql})`,
     bindings: [scope.workspaceId, scope.accountId, ...guard.bindings],
   };
 };

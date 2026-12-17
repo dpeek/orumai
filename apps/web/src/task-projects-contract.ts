@@ -59,6 +59,19 @@ export const ProjectFields = Schema.Struct({
     Schema.String.check(Schema.isMaxLength(projectDescriptionLimit)),
   ),
 });
-export const Project = Schema.Struct({ id: ItemId, ...ProjectFields.fields });
+export const ConfiguredProject = Schema.Struct({
+  id: ItemId,
+  ...ProjectFields.fields,
+});
+export const Project = Schema.Struct({
+  ...ConfiguredProject.fields,
+  repositoryUrl: Schema.Union([RepositoryUrl, Schema.Literal("")]),
+  baseBranch: Schema.Union([BaseBranch, Schema.Literal("")]),
+}).check(
+  Schema.makeFilter(
+    ({ repositoryUrl, baseBranch }) =>
+      Boolean(repositoryUrl) === Boolean(baseBranch),
+  ),
+);
 export type Project = typeof Project.Type;
 export const Projects = Schema.Array(Project);

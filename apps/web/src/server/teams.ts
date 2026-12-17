@@ -15,6 +15,7 @@ import {
   TransferWorkspace,
   transferWorkspaceApi,
   WorkspaceDetail,
+  WorkspaceContentConsent,
   WorkspaceId,
   WorkspaceList,
   workspaceInviteRecipientUnavailable,
@@ -308,6 +309,7 @@ const membershipRoutes = (
       if (body._tag === "None")
         return yield* jsonError(400, "Enter a valid email address.");
       const { email } = body.value;
+      const share = !legacy && body.value.confirmSharedContent === true;
       const recipient = yield* findRecipient(email);
       if (!recipient) {
         if (direct) return yield* jsonError(404, recipientUnavailable);
@@ -324,12 +326,17 @@ const membershipRoutes = (
       if (recipient.id === context.actor.accountId)
         return yield* jsonError(409, `You already own this ${noun}.`);
 
-      // Recheck the actor and recipient in the same statement as the roster write.
+      // The grant and the roster change commit together. Pending grants are
+      // invisible until the recipient accepts with the content warning.
       const guard = workspaceAccessGuard(context, "manage");
-      const { results } = yield* Effect.tryPromise(() =>
-        db
-          .prepare(
-            `
+      const alreadyGranted = `EXISTS (SELECT 1 FROM workspace_item_readers r
+        WHERE r.workspace_id = team_memberships.team_id AND r.account_id = team_memberships.account_id)`;
+      const [membership] = yield* Effect.tryPromise(() =>
+        db.batch([
+          db
+            .prepare(
+              `
+          WITH consent AS (SELECT ?6 AS approved)
           INSERT INTO team_memberships (team_id, account_id, invitation_id, accepted_at)
           SELECT t.id, a.id, ?1, ?2 FROM teams t
           JOIN accounts a ON a.id = ?3 AND a.active = 1
@@ -337,22 +344,38 @@ const membershipRoutes = (
           WHERE t.id = ?4 AND i.namespace = 'email' AND i.value = ?5 AND i.active = 1
             AND ${guard.sql}
             AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id)
-          ON CONFLICT (team_id, account_id) DO UPDATE SET accepted_at = excluded.accepted_at
-          WHERE excluded.accepted_at IS NOT NULL AND team_memberships.accepted_at IS NULL
+          ON CONFLICT (team_id, account_id) DO UPDATE
+          SET accepted_at = coalesce(team_memberships.accepted_at, excluded.accepted_at)
+          WHERE (excluded.accepted_at IS NOT NULL AND team_memberships.accepted_at IS NULL
+            AND ((SELECT approved FROM consent) OR NOT ${alreadyGranted}))
+            OR ((SELECT approved FROM consent)
+              AND (excluded.accepted_at IS NOT NULL OR team_memberships.accepted_at IS NULL)
+              AND NOT EXISTS (
+              SELECT 1 FROM workspace_item_readers r WHERE r.workspace_id = team_memberships.team_id
+                AND r.account_id = team_memberships.account_id AND r.can_edit = 1
+            ))
           RETURNING account_id
         `,
-          )
-          .bind(
-            crypto.randomUUID(),
-            direct ? Date.now() : null,
-            recipient.id,
-            context.workspaceId,
-            email,
-            ...guard.bindings,
-          )
-          .all(),
+            )
+            .bind(
+              crypto.randomUUID(),
+              direct ? Date.now() : null,
+              recipient.id,
+              context.workspaceId,
+              email,
+              Number(share),
+              ...guard.bindings,
+            ),
+          db
+            .prepare(
+              `INSERT INTO workspace_item_readers (workspace_id, account_id, can_edit)
+            SELECT ?, ?, 1 WHERE changes() = 1 AND ?
+            ON CONFLICT (workspace_id, account_id) DO UPDATE SET can_edit = 1, revision = excluded.revision`,
+            )
+            .bind(context.workspaceId, recipient.id, Number(share)),
+        ]),
       );
-      if (results.length) {
+      if (membership!.results.length) {
         notify(recipient.id, itemSourcesChanged);
         return HttpServerResponse.empty({
           status: 201,
@@ -378,24 +401,67 @@ const membershipRoutes = (
     const { invitationId } = yield* HttpRouter.params;
     if (!Schema.is(WorkspaceId)(invitationId))
       return yield* jsonError(404, "Invitation not found.");
+    const body = legacy ? null : yield* readBody(WorkspaceContentConsent);
+    const acknowledged = body?._tag === "Some";
     const active = activeWorkspaceActor(actor);
-    const { results } = yield* Effect.tryPromise(() =>
+    const grant = `SELECT r.revision FROM workspace_item_readers r
+      WHERE r.workspace_id = team_memberships.team_id AND r.account_id = team_memberships.account_id AND r.can_edit = 1`;
+    const invitation = yield* Effect.tryPromise(() =>
       db
         .prepare(
-          `
+          `SELECT (${grant}) AS revision FROM team_memberships
+        WHERE invitation_id = ? AND account_id = ? AND EXISTS (${active.sql})`,
+        )
+        .bind(invitationId, actor.accountId, ...active.bindings)
+        .first<{ revision: string | null }>(),
+    );
+    if (!invitation) return yield* jsonError(404, "Invitation not found.");
+    if (invitation.revision && !acknowledged)
+      return yield* jsonError(
+        409,
+        "Review the workspace content warning in Settings before accepting.",
+      );
+
+    // Accepting rotates a retained pending grant. Pin the grant revision so a
+    // delayed acceptance cannot restore access after rollback or removal.
+    const [accepted] = yield* Effect.tryPromise(() =>
+      db.batch([
+        db
+          .prepare(
+            `
         UPDATE team_memberships SET accepted_at = COALESCE(accepted_at, ?1)
         WHERE invitation_id = ?2 AND account_id = ?3
           AND EXISTS (${active.sql})
           AND NOT EXISTS (
             SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = team_memberships.team_id
           )
+          AND (${grant}) IS ?
         RETURNING invitation_id
       `,
-        )
-        .bind(Date.now(), invitationId, actor.accountId, ...active.bindings)
-        .all(),
+          )
+          .bind(
+            Date.now(),
+            invitationId,
+            actor.accountId,
+            ...active.bindings,
+            invitation.revision,
+          ),
+        db
+          .prepare(
+            `INSERT INTO workspace_item_readers (workspace_id, account_id, can_edit)
+          SELECT team_id, account_id, 1 FROM team_memberships
+          WHERE changes() = 1 AND invitation_id = ? AND account_id = ? AND ?
+          ON CONFLICT DO NOTHING`,
+          )
+          .bind(
+            invitationId,
+            actor.accountId,
+            Number(invitation.revision !== null),
+          ),
+      ]),
     );
-    if (!results.length) return yield* jsonError(404, "Invitation not found.");
+    if (!accepted!.results.length)
+      return yield* jsonError(404, "Invitation not found.");
     notify(actor.accountId, itemSourcesChanged);
     return noContent();
   });
@@ -417,7 +483,7 @@ const membershipRoutes = (
       return yield* jsonError(400, "Confirm a workspace and recipient.");
 
     const { workspaceId, actor } = context;
-    const { accountId, email, revision } = body.value;
+    const { accountId, email, revision, confirmSharedContent } = body.value;
     const guard = workspaceAccessGuard(context, "manage");
     // D1 batches are transactions. Each changes() refers to the preceding
     // statement in this batch. Keep the former owner's reader grant by
@@ -437,6 +503,9 @@ const membershipRoutes = (
                WHERE m.team_id = ?1 AND m.account_id = ?5 AND m.accepted_at IS NOT NULL
                  AND a.active = 1 AND i.active = 1 AND i.namespace = 'email' AND i.value = ?7
              )
+             AND (?8 OR NOT EXISTS (SELECT 1 FROM workspace_items WHERE workspace_id = ?1)
+               OR EXISTS (SELECT 1 FROM workspace_item_readers
+                  WHERE workspace_id = ?1 AND account_id = ?5 AND can_edit = 1))
              AND ${guard.sql}
            ON CONFLICT (team_id, account_id) DO UPDATE
            SET accepted_at = coalesce(team_memberships.accepted_at, excluded.accepted_at)`,
@@ -449,6 +518,7 @@ const membershipRoutes = (
             accountId,
             revision,
             email,
+            Number(confirmSharedContent === true),
             ...guard.bindings,
           ),
         db
@@ -459,10 +529,14 @@ const membershipRoutes = (
           .bind(accountId, workspaceId),
         db
           .prepare(
-            `DELETE FROM team_memberships WHERE team_id = ? AND account_id = ?
-           AND changes() = 1`,
+            `UPDATE workspace_item_readers SET can_edit = 1
+             WHERE workspace_id = ? AND account_id = ? AND ? AND changes() = 1`,
           )
-          .bind(workspaceId, accountId),
+          .bind(
+            workspaceId,
+            actor.accountId,
+            Number(confirmSharedContent === true),
+          ),
       ]),
     );
     if (!updated?.results.length)

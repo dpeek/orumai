@@ -158,13 +158,14 @@ const validRepository = `(${textWithin("p.repository_url", repositoryUrlLimit)}
 const validProjectDetails = `(i.title IS p.name AND i.created_at IS p.created_at
   AND typeof(p.created_at) = 'integer' AND p.created_at BETWEEN -${maxDate} AND ${maxDate}
   AND ${textWithin("p.name", taskTitleLimit)}
-  AND trim(p.name) = p.name AND p.name <> '' AND ${validRepository}
+  AND trim(p.name) = p.name AND p.name <> ''
+  AND ((p.repository_url = '' AND p.base_branch = '') OR (${validRepository}
   AND ${textWithin("p.base_branch", baseBranchLimit)}
   AND p.base_branch NOT IN ('','HEAD') AND p.base_branch NOT GLOB '[-./]*'
   AND p.base_branch NOT GLOB '*[./]' AND p.base_branch NOT GLOB '*[ ~^:?*\\[]*'
   AND instr(p.base_branch, '..') = 0 AND instr(p.base_branch, '@{') = 0
   AND instr(p.base_branch, '/.') = 0 AND instr(p.base_branch, '//') = 0
-  AND instr(p.base_branch || '/', '.lock/') = 0
+  AND instr(p.base_branch || '/', '.lock/') = 0))
   AND ${textWithin("p.description", projectDescriptionLimit)})`;
 export const validProject = `(${readableSummary} AND ${validProjectDetails})`;
 export const projectProjectionSource = `FROM task_projects p
@@ -245,11 +246,11 @@ const taskBodyBytes = bodyBytes([
 const taskJoins = `LEFT JOIN tasks t ON p.resource = 'item'
     AND t.account_id = p.account_id AND t.item_id = p.id
   LEFT JOIN task_runs r ON r.account_id = t.account_id AND r.task_id = t.item_id`;
-const taskColumn = `CASE WHEN t.item_id IS NOT NULL AND ${validTaskDetails} THEN json_object(
+const taskColumn = `CASE WHEN t.item_id IS NOT NULL AND ${validTaskDetails} THEN json_patch(json_object(
   'revision', i.revision, 'createdAt', i.created_at, 'description', t.description,
   'status', t.status, 'priority', t.priority, 'dueOn', t.due_on, 'author', t.author,
   'assignee', t.assignee, 'projectId', t.project_id, 'latestRun', json(${latestRunExpression})
-) END AS task`;
+), json_object('authorName', nullif(t.author_name, ''))) END AS task`;
 
 const excludedItem = (kind: "file" | "link" | "task" | "project") => `EXISTS (
   SELECT 1 FROM item_changes c JOIN items i ON i.account_id = c.account_id AND i.id = c.id
@@ -585,7 +586,14 @@ const readPage = async (
         i.kind, i.title, i.updated_at AS updatedAt, i.created_at AS createdAt,
         i.revision, v.definition, ${itemTagIdsColumn},
         ${contactMetadata ? "CASE WHEN c.payloadBytes <= ?4 THEN c.contact END AS contact," : ""}
-        ${projectMetadata ? `p.repository_url AS repositoryUrl, p.base_branch AS baseBranch, p.description,` : ""}
+        ${
+          projectMetadata
+            ? `
+          ${scope ? "CASE WHEN p.id IS NOT NULL AND NOT (SELECT owner FROM granted) THEN '' ELSE p.repository_url END" : "p.repository_url"} AS repositoryUrl,
+          ${scope ? "CASE WHEN p.id IS NOT NULL AND NOT (SELECT owner FROM granted) THEN '' ELSE p.base_branch END" : "p.base_branch"} AS baseBranch,
+          p.description,`
+            : ""
+        }
         ${taskMetadata ? `${taskColumn},` : ""}
         ${
           fileMetadata

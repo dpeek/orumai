@@ -53,6 +53,7 @@ export const workspaceItemReaders = sqliteTable(
     revision: text()
       .notNull()
       .default(sql`(lower(hex(randomblob(16))))`),
+    canEdit: integer("can_edit", { mode: "boolean" }).notNull().default(false),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.accountId] }),

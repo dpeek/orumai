@@ -27,6 +27,8 @@ const columns = {
     CASE WHEN author = 'owner' AND author_account_id IS NOT (
       SELECT owner_id FROM teams WHERE id = workspace_tasks.workspace_id
     ) THEN 'contributor' ELSE author END AS author,
+    CASE WHEN NOT EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = workspace_tasks.workspace_id)
+      THEN (SELECT name FROM people WHERE account_id = workspace_tasks.author_account_id) END AS author_name,
     assignee, project_id`,
   task_projects:
     "id, name, repository_url, base_branch, created_at, description",

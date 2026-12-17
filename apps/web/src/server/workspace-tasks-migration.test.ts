@@ -480,6 +480,7 @@ it("keeps member writes, tags, dependencies and screenshots outside the original
           accountId: memberId,
           email: pilotEmail,
           revision: 0,
+          confirmSharedContent: true,
         },
         owner,
       )
