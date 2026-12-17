@@ -72,7 +72,26 @@ it("exports readiness and stops the project's service when the agent is cancelle
   );
 });
 
+const browser = { engine: "headless-shell", url: "http://localhost:43210/app" };
+const primary = { ...browser, name: "first" };
 it.each([
+  { browsers: [] },
+  { browser, browsers: [primary] },
+  { browsers: [primary, primary] },
+  { browsers: [{ ...browser, name: "Bad name" }] },
+  {
+    browsers: [
+      primary,
+      { ...browser, name: "two", url: "https://example.org" },
+    ],
+  },
+  {
+    browsers: Array.from({ length: 5 }, (_, i) => ({
+      ...browser,
+      name: "b" + i,
+    })),
+  },
+  { env: { ORUMAI_SESSION_BROWSER_MEMBER: "/unexpected" } },
   { env: { PATH: "/unexpected" } },
   { env: { ORUMAI_SESSION_DIR: "/unexpected" } },
   { browser: { engine: "chrome", url: "https://example.com:43210" } },
@@ -103,4 +122,32 @@ it("cleans up when the session never reports readiness", async () => {
     ).rejects.toThrow("did not report valid readiness");
     expect(existsSync(join(directory, "session"))).toBe(false);
   });
+});
+
+it("accepts named browsers and preserves the first as the default", async () => {
+  const browsers = [primary, { ...browser, name: "second" }];
+  const ready = JSON.stringify({ type: "ready", version: 1, browsers });
+  await fixture(
+    `console.log(${JSON.stringify(ready)}); await Bun.stdin.text();`,
+    async (directory) => {
+      await withProjectSession(options(directory), async (session) => {
+        expect(session.browsers).toEqual(browsers);
+        expect(session.browser).toEqual(primary);
+      });
+    },
+  );
+});
+
+it("keeps non-owner fixture logins out of automatic owner previews", async () => {
+  const browsers = [{ ...browser, name: "member", fixtureLogin: true }];
+  const ready = JSON.stringify({ type: "ready", version: 1, browsers });
+  await fixture(
+    `console.log(${JSON.stringify(ready)}); await Bun.stdin.text();`,
+    async (directory) => {
+      await withProjectSession(options(directory), async (session) => {
+        expect(session.browsers).toEqual(browsers);
+        expect(session.browser?.fixtureLogin).toBe(false);
+      });
+    },
+  );
 });

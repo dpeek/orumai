@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { devConfigPath, seededRunnerStage } from "./dev-local.ts";
+import { devFixtureAccounts, seededRunnerStage } from "./dev-fixture-login.ts";
+import { devConfigPath } from "./dev-local.ts";
 
 const directory = process.env.ORUMAI_SESSION_DIR;
 if (!directory) throw new Error("Start this session with oru runner.");
@@ -59,6 +60,12 @@ try {
     if (health?.ok) break;
     await setTimeout(200, undefined, { signal: startup });
   }
+  const browser = {
+    engine: "headless-shell",
+    url: `${url}/app/tasks`,
+    fixtureLogin: true,
+    readySelector: ".task-row",
+  };
   console.log(
     JSON.stringify({
       type: "ready",
@@ -67,12 +74,16 @@ try {
         ORUMAI_SESSION_URL: url,
         ORUMAI_SESSION_ENV_FILE: devConfigPath(stage),
       },
-      browser: {
-        engine: "headless-shell",
-        url: `${url}/app/tasks`,
-        fixtureLogin: true,
-        readySelector: ".task-row",
-      },
+      ...(process.env.ORUMAI_NAMED_BROWSERS === "1"
+        ? {
+            browsers: devFixtureAccounts.map(({ name }) => ({
+              ...browser,
+              name,
+              readySelector:
+                name === "owner" ? browser.readySelector : ".task-list",
+            })),
+          }
+        : { browser }),
     }),
   );
   await Promise.race([server.exited, disconnected.promise]);

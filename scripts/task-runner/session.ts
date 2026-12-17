@@ -24,6 +24,20 @@ const field = Schema.String.check(
   Schema.isMaxLength(4096),
   Schema.isPattern(/^[^\u0000-\u001f\u007f]*$/u),
 );
+const Browser = Schema.Struct({
+  engine: Schema.Literals(["chrome", "headless-shell"]),
+  url: loopbackUrl,
+  webgpu: Schema.optionalKey(Schema.Boolean),
+  readySelector: Schema.optionalKey(field),
+  errorSelector: Schema.optionalKey(field),
+  fixtureLogin: Schema.optionalKey(Schema.Boolean),
+});
+const NamedBrowser = Schema.Struct({
+  ...Browser.fields,
+  name: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,31}$/u)),
+});
+export type SessionBrowser = typeof Browser.Type & { readonly name?: string };
+
 const Ready = Schema.Struct({
   type: Schema.Literal("ready"),
   version: Schema.Literal(1),
@@ -35,18 +49,14 @@ const Ready = Schema.Struct({
       field,
     ),
   ),
-  browser: Schema.optionalKey(
-    Schema.Struct({
-      engine: Schema.Literals(["chrome", "headless-shell"]),
-      url: loopbackUrl,
-      webgpu: Schema.optionalKey(Schema.Boolean),
-      readySelector: Schema.optionalKey(field),
-      errorSelector: Schema.optionalKey(field),
-      fixtureLogin: Schema.optionalKey(Schema.Boolean),
-    }),
+  browser: Schema.optionalKey(Browser),
+  browsers: Schema.optionalKey(
+    Schema.Array(NamedBrowser).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(4),
+    ),
   ),
 });
-export type SessionBrowser = NonNullable<typeof Ready.Type.browser>;
 const reserved = new Set(["ORUMAI_SESSION_DIR", "ORUMAI_SESSION_BROWSER"]);
 
 async function readReady(stdout: ReadableStream<Uint8Array>) {
@@ -71,9 +81,24 @@ async function readReady(stdout: ReadableStream<Uint8Array>) {
     const ready = Schema.decodeUnknownSync(Ready, {
       onExcessProperty: "error",
     })(JSON.parse(line));
-    if (Object.keys(ready.env ?? {}).some((key) => reserved.has(key)))
+    if (
+      Object.keys(ready.env ?? {}).some(
+        (key) => reserved.has(key) || key.startsWith("ORUMAI_SESSION_BROWSER_"),
+      )
+    )
       throw new Error("The session tried to replace a runner-owned value.");
-    return ready;
+    if (!ready.browsers) return ready;
+    const names = new Set(ready.browsers.map(({ name }) => name));
+    if (ready.browser || names.size !== ready.browsers.length)
+      throw new Error(
+        "Use either browser or a list of uniquely named browsers.",
+      );
+    // A preview can only auto-sign in as the owner. Do not offer owner
+    // credentials when a project makes another fixture its default.
+    const first = ready.browsers[0]!;
+    if (first.fixtureLogin && first.name !== "owner")
+      return { ...ready, browser: { ...first, fixtureLogin: false } };
+    return { ...ready, browser: first };
   } finally {
     reader.releaseLock();
   }

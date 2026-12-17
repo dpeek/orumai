@@ -10,6 +10,9 @@ specialised guides.
 - Managed: use the open, signed-in fixture. `oru browser` forwards to
   `"$ORUMAI_BROWSER"`. Start with `oru browser snapshot -i`. Only open URLs on
   the supplied local project origin. Keep the browser open for the runner.
+  If the guide lists named sessions, use `oru browser --session <name> snapshot -i`
+  and repeat the flag for every command in that session. Cookies, storage and
+  element refs belong to that session. Omitting the flag uses the default.
 - Local: start the project's fixture, then run `oru browser open "$APP_URL"`
   with its local URL. If Chrome is missing, `oru browser install` installs a
   test browser once on this machine. The default session is per checkout.

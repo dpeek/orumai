@@ -29,6 +29,77 @@ const ownerState = Effect.gen(function* () {
   return account;
 });
 
+const registerBootstrapAccount = Effect.fnUntraced(function* (
+  database: ReturnType<typeof databaseLayer>,
+  email: AuthSchema.Email,
+  password: Redacted.Redacted<string>,
+  registration:
+    { _tag: "Owner" } | { _tag: "Direct"; accountId: AuthSchema.SubjectId },
+) {
+  const secret = yield* Config.Redacted("AUTH_SECRET");
+  const dependencies = authDependencies(
+    database,
+    secret,
+    BootstrapPasswordPolicy,
+    disabledEmail,
+  );
+  yield* Effect.gen(function* () {
+    const auth = yield* AppAuth;
+    yield* auth.register({
+      email,
+      newPassword: Redacted.value(password),
+      requestId: Password.PasswordCommandId.make(crypto.randomUUID()),
+      registration,
+    });
+  }).pipe(
+    Effect.provide(AppAuth.layer.pipe(Layer.provide(dependencies))),
+    Effect.provideService(Auth.AuthRequest, {
+      invocation: { _tag: "Guest" },
+      credentials: {},
+      credentialCommandSink: () => Effect.void,
+    }),
+  );
+});
+
+// Only called by the local seeded stage. Never reset an existing login.
+export const ensureFixtureAccount = Effect.fnUntraced(function* (
+  db: Parameters<typeof databaseLayer>[0],
+  fixture: { email: string; password: string },
+) {
+  const email = yield* Schema.decodeUnknownEffect(AuthSchema.Email)(
+    fixture.email,
+  );
+  const database = databaseLayer(db);
+  const find = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const [row] = yield* sql<{ id: string; active: number }>`
+      SELECT a.id, a.active FROM oneapp_auth_identifiers i
+      JOIN accounts a ON a.id = i.subject_id
+      WHERE i.namespace = 'email' AND i.value = ${email} AND i.active = 1
+    `;
+    return row;
+  }).pipe(Effect.provide(database));
+  const existing = yield* find;
+  if (existing) {
+    if (existing.active === 1 && existing.id !== ownerId) return;
+    return yield* Effect.fail(
+      new Error("Expected an active regular fixture account."),
+    );
+  }
+  const accountId = AuthSchema.SubjectId.make(crypto.randomUUID());
+  yield* registerBootstrapAccount(
+    database,
+    email,
+    Redacted.make(fixture.password),
+    { _tag: "Direct", accountId },
+  );
+  const created = yield* find;
+  if (created?.id !== accountId || created.active !== 1)
+    return yield* Effect.fail(
+      new Error("Could not provision a regular fixture account."),
+    );
+});
+
 export const ensureOwner = Effect.fnUntraced(function* (
   db: Parameters<typeof databaseLayer>[0],
 ) {
@@ -58,29 +129,7 @@ export const ensureOwner = Effect.fnUntraced(function* (
       ),
     );
   }
-  const secret = yield* Config.Redacted("AUTH_SECRET");
-  const dependencies = authDependencies(
-    database,
-    secret,
-    BootstrapPasswordPolicy,
-    disabledEmail,
-  );
-  yield* Effect.gen(function* () {
-    const auth = yield* AppAuth;
-    yield* auth.register({
-      email,
-      newPassword: Redacted.value(password),
-      requestId: Password.PasswordCommandId.make(crypto.randomUUID()),
-      registration: { _tag: "Owner" },
-    });
-  }).pipe(
-    Effect.provide(AppAuth.layer.pipe(Layer.provide(dependencies))),
-    Effect.provideService(Auth.AuthRequest, {
-      invocation: { _tag: "Guest" },
-      credentials: {},
-      credentialCommandSink: () => Effect.void,
-    }),
-  );
+  yield* registerBootstrapAccount(database, email, password, { _tag: "Owner" });
 
   const owner = yield* readOwner;
   if (owner?.active !== 1 || owner.emails !== 1 || owner.passwords !== 1)

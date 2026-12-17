@@ -23,7 +23,7 @@ import {
 } from "./deployments.ts";
 import { withDevServer } from "./dev.ts";
 import { recordRunEvent } from "./events.ts";
-import { withManagedBrowser } from "./managed-browser.ts";
+import { withManagedBrowsers } from "./managed-browser.ts";
 import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import { projectScriptArgs, projectScripts } from "./project-scripts.ts";
 import { PublishQueue } from "./publish-queue.ts";
@@ -391,7 +391,7 @@ ${
       : "Start local services when needed and follow the repository's instructions for UI verification."
 }
 
-If ORUMAI_BROWSER is set, use the runner's browser and leave it open. In projects with DevTools, run \`bun run oru browser guide\` for shared instructions and \`bun run oru browser snapshot -i\` to inspect the session. Without DevTools, use \`"$ORUMAI_BROWSER" snapshot -i\` directly. Read fixture credentials only inside a helper process and keep them out of commands, logs, and changes.
+If ORUMAI_BROWSER is set, use the runner's browser and leave it open. For additional isolated sessions, use the ORUMAI_SESSION_BROWSER_<NAME> commands listed in the environment. In projects with DevTools, run \`bun run oru browser guide\` for shared instructions and \`bun run oru browser snapshot -i\` to inspect the session. Without DevTools, use \`"$ORUMAI_BROWSER" snapshot -i\` directly. Read fixture credentials only inside a helper process and keep them out of commands, logs, and changes.
 
 Track and stop any processes you start, even if verification fails. Leave pre-existing processes alone.
 
@@ -599,7 +599,7 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
         {
           repo,
           run,
-          env: { ...commandEnv, ...sandboxEnv },
+          env: { ...commandEnv, ...sandboxEnv, ORUMAI_NAMED_BROWSERS: "1" },
           sandbox: (directory) =>
             sandboxCommand(
               sandboxArgsFor(
@@ -621,27 +621,25 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
               sessionSignal,
             );
           }
-          return withManagedBrowser(
+          return withManagedBrowsers(
             {
               source,
               logPath: sessionLog,
-              request: session.browser,
+              requests: session.browsers ?? [session.browser],
               signal: sessionSignal,
             },
-            async (browser, browserSignal) => {
+            async (browsers, browserSignal) => {
               await record("session-ready");
-              const sockets = `permissions.${sandboxProfile}.network.unix_sockets={${JSON.stringify(browser.socket)}="allow"}`;
+              const sockets = browsers.sockets
+                .map((socket) => JSON.stringify(socket) + '="allow"')
+                .join(",");
               await launchAgent(
                 [
-                  ...agentSandbox([sessionDirectory, browser.directory]),
+                  ...agentSandbox([sessionDirectory, ...browsers.directories]),
                   "-c",
-                  sockets,
+                  `permissions.${sandboxProfile}.network.unix_sockets={${sockets}}`,
                 ],
-                {
-                  ...env,
-                  ORUMAI_SESSION_BROWSER: browser.command,
-                  ORUMAI_BROWSER: browser.command,
-                },
+                { ...env, ...browsers.env },
                 browserSignal,
                 session.browser?.fixtureLogin === true &&
                   URL.parse(session.browser.url)?.origin ===

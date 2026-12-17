@@ -68,7 +68,14 @@ async function main(args: string[]) {
   }
   if (tool === "browser" || tool === "desktop") {
     if (!rest.length || (rest.length === 1 && rest[0] === "guide")) {
-      console.log(`Mode  ${tools(process.env)[tool].mode}\n`);
+      const ui = tools(process.env);
+      console.log(`Mode  ${ui[tool].mode}\n`);
+      if (tool === "browser" && ui.browser.sessions)
+        console.log(
+          "Managed sessions (default first)  " +
+            ui.browser.sessions.join(", ") +
+            "\n",
+        );
       console.log(await Bun.file(join(import.meta.dir, tool + ".md")).text());
       return 0;
     }

@@ -9,8 +9,21 @@ function managedBrowser(env: NodeJS.ProcessEnv) {
   return env.ORUMAI_BROWSER ?? env.ORUMAI_SESSION_BROWSER;
 }
 
+function browserSessions(env: NodeJS.ProcessEnv) {
+  const prefix = "ORUMAI_SESSION_BROWSER_";
+  return Object.keys(env)
+    .filter((key) => key.startsWith(prefix) && env[key])
+    .sort(
+      (a, b) =>
+        Number(env[b] === managedBrowser(env)) -
+          Number(env[a] === managedBrowser(env)) || a.localeCompare(b),
+    )
+    .map((key) => key.slice(prefix.length).toLowerCase());
+}
+
 export function tools(env: NodeJS.ProcessEnv) {
   const browser = managedBrowser(env);
+  const sessions = browser ? browserSessions(env) : [];
   const runner =
     browser !== undefined ||
     env.ORUMAI_SESSION_DIR !== undefined ||
@@ -22,6 +35,7 @@ export function tools(env: NodeJS.ProcessEnv) {
       version: dependencies["agent-browser"],
       mode: browser ? "managed" : runner ? "unavailable" : "local",
       guide: "oru browser guide",
+      ...(sessions.length ? { sessions } : {}),
     },
     desktop: {
       package: "agent-desktop",
@@ -41,6 +55,22 @@ export function launchTool(name: Tool, args: string[], env: NodeJS.ProcessEnv) {
         : "The runner did not provide a managed browser. Request a browser in orumai:session.",
     );
   if (tool.mode === "managed") {
+    if (args[0] === "--session") {
+      const session = args[1];
+      const sessions = tool.sessions ?? [];
+      if (!session || !sessions.includes(session))
+        throw new Error(
+          "Unknown managed browser session. Available sessions: " +
+            (sessions.join(", ") || "default only"),
+        );
+      return {
+        cmd: [
+          env["ORUMAI_SESSION_BROWSER_" + session.toUpperCase()]!,
+          ...args.slice(2),
+        ],
+        env,
+      };
+    }
     // Forward even batch input to the existing bridge. Never open a second browser.
     return { cmd: [managedBrowser(env)!, ...args], env };
   }

@@ -96,3 +96,24 @@ process.exitCode = 37;
     }
   },
 );
+
+it("selects a named managed browser without passing session options to the bridge", () => {
+  const env = {
+    ORUMAI_BROWSER: "/owner",
+    ORUMAI_SESSION_BROWSER_MEMBER: "/member",
+    ORUMAI_SESSION_BROWSER_OWNER: "/owner",
+  };
+  expect(tools(env).browser.sessions).toEqual(["owner", "member"]);
+  expect(
+    launchTool("browser", ["--session", "member", "batch", "--bail"], env).cmd,
+  ).toEqual(["/member", "batch", "--bail"]);
+  expect(launchTool("browser", ["snapshot"], env).cmd).toEqual([
+    "/owner",
+    "snapshot",
+  ]);
+  for (const name of ["unknown", "MEMBER", "", "../member"]) {
+    expect(() =>
+      launchTool("browser", ["--session", name, "open"], env),
+    ).toThrow("managed browser session");
+  }
+});

@@ -8,13 +8,16 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { devFixtureEmail, devFixturePassword } from "./dev-fixture-login.ts";
+import {
+  devFixtureEmail,
+  devFixturePassword,
+  seededRunnerStage,
+} from "./dev-fixture-login.ts";
 
 export const localDirectory = join(import.meta.dir, "..", ".alchemy");
 export const defaultDevStage = "dev";
 export const snapshotDevStage = "prod_snapshot";
 export const seededDevStage = "dev_seeded";
-export const seededRunnerStage = "runner_seeded";
 export const StageName = Schema.String.check(
   Schema.isPattern(/^[a-zA-Z0-9_-]+$/u),
 );

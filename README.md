@@ -1173,9 +1173,34 @@ Add an optional `orumai:session` script to the project’s published base branch
 
 The runner passes `ORUMAI_SESSION_*` exports to the agent and keeps the script’s stderr in `session.log`. Put temporary credentials in a local file and export its path. Leave `browser` out for sessions without a browser. A browser request can also include CSS `readySelector` and `errorSelector` checks. Sessions may bind their own loopback port and should keep their processes in the runner’s process group. The runner closes stdin and stops the group when the task ends, including on startup failure or cancellation.
 
+When the runner sets `ORUMAI_NAMED_BROWSERS=1`, a project can return `browsers` in place of `browser`. Use one to four requests with unique names matching `[a-z][a-z0-9_]{0,31}`. The first is the default. Keep the single `browser` response for older runners and previews.
+
+```json
+{
+  "type": "ready",
+  "version": 1,
+  "env": { "ORUMAI_SESSION_URL": "http://127.0.0.1:43210" },
+  "browsers": [
+    { "name": "owner", "engine": "headless-shell", "url": "http://127.0.0.1:43210" },
+    { "name": "member", "engine": "headless-shell", "url": "http://127.0.0.1:43210" }
+  ]
+}
+```
+
 The runner starts a separate Agent Browser session on the host for each browser request. The agent uses `"$ORUMAI_BROWSER"` through a private command socket for page inspection, interactions, and screenshots. The runner closes the browser. Use `skills list` and `skills get core` to read the command guide.
 
-Orumai requests Chrome Headless Shell and exports its local sign-in fixture as `ORUMAI_SESSION_ENV_FILE`. Pigment requests full Chrome with WebGPU and checks that the editor canvas renders. Set `ORUMAI_CHROME` on the runner host to choose a full Chrome executable.
+Orumai's runner stage provisions three separate logins. The owner is the default. The member and outsider start as regular users with private workspaces and no memberships. Invite the member during the test. Use the outsider to check that unrelated accounts cannot see shared data. The runner signs each browser in using Orumai's local `fixtureLogin` settings. Credentials stay out of the readiness message. The existing `ORUMAI_SESSION_ENV_FILE` contains the owner's local sign-in settings.
+
+```sh
+oru browser guide
+oru browser snapshot -i
+oru browser --session member snapshot -i
+oru browser --session outsider snapshot -i
+```
+
+Each session also has a command such as `"$ORUMAI_SESSION_BROWSER_MEMBER"`. Cookies, storage and element refs are isolated. All browsers share the same application server and close together on completion, cancellation or startup failure.
+
+Orumai requests Chrome Headless Shell. Pigment requests full Chrome with WebGPU and checks that the editor canvas renders. Set `ORUMAI_CHROME` on the runner host to choose a full Chrome executable.
 
 Run logs live under `$XDG_STATE_HOME/orumai-task-runner` or `~/.local/state/orumai-task-runner`. `run.jsonl` records the push SHA and deployment result. `deploy.log` records the release build and Alchemy output. The runner completes the task through MCP after Alchemy succeeds and the public health endpoint serves the expected SHA and Worker version, provided the task still has the claimed revision. Pending releases survive restarts. If the runner was interrupted during an Alchemy apply, it reports the live SHA when available and leaves the task open for investigation. Use `--deploy-main` to reconcile and retry the latest main commit with the runner stopped. Failed implementation runs retain their checkout. To retry implementation, review the log and move the task back to **Not started**.
 

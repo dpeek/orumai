@@ -20,7 +20,14 @@ import type {
 import { mailDomains } from "./apps/web/src/mail-settings-contract.ts";
 import { acceptInvitationPage } from "./apps/web/src/account-invitation-contract.ts";
 import { connectionPages } from "./apps/web/src/connection-routes.ts";
-import { provisionOwner } from "./apps/web/src/server/provision-owner.ts";
+import {
+  devFixtureAccounts,
+  seededRunnerStage,
+} from "./scripts/dev-fixture-login.ts";
+import {
+  ensureFixtureAccount,
+  provisionOwner,
+} from "./apps/web/src/server/provision-owner.ts";
 
 const Database = Cloudflare.D1.Database("Database", {
   migrations: "./apps/web/drizzle",
@@ -119,6 +126,7 @@ const seedDevWorkspace = Alchemy.Action(
     const database = yield* Cloudflare.D1.QueryDatabase(Database);
     return Effect.fn(function* (input: {
       ownerReady: boolean;
+      runnerAccounts: boolean;
       directory: string;
       databaseId: string;
       inboxBucket: string;
@@ -132,6 +140,11 @@ const seedDevWorkspace = Alchemy.Action(
           ),
         );
       const db = yield* database.raw;
+      if (input.runnerAccounts) {
+        for (const account of devFixtureAccounts)
+          if (account.name !== "owner")
+            yield* ensureFixtureAccount(db, account);
+      }
       yield* Effect.tryPromise(async () => {
         const { seedLocalWorkspace } = await import("./scripts/dev-seed.ts");
         await seedLocalWorkspace(input.directory, db, {
@@ -148,7 +161,8 @@ const seedDevWorkspace = Alchemy.Action(
 const webProps = (ownerReady: Output.Output<boolean>) =>
   Effect.gen(function* () {
     const { dev, dotAlchemy } = yield* Alchemy.AlchemyContext;
-    const production = (yield* Alchemy.Stage) === "production" && !dev;
+    const stage = yield* Alchemy.Stage;
+    const production = stage === "production" && !dev;
     const devOrigin = dev
       ? yield* Config.option(Config.String("ONEAPP_DEV_ORIGIN"))
       : Option.none();
@@ -170,6 +184,7 @@ const webProps = (ownerReady: Output.Output<boolean>) =>
     const seed = seeded
       ? yield* seedDevWorkspace({
           ownerReady,
+          runnerAccounts: stage === seededRunnerStage,
           directory: join(dotAlchemy, "local"),
           databaseId: (yield* Database).databaseId,
           inboxBucket: (yield* InboxMessages).bucketName,

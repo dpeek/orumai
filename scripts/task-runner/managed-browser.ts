@@ -4,7 +4,7 @@ import { mkdtemp, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { toolExecutable } from "../../packages/devtools/src/executable.ts";
-import { devFixtureEmail, devFixturePassword } from "../dev-fixture-login.ts";
+import { devFixtureLogin } from "../dev-fixture-login.ts";
 import { bunExecutable, stopUnixProcessGroup } from "./processes.ts";
 import type { SessionBrowser } from "./session.ts";
 import { resolveBrowser } from "./settings.ts";
@@ -149,6 +149,54 @@ function fullChrome() {
   return resolve(browser);
 }
 
+type BrowserBridge = { command: string; socket: string; directory: string };
+
+// Nest the lifetimes so cancellation, a failed preflight, or a dead daemon
+// unwinds every browser already opened for this task.
+export function withManagedBrowsers<T>(
+  options: {
+    source: string;
+    logPath: string;
+    requests: readonly SessionBrowser[];
+    signal: AbortSignal;
+  },
+  use: (
+    browsers: {
+      env: Record<string, string>;
+      directories: string[];
+      sockets: string[];
+    },
+    signal: AbortSignal,
+  ) => Promise<T>,
+  launch = withManagedBrowser,
+) {
+  const { source, logPath, requests } = options;
+  const env: Record<string, string> = {};
+  const directories: string[] = [];
+  const sockets: string[] = [];
+  const start = (index: number, signal: AbortSignal): Promise<T> => {
+    signal.throwIfAborted();
+    const request = requests[index];
+    if (!request) return use({ env, directories, sockets }, signal);
+    return launch(
+      { source, logPath, request, signal },
+      async (bridge, active) => {
+        if (index === 0) {
+          env.ORUMAI_SESSION_BROWSER = bridge.command;
+          env.ORUMAI_BROWSER = bridge.command;
+        }
+        if (request.name)
+          env["ORUMAI_SESSION_BROWSER_" + request.name.toUpperCase()] =
+            bridge.command;
+        directories.push(bridge.directory);
+        sockets.push(bridge.socket);
+        return start(index + 1, active);
+      },
+    );
+  };
+  return start(0, options.signal);
+}
+
 export async function withManagedBrowser<T>(
   options: {
     source: string;
@@ -156,10 +204,7 @@ export async function withManagedBrowser<T>(
     request: SessionBrowser;
     signal: AbortSignal;
   },
-  use: (
-    browser: { command: string; socket: string; directory: string },
-    signal: AbortSignal,
-  ) => Promise<T>,
+  use: (browser: BrowserBridge, signal: AbortSignal) => Promise<T>,
 ) {
   const { source, logPath, request, signal } = options;
   const executablePath =
@@ -269,21 +314,20 @@ export async function withManagedBrowser<T>(
         await log.close();
       }
       if (result.code !== 0)
-        throw new Error(`Agent Browser preflight failed. See ${logPath}.`);
+        throw new Error(
+          `Agent Browser preflight failed for ${request.name ?? "default"}. See ${logPath}.`,
+        );
       return result.stdout;
     };
     await preflight(["open", url.href], true);
     pid = await readPid();
     await verifyDaemon();
     if (request.fixtureLogin) {
-      await preflight(["wait", 'input[type="password"]']);
+      const login = devFixtureLogin(request.name);
+      await preflight(["wait", login.waitFor]);
       const result = await call(
         ["batch", "--bail"],
-        JSON.stringify([
-          ["fill", 'input[type="email"]', devFixtureEmail],
-          ["fill", 'input[type="password"]', devFixturePassword],
-          ["click", 'button[type="submit"]'],
-        ]),
+        JSON.stringify(login.commands),
       );
       if (result.code !== 0)
         throw new Error("Could not sign in to the seeded dev workspace.");
