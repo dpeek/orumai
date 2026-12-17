@@ -188,7 +188,7 @@ const Find = Command.define("FindWorkspaceItemRelationships", {
         query,
         tagIds: [],
         workspaceIds: [item.workspaceId],
-        type: kind === "tag" ? "tags" : "tasks",
+        type: kind === "tag" ? "tag-choices" : "tasks",
         sort: "title",
       });
       const response = await fetch(`${searchApi}?${params}`, {

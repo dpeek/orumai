@@ -58,8 +58,8 @@ Changing a key or search value affects stored records, URLs and saved queries.
 | Field | Decision |
 | --- | --- |
 | `label`, `plural` | Supply both forms for detail, Search and Related. |
-| `search` | Use a unique public search type. Reserve `all`, `items` and `mail`. |
-| `searchChoice`, `browse` | Show the type in the picker and allow an empty search independently. Tags and views remain readable in saved searches even though the picker omits them. |
+| `search` | Use a unique search type. Reserve `all`, `items`, `mail` and `tag-choices`. |
+| `searchChoice`, `browse` | Use `searchChoice` to include the kind in Search results and the type picker. Use `browse` to allow an empty search. The tag picker uses `tag-choices` to read tags. |
 | `taggable` | Enable tag membership only when both write paths support it. |
 | `editor` | Use `fetch` for an editor that can load directly from an authorized initial workspace, `indexed` when it needs a local row, or `none` for a separate destination. |
 | `publication` | Use `item` for title and timestamp changes, `revision` when a detail edit can leave both unchanged, or `view` for the existing saved-view definition lifecycle. |

@@ -43,20 +43,29 @@ const input = {
   signal: new AbortController().signal,
 };
 
-it("includes views in mixed results and lets Views browse without a query", () => {
+it("excludes tags and views before ranking local search results", () => {
   const doc = item("Draft plan", 1, "file");
   const view = item("Draft plans", 2, "view");
-  const data = index(doc, view);
+  const tag = item("Draft", 3, "tag");
+  const data = index(doc, view, tag);
   const empty = { query: "", tagIds: [] };
   const match = { ...empty, query: "draft" };
   for (const type of ["items", "all"] as const)
     expect(
       searchItemIndex(data, { ...match, type }).map((row) => row.id),
-    ).toEqual([view.id, doc.id]);
+    ).toEqual([doc.id]);
   expect(searchItemIndex(data, { ...empty, type: "all" })).toEqual([]);
+  for (const type of ["tags", "views"] as const) {
+    expect(searchItemIndex(data, { ...empty, type })).toEqual([]);
+    expect(searchItemIndex(data, { ...match, type })).toEqual([]);
+  }
   expect(
-    searchItemIndex(data, { ...empty, type: "views" }).map((row) => row.id),
-  ).toEqual([view.id]);
+    searchItemIndex(data, {
+      ...match,
+      type: "all",
+      types: ["tags", "views", "files"],
+    }).map(({ id }) => id),
+  ).toEqual([doc.id]);
   expect(
     searchItemIndex(data, { ...match, type: "files" }).map((row) => row.id),
   ).toEqual([doc.id]);
@@ -301,7 +310,7 @@ it("matches only direct neighbors and applies the relationship before the search
   ).toEqual([]);
 });
 
-it("browses tags and saved links, keeping membership independent of explicit links", () => {
+it("browses saved links and keeps tag membership independent of explicit links", () => {
   const tag = item("Reference", 1, "tag");
   const link = item("https://example.org/reference", 3, "link");
   const doc = { ...item("Plan", 2, "file"), tagIds: [tag.id] };
@@ -311,16 +320,13 @@ it("browses tags and saved links, keeping membership independent of explicit lin
   };
   const query = { query: "", tagIds: [] };
   expect(
-    searchItemIndex(data, { ...query, type: "tags" }).map((row) => row.id),
-  ).toEqual([tag.id]);
-  expect(
     searchItemIndex(data, { ...query, type: "links" }).map((row) => row.id),
   ).toEqual([link.id]);
   expect(
     searchItemIndex(data, { ...query, type: "all", query: "reference" }).map(
       (row) => row.id,
     ),
-  ).toEqual([link.id, tag.id]);
+  ).toEqual([link.id]);
   expect(
     queryItemIndex(data, { tagIds: [tag.id] }).map((row) => row.id),
   ).toEqual([doc.id]);

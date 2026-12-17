@@ -64,6 +64,7 @@ import {
   searchKinds,
   SearchFilters,
   SearchFilterType,
+  SearchRequest,
   searchLimit,
   searchQueryLimit,
   SearchResponse,
@@ -455,7 +456,7 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
   args: {
     request: Schema.String,
     accountId: Schema.String,
-    filters: SearchFilters,
+    filters: SearchRequest,
     fallbacks: Schema.optionalKey(Schema.Array(SearchFallback)),
     local: Schema.optionalKey(WorkspaceChoices),
     allChoices: Schema.optionalKey(Schema.Boolean),
@@ -593,7 +594,7 @@ export const queryFilters = (model: Model): SearchFilters =>
 
 const queryFor = (
   model: Model,
-  filters = queryFilters(model),
+  filters: SearchRequest = queryFilters(model),
   mailAvailable = model.mailAvailable,
 ) => {
   if (filters.workspaceIds === undefined || !model.sources) return null;
@@ -899,9 +900,13 @@ const requestChoices = (
   const initialId = initialWorkspaceId(model);
   const workspaceIds =
     model.filters.workspaceIds ?? (facet && initialId ? [initialId] : []);
-  const filters: SearchFilters = {
+  const filters: SearchRequest = {
     type:
-      picker === "tag" ? "tags" : picker === "project" ? "projects" : "items",
+      picker === "tag"
+        ? "tag-choices"
+        : picker === "project"
+          ? "projects"
+          : "items",
     workspaceIds,
     query,
     tagIds: [],

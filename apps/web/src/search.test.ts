@@ -949,9 +949,7 @@ it("keeps the type picker separate from the query and closes it on selection or 
 });
 
 it.each([
-  ["tags", "tag"],
   ["links", "link"],
-  ["views", "view"],
   ["projects", "project"],
 ] as const)(
   "loads a blank %s search remotely and then uses the item index",
@@ -963,7 +961,7 @@ it.each([
     });
     const saved = { ...taskFixture(`Backlog ${kind}`), kind };
     expect(Search.definition(cold.model).query.type).toBe(type);
-    if (kind === "tag" || kind === "link")
+    if (kind === "link")
       expect(itemLink(saved, inertHtml).href).toBe(`/app/${type}/${saved.id}`);
     const loaded = Search.update(
       cold.model,
@@ -1283,7 +1281,7 @@ it.each([
 );
 
 it.each([false, true])(
-  "orders tied All results by item kind, then mail (warm %s)",
+  "orders tied All results after excluding tags and views (warm %s)",
   (warm) => {
     const owner = Search.init("owner");
     const tag = { ...taskFixture("Backlog"), kind: "tag" } as const;
@@ -1308,7 +1306,7 @@ it.each([false, true])(
     expect(http.commands?.[0]?.args).toMatchObject({
       filters: { type: warm ? "mail" : "all" },
     });
-    const expected = [doc, link, project, tag, task, view].map(
+    const resultRows = [doc, link, project, tag, task, view].map(
       ({ id, title, kind }) => ({
         id,
         title,
@@ -1319,12 +1317,15 @@ it.each([false, true])(
     const loaded = Search.Message.Loaded({
       request,
       response: {
-        results: [...(warm ? [] : expected), mailResult],
+        results: [...(warm ? [] : resultRows), mailResult],
         mailIncomplete: true,
       },
     });
     const complete = Search.update(http.model, loaded).model;
-    expect(Search.resultsFor(complete)).toEqual([...expected, mailResult]);
+    expect(Search.resultsFor(complete)).toEqual([
+      ...resultRows.filter(({ kind }) => kind !== "tag" && kind !== "view"),
+      mailResult,
+    ]);
     expect(complete.serverResponse?.mailIncomplete).toBe(true);
     for (const switched of [
       Search.init(),

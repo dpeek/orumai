@@ -39,7 +39,11 @@ vi.mock("../items-contract.ts", async (importOriginal) => {
     itemKinds,
     itemCatalog: {
       ...items.itemCatalog,
-      synthetic: { ...items.itemCatalog.tag, search: "synthetic" },
+      synthetic: {
+        ...items.itemCatalog.tag,
+        search: "synthetic",
+        searchChoice: true,
+      },
     },
     ItemSummary: Schema.Struct({
       ...items.ItemSummary.fields,
@@ -185,17 +189,19 @@ it("negotiates catalog reads while keeping additional kinds and both ends of the
   const scoped = `workspace=${initial.workspaceId}`;
   const savedQuery = "q=Fixture&type=all";
   const old = await search(`${savedQuery}&workspace=all`);
-  expect(old.results.map(({ id }) => id).sort()).toEqual([tag, duplicate]);
-  expect(old.groups).toEqual(
+  expect(old).toMatchObject({ results: [], groups: [], total: 0 });
+  const tags = await search("q=Fixture&type=tag-choices&workspace=all");
+  expect(tags.results.map(({ id }) => id).sort()).toEqual([tag, duplicate]);
+  expect(tags.groups).toEqual(
     expect.arrayContaining([
       { workspaceId: initial.workspaceId, count: 1 },
       { workspaceId: shared, count: 1 },
     ]),
   );
   expect((await search(`${savedQuery}&${scoped}`, true)).groups).toEqual([
-    { workspaceId: initial.workspaceId, count: itemPageRecords + 4 },
+    { workspaceId: initial.workspaceId, count: itemPageRecords + 3 },
   ]);
-  expect((await search(savedQuery)).results.map(({ id }) => id)).toEqual([tag]);
+  expect((await search(savedQuery)).results).toEqual([]);
   const staleOffer = await request(`${itemChangesApi}?after=0`, {
     headers: {
       ...headers,
@@ -225,7 +231,7 @@ it("negotiates catalog reads while keeping additional kinds and both ends of the
         true,
       )
     ).results,
-  ).toMatchObject([{ id: tag }]);
+  ).toEqual([]);
 
   expect(
     (await read(workspaceItemApi(initial.workspaceId, newer))).status,

@@ -223,11 +223,8 @@ it("searches scoped titles and the newest matching message per owned conversatio
       .status,
   ).toBe(400);
   expect(ids(await search(`type=items&linkFrom=${pilotTask}`))).toEqual([]);
-  const tags = ids(await search("type=tags"));
-  expect(tags.toSorted()).toEqual([red, blue].sort());
-  expect(ids(await search("type=tags", pilot))).toEqual([]);
+  expect(ids(await search("type=tags"))).toEqual([]);
   expect(ids(await search("type=items"))).toEqual([
-    ...tags,
     doc,
     completed,
     filename,
@@ -238,12 +235,10 @@ it("searches scoped titles and the newest matching message per owned conversatio
     mailIncomplete: false,
   });
   expect(ids(await search(`type=items&${excludeFiles}`))).toEqual([
-    ...tags,
     completed,
     canceled,
   ]);
   expect(ids(await search(`type=items&${excludeTasks}`))).toEqual([
-    ...tags,
     doc,
     filename,
   ]);
@@ -345,9 +340,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
     const params = new URLSearchParams({ type, q: query });
     if (filters.relatedTo) params.set("relatedTo", filters.relatedTo);
     const remote = await search(params.toString());
-    expect(ids(remote).toSorted()).toEqual(
-      type === "all" ? [red, saved].sort() : type === "links" ? [saved] : [red],
-    );
+    expect(ids(remote)).toEqual(type === "tags" ? [] : [saved]);
     expect(remote.results).toEqual(
       searchItemIndex(tagLinkIndex, { ...filters, tagIds: [] }),
     );
@@ -504,8 +497,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
     }
   }
 
-  // Saved view names are searchable and linkable in both directions. A
-  // deleted view remains undoable but must disappear from both projections.
+  // Saved views can still be linked and restored through their own workflows.
   const id = crypto.randomUUID();
   const receipt = crypto.randomUUID();
   const write = (input: Parameters<typeof writeTaskView>[2], now: number) =>
@@ -518,10 +510,13 @@ it("searches scoped titles and the newest matching message per owned conversatio
     "type=views",
     "q=roadmap",
     "q=roadmap&type=items",
-    `type=items&linkFrom=${completed}&q=roadmap`,
+    "q=roadmap&itemType=views&itemType=tags",
+    "workspace=all&q=roadmap",
   ])
-    expect((await search(params)).results).toEqual(visible);
-  expect((await search("type=views", pilot)).results).toEqual([]);
+    expect((await search(params)).results).toEqual([]);
+  expect(
+    (await search(`type=items&linkFrom=${completed}&q=roadmap`)).results,
+  ).toEqual(visible);
   expect((await search(`type=items&linkFrom=${id}`, pilot)).results).toEqual(
     [],
   );
@@ -529,12 +524,10 @@ it("searches scoped titles and the newest matching message per owned conversatio
   const snapshot = await itemIndex(env.DB, "owner");
   expect(
     searchItemIndex(snapshot, { type: "views", query: "", tagIds: [] }),
-  ).toEqual(visible);
+  ).toEqual([]);
   await setItemRelation(env.DB, "owner", id, completed, true);
   expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
-  expect((await search(`relatedTo=${completed}&type=views`)).results).toEqual(
-    visible,
-  );
+  expect((await search(`relatedTo=${completed}`)).results).toEqual([]);
   expect(
     (await search(`type=items&linkFrom=${completed}&q=roadmap`)).results,
   ).toEqual([]);
@@ -554,9 +547,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
     }),
   ).toEqual([]);
   await write({ _tag: "Restore", id, receipt }, 602);
-  expect((await search("type=views")).results).toEqual([
-    { ...result, timestamp: 602 },
-  ]);
+  expect((await search("type=views")).results).toEqual([]);
   expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
 });
 

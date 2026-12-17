@@ -8,6 +8,7 @@ import {
 import {
   itemCatalog,
   itemKinds,
+  type ItemKind,
   ItemId,
   ItemSummary,
   Tag,
@@ -78,6 +79,12 @@ export const SearchFilters = Schema.Struct({
 });
 export type SearchFilters = typeof SearchFilters.Type;
 
+export const SearchRequest = Schema.Struct({
+  ...SearchFilters.fields,
+  type: Schema.Literals([...SearchType.literals, "tag-choices"]),
+});
+export type SearchRequest = typeof SearchRequest.Type;
+
 // The local replica and the server fallback accept the same sources.
 export const selectedSearchTypes = ({
   type,
@@ -86,14 +93,20 @@ export const selectedSearchTypes = ({
   types ?? (type === "all" || type === "items" ? [] : [type]);
 
 export const searchKinds = (
-  type: SearchFilters["type"],
+  type: SearchRequest["type"],
   selection?: SearchFilters["types"],
-) =>
-  itemKinds.filter((kind) =>
-    selection
-      ? selection.includes(itemCatalog[kind].search)
-      : type === "all" || type === "items" || itemCatalog[kind].search === type,
-  );
+): ItemKind[] => {
+  if (type === "tag-choices") return ["tag"];
+  return itemKinds.filter((kind) => {
+    const { search, searchChoice } = itemCatalog[kind];
+    return (
+      searchChoice &&
+      (selection
+        ? selection.includes(search)
+        : type === "all" || type === "items" || search === type)
+    );
+  });
+};
 
 export const searchIncludesMail = ({
   type,
@@ -105,7 +118,7 @@ export const searchIncludesMail = ({
   relatedTo,
   tagIds,
   ready,
-}: SearchFilters) =>
+}: SearchRequest) =>
   type !== "items" &&
   (types ? types.includes("mail") : type === "all" || type === "mail") &&
   (!workspaceIds?.length || type === "mail") &&
@@ -127,7 +140,7 @@ export const requested = ({
   workspaceProjects,
   workspaceRelated,
   ready,
-}: SearchFilters) =>
+}: SearchRequest) =>
   Boolean(
     query.trim() ||
     tagIds.length ||
@@ -138,6 +151,7 @@ export const requested = ({
     workspaceRelated ||
     ready ||
     type === "items" ||
+    type === "tag-choices" ||
     types?.some((type) => type !== "mail") ||
     itemKinds.some(
       (kind) => itemCatalog[kind].browse && itemCatalog[kind].search === type,
@@ -255,7 +269,7 @@ export const compareSearchResults =
     );
   };
 
-export const workspaceSearchParams = (filters: SearchFilters, offset = 0) => {
+export const workspaceSearchParams = (filters: SearchRequest, offset = 0) => {
   const params = new URLSearchParams({ q: filters.query, type: filters.type });
   for (const type of filters.types ?? []) params.append("itemType", type);
   if (filters.sort) params.set("sort", filters.sort);

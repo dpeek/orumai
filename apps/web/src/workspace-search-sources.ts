@@ -18,7 +18,8 @@ import {
   searchApi,
   searchIncludesMail,
   searchLimit,
-  SearchFilters,
+  type SearchFilters,
+  SearchRequest,
   type SearchResponse,
   type SearchResult,
   type SearchWorkspace,
@@ -27,7 +28,7 @@ import {
 
 export const SearchFallback = Schema.Struct({
   workspaceId: Schema.NullOr(Schema.String),
-  filters: SearchFilters,
+  filters: SearchRequest,
   source: Schema.optionalKey(ItemSource),
 });
 
@@ -53,7 +54,7 @@ export const workspaceQuery = (
   catalog: readonly SearchWorkspace[],
   sources: readonly ItemSource[],
   sync: Readonly<Record<string, WorkspaceItemSync>>,
-  filters: SearchFilters,
+  filters: SearchRequest,
   mailAvailable: boolean,
   activeWorkspaceIds: readonly string[] | null = null,
 ) => {

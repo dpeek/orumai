@@ -12,6 +12,7 @@ import {
 } from "../item-sync-contract.ts";
 import {
   itemCatalog,
+  itemKinds,
   ItemId,
   type ItemKind,
   ItemSummary,
@@ -25,9 +26,10 @@ import {
   searchExcludeTasksParam,
   searchIncludesMail,
   searchLinkKindParam,
-  SearchFilters,
+  type SearchFilters,
   searchLimit,
   searchKinds,
+  SearchRequest,
   searchWords,
   type SearchResponse,
   type SearchWorkspace,
@@ -151,7 +153,7 @@ const searchMail = async (
 const search = async (
   db: D1Database,
   account: string,
-  filters: SearchFilters,
+  filters: SearchRequest,
   {
     excludeFiles,
     excludeTasks,
@@ -175,7 +177,7 @@ const search = async (
     source === null ? null : { id: source, linked: relatedTo !== undefined };
   const mixedItems = type === "all" || type === "items";
   const allowed = readableItemKinds(format);
-  const kinds = searchKinds(type, filters.types).filter(
+  const kinds = (linkFrom ? itemKinds : searchKinds(type, filters.types)).filter(
     (kind) =>
       allowed.includes(kind) &&
       (!linkFrom || kind !== "contact") &&
@@ -209,7 +211,7 @@ type SearchOptions = Parameters<typeof search>[3];
 const aggregateSearch = async (
   db: D1Database,
   actor: WorkspaceActor,
-  filters: SearchFilters,
+  filters: SearchRequest,
   options: SearchOptions,
   offset: number,
   access: ReturnType<typeof parseItemCursor> | undefined,
@@ -244,7 +246,7 @@ const aggregateSearch = async (
     words.length > 0 &&
     searchIncludesMail(filters);
   const kinds = requested(filters)
-    ? searchKinds(type, filters.types).filter(
+    ? (options.linkFrom ? itemKinds : searchKinds(type, filters.types)).filter(
         (kind) =>
           allowed.includes(kind) &&
           (!options.linkKind || options.linkKind === kind) &&
@@ -542,8 +544,10 @@ export const searchResponse = async (
         (!access ||
           workspaces.length !== 1 ||
           workspaces[0] !== access.workspaceId)) ||
-      !Schema.is(SearchFilters)(filters) ||
-      (!["all", "items", "mail"].includes(filters.type) &&
+      !Schema.is(SearchRequest)(filters) ||
+      (filters.type === "tag-choices" &&
+        (!aggregate || !allowed.includes("tag"))) ||
+      (!["all", "items", "mail", "tag-choices"].includes(filters.type) &&
         !allowed.some((kind) => itemCatalog[kind].search === filters.type)) ||
       (filters.types &&
         ((filters.type !== "all" && filters.type !== "items") ||

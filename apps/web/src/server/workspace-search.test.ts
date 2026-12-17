@@ -21,6 +21,7 @@ import {
 import {
   SearchResponse,
   type SearchFilters,
+  type SearchRequest,
   type SearchWorkspace,
   searchApi,
   searchLimit,
@@ -180,7 +181,7 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     tagIds: [],
     query: "tied",
   };
-  const fetchPage = async (filters = base, offset = 0) => {
+  const fetchPage = async (filters: SearchRequest = base, offset = 0) => {
     const response = await call(
       `${searchApi}?${workspaceSearchParams(filters, offset)}`,
       undefined,
@@ -219,7 +220,7 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     53,
   );
   for (const [type, key] of [
-    ["tags", tag],
+    ["tag-choices", tag],
     ["projects", project],
   ] as const) {
     const page = await fetchPage({
@@ -234,6 +235,25 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
         .map((workspaceId) => ({ id: key, workspaceId, title: "Launch" })),
     );
   }
+  const launch = {
+    ...base,
+    type: "all",
+    query: "Launch",
+    workspaceIds: [initial.id, extra.id],
+  } as const;
+  const matches = await fetchPage(launch);
+  expect(matches).toMatchObject({ total: 2, nextOffset: null });
+  expect(matches.results.map(({ kind }) => kind)).toEqual([
+    "project",
+    "project",
+  ]);
+  expect(matches.results).toEqual(
+    searchWorkspaceIndexes(workspaces, data, launch)?.results,
+  );
+  expect(await fetchPage({ ...launch, type: "tags" })).toMatchObject({
+    total: 0,
+    results: [],
+  });
   expect(
     (await fetchPage({ ...base, workspaceIds: [initial.id, extra.id] })).total,
   ).toBe(107);
@@ -321,7 +341,7 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     broken,
   ]);
   expect(
-    await fetchPage({ ...base, type: "tags", query: "missing item" }),
+    await fetchPage({ ...base, type: "tag-choices", query: "missing item" }),
   ).toMatchObject({
     indexIncomplete: true,
     results: [],

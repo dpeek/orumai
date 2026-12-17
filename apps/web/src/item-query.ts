@@ -25,6 +25,7 @@ import {
   searchLinkKindParam,
   searchLimit,
   searchKinds,
+  type SearchRequest,
   SearchResponse,
   searchWords,
   sqliteLower,
@@ -214,7 +215,7 @@ const hasCoverageGap = (index: ItemIndex, kind: ItemKind) => {
 export const searchWorkspaceIndex = (
   workspace: SearchWorkspace,
   index: ItemIndex | undefined,
-  filters: SearchFilters,
+  filters: SearchRequest,
 ): ItemSearchResult[] | null => {
   const { workspaceIds, workspaceRelated, relatedTo, ready, tagIds } = filters;
   const workspaceTags = filters.workspaceTags ?? [];

@@ -40,37 +40,46 @@ it("keeps restricted and unknown kinds out of ordinary item reads", () => {
   for (const kind of ["mail", "mail-conversation", "unregistered"])
     expect(Schema.is(ItemSummary)({ ...items[0], kind })).toBe(false);
   expect(searchKinds("mail")).toEqual([]);
-  expect(searchKinds("items")).toEqual(itemKinds);
-  expect(searchKinds("all")).toEqual(itemKinds);
+  const searchable = ["contact", "file", "link", "project", "task"];
+  expect(searchKinds("items")).toEqual(searchable);
+  expect(searchKinds("all")).toEqual(searchable);
 });
 
 it.each(items)(
-  "resolves $kind in saved searches, local results and detail selection",
+  "resolves $kind in saved search definitions, local results and detail selection",
   (item) => {
     const { kind, id } = item;
-    const { search, browse, editor, coverage } = itemCatalog[kind];
+    const { search, searchChoice, browse, editor, coverage } = itemCatalog[kind];
     const filters = { query: "plan", tagIds: [], type: search };
     expect(Schema.is(ItemSummary)(item)).toBe(true);
     expect(Schema.is(EmbeddedDetail)({ kind, id })).toBe(editor !== "none");
     expect(["all", "items", "mail"]).not.toContain(search);
-    expect(searchKinds(search)).toEqual([kind]);
+    expect(searchKinds(search)).toEqual(searchChoice ? [kind] : []);
     expect(requested({ ...filters, query: "" })).toBe(browse);
     expect(Schema.is(SavedViewDefinition)(searchView(filters))).toBe(true);
-    expect(searchWorkspaceIndex(workspace, index, filters)).toMatchObject([
-      { id, kind, workspaceId: workspace.id },
-    ]);
+    expect(searchWorkspaceIndex(workspace, index, filters)).toEqual(
+      searchChoice
+        ? [expect.objectContaining({ id, kind, workspaceId: workspace.id })]
+        : [],
+    );
     if (coverage) {
       const incomplete = {
         ...index,
         [coverage]: coverage.endsWith("Version") ? null : false,
       };
-      expect(searchWorkspaceIndex(workspace, incomplete, filters)).toBeNull();
+      expect(searchWorkspaceIndex(workspace, incomplete, filters)).toEqual(
+        searchChoice ? null : [],
+      );
       expect(
         searchWorkspaceIndex(workspace, incomplete, {
           ...filters,
           type: "items",
         }),
-      ).toBeNull();
+      ).toEqual(
+        searchChoice
+          ? null
+          : expect.arrayContaining([expect.objectContaining({ kind: "task" })]),
+      );
     }
   },
 );
