@@ -479,7 +479,6 @@ const Message = defineMessageUnion({
     workspaces: Schema.NullOr(CreationWorkspaces),
   },
   PickedCreationWorkspace: { id: Schema.String },
-  PickedCreationProject: { value: Schema.String },
   PickedCreationTag: { id: Schema.String },
   ReviewedCreationDestination: {},
   OpenedPrerequisiteCreation: {
@@ -853,6 +852,10 @@ const hasUnsavedChanges = (model: Model) => {
   const tagAction = model.tagSettings.action;
   return (
     Tasks.hasUnsavedChanges(model.tasks) ||
+    (model.creationDraft?.kind === "task" &&
+      (model.creationDraft.tagIds.length > 0 ||
+        model.creationDraft.projectId !==
+          model.tasks.creation?.initialProjectId)) ||
     Files.hasUnsavedSelectedFile(model.files) ||
     hasUnsavedEditor(model) ||
     hasUnsavedNames(model) ||
@@ -4041,6 +4044,65 @@ const update = (
       )
         return finishScopedCreation(model, message.task.id);
       const draft = model.creationDraft;
+      if (draft?.kind === "task") {
+        const task = model.tasks.creation;
+        if (
+          (message._tag === "PickedPropertyOption" ||
+            message._tag === "PickedTagOption") &&
+          message.target.surface === "creation" &&
+          message.target.id === task?.draft.id &&
+          !Tasks.creationFieldsLocked(model.tasks)
+        ) {
+          if (
+            message._tag === "PickedPropertyOption" &&
+            message.target.field === "projectId"
+          ) {
+            const creationDraft = CreationDraft.pickProject(
+              draft,
+              message.value,
+            );
+            return { model: { ...model, creationDraft } };
+          }
+          if (
+            message._tag === "PickedTagOption" &&
+            message.target.field === "tagIds"
+          ) {
+            const picker = model.tasks.picker;
+            if (
+              !picker?.open ||
+              picker.id !== task.draft.id ||
+              picker.field !== "tagIds" ||
+              picker.surface !== "creation"
+            )
+              return { model };
+            const creationDraft = CreationDraft.pickTaskTag(
+              draft,
+              message.value,
+            );
+            return { model: { ...model, creationDraft } };
+          }
+        }
+        if (message._tag === "RetriedDraftScreenshots") {
+          const destination = CreationDraft.binding(draft);
+          if (
+            !destination ||
+            !writableCreationWorkspace(model, destination.workspaceId)
+          )
+            return { model };
+        }
+        if (
+          message._tag === "Failed" &&
+          model.tasks.request?.id === message.request &&
+          model.tasks.request.operation._tag === "Create" &&
+          (message.error === creationProblems.changed ||
+            message.error === creationProblems.unavailable ||
+            message.error === creationProblems.conflict)
+        )
+          return foldTasks(
+            { ...model, creationDraft: { ...draft, error: message.error } },
+            message,
+          );
+      }
       if (
         draft?.kind === "task" &&
         !model.tasks.creation?.saved &&
@@ -4581,8 +4643,9 @@ const update = (
     PickedCreationOption: ({ value }) => pickCreationOption(model, value),
     LoadedCreationWorkspaces: ({ id, workspaces }) => {
       if (model.creationDraft?.id !== id) return { model };
+      const previous = model.creationDraft;
       const creationDraft = CreationDraft.loaded(
-        model.creationDraft,
+        previous,
         model.search.sources && workspaces
           ? workspaces.filter((workspace) =>
               model.search.sources?.some(
@@ -4610,7 +4673,11 @@ const update = (
             destination &&
             task.destination?.workspaceId === destination.workspaceId
               ? { ...model.tasks, creation: { ...task, destination } }
-              : model.tasks,
+              : previous.kind === "task" &&
+                  task?.error &&
+                  task.error === previous.error
+                ? { ...model.tasks, creation: { ...task, error: null } }
+                : model.tasks,
         },
       };
     },
@@ -4622,21 +4689,11 @@ const update = (
           }
         : model,
     }),
-    PickedCreationProject: ({ value }) => ({
-      model: model.creationDraft
-        ? {
-            ...model,
-            creationDraft: CreationDraft.pickProject(
-              model.creationDraft,
-              value,
-            ),
-          }
-        : model,
-    }),
     PickedCreationTag: ({ id }) => {
       const draft = model.creationDraft;
       if (
         !draft ||
+        draft.kind !== "document" ||
         !CreationDraft.selected(draft)?.tags.some((tag) => tag.id === id)
       )
         return { model };
@@ -5782,26 +5839,25 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                 model.links.request ||
                 Tasks.writingCreation(model.tasks),
               );
+              const destinationView = () =>
+                draft
+                  ? creationDraftView(
+                      draft,
+                      h,
+                      {
+                        workspace: (id) =>
+                          Message.PickedCreationWorkspace({ id }),
+                        tag: (id) => Message.PickedCreationTag({ id }),
+                        reload: Message.ReviewedCreationDestination(),
+                      },
+                      busy,
+                    )
+                  : h.empty;
               const withDestination = (content: ReturnType<typeof h.div>) =>
                 draft
                   ? h.div(
                       [h.Class("soup-creation-dialog")],
-                      [
-                        creationDraftView(
-                          draft,
-                          h,
-                          {
-                            workspace: (id) =>
-                              Message.PickedCreationWorkspace({ id }),
-                            project: (value) =>
-                              Message.PickedCreationProject({ value }),
-                            tag: (id) => Message.PickedCreationTag({ id }),
-                            reload: Message.ReviewedCreationDestination(),
-                          },
-                          busy,
-                        ),
-                        content,
-                      ],
+                      [destinationView(), content],
                     )
                   : content;
               switch (editor) {
@@ -5814,20 +5870,20 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     toParentMessage: toCalendarMessage,
                   });
                 case "task":
-                  return withDestination(
-                    h.submodel({
-                      slotId: "task-creation",
-                      view: taskCreateView,
-                      model: model.tasks,
-                      viewInputs: {
-                        initialFocus,
-                        blocked,
-                        sharedDestination: destination?.initial === false,
-                        ...taskViewInputs(model),
-                      },
-                      toParentMessage: toTasksMessage,
-                    }),
-                  );
+                  return h.submodel({
+                    slotId: "task-creation",
+                    view: taskCreateView,
+                    model: model.tasks,
+                    viewInputs: {
+                      initialFocus,
+                      blocked,
+                      scopedDraft: draft,
+                      destination: destinationView,
+                      sharedDestination: destination?.initial === false,
+                      ...taskViewInputs(model),
+                    },
+                    toParentMessage: toTasksMessage,
+                  });
                 case "document":
                   return withDestination(
                     h.submodel({

@@ -1,7 +1,9 @@
 import { Schema } from "effect";
 import { includesWorkspace } from "./active-workspaces.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
+import { itemTagLimit } from "./items-contract.ts";
 import type { SearchFilters } from "./search-contract.ts";
+import { clearTagChoice } from "./tag-picker.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 import {
   creationDestinationsApi,
@@ -147,7 +149,7 @@ export const withoutWorkspace = (draft: Draft, workspaceId: string): Draft => {
       workspaces,
       workspaceId,
       loading: false,
-      tagIds: [],
+      tagIds: draft.kind === "task" ? draft.tagIds : [],
       uploadId: null,
       error: creationProblems.unavailable,
     };
@@ -173,7 +175,12 @@ export const loaded = (draft: Draft, available: Draft["workspaces"]): Draft => {
   const parents = [parentId, projectWorkspace].filter(
     (id): id is string => !!id,
   );
-  const ids = parents.length ? parents : draft.activeWorkspaceIds;
+  const fixed =
+    parentId ||
+    (projectWorkspace &&
+      (draft.kind !== "task" ||
+        !includesWorkspace(draft.activeWorkspaceIds, projectWorkspace)));
+  const ids = fixed ? parents : draft.activeWorkspaceIds;
   const workspaces = available.filter(({ id }) => includesWorkspace(ids, id));
   if (
     !workspaces.length ||
@@ -192,30 +199,63 @@ export const loaded = (draft: Draft, available: Draft["workspaces"]): Draft => {
     filter: workspaces.map(({ id }) => id),
   });
   const workspaceId = "error" in result ? draft.workspaceId : result.id;
-  const current = workspaces.find(({ id }) => id === workspaceId);
-  const incompatible =
-    (draft.projectId &&
-      !current?.projects.some(({ id }) => id === draft.projectId)) ||
-    draft.tagIds.some((id) => !current?.tags.some((tag) => tag.id === id));
-  return {
+  const next = {
     ...draft,
     workspaces,
     workspaceId,
     loading: false,
     projectWorkspace: projectWorkspace ?? null,
-    error:
-      "error" in result
-        ? result.error
-        : incompatible
-          ? "A selected project or tag is unavailable. Review your selections."
-          : null,
+    error: "error" in result ? result.error : null,
   };
+  return next.error ? next : { ...next, error: selectionError(next) };
+};
+
+const unavailableSelections =
+  "A selected project or tag is unavailable. Review your selections.";
+
+const selectionError = (draft: Draft) => {
+  const workspace = selected(draft);
+  return (draft.projectId &&
+    !workspace?.projects.some(({ id }) => id === draft.projectId)) ||
+    draft.tagIds.some((id) => !workspace?.tags.some((tag) => tag.id === id))
+    ? unavailableSelections
+    : null;
+};
+
+export const canPickTaskProperties = (draft: Draft) =>
+  !draft.locked &&
+  !draft.loading &&
+  (draft.error === null ||
+    draft.error === creationProblems.choose ||
+    draft.error === unavailableSelections);
+
+export const pickTaskTag = (draft: Draft, value: string): Draft => {
+  const workspace = selected(draft);
+  if (!workspace || !canPickTaskProperties(draft)) return draft;
+  const removing = draft.tagIds.includes(value);
+  if (
+    value !== clearTagChoice &&
+    !removing &&
+    (draft.tagIds.length >= itemTagLimit ||
+      !workspace.tags.some(({ id }) => id === value))
+  )
+    return draft;
+  const tagIds =
+    value === clearTagChoice
+      ? []
+      : removing
+        ? draft.tagIds.filter((id) => id !== value)
+        : [...draft.tagIds, value];
+  const next = { ...draft, tagIds };
+  return { ...next, error: selectionError(next) };
 };
 
 export const pickWorkspace = (draft: Draft, workspaceId: string): Draft =>
   draft.locked ||
+  (draft.kind === "task" && draft.loading) ||
   draft.parent ||
   draft.projectId ||
+  (draft.kind === "task" && draft.workspaceId === workspaceId) ||
   !draft.workspaces?.some(({ id }) => id === workspaceId)
     ? draft
     : {
@@ -237,10 +277,12 @@ export const projectRequired = (draft: Draft) =>
   !includesWorkspace(draft.activeWorkspaceIds, draft.projectWorkspace);
 
 export const pickProject = (draft: Draft, value: string): Draft => {
-  if (draft.locked || projectRequired(draft)) return draft;
+  if (!canPickTaskProperties(draft) || projectRequired(draft)) return draft;
   const [workspaceId, projectId] = value.split("/");
-  if (!value)
-    return { ...draft, projectId: null, projectWorkspace: null, error: null };
+  if (!value) {
+    const next = { ...draft, projectId: null, projectWorkspace: null };
+    return loaded(next, draft.workspaces);
+  }
   const workspace = draft.workspaces?.find(({ id }) => id === workspaceId);
   if (
     !workspace ||
@@ -254,16 +296,16 @@ export const pickProject = (draft: Draft, value: string): Draft => {
   if (parentId && parentId !== workspaceId)
     return { ...draft, notice: creationProblems.conflict };
   const changed = draft.workspaceId !== workspace.id;
-  return {
+  const next = {
     ...draft,
     workspaceId: workspace.id,
     projectId,
     projectWorkspace: workspace.id,
     tagIds: changed ? [] : draft.tagIds,
-    error: null,
     notice:
       changed && draft.tagIds.length
         ? "Select tags from the new workspace."
         : null,
   };
+  return { ...next, error: selectionError(next) };
 };

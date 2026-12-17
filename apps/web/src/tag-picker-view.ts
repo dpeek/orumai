@@ -13,6 +13,7 @@ type TagComboboxOptions = {
   item?: "task" | "file" | "document";
   compact?: boolean;
   disabled?: boolean;
+  allowCreate?: boolean;
   creatingDisabled?: boolean;
   error?: string | null;
   triggerClassName?: string;
@@ -28,7 +29,13 @@ export const tagComboboxConfig = (props: TagComboboxOptions) => {
     (names.length === 2 && names.every((name) => name.length <= 10))
       ? names.join(", ") || "Add tags"
       : `${names.length} tags`;
-  const { choices, error } = tagChoices(query, tagIds, tags, props.item);
+  const { choices, error } = tagChoices(
+    query,
+    tagIds,
+    tags,
+    props.item,
+    props.allowCreate,
+  );
   const items = choices.map(({ id, name, disabled }) => ({
     value: id,
     label: name,

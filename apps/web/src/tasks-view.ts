@@ -42,6 +42,7 @@ import { Option } from "effect";
 import { Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
 import type { HiddenTaskFields } from "./account-contract.ts";
+import { type Draft, selected as selectedWorkspace } from "./creation-draft.ts";
 import * as Attachments from "./task-attachments.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { taskDescriptionView } from "./task-description-view.ts";
@@ -802,10 +803,14 @@ export const createView = Submodel.defineView(
     {
       initialFocus,
       blocked,
+      scopedDraft,
+      destination,
       ...viewInputs
     }: TaskDocumentInputs & {
       initialFocus: ReadonlyArray<ChildAttribute>;
       blocked: boolean;
+      scopedDraft: Draft | null;
+      destination: () => Html;
     },
     h: HtmlBuilder<Message>,
   ) => {
@@ -825,11 +830,22 @@ export const createView = Submodel.defineView(
         h.div(
           [h.Class("task-editor task-create-body")],
           [
-            ...taskDocument(model, draft, sortedTags(model), viewInputs, h, {
-              initialFocus,
-              locked,
-              titleEdited: creation.titleEdited,
-            }),
+            ...taskDocument(
+              model,
+              draft,
+              scopedDraft
+                ? (selectedWorkspace(scopedDraft)?.tags ?? [])
+                : sortedTags(model),
+              viewInputs,
+              h,
+              {
+                initialFocus,
+                locked,
+                titleEdited: creation.titleEdited,
+                scopedDraft,
+                destination,
+              },
+            ),
             alert(
               {
                 message: saved
@@ -837,7 +853,9 @@ export const createView = Submodel.defineView(
                     ? null
                     : (creation.screenshots.find(({ error }) => error)?.error ??
                       "Task created. Retry the image uploads or finish without the remaining images.")
-                  : creation.error,
+                  : creation.error !== scopedDraft?.error
+                    ? creation.error
+                    : null,
                 severity: "error",
                 announcement: "status",
               },
@@ -871,7 +889,7 @@ export const createView = Submodel.defineView(
                     attributes: [h.Id(creationSubmitId)],
                     loading: submitting || upload !== null,
                     disabled: saved
-                      ? upload !== null
+                      ? upload !== null || blocked
                       : model.request !== null ||
                         blocked ||
                         !draft.title.trim() ||
@@ -937,6 +955,8 @@ type CreationForm = {
   initialFocus: ReadonlyArray<ChildAttribute>;
   locked: boolean;
   titleEdited: boolean;
+  scopedDraft: Draft | null;
+  destination: () => Html;
 };
 
 const taskDocumentTitle = (
@@ -964,7 +984,7 @@ const taskDocumentTitle = (
           ? [
               h.Readonly(creation.locked),
               h.Id(creationTitleId),
-              h.Required(true),
+              h.AriaRequired(true),
               ...creation.initialFocus,
             ]
           : [h.OnBlur(commitTitle)]),
@@ -1087,10 +1107,6 @@ const taskDocument = (
         )
           .filter(
             (field) =>
-              !creation || (field !== "tagIds" && field !== "projectId"),
-          )
-          .filter(
-            (field) =>
               (field !== "priority" && field !== "dueOn") ||
               !viewInputs.hiddenTaskFields[field],
           )
@@ -1103,9 +1119,11 @@ const taskDocument = (
               tags,
               viewInputs,
               h,
+              creation?.scopedDraft,
             ),
           ),
       ),
+      ...(creation ? [creation.destination()] : []),
     ],
   ),
   taskDocumentDescription(model, task, h, creation),

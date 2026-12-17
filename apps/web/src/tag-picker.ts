@@ -16,6 +16,7 @@ export const tagChoices = (
   selected: readonly string[],
   tags: readonly Tag[],
   item: "task" | "file" | "document" = "task",
+  allowCreate = true,
 ) => {
   const name = normalizeTagName(query);
   const key = tagNameKey(name);
@@ -25,8 +26,9 @@ export const tagChoices = (
     ...tag,
     disabled: atLimit && !selected.includes(tag.id),
   }));
-  const invalid = name !== "" && !Schema.is(TagName)(name);
+  const invalid = allowCreate && name !== "" && !Schema.is(TagName)(name);
   if (
+    allowCreate &&
     name &&
     !invalid &&
     !atLimit &&

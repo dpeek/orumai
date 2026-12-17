@@ -17,6 +17,12 @@ import {
   userCheckIconPaths,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
+import {
+  canPickTaskProperties,
+  type Draft,
+  projectRequired,
+  selected as selectedWorkspace,
+} from "./creation-draft.ts";
 import type { Tag } from "./items-contract.ts";
 import { tagCombobox } from "./tag-picker-view.ts";
 import { profileInitials } from "./people.ts";
@@ -32,6 +38,7 @@ import {
 } from "./task-properties.ts";
 import { type Task, taskPriorities, taskStatuses } from "./tasks-contract.ts";
 import { creationFieldsLocked, Message, type Model } from "./tasks.ts";
+import { workspaceSourceLabel } from "./workspace.ts";
 
 export type ViewInputs = {
   owner: SelfProfile | null;
@@ -148,6 +155,22 @@ export const taskDueDateLabel = (date: string) => {
   });
 };
 
+const creationProjects = (draft: Draft): readonly PropertyOption[] => {
+  const workspaces = draft.workspaces ?? [];
+  return [
+    { value: "", label: "No project" },
+    ...workspaces.flatMap((workspace) =>
+      workspace.projects.map(({ id, name }) => ({
+        value: `${workspace.id}/${id}`,
+        label:
+          workspaces.length > 1
+            ? `${name} · ${workspaceSourceLabel(workspace, workspaces)}`
+            : name,
+      })),
+    ),
+  ];
+};
+
 export const taskProperty = (
   model: Model,
   task: Pick<Task, "id" | PickerTarget["field"]>,
@@ -156,6 +179,7 @@ export const taskProperty = (
   tags: readonly Tag[],
   inputs: ViewInputs,
   h: HtmlBuilder<Message>,
+  creationDraft?: Draft | null,
 ) => {
   const key = pickerId({ id: task.id, field, surface });
   const id =
@@ -163,16 +187,26 @@ export const taskProperty = (
       ? `${key}-${model.source.workspaceId}`
       : key;
   if (field !== "tagIds" && field !== "dueOn") {
-    const value = task[field] ?? "";
-    const choices = dropdownOptions(
-      field,
-      model.projects.projects,
-      model.source?.initial === false
-        ? { ...inputs, sharedDestination: true }
-        : inputs,
-    );
+    const scopedProject = field === "projectId" && creationDraft;
+    const value = scopedProject
+      ? scopedProject.projectId
+        ? `${scopedProject.projectWorkspace}/${scopedProject.projectId}`
+        : ""
+      : (task[field] ?? "");
+    const choices = scopedProject
+      ? creationProjects(scopedProject)
+      : dropdownOptions(
+          field,
+          model.projects.projects,
+          model.source?.initial === false
+            ? { ...inputs, sharedDestination: true }
+            : inputs,
+        );
     const selected =
-      choices.find((choice) => choice.value === value) ?? choices[0]!;
+      choices.find((choice) => choice.value === value) ??
+      (scopedProject && value
+        ? { value, label: "Unavailable project" }
+        : choices[0]!);
     const label = propertyLabels[field];
     const plural = dropdownPlurals[field];
     const triggerLabel = `${label}: ${selected.label}`;
@@ -184,7 +218,10 @@ export const taskProperty = (
         emptyMessage: `No matching ${plural}.`,
         disabled:
           (surface === "creation" && creationFieldsLocked(model)) ||
-          (field === "projectId" && model.projects.projects === null),
+          (scopedProject
+            ? !canPickTaskProperties(scopedProject) ||
+              projectRequired(scopedProject)
+            : field === "projectId" && model.projects.projects === null),
         options: { modal: false, autoHighlight: true },
         triggers: [
           {
@@ -236,11 +273,16 @@ export const taskProperty = (
         open: picker?.open ?? false,
         query: picker?.query ?? "",
         tags,
-        tagIds: task.tagIds,
+        tagIds: creationDraft?.tagIds ?? task.tagIds,
         compact: surface === "row",
         disabled:
           surface === "creation" &&
-          (creationFieldsLocked(model) || !model.index),
+          (creationFieldsLocked(model) ||
+            (creationDraft
+              ? !canPickTaskProperties(creationDraft) ||
+                !selectedWorkspace(creationDraft)
+              : !model.index)),
+        allowCreate: !creationDraft,
         creatingDisabled: model.request !== null,
         error: model.tagPickerError,
         triggerClassName: "task-property-trigger task-property-tagIds",

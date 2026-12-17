@@ -13,10 +13,14 @@ import {
   loaded,
   opened,
   pickProject,
+  pickTaskTag,
   pickWorkspace,
   withoutWorkspace,
 } from "./creation-draft.ts";
 import { view } from "./creation-draft-view.ts";
+import { clearTagChoice } from "./tag-picker.ts";
+import * as Tasks from "./tasks.ts";
+import { createView } from "./tasks-view.ts";
 
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
@@ -38,7 +42,7 @@ const personal = {
   initial: true,
   audience: "[]",
   projects: [],
-  tags: [],
+  tags: [{ id: "personal-tag", name: "Personal tag" }],
 };
 const studio = {
   id: "studio",
@@ -46,7 +50,7 @@ const studio = {
   initial: false,
   audience: '["member"]',
   projects: [{ id: "project", name: "Studio project" }],
-  tags: [],
+  tags: [{ id: "studio-tag", name: "Studio tag" }],
 };
 
 it("shows a workspace selector for multiple destinations and keeps the shared notice for one", () => {
@@ -58,7 +62,6 @@ it("shows a workspace selector for multiple destinations and keeps the shared no
         h,
         {
           workspace: (id) => id,
-          project: () => "",
           tag: () => "",
           reload: "",
         },
@@ -94,6 +97,148 @@ it("shows a workspace selector for multiple destinations and keeps the shared no
     ),
     Scene.expect(workspace).toBeAbsent(),
     Scene.expect(Scene.role("status")).toHaveText("Studio · Private"),
+  );
+});
+
+const taskForm = (hiddenTaskFields = { priority: false, dueOn: false }) => ({
+  update: (
+    model: { task: Tasks.Model; draft: Draft },
+    message: Tasks.Message,
+  ) => ({ model: { ...model, task: Tasks.update(model.task, message).model } }),
+  view: (
+    { task, draft }: { task: Tasks.Model; draft: Draft },
+    h: HtmlBuilder<Tasks.Message>,
+  ) =>
+    h.submodel({
+      slotId: "task-form",
+      view: createView,
+      model: task,
+      viewInputs: {
+        initialFocus: [],
+        blocked: !binding(draft),
+        scopedDraft: draft,
+        destination: () =>
+          view(
+            draft,
+            h,
+            {
+              workspace: () => Tasks.Message.Created(),
+              tag: () => Tasks.Message.Created(),
+              reload: Tasks.Message.Created(),
+            },
+            false,
+          ),
+        owner: null,
+        ownerEmail: "owner@example.test",
+        hiddenTaskFields,
+      },
+      toParentMessage: (message) => message,
+    }),
+});
+
+const openTask = (draft: Draft) => ({
+  draft,
+  task: Tasks.update(Tasks.initial, Tasks.Message.OpenedCreate({})).model,
+});
+const taskTitle = Scene.role("textbox", { name: "Task title" });
+const submit = Scene.role("button", { name: "Add task" });
+const workspaceSelector = Scene.selector(".creation-destination select");
+const property = (field: string) =>
+  Scene.selector(`orumai-action-menu[menuId^="task-creation-${field}-"]`);
+
+it("opens the task form with an inline property strip and no private destination copy", () => {
+  const draft = loaded(opened("task", null, null, null), [personal]);
+  Scene.scene(
+    taskForm(),
+    Scene.given(openTask(draft)),
+    Scene.expect(taskTitle).toHaveAttr("placeholder", "New task"),
+    Scene.expect(taskTitle).toHaveAttr("aria-required", "true"),
+    Scene.expect(Scene.selector("textarea[required]")).toBeAbsent(),
+    Scene.expect(
+      Scene.selector(".task-property-strip orumai-combobox"),
+    ).toExist(),
+    Scene.expect(property("projectId")).toExist(),
+    Scene.expect(property("priority")).toExist(),
+    Scene.expect(property("dueOn")).toExist(),
+    Scene.expect(Scene.selector(".creation-destination")).toBeAbsent(),
+    Scene.expect(submit).toBeDisabled(),
+    Scene.type(taskTitle, "   "),
+    Scene.expect(submit).toBeDisabled(),
+    Scene.type(taskTitle, "Ready to save"),
+    Scene.expect(submit).toBeEnabled(),
+  );
+  Scene.scene(
+    taskForm({ priority: true, dueOn: true }),
+    Scene.given(openTask(draft)),
+    Scene.expect(property("priority")).toBeAbsent(),
+    Scene.expect(property("dueOn")).toBeAbsent(),
+  );
+});
+
+it("shows the task workspace selector only for a choice and warns for shared destinations", () => {
+  for (const draft of [
+    loaded(opened("task", [studio.id], null, null), [personal, studio]),
+    loaded(
+      opened("task", [personal.id], null, {
+        id: "parent",
+        workspaceId: studio.id,
+      }),
+      [personal, studio],
+    ),
+    pickProject(
+      loaded(opened("task", null, null, null), [personal, studio]),
+      "studio/project",
+    ),
+  ])
+    Scene.scene(
+      taskForm(),
+      Scene.given(openTask(draft)),
+      Scene.expect(workspaceSelector).toBeAbsent(),
+      Scene.expect(Scene.text(/Studio is shared/u)).toExist(),
+      Scene.type(taskTitle, "Shared task"),
+      Scene.expect(submit).toBeEnabled(),
+    );
+  Scene.scene(
+    taskForm(),
+    Scene.given(
+      openTask(loaded(opened("task", null, null, null), [personal, studio])),
+    ),
+    Scene.expect(workspaceSelector).toExist(),
+    Scene.type(taskTitle, "Choose where to save"),
+    Scene.expect(submit).toBeDisabled(),
+  );
+});
+
+it("retains task text and selections when access is lost and blocks submission", () => {
+  const draft = pickTaskTag(
+    pickProject(
+      loaded(opened("task", null, null, null), [personal, studio]),
+      "studio/project",
+    ),
+    "studio-tag",
+  );
+  const task = openTask(draft).task;
+  const edited = Tasks.update(
+    task,
+    Tasks.Message.EditedText({
+      id: task.creation!.draft.id,
+      field: "title",
+      value: "Keep this draft",
+    }),
+  ).model;
+  const revoked = withoutWorkspace(draft, studio.id);
+  expect(revoked.tagIds).toEqual(["studio-tag"]);
+  expect(revoked.projectId).toBe("project");
+  Scene.scene(
+    taskForm(),
+    Scene.given({ task: edited, draft: revoked }),
+    Scene.expect(taskTitle).toHaveValue("Keep this draft"),
+    Scene.expect(Scene.role("alert")).toHaveText(creationProblems.unavailable),
+    Scene.expect(
+      Scene.role("button", { name: "Review destination" }),
+    ).toExist(),
+    Scene.expect(workspaceSelector).toBeAbsent(),
+    Scene.expect(submit).toBeDisabled(),
   );
 });
 
@@ -265,13 +410,22 @@ it("pins the draft across later context changes and retries and clears incompati
     personal.id,
   );
   expect(binding(draft)?.workspaceId).toBe(personal.id);
-  const tagged = { ...draft, tagIds: ["personal-tag"] };
+  const tagged = pickTaskTag(draft, "personal-tag");
+  expect(pickTaskTag(tagged, "studio-tag").tagIds).toEqual(["personal-tag"]);
+  expect(pickTaskTag(tagged, clearTagChoice).tagIds).toEqual([]);
+  expect(pickWorkspace(tagged, studio.id).tagIds).toEqual([]);
   const projected = pickProject(tagged, "studio/project");
   expect(projected).toMatchObject({
     workspaceId: studio.id,
     tagIds: [],
     notice: "Select tags from the new workspace.",
   });
+  const reviewed = loaded(pickTaskTag(projected, "studio-tag"), [
+    personal,
+    studio,
+  ]);
+  expect(reviewed.tagIds).toEqual(["studio-tag"]);
+  expect(pickProject(reviewed, "").workspaces).toEqual([personal, studio]);
   const pending = { ...projected, locked: true };
   expect(pickWorkspace(pending, personal.id)).toEqual(pending);
   expect(pickProject(pending, "")).toEqual(pending);
