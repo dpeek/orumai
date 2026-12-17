@@ -104,3 +104,7 @@ Extend the [feed audit](../scripts/audit-soup.ts) and
 projections. Rehearse the [backup and restore](soup-workspace-rehearsal.md)
 and verify reads and writes across a rollback. Retire superseded storage
 in a separate migration once coverage and recovery have been demonstrated.
+
+Run the [Contacts preflight](soup-contacts-rehearsal.md) before adding People
+or Companies to Soup. The private directory and the account profile use
+different access rules.

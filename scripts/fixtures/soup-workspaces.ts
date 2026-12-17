@@ -51,8 +51,59 @@ const png = Buffer.from(
   "base64",
 );
 const pngDigest = new Bun.CryptoHasher("sha256").update(png).digest("hex");
+const contactPhoto = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AR//Z",
+  "base64",
+);
 
-export async function seedSoupWorkspaceFixture(db: Database) {
+export const contactsFixture = {
+  person: id(40),
+  company: id(41),
+  teammatePerson: id(42),
+  inviteePerson: id(43),
+  profile: id(44),
+  deleted: id(45),
+  receipt: id(46),
+  personPhoto: id(47),
+  undoPhoto: id(48),
+  profilePhoto: id(49),
+  legacy: "00000000-0000-1000-8000-000000000050",
+  sharedEmail: "same-contact@example.invalid",
+  profileAlias: "profile-alias@example.invalid",
+  deletedEmail: "deleted-contact@example.invalid",
+  domains: ["z-first.example.invalid", "a-second.example.invalid"],
+};
+
+const c = contactsFixture;
+
+function seedContacts(db: Database) {
+  db.exec(`
+    UPDATE accounts SET active=1 WHERE id='${f.invitee}';
+    INSERT INTO people (id, directory_owner_id, account_id, name, kind, photo, avatar_style, revision) VALUES
+      ('${c.person}', '${f.owner}', NULL, 'Fixture private person', 'person', '${c.personPhoto}', NULL, '${id(51)}'),
+      ('${c.company}', '${f.owner}', NULL, 'Fixture private company', 'company', NULL, 'website', '${id(52)}'),
+      ('${c.teammatePerson}', '${f.teammate}', NULL, 'Fixture member contact', 'person', NULL, NULL, '${id(53)}'),
+      ('${c.inviteePerson}', '${f.invitee}', NULL, '', 'person', NULL, NULL, '${id(54)}'),
+      ('${c.legacy}', '${f.teammate}', NULL, 'Fixture legacy contact', 'person', NULL, NULL, '${id(55)}'),
+      ('${c.profile}', NULL, '${f.owner}', 'Fixture account profile', 'person', '${c.profilePhoto}', NULL, '${id(56)}');
+    INSERT INTO person_addresses (owner_account_id, person_id, email) VALUES
+      ('${f.teammate}', '${c.teammatePerson}', '${c.sharedEmail}'),
+      ('${f.invitee}', '${c.inviteePerson}', '${c.sharedEmail}'),
+      ('${f.owner}', '${c.profile}', '${c.profileAlias}'),
+      ('${f.owner}', '${c.profile}', 'second-profile-alias@example.invalid');
+    INSERT INTO company_domains (company_id, domain, position) VALUES
+      ('${c.company}', '${c.domains[1]}', 1), ('${c.company}', '${c.domains[0]}', 0);
+    INSERT INTO contact_deletions
+      (id, directory_owner_id, receipt, revision, name, kind, photo, addresses, domains, expires_at)
+    VALUES ('${c.deleted}', '${f.owner}', '${c.receipt}', '${id(57)}', 'Fixture pending deletion', 'person',
+      '${c.undoPhoto}', '["${c.deletedEmail}"]', '[]', 9999999999999);
+  `);
+}
+
+export async function seedSoupWorkspaceFixture(
+  db: Database,
+  { contacts = false } = {},
+) {
   const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
   const migrations = Array.from(
     new Bun.Glob("*/migration.sql").scanSync(root),
@@ -139,6 +190,7 @@ export async function seedSoupWorkspaceFixture(db: Database) {
     INSERT INTO account_deletion_objects VALUES ('already-deleted','file','already-deleted/old-file');
     INSERT INTO account_object_writes VALUES ('old-lease','already-deleted','file','already-deleted/old-file',1);
   `);
+  if (contacts) seedContacts(db);
 
   const soup = migrations.findIndex((path) =>
     path.endsWith("_workspace_soup/migration.sql"),
@@ -172,25 +224,16 @@ const objectBodies = new Map<string, BlobPart>([
   ["already-deleted/old-file", "deleted account fixture"],
 ]);
 
-export async function writeSoupWorkspaceFixture(directory: string) {
-  await mkdir(directory, { mode: 0o700 });
-  const database = join(directory, "database.sqlite");
-  using db = new Database(database, { create: true });
-  await chmod(database, 0o600);
-  await seedSoupWorkspaceFixture(db);
-  const keyPath = join(directory, "audit.key");
-  await Bun.write(keyPath, randomBytes(32));
-  await chmod(keyPath, 0o600);
-
-  await makeObjectDirectories(directory);
-  const objects: Manifest["objects"]["FILE_UPLOADS"][number][] = [];
-  for (const [key, value] of objectBodies) {
+const writeFixtureObjects = async (
+  directory: string,
+  bucket: "FILE_UPLOADS" | "PROFILE_PHOTOS",
+  bodies: ReadonlyMap<string, BlobPart>,
+) => {
+  const objects: Manifest["objects"][typeof bucket][number][] = [];
+  for (const [key, value] of bodies) {
     const blob = new Blob([value]);
     const digest = await fileDigest(blob.stream());
-    await Bun.write(
-      objectFile(directory, "FILE_UPLOADS", objects.length),
-      blob,
-    );
+    await Bun.write(objectFile(directory, bucket, objects.length), blob);
     objects.push({
       key,
       ...digest,
@@ -199,11 +242,49 @@ export async function writeSoupWorkspaceFixture(directory: string) {
     });
   }
   return objects;
+};
+
+export async function writeSoupWorkspaceFixture(
+  directory: string,
+  { contacts = false } = {},
+) {
+  await mkdir(directory, { mode: 0o700 });
+  const database = join(directory, "database.sqlite");
+  using db = new Database(database, { create: true });
+  await chmod(database, 0o600);
+  await seedSoupWorkspaceFixture(db, { contacts });
+  if (contacts) await upgradeSoupWorkspaceFixture(db);
+  const keyPath = join(directory, "audit.key");
+  await Bun.write(keyPath, randomBytes(32));
+  await chmod(keyPath, 0o600);
+
+  await makeObjectDirectories(directory);
+  return {
+    INBOX_MESSAGES: [],
+    SENT_MESSAGES: [],
+    VAULT_FILES: [],
+    FILE_UPLOADS: await writeFixtureObjects(
+      directory,
+      "FILE_UPLOADS",
+      objectBodies,
+    ),
+    PROFILE_PHOTOS: contacts
+      ? await writeFixtureObjects(
+          directory,
+          "PROFILE_PHOTOS",
+          new Map([
+            [c.personPhoto, contactPhoto],
+            [c.undoPhoto, contactPhoto],
+            [c.profilePhoto, contactPhoto],
+          ]),
+        )
+      : [],
+  } satisfies Manifest["objects"];
 }
 
 async function archiveFixture(
   directory: string,
-  files: Awaited<ReturnType<typeof writeSoupWorkspaceFixture>>,
+  objects: Manifest["objects"],
   recipient: string,
 ) {
   const archive = join(directory, "archive");
@@ -233,12 +314,15 @@ async function archiveFixture(
     join(archive, "database.sql.age"),
     sql.stream(),
   );
-  for (const [i] of files.entries())
-    await encrypt(
-      recipient,
-      objectFile(archive, "FILE_UPLOADS", i) + ".age",
-      Bun.file(objectFile(directory, "FILE_UPLOADS", i)).stream(),
-    );
+  for (const binding of ["FILE_UPLOADS", "PROFILE_PHOTOS"] as const) {
+    for (const [i] of objects[binding].entries()) {
+      await encrypt(
+        recipient,
+        objectFile(archive, binding, i) + ".age",
+        Bun.file(objectFile(directory, binding, i)).stream(),
+      );
+    }
+  }
   const bucket = { name: "fixture", jurisdiction: "fixture" };
   const manifest: Manifest = {
     version: 1,
@@ -257,13 +341,7 @@ async function archiveFixture(
       },
     },
     database: { ...database, bookmark: "fixture" },
-    objects: {
-      INBOX_MESSAGES: [],
-      SENT_MESSAGES: [],
-      PROFILE_PHOTOS: [],
-      VAULT_FILES: [],
-      FILE_UPLOADS: files,
-    },
+    objects,
   };
   await encrypt(
     recipient,
@@ -273,16 +351,19 @@ async function archiveFixture(
 }
 
 if (import.meta.main) {
-  const [directory, recipient, ...extra] = Bun.argv.slice(2);
+  const args = Bun.argv.slice(2);
+  const contacts = args[0] === "--contacts";
+  const [directory, recipient, ...extra] = contacts ? args.slice(1) : args;
   if (
     !directory ||
+    directory.startsWith("--") ||
     extra.length ||
     (recipient && !/^age1[a-z0-9]{58}$/.test(recipient))
   )
     throw new Error(
-      "Pass a new local fixture directory and optionally an age public recipient.",
+      "Pass [--contacts] <new-local-fixture-directory> [age-public-recipient].",
     );
-  const files = await writeSoupWorkspaceFixture(directory);
-  if (recipient) await archiveFixture(directory, files, recipient);
+  const objects = await writeSoupWorkspaceFixture(directory, { contacts });
+  if (recipient) await archiveFixture(directory, objects, recipient);
   console.log("Created local Soup rehearsal fixture.");
 }
