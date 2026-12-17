@@ -1,0 +1,80 @@
+diff --git a/lib/bun.js b/lib/bun.js
+index 09d776cfe9fa07ca368062b9ab9fa6f7c276cf35..8eb44b2e9aecdddb5da2df73b257338a938e645a 100644
+--- a/lib/bun.js
++++ b/lib/bun.js
+@@ -36,7 +36,9 @@ const createStylexBunPlugin = (userOptions = {}) => {
+         recursive: true
+       });
+       await _promises.default.writeFile(cssOutput, next, 'utf8');
+-    } catch {}
++    } catch (error) {
++      if (!options.dev) throw error;
++    }
+   };
+   return {
+     name: '@stylexjs/unplugin-bun',
+@@ -44,11 +46,11 @@ const createStylexBunPlugin = (userOptions = {}) => {
+       if (plugin.buildStart) {
+         build.onStart(async () => {
+           await plugin.buildStart();
+-          await writeCss();
++          if (options.dev) await writeCss();
+         });
+       } else {
+         build.onStart(async () => {
+-          await writeCss();
++          if (options.dev) await writeCss();
+         });
+       }
+       if (plugin.buildEnd) {
+@@ -67,7 +69,9 @@ const createStylexBunPlugin = (userOptions = {}) => {
+         const code = await Bun.file(args.path).text();
+         const result = plugin.transform ? await plugin.transform(code, args.path) : null;
+         const nextCode = result?.code ?? code;
+-        await writeCss();
++        // Concurrent loads can finish writing stale CSS after the full sheet.
++        // Production writes once in onEnd.
++        if (options.dev) await writeCss();
+         return {
+           contents: nextCode,
+           loader: loaders[_nodePath.default.extname(args.path)] || 'js'
+diff --git a/lib/es/bun.mjs b/lib/es/bun.mjs
+index 19a93fa7698f77ad3ec5223f2c5e3e47d8a2eb4e..bb6f9528a665954fb33846ad88d608992b389bb9 100644
+--- a/lib/es/bun.mjs
++++ b/lib/es/bun.mjs
+@@ -29,7 +29,9 @@ export const createStylexBunPlugin = (userOptions = {}) => {
+         recursive: true
+       });
+       await fsp.writeFile(cssOutput, next, 'utf8');
+-    } catch {}
++    } catch (error) {
++      if (!options.dev) throw error;
++    }
+   };
+   return {
+     name: '@stylexjs/unplugin-bun',
+@@ -37,11 +39,11 @@ export const createStylexBunPlugin = (userOptions = {}) => {
+       if (plugin.buildStart) {
+         build.onStart(async () => {
+           await plugin.buildStart();
+-          await writeCss();
++          if (options.dev) await writeCss();
+         });
+       } else {
+         build.onStart(async () => {
+-          await writeCss();
++          if (options.dev) await writeCss();
+         });
+       }
+       if (plugin.buildEnd) {
+@@ -60,7 +62,9 @@ export const createStylexBunPlugin = (userOptions = {}) => {
+         const code = await Bun.file(args.path).text();
+         const result = plugin.transform ? await plugin.transform(code, args.path) : null;
+         const nextCode = result?.code ?? code;
+-        await writeCss();
++        // Concurrent loads can finish writing stale CSS after the full sheet.
++        // Production writes once in onEnd.
++        if (options.dev) await writeCss();
+         return {
+           contents: nextCode,
+           loader: loaders[path.extname(args.path)] || 'js'

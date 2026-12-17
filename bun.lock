@@ -139,6 +139,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@stylexjs/unplugin@0.19.2": "patches/@stylexjs%2Funplugin@0.19.2.patch",
+  },
   "overrides": {
     "@effect/platform-browser": "4.2.1",
     "@effect/platform-node": "4.2.1",
