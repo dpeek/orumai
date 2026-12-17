@@ -91,6 +91,7 @@ import { bitwardenFetch, isBitwardenPath } from "./bitwarden/routes.ts";
 import type { RasterizeSvg } from "./bitwarden/website-icon-svg.ts";
 import { privateHeaders } from "./api-response.ts";
 import { workspaceIdHeader, workspacesApi } from "../workspaces-contract.ts";
+import { workspaceViewsApi } from "../saved-views-contract.ts";
 import {
   itemChangesApi,
   isWorkspaceItemsFormat,
@@ -174,6 +175,7 @@ const editorPath = (method: string, path: string) => {
       );
     case "POST":
       return (
+        path === workspaceViewsApi ||
         path === "/api/tags" ||
         path === "/api/task-projects" ||
         /^\/api\/files\/[^/]+\/document\/images(?:\/[^/]+)?$/u.test(path)

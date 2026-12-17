@@ -299,6 +299,12 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_views'",
       )
       .get() !== null;
+  const workspaceViewsMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_saved_views'",
+      )
+      .get() !== null;
   const destinations = new Map([
     ...(migrated ? workspaceTables : []),
     ...(contentMigrated ? workspaceContent : []),
@@ -326,6 +332,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   const relatedTables = [
     ...new Set([...sourceTables, ...destinations.values()]),
     ...(personalViewsMigrated ? ["personal_views"] : []),
+    ...(workspaceViewsMigrated ? ["workspace_saved_views"] : []),
   ];
   const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
   const dependentTables = [...relatedTables, "workspace_item_publications"];
@@ -409,6 +416,14 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     ...inventory,
     ...(personalViewsMigrated
       ? { personal_views: retained(account("personal_views")) }
+      : {}),
+    ...(workspaceViewsMigrated
+      ? {
+          workspace_saved_views: retained({
+            from: "workspace_saved_views s LEFT JOIN teams w ON w.id=s.workspace_id",
+            owner: "w.owner_id",
+          }),
+        }
       : {}),
   };
   for (const [name, entry] of Object.entries(auditedInventory)) {

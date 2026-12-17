@@ -216,6 +216,22 @@ export const workspaceItems = sqliteTable(
   ],
 );
 
+export const workspaceSavedViews = sqliteTable(
+  "workspace_saved_views",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    itemId: text("item_id").notNull(),
+    definition: text({ mode: "json" }).$type<SavedViewDefinition>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.itemId] }),
+    foreignKey({
+      columns: [table.workspaceId, table.itemId],
+      foreignColumns: [workspaceItems.workspaceId, workspaceItems.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const workspaceItemRelations = sqliteTable(
   "workspace_item_relations",
   {

@@ -90,6 +90,7 @@ export {
   personalViews,
   tags,
   workspaceItems,
+  workspaceSavedViews,
   workspaceItemChanges,
   workspaceItemEdges,
   workspaceItemRelations,

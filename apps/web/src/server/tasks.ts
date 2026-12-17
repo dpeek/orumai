@@ -34,6 +34,7 @@ import {
   SavedViewWrite,
   savedViewsApi,
   personalViewsApi,
+  workspaceViewsApi,
   viewsChanged,
 } from "../saved-views-contract.ts";
 import {
@@ -80,6 +81,7 @@ import {
   listPersonalViews,
   writePersonalView,
   writeSavedView,
+  writeWorkspaceView,
 } from "./saved-views-store.ts";
 import {
   createTaskProject,
@@ -445,6 +447,54 @@ export const tasksRoutes = (
       ),
     );
 
+  const workspaceViewWrite = HttpRouter.add(
+    "POST",
+    workspaceViewsApi,
+    handle(
+      http.protect(
+        editor((scope) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (
+              typeof scope === "string" ||
+              request.headers[itemsAccountHeader] !== scope.accountId
+            )
+              return yield* jsonError(403, "Request not allowed");
+            const input = yield* readInput(SavedViewWrite);
+            if (Option.isNone(input))
+              return yield* jsonError(400, "Check the saved view details.");
+            const now = yield* Clock.currentTimeMillis;
+            const result = yield* Effect.tryPromise(() =>
+              writeWorkspaceView(db, scope, input.value, now),
+            );
+            if (result === "access-changed")
+              return yield* jsonError(
+                itemsAccessChangedStatus,
+                "Workspace access changed",
+              );
+            if (result === "invalid")
+              return yield* jsonError(400, "Use filters from this workspace.");
+            if (result === null)
+              return yield* jsonError(404, "Saved view not found.");
+            if (result === "conflict")
+              return yield* jsonError(
+                409,
+                "The saved view changed. Try again.",
+              );
+            defer(notifyEditor(db, scope, notifyItemChange, viewsChanged));
+            return result === "deleted"
+              ? HttpServerResponse.empty({
+                  status: 204,
+                  headers: privateHeaders,
+                })
+              : yield* json(result);
+          }),
+        ),
+      ),
+      "Saved views are unavailable. Try again.",
+    ),
+  );
+
   const scopedItemPath = workspaceItemApi(":workspaceId", ":id");
   const scopedItemRoute = (method: "GET" | "PUT" | "DELETE") => {
     const access = Effect.gen(function* () {
@@ -662,6 +712,7 @@ export const tasksRoutes = (
     relationRoute("DELETE", "dependency"),
     viewWriteRoute(savedViewsApi),
     viewWriteRoute(personalViewsApi),
+    workspaceViewWrite,
     HttpRouter.add(
       "GET",
       personalViewsApi,

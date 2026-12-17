@@ -14,9 +14,11 @@ import {
 } from "./task-views-contract.ts";
 import { TaskTitle, taskTitleLimit } from "./tasks-contract.ts";
 import { Filters } from "./tasks-filters.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const savedViewsApi = "/api/views";
 export const personalViewsApi = "/api/personal-views";
+export const workspaceViewsApi = "/api/workspace-views";
 export const viewsChanged = "views.changed";
 export const savedViewsPath = `${workspacePath}/views`;
 export const personalViewsPath = `${workspacePath}/personal-views`;
@@ -146,6 +148,67 @@ export const sameDefinition = Schema.toEquivalence(SavedViewDefinition);
 export const isPersonalView = (definition: SavedViewDefinition) =>
   definition.source === "search" && definition.query.workspaceIds !== undefined;
 
+type SearchView = Extract<SavedViewDefinition, { source: "search" }>;
+
+export const workspaceViewReferences = (
+  definition: SavedViewDefinition,
+  workspaceId: string,
+) => {
+  if (definition.source !== "search") return null;
+  const {
+    workspaceIds,
+    type,
+    tagIds,
+    relatedTo,
+    workspaceTags = [],
+    workspaceProjects = [],
+    workspaceRelated,
+  } = definition.query;
+  if (
+    workspaceIds?.length !== 1 ||
+    workspaceIds[0] !== workspaceId ||
+    type === "mail" ||
+    tagIds.length ||
+    relatedTo
+  )
+    return null;
+  const refs = [
+    ...workspaceTags.map((ref) => ({ ...ref, kind: "tag" })),
+    ...workspaceProjects.map((ref) => ({ ...ref, kind: "project" })),
+    ...(workspaceRelated ? [{ ...workspaceRelated, kind: null }] : []),
+  ];
+  return refs.every((ref) => ref.workspaceId === workspaceId) ? refs : null;
+};
+
+export const scopeSearchView = (
+  definition: SearchView,
+  workspaceId: string,
+): SearchView => {
+  const { query } = definition;
+  const tags = query.workspaceTags?.filter(
+    (ref) => ref.workspaceId === workspaceId,
+  );
+  const projects = query.workspaceProjects?.filter(
+    (ref) => ref.workspaceId === workspaceId,
+  );
+  const { workspaceRelated } = query;
+  return {
+    ...definition,
+    query: {
+      query: query.query,
+      type: query.type === "mail" ? "all" : query.type,
+      tagIds: [],
+      workspaceIds: [workspaceId],
+      ...(tags?.length ? { workspaceTags: tags } : {}),
+      ...(projects?.length ? { workspaceProjects: projects } : {}),
+      ...(workspaceRelated?.workspaceId === workspaceId
+        ? { workspaceRelated }
+        : {}),
+      ...(query.ready ? { ready: true } : {}),
+    },
+  };
+};
+
 export const taskViewDefinition = ({
   filters,
   sort,
@@ -165,17 +228,22 @@ const editable = {
 };
 export const SavedView = Schema.Struct({
   ...editable,
+  workspaceId: Schema.optionalKey(WorkspaceId),
   revision: ItemId,
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
 });
 export type SavedView = typeof SavedView.Type;
 export const savedViewHref = (view: SavedView, workspaceId?: string) =>
-  isPersonalView(view.definition)
-    ? `${personalViewsPath}/${view.id}`
-    : workspaceId
-      ? workspaceViewPath(workspaceId, view.id)
-      : savedViewPath(view.id);
+  view.workspaceId
+    ? workspaceViewPath(view.workspaceId, view.id)
+    : isPersonalSavedView(view)
+      ? `${personalViewsPath}/${view.id}`
+      : workspaceId
+        ? workspaceViewPath(workspaceId, view.id)
+        : savedViewPath(view.id);
+export const isPersonalSavedView = (view: SavedView) =>
+  view.workspaceId === undefined && isPersonalView(view.definition);
 
 // Adapt the existing Tasks API and sidebar to the shared collection model.
 export const asTaskView = ({

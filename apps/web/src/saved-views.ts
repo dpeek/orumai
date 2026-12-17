@@ -3,8 +3,14 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
+import { invalidateReplicaScope } from "./browser-replica-caches.ts";
 import { refreshItems } from "./item-replica.ts";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
+import {
+  editorHeaders,
+  ItemSource,
+  itemsAccessChangedStatus,
+  itemsAccountHeader,
+} from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   SavedView,
@@ -12,12 +18,17 @@ import {
   SavedViewWrite,
   savedViewsApi,
   personalViewsApi,
+  workspaceViewsApi,
   isPersonalView,
   savedViewHref,
   ViewName,
 } from "./saved-views-contract.ts";
 
-const context = { accountId: Schema.String, definition: SavedViewDefinition };
+const context = {
+  accountId: Schema.String,
+  definition: SavedViewDefinition,
+  source: Schema.optionalKey(ItemSource),
+};
 const existing = { ...context, view: SavedView };
 const Draft = Schema.Union([
   Schema.TaggedStruct("Create", { ...context, id: ItemId }),
@@ -28,10 +39,17 @@ const Draft = Schema.Union([
     completed: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
-const Failure = Schema.Literals(["invalid", "conflict", "offline", "failed"]);
+const Failure = Schema.Literals([
+  "invalid",
+  "filters",
+  "conflict",
+  "offline",
+  "failed",
+]);
 const Surface = Schema.Literals(["sidebar", "sheet"]);
 export type Surface = typeof Surface.Type;
-export const addViewId = (surface: Surface) => `create-search-view-${surface}`;
+export const addViewId = (surface: Surface, workspaceId?: string) =>
+  `create-search-view-${surface}${workspaceId ? `-${workspaceId}` : ""}`;
 export const menu = ItemActionMenu.create<"edit" | "delete">();
 export const Model = Schema.Struct({
   open: Schema.Boolean,
@@ -102,13 +120,15 @@ const FocusName = Command.define("FocusSavedViewName", {
 
 // The row that opened the confirmation no longer exists after deletion.
 const RecoverFocus = Command.define("RecoverSearchViewFocus", {
-  args: { surface: Surface },
+  args: { surface: Surface, source: Schema.optionalKey(ItemSource) },
   messages: [Message.Focused],
-  execute: ({ surface }) =>
+  execute: ({ surface, source }) =>
     Effect.gen(function* () {
       yield* Render.afterCommit;
       if (document.activeElement === document.body) {
-        document.getElementById(addViewId(surface))?.focus();
+        document
+          .getElementById(addViewId(surface, source?.workspaceId))
+          ?.focus();
         if (document.activeElement === document.body)
           document.getElementById("workspace-search-input")?.focus();
       }
@@ -122,6 +142,7 @@ const Write = Command.define("WriteSavedView", {
     accountId: Schema.String,
     input: SavedViewWrite,
     personal: Schema.Boolean,
+    source: Schema.optionalKey(ItemSource),
   },
   messages: [
     Message.Saved,
@@ -129,17 +150,22 @@ const Write = Command.define("WriteSavedView", {
     Message.Failed,
     Message.SessionExpired,
   ],
-  execute: ({ request, accountId, input, personal }) =>
+  execute: ({ request, accountId, input, personal, source }) =>
     Effect.tryPromise(async (signal) => {
       if (globalThis.navigator?.onLine === false)
         return Message.Failed({ request, error: "offline" });
       const response = await fetch(
-        personal ? personalViewsApi : savedViewsApi,
+        source
+          ? workspaceViewsApi
+          : personal
+            ? personalViewsApi
+            : savedViewsApi,
         {
           method: "POST",
           signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
           cache: "no-store",
           headers: {
+            ...editorHeaders(source),
             [itemsAccountHeader]: accountId,
             "content-type": "application/json",
             "x-effect-auth-csrf": "1",
@@ -149,6 +175,12 @@ const Write = Command.define("WriteSavedView", {
       );
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
+      if (source && response.status === itemsAccessChangedStatus) {
+        void invalidateReplicaScope(accountId, source);
+        return Message.Failed({ request, error: "failed" });
+      }
+      if (source && response.status === 400)
+        return Message.Failed({ request, error: "filters" });
       if (response.status === 409 || response.status === 404) {
         refreshItems(accountId);
         return Message.Failed({ request, error: "conflict" });
@@ -161,7 +193,7 @@ const Write = Command.define("WriteSavedView", {
         return Message.Deleted({ request });
       }
       const view = Schema.decodeUnknownSync(SavedView)(await response.json());
-      if (view.id !== input.id)
+      if (view.id !== input.id || view.workspaceId !== source?.workspaceId)
         return Message.Failed({ request, error: "failed" });
       return Message.Saved({ request, view });
     }).pipe(
@@ -233,6 +265,7 @@ const submit = (model: Model): Result => {
         request: pending,
         accountId: draft.accountId,
         input,
+        ...(draft.source ? { source: draft.source } : {}),
         personal: isPersonalView(
           draft._tag === "Create" ? draft.definition : draft.view.definition,
         ),
@@ -271,7 +304,7 @@ export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
     ChangedOpen: ({ open }) => ({ model: { ...model, open } }),
     GotSheet: ({ message }) => foldSheet(model, message),
-    GotMenu: ({ surface, message, accountId, view, definition }) => {
+    GotMenu: ({ surface, message, accountId, view, definition, source }) => {
       const result = menu.update(model.menus[surface], message);
       const next = {
         ...model,
@@ -279,13 +312,18 @@ export const update = (model: Model, message: Message): Result =>
       };
       const picked = result.outMessage;
       if (!picked || picked.key !== savedViewHref(view)) return { model: next };
-      const args = { accountId, view, definition };
+      const args = {
+        accountId,
+        view,
+        definition,
+        ...(source ? { source } : {}),
+      };
       return begin(
         next,
         picked.action === "edit" ? Message.Rename(args) : Message.Delete(args),
       );
     },
-    Create: ({ accountId, definition, untitled }) =>
+    Create: ({ accountId, definition, untitled, source }) =>
       begin(
         model,
         {
@@ -293,6 +331,7 @@ export const update = (model: Model, message: Message): Result =>
           id: crypto.randomUUID(),
           accountId,
           definition,
+          ...(source ? { source } : {}),
         },
         untitled,
       ),
@@ -315,6 +354,7 @@ export const update = (model: Model, message: Message): Result =>
             ? [
                 RecoverFocus({
                   surface: model.sheet.isOpen ? "sheet" : "sidebar",
+                  ...(draft.source ? { source: draft.source } : {}),
                 }),
               ]
             : [],
@@ -345,7 +385,7 @@ export const update = (model: Model, message: Message): Result =>
       )
         return submit(model);
       // Keep the user's edits, but never retry against a different revision.
-      const { accountId, definition } = model.draft;
+      const { accountId, definition, source } = model.draft;
       return {
         model: {
           ...model,
@@ -355,6 +395,7 @@ export const update = (model: Model, message: Message): Result =>
             id: crypto.randomUUID(),
             accountId,
             definition,
+            ...(source ? { source } : {}),
           },
         },
         commands: [FocusName()],

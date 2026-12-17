@@ -1,12 +1,19 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import {
   isPersonalView,
+  workspaceViewReferences,
   type SavedView,
   type SavedViewDefinition,
   type SavedViewWrite,
 } from "../saved-views-contract.ts";
-import { claimed, readableViewDefinition } from "./items-store.ts";
-import { initialWorkspace } from "./soup-scope.ts";
+import {
+  claimed,
+  claimedIn,
+  readableViewDefinition,
+  workspaceVisibleItem,
+} from "./items-store.ts";
+import { initialWorkspace, workspaceSoup } from "./soup-scope.ts";
+import type { ContentScope } from "./content-scope.ts";
 import {
   readableWorkspaceIndexes,
   type WorkspaceActor,
@@ -142,6 +149,113 @@ export const writeSavedView = async (
 };
 
 const personalProjection = `id, name, definition, revision, created_at AS createdAt, updated_at AS updatedAt`;
+
+export const writeWorkspaceView = async (
+  db: D1Database,
+  scope: Extract<ContentScope, object>,
+  input: SavedViewWrite,
+  now: number,
+) => {
+  const grant = scope.guard?.();
+  if (!grant) return "access-changed";
+  const { workspaceId } = scope;
+  const { id } = input;
+  const refs =
+    input._tag === "Delete"
+      ? []
+      : workspaceViewReferences(input.definition, workspaceId);
+  if (!refs) return "invalid";
+  const references = JSON.stringify(refs);
+  const valid = (parameter: string) => `NOT EXISTS (
+    SELECT 1 FROM json_each(${parameter}) ref WHERE NOT EXISTS (
+      SELECT 1 FROM workspace_items i
+      WHERE i.workspace_id = ?1 AND i.id = json_extract(ref.value, '$.id')
+        AND (json_extract(ref.value, '$.kind') IS NULL OR i.kind = json_extract(ref.value, '$.kind'))
+        AND ${workspaceVisibleItem}
+    )
+  )`;
+  const revision = crypto.randomUUID();
+  const exists = `EXISTS (SELECT 1 FROM workspace_saved_views WHERE workspace_id = ?1 AND item_id = ?2)`;
+  const write =
+    input._tag === "Create"
+      ? db
+          .prepare(
+            `INSERT INTO workspace_items (workspace_id, id, kind, revision, title, created_at, updated_at)
+       SELECT ?1, ?2, 'view', ?3, ?4, ?5, ?5 WHERE ${valid("?6")} AND ${grant.sql}
+       ON CONFLICT (workspace_id, id) DO NOTHING`,
+          )
+          .bind(
+            workspaceId,
+            id,
+            revision,
+            input.name,
+            now,
+            references,
+            ...grant.bindings,
+          )
+      : input._tag === "Update"
+        ? db
+            .prepare(
+              `UPDATE workspace_items SET revision = ?3, title = ?4, updated_at = max(updated_at + 1, ?5)
+         WHERE workspace_id = ?1 AND id = ?2 AND kind = 'view' AND revision = ?6
+           AND ${exists} AND ${valid("?7")} AND ${grant.sql}`,
+            )
+            .bind(
+              workspaceId,
+              id,
+              revision,
+              input.name,
+              now,
+              input.revision,
+              references,
+              ...grant.bindings,
+            )
+        : db
+            .prepare(
+              `DELETE FROM workspace_items WHERE workspace_id = ?1 AND id = ?2 AND kind = 'view'
+           AND revision = ?3 AND ${exists} AND ${grant.sql}`,
+            )
+            .bind(workspaceId, id, input.revision, ...grant.bindings);
+  const statements = [write];
+  if (input._tag !== "Delete") {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO workspace_saved_views (workspace_id, item_id, definition)
+        SELECT ?1, ?2, ?4 WHERE ${claimedIn(workspaceSoup)}
+        ON CONFLICT (workspace_id, item_id) DO UPDATE SET definition = excluded.definition`,
+        )
+        .bind(workspaceId, id, revision, JSON.stringify(input.definition)),
+    );
+  }
+  // Read the resulting revision and failure reason in the same transaction.
+  statements.push(
+    db
+      .prepare(
+        `SELECT i.id, i.title AS name, i.created_at AS createdAt,
+    i.updated_at AS updatedAt, i.revision, v.definition
+    FROM workspace_items i JOIN workspace_saved_views v ON v.workspace_id = i.workspace_id AND v.item_id = i.id
+    WHERE i.workspace_id = ?1 AND i.id = ?2`,
+      )
+      .bind(workspaceId, id),
+  );
+  statements.push(
+    db
+      .prepare(`SELECT ${valid("?2")} AS valid, ${grant.sql} AS allowed`)
+      .bind(workspaceId, references, ...grant.bindings),
+  );
+  type Status = { valid: number; allowed: number };
+  const results = await db.batch<ViewRow | Status>(statements);
+  const row = results.at(-2)!.results[0] as ViewRow | undefined;
+  if (results[0]!.meta.changes)
+    return input._tag === "Delete"
+      ? "deleted"
+      : { ...decode(row!), workspaceId };
+  const status = results.at(-1)!.results[0] as Status;
+  if (!status.allowed) return "access-changed";
+  if (!status.valid) return "invalid";
+  return row || input._tag === "Create" ? "conflict" : null;
+};
 
 export const listPersonalViews = async (
   db: D1Database,

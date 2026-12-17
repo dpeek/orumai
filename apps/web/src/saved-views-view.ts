@@ -19,10 +19,12 @@ import {
 } from "@orumai/ui";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemIcons } from "./item-detail.ts";
+import type { ItemSource } from "./item-sync-contract.ts";
 import {
   isPersonalView,
   savedViewHref,
   sameDefinition,
+  scopeSearchView,
   viewNameLimit,
   type SavedView,
   type SavedViewDefinition,
@@ -57,6 +59,8 @@ const errorMessage = ({ draft, error }: Model) => {
   switch (error) {
     case "invalid":
       return `Enter a view name of up to ${viewNameLimit} characters.`;
+    case "filters":
+      return "Some filters are unavailable in this workspace. Reopen the view and check its filters.";
     case "conflict":
       return draft?._tag === "Delete"
         ? "This view changed or was deleted. Reopen it before deleting."
@@ -110,7 +114,12 @@ const dialog = <ParentMessage>(
   return Dialog.view(
     {
       model: model.dialog,
-      title: draft ? titles[draft._tag] : titles.Create,
+      title:
+        draft?._tag === "Create" && draft.source?.name
+          ? `Save view to ${draft.source.name}`
+          : draft
+            ? titles[draft._tag]
+            : titles.Create,
       pending,
       showCloseButton: !pending,
       toParentMessage,
@@ -208,9 +217,13 @@ export const searchNavigation = <ParentMessage>(
     views,
     active,
     definition,
+    workspaceSources,
     toParentMessage: send,
     cancel,
-  }: ViewProps<ParentMessage> & { cancel: ParentMessage },
+  }: ViewProps<ParentMessage> & {
+    cancel: ParentMessage;
+    workspaceSources: readonly ItemSource[];
+  },
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { sheet, menus, pending, draft } = model;
@@ -220,35 +233,43 @@ export const searchNavigation = <ParentMessage>(
   const triggerId = `${sheet.id}-button`;
   const sheetMessage = (message: typeof Dialog.Message.Type) =>
     send(toSheet(message));
+  const activeSource = workspaceSources.find(
+    (source) => source.workspaceId === active?.workspaceId,
+  );
+  const editable = !active?.workspaceId || activeSource?.writable === true;
   const saved = views.filter((view) => view.definition.source === "search");
-  const rows = (surface: Surface) =>
+  const rows = (surface: Surface, source?: ItemSource) =>
     savedViewRows(
       {
         menu: menus[surface],
         actions: menu,
         surface,
-        rows: saved.map((row) => {
-          const id = savedViewHref(row);
-          const current = !!active && savedViewHref(active) === id;
-          const view = current ? active : row;
-          return {
-            id,
-            name: view.name,
-            href: savedViewHref(view, workspaceId),
-            current,
-            disabled,
-            toMenu: (message: ItemActionMenu.Message) =>
-              send(
-                Message.GotMenu({
-                  surface,
-                  message,
-                  accountId,
-                  view,
-                  definition: current ? definition : view.definition,
-                }),
-              ),
-          };
-        }),
+        rows: saved
+          .filter((row) => row.workspaceId === source?.workspaceId)
+          .map((row) => {
+            const id = savedViewHref(row);
+            const current = !!active && savedViewHref(active) === id;
+            const view = current ? active : row;
+            return {
+              id,
+              name: view.name,
+              href: savedViewHref(view, workspaceId),
+              current,
+              disabled,
+              readOnly: !!source && !source.writable,
+              toMenu: (message: ItemActionMenu.Message) =>
+                send(
+                  Message.GotMenu({
+                    surface,
+                    message,
+                    accountId,
+                    view,
+                    ...(source ? { source } : {}),
+                    definition: current ? definition : view.definition,
+                  }),
+                ),
+            };
+          }),
       },
       h,
     );
@@ -270,7 +291,7 @@ export const searchNavigation = <ParentMessage>(
           [
             sidebarGroup(
               {
-                label: "Views",
+                label: "Personal views",
                 action: addSavedViewButton(
                   {
                     id: addViewId(surface),
@@ -285,6 +306,49 @@ export const searchNavigation = <ParentMessage>(
               },
               h,
             ),
+            ...workspaceSources.flatMap((source) => {
+              const {
+                name = source.workspaceId,
+                workspaceId,
+                writable,
+              } = source;
+              if (
+                definition.source !== "search" ||
+                (!writable &&
+                  !saved.some((view) => view.workspaceId === workspaceId))
+              )
+                return [];
+              return [
+                sidebarGroup(
+                  {
+                    label: `${name} views`,
+                    action:
+                      writable && definition.query.type !== "mail"
+                        ? addSavedViewButton(
+                            {
+                              id: addViewId(surface, workspaceId),
+                              label: `Add saved view to ${name}`,
+                              disabled,
+                              onClick: send(
+                                Message.Create({
+                                  accountId,
+                                  source,
+                                  definition: scopeSearchView(
+                                    definition,
+                                    workspaceId,
+                                  ),
+                                }),
+                              ),
+                            },
+                            h,
+                          )
+                        : h.empty,
+                    content: rows(surface, source),
+                  },
+                  h,
+                ),
+              ];
+            }),
           ],
         ),
       },
@@ -298,8 +362,16 @@ export const searchNavigation = <ParentMessage>(
             disabled,
             saving: disabled && draft?._tag === "Save",
             save:
+              editable &&
               isPersonalView(active.definition) === isPersonalView(definition)
-                ? send(Message.Save({ accountId, view: active, definition }))
+                ? send(
+                    Message.Save({
+                      accountId,
+                      view: active,
+                      definition,
+                      ...(activeSource ? { source: activeSource } : {}),
+                    }),
+                  )
                 : undefined,
             cancel,
           },

@@ -17,7 +17,15 @@ export const savedViewCatalog = (
   const previous = catalogs.get(index);
   if (previous) return previous;
   const views = index.items
-    .flatMap(({ view }) => (view ? [view] : []))
+    .flatMap(({ view }) =>
+      !view
+        ? []
+        : [
+            index.source?.initial === false
+              ? { ...view, workspaceId: index.source.workspaceId }
+              : view,
+          ],
+    )
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   catalogs.set(index, views);
   return views;

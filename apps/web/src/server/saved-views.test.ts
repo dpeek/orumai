@@ -2,20 +2,30 @@ import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import type { WorkerEnv } from "../../../../alchemy.run.ts";
+import { usersPath } from "../account-invitation-contract.ts";
 import {
+  editorHeaders,
+  itemCursor,
   itemChangesApi,
   ItemPage,
   itemPageBytes,
   itemsAccountHeader,
   itemsFormat,
   itemsFormatHeader,
+  ItemSources,
+  itemSourcesApi,
+  workspaceDirectoryItemsFormat,
+  type ItemSource,
 } from "../item-sync-contract.ts";
 import {
+  personalViewsApi,
   SavedView,
   savedViewsApi,
   taskViewDefinition,
   viewsChanged,
+  workspaceViewsApi,
 } from "../saved-views-contract.ts";
+import { workspaceItemApi } from "../search-contract.ts";
 import { taskViewsApi } from "../task-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
@@ -23,7 +33,19 @@ import { listItemRelations, setItemRelation } from "./item-relations-store.ts";
 import { readItemPage } from "./item-sync.ts";
 import { writeSavedView } from "./saved-views-store.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
-import { password, setupWorker } from "./worker-test-fixture.ts";
+import {
+  password,
+  pilotEmail,
+  pilotPassword,
+  screenPilotPasswords,
+  setupWorker,
+} from "./worker-test-fixture.ts";
+import {
+  acceptWorkspaceInvitationApi,
+  workspaceIdHeader,
+  workspaceInvitationsApi,
+  workspaceMemberApi,
+} from "../workspaces-contract.ts";
 
 const fileView = {
   source: "files",
@@ -33,6 +55,287 @@ const fileView = {
   grouped: true,
   columns: ["name", "updated"],
 } as const;
+
+it("syncs workspace views after authorized writes and fences removed and replaced grants", async () => {
+  using sqlite = new Database(":memory:");
+  const publish = vi.fn(async () => {});
+  const { call, request, signIn, cookies, origin, awaitDeliveries } =
+    await setupWorker(sqlite, {
+      INBOX_UPDATES: {
+        getByName: () => ({ publish }),
+      } as unknown as WorkerEnv["INBOX_UPDATES"],
+    });
+  const owner = cookies(await signIn(password));
+  const outsiderEmail = "outsider@example.net";
+  screenPilotPasswords();
+  try {
+    for (const email of [pilotEmail, outsiderEmail])
+      expect(
+        (await call(usersPath, { email, newPassword: pilotPassword }, owner))
+          .status,
+      ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const member = cookies(await signIn(pilotPassword, pilotEmail));
+  const outsider = cookies(await signIn(pilotPassword, outsiderEmail));
+  const workspaceId = crypto.randomUUID();
+  const otherWorkspace = crypto.randomUUID();
+  for (const workspace of [workspaceId, otherWorkspace])
+    sqlite.run(
+      "INSERT INTO teams (id, name, owner_id) VALUES (?, 'Shared', 'owner')",
+      [workspace],
+    );
+  const join = async () => {
+    expect(
+      (
+        await call(
+          workspaceInvitationsApi(workspaceId),
+          { email: pilotEmail, confirmSharedContent: true },
+          owner,
+        )
+      ).status,
+    ).toBe(201);
+    const { invitation_id, account_id } = sqlite
+      .query<{ invitation_id: string; account_id: string }, [string]>(
+        "SELECT invitation_id, account_id FROM team_memberships WHERE team_id = ?",
+      )
+      .get(workspaceId)!;
+    expect(
+      (
+        await call(
+          acceptWorkspaceInvitationApi(invitation_id),
+          { confirmSharedContent: true },
+          member,
+        )
+      ).status,
+    ).toBe(204);
+    return account_id;
+  };
+  const memberId = await join();
+  const outsiderId = sqlite
+    .query<{ id: string }, [string]>(
+      "SELECT subject_id AS id FROM oneapp_auth_identifiers WHERE namespace = 'email' AND value = ?",
+    )
+    .get(outsiderEmail)!.id;
+  const accountFor = (cookie: string) =>
+    cookie === owner ? "owner" : cookie === member ? memberId : outsiderId;
+  const sources = async (cookie: string) =>
+    Schema.decodeUnknownSync(ItemSources)(
+      await (
+        await request(itemSourcesApi, {
+          headers: { cookie, [itemsAccountHeader]: accountFor(cookie) },
+        })
+      ).json(),
+    );
+  const source = async (cookie: string) =>
+    (await sources(cookie)).find((row) => row.workspaceId === workspaceId)!;
+  const personal = (cookie: string, input?: object) =>
+    request(personalViewsApi, {
+      method: input ? "POST" : "GET",
+      headers: {
+        cookie,
+        origin,
+        [itemsAccountHeader]: accountFor(cookie),
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      ...(input ? { body: JSON.stringify(input) } : {}),
+    });
+  const ownerSource = await source(owner);
+  const memberSource = await source(member);
+  expect(memberSource).toMatchObject({ writable: true, owner: false });
+  expect(await source(outsider)).toBeUndefined();
+  const send = (
+    cookie: string,
+    account: string,
+    access: ItemSource,
+    input: unknown,
+  ) =>
+    request(workspaceViewsApi, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        [itemsAccountHeader]: account,
+        ...editorHeaders(access),
+      },
+      body: JSON.stringify(input),
+    });
+  const page = async (cookie: string, scope: ItemSource, after = 0) => {
+    const response = await request(
+      `${itemChangesApi}?after=${itemCursor(scope, after)}`,
+      {
+        headers: {
+          cookie,
+          [itemsAccountHeader]: accountFor(cookie),
+          ...editorHeaders(scope),
+          [workspaceIdHeader]: scope.workspaceId,
+          [itemsFormatHeader]: workspaceDirectoryItemsFormat,
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    return Schema.decodeUnknownSync(ItemPage)(await response.json());
+  };
+  const tag = crypto.randomUUID();
+  const foreignTag = crypto.randomUUID();
+  for (const [workspace, id] of [
+    [workspaceId, tag],
+    [otherWorkspace, foreignTag],
+  ])
+    sqlite.run(
+      "INSERT INTO workspace_tags (workspace_id, id, name, name_key) VALUES (?, ?, 'Launch', 'launch')",
+      [workspace!, id!],
+    );
+  const id = crypto.randomUUID();
+  const query = {
+    type: "all",
+    query: "",
+    tagIds: [],
+    workspaceIds: [workspaceId],
+  };
+  const definition = {
+    source: "search",
+    query,
+    layout: "list",
+    grouped: false,
+    sort: "default",
+    columns: ["title"],
+  };
+  const create = { _tag: "Create", id, name: "Shared launch", definition };
+  for (const invalid of [
+    { workspaceIds: [] },
+    { workspaceIds: [workspaceId, otherWorkspace] },
+    { tagIds: [tag] },
+    { workspaceTags: [{ workspaceId, id: foreignTag }] },
+    { workspaceTags: [{ workspaceId: otherWorkspace, id: foreignTag }] },
+    { workspaceProjects: [{ workspaceId, id: tag }] },
+    { workspaceRelated: { workspaceId, id: foreignTag } },
+  ]) {
+    const bad = {
+      ...create,
+      definition: { ...definition, query: { ...query, ...invalid } },
+    };
+    expect((await send(owner, "owner", ownerSource, bad)).status).toBe(400);
+  }
+  publish.mockClear();
+  const created = await send(owner, "owner", ownerSource, create);
+  expect(created.status, await created.clone().text()).toBe(200);
+  const initial = Schema.decodeUnknownSync(SavedView)(await created.json());
+  const first = await page(member, memberSource);
+  expect(first.changes).toContainEqual(
+    expect.objectContaining({
+      id,
+      value: expect.objectContaining({
+        view: expect.objectContaining({ name: create.name }),
+      }),
+    }),
+  );
+  await awaitDeliveries();
+  expect(publish).toHaveBeenCalledWith(
+    {
+      type: "items.workspace-changed",
+      workspaceId,
+      accessRevision: memberSource.accessRevision,
+    },
+    memberId,
+  );
+  const detail = workspaceItemApi(workspaceId, id);
+  expect((await call(detail, undefined, owner)).status).toBe(200);
+  expect((await call(detail, undefined, member)).status).toBe(200);
+  expect((await call(detail, undefined, outsider)).status).toBe(404);
+  expect(
+    (
+      await page(
+        owner,
+        (await sources(owner)).find(({ initial }) => initial)!,
+      )
+    ).changes,
+  ).not.toContainEqual(expect.objectContaining({ id }));
+  expect(
+    (await personal(owner, { ...create, name: "Private launch" })).status,
+  ).toBe(200);
+  expect(await (await personal(member)).json()).toEqual([]);
+  const update = {
+    _tag: "Update",
+    id,
+    revision: initial.revision,
+    name: "Updated launch",
+    definition: {
+      ...definition,
+      query: {
+        ...query,
+        workspaceTags: [{ workspaceId, id: tag }],
+        workspaceRelated: { workspaceId, id: tag },
+      },
+    },
+  };
+  expect((await send(outsider, outsiderId, ownerSource, update)).status).toBe(
+    412,
+  );
+  const setMemberEdit = (canEdit: boolean) =>
+    sqlite.run(
+      "UPDATE workspace_item_readers SET can_edit = ? WHERE workspace_id = ? AND account_id = ?",
+      [Number(canEdit), workspaceId, memberId],
+    );
+  setMemberEdit(false);
+  expect((await call(detail, undefined, member)).status).toBe(200);
+  expect((await send(member, memberId, memberSource, update)).status).toBe(412);
+  setMemberEdit(true);
+  const edited = await send(member, memberId, memberSource, update);
+  expect(edited.status).toBe(200);
+  const latest = Schema.decodeUnknownSync(SavedView)(await edited.json());
+  const second = await page(owner, ownerSource, first.version);
+  expect(second.changes).toContainEqual(
+    expect.objectContaining({
+      id,
+      value: expect.objectContaining({ title: update.name }),
+    }),
+  );
+  expect((await send(owner, "owner", ownerSource, update)).status).toBe(409);
+  const remove = { _tag: "Delete", id, revision: latest.revision };
+  expect(
+    (
+      await request(workspaceMemberApi(workspaceId, memberId), {
+        method: "DELETE",
+        headers: { cookie: owner, origin, "x-effect-auth-csrf": "1" },
+      })
+    ).status,
+  ).toBe(204);
+  expect((await call(detail, undefined, member)).status).toBe(404);
+  expect((await send(member, memberId, memberSource, remove)).status).toBe(412);
+  expect(
+    (
+      await send(member, memberId, memberSource, {
+        ...create,
+        id: crypto.randomUUID(),
+      })
+    ).status,
+  ).toBe(412);
+  await join();
+  const rejoined = await source(member);
+  expect(rejoined.accessRevision).not.toBe(memberSource.accessRevision);
+  expect((await call(detail, undefined, member)).status).toBe(200);
+  expect(
+    (
+      await send(member, memberId, memberSource, {
+        ...update,
+        revision: latest.revision,
+      })
+    ).status,
+  ).toBe(412);
+  expect((await send(member, memberId, rejoined, remove)).status).toBe(204);
+  expect((await call(detail, undefined, owner)).status).toBe(404);
+  expect(
+    (await page(owner, ownerSource, second.version)).changes,
+  ).toContainEqual({ kind: "item", id, value: null });
+  expect(await (await personal(owner)).json()).toMatchObject([
+    { id, name: "Private launch" },
+  ]);
+});
 
 it("migrates active and deleted task views, aborting on collisions with existing items", async () => {
   using sqlite = new Database(":memory:");

@@ -49,18 +49,20 @@ export const viewNavigationRow = <Action extends string, ParentMessage>(
           current: current ? "true" : undefined,
           linkAttributes: ItemActionMenu.rowLinkAttributes(menu.id, id, h),
           keepActionVisible,
-          action: actions.view(
-            {
-              model: menu,
-              rowKey: id,
-              label: `More options for ${name}`,
-              items,
-              alwaysShowTrigger: true,
-              triggerSize: "icon-xs",
-              toParentMessage: toMenu,
-            },
-            h,
-          ),
+          action: items.length
+            ? actions.view(
+                {
+                  model: menu,
+                  rowKey: id,
+                  label: `More options for ${name}`,
+                  items,
+                  alwaysShowTrigger: true,
+                  triggerSize: "icon-xs",
+                  toParentMessage: toMenu,
+                },
+                h,
+              )
+            : undefined,
         },
         h,
       ),
@@ -72,16 +74,17 @@ export const addSavedViewButton = <Message>(
     id,
     disabled,
     onClick,
-  }: { id: string; disabled: boolean; onClick: Message },
+    label = "Add saved view",
+  }: { id: string; disabled: boolean; onClick: Message; label?: string },
   h: HtmlBuilder<Message>,
 ) =>
   button(
     {
       variant: "ghost",
       size: "icon-xs",
-      ariaLabel: "Add saved view",
+      ariaLabel: label,
       disabled,
-      attributes: [h.Id(id), h.Title("Add saved view")],
+      attributes: [h.Id(id), h.Title(label)],
       onClick,
       children: [plusIcon(h, "14")],
     },
@@ -104,6 +107,7 @@ export const savedViewRows = <Message>(
       href: string;
       current: boolean;
       disabled: boolean;
+      readOnly?: boolean;
       toMenu: (message: ItemActionMenu.Message) => Message;
     }[];
   },
@@ -112,27 +116,29 @@ export const savedViewRows = <Message>(
   rows.length
     ? h.ul(
         [h.Class(sidebarClassNames.list)],
-        rows.map(({ disabled, ...row }) =>
+        rows.map(({ disabled, readOnly, ...row }) =>
           viewNavigationRow(
             {
               ...row,
               icon: outlineIcon(h, listFilterIconPaths),
               menu,
-              items: [
-                {
-                  action: "edit",
-                  label: "Edit",
-                  iconPaths: editIconPaths,
-                  disabled,
-                },
-                {
-                  action: "delete",
-                  label: "Delete",
-                  iconPaths: trashIconPaths,
-                  destructive: true,
-                  disabled,
-                },
-              ],
+              items: readOnly
+                ? []
+                : [
+                    {
+                      action: "edit",
+                      label: "Edit",
+                      iconPaths: editIconPaths,
+                      disabled,
+                    },
+                    {
+                      action: "delete",
+                      label: "Delete",
+                      iconPaths: trashIconPaths,
+                      destructive: true,
+                      disabled,
+                    },
+                  ],
               actions,
               keepActionVisible: surface === "sheet",
             },

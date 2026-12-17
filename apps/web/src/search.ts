@@ -139,6 +139,7 @@ export const Model = Schema.Struct({
   typePickerOpen: Schema.Boolean,
   workspaceCatalog: Schema.Array(SearchWorkspace),
   activeWorkspaceIds: Schema.NullOr(Schema.Array(SearchWorkspace.fields.id)),
+  viewWorkspaceId: Schema.NullOr(SearchWorkspace.fields.id),
   choicePicker: Schema.NullOr(WorkspacePicker),
   choiceQuery: Schema.String,
   choices: Schema.NullOr(WorkspaceChoices),
@@ -181,6 +182,7 @@ export const init = (
     typePickerOpen: false,
     workspaceCatalog: [],
     activeWorkspaceIds: null,
+    viewWorkspaceId: null,
     choicePicker: null,
     choiceQuery: "",
     choices: null,
@@ -562,7 +564,7 @@ const queryFor = (
     model.workspaceSync,
     filters,
     mailAvailable,
-    model.activeWorkspaceIds,
+    model.viewWorkspaceId ? [model.viewWorkspaceId] : model.activeWorkspaceIds,
   );
 };
 
@@ -955,6 +957,8 @@ export const selectWorkspaces = (
   active: boolean,
 ): Update.Return<Model, Message> => {
   if (sameSelection(model.activeWorkspaceIds, ids)) return { model };
+  if (model.viewWorkspaceId)
+    return { model: { ...model, activeWorkspaceIds: ids } };
   const next: Model = {
     ...model,
     activeWorkspaceIds: ids,
@@ -1339,6 +1343,7 @@ export const definition = ({ filters, collectionView }: Model): SearchView => ({
 export const applyView = (
   model: Model,
   saved: SearchView,
+  workspaceId?: string,
 ): Update.Return<Model, Message> =>
   update(
     {
@@ -1349,6 +1354,7 @@ export const applyView = (
       workspaceSync: model.workspaceSync,
       workspaceCatalog: model.workspaceCatalog,
       activeWorkspaceIds: model.activeWorkspaceIds,
+      viewWorkspaceId: workspaceId ?? null,
       filters:
         saved.query.type === "mail"
           ? { ...saved.query, ...mailFilters(saved.query.query) }
@@ -1357,6 +1363,19 @@ export const applyView = (
     },
     Message.Opened(),
   );
+
+export const forgetWorkspaceView = (model: Model): Model => ({
+  ...model,
+  viewWorkspaceId: null,
+  filters: { query: "", type: "all", tagIds: [], workspaceIds: [] },
+  collectionView: CollectionView.initial,
+  serverResponse: null,
+  request: null,
+  choicePicker: null,
+  choiceRequest: null,
+  choices: null,
+  offset: 0,
+});
 
 const types = [
   { value: "all", label: "All", choice: true },
@@ -1379,7 +1398,7 @@ const typeFilter = <ParentMessage>(
   const items =
     collection === "tasks"
       ? types.filter(({ value }) => value === "tasks" || value === "projects")
-      : canReadMail
+      : canReadMail && !model.viewWorkspaceId
         ? types
         : types.filter(({ value }) => value !== "mail");
   const selected =
@@ -1455,6 +1474,7 @@ const workspaceLabel = (
 const visibleWorkspaces = (model: Model) => {
   const {
     activeWorkspaceIds,
+    viewWorkspaceId,
     workspaceCatalog,
     filters,
     sources,
@@ -1470,7 +1490,9 @@ const visibleWorkspaces = (model: Model) => {
   return workspaceCatalog.filter(
     ({ id, initial }) =>
       (!available || available.has(id)) &&
-      includesWorkspace(activeWorkspaceIds, id) &&
+      (viewWorkspaceId
+        ? id === viewWorkspaceId
+        : includesWorkspace(activeWorkspaceIds, id)) &&
       (filters.workspaceIds === undefined
         ? initial
         : !filters.workspaceIds.length || filters.workspaceIds.includes(id)),

@@ -43,12 +43,33 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
   const rotated = { ...slow, accessRevision: "b".repeat(32) };
   const rejoined = { ...slow, accessRevision: "c".repeat(32) };
   const id = crypto.randomUUID();
-  const item = (title: string): IndexedItem => ({
-    kind: "tag",
+  const revision = crypto.randomUUID();
+  const item = (title: string, scope = slow): IndexedItem => ({
+    kind: "view",
     id,
     title,
     updatedAt: 1,
     tagIds: [],
+    view: {
+      id,
+      name: title,
+      revision,
+      createdAt: 1,
+      updatedAt: 1,
+      definition: {
+        source: "search",
+        query: {
+          type: "all",
+          workspaceIds: [scope.workspaceId],
+          tagIds: [],
+          query: "",
+        },
+        layout: "list",
+        grouped: false,
+        sort: "default",
+        columns: ["title"],
+      },
+    },
   });
   const response = (
     scope: ItemSource,
@@ -59,7 +80,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
     const page: ItemPage = {
       version,
       more,
-      changes: title ? [{ kind: "item", id, value: item(title) }] : [],
+      changes: title ? [{ kind: "item", id, value: item(title, scope) }] : [],
       ...(more
         ? {}
         : {
@@ -150,7 +171,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
   try {
     await vi.waitFor(() => {
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy initial"),
+        item("Healthy initial", healthy),
       ]);
       expect(latest.get(slow.workspaceId)).toMatchObject({
         status: "syncing",
@@ -175,7 +196,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         item("Slow confirmed"),
       ]);
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy edit"),
+        item("Healthy edit", healthy),
       ]);
     });
     expect(discoveries).toBe(2);
@@ -198,7 +219,9 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         snapshot: null,
       });
       const unchanged = latest.get(healthy.workspaceId);
-      expect(unchanged?.snapshot?.items).toEqual([item("Healthy edit")]);
+      expect(unchanged?.snapshot?.items).toEqual([
+        item("Healthy edit", healthy),
+      ]);
     });
     rechecked.resolve();
     await vi.waitFor(() => {
@@ -219,7 +242,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         snapshot: null,
       });
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy edit"),
+        item("Healthy edit", healthy),
       ]);
     });
 

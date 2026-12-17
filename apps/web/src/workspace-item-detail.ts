@@ -563,7 +563,7 @@ const itemContent = <ParentMessage>(
             detail.item.kind === "project"
               ? h.p([], [h.a([h.Href(projectTasks)], ["View project tasks"])])
               : h.empty,
-            detail.initial
+            detail.initial || detail.item.kind === "view"
               ? h.p(
                   [],
                   [

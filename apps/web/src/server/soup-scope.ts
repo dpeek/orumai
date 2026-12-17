@@ -62,14 +62,17 @@ const soupProjection = (
 export const initialSoup = (...tables: SoupTable[]) =>
   soupProjection(initialWorkspace, "?1", tables);
 
-// Only the initial mapping has legacy counters, saved view definitions and
-// mailbox visibility records. The workspace owner's other data is unrelated.
+// The initial mapping retains account-backed view definitions and mail.
 export const scopedSoup = (...tables: SoupTable[]) => {
   const account = "(SELECT initialAccount FROM granted)";
   return `${soupProjection("SELECT workspaceId FROM granted", account, tables)},
     saved_views AS NOT MATERIALIZED (
       SELECT ?1 AS account_id, item_id, definition, deleted_receipt
       FROM main.saved_views WHERE account_id = ${account}
+      UNION ALL
+      SELECT ?1, item_id, definition, NULL
+      FROM workspace_saved_views WHERE workspace_id = (SELECT workspaceId FROM granted)
+        AND ${account} IS NULL
     )`;
 };
 

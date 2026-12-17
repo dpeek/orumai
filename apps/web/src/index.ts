@@ -134,7 +134,7 @@ import {
 } from "./saved-views-view.ts";
 import {
   SavedView,
-  isPersonalView,
+  isPersonalSavedView,
   personalViewsApi,
   savedViewHref,
   savedViewPath,
@@ -1093,7 +1093,7 @@ const foldSavedViews = Update.foldChild({
             out.created ||
             (model.activeView &&
               savedViewHref(model.activeView) === savedViewHref(out.view));
-          if (isPersonalView(out.view.definition)) {
+          if (isPersonalSavedView(out.view)) {
             const personalViews = [
               ...(model.personalViews ?? []).filter(
                 ({ id }) => id !== out.view.id,
@@ -1130,7 +1130,7 @@ const foldSavedViews = Update.foldChild({
           const current =
             model.activeView &&
             savedViewHref(model.activeView) === savedViewHref(out.view);
-          const next = isPersonalView(out.view.definition)
+          const next = isPersonalSavedView(out.view)
             ? {
                 ...model,
                 personalViews:
@@ -2505,15 +2505,29 @@ const reconcileHomeSelection = (
 const viewFor = (index: typeof ItemIndex.Type | null, id: string) =>
   savedViewCatalog(index).find((view) => view.id === id);
 
+const sharedViewSources = (search: Search.Model) =>
+  (search.sources ?? []).filter(
+    (source) =>
+      !source.initial &&
+      readableSource(source, search.workspaceSync[source.workspaceId]),
+  );
+
 const selectedSavedView = (model: Model) => {
   const route = model.savedRoute;
-  const index = model.search.initialIndex;
-  if (
-    !route ||
-    route.personal ||
-    (route.workspaceId && route.workspaceId !== index?.source?.workspaceId)
-  )
-    return undefined;
+  if (!route || route.personal) return undefined;
+  const { search } = model;
+  const index = search.initialIndex;
+  if (route.workspaceId && route.workspaceId !== index?.source?.workspaceId) {
+    const source = sharedViewSources(search).find(
+      ({ workspaceId }) => workspaceId === route.workspaceId,
+    );
+    return source
+      ? viewFor(
+          sourceSnapshot(source, search.workspaceSync[source.workspaceId]),
+          route.id,
+        )
+      : undefined;
+  }
   return viewFor(index, route.id);
 };
 
@@ -2841,11 +2855,16 @@ const openSavedView = (
     activeView: view,
     page: "search",
     fileRoute: null,
+    collectionLocation: view.workspaceId ? null : model.collectionLocation,
   };
-  if (next.collectionLocation) return openCollection(next);
-  if (sameView && sameDefinition(definition, Search.definition(next.search)))
+  if (next.collectionLocation && !view.workspaceId) return openCollection(next);
+  if (
+    sameView &&
+    (view.workspaceId ?? null) === next.search.viewWorkspaceId &&
+    sameDefinition(definition, Search.definition(next.search))
+  )
     return foldSearch(next, Search.Message.Opened());
-  const search = Search.applyView(next.search, definition);
+  const search = Search.applyView(next.search, definition, view.workspaceId);
   return {
     model: { ...next, search: search.model },
     commands: Command.mapMessages(search.commands ?? [], toSearchMessage),
@@ -2879,6 +2898,44 @@ const syncSavedView = (
     return { model: { ...model, activeView: view } };
   return openSavedView(model, view, model.page);
 };
+
+const reconcileWorkspaceViews =
+  (previous: Model): Update.Step<Model, Message> =>
+  (model) => {
+    const sources = sharedViewSources(model.search);
+    const draftSource = model.savedViews.draft?.source;
+    const next =
+      draftSource &&
+      !sources.some(
+        (source) => source.writable && sameItemSource(draftSource, source),
+      )
+        ? { ...model, savedViews: SavedViews.initial }
+        : model;
+    const workspaceId =
+      next.activeView?.workspaceId ?? next.savedRoute?.workspaceId;
+    if (!workspaceId) return { model: next };
+    const source = sources.find((source) => source.workspaceId === workspaceId);
+    const oldSource = previous.search.sources?.find(
+      (source) => source.workspaceId === workspaceId,
+    );
+    const oldView = selectedSavedView(previous);
+    if (
+      next.activeView?.workspaceId &&
+      (!source ||
+        !sameItemSource(oldSource, source) ||
+        (oldView?.workspaceId === workspaceId && !selectedSavedView(next)))
+    )
+      return {
+        model: {
+          ...next,
+          activeView: null,
+          savedViews: SavedViews.initial,
+          search: Search.forgetWorkspaceView(next.search),
+          collectionLocation: null,
+        },
+      };
+    return source ? syncSavedView(next, oldView) : { model: next };
+  };
 
 const loadPage = (
   model: Model,
@@ -3212,13 +3269,14 @@ const update = (
       const requested = routeForUrl(url, true) ?? homeRoute;
       const activeView =
         requested.savedRoute?.id === model.activeView?.id &&
-        (requested.savedRoute?.workspaceId === model.savedRoute?.workspaceId ||
-          requested.savedRoute?.workspaceId ===
-            model.search.initialIndex?.source?.workspaceId) &&
+        (model.activeView?.workspaceId
+          ? requested.savedRoute?.workspaceId === model.activeView.workspaceId
+          : requested.savedRoute?.workspaceId ===
+              model.savedRoute?.workspaceId ||
+            requested.savedRoute?.workspaceId ===
+              model.search.initialIndex?.source?.workspaceId) &&
         Boolean(requested.savedRoute?.personal) ===
-          Boolean(
-            model.activeView && isPersonalView(model.activeView.definition),
-          )
+          Boolean(model.activeView && isPersonalSavedView(model.activeView))
           ? model.activeView
           : null;
       const route =
@@ -4259,8 +4317,7 @@ const update = (
         (message._tag === "GotDialog" || message._tag === "Submit") &&
         model.savedViews.draft &&
         !result.model.savedViews.draft &&
-        model.activeView &&
-        model.search.initialIndex
+        model.activeView
       )
         return Update.combine(model, [
           () => result,
@@ -4332,7 +4389,10 @@ const update = (
                 error: creationProblems.changed,
               },
               home: Home.withoutInitialItems(model.home),
-              activeView: model.savedRoute?.personal ? model.activeView : null,
+              activeView:
+                model.savedRoute?.personal || model.activeView?.workspaceId
+                  ? model.activeView
+                  : null,
               related: null,
             };
         for (const previous of model.search.sources ?? []) {
@@ -4401,7 +4461,8 @@ const update = (
             };
           next.home = Home.withoutInitialItems(next.home);
           next.itemSyncFailed = true;
-          if (!next.savedRoute?.personal) next.activeView = null;
+          if (!next.savedRoute?.personal && !next.activeView?.workspaceId)
+            next.activeView = null;
         }
         if (change.status === "access-lost")
           next = withoutCreationWorkspace(next, workspaceId);
@@ -4480,7 +4541,7 @@ const update = (
         receiveTagSettings,
         receiveTaskViews,
         (next) =>
-          next.savedRoute
+          next.savedRoute && !next.activeView?.workspaceId
             ? syncSavedView(next, selectedSavedView(next))
             : { model: next },
       ]);
@@ -4518,13 +4579,17 @@ const update = (
       history.replaceState(
         history.state,
         "",
-        changed ? collectionHref(href, after) : href,
+        changed && !model.activeView?.workspaceId
+          ? collectionHref(href, after)
+          : href,
       );
       return {
         ...result,
         model: {
           ...result.model,
-          ...(changed ? { collectionLocation: after } : {}),
+          ...(changed && !model.activeView?.workspaceId
+            ? { collectionLocation: after }
+            : {}),
           ...(closeDetail
             ? { searchSelection: null, workspaceItem: null, searchMail: null }
             : {}),
@@ -5481,21 +5546,39 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       : h.empty;
   const browseType = collectionType(model);
   const accountId = model.account.id;
-  const viewProps = () =>
-    ({
+  const viewProps = () => {
+    const workspaceSources = sharedViewSources(model.search);
+    const views = [
+      ...savedViewCatalog(model.search.initialIndex),
+      ...(model.personalViews ?? []),
+      ...workspaceSources.flatMap((source) =>
+        savedViewCatalog(
+          sourceSnapshot(
+            source,
+            model.search.workspaceSync[source.workspaceId],
+          ),
+        ),
+      ),
+    ];
+    const active = model.activeView;
+    if (
+      active?.workspaceId &&
+      !views.some((view) => savedViewHref(view) === savedViewHref(active))
+    )
+      views.push(active);
+    return {
       model: model.savedViews,
       accountId,
       source: model.page === "files" && !browseType ? "files" : "search",
       collectionType: browseType,
       workspaceId: model.search.initialIndex?.source?.workspaceId,
-      views: [
-        ...savedViewCatalog(model.search.initialIndex),
-        ...(model.personalViews ?? []),
-      ],
+      workspaceSources,
+      views,
       active: model.activeView,
       definition: currentDefinition(model),
       toParentMessage: toSavedViewsMessage,
-    }) as const;
+    } as const;
+  };
   const browse = () => {
     const currentList = window.location.pathname + window.location.search;
     const listHref =
@@ -5975,23 +6058,35 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
 const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
   const index = model.search.initialIndex;
   const saved = selectedSavedView(model);
+  const workspaceId = model.savedRoute?.workspaceId;
+  const source = model.search.sources?.find(
+    (source) => source.workspaceId === workspaceId,
+  );
+  const sync = source && model.search.workspaceSync[source.workspaceId];
   const awaitingAccess =
     saved?.definition.source === "search" &&
     saved.definition.query.type === "mail" &&
     model.sharedMailboxes === null;
   const loading = model.savedRoute?.personal
     ? Boolean(model.personalViewsRequest)
-    : (!index &&
-        !model.itemSyncFailed &&
-        (!model.savedRoute?.workspaceId ||
-          !model.search.sources ||
-          model.search.sources.some(
-            (source) =>
-              source.initial &&
-              source.workspaceId === model.savedRoute?.workspaceId,
-          ))) ||
-      (!model.savedRoute?.fileId &&
-        (awaitingAccess || saved?.definition.source === "tasks"));
+    : workspaceId && !source?.initial
+      ? (!model.search.sources && !model.itemSyncFailed) ||
+        (!!source &&
+          (!sync ||
+            !sameItemSource(sync.source, source) ||
+            sync.status === "checking-access" ||
+            sync.status === "syncing"))
+      : (!index &&
+          !model.itemSyncFailed &&
+          (!model.savedRoute?.workspaceId ||
+            !model.search.sources ||
+            model.search.sources.some(
+              (source) =>
+                source.initial &&
+                source.workspaceId === model.savedRoute?.workspaceId,
+            ))) ||
+        (!model.savedRoute?.fileId &&
+          (awaitingAccess || saved?.definition.source === "tasks"));
   return h.div(
     [h.Class("saved-view-status")],
     [
@@ -6037,7 +6132,9 @@ const relationFilter = (
 const currentCollectionId = (model: Model) =>
   model.page === "tasks" && !collectionType(model)
     ? Tasks.selectedProject(model.tasks)?.id
-    : model.activeView && !isPersonalView(model.activeView.definition)
+    : model.activeView &&
+        !model.activeView.workspaceId &&
+        !isPersonalSavedView(model.activeView)
       ? model.activeView.id
       : undefined;
 
@@ -6596,7 +6693,7 @@ const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
     ...(message._tag === "GotItemReplicaMessage"
-      ? [pruneWorkspaceEditors]
+      ? [pruneWorkspaceEditors, reconcileWorkspaceViews(model)]
       : []),
     selectTaskEditors,
     selectEmbeddedDetail,
