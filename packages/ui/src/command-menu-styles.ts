@@ -79,6 +79,7 @@ export const matchesCommand = (query: string, label: string) => {
 export const CommandItem = Schema.Struct({
   value: Schema.String,
   label: Schema.String,
+  group: Schema.optionalKey(Schema.String),
   detail: Schema.optionalKey(Schema.String),
   iconPaths: Schema.optionalKey(Schema.Array(Schema.String)),
 });

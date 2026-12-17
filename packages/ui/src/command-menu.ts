@@ -12,10 +12,14 @@ import {
   matchesCommand,
 } from "./command-menu-styles.ts";
 import { searchIconPaths } from "./icons.ts";
+import { popupListStyles } from "./popup-list.ts";
 
 const Config = Schema.Struct({
   id: Schema.String,
   items: Schema.Array(CommandItem),
+  groups: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+  ),
   query: Schema.optionalKey(Schema.String),
   searchLabel: Schema.String,
   listLabel: Schema.String,
@@ -93,7 +97,11 @@ export const CommandMenu = EffectHtml.component({
         readOnly,
         // Autocomplete emits the item's label when picked. Use its stable key
         // so separately displayed command labels can repeat.
-        items: matches.map(({ value }) => ({ value, label: value })),
+        items: matches.map(({ value, group }) => ({
+          value,
+          label: value,
+          ...(group && { group }),
+        })),
         filter: "none",
         autoHighlight: "always",
         loopFocus: false,
@@ -146,29 +154,52 @@ export const CommandMenu = EffectHtml.component({
                   .attr("aria-label", listLabel),
               )
               .children(
-                ...parts.items.map(({ value }) => {
-                  const command = commands.get(value)!;
-                  return parts
-                    .item({
-                      value,
-                      element: h.div
-                        .key(value)
-                        .class(stylex.props(styles.item).className ?? "")
-                        .attrs({
-                          "data-slot": "command-item",
-                          "data-command-value": value,
-                        }),
-                    })
-                    .children(
-                      command.iconPaths && icon(command.iconPaths),
-                      h.span
-                        .class(stylex.props(styles.label).className ?? "")
-                        .children(command.label),
-                      command.detail &&
+                ...parts.groups.flatMap(({ key, items }) => {
+                  const options = items.map(({ value }) => {
+                    const command = commands.get(value)!;
+                    return parts
+                      .item({
+                        value,
+                        element: h.div
+                          .key(value)
+                          .class(stylex.props(styles.item).className ?? "")
+                          .attrs({
+                            "data-slot": "command-item",
+                            "data-command-value": value,
+                          }),
+                      })
+                      .children(
+                        command.iconPaths && icon(command.iconPaths),
                         h.span
-                          .class(stylex.props(styles.detail).className ?? "")
-                          .children(command.detail),
-                    );
+                          .class(stylex.props(styles.label).className ?? "")
+                          .children(command.label),
+                        command.detail &&
+                          h.span
+                            .class(stylex.props(styles.detail).className ?? "")
+                            .children(command.detail),
+                      );
+                  });
+                  const group = h.props.config.groups?.find(
+                    ({ id }) => id === key,
+                  );
+                  if (!group) return options;
+                  return [
+                    parts
+                      .group({ group: group.id, element: h.div })
+                      .key(group.id)
+                      .children(
+                        parts
+                          .groupLabel({
+                            group: group.id,
+                            element: h.div.class(
+                              stylex.props(popupListStyles.heading).className ??
+                                "",
+                            ),
+                          })
+                          .children(group.label),
+                        ...options,
+                      ),
+                  ];
                 }),
               ),
           ),
@@ -265,6 +296,7 @@ export const createCommandMenu = (
     }: Readonly<{
       id: string;
       items: readonly CommandItem[];
+      groups?: readonly { id: string; label: string }[];
       searchLabel?: string;
       listLabel?: string;
       emptyMessage?: string;

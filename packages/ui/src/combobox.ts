@@ -52,6 +52,16 @@ const styles = stylex.create({
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
+  groupHeading: {
+    position: "sticky",
+    insetBlockStart: "-0.25rem",
+    zIndex: 1,
+    backgroundColor: controls.popover,
+    lineHeight: "1rem",
+    userSelect: "none",
+  },
+  // Leave space for the section heading when arrowing up a long list.
+  groupedItem: { scrollMarginBlockStart: "1.5rem" },
   indicator: { display: "inline-flex" },
   message: {
     padding: "0.375rem 0.5rem",
@@ -82,6 +92,7 @@ const styles = stylex.create({
 const Item = Schema.Struct({
   value: Schema.String,
   label: Schema.String,
+  group: Schema.optionalKey(Schema.String),
   disabled: Schema.optionalKey(Schema.Boolean),
   action: Schema.optionalKey(Schema.Literals(["create", "clear"])),
 });
@@ -100,7 +111,11 @@ const Config = Schema.Struct({
   feedback: Schema.NullOr(Schema.String),
   open: Schema.Boolean,
   items: Schema.Array(Item),
-  selected: Schema.Array(Schema.String),
+  groups: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+  ),
+  selected: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+  filter: Schema.optionalKey(Schema.Literals(["contains", "none"])),
   disabled: Schema.Boolean,
 });
 const Events = UiSchema.TaggedEnum({
@@ -139,6 +154,7 @@ export const Select = EffectHtml.component({
   },
   view: (h, model) => {
     const config = h.props.config;
+    const { selected } = config;
     const icon = (paths: readonly string[], size = "16") =>
       h.svg
         .class(stylex.props(styles.icon).className ?? "")
@@ -162,13 +178,12 @@ export const Select = EffectHtml.component({
       props: {
         id: `${config.id}-button`,
         inputInPopup: true,
-        multiple: true,
+        multiple: typeof selected !== "string",
         open: config.open,
         inputValue: config.open ? model.query : "",
-        value: config.selected,
+        value: selected,
         items: config.items,
-        // The caller supplies matches, including actions derived from the query.
-        filter: "none",
+        filter: config.filter ?? "none",
         autoHighlight: true,
         disabled: config.disabled,
         align: "start",
@@ -184,11 +199,15 @@ export const Select = EffectHtml.component({
             ? Events.Queried({ query: inputValue })
             : undefined,
         Picked: ({ value, reason }) => {
+          if (typeof selected === "string")
+            return typeof value === "string"
+              ? Events.Picked({ value })
+              : undefined;
           if (reason !== "item-press" || !Array.isArray(value))
             return undefined;
           const changed =
-            value.find((item) => !config.selected.includes(item)) ??
-            config.selected.find((item) => !value.includes(item));
+            value.find((item) => !selected.includes(item)) ??
+            selected.find((item) => !value.includes(item));
           return changed === undefined
             ? undefined
             : Events.Picked({ value: changed });
@@ -298,39 +317,68 @@ export const Select = EffectHtml.component({
                       ),
                     ),
                   parts.list(h.div.attr("aria-label", config.label)).children(
-                    ...parts.items.map(({ value, label, disabled }) => {
-                      const action = rows.get(value)?.action;
-                      return parts
-                        .item({
-                          value,
-                          element: h.div.class(
-                            stylex.props(
-                              styles.item,
-                              popupListStyles.item,
-                              popupListStyles.touchItem,
-                              disabled && styles.disabled,
-                              action === "clear" && styles.action,
-                            ).className ?? "",
+                    ...parts.groups.flatMap(({ key, items }) => {
+                      const options = items.map(
+                        ({ value, label, disabled }) => {
+                          const action = rows.get(value)?.action;
+                          return parts
+                            .item({
+                              value,
+                              element: h.div.class(
+                                stylex.props(
+                                  styles.item,
+                                  popupListStyles.item,
+                                  popupListStyles.touchItem,
+                                  key !== undefined && styles.groupedItem,
+                                  disabled && styles.disabled,
+                                  action === "clear" && styles.action,
+                                ).className ?? "",
+                              ),
+                            })
+                            .children(
+                              h.span
+                                .class(
+                                  stylex.props(styles.itemText).className ?? "",
+                                )
+                                .children(label),
+                              action === "create"
+                                ? icon(plusIconPaths)
+                                : parts
+                                    .itemIndicator({
+                                      value,
+                                      element: h.span.class(
+                                        stylex.props(styles.indicator)
+                                          .className ?? "",
+                                      ),
+                                    })
+                                    ?.children(icon(["m5 12 4 4L19 6"])),
+                            );
+                        },
+                      );
+                      const group = config.groups?.find(({ id }) => id === key);
+                      if (!group) return options;
+                      return [
+                        parts
+                          .group({ group: group.id, element: h.div })
+                          .key(group.id)
+                          .children(
+                            parts
+                              .groupLabel({
+                                group: group.id,
+                                element: h.div
+                                  .class(
+                                    stylex.props(
+                                      popupListStyles.heading,
+                                      styles.groupHeading,
+                                      styles.itemText,
+                                    ).className ?? "",
+                                  )
+                                  .attr("title", group.label),
+                              })
+                              .children(group.label),
+                            ...options,
                           ),
-                        })
-                        .children(
-                          h.span
-                            .class(
-                              stylex.props(styles.itemText).className ?? "",
-                            )
-                            .children(label),
-                          action === "create"
-                            ? icon(plusIconPaths)
-                            : parts
-                                .itemIndicator({
-                                  value,
-                                  element: h.span.class(
-                                    stylex.props(styles.indicator).className ??
-                                      "",
-                                  ),
-                                })
-                                ?.children(icon(["m5 12 4 4L19 6"])),
-                        );
+                      ];
                     }),
                   ),
                   parts
@@ -368,9 +416,10 @@ export const registerCombobox = () => {
 };
 
 export const combobox = <Message>(
-  config: typeof Config.Type & {
+  config: Omit<typeof Config.Type, "filter"> & {
     onOpenChange: (open: boolean) => Message;
-    onQuery: (query: string) => Message;
+    // Omit for local label matching. Supply matches and actions when handling queries.
+    onQuery?: (query: string) => Message;
     onPick: (value: string) => Message;
   },
   h: HtmlBuilder<Message>,
@@ -378,10 +427,10 @@ export const combobox = <Message>(
   const view = element.withMessage(h);
   const { onOpenChange, onQuery, onPick, ...props } = config;
   return view([
-    view.Config(props),
+    view.Config({ ...props, filter: onQuery ? "none" : "contains" }),
     view.OnOpened(() => onOpenChange(true)),
     view.OnClosed(() => onOpenChange(false)),
-    view.OnQueried(({ query }) => onQuery(query)),
+    ...(onQuery ? [view.OnQueried(({ query }) => onQuery(query))] : []),
     view.OnPicked(({ value }) => onPick(value)),
   ]);
 };

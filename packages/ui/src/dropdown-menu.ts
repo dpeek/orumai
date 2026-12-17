@@ -45,6 +45,17 @@ const styles = stylex.create({
     maxBlockSize: "max(0px, calc(var(--available-height, 100dvh) - 2px))",
     overflowY: "auto",
   },
+  header: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr)",
+    gap: "0.125rem",
+    padding: "0.5rem",
+    minInlineSize: "min(14.5rem, calc(100vw - 3rem))",
+    maxInlineSize: "20rem",
+    fontSize: "0.875rem",
+    fontWeight: 500,
+  },
+  description: { color: secondaryText, fontSize: "0.75rem", fontWeight: 400 },
   inPlace: { position: "relative" },
   inlinePositioner: { zIndex: 50 },
   effectItem: {
@@ -117,12 +128,6 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   labelTextAfterIcon: { gridColumn: 2 },
-  heading: {
-    padding: "0.25rem 0.5rem",
-    color: secondaryText,
-    fontSize: "0.75rem",
-    fontWeight: 400,
-  },
   shortcut: {
     flexShrink: 0,
     justifySelf: "end",
@@ -151,6 +156,7 @@ const styles = stylex.create({
   highlighted: {
     backgroundColor: { ":is([data-highlighted])": controls.hover },
   },
+  current: { backgroundColor: controls.selected },
   destructiveHighlighted: {
     backgroundColor: { ":is([data-highlighted])": destructiveHighlight },
   },
@@ -190,9 +196,14 @@ const Shortcut = Schema.Struct({
   keys: Schema.String,
   keycaps: Schema.NonEmptyArray(Schema.String),
 });
+const Header = Schema.Struct({
+  title: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+});
 const Entry = Schema.Struct({
   action: Schema.String,
   label: Schema.String,
+  detail: Schema.optionalKey(Schema.String),
   keywords: Schema.optionalKey(Schema.Array(Schema.String)),
   iconPaths: Schema.optionalKey(Schema.Array(Schema.String)),
   iconClassName: Schema.optionalKey(Schema.String),
@@ -200,6 +211,7 @@ const Entry = Schema.Struct({
   disabled: Schema.optionalKey(Schema.Boolean),
   destructive: Schema.optionalKey(Schema.Boolean),
   href: Schema.optionalKey(Schema.String),
+  current: Schema.optionalKey(Schema.Boolean),
   selection: Schema.optionalKey(Schema.Literals(["checkbox", "radio"])),
   checked: Schema.optionalKey(Schema.Boolean),
   closeOnClick: Schema.optionalKey(Schema.Boolean),
@@ -210,6 +222,7 @@ const Entry = Schema.Struct({
 type Entry = typeof Entry.Type & { readonly submenu?: MenuContent };
 type MenuContent = {
   readonly items: readonly Entry[];
+  readonly header?: typeof Header.Type;
   readonly groups?: readonly (typeof Group.Type)[];
   readonly options?: typeof MenuOptions.Type;
   readonly searchLabel?: string;
@@ -217,6 +230,7 @@ type MenuContent = {
 };
 const MenuContent: Schema.Codec<MenuContent, MenuContent> = Schema.suspend(() =>
   Schema.Struct({
+    header: Schema.optionalKey(Header),
     items: Schema.Array(
       Schema.Struct({
         ...Entry.fields,
@@ -510,6 +524,7 @@ export const ActionMenu = EffectHtml.component({
           focusRingStyles.inset,
           rowLinkId !== null && popupListStyles.touchItem,
           hasIndicators && styles.itemWithIndicatorColumn,
+          item.current && styles.current,
           item.destructive ? styles.destructiveHighlighted : styles.highlighted,
           item.disabled && styles.disabled,
           item.destructive && styles.destructive,
@@ -540,16 +555,20 @@ export const ActionMenu = EffectHtml.component({
               )
               .children(item.label),
           );
-      const shortcut = (item: Entry) =>
-        item.shortcut &&
-        h.span
-          .class(stylex.props(styles.shortcut).className ?? "")
-          .attrs({
-            "aria-hidden": "true",
-            "data-slot": "dropdown-menu-shortcut",
-            dir: "ltr",
-          })
-          .children(item.shortcut.keycaps.join(" "));
+      const trailing = (item: Entry) =>
+        item.detail
+          ? h.span
+              .class(stylex.props(styles.description).className ?? "")
+              .children(item.detail)
+          : item.shortcut &&
+            h.span
+              .class(stylex.props(styles.shortcut).className ?? "")
+              .attrs({
+                "aria-hidden": "true",
+                "data-slot": "dropdown-menu-shortcut",
+                dir: "ltr",
+              })
+              .children(item.shortcut.keycaps.join(" "));
       const row = (parts: Parts, item: Entry): Child => {
         if (item.submenu) {
           return drawMenu(
@@ -578,11 +597,13 @@ export const ActionMenu = EffectHtml.component({
           return parts
             .linkItem({
               ...itemOptions,
-              element: h.a
-                .class(rowClass(item))
-                .attrs({ ...attrs, href: item.href }),
+              element: h.a.class(rowClass(item)).attrs({
+                ...attrs,
+                href: item.href,
+                "aria-current": item.current ? "page" : undefined,
+              }),
             })
-            .children(rowLabel(item), shortcut(item));
+            .children(rowLabel(item), trailing(item));
         if (item.selection) {
           const selected = { element, ...itemOptions };
           const indicator = {
@@ -603,7 +624,7 @@ export const ActionMenu = EffectHtml.component({
             h.span
               .class(stylex.props(styles.selectionEnd).className ?? "")
               .children(
-                shortcut(item),
+                trailing(item),
                 isRadio
                   ? parts.radioItemIndicator(indicator)
                   : parts.checkboxItemIndicator(indicator),
@@ -612,7 +633,7 @@ export const ActionMenu = EffectHtml.component({
         }
         return parts
           .item({ ...itemOptions, element })
-          .children(rowLabel(item), shortcut(item));
+          .children(rowLabel(item), trailing(item));
       };
       return EffectMenu(h, {
         key: id,
@@ -666,20 +687,25 @@ export const ActionMenu = EffectHtml.component({
           const rows = menuSections(spec.items).flatMap(
             ({ group, entries }, index) => {
               const config = spec.groups?.find((item) => item.id === group);
-              const entriesWithSeparators = entries.flatMap((item) => [
+              const needsSeparator = (item: Entry) =>
                 !query &&
                 spec.items[0] !== item &&
-                (item.separatorBefore || item === firstDestructive)
-                  ? separator(parts)
-                  : undefined,
-                row(parts, item),
-              ]);
+                (item.separatorBefore || item === firstDestructive);
+              const entriesWithSeparators = entries.flatMap(
+                (item, position) => [
+                  (!config || position > 0) && needsSeparator(item)
+                    ? separator(parts)
+                    : undefined,
+                  row(parts, item),
+                ],
+              );
               if (!config) return entriesWithSeparators;
               const groupKey = config.id + "-" + index;
               const container = config.label
                 ? parts.group({ group: groupKey, element: h.div })
                 : h.div;
               return [
+                needsSeparator(entries[0]!) ? separator(parts) : undefined,
                 (config.radio ? parts.radioGroup(container) : container)
                   .key(groupKey)
                   .children(
@@ -688,7 +714,8 @@ export const ActionMenu = EffectHtml.component({
                         .groupLabel({
                           group: groupKey,
                           element: h.div.class(
-                            stylex.props(styles.heading).className ?? "",
+                            stylex.props(popupListStyles.heading).className ??
+                              "",
                           ),
                         })
                         .children(config.label),
@@ -698,7 +725,7 @@ export const ActionMenu = EffectHtml.component({
             },
           );
           const emptyState = h.div.class(
-            stylex.props(styles.heading).className ?? "",
+            stylex.props(popupListStyles.heading).className ?? "",
           );
           const inPlace = spec.options?.topLayer === false;
           const menuLayer = parts
@@ -717,6 +744,29 @@ export const ActionMenu = EffectHtml.component({
                 )
                 .children(
                   h.div.class(nativeClassNames.scroll).children(
+                    spec.header &&
+                      h.div
+                        .class(stylex.props(styles.header).className ?? "")
+                        .attr("data-slot", "dropdown-menu-header")
+                        .children(
+                          h.span
+                            .class(
+                              stylex.props(styles.labelText).className ?? "",
+                            )
+                            .attr("title", spec.header.title)
+                            .children(spec.header.title),
+                          spec.header.description &&
+                            h.span
+                              .class(
+                                stylex.props(
+                                  styles.labelText,
+                                  styles.description,
+                                ).className ?? "",
+                              )
+                              .attr("title", spec.header.description)
+                              .children(spec.header.description),
+                        ),
+                    spec.header && separator(parts),
                     searchLabel &&
                       h.div
                         .class(
@@ -980,6 +1030,7 @@ export const actionMenu = <Message>(
     element.Label(props.label),
     element.Content({
       items: props.items,
+      ...(props.header && { header: props.header }),
       ...(props.groups && { groups: props.groups }),
       ...(props.searchLabel && { searchLabel: props.searchLabel }),
       ...(props.emptyMessage && { emptyMessage: props.emptyMessage }),

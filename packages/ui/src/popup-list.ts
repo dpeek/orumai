@@ -7,6 +7,12 @@ const itemMinBlockSize = "2rem";
 
 export const popupListStyles = stylex.create({
   inset: { padding: popupListPadding },
+  heading: {
+    padding: "0.25rem 0.5rem",
+    color: `color-mix(in srgb, ${controls.mutedForeground} 92%, ${controls.popover})`,
+    fontSize: "0.75rem",
+    fontWeight: 400,
+  },
   item: {
     minBlockSize: itemMinBlockSize,
     paddingInline: "0.5rem",
