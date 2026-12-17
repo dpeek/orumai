@@ -33,6 +33,8 @@ export const workspaceInvitationApi = (
 ) => `${workspaceInvitationsApi(workspaceId)}/${invitationId}` as const;
 export const transferWorkspaceApi = (id: string) =>
   `${workspaceApi(id)}/transfer` as const;
+export const initialWorkspaceSharingApi = (id: string) =>
+  `${workspaceApi(id)}/sharing` as const;
 
 export const WorkspaceId = Schema.String.check(Schema.isUUID(4));
 export const workspaceNameLimit = 100;
@@ -54,6 +56,10 @@ export const WorkspaceName = Schema.Struct({
 });
 export const WorkspaceContentConsent = Schema.Struct({
   confirmSharedContent: Schema.Literal(true),
+});
+export const InitialWorkspaceSharingConsent = Schema.Struct({
+  name: WorkspaceNameInput,
+  confirmPrivateCapture: Schema.Literal(true),
 });
 export const InviteWorkspaceMember = Schema.Struct({
   ...RequestPasswordReset.fields,
@@ -88,6 +94,11 @@ export const WorkspaceList = Schema.Struct({
 export const WorkspaceDetail = Schema.Struct({
   ...Workspace.fields,
   membershipOpen: Schema.Boolean,
+  privateItemCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  sharedArea: Schema.optionalKey(Workspace),
+  initialWorkspaceArea: Schema.optionalKey(Schema.Literal(true)),
   revision: WorkspaceNameRevision,
   members: Schema.Array(
     Schema.Struct({

@@ -78,3 +78,16 @@ export const accountInitialWorkspaces = sqliteTable(
       '-' || hex(randomblob(6))))`),
   },
 );
+
+export const initialWorkspaceSharing = sqliteTable("initial_workspace_sharing", {
+  privateWorkspaceId: text("private_workspace_id")
+    .primaryKey()
+    .notNull()
+    .references(() => accountInitialWorkspaces.workspaceId, {
+      onDelete: "cascade",
+    }),
+  sharedWorkspaceId: text("shared_workspace_id")
+    .notNull()
+    .unique()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+});

@@ -51,7 +51,11 @@ export const setupWorker = async (
     receivingAddresses?: readonly string[];
   },
   stopBefore?:
-    "mailbox_assignments" | "workspaces" | "workspace_tasks" | "personal_views",
+    | "mailbox_assignments"
+    | "workspaces"
+    | "workspace_tasks"
+    | "personal_views"
+    | "initial_workspace_sharing",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   const migrations = Array.from(

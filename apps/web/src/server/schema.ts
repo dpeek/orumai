@@ -121,6 +121,7 @@ export {
 } from "./file-tables.ts";
 export {
   accountInitialWorkspaces,
+  initialWorkspaceSharing,
   workspaceMemberships,
   workspaceItemReaders,
   workspaces,

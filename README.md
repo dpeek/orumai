@@ -245,8 +245,13 @@ when the account is created.
 
 ### Share a workspace
 
-Your initial workspace stays private. Create a separate workspace in
-**Settings → Workspaces**. Enter an existing account's sign-in email and
+In **Settings → Workspaces**, open your initial workspace to review and create
+its shared area. The area starts empty and only you can access it. Your existing
+items and default captures stay in the private area, including captures from
+older clients, the extension and CLI. Choose the shared area when creating
+content you want members to see. You can also create a standalone workspace.
+
+Open the shared area or a standalone workspace, enter an existing account's sign-in email and
 confirm access to all existing and future workspace content. **Send
 invitation** lets the recipient review and accept from Home or **Settings →
 Workspaces**. A pending invitation can be canceled. **Add member** grants
@@ -258,12 +263,12 @@ account menu to filter workspaces. Checking all of them clears the filter.
 Review the destination when creating a record or uploading a file. A task
 assigned to **Workspace owner** belongs to the owner's My tasks. Personal
 saved views remain private. This release leaves shared saved-view editing
-and sharing an initial workspace disabled. Contacts, Mail, Calendar, Chat
-and Vault retain their separate access rules.
+disabled. Contacts, Mail, Calendar, Chat and Vault retain their separate access
+rules. The initial workspace and its shared area have the same permanent owner.
 
 The legacy Teams API continues to serve existing clients.
-A database trigger rejects direct adds and invitations to initial workspaces
-from the preceding Worker as well. Account deletion checks the owned
+A database trigger rejects direct adds and invitations to the private area of an
+initial workspace from the preceding Worker as well. Account deletion checks the owned
 workspaces before cleanup. An accepted member, including a disabled member,
 or any workspace item blocks deletion. An empty, sole-owner workspace can
 be removed as part of intentional account erasure. Pending workspace invites

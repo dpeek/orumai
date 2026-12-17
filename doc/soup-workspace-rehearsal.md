@@ -64,7 +64,21 @@ Use the offline restore for parity checks. The development snapshot importer int
 
 ## Rollout and rollback
 
-Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients review the warning when accepting an invitation that includes item access. Owners can cancel a pending invitation without affecting an accepted membership. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay. Initial workspaces retain their private account storage and runner integration. Use an independently created workspace for collaboration.
+Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients review the warning when accepting an invitation that includes item access. Owners can cancel a pending invitation without affecting an accepted membership. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay.
+
+The initial workspace retains its private account storage, Contacts, capture defaults and runner integration. Setting up a shared area creates an empty workspace with its own item source and roster. The `initial_workspace_sharing` table records the link without copying data or modifying the initial mapping. Keep the table and its ownership trigger when rolling back the Worker. The previous Worker can still serve the shared area through its regular workspace routes.
+
+To pause access to initial workspace shared areas during a rollback, stop serving the setup route by rolling back the Worker, then revoke their non-owner grants. Preserve the roster and shared data so each grant can be restored with a new consent.
+
+```sql
+DELETE FROM workspace_item_readers
+WHERE workspace_id IN (SELECT shared_workspace_id FROM initial_workspace_sharing)
+  AND NOT EXISTS (
+    SELECT 1 FROM teams
+    WHERE teams.id = workspace_item_readers.workspace_id
+      AND teams.owner_id = workspace_item_readers.account_id
+  );
+```
 
 To pause shared access during a rollback, stop new grants by reverting the membership routes through the release runner. Remove the non-owner grants in one transaction. This preserves roster entries, workspace ownership, items, and object keys. Existing member sessions recheck access and discard the revoked workspace cache. Owners can continue to read their workspaces. Preserve the additive `can_edit` column while either Worker version may be serving requests.
 

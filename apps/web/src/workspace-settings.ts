@@ -26,6 +26,8 @@ import {
   acceptWorkspaceInvitationApi,
   AddWorkspaceMember,
   CreateWorkspace,
+  InitialWorkspaceSharingConsent,
+  initialWorkspaceSharingApi,
   leaveWorkspaceApi,
   TransferWorkspace,
   transferWorkspaceApi,
@@ -44,6 +46,7 @@ import {
 
 const Action = defineMessageUnion({
   Create: { name: Schema.String },
+  EnableSharing: { workspaceId: WorkspaceId, name: Schema.String },
   Invite: { workspaceId: WorkspaceId, email: Schema.String },
   Add: { workspaceId: WorkspaceId, email: Schema.String },
   CancelInvite: { workspaceId: WorkspaceId, invitationId: WorkspaceId },
@@ -209,6 +212,11 @@ const save = Command.define("SaveWorkspaceSettings", {
         readonly [string, string, object?]
       >(action, {
         Create: ({ name }) => [workspacesApi, "POST", { name }],
+        EnableSharing: ({ workspaceId, name }) => [
+          initialWorkspaceSharingApi(workspaceId),
+          "POST",
+          { name, confirmPrivateCapture: true },
+        ],
         Invite: ({ workspaceId, email }) => [
           workspaceInvitationsApi(workspaceId),
           "POST",
@@ -331,6 +339,7 @@ const submit = (
 
 const statusFor = {
   Create: "Workspace created.",
+  EnableSharing: "Shared area created. You can now invite or add members.",
   Invite: "Invitation sent.",
   Add: "Member added.",
   CancelInvite: "Invitation canceled.",
@@ -460,6 +469,22 @@ export const update = (model: Model, message: Message): Result => {
         return { model };
       if (
         detail?.role === "owner" &&
+        !detail.membershipOpen &&
+        !detail.sharedArea
+      ) {
+        if (!model.confirmSharedContent) return { model };
+        const consent = Schema.decodeUnknownOption(InitialWorkspaceSharingConsent)(
+          { name: model.value, confirmPrivateCapture: true },
+        );
+        return Option.isSome(consent)
+          ? submit(
+              model,
+              Action.EnableSharing({ workspaceId: detail.id, name: consent.value.name }),
+            )
+          : { model: { ...model, error: "Enter a name for the shared area." } };
+      }
+      if (
+        detail?.role === "owner" &&
         detail.membershipOpen &&
         model.confirmSharedContent
       )
@@ -562,7 +587,8 @@ export const update = (model: Model, message: Message): Result => {
         model.request ||
         model.membershipDialogOpen ||
         detail?.role !== "owner" ||
-        !detail.membershipOpen
+        !detail.membershipOpen ||
+        detail.initialWorkspaceArea
       )
         return { model };
       const recipient = detail.members.find(
@@ -687,6 +713,7 @@ export const update = (model: Model, message: Message): Result => {
         request: null,
         value:
           action._tag === "Create" ||
+          action._tag === "EnableSharing" ||
           action._tag === "Invite" ||
           action._tag === "Add"
             ? ""
@@ -718,16 +745,20 @@ const memberEmailErrorId = "workspace-member-email-error";
 const form = (
   model: Model,
   h: HtmlBuilder<Message>,
-  membership?: { canInviteAccounts: boolean },
+  purpose?: "sharing" | { canInviteAccounts: boolean },
 ) => {
+  const sharing = purpose === "sharing";
+  const membership = sharing ? undefined : purpose;
   const emailError = membership ? model.memberEmailError : null;
   const submitButton = button(
     {
       type: "submit",
       disabled:
-        model.request !== null || (!!membership && !model.confirmSharedContent),
+        model.request !== null || (!!purpose && !model.confirmSharedContent),
       focusableWhenDisabled: true,
-      children: [membership ? "Send invitation" : "Create workspace"],
+      children: [
+        membership ? "Send invitation" : sharing ? "Create shared area" : "Create workspace",
+      ],
     },
     h,
   );
@@ -742,10 +773,16 @@ const form = (
     ],
     [
       field(
-        membership ? "Sign-in email" : "Workspace name",
+        membership ? "Sign-in email" : sharing ? "Shared area name" : "Workspace name",
         input(
           [
-            h.Id(membership ? "workspace-invite-email" : "workspace-name"),
+            h.Id(
+              membership
+                ? "workspace-invite-email"
+                : sharing
+                  ? "workspace-shared-area-name"
+                  : "workspace-name",
+            ),
             h.Type(membership ? "email" : "text"),
             h.Autocomplete("off"),
             h.Maxlength(membership ? 320 : workspaceNameLimit),
@@ -761,12 +798,13 @@ const form = (
         ),
         h,
       ),
-      membership
+      purpose
         ? checkbox(
             {
               id: "workspace-content-consent",
-              label:
-                "Allow this person to view and edit existing and future workspace content",
+              label: sharing
+                ? "I understand that members can view and edit content created in the shared area. My existing items and default captures stay private."
+                : "Allow this person to view and edit existing and future workspace content",
               checked: model.confirmSharedContent,
               disabled: model.request !== null,
               onToggle: (confirmed) =>
@@ -854,7 +892,7 @@ const workspaceListView = (
               h.p(
                 [],
                 [
-                  "Invitations and new members are unavailable for your initial workspace.",
+                  "Your initial workspace is private. Open it to set up a shared area.",
                 ],
               ),
             ],
@@ -987,6 +1025,7 @@ const membershipDialog = (model: Model, h: HtmlBuilder<Message>) => {
 const memberActions = (
   model: Model,
   member: typeof Member.Type,
+  canTransfer: boolean,
   h: HtmlBuilder<Message>,
 ) => {
   const { accountId, email, active } = member;
@@ -994,7 +1033,7 @@ const memberActions = (
   return h.div(
     [h.Class("settings-workspace-actions settings-workspace-roster-actions")],
     [
-      ...(active && email
+      ...(canTransfer && active && email
         ? [
             button(
               {
@@ -1075,10 +1114,12 @@ const workspaceDetailView = (
         [],
         [
           !data.membershipOpen
-            ? "This is your initial workspace. Invitations and new members are unavailable."
-            : data.role === "owner"
-              ? "You own this workspace. Transfer ownership to an active member before leaving."
-              : "You’re a member of this workspace.",
+            ? "This is the private area of your initial workspace."
+            : data.initialWorkspaceArea
+              ? "This is the shared area of an initial workspace."
+              : data.role === "owner"
+                ? "You own this workspace. Transfer ownership to an active member before leaving."
+                : "You’re a member of this workspace.",
         ],
       ),
       nameEditor(model, data.id, data.name, data.role !== "owner", h),
@@ -1099,6 +1140,31 @@ const workspaceDetailView = (
         : []),
     ],
   ),
+  ...(!data.membershipOpen && data.role === "owner"
+    ? [
+        h.section(
+          [h.Class("settings-section")],
+          [
+            h.h2([], ["Shared area"]),
+            data.sharedArea
+              ? itemGroup([workspaceLink(data.sharedArea, h)], h)
+              : h.p([], [
+                  "The shared area starts empty and only you can access it. You can review each recipient before sending an invitation or adding them directly.",
+                ]),
+            h.p([], [
+              data.privateItemCount === undefined
+                ? "Existing items stay in your private area."
+                : `Your ${data.privateItemCount} existing workspace ${data.privateItemCount === 1 ? "item stays" : "items stay"} in the private area.`,
+              " Contacts, Mail, Calendar, Chat and Vault keep their current access rules.",
+            ]),
+            h.p([], [
+              "Default captures, including from the extension, CLI and older clients, go to your private area. Choose the shared area when you want to create something there.",
+            ]),
+            ...(data.sharedArea ? [] : [form(model, h, "sharing")]),
+          ],
+        ),
+      ]
+    : []),
   ...(data.role === "owner" && data.membershipOpen
     ? [
         h.section(
@@ -1137,7 +1203,7 @@ const workspaceDetailView = (
                     variant: "outline",
                     action:
                       member.role === "member"
-                        ? memberActions(model, member, h)
+                        ? memberActions(model, member, !data.initialWorkspaceArea, h)
                         : undefined,
                   },
                   h,

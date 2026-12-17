@@ -10,6 +10,8 @@ import {
 import {
   AddWorkspaceMember,
   CreateWorkspace,
+  InitialWorkspaceSharingConsent,
+  initialWorkspaceSharingApi,
   InviteWorkspaceMember,
   RenameWorkspace,
   TransferWorkspace,
@@ -254,7 +256,38 @@ const membershipRoutes = (
         else invitations.push({ id: invitationId, email });
       }
     }
-    const response = { ...workspace, members, invitations };
+    const sharing = legacy
+      ? null
+      : yield* Effect.tryPromise(() =>
+          db
+            .prepare(
+              `SELECT t.id, t.name FROM initial_workspace_sharing s
+              JOIN teams t ON t.id = s.shared_workspace_id
+              WHERE s.private_workspace_id = ?1 OR s.shared_workspace_id = ?1`,
+            )
+            .bind(context.workspaceId)
+            .first<{ id: string; name: string }>(),
+        );
+    const response = {
+      ...workspace,
+      members,
+      invitations,
+      ...(sharing?.id === context.workspaceId
+        ? { initialWorkspaceArea: true as const }
+        : sharing
+          ? { sharedArea: { ...sharing, role: "owner" as const } }
+          : {}),
+      ...(!legacy && !workspace.membershipOpen
+        ? {
+            privateItemCount: yield* Effect.tryPromise(async () =>
+              (await db
+                .prepare("SELECT count(*) AS count FROM workspace_items WHERE workspace_id = ?")
+                .bind(context.workspaceId)
+                .first<number>("count")) ?? 0,
+            ),
+          }
+        : {}),
+    };
     const options = { headers: privateHeaders };
     return legacy
       ? yield* HttpServerResponse.schemaJson(TeamDetail)(response, options)
@@ -262,6 +295,56 @@ const membershipRoutes = (
           response,
           options,
         );
+  });
+
+  const enableInitialSharing = Effect.gen(function* () {
+    const { context, workspace, allowed } = yield* accessWorkspace("manage");
+    if (!allowed) return yield* ownerRequired();
+    if (workspace.membershipOpen) return yield* new WorkspaceNotFound();
+    const body = yield* readBody(InitialWorkspaceSharingConsent);
+    if (body._tag === "None")
+      return yield* jsonError(
+        400,
+        "Name the shared area and confirm how private capture works.",
+      );
+
+    // Keep all account data and capture mirrors in the immutable initial
+    // mapping. Only this empty workspace can receive collaborative grants.
+    const { workspaceId, actor } = context;
+    const sharedId = crypto.randomUUID();
+    const guard = workspaceAccessGuard(context, "manage");
+    const [, linked] = yield* Effect.tryPromise(() =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO teams (id, name, owner_id)
+            SELECT ?, ?, ? WHERE ${guard.sql}
+              AND EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = ?)
+              AND NOT EXISTS (SELECT 1 FROM initial_workspace_sharing WHERE private_workspace_id = ?)`,
+          )
+          .bind(
+            sharedId,
+            body.value.name,
+            actor.accountId,
+            ...guard.bindings,
+            workspaceId,
+            workspaceId,
+          ),
+        db
+          .prepare(
+            `INSERT INTO initial_workspace_sharing (private_workspace_id, shared_workspace_id)
+            SELECT ?, ? WHERE changes() = 1 RETURNING shared_workspace_id`,
+          )
+          .bind(workspaceId, sharedId),
+      ]),
+    );
+    if (!linked?.results.length)
+      return yield* jsonError(
+        409,
+        "The initial workspace changed. Refresh to review its shared area.",
+      );
+    notify(actor.accountId, itemSourcesChanged);
+    return HttpServerResponse.empty({ status: 201, headers: privateHeaders });
   });
 
   const rename = Effect.gen(function* () {
@@ -534,6 +617,7 @@ const membershipRoutes = (
            SELECT ?1, ?2, ?3, ?4
            WHERE ?2 <> ?5
              AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM initial_workspace_sharing WHERE shared_workspace_id = ?1)
              AND EXISTS (SELECT 1 FROM teams WHERE id = ?1 AND name_revision = ?6)
              AND EXISTS (
                SELECT 1 FROM team_memberships m JOIN accounts a ON a.id = m.account_id
@@ -668,6 +752,11 @@ const membershipRoutes = (
     ...(legacy
       ? []
       : [
+          HttpRouter.add(
+            "POST",
+            initialWorkspaceSharingApi(":workspaceId"),
+            handle(http.protect(enableInitialSharing)),
+          ),
           HttpRouter.add(
             "DELETE",
             workspaceInvitationApi(":workspaceId", ":invitationId"),
