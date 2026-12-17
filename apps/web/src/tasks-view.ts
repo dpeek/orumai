@@ -606,7 +606,7 @@ const taskList = (
   model: Model,
   viewInputs: ViewInputs &
     NativeListInputs &
-    ItemDetailInputs & { viewRelated: () => Html; itemSyncFailed: boolean },
+    ItemDetailInputs & { itemSyncFailed: boolean },
   controls: readonly Html[],
   h: HtmlBuilder<Message>,
 ) => {
@@ -724,7 +724,6 @@ const taskList = (
       h.Tabindex(-1),
     ],
     [
-      ...(view && hasInitial ? [viewInputs.viewRelated()] : []),
       ...(missing.length
         ? [
             alert(
@@ -1423,7 +1422,6 @@ export const view = Submodel.defineView(function tasksView(
     NativeListInputs &
     TaskDetailInputs &
     ScreenSwitcherInputs & {
-      viewRelated: () => Html;
       itemSyncFailed: boolean;
       relationFilter: () => Html;
     },

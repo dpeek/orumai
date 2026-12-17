@@ -5550,7 +5550,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                 related: relatedSlot(model, h),
                                 dependencies: dependencySlot(model, h),
                                 itemSyncFailed: model.itemSyncFailed,
-                                viewRelated: () => viewRelated(model, h),
                                 relationFilter: () =>
                                   relationFilter(
                                     model,
@@ -5862,8 +5861,7 @@ const relationFilter = (
 
 const currentCollectionId = (model: Model) =>
   model.page === "tasks" && !collectionType(model)
-    ? (Tasks.selectedView(model.tasks)?.id ??
-      Tasks.selectedProject(model.tasks)?.id)
+    ? Tasks.selectedProject(model.tasks)?.id
     : model.activeView && !isPersonalView(model.activeView.definition)
       ? model.activeView.id
       : undefined;
