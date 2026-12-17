@@ -45,7 +45,10 @@ conversation and selected message belong to that mailbox. Private Mail links
 also require the signed-in actor to own the mailbox and the linked initial
 workspace, with current read access to both. Mutations also require current
 mailbox management and workspace write access. Store and query those links
-outside workspace sync. The current resolver and writer reject Mail.
+outside workspace sync. The [Mail reference reader](../apps/web/src/server/mail-conversation-items.ts)
+resolves only the Mail endpoint against the active session, mailbox ownership
+and current read policy. A relationship reader must separately check the
+referenced item in the caller's private initial workspace.
 
 ## Register the reader
 

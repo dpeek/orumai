@@ -1,4 +1,123 @@
-import { mailboxSql, type MailDatabase } from "./mailbox.ts";
+import type { D1Database } from "@cloudflare/workers-types";
+import { Schema } from "effect";
+import { MailMessageId, mailMessagePage } from "../inbox-contract.ts";
+import {
+  MailConversationReference,
+  MailMessageSelection,
+} from "../item-reference-contract.ts";
+import { ItemId } from "../items-contract.ts";
+import { mailboxUrl } from "../mail-settings-contract.ts";
+import { mailboxAccess, mailboxSql, type MailDatabase } from "./mailbox.ts";
+import {
+  activeWorkspaceActor,
+  type WorkspaceActor,
+} from "./workspace-access.ts";
+
+const ownedReadableConversations = (actor: WorkspaceActor) => {
+  const active = activeWorkspaceActor(actor);
+  return {
+    sql: `WITH active_actor AS (${active.sql}), readable_conversations AS (
+      SELECT c.mailbox_id, c.thread_id, c.item_id
+      FROM active_actor a
+      JOIN mail_conversations c ON c.account_id = a.id
+      JOIN mailboxes b ON b.id = c.mailbox_id AND b.owner_account_id = a.id
+      WHERE ${mailboxAccess("b.id", "a.id")}
+    )`,
+    bindings: active.bindings,
+  };
+};
+
+// Search results carry the same mailbox and message keys as Mail selections.
+export const resolveMailMessageReference = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  selection: unknown,
+): Promise<MailConversationReference | null> => {
+  if (!Schema.is(MailMessageSelection)(selection)) return null;
+  const { mailboxId, id } = selection;
+  const scope = ownedReadableConversations(actor);
+  const row = await db
+    .prepare(
+      `${scope.sql}
+      SELECT c.item_id AS conversationItemId
+      FROM mail_index_messages m JOIN readable_conversations c
+        ON c.mailbox_id = m.mailbox_id AND c.thread_id = m.thread_id
+      WHERE m.mailbox_id = ? AND m.id = ? AND m.deleted = 0`,
+    )
+    .bind(...scope.bindings, mailboxId, id)
+    .first<{ conversationItemId: string }>();
+  if (!row || !Schema.is(ItemId)(row.conversationItemId)) return null;
+  return {
+    source: "mail",
+    mailboxId,
+    conversationItemId: row.conversationItemId,
+  };
+};
+
+type ResolvedMailConversation = {
+  reference: MailConversationReference;
+  title: string;
+  href: string;
+};
+
+// This checks the Mail endpoint. A relationship also needs an independent
+// check of the caller's private initial workspace and the item within it.
+export const resolveMailConversationReferences = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  references: readonly unknown[],
+): Promise<ResolvedMailConversation[]> => {
+  const keys = references
+    .filter(Schema.is(MailConversationReference))
+    .map(({ mailboxId, conversationItemId }) => [
+      mailboxId,
+      conversationItemId,
+    ]);
+  if (!keys.length) return [];
+  const scope = ownedReadableConversations(actor);
+  const members = `m.mailbox_id = c.mailbox_id AND m.thread_id = c.thread_id
+    AND m.deleted = 0`;
+  const { results } = await db
+    .prepare(
+      `${scope.sql}, requested AS (
+        SELECT DISTINCT value ->> 0 AS mailbox_id, value ->> 1 AS item_id
+        FROM json_each(?)
+      )
+      SELECT c.mailbox_id AS mailboxId, c.item_id AS conversationItemId,
+        coalesce((
+          SELECT trim(m.subject) FROM mail_index_messages m
+          WHERE ${members} AND trim(m.subject) <> ''
+          ORDER BY m.timestamp, m.id LIMIT 1
+        ), '(No subject)') AS title,
+        newest.id AS messageId
+      FROM requested r JOIN readable_conversations c
+        ON c.mailbox_id = r.mailbox_id AND c.item_id = r.item_id
+      JOIN mail_index_messages newest ON newest.mailbox_id = c.mailbox_id
+        AND newest.id = (
+          SELECT m.id FROM mail_index_messages m WHERE ${members}
+          ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
+        )`,
+    )
+    .bind(...scope.bindings, JSON.stringify(keys))
+    .all<{
+      mailboxId: string;
+      conversationItemId: string;
+      title: string;
+      messageId: string;
+    }>();
+  return results.flatMap(
+    ({ mailboxId, conversationItemId, title, messageId }) =>
+      Schema.is(MailMessageId)(messageId)
+        ? [
+            {
+              reference: { source: "mail", mailboxId, conversationItemId },
+              title,
+              href: mailboxUrl(mailMessagePage("all", messageId), mailboxId),
+            },
+          ]
+        : [],
+  );
+};
 
 const retained = "(deleted = 0 OR deleted_at IS NOT NULL)";
 
