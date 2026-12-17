@@ -1178,16 +1178,27 @@ The displayed commit is the draft's base. Chat can read, search, create,
 edit and delete files and review the diff. Edits use exact text matches
 and support UTF-8 files up to 256,000 bytes. The runner records each edit
 on the local `orumai-chat` branch in that session's private checkout.
-It does not push changes, modify your working tree or give chat shell access.
-Only registered projects get an authenticated preview. The preview runs
-the project's setup and dev scripts in a separate sandboxed checkout.
+It does not push changes or modify your working tree.
+
+On the first command or browser check in a turn, the runner prepares a
+disposable copy of the saved draft. Chat can run sandboxed commands and
+tests, interact with the project's managed browsers and inspect screenshots.
+Use the repository tools for lasting edits. The test copy follows saved
+edits and the runner closes its browsers and removes the copy when the
+turn ends. The draft's `orumai:session` script determines which browsers
+are available. Older Orumai drafts may only have a single owner browser.
+
+Use `ORUMAI_SESSION_URL` for local checks. Registered projects also get
+`ORUMAI_PREVIEW_URL` in the chat prompt and command environment for links
+to share. This authenticated preview runs in its own sandboxed checkout
+of the same draft, with separate application data and browser state.
 
 **Stop** preserves edits already saved. **Refresh repository** starts a new
 draft at the current base branch and moves the preview to it. Older checkouts
 remain under `$XDG_STATE_HOME/orumai-task-runner/project-chat/<project-id>/<session-id>/repository`
-(default state directory `~/.local/state`). The first message in a previously
-read-only chat carries over up to 32,000 characters of recent conversation
-text. Previous screenshots must be attached again if needed.
+(default state directory `~/.local/state`). When chat tools change, the next
+message keeps the same draft and carries over up to 32,000 characters of
+recent conversation text. Attach previous screenshots again if needed.
 
 ### Project sessions
 

@@ -10,7 +10,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { priorChat } from "./project-chat-codex.ts";
+import { chatBrowser, projectChatSession } from "./project-chat-session.ts";
+import { priorChat, runProjectChatCodex } from "./project-chat-codex.ts";
 import {
   projectChatCheckout,
   projectChatTool,
@@ -290,3 +291,255 @@ it("migrates only visible messages through the acknowledged read-only turn", () 
     ),
   ).toBe("User: hello\nOru: hi");
 });
+
+it("checks a disposable draft with both URLs, syncs edits and stops the service", async () => {
+  await using f = await fixture();
+  const previewUrl = "https://one--chat.preview.example/";
+  const workspace = { ...f.workspace, previewUrl };
+  const runner = {
+    source: f.remote,
+    bunCache: f.root,
+    denied: [workspace.directory],
+  };
+  let url = "";
+  {
+    await using session = projectChatSession(
+      workspace,
+      runner,
+      f.signal,
+      () => [],
+    );
+    const result = await session.call("run_command", {
+      command:
+        'touch temporary; echo "$ORUMAI_PREVIEW_URL"; echo "$ORUMAI_SESSION_URL"',
+    });
+    expect(result.failed).toBe(false);
+    const lines = result.text.split("\n");
+    expect(lines[1]).toBe(previewUrl);
+    url = lines[2]!;
+    expect(existsSync(join(workspace.checkout, "temporary"))).toBe(false);
+    const noisy = await session.call("run_command", {
+      command: `bun -e 'console.log("A".repeat(100000)); console.error("failed"); process.exit(1)'`,
+    });
+    expect(noisy.failed).toBe(true);
+    expect(noisy.text).toContain("Output truncated.\nfailed");
+    expect(noisy.text.length).toBeLessThan(13000);
+    const visit = async () =>
+      (await fetch(url)).json() as Promise<{ pid: number; title: string }>;
+    const before = await visit();
+    await projectChatTool(
+      workspace,
+      "edit_file",
+      { path: "title", oldText: "two", newText: "three" },
+      f.signal,
+    );
+    expect(
+      (await session.call("run_command", { command: "cat title" })).text,
+    ).toContain("three");
+    expect(await visit()).toEqual({
+      pid: before.pid,
+      title: "one\none\nthree\n",
+    });
+    await expect(
+      session.call("browser", { args: ["sessions"] }),
+    ).rejects.toThrow(/no managed browser/);
+    await projectChatTool(
+      workspace,
+      "delete_file",
+      { path: "package.json" },
+      f.signal,
+    );
+    expect(
+      (await session.call("run_command", { command: "test ! -f temporary" }))
+        .failed,
+    ).toBe(false);
+  }
+  await expect(fetch(url)).rejects.toThrow();
+}, 15000);
+
+it("recovers from conflicting test writes and closes the local app on stop", async () => {
+  await using f = await fixture();
+  const stop = new AbortController();
+  const sessionSignal = AbortSignal.any([stop.signal, f.signal]);
+  await using session = projectChatSession(
+    f.workspace,
+    { source: f.remote, bunCache: f.root, denied: [f.workspace.directory] },
+    sessionSignal,
+    () => [],
+  );
+  await session.call("run_command", { command: "echo temporary > title" });
+  await projectChatTool(
+    f.workspace,
+    "edit_file",
+    {
+      path: "title",
+      oldText: "two",
+      newText: "saved",
+    },
+    f.signal,
+  );
+  const result = await session.call("run_command", {
+    command: 'echo "$ORUMAI_SESSION_URL"; cat title',
+  });
+  const url = result.text.split("\n")[1]!;
+  expect(result.text).toContain("saved");
+  expect((await fetch(url)).ok).toBe(true);
+  stop.abort();
+  await expect(
+    session.call("run_command", { command: "true" }),
+  ).rejects.toThrow();
+  await expect
+    .poll(async () =>
+      fetch(url).then(
+        () => true,
+        () => false,
+      ),
+    )
+    .toBe(false);
+}, 15000);
+
+it("routes chat commands through the requested managed socket and returns screenshot images", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "chat-socket-"));
+  const socket = join(directory, "member.sock");
+  const session = {
+    env: { ORUMAI_SESSION_URL: "http://localhost:23456" },
+    browsers: [
+      { name: "owner", socket: join(directory, "missing.sock") },
+      { name: "member", socket },
+    ],
+    sandbox: [],
+    signal: AbortSignal.timeout(5000),
+    fixtureLogin: true,
+  };
+  const server = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      const { args } = (await request.json()) as { args: string[] };
+      return Response.json(
+        args[0] === "screenshot"
+          ? { code: 0, screenshot: { contents: "abc" } }
+          : { code: 0, stdout: args.join(" ") },
+      );
+    },
+  });
+  try {
+    expect((await chatBrowser(session, { args: ["sessions"] })).text).toContain(
+      "owner, member",
+    );
+    await expect(
+      chatBrowser(session, { session: "unknown", args: ["snapshot"] }),
+    ).rejects.toThrow(/Available/);
+    expect(
+      (
+        await chatBrowser(session, {
+          session: "member",
+          args: ["open", "/app"],
+        })
+      ).text,
+    ).toBe("open http://localhost:23456/app");
+    expect(
+      (await chatBrowser(session, { session: "member", args: ["screenshot"] }))
+        .imageUrl,
+    ).toBe("data:image/png;base64,abc");
+  } finally {
+    await server.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("upgrades a writable chat once, retains its history and passes the preview on every turn", async () => {
+  await using f = await fixture();
+  const workspace = {
+    ...f.workspace,
+    runner: { source: f.remote, bunCache: f.root, denied: [] },
+    previewUrl: "https://one--chat.preview.example/",
+  };
+  await writeFile(
+    join(workspace.directory, "checkpoint-1.json"),
+    JSON.stringify({
+      threadId: "old",
+      turnId: "old-turn",
+      writable: true,
+    }),
+  );
+  const methods: string[] = [];
+  const prompts: string[] = [];
+  let tools: string[] = [];
+  const open: NonNullable<Parameters<typeof runProjectChatCodex>[3]> = (
+    _,
+    __,
+    receive,
+  ) => ({
+    drained: new Promise<never>(() => {}),
+    close: async () => {},
+    send() {},
+    async request<T>(method: string, params: object) {
+      methods.push(method);
+      if (method === "thread/read")
+        return {
+          thread: {
+            turns: [
+              {
+                id: "old-turn",
+                items: [{ type: "agentMessage", text: "Earlier reply" }],
+              },
+            ],
+          },
+        } as T;
+      if (method === "thread/start")
+        tools = (
+          params as { dynamicTools: { name: string }[] }
+        ).dynamicTools.map((tool) => tool.name);
+      if (method === "turn/start") {
+        prompts.push(JSON.stringify(params));
+        await receive(
+          {
+            method: "item/completed",
+            params: {
+              threadId: "new",
+              item: { id: "i", type: "agentMessage", text: "Done" },
+            },
+          },
+          () => {},
+        );
+        await receive(
+          {
+            method: "turn/completed",
+            params: {
+              threadId: "new",
+              turn: { id: "reply", status: "completed" },
+            },
+          },
+          () => {},
+        );
+      }
+      return { thread: { id: "new" }, turn: { id: "reply" } } as T;
+    },
+  });
+  for (const sequence of [2, 3]) {
+    expect(
+      await runProjectChatCodex(
+        workspace,
+        {
+          sequence,
+          previousSequence: sequence - 1,
+          body: "Check the page",
+          imageUrls: [],
+        },
+        { signal: f.signal, stop: f.signal, progress() {} },
+        open,
+      ),
+    ).toBe("Done");
+  }
+  expect(methods.filter((method) => method.startsWith("thread/"))).toEqual([
+    "thread/read",
+    "thread/start",
+    "thread/resume",
+  ]);
+  expect(tools).toEqual(
+    expect.arrayContaining(["run_command", "browser", "edit_file"]),
+  );
+  expect(prompts[0]).toContain("Earlier reply");
+  expect(prompts[1]).not.toContain("Earlier reply");
+  for (const prompt of prompts) expect(prompt).toContain(workspace.previewUrl);
+}, 15000);

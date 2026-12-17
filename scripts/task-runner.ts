@@ -6,6 +6,7 @@ import { orumaiDeployment } from "./production-release.ts";
 import {
   openProjectRunner,
   resolveProjectTarget,
+  runnerPrivatePaths,
   runnerStateDirectory,
   type Candidate,
   type ProjectTarget,
@@ -292,6 +293,17 @@ async function run(
         connection,
         targets,
         directory,
+        {
+          source,
+          bunCache,
+          denied: runnerPrivatePaths(source, [
+            ...privateDirectories,
+            directory,
+            ...targets
+              .filter((target) => target.checkout !== source)
+              .map((target) => target.checkout),
+          ]),
+        },
         (error) => reportFailure("Project chat", error),
         control?.chats,
       ),

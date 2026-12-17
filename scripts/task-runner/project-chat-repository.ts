@@ -116,7 +116,7 @@ export async function projectChatCheckout(
 
 type Inspection = { checkout: string; revision: Revision; draft?: string };
 const field = (description: string) => ({ type: "string", description });
-const tool = (
+export const tool = (
   name: string,
   description: string,
   properties: Record<string, object>,

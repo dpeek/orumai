@@ -219,21 +219,22 @@ export async function setupPreview(
   sandbox: string[],
   env: typeof commandEnv,
   signal: AbortSignal,
+  requireSession = true,
 ) {
   const scripts = (
     await Bun.file(join(repo, "package.json"))
       .json()
       .catch(() => null)
   )?.scripts;
-  if (
-    typeof scripts?.["orumai:session"] !== "string" ||
-    !scripts["orumai:session"].trim()
-  )
+  const hasSession =
+    typeof scripts?.["orumai:session"] === "string" &&
+    !!scripts["orumai:session"].trim();
+  if (requireSession && !hasSession)
     throw new PreviewError(
       422,
       "This revision needs an orumai:session script.",
     );
-  if (!scripts["orumai:setup"]) return;
+  if (!scripts?.["orumai:setup"]) return hasSession;
   const logPath = join(run, "setup.log");
   await using log = await open(logPath, "w", 0o600);
   signal.throwIfAborted();
@@ -251,4 +252,5 @@ export async function setupPreview(
   const exit = await waitForProcessGroup(child, signal);
   signal.throwIfAborted();
   if (exit !== 0) throw new Error(`orumai:setup failed. See ${logPath}.`);
+  return hasSession;
 }

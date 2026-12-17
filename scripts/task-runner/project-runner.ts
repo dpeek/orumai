@@ -79,6 +79,24 @@ export async function resolveProjectTarget(
 export type ProjectTarget = Awaited<ReturnType<typeof resolveProjectTarget>>;
 export type Candidate = NonNullable<Awaited<ReturnType<TaskQueue["next"]>>>;
 
+export function runnerPrivatePaths(
+  source: string,
+  privateDirectories: readonly string[],
+) {
+  return [
+    ...new Set([
+      previewHome,
+      join(homedir(), ".cloudflared"),
+      productionEnvFile(source),
+      join(source, ".env"),
+      join(source, ".alchemy"),
+      join(runnerStateDirectory, "deployments"),
+      join(runnerStateDirectory, "service"),
+      ...privateDirectories,
+    ]),
+  ];
+}
+
 export async function openProjectRunner(
   target: ProjectTarget,
   {
@@ -116,18 +134,7 @@ export async function openProjectRunner(
     project: Project | null,
     use: (queue: TaskQueue) => Promise<A>,
   ) => withTaskQueue({ ...connection, signal }, project, use);
-  const privatePaths = [
-    ...new Set([
-      previewHome,
-      join(homedir(), ".cloudflared"),
-      productionEnvFile(source),
-      join(source, ".env"),
-      join(source, ".alchemy"),
-      join(runnerStateDirectory, "deployments"),
-      join(runnerStateDirectory, "service"),
-      ...privateDirectories,
-    ]),
-  ];
+  const privatePaths = runnerPrivatePaths(source, privateDirectories);
   let legacyBuilds: Awaited<ReturnType<typeof cloudflareBuilds>> | undefined;
   const review = (branch: string, sha: string) =>
     remoteBranchMatches(

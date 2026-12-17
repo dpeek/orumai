@@ -149,6 +149,10 @@ function fullChrome() {
   return resolve(browser);
 }
 
+// Only the runner can supply a legacy login, never the readiness message.
+type BrowserRequest = SessionBrowser & {
+  login?: { email: string; password: string };
+};
 type BrowserBridge = { command: string; socket: string; directory: string };
 
 // Nest the lifetimes so cancellation, a failed preflight, or a dead daemon
@@ -157,7 +161,7 @@ export function withManagedBrowsers<T>(
   options: {
     source: string;
     logPath: string;
-    requests: readonly SessionBrowser[];
+    requests: readonly BrowserRequest[];
     signal: AbortSignal;
   },
   use: (
@@ -201,7 +205,7 @@ export async function withManagedBrowser<T>(
   options: {
     source: string;
     logPath: string;
-    request: SessionBrowser;
+    request: BrowserRequest;
     signal: AbortSignal;
   },
   use: (browser: BrowserBridge, signal: AbortSignal) => Promise<T>,
@@ -322,8 +326,8 @@ export async function withManagedBrowser<T>(
     await preflight(["open", url.href], true);
     pid = await readPid();
     await verifyDaemon();
-    if (request.fixtureLogin) {
-      const login = devFixtureLogin(request.name);
+    if (request.fixtureLogin || request.login) {
+      const login = devFixtureLogin(request.name, request.login);
       await preflight(["wait", login.waitFor]);
       const result = await call(
         ["batch", "--bail"],

@@ -42,6 +42,7 @@ export async function captureCommand(
   cwd: string,
   signal: AbortSignal,
   env: Record<string, string | undefined> = commandEnv,
+  outputLimit?: number,
 ): Promise<CommandResult> {
   signal.throwIfAborted();
   const child = Bun.spawn(args, {
@@ -52,10 +53,24 @@ export async function captureCommand(
     stdout: "pipe",
     stderr: "pipe",
   });
+  // Keep draining both pipes even when a chat command exceeds its output budget.
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    if (outputLimit === undefined) return new Response(stream).text();
+    let text = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) {
+      if (text.length <= outputLimit)
+        text += decoder.decode(chunk, { stream: true });
+    }
+    text += decoder.decode();
+    return text.length > outputLimit
+      ? text.slice(0, outputLimit) + "\nOutput truncated."
+      : text;
+  };
   const [exitCode, stdout, stderr] = await Promise.all([
     waitForProcessGroup(child, signal),
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    read(child.stdout),
+    read(child.stderr),
   ]);
   return { exitCode, stdout: stdout.trim(), stderr: stderr.trim() };
 }

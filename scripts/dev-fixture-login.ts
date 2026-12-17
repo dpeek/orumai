@@ -17,8 +17,12 @@ export const devFixtureAccounts = [
   },
 ] as const;
 
-export function devFixtureLogin(name = "owner") {
-  const login = devFixtureAccounts.find((account) => account.name === name);
+export function devFixtureLogin(
+  name = "owner",
+  legacy?: { email: string; password: string },
+) {
+  const login =
+    legacy ?? devFixtureAccounts.find((account) => account.name === name);
   if (!login) throw new Error("Unknown seeded fixture account.");
   return {
     waitFor: 'input[type="password"]',

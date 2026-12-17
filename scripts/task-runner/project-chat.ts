@@ -15,6 +15,7 @@ import {
   type ProjectChatBatch,
 } from "../../apps/web/src/project-chat-contract.ts";
 import { githubRepository } from "./git.ts";
+import type { ChatRunner } from "./project-chat-session.ts";
 import { runProjectChatCodex } from "./project-chat-codex.ts";
 import { projectChatCheckout } from "./project-chat-repository.ts";
 import type { ProjectTarget } from "./project-runner.ts";
@@ -25,6 +26,7 @@ export function projectChatWorker(
   { origin, token, signal }: QueueConnection,
   targets: readonly Pick<ProjectTarget, "project" | "remote" | "repository">[],
   root: string,
+  runner: ChatRunner,
   failed: (error: unknown) => void,
   active = new Set<string>(),
 ) {
@@ -168,7 +170,7 @@ export function projectChatWorker(
         claim.body === "" && !imageUrls.length
           ? ""
           : await runProjectChatCodex(
-              { ...workspace, previewUrl, publishDraft },
+              { ...workspace, previewUrl, publishDraft, runner },
               { ...claim, imageUrls },
               {
                 signal: work,

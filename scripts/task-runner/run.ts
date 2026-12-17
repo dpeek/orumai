@@ -23,14 +23,13 @@ import {
 } from "./deployments.ts";
 import { withDevServer } from "./dev.ts";
 import { recordRunEvent } from "./events.ts";
-import { withManagedBrowsers } from "./managed-browser.ts";
+import { withAgentSession } from "./agent-session.ts";
 import { bunExecutable, waitForProcessGroup } from "./processes.ts";
 import { projectScriptArgs, projectScripts } from "./project-scripts.ts";
 import { PublishQueue } from "./publish-queue.ts";
 import type { TaskQueue } from "./queue.ts";
 import { previewFor, type LivePreview } from "./run-preview.ts";
-import { sandboxArgsFor, sandboxCommand, sandboxProfile } from "./sandbox.ts";
-import { withProjectSession } from "./session.ts";
+import { sandboxArgsFor, sandboxCommand } from "./sandbox.ts";
 import { resolveBrowser } from "./settings.ts";
 import {
   commandEnv,
@@ -596,11 +595,13 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
     };
     if (scripts.session) {
       await record("session-starting", { log: sessionLog });
-      await withProjectSession(
+      await withAgentSession(
         {
+          source,
+          agentSandbox,
           repo,
           run,
-          env: { ...commandEnv, ...sandboxEnv, ORUMAI_NAMED_BROWSERS: "1" },
+          env: { ...commandEnv, ...sandboxEnv },
           sandbox: (directory) =>
             sandboxCommand(
               sandboxArgsFor(
@@ -611,43 +612,9 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
             ),
           signal: agentSignal,
         },
-        async (session, sessionSignal) => {
-          const sessionDirectory = join(run, "session");
-          const env = { ...session.env, ORUMAI_SESSION_DIR: sessionDirectory };
-          if (!session.browser) {
-            await record("session-ready");
-            return launchAgent(
-              agentSandbox([sessionDirectory]),
-              env,
-              sessionSignal,
-            );
-          }
-          return withManagedBrowsers(
-            {
-              source,
-              logPath: sessionLog,
-              requests: session.browsers ?? [session.browser],
-              signal: sessionSignal,
-            },
-            async (browsers, browserSignal) => {
-              await record("session-ready");
-              const sockets = browsers.sockets
-                .map((socket) => JSON.stringify(socket) + '="allow"')
-                .join(",");
-              await launchAgent(
-                [
-                  ...agentSandbox([sessionDirectory, ...browsers.directories]),
-                  "-c",
-                  `permissions.${sandboxProfile}.network.unix_sockets={${sockets}}`,
-                ],
-                { ...env, ...browsers.env },
-                browserSignal,
-                session.browser?.fixtureLogin === true &&
-                  URL.parse(session.browser.url)?.origin ===
-                    session.env?.ORUMAI_SESSION_URL,
-              );
-            },
-          );
+        async ({ sandbox, env, signal, fixtureLogin }) => {
+          await record("session-ready");
+          await launchAgent(sandbox, env, signal, fixtureLogin);
         },
       );
     } else if (legacyBrowser) {
