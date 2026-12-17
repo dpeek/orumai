@@ -6,7 +6,7 @@ import {
   skeleton,
   toolbar,
 } from "@orumai/ui";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 import * as Command from "foldkit/command";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
@@ -27,6 +27,39 @@ export const workspaceSourceLabel = (
   const suffix = id.slice(-8);
   return `${name} (${matches.some((source) => source.id !== id && source.id.endsWith(suffix)) ? id : suffix})`;
 };
+
+// Key the marker by page so each mount asks for more at most once.
+export const observeListEnd = <Message>(
+  element: Element,
+  viewStateChanges: Stream.Stream<Mount.ViewState>,
+  message: Message,
+) =>
+  viewStateChanges.pipe(
+    Stream.switchMap((state) =>
+      state === "Paused"
+        ? Stream.empty
+        : Stream.callback<Message>((queue) =>
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                const observer = new IntersectionObserver(
+                  (entries) => {
+                    if (entries.some((entry) => entry.isIntersecting))
+                      Queue.offerUnsafe(queue, message);
+                  },
+                  {
+                    root: element.parentElement,
+                    rootMargin: "0px 0px 384px",
+                  },
+                );
+                observer.observe(element);
+                return observer;
+              }),
+              (observer) => Effect.sync(() => observer.disconnect()),
+            ).pipe(Effect.andThen(Effect.never)),
+          ),
+    ),
+    Stream.take(1),
+  );
 
 export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
   h.ul(
@@ -109,7 +142,11 @@ export const screenHeader = <Message>(
 };
 
 export const screenHeaderBack = <Message>(
-  props: { href: string; label: string },
+  props: {
+    href: string;
+    label: string;
+    attributes?: readonly Attribute<Message>[];
+  },
   h: HtmlBuilder<Message>,
 ) =>
   h.a(
@@ -119,6 +156,7 @@ export const screenHeaderBack = <Message>(
       h.DataAttribute("slot", "button"),
       h.AriaLabel(props.label),
       h.Title(props.label),
+      ...(props.attributes ?? []),
     ],
     [backIcon(h)],
   );
@@ -208,10 +246,14 @@ const LayoutMessage = defineMessageUnion(workspaceLayoutMessages);
 
 export const readWorkspaceLayout = (
   key: string,
+  defaultSplit = false,
 ): typeof WorkspaceLayout.Type => ({
   wide: matchMedia(workspaceSplitMedia).matches,
-  split: Effect.try(() => localStorage.getItem(key) === "true").pipe(
-    Effect.orElseSucceed(() => false),
+  split: Effect.try(() => {
+    const stored = localStorage.getItem(key);
+    return stored === null ? defaultSplit : stored === "true";
+  }).pipe(
+    Effect.orElseSucceed(() => defaultSplit),
     Effect.runSync,
   ),
 });

@@ -15,18 +15,14 @@ import {
   avatarGroup,
   backIcon,
   button,
-  buttonClassName,
   Dialog,
   DropdownMenu,
-  ellipsisIcon,
   ellipsisIconPaths,
   empty,
   item,
   ItemActionMenu,
-  itemDisclosure,
   itemGroup,
   mailIconPaths,
-  marker,
   nativeSelect,
   navigationDrawer,
   navigationLinks,
@@ -38,7 +34,7 @@ import {
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Effect, Option, Queue, Schema, Stream } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
@@ -53,7 +49,7 @@ import { calendarDays } from "./calendar-time.ts";
 import * as Mount from "foldkit/mount";
 import * as Attachments from "./inbox-attachments.ts";
 import * as Filters from "./inbox-filters.ts";
-import { mailHtmlDocument, mailHtmlSandbox } from "./inbox-html.ts";
+import { mailReader, messageBody, messageFromEntry } from "./inbox-reader.ts";
 import * as Recovery from "./inbox-recovery.ts";
 import * as Compose from "./inbox-compose.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
@@ -65,7 +61,6 @@ import {
   conversationPeople,
   conversationSubject,
   formatMailTimestamp,
-  splitMailQuote,
 } from "./inbox-display.ts";
 import {
   allMailApiPath,
@@ -130,6 +125,7 @@ import { mailAvatar } from "./mail-avatar.ts";
 import {
   type ScreenSwitcherInputs,
   isWorkspaceSplit,
+  observeListEnd,
   readWorkspaceLayout,
   SaveWorkspaceSplitView,
   screenHeader,
@@ -724,34 +720,10 @@ const ObserveListEnd = Mount.defineStream("ObserveInboxListEnd", {
   args: { folder: MailboxView, cursor: Schema.String },
   messages: [Message.RequestedMore],
   execute: ({ element, folder, cursor, viewStateChanges }) =>
-    viewStateChanges.pipe(
-      Stream.switchMap((state) =>
-        state === "Paused"
-          ? Stream.empty
-          : Stream.callback<typeof Message.RequestedMore.Type>((queue) =>
-              Effect.acquireRelease(
-                Effect.sync(() => {
-                  const observer = new IntersectionObserver(
-                    (entries) => {
-                      if (entries.some((entry) => entry.isIntersecting))
-                        Queue.offerUnsafe(
-                          queue,
-                          Message.RequestedMore({ folder, cursor }),
-                        );
-                    },
-                    {
-                      root: element.parentElement,
-                      rootMargin: "0px 0px 384px",
-                    },
-                  );
-                  observer.observe(element);
-                  return observer;
-                }),
-                (observer) => Effect.sync(() => observer.disconnect()),
-              ).pipe(Effect.andThen(Effect.never)),
-            ),
-      ),
-      Stream.take(1),
+    observeListEnd(
+      element,
+      viewStateChanges,
+      Message.RequestedMore({ folder, cursor }),
     ),
 });
 
@@ -2944,10 +2916,6 @@ export const update = (model: Model, message: Message): Result => {
   };
 };
 
-const messageDateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 const participantTooltip = (
   name: string,
   address: string,
@@ -3299,12 +3267,6 @@ const listView = (model: Model, h: HtmlBuilder<Message>) => {
   );
 };
 
-const previewNotice = {
-  truncated: "This preview is shortened.",
-  tooLarge: "This message is too large to preview.",
-  unreadable: "This message could not be previewed.",
-};
-
 const invitationDateFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeZone: "UTC",
@@ -3622,7 +3584,6 @@ const invitationCard = (
 
 const entryContent = (model: Model, h: HtmlBuilder<Message>) => {
   const { entry } = model;
-  const html = !model.showPlainText ? entry?.html : undefined;
   return [
     ...(entry && model.readFailed === entry.id
       ? [h.p([h.Role("alert")], ["Could not update read status. Try again."])]
@@ -3641,85 +3602,7 @@ const entryContent = (model: Model, h: HtmlBuilder<Message>) => {
       : []),
     ...(entry
       ? [
-          ...(html
-            ? [
-                h.iframe([
-                  h.Key(`html-${entry.id}`),
-                  h.Class("inbox-html"),
-                  h.Title("Email message"),
-                  h.Sandbox(mailHtmlSandbox),
-                  h.Referrerpolicy("no-referrer"),
-                  h.Srcdoc(mailHtmlDocument(html)),
-                ]),
-                ...(model.imageRequest
-                  ? [
-                      h.p(
-                        [h.Class("inbox-preview"), h.Role("status")],
-                        ["Loading images…"],
-                      ),
-                    ]
-                  : model.imageError || entry.remoteImages?.unavailable
-                    ? [
-                        h.p(
-                          [h.Class("inbox-preview")],
-                          ["Some images could not be loaded."],
-                        ),
-                      ]
-                    : []),
-              ]
-            : []),
-          ...(!html && entry.text
-            ? [
-                h.div(
-                  [h.Class("inbox-body")],
-                  [
-                    ...splitMailQuote(entry.text).map(
-                      ({ text, quoted }, index) =>
-                        quoted
-                          ? h.details(
-                              [h.Key(String(index)), h.Class("inbox-quote")],
-                              [
-                                h.summary(
-                                  [
-                                    h.DataAttribute("slot", "button"),
-                                    h.AriaLabel("Quoted text"),
-                                    h.Title("Quoted text"),
-                                    h.Class(
-                                      buttonClassName({
-                                        variant: "ghost",
-                                        size: "icon-sm",
-                                      }),
-                                    ),
-                                  ],
-                                  [ellipsisIcon(h)],
-                                ),
-                                h.blockquote([], [text]),
-                              ],
-                            )
-                          : h.div(
-                              [
-                                h.Key(String(index)),
-                                h.Class("inbox-body-part"),
-                              ],
-                              [text],
-                            ),
-                    ),
-                  ],
-                ),
-              ]
-            : []),
-          ...(entry.preview !== "complete" || (!entry.text && !html)
-            ? [
-                h.p(
-                  [h.Class("inbox-preview")],
-                  [
-                    entry.preview === "complete"
-                      ? "This message has no text body."
-                      : previewNotice[entry.preview],
-                  ],
-                ),
-              ]
-            : []),
+          ...messageBody(entry, h, model),
           ...(entry.attachments?.length
             ? [
                 h.submodel({
@@ -3760,21 +3643,9 @@ const readerMessages = (model: Model): readonly ConversationMessage[] => {
         ? { ...message, people: entry.people }
         : message,
     );
-  return [
-    ...messages,
-    {
-      id: entry.id,
-      folder: active.folder,
-      from: entry.from,
-      to: entry.to,
-      subject: entry.subject,
-      timestamp: "sentAt" in entry ? entry.sentAt : entry.receivedAt,
-      ...("receivedAt" in entry && entry.unread !== undefined
-        ? { unread: entry.unread }
-        : {}),
-      ...(entry.people ? { people: entry.people } : {}),
-    },
-  ].sort((a, b) => a.timestamp - b.timestamp);
+  return [...messages, messageFromEntry(entry)].sort(
+    (a, b) => a.timestamp - b.timestamp,
+  );
 };
 
 const profileAvatar = (
@@ -4153,7 +4024,6 @@ const entryView = (
   h: HtmlBuilder<Message>,
 ) => {
   const { active } = model;
-  const now = Date.now();
   const messages = readerMessages(model);
   const participants = conversationPeople(messages);
   const profiles = findProfiles(model.thread?.profiles);
@@ -4161,7 +4031,6 @@ const entryView = (
   const latest = messages.at(-1);
   const noiseSender =
     model.folder === "noise" ? model.thread?.senderRule?.address : undefined;
-  const grouped = messages.length > 1;
   const middleCount = model.middleRevealed
     ? 0
     : collapsibleMiddleCount(messages, [
@@ -4171,214 +4040,146 @@ const entryView = (
         model.compose.reply?.originalId,
       ]);
   const firstHidden = middleCount > 0 ? messages[1]?.id : undefined;
-  const content = h.div(
-    [h.Class("inbox-reader-content")],
-    [
-      ...(!model.thread &&
-      model.threadRequest &&
-      !model.entryRequest &&
-      !model.entry
-        ? [h.p([h.Role("status")], ["Opening conversation…"])]
-        : []),
-      ...(model.threadFailed
-        ? [
-            h.p([h.Role("alert")], ["Could not load the conversation."]),
-            h.button(
-              [h.Type("button"), h.OnClick(Message.RetriedThread())],
-              ["Retry conversation"],
-            ),
-          ]
-        : []),
-      ...(messages.length
-        ? [
-            h.header(
-              [h.Class("inbox-conversation-heading")],
-              [
-                h.div(
-                  [h.Class("inbox-conversation-title")],
-                  [
-                    h.h1([], [conversationSubject(messages)]),
-                    isWorkspaceSplit(model.layout) && !model.preview
-                      ? h.empty
-                      : conversationActions(model, h),
-                  ],
-                ),
-                ...(participantAvatars.length
-                  ? [
-                      avatarGroup(
-                        participantAvatars.map(
-                          ([
-                            key,
-                            {
-                              addresses: [address, ...aliases],
-                              name,
-                              person,
-                              appearance,
-                            },
-                          ]) => ({
-                            key,
-                            label: participantTooltip(name, address, aliases),
-                            picture: profileAvatar(h, {
-                              address,
-                              person,
-                              name,
-                              aliases,
-                              appearance,
-                              editLabel: model.readOnly
-                                ? undefined
-                                : `Edit participant profile for ${address}`,
-                              canLinkSender:
-                                normalizePersonEmail(address) === noiseSender,
-                            }),
-                          }),
-                        ),
-                        h,
-                        "Participant profiles",
-                      ),
-                    ]
-                  : []),
-              ],
-            ),
-            h.ol(
-              [h.Class("inbox-thread"), h.AriaLabel("Conversation messages")],
-              messages.flatMap((message, index) => {
-                if (index > 0 && index <= middleCount) return [];
-                const {
-                  id,
-                  folder,
-                  from,
-                  timestamp: messageTime,
-                  unread,
-                } = message;
-                const sender = message.people?.sender;
-                const address = sender?.address || from;
-                const person = profiles.get(normalizePersonEmail(address));
-                const name = person?.name || sender?.name || "";
-                const date = messageDateFormat.format(messageTime);
-                const expanded = active?.id === id;
-                const preview = expanded ? undefined : message.bodyPreview;
-                const previewId = `mail-preview-${id}`;
-                const row = itemDisclosure(
-                  {
-                    key: id,
-                    variant: "outline",
-                    media: profileAvatar(h, {
-                      address,
-                      person,
-                      name,
-                      appearance: sender?.appearance,
-                      editLabel: model.readOnly
-                        ? undefined
-                        : `Edit profile for ${address}`,
-                      canLinkSender:
-                        model.folder === "noise" && folder === "inbox",
-                    }),
-                    summary: [
-                      preview
-                        ? h.span(
-                            [h.Id(previewId), h.Class("inbox-message-preview")],
-                            [preview],
-                          )
-                        : h.span(
-                            [h.Class("inbox-message-sender")],
-                            [name || address || "Unknown sender"],
-                          ),
-                      ...(unread
-                        ? [h.span([h.Class("inbox-thread-unread")], ["Unread"])]
-                        : []),
+  return mailReader(
+    {
+      key: selected,
+      label: "Message",
+      attributes: [h.OnMount(FocusEntry())],
+      messages,
+      active: active && {
+        id: active.id,
+        content: entryContent(model, h),
+        actions: messageHeaderActions(model, h),
+      },
+      sender: (message, address) => {
+        const person = profiles.get(normalizePersonEmail(address));
+        const name = person?.name || message.people?.sender?.name || "";
+        return {
+          name,
+          picture: profileAvatar(h, {
+            address,
+            person,
+            name,
+            appearance: message.people?.sender?.appearance,
+            editLabel: model.readOnly
+              ? undefined
+              : `Edit profile for ${address}`,
+            canLinkSender:
+              model.folder === "noise" && message.folder === "inbox",
+          }),
+        };
+      },
+      onToggle: ({ id, folder }) => Message.ToggledMessage({ id, folder }),
+      hidden: firstHidden
+        ? {
+            count: middleCount,
+            reveal: Message.RevealedMiddle({ firstMessageId: firstHidden }),
+          }
+        : undefined,
+      before: [
+        ...(!model.thread &&
+        model.threadRequest &&
+        !model.entryRequest &&
+        !model.entry
+          ? [h.p([h.Role("status")], ["Opening conversation…"])]
+          : []),
+        ...(model.threadFailed
+          ? [
+              h.p([h.Role("alert")], ["Could not load the conversation."]),
+              h.button(
+                [h.Type("button"), h.OnClick(Message.RetriedThread())],
+                ["Retry conversation"],
+              ),
+            ]
+          : []),
+        ...(messages.length
+          ? [
+              h.header(
+                [h.Class("inbox-conversation-heading")],
+                [
+                  h.div(
+                    [h.Class("inbox-conversation-title")],
+                    [
+                      h.h1([], [conversationSubject(messages)]),
+                      isWorkspaceSplit(model.layout) && !model.preview
+                        ? h.empty
+                        : conversationActions(model, h),
                     ],
-                    trailing: [
-                      ...(expanded ? [messageHeaderActions(model, h)] : []),
-                      timestamp(messageTime, now, h, formatMailTimestamp),
-                    ],
-                    ...(grouped
-                      ? {
-                          toggle: {
-                            label: `Message from ${address || "unknown sender"}, ${date}${unread ? ", unread" : ""}`,
-                            onClick: Message.ToggledMessage({ id, folder }),
-                            attributes: [
-                              h.DataAttribute("thread-message-id", id),
-                              ...(preview
-                                ? [h.AriaDescribedBy(previewId)]
-                                : []),
-                            ],
-                          },
-                        }
-                      : {}),
-                    ...(expanded
-                      ? { panel: h.div([], entryContent(model, h)) }
-                      : {}),
-                  },
-                  h,
-                );
-                return index === 0 && firstHidden
-                  ? [
-                      row,
-                      h.li(
-                        [h.Key("thread-middle")],
-                        [
-                          marker(
-                            {
-                              label: `Show ${middleCount} hidden ${middleCount === 1 ? "message" : "messages"}`,
-                              onClick: Message.RevealedMiddle({
-                                firstMessageId: firstHidden,
+                  ),
+                  ...(participantAvatars.length
+                    ? [
+                        avatarGroup(
+                          participantAvatars.map(
+                            ([
+                              key,
+                              {
+                                addresses: [address, ...aliases],
+                                name,
+                                person,
+                                appearance,
+                              },
+                            ]) => ({
+                              key,
+                              label: participantTooltip(name, address, aliases),
+                              picture: profileAvatar(h, {
+                                address,
+                                person,
+                                name,
+                                aliases,
+                                appearance,
+                                editLabel: model.readOnly
+                                  ? undefined
+                                  : `Edit participant profile for ${address}`,
+                                canLinkSender:
+                                  normalizePersonEmail(address) === noiseSender,
                               }),
-                            },
-                            h,
+                            }),
                           ),
-                        ],
-                      ),
-                    ]
-                  : [row];
+                          h,
+                          "Participant profiles",
+                        ),
+                      ]
+                    : []),
+                ],
+              ),
+            ]
+          : []),
+      ],
+      after: [
+        ...(!model.readOnly &&
+        model.folder !== "trash" &&
+        latest &&
+        (model.senders.length ||
+          (model.quickReply.anchor === selected && model.quickReply.target)) &&
+        !model.list?.indexing
+          ? [
+              h.submodel({
+                slotId: "inbox-inline-reply",
+                view: QuickReply.view,
+                model: {
+                  state: model.quickReply,
+                  anchor: selected,
+                  latest: latest.id,
+                  senders: model.senders,
+                  preferredSender:
+                    normalizePersonEmail(
+                      (latest.folder === "sent"
+                        ? latest.people?.sender?.address
+                        : latest.deliveryAddress) ?? "",
+                    ) ||
+                    model.senders[0] ||
+                    null,
+                  latestIncoming:
+                    messages.findLast(({ folder }) => folder === "inbox")?.id ??
+                    null,
+                },
+                toParentMessage: toQuickReplyMessage,
               }),
-            ),
-          ]
-        : []),
-      ...(active && !messages.some(({ id }) => id === active.id)
-        ? entryContent(model, h)
-        : []),
-      ...(!model.readOnly &&
-      model.folder !== "trash" &&
-      latest &&
-      (model.senders.length ||
-        (model.quickReply.anchor === selected && model.quickReply.target)) &&
-      !model.list?.indexing
-        ? [
-            h.submodel({
-              slotId: "inbox-inline-reply",
-              view: QuickReply.view,
-              model: {
-                state: model.quickReply,
-                anchor: selected,
-                latest: latest.id,
-                senders: model.senders,
-                preferredSender:
-                  normalizePersonEmail(
-                    (latest.folder === "sent"
-                      ? latest.people?.sender?.address
-                      : latest.deliveryAddress) ?? "",
-                  ) ||
-                  model.senders[0] ||
-                  null,
-                latestIncoming:
-                  messages.findLast(({ folder }) => folder === "inbox")?.id ??
-                  null,
-              },
-              toParentMessage: toQuickReplyMessage,
-            }),
-          ]
-        : []),
-    ],
-  );
-  return h.article(
-    [
-      h.Key(selected),
-      h.Class("workspace-detail inbox-reader"),
-      h.AriaLabel("Message"),
-      h.Tabindex(-1),
-      h.OnMount(FocusEntry()),
-    ],
-    [content],
+            ]
+          : []),
+      ],
+    },
+    h,
   );
 };
 
