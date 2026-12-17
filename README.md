@@ -1,6 +1,6 @@
 # Orumai
 
-A Bun workspace for the Orumai CLI, web app, and Chromium extension, with a Swift app for macOS. The web app and extension popup use Foldkit and Effect.
+A Bun workspace for the Orumai CLI, web app, and Chromium extension, with a Swift app for macOS. The web app uses Foldkit and Effect. The extension popup uses Effect UI.
 
 ## Getting started
 
@@ -645,7 +645,7 @@ The personal mailbox retains its original R2 keys, including legacy timestamp ke
 | `apps/extension` | `bun run --filter @orumai/extension build` builds the popup and manifest. In `chrome://extensions`, enable Developer mode and load `apps/extension/dist` as an unpacked extension. |
 | `apps/apple`     | `bun run apple:dev` builds and opens the macOS app.                                                                                                                                |
 | `packages/core`  | Shared, runtime-neutral TypeScript imported by all three apps.                                                                                                                     |
-| `packages/ui`    | Foldkit starter UI mounted by the extension.                                                                                                                                       |
+| `packages/ui`    | Shared controls and StyleX theme for the web app and extension.                                                                                                                    |
 
 ## macOS app
 

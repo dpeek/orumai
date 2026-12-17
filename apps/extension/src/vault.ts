@@ -13,12 +13,9 @@ import {
   unwrapVaultKey,
   type VaultKey,
 } from "@orumai/core/vault-crypto";
-import {
-  buttonClassName,
-  createAlert,
-  createField,
-  inputClassName,
-} from "@orumai/ui";
+import { createAlert } from "@orumai/ui/alert";
+import { buttonClassName } from "@orumai/ui/button";
+import { createField, inputClassName } from "@orumai/ui/field";
 import { Schema } from "effect";
 import {
   clearConnection,
@@ -164,6 +161,7 @@ export function mountVaultPopup(root: HTMLElement, onLostAccess: () => void) {
   });
 
   const unmount = () => {
+    if (signal.aborted) return;
     controller.abort();
     stopWatching();
     reset();
