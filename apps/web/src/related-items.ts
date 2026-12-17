@@ -7,7 +7,6 @@ import {
   ItemRelationEndpoints,
   ItemRelations,
   PrivateRelatedItem,
-  PrivateRelatedItems,
   PrivateRelationOrigin,
   privateMailRelationsApi,
   itemRelationApi,
@@ -32,6 +31,8 @@ import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
   ItemQuerySessionExpired,
   queryItems,
+  privateRelationRequest,
+  readPrivateRelatedItems,
   relatedItems,
 } from "./item-query.ts";
 
@@ -124,51 +125,6 @@ export const queryDependencies = {
   index: Schema.NullOr(ItemIndex),
 };
 
-const privateRequest = (
-  accountId: string,
-  source: ItemSource,
-  method: "POST" | "PUT" | "DELETE",
-  body: unknown,
-  signal: AbortSignal,
-) =>
-  fetch(privateMailRelationsApi, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-    method,
-    cache: "no-store",
-    headers: {
-      "content-type": "application/json",
-      "x-effect-auth-csrf": "1",
-      [itemsAccountHeader]: accountId,
-      [itemsAccessHeader]: itemCursor(source, 0),
-    },
-    body: JSON.stringify(body),
-  });
-
-const readPrivate = async (
-  accountId: string,
-  source: ItemSource,
-  body: unknown,
-  signal: AbortSignal,
-) => {
-  const scope = replicaScope(accountId, source);
-  if (scopeRevoked(scope)) return null;
-  const response = await privateRequest(
-    accountId,
-    source,
-    "POST",
-    body,
-    signal,
-  );
-  if (response.status === 401 || response.status === 403)
-    throw new ItemQuerySessionExpired();
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error("Related items unavailable");
-  const payload: unknown = await response.json();
-  return scopeRevoked(scope)
-    ? null
-    : Schema.decodeUnknownSync(PrivateRelatedItems)(payload);
-};
-
 // Changing the input or closing the picker interrupts the previous query.
 export const searchItems = ({
   search,
@@ -181,7 +137,7 @@ export const searchItems = ({
     : Stream.fromEffect(
         Effect.tryPromise(async (signal) => {
           if (privateOrigin && source) {
-            const result = await readPrivate(
+            const result = await readPrivateRelatedItems(
               args.accountId,
               source,
               { origin: privateOrigin, query: args.query },
@@ -241,7 +197,7 @@ const Load = Command.define("LoadRelatedItems", {
   execute: ({ id, accountId, request, source, privateOrigin }) =>
     Effect.tryPromise(async (signal) => {
       if (privateOrigin && source) {
-        const result = await readPrivate(
+        const result = await readPrivateRelatedItems(
           accountId,
           source,
           { origin: privateOrigin },
@@ -338,7 +294,14 @@ const Save = Command.define("SaveItemRelation", {
       const method = linked ? "PUT" : "DELETE";
       const response =
         endpoints && source
-          ? await privateRequest(accountId, source, method, endpoints, signal)
+          ? await privateRelationRequest(
+              accountId,
+              source,
+              privateMailRelationsApi,
+              method,
+              endpoints,
+              signal,
+            )
           : await fetch(path, {
               signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
               method,

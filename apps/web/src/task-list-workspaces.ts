@@ -112,12 +112,13 @@ export type TaskList = ReturnType<typeof taskListWorkspaces>;
 export const taskListRows = (
   model: Tasks.Model,
   workspaces: readonly TaskListWorkspace[],
+  privateMembers?: ReadonlySet<string>,
 ) => {
   const rows: TaskRow[] = [];
   for (const workspace of workspaces) {
     const { source, index, tasks, initial } = workspace;
     const filters = filtersForWorkspace(model.filters, source);
-    if (!filters || !tasks.index) continue;
+    if (!filters || !tasks.index || (privateMembers && !initial)) continue;
     const local = {
       ...tasks,
       filters,
@@ -130,7 +131,8 @@ export const taskListRows = (
       dependencyEdges: initial ? model.dependencyEdges : (index?.edges ?? []),
     };
     for (const task of Tasks.matchingTasks(local))
-      rows.push({ task, workspace });
+      if (!privateMembers || privateMembers.has(task.id))
+        rows.push({ task, workspace });
   }
   rows.sort(
     (a, b) =>

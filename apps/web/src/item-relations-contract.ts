@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import {
   ItemReference,
+  MailConversationReference,
   MailMessageSelection,
   WorkspaceItemReference,
 } from "./item-reference-contract.ts";
@@ -16,10 +17,13 @@ export const itemDependencyApi = (sourceId: string, targetId: string) =>
 export const itemRelationsChanged = "item-relations.changed";
 export const taskDependenciesChanged = "task-dependencies.changed";
 export const privateMailRelationsApi = "/api/items/private-mail-relations";
+export const privateMailChoicesApi = `${privateMailRelationsApi}/choices`;
+export const privateMailSearchApi = `${privateMailRelationsApi}/search`;
 export const privateMailRelationsChanged = "private-mail-relations.changed";
 
 export const PrivateRelationOrigin = Schema.Union([
   WorkspaceItemReference,
+  MailConversationReference,
   Schema.Struct({
     source: Schema.Literal("mail"),
     ...MailMessageSelection.fields,
@@ -36,11 +40,19 @@ export const PrivateRelationQuery = Schema.Struct({
 
 export const PrivateRelatedItem = Schema.Struct({
   id: ItemId,
-  kind: Schema.Literals(["task", "mail-conversation"]),
+  kind: Schema.Union([
+    ItemSummary.fields.kind,
+    Schema.Literal("mail-conversation"),
+  ]),
   title: Schema.String,
   href: Schema.String,
   reference: ItemReference,
   canUnlink: Schema.Boolean,
+});
+
+export const PrivateRelationChoices = Schema.Struct({
+  source: Schema.Literals(["workspace", "mail"]),
+  query: PrivateRelationQuery.fields.query,
 });
 
 export const PrivateRelatedItems = Schema.Struct({

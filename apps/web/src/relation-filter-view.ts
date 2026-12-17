@@ -4,6 +4,7 @@ import {
   commandMenu,
   Dialog,
   linkIconPaths,
+  mailIconPaths,
   nativeSelect,
   outlineIcon,
 } from "@orumai/ui";
@@ -20,6 +21,9 @@ import { itemCatalog } from "./items-contract.ts";
 import {
   Message,
   type Model,
+  type PrivateModel,
+  PrivateMessage,
+  privateTriggerId,
   type RelationWorkspace,
   selectedTitle,
   targetKind,
@@ -208,6 +212,100 @@ export const control = <ParentMessage>(
             );
           },
           toParentMessage: (message) => toParentMessage(toDialog(message)),
+        },
+        h,
+      ),
+    ],
+  );
+};
+
+export const privateControl = <ParentMessage>(
+  model: PrivateModel,
+  kind: "mail" | "workspace",
+  toParent: (message: PrivateMessage) => ParentMessage,
+  h: HtmlBuilder<ParentMessage>,
+): Html => {
+  if (!model.access && !model.selection) return h.empty;
+  const title = model.members && model.selection?.title;
+  const label =
+    (model.selection?.reference.source ?? kind) === "mail"
+      ? "Related to Mail"
+      : "Related to item";
+  const applied = title ? `${label}: ${title}` : label;
+  const { dialog, query } = model.picker;
+  return h.div(
+    [h.Class("relation-filter")],
+    [
+      button(
+        {
+          variant: model.selection ? "subtle" : "ghost",
+          size: "sm",
+          attributes: [h.Id(privateTriggerId), h.Title(applied)],
+          ariaLabel: applied,
+          disabled: !model.access,
+          dialogId: dialog.id,
+          onClick: toParent(PrivateMessage.Open({ kind })),
+          children: [
+            ...(kind === "mail" ? [outlineIcon(h, mailIconPaths)] : []),
+            h.span([h.Class("relation-filter-title")], [title || label]),
+          ],
+        },
+        h,
+      ),
+      model.selection
+        ? button(
+            {
+              variant: "ghost",
+              size: "icon-sm",
+              ariaLabel: "Clear private Related filter",
+              onClick: toParent(PrivateMessage.Clear()),
+              children: [outlineIcon(h, circleXIconPaths)],
+            },
+            h,
+          )
+        : h.empty,
+      Dialog.view(
+        {
+          model: dialog,
+          title: label,
+          padded: false,
+          showHeader: false,
+          content: () =>
+            commandMenu(
+              {
+                id: "private-relation-filter-picker",
+                query,
+                searchLabel:
+                  kind === "mail"
+                    ? "Search Mail conversations"
+                    : itemSearchLabel,
+                listLabel: label,
+                maxLength: searchQueryLimit,
+                emptyMessage: model.choiceRequest
+                  ? "Searching…"
+                  : model.choices === null
+                    ? "Related items are unavailable."
+                    : "No matching items.",
+                items: (model.choices ?? []).map(({ id, kind, title }) => ({
+                  value: id,
+                  label: title,
+                  detail:
+                    kind === "mail-conversation"
+                      ? "Conversation"
+                      : itemLabels[kind],
+                  iconPaths:
+                    kind === "mail-conversation"
+                      ? mailIconPaths
+                      : itemIcons[kind],
+                })),
+                onQuery: (query) =>
+                  toParent(PrivateMessage.ChangedQuery({ query, kind })),
+                onPick: (id) => toParent(PrivateMessage.Picked({ id })),
+              },
+              h,
+            ),
+          toParentMessage: (message) =>
+            toParent(PrivateMessage.GotDialog({ message })),
         },
         h,
       ),

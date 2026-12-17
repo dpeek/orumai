@@ -1,4 +1,14 @@
 import { Schema } from "effect";
+import { replicaScope, scopeRevoked } from "./replica-scope.ts";
+import {
+  PrivateRelatedItem,
+  PrivateRelatedItems,
+  privateMailChoicesApi,
+  privateMailRelationsApi,
+  privateMailSearchApi,
+  type PrivateRelationOrigin,
+} from "./item-relations-contract.ts";
+import type { PrivateRelationSearch } from "./search-contract.ts";
 import {
   itemCursor,
   itemsAccessHeader,
@@ -270,6 +280,100 @@ export const searchWorkspaceIndex = (
 };
 
 export class ItemQuerySessionExpired extends Error {}
+
+export const privateRelationRequest = (
+  accountId: string,
+  source: ItemSource,
+  path: string,
+  method: "POST" | "PUT" | "DELETE",
+  body: unknown,
+  signal: AbortSignal,
+) =>
+  fetch(path, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    method,
+    cache: "no-store",
+    headers: {
+      "content-type": "application/json",
+      "x-effect-auth-csrf": "1",
+      [itemsAccountHeader]: accountId,
+      [itemsAccessHeader]: itemCursor(source, 0),
+    },
+    body: JSON.stringify(body),
+  });
+
+const readPrivateRelations = async <A>(
+  accountId: string,
+  source: ItemSource,
+  path: string,
+  body: unknown,
+  signal: AbortSignal,
+  decode: (payload: unknown) => A,
+) => {
+  const scope = replicaScope(accountId, source);
+  if (scopeRevoked(scope)) return null;
+  const response = await privateRelationRequest(
+    accountId,
+    source,
+    path,
+    "POST",
+    body,
+    signal,
+  );
+  checkReplicaAccess(response, accountId, source);
+  if (response.status === 401 || response.status === 403)
+    throw new ItemQuerySessionExpired();
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Related items unavailable");
+  const payload: unknown = await response.json();
+  return scopeRevoked(scope) ? null : decode(payload);
+};
+
+export const readPrivateRelatedItems = (
+  accountId: string,
+  source: ItemSource,
+  body: { origin: PrivateRelationOrigin; query?: string },
+  signal: AbortSignal,
+) =>
+  readPrivateRelations(
+    accountId,
+    source,
+    privateMailRelationsApi,
+    body,
+    signal,
+    Schema.decodeUnknownSync(PrivateRelatedItems),
+  );
+
+export const queryPrivateRelationChoices = (
+  accountId: string,
+  source: ItemSource,
+  kind: "mail" | "workspace",
+  query: string,
+  signal: AbortSignal,
+) =>
+  readPrivateRelations(
+    accountId,
+    source,
+    privateMailChoicesApi,
+    { source: kind, query },
+    signal,
+    Schema.decodeUnknownSync(Schema.Array(PrivateRelatedItem)),
+  );
+
+export const queryPrivateRelationPage = (
+  accountId: string,
+  source: ItemSource,
+  query: typeof PrivateRelationSearch.Type,
+  signal: AbortSignal,
+) =>
+  readPrivateRelations(
+    accountId,
+    source,
+    privateMailSearchApi,
+    query,
+    signal,
+    decodeWorkspaceSearchPage,
+  );
 
 export const queryItems = async ({
   accountId,

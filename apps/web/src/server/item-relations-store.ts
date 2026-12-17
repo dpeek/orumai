@@ -314,7 +314,7 @@ export const setItemReferenceRelation = async (
   return write(db, source, source.id, target.id, linked, actor, accessRevision);
 };
 
-export const setPrivateTaskMailRelation = (
+export const setScopedPrivateMailRelation = (
   db: D1Database,
   actor: WorkspaceActor,
   endpoints: ItemRelationEndpoints,
@@ -329,6 +329,13 @@ export const setPrivateTaskMailRelation = (
       ? endpoints.source
       : endpoints.target;
   return item.source === "workspace" && item.workspaceId === workspaceId
-    ? setPrivateMailRelation(db, actor, endpoints, linked, accessRevision, true)
+    ? setPrivateMailRelation(
+        db,
+        actor,
+        endpoints,
+        linked,
+        accessRevision,
+        workspaceId,
+      )
     : null;
 };

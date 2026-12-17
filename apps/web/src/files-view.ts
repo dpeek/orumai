@@ -1029,8 +1029,9 @@ const fileActions = (
 
 type ViewInputs = {
   listSources: readonly FileListSource[] | null;
+  privateMembers?: ReadonlySet<string>;
   savedViews: () => Html;
-  relationFilter: () => Html;
+  relationFilter: () => readonly Html[];
   viewRelated: () => Html;
   viewId?: string;
 };
@@ -1041,10 +1042,10 @@ const optionalColumns = (grouped: boolean) => [
 const fileList = (
   model: Model,
   tags: readonly Tag[],
-  { viewId, viewRelated, listSources }: ViewInputs,
+  { viewId, viewRelated, listSources, privateMembers }: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
-  const files = categoryRows(model, listSources);
+  const files = categoryRows(model, listSources, privateMembers);
   const loading =
     !model.error &&
     (listSources
@@ -1061,7 +1062,7 @@ const fileList = (
   const emptyTitle =
     loading || files.length
       ? null
-      : model.relatedTo
+      : model.relatedTo || privateMembers
         ? "No matching related files"
         : tagHidesCategory
           ? "No files match this tag"
@@ -1350,7 +1351,7 @@ export const view = Submodel.defineView(function filesView(
           viewControls: listVisible
             ? [
                 ...(initialActive
-                  ? [fileFilters(model, tags, h), inputs.relationFilter()]
+                  ? [fileFilters(model, tags, h), ...inputs.relationFilter()]
                   : []),
                 CollectionView.control(
                   {

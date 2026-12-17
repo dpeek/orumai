@@ -11,18 +11,13 @@ import { Mount } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import type { DetailCollections } from "./detail-collections.ts";
-import { filePath } from "./files-contract.ts";
 import {
   itemCatalog,
   itemKinds,
   type ItemKind,
   type ItemSummary,
-  savedLinkPath,
-  tagPath,
 } from "./items-contract.ts";
-import { savedViewPath } from "./saved-views-contract.ts";
-import { contactPath } from "./people-contract.ts";
-import { taskPath, taskProjectPath } from "./tasks-contract.ts";
+import { itemHref } from "./item-paths.ts";
 
 export const itemIcons = {
   contact: peopleIconPaths,
@@ -40,23 +35,13 @@ export const itemLabels = Object.fromEntries(
   itemKinds.map((kind) => [kind, itemCatalog[kind].label]),
 ) as Record<ItemKind, string>;
 export const itemSearchLabel = "Search items";
-const itemPaths = {
-  contact: contactPath,
-  file: filePath,
-  link: savedLinkPath,
-  tag: tagPath,
-  project: taskProjectPath,
-  task: taskPath,
-  view: savedViewPath,
-} satisfies Record<ItemKind, (id: string) => string>;
-
 export const itemKey = ({ kind, id }: ItemSummary) => `${kind}-${id}`;
 
 export const itemLink = <Message>(
   { id, kind, title }: ItemSummary,
   h: HtmlBuilder<Message>,
 ) => ({
-  href: itemPaths[kind](id),
+  href: itemHref({ kind, id }),
   title,
   media: outlineIcon(h, itemIcons[kind]),
 });

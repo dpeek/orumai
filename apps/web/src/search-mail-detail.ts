@@ -2,7 +2,7 @@ import { MailboxId } from "@orumai/core/mail-import";
 import { button } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { readSessionChange } from "./browser-session-change.ts";
 import {
@@ -128,6 +128,7 @@ export const pane = <ParentMessage>(
   model: Model,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  related?: Html,
 ) => ({
   title: model.entry ? model.entry.subject || "(No subject)" : "Mail",
   detail: mailReader(
@@ -146,6 +147,7 @@ export const pane = <ParentMessage>(
           ],
         ),
       ],
+      ...(related ? { related } : {}),
       active: { id: model.id, content: content(model, toParent, h) },
       sender: ({ people }, address) => {
         const sender = people?.sender ?? { address, name: "" };

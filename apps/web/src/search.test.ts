@@ -131,6 +131,52 @@ const team = {
 };
 const sources = [personal, team];
 
+it("keeps private Related selections out of URLs and saved views and never falls back to Soup", () => {
+  const model = {
+    ...Search.init("owner", undefined, true),
+    initialIndex: index,
+    sources: [personal],
+    filters: {
+      type: "tasks" as const,
+      query: "Backlog",
+      tagIds: [],
+      workspaceIds: [],
+    },
+  };
+  expect(Search.resultsFor({ ...model, sources: null })).toHaveLength(1);
+  const reference = {
+    source: "mail" as const,
+    mailboxId: "personal",
+    conversationItemId: crypto.randomUUID(),
+  };
+  const select = (access: typeof personal | null) =>
+    Search.Message.SelectedPrivateRelation({ relation: { reference, access } });
+  const filtered = Search.update(model, select(personal)).model;
+  expect(filtered.request).not.toBeNull();
+  expect(Search.location({ ...filtered, offset: 50 })).toEqual(
+    Search.location(model),
+  );
+  expect(Search.definition(filtered)).toEqual(Search.definition(model));
+  expect(Search.resultsFor(filtered)).toEqual([]);
+  const failed = Search.update(
+    filtered,
+    Search.Message.Loaded({
+      request: filtered.request!,
+      response: null,
+    }),
+  ).model;
+  expect(failed.failed).toBe(true);
+  expect(Search.resultsFor(failed)).toEqual([]);
+  const revoked = Search.update(filtered, select(null));
+  expect(revoked.commands).toHaveLength(0);
+  expect(
+    Search.resultsFor({
+      ...revoked.model,
+      sources: null,
+    }),
+  ).toEqual([]);
+});
+
 it("keeps selected search types across links and saved views", () => {
   const warm = Search.receiveWorkspaceSync(
     Search.receiveWorkspaceSources(

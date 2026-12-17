@@ -2,6 +2,7 @@ import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
 import { Person } from "./people-contract.ts";
 import {
+  ItemReference,
   MailMessageSelection,
   WorkspaceItemRef,
 } from "./item-reference-contract.ts";
@@ -84,6 +85,15 @@ export const SearchRequest = Schema.Struct({
   type: Schema.Literals([...SearchType.literals, "tag-choices"]),
 });
 export type SearchRequest = typeof SearchRequest.Type;
+
+// This request is sent in a private POST body. SearchFilters is also used
+// for saved views and shareable URLs and carries only workspace relations.
+export const PrivateRelationSearch = Schema.Struct({
+  reference: ItemReference,
+  filters: SearchFilters,
+  offset: Schema.Natural,
+  includePrevious: Schema.optionalKey(Schema.Boolean),
+});
 
 // The local replica and the server fallback accept the same sources.
 export const selectedSearchTypes = ({

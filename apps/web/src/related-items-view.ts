@@ -215,7 +215,7 @@ export const view = Submodel.defineView<
             links(
               model,
               model.privateOrigin.source === "mail"
-                ? "task"
+                ? null
                 : "mail-conversation",
               model.items ?? [],
               h,

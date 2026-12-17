@@ -6,9 +6,15 @@ import {
   itemRelationApi,
   itemRelationsApi,
   privateMailRelationsApi,
+  privateMailChoicesApi,
+  privateMailSearchApi,
 } from "../item-relations-contract.ts";
 import { itemCursor, itemsAccessHeader } from "../item-sync-contract.ts";
-import { workspaceItemReference } from "../item-reference-contract.ts";
+import {
+  workspaceItemReference,
+  type ItemReference,
+} from "../item-reference-contract.ts";
+import { searchLimit, decodeWorkspaceSearchPage } from "../search-contract.ts";
 import { taskViewDefinition } from "../saved-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { auditSoupWorkspaces } from "../../../../scripts/audit-soup-workspaces.ts";
@@ -123,8 +129,52 @@ const fixture = async (sqlite: Database, populated = false) => {
     }),
   });
   const audit = () => auditSoupWorkspaces(sqlite, key).issues;
+  const privateRequest = (
+    path: string,
+    value: unknown,
+    method = "POST",
+    session = cookie,
+    cursor = itemCursor(source, 0),
+  ) =>
+    worker.request(path, {
+      method,
+      headers: {
+        cookie: session,
+        origin: worker.origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        [itemsAccessHeader]: cursor,
+      },
+      body: JSON.stringify(value),
+    });
+  const search = async (
+    reference: ItemReference,
+    options: {
+      offset?: number;
+      query?: string;
+      includePrevious?: boolean;
+    } = {},
+  ) => {
+    const { offset = 0, query = "", includePrevious } = options;
+    const response = await privateRequest(privateMailSearchApi, {
+      reference,
+      offset,
+      includePrevious,
+      filters: {
+        query,
+        type: reference.source === "mail" ? "all" : "mail",
+        tagIds: [],
+        workspaceIds: [],
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    return decodeWorkspaceSearchPage(await response.json());
+  };
   return {
     ...worker,
+    privateRequest,
+    search,
     cookie,
     actor,
     source,
@@ -461,6 +511,298 @@ it("moves both orders of private links atomically through a multi-thread merge a
   ).toBeNull();
 });
 
+it("links all eligible item kinds through both details and finds only explicit neighbours", async () => {
+  using sqlite = new Database(":memory:");
+  const f = await fixture(sqlite);
+  const mail = message(1, 1);
+  await indexMail(f.box, mail);
+  await indexMail(f.box, { ...message(2, 2), subject: mail.subject });
+  const conversation = await f.ref(mail.id);
+  const { workspaceId } = f;
+  const id = (n: number) => itemId("low", n);
+  const task = f.task(id(1));
+  sqlite.run("INSERT INTO tasks (account_id,item_id) VALUES ('owner',?)", [
+    task.id,
+  ]);
+  sqlite.run(
+    "INSERT INTO items VALUES ('owner', ?, 'file', 'Notes', 'r', 1, 1)",
+    [id(2)],
+  );
+  sqlite.run(
+    "INSERT INTO files VALUES ('owner', ?, 'text/plain', 5, NULL, NULL)",
+    [id(2)],
+  );
+  sqlite.run(
+    "INSERT INTO task_projects VALUES (?, 'owner', 'Project', 'https://example.test/repo', 'main', 1, '')",
+    [id(3)],
+  );
+  sqlite.run(
+    "INSERT INTO links VALUES (?, 'owner', 'https://example.test/docs', 1)",
+    [id(4)],
+  );
+  sqlite.run("INSERT INTO tags VALUES ('owner', ?, 'Planning', 'planning')", [
+    id(5),
+  ]);
+  await writeSavedView(
+    f.d1,
+    "owner",
+    {
+      _tag: "Create",
+      id: id(6),
+      name: "Saved view",
+      definition: taskViewDefinition({
+        filters: emptyFilters,
+        sort: "updated",
+      }),
+    },
+    1,
+  );
+  sqlite.run(
+    "INSERT INTO people (id, directory_owner_id, name, kind, revision) VALUES (?, 'owner', 'Contact', 'person', 'r')",
+    [id(7)],
+  );
+  const ordinary = f.task(id(8));
+  expect(
+    await setItemReferenceRelation(
+      f.d1,
+      f.actor,
+      { source: task, target: ordinary },
+      "related",
+      true,
+      f.accessRevision,
+    ),
+  ).toBe(true);
+
+  const endpoints = [
+    "task",
+    "file",
+    "project",
+    "link",
+    "tag",
+    "view",
+    "contact",
+  ].map((kind, n) => ({
+    kind,
+    reference: workspaceItemReference({ workspaceId, id: id(n + 1) }),
+  }));
+  const mailOrigin = {
+    source: "mail",
+    mailboxId: conversation.mailboxId,
+    id: mail.id,
+  };
+  const choices = await f.privateRequest(privateMailRelationsApi, {
+    origin: mailOrigin,
+    query: "",
+  });
+  expect(choices.status).toBe(200);
+  expect(await choices.json()).toMatchObject({
+    items: expect.arrayContaining(
+      endpoints.map((item) => expect.objectContaining(item)),
+    ),
+  });
+  const pick = await f.privateRequest(privateMailChoicesApi, {
+    source: "workspace",
+    query: "",
+  });
+  expect(pick.status).toBe(200);
+  expect(await pick.json()).toEqual(
+    expect.arrayContaining(
+      endpoints.map((item) => expect.objectContaining(item)),
+    ),
+  );
+  const before = await f.receipt();
+  for (const { reference } of endpoints) {
+    const fromItem = { source: reference, target: conversation };
+    const fromMail = { source: conversation, target: reference };
+    expect(
+      (await f.privateRequest(privateMailRelationsApi, fromItem, "PUT")).status,
+    ).toBe(204);
+    const reverse = await f.privateRequest(privateMailRelationsApi, {
+      origin: reference,
+    });
+    expect(reverse.status).toBe(200);
+    expect(await reverse.json()).toMatchObject({
+      items: [{ reference: conversation }],
+    });
+    const mailPage = await f.search(reference);
+    expect(mailPage.results).toMatchObject([{ kind: "mail", id: mail.id }]);
+    expect(mailPage.total).toBe(1);
+    expect(
+      (await f.privateRequest(privateMailRelationsApi, fromItem, "DELETE"))
+        .status,
+    ).toBe(204);
+    expect(
+      (await f.privateRequest(privateMailRelationsApi, fromMail, "PUT")).status,
+    ).toBe(204);
+  }
+
+  const fromMail = await f.privateRequest(privateMailRelationsApi, {
+    origin: mailOrigin,
+  });
+  expect(await fromMail.json()).toMatchObject({
+    items: expect.arrayContaining(
+      endpoints.map((item) => expect.objectContaining(item)),
+    ),
+  });
+  const page = await f.search(conversation);
+  expect(page.total).toBe(endpoints.length);
+  expect(page.groups).toEqual([{ workspaceId, count: endpoints.length }]);
+  expect(page.results.map(({ id }) => id).sort()).toEqual(
+    endpoints.map(({ reference }) => reference.id),
+  );
+  expect((await f.search(ordinary)).results).toEqual([]);
+  expect(await f.receipt()).toEqual(before);
+
+  const personalView = workspaceItemReference({ workspaceId, id: id(9) });
+  sqlite.run(
+    "INSERT INTO personal_views VALUES ('owner', ?, 'Aggregate', ?, 'r', 1, 1)",
+    [
+      personalView.id,
+      JSON.stringify({
+        source: "search",
+        query: { type: "all", query: "", tagIds: [], workspaceIds: [] },
+        layout: "list",
+        grouped: false,
+        sort: "default",
+        columns: ["title"],
+      }),
+    ],
+  );
+  expect(
+    (
+      await f.privateRequest(
+        privateMailRelationsApi,
+        {
+          source: personalView,
+          target: conversation,
+        },
+        "PUT",
+      )
+    ).status,
+  ).toBe(404);
+
+  const shared = workspaceItemReference({ workspaceId: id(10), id: id(11) });
+  sqlite.run(
+    "INSERT INTO teams (id, owner_id, name) VALUES (?, 'owner', 'Shared source')",
+    [shared.workspaceId],
+  );
+  sqlite.run(
+    "INSERT OR IGNORE INTO workspace_item_readers (workspace_id, account_id) VALUES (?, 'owner')",
+    [shared.workspaceId],
+  );
+  sqlite.run(
+    "INSERT INTO workspace_items (workspace_id, id, kind, title, revision, created_at, updated_at) VALUES (?, ?, 'task', 'Shared task', 'r', 1, 1)",
+    [shared.workspaceId, shared.id],
+  );
+  const sharedSource = (await listItemSources(f.d1, f.actor))!.find(
+    ({ workspaceId }) => workspaceId === shared.workspaceId,
+  )!;
+  expect(
+    (
+      await f.privateRequest(
+        privateMailRelationsApi,
+        {
+          source: conversation,
+          target: shared,
+        },
+        "PUT",
+        f.cookie,
+        itemCursor(sharedSource, 0),
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await f.privateRequest(
+        privateMailRelationsApi,
+        {
+          origin: shared,
+        },
+        "POST",
+        f.cookie,
+        itemCursor(sharedSource, 0),
+      )
+    ).status,
+  ).toBe(404);
+
+  const foreign = workspaceItemReference({ workspaceId: id(20), id: task.id });
+  expect(
+    (
+      await f.privateRequest(
+        privateMailRelationsApi,
+        { source: conversation, target: foreign },
+        "PUT",
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await f.privateRequest(privateMailSearchApi, {
+        reference: foreign,
+        filters: { type: "mail", query: "", tagIds: [] },
+        offset: 0,
+      })
+    ).status,
+  ).toBe(404);
+});
+
+it("filters and counts private pairs before paging and fails closed when access changes", async () => {
+  using sqlite = new Database(":memory:");
+  const f = await fixture(sqlite);
+  const mail = message(1, 1);
+  await indexMail(f.box, mail);
+  const conversation = await f.ref(mail.id);
+  const source = f.task(itemId("low", 1));
+  const total = searchLimit + 4;
+  for (let n = 0; n < total; n++) {
+    const task = f.task(itemId("high", n + 1));
+    expect(await f.write(conversation, task)).toBe(true);
+    const entry = message(n + 2, n + 2);
+    await indexMail(f.box, entry);
+    expect(await f.write(source, await f.ref(entry.id))).toBe(true);
+  }
+  for (const reference of [conversation, source]) {
+    const first = await f.search(reference);
+    const last = await f.search(reference, { offset: searchLimit });
+    const full = await f.search(reference, {
+      offset: searchLimit,
+      includePrevious: true,
+    });
+    expect(first).toMatchObject({ total, nextOffset: searchLimit });
+    expect(last).toMatchObject({ total, nextOffset: null });
+    expect(first.results).toHaveLength(searchLimit);
+    expect(last.results).toHaveLength(4);
+    expect(full.results).toEqual([...first.results, ...last.results]);
+    expect(new Set(full.results.map(({ id }) => id)).size).toBe(total);
+    expect((await f.search(reference, { query: "unmatched" })).total).toBe(0);
+  }
+  sqlite.run(
+    "UPDATE mailbox_grants SET can_read = 0, can_manage = 0 WHERE account_id = 'owner' AND mailbox_id = ?",
+    [conversation.mailboxId],
+  );
+  for (const reference of [conversation, source])
+    expect(
+      await f.search(reference, { offset: searchLimit, includePrevious: true }),
+    ).toMatchObject({
+      results: [],
+      groups: [],
+      total: 0,
+      nextOffset: null,
+    });
+
+  sqlite.run(
+    "UPDATE workspace_item_readers SET revision = ? WHERE account_id = 'owner'",
+    [crypto.randomUUID().replaceAll("-", "")],
+  );
+  const stale = await f.privateRequest(privateMailSearchApi, {
+    reference: conversation,
+    filters: { type: "all", query: "", tagIds: [] },
+    offset: 0,
+  });
+  expect(stale.status).toBe(404);
+  expect(await stale.text()).not.toContain(conversation.conversationItemId);
+});
+
 it("applies revocations at execution, checks current management and workspace grants, and isolates a delegated account", async () => {
   using sqlite = new Database(":memory:");
   const f = await fixture(sqlite);
@@ -615,10 +957,15 @@ it("preserves links through contact and saved view Undo, and drops them on perma
     now,
   );
   expect(await f.read(view)).toEqual([]);
+  expect((await f.search(view)).total).toBe(0);
   const removed = await deleteContact(f.d1, "owner", contact.id, "r", now);
   expect(removed.status).toBe("ok");
   if (removed.status !== "ok") throw new Error("Contact delete failed");
   expect(await f.read(contact)).toEqual([]);
+  expect((await f.search(contact)).total).toBe(0);
+  expect((await f.search(loser)).results).toMatchObject([
+    { id: otherContact.id },
+  ]);
   expect(await f.read(loser)).toMatchObject([
     { item: { reference: otherContact } },
   ]);
@@ -650,6 +997,8 @@ it("preserves links through contact and saved view Undo, and drops them on perma
     now + 1,
   );
   expect(await f.read(view)).toMatchObject([{ mail: { reference: survivor } }]);
+  expect((await f.search(contact)).total).toBe(1);
+  expect((await f.search(view)).total).toBe(1);
   const revision = sqlite
     .query<{ revision: string }, [string]>(
       "SELECT revision FROM items WHERE id = ?",

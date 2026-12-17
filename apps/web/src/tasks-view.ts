@@ -265,6 +265,7 @@ const rowPropertyFields = [
 
 export type NativeListInputs = {
   scope: WorkspaceTaskList;
+  privateMembers?: ReadonlySet<string>;
   selection: WorkspaceItemRef | null;
   scopedDetail?: () => Html;
   scopedAction?: () => Html;
@@ -612,7 +613,7 @@ const taskList = (
   model: Model,
   viewInputs: ViewInputs &
     NativeListInputs &
-    ItemDetailInputs & { itemSyncFailed: boolean },
+    ItemDetailInputs & { itemSyncFailed: boolean; viewRelated?: () => Html },
   controls: readonly Html[],
   h: HtmlBuilder<Message>,
 ) => {
@@ -628,7 +629,9 @@ const taskList = (
   const embedded = project && !isWorkspaceSplit(model.layout);
   const waitingForView =
     (model.viewId !== null && !view) || (model.projectId !== null && !project);
-  const tasks = waitingForView ? [] : taskListRows(model, workspaces);
+  const tasks = waitingForView
+    ? []
+    : taskListRows(model, workspaces, viewInputs.privateMembers);
   const label = project?.name ?? view?.name ?? taskListLabels[model.list];
   const usesRelationships = !!(
     model.filters.dependencyState || model.filters.relatedTo
@@ -658,7 +661,8 @@ const taskList = (
       ? null
       : waitingForRelationships
         ? "Task relationships are unavailable"
-        : model.filters.relatedTo && !model.filters.relationType
+        : viewInputs.privateMembers ||
+            (model.filters.relatedTo && !model.filters.relationType)
           ? "No matching related tasks"
           : canClear
             ? "No tasks match these filters"
@@ -743,6 +747,7 @@ const taskList = (
           ]
         : []),
       visuallyHiddenStatus(emptyTitle, h),
+      view ? (viewInputs.viewRelated?.() ?? h.empty) : h.empty,
       usesRelationships &&
       hasInitial &&
       !model.filters.relatedWorkspaceId &&
@@ -1456,7 +1461,8 @@ export const view = Submodel.defineView(function tasksView(
     TaskDetailInputs &
     ScreenSwitcherInputs & {
       itemSyncFailed: boolean;
-      relationFilter: () => Html;
+      relationFilter: () => readonly Html[];
+      viewRelated?: () => Html;
     },
   h: HtmlBuilder<Message>,
 ) {
@@ -1504,7 +1510,7 @@ export const view = Submodel.defineView(function tasksView(
     (model.projectId === null || project)
       ? [
           taskFilters(model, scope, h),
-          viewInputs.relationFilter(),
+          ...viewInputs.relationFilter(),
           taskSort(model, h),
           ...taskViewSaveActions(model, h),
         ]

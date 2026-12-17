@@ -23,10 +23,10 @@ import { mapMessage } from "foldkit/mount";
 import { availableSources, includesWorkspace } from "./active-workspaces.ts";
 import {
   ItemIndex,
+  ItemSource,
   ItemSources,
   WorkspaceItemSync,
   sameItemSource,
-  type ItemSource,
   itemReadHeaders,
   itemsAccountHeader,
   itemsFallbackHeader,
@@ -34,7 +34,12 @@ import {
 } from "./item-sync-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
-import { searchItemIndex } from "./item-query.ts";
+import { ItemReference } from "./item-reference-contract.ts";
+import {
+  ItemQuerySessionExpired,
+  queryPrivateRelationPage,
+  searchItemIndex,
+} from "./item-query.ts";
 import {
   type CollectionLocation,
   SearchSelection,
@@ -141,6 +146,13 @@ export const takeMailReturn = () => {
   return entry.value.searchReturn;
 };
 
+const PrivateRelation = Schema.NullOr(
+  Schema.Struct({
+    reference: ItemReference,
+    access: Schema.NullOr(ItemSource),
+  }),
+);
+
 export const Model = Schema.Struct({
   accountId: Schema.String,
   mailAvailable: Schema.Boolean,
@@ -150,6 +162,7 @@ export const Model = Schema.Struct({
   collectionView: CollectionView.Model,
   layout: WorkspaceLayout,
   filters: SearchFilters,
+  privateRelation: PrivateRelation,
   savedTagIds: SearchFilters.fields.tagIds,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
@@ -195,6 +208,7 @@ export const init = (
       tagIds: [],
       ...(aggregate ? { workspaceIds: [] } : {}),
     },
+    privateRelation: null,
     savedTagIds: resume?.tagIds ?? [],
     serverResponse: null,
     request: null,
@@ -233,7 +247,7 @@ const collectionPresentation = ({
 export const location = (model: Model): CollectionLocation => ({
   filters: model.filters,
   view: collectionPresentation(model.collectionView),
-  offset: model.offset,
+  offset: model.privateRelation ? 0 : model.offset,
 });
 
 type CollectionType = "tasks" | "files" | "links";
@@ -312,6 +326,7 @@ export const Message = defineMessageUnion({
   },
   ClearedFacet: { facet: ChoiceFacet },
   SelectedRelation: { id: Schema.NullOr(ItemId) },
+  SelectedPrivateRelation: { relation: PrivateRelation },
   GotCollectionView: { message: CollectionView.Message },
   RetriedSearch: {},
   RequestedTags: {},
@@ -450,6 +465,38 @@ const Load = Command.define("LoadSearchResults", {
             Message.Loaded({ request, response: null }),
           ),
         ),
+});
+
+const LoadPrivate = Command.define("LoadPrivateRelatedSearchResults", {
+  args: {
+    accountId: Schema.String,
+    request: Schema.String,
+    reference: ItemReference,
+    access: ItemSource,
+    filters: SearchFilters,
+    offset: Schema.Natural,
+  },
+  messages: [Message.Loaded, Message.SessionExpired],
+  execute: ({ accountId, request, access, reference, filters, offset }) =>
+    Effect.tryPromise(async (signal) =>
+      Message.Loaded({
+        request,
+        response: await queryPrivateRelationPage(
+          accountId,
+          access,
+          { reference, filters, offset, includePrevious: true },
+          signal,
+        ),
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.succeed(
+          error.cause instanceof ItemQuerySessionExpired
+            ? Message.SessionExpired({ request })
+            : Message.Loaded({ request, response: null }),
+        ),
+      ),
+    ),
 });
 
 const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
@@ -597,7 +644,12 @@ const queryFor = (
   filters: SearchRequest = queryFilters(model),
   mailAvailable = model.mailAvailable,
 ) => {
-  if (filters.workspaceIds === undefined || !model.sources) return null;
+  if (
+    model.privateRelation ||
+    filters.workspaceIds === undefined ||
+    !model.sources
+  )
+    return null;
   return workspaceQuery(
     model.workspaceCatalog,
     model.sources,
@@ -630,6 +682,7 @@ const clampOffset = (model: Model): Model => {
 };
 
 export const resultsFor = (model: Model, response = responseFor(model)) => {
+  if (model.privateRelation) return response?.results ?? [];
   if (model.filters.workspaceIds !== undefined) {
     if (response) return response.results;
     const { workspaceIds, workspaceTags, workspaceProjects, workspaceRelated } =
@@ -659,7 +712,11 @@ export const resultsFor = (model: Model, response = responseFor(model)) => {
 };
 
 export const queryKey = (model: Model) =>
-  JSON.stringify([queryFilters(model), model.activeWorkspaceIds]);
+  JSON.stringify([
+    queryFilters(model),
+    model.activeWorkspaceIds,
+    model.privateRelation,
+  ]);
 
 const requestMore = (
   model: Model,
@@ -668,6 +725,10 @@ const requestMore = (
 ): Update.Return<Model, Message> => {
   if (model.request || query !== queryKey(model) || offset <= model.offset)
     return { model };
+  if (model.privateRelation) {
+    if (model.serverResponse?.nextOffset !== offset) return { model };
+    return requestResults({ ...model, offset });
+  }
   const sources = queryFor(model);
   if (!sources || responseFor(model, sources)?.nextOffset !== offset)
     return { model };
@@ -708,7 +769,31 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
     : { ...filters, tagIds };
 };
 
+export const mailResultsOnly = ({ type, types }: SearchFilters) =>
+  type === "mail" || (types?.length === 1 && types[0] === "mail");
+
 const loadResults = (model: Model, request: string) => {
+  if (model.privateRelation?.access) {
+    const { access, reference } = model.privateRelation;
+    const filters = queryFilters(model);
+    return LoadPrivate({
+      accountId: model.accountId,
+      request,
+      access,
+      reference,
+      filters:
+        reference.source === "workspace"
+          ? {
+              ...mailFilters(filters.query),
+              ...(filters.sort ? { sort: filters.sort } : {}),
+              ...(filters.workspaceIds
+                ? { workspaceIds: filters.workspaceIds }
+                : {}),
+            }
+          : filters,
+      offset: model.offset,
+    });
+  }
   const { filters, initialIndex, mailAvailable } = model;
   const query = queryFor(model);
   const type =
@@ -738,6 +823,26 @@ const requestResults = (
   model: Model,
   debounce = false,
 ): Update.Return<Model, Message> => {
+  if (model.privateRelation) {
+    const { access, reference } = model.privateRelation;
+    const request =
+      access &&
+      initialActive(model) &&
+      (reference.source === "workspace") === mailResultsOnly(model.filters)
+        ? crypto.randomUUID()
+        : null;
+    return {
+      model: {
+        ...model,
+        request,
+        serverResponse: request ? model.serverResponse : null,
+        failed: !request,
+      },
+      commands: request
+        ? [debounce ? Debounce({ request }) : loadResults(model, request)]
+        : [],
+    };
+  }
   const query = queryFor(model);
   const request = (
     query
@@ -771,7 +876,7 @@ const reconcileTags = (model: Model, tags: readonly Tag[] | null): Model => {
 };
 
 const runSearch = (model: Model, debounce = false) => {
-  if (model.filters.workspaceIds !== undefined)
+  if (model.privateRelation || model.filters.workspaceIds !== undefined)
     return requestResults(
       { ...model, offset: 0, serverResponse: null },
       debounce,
@@ -1245,6 +1350,7 @@ export const update = (
         ...model,
         collectionView: { ...model.collectionView, open: false },
         request: null,
+        privateRelation: null,
         tagsRequest: null,
         choiceRequest: null,
         choicePicker: null,
@@ -1301,6 +1407,8 @@ export const update = (
         filters: id === null ? filters : { ...filters, relatedTo: id },
       });
     },
+    SelectedPrivateRelation: ({ relation }) =>
+      runSearch({ ...model, privateRelation: relation }),
     RequestedMore: ({ query, offset }) => requestMore(model, query, offset),
     ChangedChoicePicker: ({ picker, open }) =>
       open
@@ -1369,6 +1477,15 @@ export const update = (
         : { model },
     Loaded: ({ request, response, appendOffset }) => {
       if (request !== model.request) return { model };
+      if (model.privateRelation)
+        return {
+          model: {
+            ...model,
+            request: null,
+            serverResponse: response,
+            failed: response === null,
+          },
+        };
       if (appendOffset !== undefined) {
         if (!response || !model.serverResponse)
           return { model: { ...model, request: null, failed: true } };
@@ -1537,6 +1654,7 @@ export const forgetWorkspaceView = (model: Model): Model => ({
   ...model,
   viewWorkspaceId: null,
   filters: { query: "", type: "all", tagIds: [], workspaceIds: [] },
+  privateRelation: null,
   collectionView: CollectionView.initial,
   serverResponse: null,
   request: null,
@@ -1988,16 +2106,18 @@ const searchResults = <ParentMessage>(
   const remaining = remoteKinds(model);
   const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
   const failure =
-    stale.length && model.filters.type !== "mail"
+    !model.privateRelation && stale.length && model.filters.type !== "mail"
       ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
       : response?.unavailable
         ? "A workspace used by these filters is unavailable."
         : model.failed && !hasMore
-          ? `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
+          ? model.privateRelation
+            ? "Related results are unavailable."
+            : `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
           : null;
   const status = restoringTags(model)
     ? "Loading tags…"
-    : !requested(model.filters)
+    : !model.privateRelation && !requested(model.filters)
       ? mailOnly
         ? "Enter a search term."
         : "Enter a search term, select tags, or choose a related item."
@@ -2010,7 +2130,7 @@ const searchResults = <ParentMessage>(
             (response || !remaining.length)
           ? !catalog.length && model.sources && model.filters.type !== "mail"
             ? "No results in the selected workspaces."
-            : model.filters.relatedTo
+            : model.filters.relatedTo || model.privateRelation
               ? "No matching related items."
               : "No results found."
           : null;
@@ -2223,6 +2343,7 @@ export const view = <ParentMessage>(
   },
   viewRelated: Html,
   relationFilter: Html,
+  privateRelationFilter: Html,
   options: ResultList & {
     type?: CollectionType;
     screenSwitcher: ScreenSwitcherSlot;
@@ -2333,6 +2454,7 @@ export const view = <ParentMessage>(
                   ...(model.filters.type === "mail" ? [] : [relationFilter]),
                 ]
               : []),
+          privateRelationFilter,
           CollectionView.control(
             {
               id: "search-view",

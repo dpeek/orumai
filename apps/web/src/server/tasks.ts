@@ -5,6 +5,7 @@ import {
   sameItemReference,
   workspaceItemReference,
 } from "../item-reference-contract.ts";
+import { PrivateRelationSearch } from "../search-contract.ts";
 import {
   ItemRelationEndpoints,
   PrivateRelationQuery,
@@ -13,6 +14,9 @@ import {
   itemRelationsApi,
   itemRelationsChanged,
   privateMailRelationsApi,
+  privateMailChoicesApi,
+  privateMailSearchApi,
+  PrivateRelationChoices,
   privateMailRelationsChanged,
   taskDependenciesChanged,
 } from "../item-relations-contract.ts";
@@ -113,10 +117,14 @@ import {
   listItemRelations,
   setItemReferenceRelation,
   setItemRelation,
-  setPrivateTaskMailRelation,
+  setScopedPrivateMailRelation,
   setTaskDependency,
 } from "./item-relations-store.ts";
-import { readPrivateTaskMailRelations } from "./private-mail-relations.ts";
+import { searchPrivateRelations } from "./search.ts";
+import {
+  privateRelationChoices,
+  readPrivateMailRelations,
+} from "./private-mail-relations.ts";
 import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
 import { creationAudienceHeader } from "../creation-destination.ts";
 import {
@@ -356,6 +364,50 @@ export const tasksRoutes = (
     );
   };
 
+  const privateMailChoices = HttpRouter.add(
+    "POST",
+    privateMailChoicesApi,
+    handle(
+      http.protect(
+        Effect.gen(function* () {
+          const actor = yield* requireWorkspaceActor;
+          const access = yield* requestedItemAccess;
+          const input = yield* readInput(PrivateRelationChoices);
+          if (!access || Option.isNone(input))
+            return yield* jsonError(404, "Related items unavailable.");
+          const items = yield* Effect.tryPromise(() =>
+            privateRelationChoices(db, actor, input.value, access),
+          );
+          return yield* json(items);
+        }),
+      ),
+      "Related items are unavailable. Try again.",
+    ),
+  );
+
+  const privateMailSearch = HttpRouter.add(
+    "POST",
+    privateMailSearchApi,
+    handle(
+      http.protect(
+        Effect.gen(function* () {
+          const actor = yield* requireWorkspaceActor;
+          const access = yield* requestedItemAccess;
+          const input = yield* readInput(PrivateRelationSearch);
+          if (!access || Option.isNone(input))
+            return yield* jsonError(404, "Related items unavailable.");
+          const page = yield* Effect.tryPromise(() =>
+            searchPrivateRelations(db, actor, input.value, access),
+          );
+          return yield* page
+            ? json(page)
+            : jsonError(404, "Related items unavailable.");
+        }),
+      ),
+      "Related items are unavailable. Try again.",
+    ),
+  );
+
   const privateMailRelationRoute = (method: "POST" | "PUT" | "DELETE") =>
     HttpRouter.add(
       method,
@@ -372,7 +424,7 @@ export const tasksRoutes = (
               if (Option.isNone(input))
                 return yield* jsonError(404, "Related items unavailable.");
               const related = yield* Effect.tryPromise(() =>
-                readPrivateTaskMailRelations(db, actor, input.value, access),
+                readPrivateMailRelations(db, actor, input.value, access),
               );
               return yield* related
                 ? json(related)
@@ -382,7 +434,7 @@ export const tasksRoutes = (
             if (Option.isNone(input))
               return yield* jsonError(404, "Related items unavailable.");
             const changed = yield* Effect.tryPromise(async () =>
-              setPrivateTaskMailRelation(
+              setScopedPrivateMailRelation(
                 db,
                 actor,
                 input.value,
@@ -762,6 +814,8 @@ export const tasksRoutes = (
     relationRoute("GET"),
     relationRoute("PUT"),
     relationRoute("DELETE"),
+    privateMailChoices,
+    privateMailSearch,
     privateMailRelationRoute("POST"),
     privateMailRelationRoute("PUT"),
     privateMailRelationRoute("DELETE"),

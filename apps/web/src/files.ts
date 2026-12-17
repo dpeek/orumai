@@ -868,15 +868,20 @@ export type FileListRow = StoredFile & {
 export const categoryRows = (
   model: Model,
   sources: readonly FileListSource[] | null,
+  privateMembers?: ReadonlySet<string>,
 ): FileListRow[] => {
-  if (!sources)
-    return (model.index?.files ?? []).filter((file) =>
-      matchesFileFilter(file, model),
-    );
+  const matches = (file: StoredFile) =>
+    (!privateMembers || privateMembers.has(file.id)) &&
+    matchesFileFilter(file, model);
+  if (!sources) return (model.index?.files ?? []).filter(matches);
   const rows: FileListRow[] = [];
   for (const source of sources) {
     // Native tag and relation filters refer to personal IDs.
-    if (!source.initial && (model.tagFilter || model.relatedTo)) continue;
+    if (
+      !source.initial &&
+      (model.tagFilter || model.relatedTo || privateMembers)
+    )
+      continue;
     const context = {
       ...(sources.length > 1
         ? { workspaceName: workspaceSourceLabel(source, sources) }
@@ -891,7 +896,7 @@ export const categoryRows = (
           }),
     };
     for (const file of source.index?.files ?? []) {
-      if (matchesFileFilter(file, model)) rows.push({ ...file, ...context });
+      if (matches(file)) rows.push({ ...file, ...context });
     }
   }
   return sources.length > 1

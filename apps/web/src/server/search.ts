@@ -1,7 +1,9 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
+import type { ItemReference } from "../item-reference-contract.ts";
 import { filesAccountHeader } from "../files-contract.ts";
 import {
+  catalogItemsFormat,
   itemsAccessChangedStatus,
   itemsAccessHeader,
   itemsAcceptFormatHeader,
@@ -31,12 +33,14 @@ import {
   searchKinds,
   SearchRequest,
   searchWords,
+  type PrivateRelationSearch,
   type SearchResponse,
   type SearchWorkspace,
 } from "../search-contract.ts";
 import { WorkspaceId } from "../workspaces-contract.ts";
 import { privateHeaders } from "./api-response.ts";
 import { readableItemReference, validItemId } from "./items-store.ts";
+import { privateMailMatches } from "./private-mail-relations.ts";
 import { initialSoup } from "./soup-scope.ts";
 import { mailIndexCoverage, searchIndexedMailSubjects } from "./mail-index.ts";
 import { mailDatabase, readableMailboxes } from "./mailbox.ts";
@@ -177,7 +181,9 @@ const search = async (
     source === null ? null : { id: source, linked: relatedTo !== undefined };
   const mixedItems = type === "all" || type === "items";
   const allowed = readableItemKinds(format);
-  const kinds = (linkFrom ? itemKinds : searchKinds(type, filters.types)).filter(
+  const kinds = (
+    linkFrom ? itemKinds : searchKinds(type, filters.types)
+  ).filter(
     (kind) =>
       allowed.includes(kind) &&
       (!linkFrom || kind !== "contact") &&
@@ -215,6 +221,8 @@ const aggregateSearch = async (
   options: SearchOptions,
   offset: number,
   access: ReturnType<typeof parseItemCursor> | undefined,
+  privateReference?: ItemReference,
+  includePrevious = false,
 ): Promise<typeof SearchResponse.Type> => {
   const {
     workspaceIds = [],
@@ -241,23 +249,36 @@ const aggregateSearch = async (
   const allowed = readableItemKinds(options.format);
   const visible = readableItemReference(options.format, true);
   const searchMailAllowed =
+    !privateReference &&
     !workspaceIds.length &&
     !options.linkFrom &&
     words.length > 0 &&
     searchIncludesMail(filters);
-  const kinds = requested(filters)
-    ? (options.linkFrom ? itemKinds : searchKinds(type, filters.types)).filter(
-        (kind) =>
-          allowed.includes(kind) &&
-          (!options.linkKind || options.linkKind === kind) &&
-          !(
-            (type === "all" || type === "items") &&
-            ((kind === "file" && options.excludeFiles) ||
-              (kind === "task" && options.excludeTasks))
-          ) &&
-          (!(ready || workspaceProjects.length) || kind === "task"),
+  const enabledKinds = privateReference
+    ? itemKinds.filter((kind) =>
+        filters.types
+          ? filters.types.includes(itemCatalog[kind].search)
+          : type === "all" ||
+            type === "items" ||
+            type === itemCatalog[kind].search,
       )
-    : [];
+    : options.linkFrom
+      ? itemKinds
+      : searchKinds(type, filters.types);
+  const kinds =
+    requested(filters) || privateReference
+      ? enabledKinds.filter(
+          (kind) =>
+            allowed.includes(kind) &&
+            (!options.linkKind || options.linkKind === kind) &&
+            !(
+              (type === "all" || type === "items") &&
+              ((kind === "file" && options.excludeFiles) ||
+                (kind === "task" && options.excludeTasks))
+            ) &&
+            (!(ready || workspaceProjects.length) || kind === "task"),
+        )
+      : [];
   const relation =
     workspaceRelated ??
     (relatedTo || options.linkFrom
@@ -266,7 +287,18 @@ const aggregateSearch = async (
           workspaceId: workspaceIds[0] ?? null,
         }
       : null);
+  const privateMatches =
+    privateReference &&
+    access &&
+    privateMailMatches(
+      actor,
+      privateReference,
+      access.accessRevision,
+      access.workspaceId,
+    );
   const withRelation = `${withScope},
+    ${privateMatches ? `private_related AS (${privateMatches.sql} SELECT * FROM private_matches),` : ""}
+
     args AS (SELECT ? AS selected, ? AS kinds, ? AS words, ? AS tags, ? AS legacyTags,
       ? AS projects, ? AS relatedWorkspace, ? AS relatedId, ? AS linked, ? AS ready,
       ? AS referencesJson),
@@ -279,6 +311,19 @@ const aggregateSearch = async (
     )`;
   const matching = `${withRelation},
     matched AS (
+      ${
+        privateReference?.source === "workspace"
+          ? `
+      SELECT p.messageId AS id, p.subject AS title, 'mail' AS kind,
+        p.mailTimestamp AS timestamp, NULL AS workspaceId, NULL AS workspaceName, p.mailboxId
+      FROM private_related p CROSS JOIN args a
+      WHERE (a.selected IS NULL OR p.workspaceId IN (SELECT value FROM json_each(a.selected)))
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(a.words) word
+          WHERE instr(lower(p.subject), lower(word.value)) = 0
+        )
+      `
+          : `
       SELECT i.id, i.title, i.kind, i.updated_at AS timestamp,
         w.id AS workspaceId, w.name AS workspaceName
       FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
@@ -289,7 +334,13 @@ const aggregateSearch = async (
           WHERE value NOT IN (SELECT id FROM readable)
         )
         AND i.kind IN (SELECT value FROM json_each(a.kinds))
-        AND ${visible}
+        AND ${
+          privateReference
+            ? `EXISTS (
+          SELECT 1 FROM private_related p WHERE p.workspaceId = w.id AND p.itemId = i.id
+        )`
+            : visible
+        }
         AND NOT EXISTS (
           SELECT 1 FROM json_each(a.words) word
           WHERE instr(lower(i.title), lower(word.value)) = 0
@@ -337,12 +388,15 @@ const aggregateSearch = async (
               AND r.second_id = max(i.id, a.relatedId)
           )
         ))
+      `
+      }
     )`;
   const json = (values: readonly unknown[]) =>
     values.length ? JSON.stringify(values) : null;
   const needed = [...workspaceIds, ...references.map((ref) => ref.workspaceId)];
   const bindings = [
     ...scope.bindings,
+    ...(privateMatches ? privateMatches.bindings : []),
     selected,
     json(kinds),
     JSON.stringify(words),
@@ -355,14 +409,17 @@ const aggregateSearch = async (
     ready ? 1 : 0,
     json(needed),
   ];
-  const recent = "timestamp DESC, kind, id DESC, workspaceId";
+  const tiebreaker =
+    privateReference?.source === "workspace" ? ", mailboxId" : "";
+  const recent = `timestamp DESC, kind, id DESC, workspaceId${tiebreaker}`;
   const order =
     sort === "title"
-      ? "title COLLATE NOCASE, id, kind, workspaceId"
+      ? `title COLLATE NOCASE, id, kind, workspaceId${tiebreaker}`
       : sort === "workspace"
         ? `workspaceName COLLATE NOCASE, workspaceId, ${recent}`
         : recent;
-  const pageSize = searchMailAllowed ? offset + searchLimit : searchLimit;
+  const pageSize =
+    searchMailAllowed || includePrevious ? offset + searchLimit : searchLimit;
   const coverageKinds = [...kinds];
   if ((tagIds.length || workspaceTags.length) && !coverageKinds.includes("tag"))
     coverageKinds.push("tag");
@@ -400,7 +457,11 @@ const aggregateSearch = async (
       .prepare(
         `${matching} SELECT * FROM matched ORDER BY ${order} LIMIT ? OFFSET ?`,
       )
-      .bind(...bindings, pageSize, searchMailAllowed ? 0 : offset),
+      .bind(
+        ...bindings,
+        pageSize,
+        searchMailAllowed || includePrevious ? 0 : offset,
+      ),
     db
       .prepare(
         `${matching} SELECT workspaceId, count(*) AS count FROM matched GROUP BY workspaceId`,
@@ -408,7 +469,9 @@ const aggregateSearch = async (
       .bind(...bindings),
     db
       .prepare(
-        `${withRelation}, coverage AS (SELECT ? AS kinds)
+        privateReference
+          ? "SELECT 1 WHERE false"
+          : `${withRelation}, coverage AS (SELECT ? AS kinds)
        SELECT 1 FROM readable w CROSS JOIN args a
        WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
        AND (a.relatedId IS NULL OR w.id IN (SELECT id FROM relation_sources))
@@ -425,7 +488,7 @@ const aggregateSearch = async (
          ${sourceGaps.map((check) => `OR ${check}`).join("\n")}
        ) LIMIT 1`,
       )
-      .bind(...bindings, json(coverageKinds)),
+      .bind(...(privateReference ? [] : [...bindings, json(coverageKinds)])),
   ]);
   const readable = catalog!.results as unknown as (SearchWorkspace & {
     accessRevision: string;
@@ -460,7 +523,13 @@ const aggregateSearch = async (
   }[];
   if (mailCount) groups.push({ workspaceId: null, count: mailCount });
   const total = groups.reduce((sum, group) => sum + group.count, 0);
-  const items = page!.results as unknown as ItemSearchResult[];
+  const items = (
+    page!.results as unknown as (typeof SearchResponse.Type)["results"]
+  ).map((row) => {
+    if (row.kind !== "mail") return row;
+    const { id, title, kind, timestamp, mailboxId } = row;
+    return { id, title, kind, timestamp, mailboxId };
+  });
   return {
     results: searchMailAllowed
       ? [...items, ...mail.flatMap((source) => source.results)]
@@ -474,6 +543,48 @@ const aggregateSearch = async (
     nextOffset: offset + searchLimit < total ? offset + searchLimit : null,
     groups,
   };
+};
+
+export const searchPrivateRelations = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  {
+    reference,
+    filters,
+    offset,
+    includePrevious,
+  }: typeof PrivateRelationSearch.Type,
+  access: NonNullable<ReturnType<typeof parseItemCursor>>,
+): Promise<typeof SearchResponse.Type | null> => {
+  if (
+    !Number.isSafeInteger(offset + searchLimit) ||
+    (reference.source === "workspace" &&
+      (reference.workspaceId !== access.workspaceId ||
+        filters.type !== "mail")) ||
+    (reference.source === "mail" && filters.type === "mail")
+  )
+    return null;
+  try {
+    return await aggregateSearch(
+      db,
+      actor,
+      filters,
+      {
+        excludeFiles: false,
+        excludeTasks: false,
+        linkFrom: null,
+        linkKind: null,
+        format: catalogItemsFormat,
+      },
+      offset,
+      access,
+      reference,
+      includePrevious,
+    );
+  } catch (error) {
+    if (error instanceof SearchAccessChanged) return null;
+    throw error;
+  }
 };
 
 export const searchResponse = async (
