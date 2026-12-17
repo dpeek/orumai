@@ -2,6 +2,8 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import type { ContentScope } from "./content-scope.ts";
 import {
+  itemCatalog,
+  type ItemKind,
   itemKinds,
   itemTagLimit,
   normalizeTagName,
@@ -23,7 +25,12 @@ import {
 
 // Scope items i to the reader's account before applying this predicate.
 // Mail requires mailbox grants, and deleted task views can still be undone.
-const visibleKinds = itemKinds.map((kind) => `'${kind}'`).join(", ");
+const kindList = (kinds: ItemKind[]) =>
+  kinds.map((kind) => `'${kind}'`).join(", ");
+const visibleKinds = kindList(itemKinds);
+const taggableKinds = kindList(
+  itemKinds.filter((kind) => itemCatalog[kind].taggable),
+);
 export const ownedLink = `EXISTS (
   SELECT 1 FROM links l WHERE l.id = i.id AND l.owner_id = i.account_id
 )`;
@@ -245,7 +252,7 @@ export const changeWorkspaceItemTag = async (
       JOIN workspace_item_readers r ON r.workspace_id = w.id AND r.account_id = a.id
       JOIN workspace_items i ON i.workspace_id = w.id AND i.id = ?2
       JOIN workspace_tags t ON t.workspace_id = w.id AND t.id = ?3
-    WHERE r.revision = ${accessParameter} AND i.kind IN ('task', 'file')
+    WHERE r.revision = ${accessParameter} AND i.kind IN (${taggableKinds})
       AND NOT EXISTS (SELECT 1 FROM account_initial_workspaces WHERE workspace_id = w.id)
   )`;
   const parameters = [

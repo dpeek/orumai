@@ -7,7 +7,11 @@ import {
   type ItemSource,
 } from "./item-sync-contract.ts";
 import { matchesRelation, relationMembers } from "./item-membership.ts";
-import type { ItemSummary } from "./items-contract.ts";
+import {
+  itemCatalog,
+  type ItemKind,
+  type ItemSummary,
+} from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
 import {
   requested,
@@ -196,6 +200,12 @@ export const searchWorkspaceIndexes = (
   };
 };
 
+// Older snapshots may omit a signal. Only an explicit gap requires a fallback.
+const hasCoverageGap = (index: ItemIndex, kind: ItemKind) => {
+  const field = itemCatalog[kind].coverage;
+  return field !== null && (index[field] === null || index[field] === false);
+};
+
 export const searchWorkspaceIndex = (
   workspace: SearchWorkspace,
   index: ItemIndex | undefined,
@@ -234,13 +244,10 @@ export const searchWorkspaceIndex = (
     return [];
   if (
     !index ||
-    ((kinds.includes("tag") || tags.length) && index.tagsComplete === false) ||
-    (kinds.includes("link") && index.linksComplete === false) ||
-    ((kinds.includes("project") || projects.length) &&
-      index.projectsComplete === false) ||
-    (kinds.includes("file") && index.filesVersion === null) ||
-    (kinds.includes("task") &&
-      (index.tasksVersion === null || (ready && !index.edges && !index.source)))
+    kinds.some((kind) => hasCoverageGap(index, kind)) ||
+    (tags.length && hasCoverageGap(index, "tag")) ||
+    (projects.length && hasCoverageGap(index, "project")) ||
+    (ready && !index.edges && !index.source)
   )
     return null;
   return queryItemIndex(index, {

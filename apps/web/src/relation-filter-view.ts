@@ -16,6 +16,7 @@ import {
   taskRelations,
 } from "./item-relationships.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
+import { itemCatalog } from "./items-contract.ts";
 import {
   Message,
   type Model,
@@ -74,7 +75,7 @@ export const control = <ParentMessage>(
   const clearLabel = `Clear ${applied} filter`;
   const { query, relationType } = model;
   const target = targetKind(relationType);
-  const noun = target ? `${target}s` : "items";
+  const noun = target ? itemCatalog[target].plural.toLowerCase() : "items";
   return h.div(
     [h.Class("relation-filter")],
     [

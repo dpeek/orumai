@@ -7,7 +7,7 @@ import {
   itemsAccountHeader,
   parseItemCursor,
 } from "../item-sync-contract.ts";
-import { ItemId, ItemSummary } from "../items-contract.ts";
+import { ItemId, type ItemKind, ItemSummary } from "../items-contract.ts";
 import {
   compareSearchResults,
   type ItemSearchResult,
@@ -37,6 +37,20 @@ import {
   readableWorkspaceIndexes,
   type WorkspaceActor,
 } from "./workspace-access.ts";
+
+// Check for missing rows in both directions before reporting complete results.
+// View definitions live in saved_views and are checked by workspaceVisibleItem.
+const workspaceProjections = {
+  task: { table: "workspace_tasks", key: "item_id" },
+  file: { table: "workspace_files", key: "item_id" },
+  project: { table: "workspace_task_projects", key: "id" },
+  link: { table: "workspace_links", key: "id" },
+  tag: { table: "workspace_tags", key: "id" },
+  view: null,
+} as const satisfies Record<
+  ItemKind,
+  { table: `workspace_${string}`; key: "id" | "item_id" } | null
+>;
 
 const searchItems = async (
   db: D1Database,
@@ -344,17 +358,12 @@ const aggregateSearch = async (
     coverageKinds.push("tag");
   if (workspaceProjects.length && !coverageKinds.includes("project"))
     coverageKinds.push("project");
-  const projections = [
-    ["workspace_tasks", "item_id", "task"],
-    ["workspace_files", "item_id", "file"],
-    ["workspace_task_projects", "id", "project"],
-    ["workspace_links", "id", "link"],
-    ["workspace_tags", "id", "tag"],
-  ] as const;
-  const sourceGaps = projections
-    .filter(([, , kind]) => coverageKinds.includes(kind))
-    .map(
-      ([table, key, kind]) => `EXISTS (
+  const sourceGaps = coverageKinds.flatMap((kind) => {
+    const source = workspaceProjections[kind];
+    if (!source) return [];
+    const { table, key } = source;
+    return [
+      `EXISTS (
       SELECT 1 FROM ${table} s WHERE s.workspace_id = w.id AND ${validItemId(`s.${key}`)}
       AND NOT EXISTS (SELECT 1 FROM workspace_items i
         WHERE i.workspace_id = s.workspace_id AND i.id = s.${key} AND i.kind = '${kind}')
@@ -363,7 +372,8 @@ const aggregateSearch = async (
         AND ${validItemId("i.id")}
         AND NOT EXISTS (SELECT 1 FROM ${table} s WHERE s.workspace_id = w.id AND s.${key} = i.id)
     )`,
-    );
+    ];
+  });
   const mail = searchMailAllowed
     ? await searchMail(
         db,

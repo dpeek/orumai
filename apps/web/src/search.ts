@@ -1357,12 +1357,13 @@ export const applyView = (
   );
 
 const types = [
-  { value: "all", label: "All" },
+  { value: "all", label: "All", choice: true },
   ...itemKinds.map((kind) => ({
     value: itemCatalog[kind].search,
-    label: `${itemCatalog[kind].label}s`,
+    label: itemCatalog[kind].plural,
+    choice: itemCatalog[kind].searchChoice,
   })),
-  { value: "mail", label: "Mail" },
+  { value: "mail", label: "Mail", choice: true },
 ] as const;
 
 const typeFilter = <ParentMessage>(
@@ -1395,7 +1396,7 @@ const typeFilter = <ParentMessage>(
       emptyMessage: "No matching types.",
       feedback: null,
       // Existing saved searches can still display their original type.
-      items: items.filter(({ value }) => value !== "tags" && value !== "views"),
+      items: items.filter(({ choice }) => choice),
       onOpenChange: (open) => toParent(Message.ChangedTypePicker({ open })),
       onPick: (value) =>
         toParent(
@@ -1522,7 +1523,7 @@ const resultCollection = <ParentMessage>(
         : view.grouped
           ? ({ kind }: SearchResult) => ({
               key: kind,
-              label: kind === "mail" ? "Mail" : `${itemLabels[kind]}s`,
+              label: kind === "mail" ? "Mail" : itemCatalog[kind].plural,
             })
           : undefined,
   };

@@ -7,7 +7,12 @@ import {
   sameItemSource,
   type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
-import { ItemId } from "./items-contract.ts";
+import {
+  itemCatalog,
+  ItemId,
+  type ItemKind,
+  itemKinds,
+} from "./items-contract.ts";
 import type {
   WorkspaceItemDetail,
   WorkspaceItemRef,
@@ -16,11 +21,17 @@ import { filesFromItems } from "./item-files.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
 
+type EditorKind = {
+  [K in ItemKind]: (typeof itemCatalog)[K]["editor"] extends "none" ? never : K;
+}[ItemKind];
+const hasEditor = (kind: ItemKind): kind is EditorKind =>
+  itemCatalog[kind].editor !== "none";
+
 // Keep the exact authority that selected an editor until it closes, including
 // while an item's deletion is being acknowledged.
 export const EmbeddedDetail = Schema.Struct({
   id: ItemId,
-  kind: Schema.Literals(["task", "file", "project", "tag", "link"]),
+  kind: Schema.Literals(itemKinds.filter(hasEditor)),
   source: Schema.optionalKey(ItemSource),
 });
 export type EmbeddedDetail = typeof EmbeddedDetail.Type;
@@ -104,9 +115,8 @@ export const embeddedDetailFor = ({
       (record.kind === "file" && !filesFromItems(index)))
   )
     return null;
-  // A saved view opens its query and has no standalone editor.
   if (record)
-    return record.kind === "view" ? null : { kind: record.kind, id, source };
+    return hasEditor(record.kind) ? { kind: record.kind, id, source } : null;
 
   // Tasks, documents and projects can fetch their data separately. Tags and
   // links need their index row, so keep the scoped detail until it arrives.
@@ -120,7 +130,7 @@ export const embeddedDetailFor = ({
   )
     return null;
   const { kind } = detail.item;
-  return kind === "task" || kind === "file" || kind === "project"
+  return hasEditor(kind) && itemCatalog[kind].editor === "fetch"
     ? { kind, id, source }
     : null;
 };

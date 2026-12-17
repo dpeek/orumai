@@ -1,0 +1,106 @@
+# Adding an item kind to Soup
+
+Start with the smallest useful summary. An item has a workspace, a stable
+UUID v4, a kind, a title, a revision and timestamps. Keep the domain record
+responsible for its own validation, content and write API. A link uses
+the workspace and item IDs. Two workspaces can contain the same item ID.
+
+## Decide who can read it
+
+Register a kind only if **every reader of its workspace may see the summary,
+its ID and its relationships**. Check whether the record exists in a narrower
+scope. For example, a `mail-conversation` row in `items` still requires a
+mailbox grant. Keep that kind out of the catalog until permission-aware
+references can protect both ends of the link. Keep secrets, private view
+definitions and object keys out of shared summaries.
+
+Resolve creation to one writable workspace. Check the current grant and
+access revision when writing, including for both endpoints of a relationship.
+Use the source that selected the item when opening its detail or applying
+updates. Never look up a missing ID in a different workspace.
+
+## Register the reader
+
+Add a stable key to [itemCatalog](../apps/web/src/items-contract.ts).
+Changing a key or search value affects stored records, URLs and saved queries.
+
+| Field | Decision |
+| --- | --- |
+| `label`, `plural` | Supply both forms for detail, Search and Related. |
+| `search` | Use a unique public search type. Reserve `all`, `items` and `mail`. |
+| `searchChoice`, `browse` | Show the type in the picker and allow an empty search independently. Tags and views remain readable in saved searches even though the picker omits them. |
+| `taggable` | Enable tag membership only when both write paths support it. |
+| `editor` | Use `fetch` for an editor that can load directly from an authorized initial workspace, `indexed` when it needs a local row, or `none` for a separate destination. |
+| `publication` | Use `item` for title and timestamp changes, `revision` when a detail edit can leave both unchanged, or `view` for the existing saved-view definition lifecycle. |
+| `coverage` | Name the local index field that signals missing data. A version of `null` or a completeness flag of `false` sends Search to the server. Use `null` for a kind with no separate signal. |
+
+1. Add the icon and detail path in [item-detail.ts](../apps/web/src/item-detail.ts).
+   Handle direct links in [workspace-route.ts](../apps/web/src/workspace-route.ts)
+   and wire up the editor if needed. Reuse the detail shell and the Related
+   slot. A workspace link must retain its source even when the same ID exists
+   elsewhere.
+2. Declare the source table and key in `workspaceProjections` in
+   [server/search.ts](../apps/web/src/server/search.ts). Search checks for
+   missing rows in both directions. Use `null` only when the kind has no
+   workspace detail table. For instance, `saved_views` definitions currently
+   resolve only through the initial workspace. Personal views stay separate.
+3. If offline lists need extra fields, bound and validate the projection in
+   [item-sync-contract.ts](../apps/web/src/item-sync-contract.ts) and
+   [server/item-sync.ts](../apps/web/src/server/item-sync.ts). Update coverage
+   checks, merging and fallback reads. A malformed detail must leave other
+   records readable. Include only fields permitted for the entire source.
+
+## Publish and backfill
+
+Use [soup-scope.ts](../apps/web/src/server/soup-scope.ts) to choose the write
+path. An initial workspace still accepts account writes and mirrors them
+into workspace tables. An independent workspace writes directly to its own
+tables. Use a single writer for each change to avoid publishing it twice.
+
+1. For schema changes update [schema.ts](../apps/web/src/server/schema.ts)
+   and run `bun run db:generate`. For trigger-only changes create a fresh
+   migration with `bun run db:generate --custom --name <name>`. Leave applied
+   migrations intact.
+2. Run `bun --no-env-file scripts/soup-publication.ts` from the root. It
+   applies the checkout's migrations in memory and prints SQL for missing
+   kinds in the publication triggers. Review the SQL and place it in the new
+   migration **before** inserting items. Keep the statement breakpoints.
+   Rerun the helper and expect empty output. It refuses to remove published
+   kinds or rewrite unrecognized guards.
+3. Add the domain-specific writes or triggers and the backfill. The helper
+   only extends existing trigger lists. Ensure child edits, same-millisecond
+   edits, deletion and undo publish changes. Preserve timestamps, revisions
+   and existing valid IDs. Account for legacy IDs explicitly and stop on
+   same-workspace collisions. Preserve originals for recovery.
+4. Check every eligible source row has the correct item and reachable change
+   key, and every item resolves to the correct source. Include pre-existing
+   rows and tombstones. Reconcile counts and links per workspace. Investigate
+   differences before switching readers or retiring an old replica.
+
+## Verify and release
+
+Extend the [populated upgrade fixture](../scripts/fixtures/soup-workspaces.ts)
+and cover the domain write API as well as raw publication. Test both scopes,
+an unreadable workspace, revocation, duplicate IDs across workspaces, tag
+changes where supported, both ends of a link, deletion and replay from an
+old cursor. Compare local and server search and open a result from each.
+
+```sh
+bun run test apps/web/src/item-catalog.test.ts scripts/soup-publication.test.ts \
+  apps/web/src/server/item-publication.test.ts \
+  apps/web/src/server/workspace-soup-migration.test.ts \
+  apps/web/src/server/workspace-search.test.ts
+bun run orumai:verify
+```
+
+The item schema uses a closed set of kinds. Before publishing a new one,
+plan how older clients and Workers will handle it in sync, Search, saved
+queries and Related. Stage compatible readers first. Gate new responses for
+older formats and replay from zero on upgrade if an earlier reader could
+have skipped keys. Retain the last confirmed cache until replay succeeds.
+
+Extend the [feed audit](../scripts/audit-soup.ts) and
+[release probe](../apps/web/src/server/replica-release-probe.ts) for new
+projections. Rehearse the [backup and restore](soup-workspace-rehearsal.md)
+and verify reads and writes across a rollback. Retire superseded storage
+in a separate migration once coverage and recovery have been demonstrated.

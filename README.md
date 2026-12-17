@@ -149,8 +149,9 @@ for the shared components and examples.
 
 Workspace Search, Tasks, Files, Links, Home’s recent tasks and documents,
 project lists in Tasks and Chat, Tags settings, the link picker, saved views
-and Related lists read the same per-account index of projects, tasks, files,
-views, tags and saved links.
+and Related lists share the item model for projects, tasks, files, views,
+tags and saved links. Each workspace has a separate index and cursor.
+Search can combine results across authorized workspaces.
 It includes titles, update times, saved view definitions, tag assignments
 and relationships. Search matches
 every word in the title and any selected tag. It applies
@@ -206,17 +207,10 @@ so their initial timestamp is zero and Search leaves the date blank. Legacy
 keys that aren't UUID v4 stay in the source tables. A duplicate item ID in
 the same account aborts the write or backfill.
 
-To add an account-readable kind, register its label, search type, empty
-query behavior and tag support in [the item catalog](apps/web/src/items-contract.ts).
-The catalog supplies the summary schema, server visibility allowlist, search
-options and saved search types. Provide the icon and detail path in
-[item-detail.ts](apps/web/src/item-detail.ts) and handle the route in the
-workspace. Maintain the item row and publish changes for the item and its
-relationships in D1. Test a backfill, updates, deletion, account isolation and
-agreement between local and server search. All registered kinds support
-**Related**. Task dependencies still require a task at each end. A record
-with additional read permissions needs its own access check before its
-summary can be exposed.
+Use the [Soup item migration guide](doc/soup-item-kinds.md) to add a kind.
+The [item catalog](apps/web/src/items-contract.ts) defines which summaries
+all readers of a workspace may see. All registered kinds support **Related**
+within that workspace. Task dependencies require a task at each end.
 
 Saved views have an `items` row of kind `view` and a `saved_views` row with
 the typed definition. Files and Search send revision-checked edits to

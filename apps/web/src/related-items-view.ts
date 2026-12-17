@@ -24,7 +24,7 @@ import {
   detailCollections,
   type DetailCollections,
 } from "./detail-collections.ts";
-import type { ItemSummary } from "./items-contract.ts";
+import { itemCatalog, type ItemSummary } from "./items-contract.ts";
 import { searchQueryLimit } from "./search-contract.ts";
 import {
   choices,
@@ -54,7 +54,7 @@ const pickerDialog = (model: Model, h: HtmlBuilder<Message>) =>
                 id: `related-picker-${model.id}`,
                 query: model.query,
                 searchLabel: model.kind
-                  ? `Search ${itemLabels[model.kind].toLowerCase()}s`
+                  ? `Search ${itemCatalog[model.kind].plural.toLowerCase()}`
                   : itemSearchLabel,
                 listLabel: "Items to link",
                 maxLength: searchQueryLimit,
@@ -108,7 +108,7 @@ const links = (
   const name = kind ? itemLabels[kind].toLowerCase() : "item";
   return detailSection(
     {
-      title: kind ? `${itemLabels[kind]}s` : "Related",
+      title: kind ? itemCatalog[kind].plural : "Related",
       count: model.items ? rows.length : undefined,
       actions: [
         button(
