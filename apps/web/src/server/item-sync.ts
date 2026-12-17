@@ -1,13 +1,16 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import { FilePreviewType } from "../files-contract.ts";
+import { directoryContact } from "../item-contacts.ts";
 import { itemTagLimit } from "../items-contract.ts";
 import {
   itemPageBytes,
   itemPageRecords,
+  hasDirectoryProjection,
+  IndexedContact,
   isCatalogFormat,
   itemsFormat,
-  workspaceCatalogItemsFormat,
+  workspaceDirectoryItemsFormat,
   workspaceItemsFormat,
   type IndexedFile,
   type IndexedItem,
@@ -48,6 +51,10 @@ import {
   itemReadSources,
   type WorkspaceActor,
 } from "./workspace-access.ts";
+import {
+  contactDetailsColumn,
+  contactsCoverWorkspace,
+} from "./contact-item-projection.ts";
 
 const tagsComplete = `NOT EXISTS (
   SELECT 1 FROM tags t
@@ -258,6 +265,7 @@ type Status = {
   filesVersion?: number | null;
   tasksComplete?: number | null;
   tasksVersion?: number | null;
+  contactsCount?: number | null;
 };
 
 // A no-op tag rename advances the collection versions without moving an item
@@ -283,6 +291,7 @@ type Row = {
   createdAt: number;
   revision: string;
   task?: string | null;
+  contact?: string | null;
   repositoryUrl?: string | null;
   baseBranch: string;
   description: string;
@@ -306,6 +315,7 @@ const catalogChange = ({ id, name }: Row): ItemChange => ({
 
 const isTask = Schema.is(Task);
 const isProject = Schema.is(Project);
+const isContact = Schema.is(IndexedContact);
 
 const changeFor = (row: Row): ItemChange => {
   const { resource: kind, id, secondId, title, updatedAt } = row;
@@ -348,6 +358,7 @@ const changeFor = (row: Row): ItemChange => {
         };
       }
       const tagIds = JSON.parse(row.tagIds) as string[];
+      const contact: unknown = row.contact ? JSON.parse(row.contact) : null;
       const task =
         row.kind === "task" && row.task
           ? (JSON.parse(row.task) as IndexedTask)
@@ -375,6 +386,7 @@ const changeFor = (row: Row): ItemChange => {
           ...(task && isTask({ id, title, updatedAt, tagIds, ...task })
             ? { task }
             : {}),
+          ...(row.kind === "contact" && isContact(contact) ? { contact } : {}),
           ...(row.kind === "file" && row.mediaType != null
             ? {
                 file: {
@@ -408,6 +420,7 @@ const envelopeBytes = encoder.encode(
     tagsComplete: false,
     filesVersion: Number.MAX_SAFE_INTEGER,
     tasksVersion: Number.MAX_SAFE_INTEGER,
+    contactsCount: Number.MAX_SAFE_INTEGER,
     changes: [],
   }),
 ).byteLength;
@@ -425,6 +438,7 @@ const readPage = async (
   format: string,
 ): Promise<ItemPage | "session-expired" | "access-lost" | "cursor-stale"> => {
   const scope = typeof source === "string" ? null : source;
+  const contactMetadata = hasDirectoryProjection(format);
   const projectMetadata =
     format === itemsFormat ||
     format === workspaceItemsFormat ||
@@ -467,22 +481,38 @@ const readPage = async (
   // Bound view definitions, project and task descriptions and run text before
   // transferring them from D1. Check the exact encoded bytes again below.
   // The one-row status CTE checks parity in this same snapshot. Skip the
-  // account scan on intermediate pages and idle polls. If the only change
-  // was an excluded item, fall back without exposing its ID.
+  // account scan on intermediate pages. Contacts also check idle polls so
+  // an unreachable key or a change in privacy can invalidate coverage.
   const { results } = await db
     .prepare(
       `WITH ${projection}, pending AS (
          SELECT * FROM item_changes WHERE account_id = ?1 AND version > ?2
+           AND typeof(version) = 'integer' AND version <= ${Number.MAX_SAFE_INTEGER}
            AND ${legacyTags ? legacyCursorCondition(format, viewWorkspace) : itemCursorCondition(format, viewWorkspace)}
          ORDER BY version LIMIT ?3
-       ), measured AS (
-         SELECT p.*, sum(coalesce(length(CAST(v.definition AS BLOB)), 0)
+       )${
+         contactMetadata
+           ? `, contact_details AS MATERIALIZED (
+         SELECT s.id, ${contactDetailsColumn} AS contact
+         FROM pending c
+         JOIN workspace_contact_sources s ON s.workspace_id = ${viewWorkspace} AND s.account_id = ${counterAccount} AND s.id = c.id
+         JOIN workspace_items i ON i.workspace_id = s.workspace_id AND i.id = s.id
+           AND i.kind = 'contact' AND i.revision = s.revision AND i.title = s.title
+         JOIN people p ON p.id = s.id
+         WHERE c.resource = 'item' AND c.second_id = ''
+       )`
+           : ""
+       }, measured AS (
+         SELECT p.*, ${contactMetadata ? "d.contact," : ""}
+           sum(coalesce(length(CAST(v.definition AS BLOB)), 0)
            ${projectMetadata ? `+ min(?4, ${projectBodyBytes})` : ""}
-           ${taskMetadata ? `+ min(?4, ${taskBodyBytes})` : ""})
+           ${taskMetadata ? `+ min(?4, ${taskBodyBytes})` : ""}
+           ${contactMetadata ? `+ ${bodyBytes(["d.contact"])}` : ""})
            OVER (ORDER BY p.version) AS payloadBytes
          FROM pending p LEFT JOIN saved_views v ON p.resource = 'item'
            AND v.account_id = p.account_id AND v.item_id = p.id AND v.deleted_receipt IS NULL
          ${taskMetadata ? taskJoins : ""}
+         ${contactMetadata ? "LEFT JOIN contact_details d ON p.resource = 'item' AND p.second_id = '' AND d.id = p.id" : ""}
          ${
            projectMetadata
              ? `LEFT JOIN task_projects pr ON p.resource = 'item'
@@ -497,6 +527,15 @@ const readPage = async (
          END AS linksComplete,
          CASE WHEN count(*) < ?3 AND coalesce(max(payloadBytes),0) <= ?4 AND (count(*) > 0 OR ?2 = 0)
            THEN ${tagsComplete} END AS tagsComplete
+         ${
+           contactMetadata
+             ? `,
+         CASE WHEN count(*) < ?3 AND coalesce(max(payloadBytes),0) <= ?4
+           AND ${contactsCoverWorkspace(viewWorkspace, counterAccount)}
+         THEN (SELECT count(*) FROM people p WHERE p.directory_owner_id = ${counterAccount} AND p.account_id IS NULL)
+         END AS contactsCount`
+             : ""
+         }
          ${
            projectMetadata
              ? `,
@@ -545,6 +584,7 @@ const readPage = async (
         c.version, c.resource, c.id, c.second_id AS secondId, (c.payloadBytes > ?4) AS deferred,
         i.kind, i.title, i.updated_at AS updatedAt, i.created_at AS createdAt,
         i.revision, v.definition, ${itemTagIdsColumn},
+        ${contactMetadata ? "CASE WHEN c.payloadBytes <= ?4 THEN c.contact END AS contact," : ""}
         ${projectMetadata ? `p.repository_url AS repositoryUrl, p.base_branch AS baseBranch, p.description,` : ""}
         ${taskMetadata ? `${taskColumn},` : ""}
         ${
@@ -565,6 +605,7 @@ const readPage = async (
        FROM status s LEFT JOIN measured c ON 1
        LEFT JOIN items i ON c.resource = 'item' AND i.account_id = c.account_id
          AND i.id = c.id AND ${readableItem(format, false, viewWorkspace)}
+         ${isCatalogFormat(format) ? `AND (i.kind <> 'contact' OR ${readableSummary})` : ""}
          ${taskMetadata ? `AND (i.kind NOT IN (${projectMetadata ? "'task','project'" : "'task'"}) OR ${readableSummary})` : ""}
        ${
          projectMetadata
@@ -679,6 +720,18 @@ const readPage = async (
     ...(!more && status.tagsComplete === 0 ? { tagsComplete: false } : {}),
     ...(filesVersion !== undefined ? { filesVersion } : {}),
     ...(tasksVersion !== undefined ? { tasksVersion } : {}),
+    ...(!more && contactMetadata
+      ? {
+          contactsCount: changes.some(
+            (change) =>
+              change.kind === "item" &&
+              change.value?.kind === "contact" &&
+              !directoryContact(change.value),
+          )
+            ? null
+            : (status.contactsCount ?? null),
+        }
+      : {}),
   };
 };
 
@@ -727,12 +780,16 @@ export const probeItemScope = (
   return db
     .prepare(
       `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-     SELECT workspaceId, accessRevision FROM readable
+     SELECT workspaceId, accessRevision, initialAccount FROM readable
      WHERE workspaceId = coalesce(?, (SELECT workspace_id FROM account_initial_workspaces
        WHERE account_id = (SELECT id FROM active_actor)))`,
     )
     .bind(...active.bindings, workspaceId ?? null)
-    .first<{ workspaceId: string; accessRevision: string }>();
+    .first<{
+      workspaceId: string;
+      accessRevision: string;
+      initialAccount: string | null;
+    }>();
 };
 
 export const readProbeItemPage = (
@@ -748,5 +805,5 @@ export const readProbeItemPage = (
       active: probeActor(account),
     },
     after,
-    workspaceCatalogItemsFormat,
+    workspaceDirectoryItemsFormat,
   );

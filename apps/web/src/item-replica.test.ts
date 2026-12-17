@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
+import { contactsFromItems } from "./item-contacts.ts";
 import { itemCache, itemReplica, refreshItems } from "./item-replica.ts";
 import {
   catalogItemsFormat,
+  directoryItemsFormat,
   itemChangesApi,
   itemFormatOffer,
   itemsAcceptFormatHeader,
@@ -997,7 +999,7 @@ it("keeps the numeric account cursor separate and replaces its prior-format cach
     const headers = new Headers(init.headers);
     expect(headers.get(itemsFormatHeader)).toBe(itemsFormat);
     expect(headers.get(itemsAcceptFormatHeader)).toBe(
-      itemFormatOffer(catalogItemsFormat),
+      itemFormatOffer(directoryItemsFormat),
     );
     if (phase === "rollback")
       return url === path(0)
@@ -1031,4 +1033,54 @@ it("keeps the numeric account cursor separate and replaces its prior-format cach
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(
     [10, 0, 6, 10, 0, 6, 10, 0].map(path),
   );
+});
+
+it("keeps unrelated items readable when an earlier page carries a malformed directory detail", async () => {
+  const id = crypto.randomUUID();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          version: 1,
+          more: true,
+          changes: [
+            {
+              kind: "item",
+              id,
+              value: {
+                id,
+                kind: "contact",
+                title: "Private",
+                tagIds: [],
+                updatedAt: 0,
+                contact: { kind: "person", addresses: [false] },
+              },
+            },
+          ],
+        },
+        { headers: { [itemsFormatHeader]: directoryItemsFormat } },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          version: 2,
+          more: false,
+          contactsCount: 1,
+          changes: [{ kind: "item", id: task.id, value: task }],
+        },
+        { headers: { [itemsFormatHeader]: directoryItemsFormat } },
+      ),
+    );
+  vi.stubGlobal("fetch", fetch);
+  expect(await download(1)).toMatchObject([
+    { version: 2, contactsCount: null },
+  ]);
+  const confirmed = await itemCache.read("owner");
+  expect(confirmed?.items).toContainEqual(task);
+  expect(
+    confirmed?.items.find((item) => item.id === id)?.contact,
+  ).toBeUndefined();
+  expect(contactsFromItems(confirmed)).toBeNull();
 });

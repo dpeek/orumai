@@ -71,7 +71,7 @@ export const contactsFixture = {
   sharedEmail: "same-contact@example.invalid",
   profileAlias: "profile-alias@example.invalid",
   deletedEmail: "deleted-contact@example.invalid",
-  domains: ["z-first.example.invalid", "a-second.example.invalid"],
+  domains: ["z-first.example.com", "a-second.example.com"],
 };
 
 const c = contactsFixture;

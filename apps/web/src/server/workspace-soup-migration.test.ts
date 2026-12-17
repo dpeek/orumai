@@ -12,6 +12,7 @@ import {
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import { itemKinds } from "../items-contract.ts";
+import { directoryItemsFormat } from "../item-sync-contract.ts";
 import {
   dependencyStatements,
   listItemRelations,
@@ -150,7 +151,9 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
     const scope = await probeItemScope(db, account);
     expect(scope?.workspaceId).toBe(workspace(account));
     const replay = await readProbeItemPage(db, account, scope!, 0);
-    expect(replay).toEqual(await readItemPage(db, account, 0));
+    expect(replay).toEqual(
+      await readItemPage(db, account, 0, directoryItemsFormat),
+    );
     if (typeof replay === "string") throw new Error(replay);
     for (const change of replay.changes)
       if (change.kind === "item" && change.value) kinds.add(change.value.kind);

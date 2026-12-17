@@ -19,7 +19,7 @@ import {
   itemsFormatHeader,
   ItemSources,
   sameItemSource,
-  workspaceCatalogItemsFormat,
+  workspaceDirectoryItemsFormat,
   workspaceItemsFormat,
   workspaceItemVersionOf,
   type ItemIndex,
@@ -57,7 +57,9 @@ const readWorkspacePage = async (
     {
       headers: {
         [itemsAccountHeader]: accountId,
-        [itemsAcceptFormatHeader]: itemFormatOffer(workspaceCatalogItemsFormat),
+        [itemsAcceptFormatHeader]: itemFormatOffer(
+          workspaceDirectoryItemsFormat,
+        ),
         [itemsFormatHeader]: workspaceItemsFormat,
         [workspaceIdHeader]: source.workspaceId,
       },

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { Schema } from "effect";
+import { contactsCoverWorkspace } from "../apps/web/src/server/contact-item-projection.ts";
 import {
   projectProjectionSource,
   projectsCoverAccount,
@@ -107,6 +108,31 @@ const viewsAudit = countAudit(
   ],
 );
 
+const contactsAudit = countAudit(
+  `WITH owners AS (
+    SELECT directory_owner_id AS account_id FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL
+    UNION SELECT directory_owner_id FROM contact_deletions
+    UNION SELECT account_id FROM items WHERE kind = 'contact'
+    UNION SELECT account_id FROM item_changes WHERE resource = 'kind' AND second_id = 'contact'
+  )
+  SELECT
+    (SELECT count(*) FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL) AS directoryRecords,
+    (SELECT count(*) FROM workspace_contact_sources) AS eligible,
+    (SELECT count(*) FROM workspace_items WHERE kind = 'contact') AS items,
+    (SELECT count(*) FROM owners LEFT JOIN account_initial_workspaces m USING (account_id)
+      WHERE NOT ${contactsCoverWorkspace("m.workspace_id", "owners.account_id")}) AS incompleteAccounts,
+    (SELECT count(*) FROM workspace_items i WHERE i.kind = 'contact' AND NOT EXISTS (
+      SELECT 1 FROM workspace_contact_sources s WHERE s.workspace_id = i.workspace_id AND s.id = i.id
+    )) AS orphanItems,
+    (SELECT count(*) FROM workspace_item_changes w WHERE w.resource = 'kind' AND w.second_id = 'contact' AND NOT EXISTS (
+      SELECT 1 FROM account_initial_workspaces m JOIN item_changes k ON k.account_id = m.account_id
+       AND k.resource = 'kind' AND k.second_id = 'contact' AND k.id = w.id
+      WHERE m.workspace_id = w.workspace_id
+    )) AS orphanMarkers;`,
+  ["directoryRecords", "eligible", "items"],
+  ["incompleteAccounts", "orphanItems", "orphanMarkers"],
+);
+
 const audits = {
   tasks: tasksAudit,
   files: filesAudit,
@@ -114,6 +140,7 @@ const audits = {
   links: linksAudit,
   projects: projectsAudit,
   views: viewsAudit,
+  contacts: contactsAudit,
 };
 
 type Report = {
@@ -121,14 +148,27 @@ type Report = {
 };
 const groups = Object.entries(audits);
 
-// A single statement gives all six counts the same snapshot, even while
+// A single statement gives the counts the same snapshot, even while
 // writers are active. Only fixed, aggregate columns can leave the database.
-export const soupAuditSql = `SELECT ${groups
+const auditSql = (contactsSql: string) => `SELECT ${groups
   .flatMap(([name, audit]) =>
     audit.fields.map((key) => `${name}.${key} AS ${name}_${key}`),
   )
   .join(",\n  ")}
-FROM ${groups.map(([name, audit]) => `(${audit.sql.replace(/;$/, "")}) AS ${name}`).join("\nCROSS JOIN ")};`;
+FROM ${groups
+  .map(
+    ([name, audit]) =>
+      `(${(name === "contacts" ? contactsSql : audit.sql).replace(/;$/, "")}) AS ${name}`,
+  )
+  .join("\nCROSS JOIN ")};`;
+export const soupAuditSql = auditSql(contactsAudit.sql);
+
+// The populated upgrade rehearsal also audits the pre-publication database.
+const beforeContactsSql = auditSql(`SELECT
+  count(*) AS directoryRecords, 0 AS eligible, 0 AS items,
+  count(DISTINCT directory_owner_id) AS incompleteAccounts,
+  0 AS orphanItems, 0 AS orphanMarkers
+FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL`);
 
 const counts = (row: unknown) => {
   if (!row || typeof row !== "object")
@@ -152,7 +192,14 @@ const counts = (row: unknown) => {
   ) as Report;
 };
 
-export const auditSoup = (db: Database) => counts(db.query(soupAuditSql).get());
+export const auditSoup = (db: Database) => {
+  const hasContacts = db
+    .query(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'workspace_contact_sources'",
+    )
+    .get();
+  return counts(db.query(hasContacts ? soupAuditSql : beforeContactsSql).get());
+};
 export const soupHasGaps = (report: Report, { requireDrained = false } = {}) =>
   (requireDrained &&
     (report.tasks.legacyLagAccounts > 0 ||

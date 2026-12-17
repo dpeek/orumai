@@ -4,6 +4,7 @@ import {
   auditContacts,
   contactsAuditHasGaps,
 } from "../../../../scripts/audit-contacts.ts";
+import { auditSoup } from "../../../../scripts/audit-soup.ts";
 import {
   contactsFixture as c,
   seedSoupWorkspaceFixture,
@@ -12,7 +13,16 @@ import {
   upgradeSoupWorkspaceFixture,
 } from "../../../../scripts/fixtures/soup-workspaces.ts";
 import { searchWorkspaceIndex } from "../item-query.ts";
-import { catalogItemsFormat } from "../item-sync-contract.ts";
+import { contactsFromItems } from "../item-contacts.ts";
+import { decodeItemPage, replayItems } from "../item-replica.ts";
+import {
+  catalogItemsFormat,
+  directoryItemsFormat,
+  itemPageBytes,
+  itemPageRecords,
+  workspaceDirectoryItemsFormat,
+  type ItemIndex,
+} from "../item-sync-contract.ts";
 import { setItemRelation } from "./item-relations-store.ts";
 import { testD1Database } from "./d1-test-adapter.ts";
 import {
@@ -46,6 +56,11 @@ it("backfills live private UUIDs in place and preserves source and feed parity",
   await seedPreflight(sqlite);
   const before = auditContacts(sqlite, key);
   expect(contactsAuditHasGaps(before)).toBe(false);
+  expect(auditSoup(sqlite).contacts).toMatchObject({
+    directoryRecords: 5,
+    eligible: 0,
+    incompleteAccounts: 3,
+  });
   sqlite.run(
     "INSERT INTO workspace_items VALUES (?, ?, 'task', 'Unrelated', ?, 1, 1)",
     [f.emptyTeam, c.person, c.person],
@@ -81,9 +96,29 @@ it("backfills live private UUIDs in place and preserves source and feed parity",
     );
     expect(contacts.map(({ id }) => id)).toEqual(ids);
     expect(contacts.every((item) => item.updatedAt === 0)).toBe(true);
-    expect(await probeItemFeed(db, account)).toMatchObject({ contacts: true });
-    const accountItems = await readItemPage(db, account, 0, catalogItemsFormat);
+    expect(items.contactsCount).toBe(
+      account === f.teammate ? null : ids.length,
+    );
+    expect(await probeItemFeed(db, account)).toMatchObject({
+      contacts: account !== f.teammate,
+    });
+    const accountItems = await readItemPage(
+      db,
+      account,
+      0,
+      directoryItemsFormat,
+    );
     expect(accountItems.changes).toEqual(items.changes);
+    const summaryOnly = await readItemPage(db, account, 0, catalogItemsFormat);
+    expect(summaryOnly.contactsCount).toBeUndefined();
+    expect(summaryOnly.changes).toEqual(
+      items.changes.map((change) => {
+        if (change.kind !== "item" || change.value?.kind !== "contact")
+          return change;
+        const { contact: _contact, ...value } = change.value;
+        return { ...change, value };
+      }),
+    );
     const previous = await readItemPage(db, account, 0);
     for (const id of ids) expect(JSON.stringify(previous)).not.toContain(id);
   }
@@ -466,4 +501,188 @@ it("keeps the directory writable without private workspace proof and repairs the
     value: expect.objectContaining({ title: "fresh@example.invalid" }),
   });
   expect(contactsAuditHasGaps(auditContacts(sqlite, key))).toBe(false);
+});
+
+it("replays bounded private pages and applies address, domain, photo, deletion and restore changes", async () => {
+  using sqlite = new Database(":memory:");
+  await seedPreflight(sqlite);
+  await upgradeSoupContactsFixture(sqlite);
+  const db = testD1Database(sqlite);
+  const scope = (await probeItemScope(db, f.owner))!;
+  const person = (await readContact(db, f.owner, c.person))!;
+  const company = (await readContact(db, f.owner, c.company))!;
+  for (let n = 0; n < 42; n++) {
+    const addresses = Array.from(
+      { length: 20 },
+      (_, i) => `${n}-${i}-${"a".repeat(225)}@example.com`,
+    );
+    await writeProfile(
+      db,
+      f.owner,
+      crypto.randomUUID(),
+      undefined,
+      "Contact",
+      addresses,
+      null,
+    );
+  }
+  const tag = sqlite.query("INSERT INTO tags VALUES (?, ?, ?, ?)");
+  for (let n = 0; n < itemPageRecords; n++)
+    tag.run(f.owner, crypto.randomUUID(), "Tag " + n, "tag " + n);
+  const format = workspaceDirectoryItemsFormat;
+  const sync = async (previous: ItemIndex | null) => {
+    const replay = replayItems(previous, format);
+    let step = replay.next();
+    while (!step.done) {
+      const page = await readProbeItemPage(db, f.owner, scope, step.value);
+      if (typeof page === "string") throw new Error(page);
+      const wire = JSON.stringify(page);
+      expect(page.changes.length).toBeLessThanOrEqual(itemPageRecords);
+      expect(new TextEncoder().encode(wire).byteLength).toBeLessThanOrEqual(
+        itemPageBytes,
+      );
+      expect(wire).not.toContain(c.profileAlias);
+      expect(wire).not.toContain(c.personPhoto);
+      expect(wire).not.toContain(c.receipt);
+      step = replay.next({
+        current: true,
+        format,
+        page: decodeItemPage(JSON.parse(wire)),
+      });
+    }
+    return step.value;
+  };
+  const first = await readProbeItemPage(db, f.owner, scope, 0);
+  expect(first).toMatchObject({ more: true });
+  if (typeof first === "string") throw new Error(first);
+  expect(first.changes.length).toBeLessThan(itemPageRecords);
+  let confirmed = await sync(null);
+  expect(contactsFromItems(confirmed)).toHaveLength(44);
+  expect(contactsFromItems(confirmed)).toContainEqual({
+    ...person,
+    photo: person.revision,
+  });
+  expect(contactsFromItems(confirmed)).toContainEqual(company);
+  const replicated = (id: string) =>
+    contactsFromItems(confirmed)?.find((person) => person.id === id);
+  const addresses = ["z-last@example.com", "a-first@example.com"];
+  const revision = (await writeProfile(
+    db,
+    f.owner,
+    person.id,
+    person.revision,
+    person.name,
+    addresses,
+    person.photo,
+  ))!;
+  confirmed = await sync(confirmed);
+  expect(replicated(person.id)).toMatchObject({
+    name: person.name,
+    revision,
+    addresses: addresses.toSorted(),
+    photo: revision,
+  });
+  const domains = [...c.domains].reverse();
+  await writeProfile(
+    db,
+    f.owner,
+    company.id,
+    company.revision,
+    company.name,
+    [],
+    company.photo,
+    "company",
+    domains,
+    undefined,
+    company.avatarStyle,
+  );
+  confirmed = await sync(confirmed);
+  expect(replicated(company.id)).toMatchObject({
+    name: company.name,
+    domains,
+    iconDomain: domains[0],
+  });
+
+  const photoKey = crypto.randomUUID();
+  const photoRevision = (await writeProfile(
+    db,
+    f.owner,
+    person.id,
+    revision,
+    person.name,
+    addresses,
+    photoKey,
+  ))!;
+  confirmed = await sync(confirmed);
+  expect(replicated(person.id)).toMatchObject({
+    name: person.name,
+    revision: photoRevision,
+    photo: photoRevision,
+  });
+  expect(JSON.stringify(confirmed)).not.toContain(photoKey);
+
+  const removed = await deleteContact(db, f.owner, person.id, photoRevision);
+  if (removed.status !== "ok") throw new Error(removed.status);
+  confirmed = await sync(confirmed);
+  expect(replicated(person.id)).toBeUndefined();
+  expect(contactsFromItems(confirmed)).toHaveLength(43);
+  await restoreContact(db, f.owner, removed.receipt);
+  confirmed = await sync(confirmed);
+  expect(contactsFromItems(confirmed)).toHaveLength(44);
+  expect(replicated(person.id)?.addresses).toEqual(addresses.toSorted());
+  expect(replicated(person.id)?.revision).not.toBe(photoRevision);
+});
+
+it("invalidates directory coverage at an idle cursor while retaining other Soup items", async () => {
+  using sqlite = new Database(":memory:");
+  await seedPreflight(sqlite);
+  await upgradeSoupContactsFixture(sqlite);
+  const db = testD1Database(sqlite);
+  const format = directoryItemsFormat;
+  const read = (after = 0) => readItemPage(db, f.owner, after, format);
+  const before = await read();
+  expect(before.contactsCount).toBe(2);
+  expect(auditSoup(sqlite).contacts.incompleteAccounts).toBe(1); // The teammate has a legacy ID.
+  const initial = workspace(sqlite, f.owner);
+  for (const [sql, bindings] of [
+    [
+      "DELETE FROM workspace_item_changes WHERE workspace_id = ? AND id = ? AND resource = 'item'",
+      [initial, c.person],
+    ],
+    [
+      "UPDATE workspace_item_changes SET version = ? WHERE workspace_id = ? AND id = ? AND resource = 'item'",
+      [Number.MAX_SAFE_INTEGER + 1, initial, c.person],
+    ],
+    [
+      "UPDATE workspace_items SET title = 'Conflicting' WHERE workspace_id = ? AND id = ?",
+      [initial, c.person],
+    ],
+    [
+      "UPDATE people SET name = ? WHERE id = ?",
+      ["x".repeat(itemPageBytes), c.person],
+    ],
+    ["UPDATE people SET avatar_style = 'fit' WHERE id = ?", [c.person]],
+    [
+      "INSERT INTO workspace_item_readers (workspace_id, account_id) VALUES (?, ?)",
+      [initial, f.teammate],
+    ],
+  ] as const) {
+    sqlite.exec("SAVEPOINT gap");
+    sqlite.run(sql, [...bindings]);
+    expect((await read(before.version)).contactsCount).toBeNull();
+    const cold = await read();
+    expect(cold.contactsCount).toBeNull();
+    expect(cold.changes).toContainEqual(
+      expect.objectContaining({
+        kind: "item",
+        value: expect.objectContaining({ kind: "task" }),
+      }),
+    );
+    expect(await probeItemFeed(db, f.owner)).toMatchObject({
+      items: true,
+      contacts: false,
+    });
+    expect(auditSoup(sqlite).contacts.incompleteAccounts).toBe(2);
+    sqlite.exec("ROLLBACK TO gap; RELEASE gap");
+  }
 });

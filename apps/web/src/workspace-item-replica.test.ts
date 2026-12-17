@@ -2,6 +2,7 @@ import { expect, it, vi } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { markBrowserSessionChanged } from "./browser-session-change.ts";
+import { contactsFromItems } from "./item-contacts.ts";
 import {
   itemCache,
   readScopedItemCache,
@@ -18,7 +19,7 @@ import {
   itemsFormatHeader,
   itemsVersionHeader,
   parseItemCursor,
-  workspaceCatalogItemsFormat,
+  workspaceDirectoryItemsFormat,
   workspaceItemsFormat,
   type IndexedItem,
   type ItemPage,
@@ -342,7 +343,7 @@ it("restores only private cache while discovery is offline, then restores matchi
 });
 
 it("replays format upgrades and rollbacks atomically inside the confirmed workspace grant", async () => {
-  const scope = source();
+  const scope = { ...source(), initial: true };
   const rotated = { ...scope, accessRevision: "b".repeat(32) };
   const item: IndexedItem = {
     id: crypto.randomUUID(),
@@ -351,10 +352,20 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     tagIds: [],
     updatedAt: 1,
   };
-  const recovered = {
+  const recovered: IndexedItem = {
     ...item,
     id: crypto.randomUUID(),
     title: "Recovered on replay",
+    kind: "contact",
+    contact: {
+      kind: "person",
+      revision: crypto.randomUUID(),
+      name: "Recovered on replay",
+      addresses: ["private@example.com"],
+      domains: [],
+      hasPhoto: true,
+      avatarStyle: null,
+    },
   };
   const prior = {
     source: scope,
@@ -405,6 +416,9 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
         ...(!more
           ? { projectsComplete: true, filesVersion: 1, tasksVersion: 1 }
           : {}),
+        ...(!more && format === workspaceDirectoryItemsFormat
+          ? { contactsCount: 1 }
+          : {}),
       },
       {
         headers: {
@@ -425,7 +439,7 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     }
     expect(headers.get(itemsFormatHeader)).toBe(workspaceItemsFormat);
     expect(headers.get(itemsAcceptFormatHeader)).toBe(
-      itemFormatOffer(workspaceCatalogItemsFormat),
+      itemFormatOffer(workspaceDirectoryItemsFormat),
     );
     const cursor = parseItemCursor(
       new URL(path, "https://fixture.invalid").searchParams.get("after")!,
@@ -441,13 +455,15 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
         ? page(scope, workspaceItemsFormat, 9, [item])
         : new Response(null, { status: 409 });
     if (cursor.version === 12)
-      return page(scope, workspaceCatalogItemsFormat, 12);
+      return page(scope, workspaceDirectoryItemsFormat, 12);
+    if (cursor.version === 9)
+      return page(scope, workspaceDirectoryItemsFormat, 9);
     if (cursor.version === 0)
-      return page(scope, workspaceCatalogItemsFormat, 6, [recovered], true);
+      return page(scope, workspaceDirectoryItemsFormat, 6, [recovered], true);
     expect(cursor.version).toBe(6);
     return phase === "fail"
       ? new Response(null, { status: 503 })
-      : page(scope, workspaceCatalogItemsFormat, 12, [item]);
+      : page(scope, workspaceDirectoryItemsFormat, 12, [item]);
   });
 
   let latest: WorkspaceItemSync | undefined;
@@ -472,6 +488,7 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     );
     expect(calls).toEqual([12, 0, 6]);
     expect(await readScopedItemCache("owner", scope)).toEqual(prior);
+    expect(contactsFromItems(latest?.snapshot ?? null)).toBeNull();
 
     phase = "retry";
     refreshItems("owner");
@@ -479,7 +496,7 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
       expect(latest).toMatchObject({
         status: "ready",
         snapshot: {
-          format: itemFormatOffer(workspaceCatalogItemsFormat),
+          format: itemFormatOffer(workspaceDirectoryItemsFormat),
           version: 12,
           items: [recovered, item],
         },
@@ -487,6 +504,17 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     );
     expect(calls).toEqual([12, 0, 6, 6]);
     expect(await readScopedItemCache("owner", scope)).toEqual(latest?.snapshot);
+    expect(
+      contactsFromItems(await readScopedItemCache("owner", scope)),
+    ).toMatchObject([
+      {
+        addresses: ["private@example.com"],
+        photo: recovered.contact?.revision,
+      },
+    ]);
+    expect(
+      contactsFromItems(await readScopedItemCache("other", scope)),
+    ).toBeNull();
 
     phase = "rollback";
     refreshItems("owner");
@@ -500,6 +528,15 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     expect(calls.slice(4)).toEqual([12, 0]);
     expect(await readScopedItemCache("owner", scope)).toEqual(latest?.snapshot);
 
+    phase = "retry";
+    refreshItems("owner");
+    await vi.waitFor(async () => {
+      expect(
+        contactsFromItems(await readScopedItemCache("owner", scope)),
+      ).toHaveLength(1);
+    });
+    expect(calls.slice(6)).toEqual([9, 0, 6]);
+
     phase = "rotate";
     recheckItemAccess("owner", scope.workspaceId);
     await vi.waitFor(() => {
@@ -508,10 +545,10 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
         status: "syncing",
         snapshot: null,
       });
-      expect(calls.slice(6)).toEqual([0]);
+      expect(calls.slice(9)).toEqual([0]);
     });
     markBrowserSessionChanged();
-    late.resolve(page(rotated, workspaceCatalogItemsFormat, 13, [recovered]));
+    late.resolve(page(rotated, workspaceDirectoryItemsFormat, 13, [recovered]));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(latest?.snapshot).toBeNull();
     expect(await readScopedItemCache("owner", rotated)).toBeNull();

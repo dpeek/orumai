@@ -1,12 +1,14 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Link } from "@orumai/core/links";
 import { Schema } from "effect";
+import { contactsFromItems } from "../item-contacts.ts";
 import { filesFromItems } from "../item-files.ts";
 import { projectsFromItems } from "../item-projects.ts";
 import { type IndexedItem, ItemPage } from "../item-sync-contract.ts";
 import { itemTagCatalogComplete } from "../item-tag-catalog.ts";
 import { tasksFromItems } from "../item-tasks.ts";
 import { probeItemScope, readProbeItemPage } from "./item-sync.ts";
+import { listPeople } from "./people-store.ts";
 
 const failed = {
   items: false,
@@ -52,17 +54,10 @@ export const probeItemFeed = async (
       after = page.version;
       if (page.more) continue;
       const index = { ...page, items: [...items.values()], relations: [] };
-      const contacts = index.items.filter(({ kind }) => kind === "contact");
-      const { results: directory } = await db
-        .prepare(
-          `SELECT s.id, s.title, i.updated_at AS updatedAt
-           FROM workspace_contact_sources s LEFT JOIN workspace_items i
-             ON i.workspace_id = s.workspace_id AND i.id = s.id AND i.kind = 'contact'
-               AND i.title = s.title AND i.revision = s.revision
-           WHERE s.workspace_id = ? AND s.account_id = ?`,
-        )
-        .bind(scope.workspaceId, account)
-        .all<{ id: string; title: string; updatedAt: number | null }>();
+      const directory =
+        scope.initialAccount === null ? [] : await listPeople(db, account);
+      const contacts = contactsFromItems(index);
+      const people = new Map(contacts?.map((person) => [person.id, person]));
       return {
         items: true,
         projects: projectsFromItems(index) !== null,
@@ -79,16 +74,25 @@ export const probeItemFeed = async (
           ),
         tags: itemTagCatalogComplete(index),
         contacts:
-          contacts.length === directory.length &&
-          directory.every(({ id, title, updatedAt }) => {
-            const item = items.get(id);
-            return (
-              item?.kind === "contact" &&
-              item.title === title &&
-              item.updatedAt === updatedAt &&
-              item.tagIds.length === 0
-            );
-          }),
+          scope.initialAccount === null
+            ? index.items.every(({ kind }) => kind !== "contact")
+            : contacts !== null &&
+              people.size === directory.length &&
+              directory.every((person) => {
+                const projected = people.get(person.id);
+                return (
+                  projected?.revision === person.revision &&
+                  projected.name === person.name &&
+                  projected.kind === person.kind &&
+                  projected.avatarStyle === person.avatarStyle &&
+                  projected.iconDomain === person.iconDomain &&
+                  projected.photo === (person.photo ? person.revision : null) &&
+                  JSON.stringify(projected.addresses) ===
+                    JSON.stringify(person.addresses) &&
+                  JSON.stringify(projected.domains) ===
+                    JSON.stringify(person.domains)
+                );
+              }),
       };
     }
   } catch {

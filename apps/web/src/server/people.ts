@@ -707,6 +707,8 @@ export const peopleRoutes = (
         const person = yield* findContact;
         const { key } = yield* HttpRouter.params;
         if (!person || !isId(key)) return yield* notFound();
+        if (key === person.revision && person.photo)
+          return yield* profileImage(env, person.photo, person.photo);
         return yield* profileImage(env, key, person.photo);
       }).pipe(Effect.catchTags(routeErrors)),
     ),

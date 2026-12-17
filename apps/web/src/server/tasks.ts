@@ -9,7 +9,7 @@ import {
   taskDependenciesChanged,
 } from "../item-relations-contract.ts";
 import {
-  catalogItemsFormat,
+  isCatalogFormat,
   filesVersionHeader,
   itemChangesApi,
   itemSourcesApi,
@@ -24,7 +24,6 @@ import {
   itemsFormatHeader,
   itemsVersionHeader,
   parseItemCursor,
-  workspaceCatalogItemsFormat,
   workspaceItemsFormat,
 } from "../item-sync-contract.ts";
 import {
@@ -546,13 +545,14 @@ export const tasksRoutes = (
     const accepted = itemReadFormat(request.headers[itemsAcceptFormatHeader]);
     const baseline = isWorkspaceItemsFormat(requested)
       ? workspaceItemsFormat
-      : requested === catalogItemsFormat
+      : isCatalogFormat(requested)
         ? itemsFormat
         : requested;
     const format =
-      (baseline === itemsFormat && accepted === catalogItemsFormat) ||
-      (baseline === workspaceItemsFormat &&
-        accepted === workspaceCatalogItemsFormat)
+      accepted &&
+      (isWorkspaceItemsFormat(accepted)
+        ? baseline === workspaceItemsFormat
+        : baseline === itemsFormat)
         ? accepted
         : baseline;
     const { after = "0" } = yield* HttpServerRequest.ParsedSearchParams;
@@ -601,7 +601,7 @@ export const tasksRoutes = (
             ...privateHeaders,
             [itemsVersionHeader]: String(page.version),
             ...(format === itemsFormat ||
-            format === catalogItemsFormat ||
+            isCatalogFormat(format) ||
             format === "4"
               ? { [itemsFormatHeader]: format }
               : {}),

@@ -2,7 +2,8 @@ import { Effect, Queue, Schema, Stream } from "effect";
 import { readSessionChange } from "./browser-session-change.ts";
 import type { ItemEdge } from "./item-relations-contract.ts";
 import {
-  catalogItemsFormat,
+  directoryItemsFormat,
+  hasDirectoryProjection,
   isCatalogFormat,
   isWorkspaceItemsFormat,
   itemChangesApi,
@@ -15,10 +16,12 @@ import {
   itemsFormat,
   itemsFormatHeader,
   mergeCollectionVersion,
+  withoutContactDetails,
 } from "./item-sync-contract.ts";
 import { itemCache, replaceReplayedItemCache } from "./item-cache.ts";
 import { filesFromItems } from "./item-files.ts";
 import { reconcileFileCaches } from "./file-item-caches.ts";
+import { contactsFromItems } from "./item-contacts.ts";
 export { itemCache };
 
 export const decodeItemPage = Schema.decodeUnknownSync(ItemPage);
@@ -39,7 +42,7 @@ export const readLegacyItemPage = async (
   const response = await fetch(`${itemChangesApi}?after=${version}`, {
     headers: {
       [itemsAccountHeader]: accountId,
-      [itemsAcceptFormatHeader]: itemFormatOffer(catalogItemsFormat),
+      [itemsAcceptFormatHeader]: itemFormatOffer(directoryItemsFormat),
       [itemsFormatHeader]: itemsFormat,
     },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
@@ -53,7 +56,7 @@ export const readLegacyItemPage = async (
     throw new Error("Invalid account item format");
   return {
     format,
-    current: format === itemsFormat || format === catalogItemsFormat,
+    current: format === itemsFormat || isCatalogFormat(format),
     page: decodeItemPage(await response.json()),
   };
 };
@@ -72,6 +75,7 @@ export function* replayItems(
   let projectsComplete: boolean | undefined;
   let filesVersion: number | null | undefined;
   let tasksVersion: number | null | undefined;
+  let contactsCount: number | null | undefined;
   let responseFormat = expectedFormat;
   let catalogFormat: ItemIndex["format"];
   // Old workers can still send a tag and its item on separate pages. Check
@@ -96,6 +100,16 @@ export function* replayItems(
       projectsComplete = page.projectsComplete;
       filesVersion = page.filesVersion;
       tasksVersion = page.tasksVersion;
+      if (hasDirectoryProjection(format)) {
+        contactsCount = page.contactsCount ?? null;
+        // Repair an incomplete download from zero after a new publication.
+        // An idle check may invalidate an index, but cannot fill its gaps.
+        if (confirmed?.contactsCount === null && contactsCount !== null) {
+          if (page.version > confirmed.version)
+            return yield* replayItems(null, format);
+          contactsCount = null;
+        }
+      }
       // An older worker omitted collection details. Rebuild once when a
       // current worker becomes available, including on an idle poll.
       if (
@@ -130,6 +144,7 @@ export function* replayItems(
         confirmed &&
         !draft &&
         confirmed.projectsComplete === projectsComplete &&
+        confirmed.contactsCount === contactsCount &&
         confirmed.filesVersion === filesVersion &&
         confirmed.tasksVersion === tasksVersion &&
         (tagsComplete === undefined ||
@@ -181,18 +196,26 @@ export function* replayItems(
       break;
     }
   }
-  return {
+  const index: ItemIndex = {
     version,
     ...(catalogFormat === undefined ? {} : { format: catalogFormat }),
     ...(linksComplete === undefined ? {} : { linksComplete }),
     ...(tagsComplete === undefined ? {} : { tagsComplete }),
     ...(projectsComplete === undefined ? {} : { projectsComplete }),
+    ...(contactsCount === undefined ? {} : { contactsCount }),
     ...(filesVersion === undefined ? {} : { filesVersion }),
     ...(tasksVersion === undefined ? {} : { tasksVersion }),
     items: [...draft.items.values()],
     relations: [...draft.relations.values()],
     ...(draft.edges.size ? { edges: [...draft.edges.values()] } : {}),
   };
+  if (contactsCount !== undefined && !contactsFromItems(index))
+    return {
+      ...index,
+      contactsCount: null,
+      items: withoutContactDetails(index.items),
+    };
+  return index;
 }
 
 const readChanges = async (

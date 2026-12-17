@@ -25,11 +25,14 @@ type PersonRow = {
   avatarStyle: CompanyAvatarStyle | null;
   revision: string;
 };
+export const contactDomains = `(SELECT json_group_array(domain ORDER BY position)
+  FROM company_domains WHERE company_id = p.id)`;
+export const contactAddresses = `(SELECT json_group_array(email ORDER BY email)
+  FROM person_addresses WHERE person_id = p.id
+    AND owner_account_id = coalesce(p.directory_owner_id, p.account_id))`;
 const fields = `p.id, p.account_id AS accountId, p.name, p.photo, p.avatar_style AS avatarStyle, p.revision, p.kind,
-  (SELECT json_group_array(domain ORDER BY position) FROM company_domains WHERE company_id = p.id) AS domains`;
-const fieldsWithAddresses = `${fields},
-  (SELECT json_group_array(email ORDER BY email) FROM person_addresses
-    WHERE person_id = p.id AND owner_account_id = coalesce(p.directory_owner_id, p.account_id)) AS emails`;
+  ${contactDomains} AS domains`;
+const fieldsWithAddresses = `${fields}, ${contactAddresses} AS emails`;
 type PersonWithEmails = PersonRow & { emails: string };
 const inDirectory = (account: string) =>
   `p.directory_owner_id = ${account} AND p.account_id IS NULL`;

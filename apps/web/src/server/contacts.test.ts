@@ -264,7 +264,14 @@ it("keeps owner aliases and managed addresses in Mail while preserving private c
     (await call(`${peopleApiPath}?email=`, undefined, session)).status,
   ).toBe(400);
   const photoPath = personPhotoPath(person.id, person.photo!);
+  const replicaPhoto = personPhotoPath(person.id, person.revision);
   expect((await call(photoPath)).status).toBe(401);
+  expect((await call(replicaPhoto)).status).toBe(401);
+  const observer = cookies(await signIn(password));
+  expect(observer).not.toBe(session);
+  const displayed = await call(replicaPhoto, undefined, observer);
+  expect(displayed.headers.get("cache-control")).toBe("no-store");
+  expect(new Uint8Array(await displayed.arrayBuffer())).toEqual(photo);
   const image = await call(photoPath, undefined, session);
   expect(image.headers.get("content-type")).toBe("image/jpeg");
   expect(image.headers.get("cache-control")).toBe("no-store");

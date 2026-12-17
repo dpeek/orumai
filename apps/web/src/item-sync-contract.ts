@@ -1,4 +1,6 @@
-import { Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
+import { CompanyAvatarStyle } from "./company-avatar-contract.ts";
+import { isCompanyDomain, normalizeCompanyDomain } from "./company-domains.ts";
 import { StoredFile } from "./files-contract.ts";
 import { ItemEdge } from "./item-relations-contract.ts";
 import {
@@ -10,6 +12,15 @@ import {
   type ItemKind,
 } from "./items-contract.ts";
 import { SavedView } from "./saved-views-contract.ts";
+import {
+  ContactKind,
+  PersonEmail,
+  PersonId,
+  companyDomainLimit,
+  normalizePersonEmail,
+  personAddressLimit,
+  personNameLimit,
+} from "./people-contract.ts";
 import {
   ProjectFields,
   projectDescriptionLimit,
@@ -27,13 +38,21 @@ export const workspaceItemsFormat = "6";
 export const itemsAcceptFormatHeader = "x-orumai-items-accept-format";
 export const catalogItemsFormat = "7";
 export const workspaceCatalogItemsFormat = "8";
+export const directoryItemsFormat = "9";
+export const workspaceDirectoryItemsFormat = "10";
+export const hasDirectoryProjection = (format: string | null | undefined) =>
+  format === directoryItemsFormat || format === workspaceDirectoryItemsFormat;
 const CatalogFormat = Schema.Literals([
   catalogItemsFormat,
   workspaceCatalogItemsFormat,
+  directoryItemsFormat,
+  workspaceDirectoryItemsFormat,
 ]);
 export const isCatalogFormat = Schema.is(CatalogFormat);
 export const isWorkspaceItemsFormat = (format: string | null | undefined) =>
-  format === workspaceItemsFormat || format === workspaceCatalogItemsFormat;
+  format === workspaceItemsFormat ||
+  format === workspaceCatalogItemsFormat ||
+  format === workspaceDirectoryItemsFormat;
 
 const legacyItemKinds: readonly ItemKind[] = [
   "file",
@@ -55,6 +74,10 @@ export const itemReadFormat = (offer?: string | null) => {
   if (offer === itemFormatOffer(catalogItemsFormat)) return catalogItemsFormat;
   if (offer === itemFormatOffer(workspaceCatalogItemsFormat))
     return workspaceCatalogItemsFormat;
+  if (offer === itemFormatOffer(directoryItemsFormat))
+    return directoryItemsFormat;
+  if (offer === itemFormatOffer(workspaceDirectoryItemsFormat))
+    return workspaceDirectoryItemsFormat;
 };
 
 // Use a compatible request format with an opt-in so a rolled-back Worker
@@ -187,6 +210,46 @@ export const IndexedProject = Schema.Struct({
 });
 export type IndexedProject = typeof IndexedProject.Type;
 
+const isEmail = Schema.is(PersonEmail);
+export const IndexedContact = Schema.Struct({
+  kind: ContactKind,
+  revision: PersonId,
+  name: Schema.String.check(
+    Schema.isMaxLength(personNameLimit),
+    Schema.makeFilter((name) => name.trim() === name),
+  ),
+  addresses: Schema.Array(
+    Schema.String.check(
+      Schema.makeFilter(
+        (email) => normalizePersonEmail(email) === email && isEmail(email),
+      ),
+    ),
+  ).check(Schema.isMaxLength(personAddressLimit)),
+  domains: Schema.Array(
+    Schema.String.check(
+      Schema.isMaxLength(253),
+      Schema.makeFilter(
+        (domain) =>
+          normalizeCompanyDomain(domain) === domain && isCompanyDomain(domain),
+      ),
+    ),
+  ).check(Schema.isMaxLength(companyDomainLimit)),
+  hasPhoto: Schema.Boolean,
+  avatarStyle: Schema.NullOr(CompanyAvatarStyle),
+}).check(
+  Schema.makeFilter(({ kind, addresses, domains, avatarStyle }) =>
+    kind === "person"
+      ? domains.length === 0 &&
+        avatarStyle === null &&
+        addresses.every((address, i) => i === 0 || addresses[i - 1]! < address)
+      : addresses.length === 0 && new Set(domains).size === domains.length,
+  ),
+);
+export type IndexedContact = typeof IndexedContact.Type;
+const ContactCount = Schema.NullOr(Schema.Natural).pipe(
+  Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+);
+
 // Only account-readable fields belong here.
 export const IndexedItem = Schema.Struct({
   ...ItemSummary.fields,
@@ -196,6 +259,12 @@ export const IndexedItem = Schema.Struct({
   file: Schema.optionalKey(IndexedFile),
   task: Schema.optionalKey(IndexedTask),
   project: Schema.optionalKey(IndexedProject),
+  // A bad contact detail leaves its summary and the rest of Soup readable.
+  contact: Schema.optionalKey(
+    Schema.NullOr(IndexedContact).pipe(
+      Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+    ),
+  ),
   savedAt: Schema.optionalKey(Schema.Int),
 }).check(
   Schema.makeFilter((item) => item.kind === "task" || item.task === undefined),
@@ -221,6 +290,7 @@ export const ItemIndex = Schema.Struct({
   format: Schema.optionalKey(Schema.String),
   source: Schema.optionalKey(ItemSource),
   projectsComplete: Schema.optionalKey(Schema.Boolean),
+  contactsCount: Schema.optionalKey(ContactCount),
   linksComplete: Schema.optionalKey(Schema.Boolean),
   tagsComplete: Schema.optionalKey(Schema.Boolean),
   filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
@@ -230,6 +300,13 @@ export const ItemIndex = Schema.Struct({
   edges: Schema.optionalKey(Schema.Array(ItemEdge)),
 });
 export type ItemIndex = typeof ItemIndex.Type;
+
+export const withoutContactDetails = (items: ItemIndex["items"]) =>
+  items.map((item) => {
+    if (item.contact === undefined) return item;
+    const { contact: _contact, ...summary } = item;
+    return summary;
+  });
 
 export const sameItemSource = (
   first: ItemSource | undefined,
@@ -289,10 +366,15 @@ export const mergeItemCoverage = (
     previous.tasksVersion,
     index.tasksVersion,
   );
+  const contactsCount =
+    previous.contactsCount === null || index.contactsCount === null
+      ? null
+      : (index.contactsCount ?? previous.contactsCount);
   if (
     !links &&
     !tags &&
     previous.projectsComplete === projectsComplete &&
+    previous.contactsCount === contactsCount &&
     previous.filesVersion === filesVersion &&
     previous.tasksVersion === tasksVersion
   )
@@ -301,14 +383,16 @@ export const mergeItemCoverage = (
     (previous.projectsComplete === undefined && projectsComplete === true) ||
     (previous.filesVersion === undefined && filesVersion != null) ||
     (previous.tasksVersion === undefined && tasksVersion != null);
+  const items = backfill ? index.items : previous.items;
   return {
     ...previous,
     ...(links ? { linksComplete: false } : {}),
     ...(tags ? { tagsComplete: false } : {}),
     ...(projectsComplete !== undefined ? { projectsComplete } : {}),
+    ...(contactsCount !== undefined ? { contactsCount } : {}),
     ...(filesVersion !== undefined ? { filesVersion } : {}),
     ...(tasksVersion !== undefined ? { tasksVersion } : {}),
-    ...(backfill ? { items: index.items } : {}),
+    items: contactsCount === null ? withoutContactDetails(items) : items,
   };
 };
 
@@ -336,6 +420,7 @@ export type ItemChange = typeof ItemChange.Type;
 export const ItemPage = Schema.Struct({
   version: Schema.Natural,
   projectsComplete: Schema.optionalKey(Schema.Boolean),
+  contactsCount: Schema.optionalKey(ContactCount),
   linksComplete: Schema.optionalKey(Schema.Boolean),
   tagsComplete: Schema.optionalKey(Schema.Boolean),
   filesVersion: Schema.optionalKey(Schema.NullOr(Schema.Natural)),
