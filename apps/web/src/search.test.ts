@@ -3,6 +3,10 @@ import { vi } from "vitest";
 import { Effect } from "effect";
 import { inertHtml } from "foldkit/html";
 import * as CollectionView from "./collection-view.ts";
+import {
+  collectionHref,
+  collectionLocationFor,
+} from "./collection-location.ts";
 import { itemLink } from "./item-detail.ts";
 import {
   itemsAccountHeader,
@@ -13,6 +17,7 @@ import {
 } from "./item-sync-contract.ts";
 import * as Search from "./search.ts";
 import { searchLimit } from "./search-contract.ts";
+import { scopeSearchView } from "./saved-views-contract.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 
 vi.mock("@orumai/ui", async () => {
@@ -125,6 +130,119 @@ const team = {
   accessRevision: "b".repeat(32),
 };
 const sources = [personal, team];
+
+it("keeps selected search types across links and saved views", () => {
+  const warm = Search.receiveWorkspaceSync(
+    Search.receiveWorkspaceSources(
+      Search.init("owner", undefined, true),
+      [personal],
+      false,
+    ).model,
+    {
+      source: personal,
+      status: "ready",
+      progress: 1,
+      snapshot: {
+        ...index,
+        source: personal,
+        filesVersion: 1,
+        tasksVersion: 1,
+        items: [doc, task, project],
+      },
+    },
+    false,
+  ).model;
+  const toggle = (
+    model: Search.Model,
+    type: "files" | "tasks",
+    checked: boolean,
+  ) =>
+    Search.update(model, Search.Message.ToggledSearchType({ type, checked }))
+      .model;
+  const filtered = toggle(toggle(warm, "tasks", true), "files", true);
+  expect(Search.resultsFor(filtered).map(({ kind }) => kind)).toEqual([
+    "file",
+    "task",
+  ]);
+
+  const href = new URL(
+    collectionHref("/app/search", Search.location(filtered)),
+    "https://example.test",
+  );
+  const restored = Search.openCollection(
+    warm,
+    null,
+    collectionLocationFor(href.search),
+  ).model;
+  const saved = Search.applyView(warm, Search.definition(filtered)).model;
+  for (const model of [restored, saved]) {
+    expect(model.filters.types).toEqual(["files", "tasks"]);
+    const tasks = toggle(model, "files", false);
+    expect(Search.resultsFor(tasks).map(({ kind }) => kind)).toEqual(["task"]);
+    expect(toggle(tasks, "tasks", false).filters.types).toBeUndefined();
+  }
+  const mixed = Search.update(
+    filtered,
+    Search.Message.ToggledSearchType({ type: "mail", checked: true }),
+  ).model;
+  expect(
+    scopeSearchView(Search.definition(mixed), personal.workspaceId).query.types,
+  ).toEqual(["files", "tasks"]);
+});
+
+it("loads tag and project sections independently and toggles scoped selections", () => {
+  const opened = Search.receiveWorkspaceSources(
+    Search.init("owner", undefined, true),
+    sources,
+    false,
+  ).model;
+  const tag = Search.update(
+    opened,
+    Search.Message.ChangedFacet({ facet: "tag", open: true }),
+  ).model;
+  const both = Search.update(
+    tag,
+    Search.Message.ChangedFacet({ facet: "project", open: true }),
+  ).model;
+  expect(both.facets.tag.request).toBe(tag.facets.tag.request);
+  expect(both.facets.project.request).not.toBeNull();
+  const choices = [personal, team].map(({ workspaceId }) => ({
+    id: crypto.randomUUID(),
+    workspaceId,
+    kind: "tag" as const,
+    title: "Launch",
+    timestamp: 0,
+  }));
+  const refs = choices.map(({ workspaceId, id }) => ({ workspaceId, id }));
+  let model = Search.update(
+    both,
+    Search.Message.LoadedChoices({
+      request: both.facets.tag.request!,
+      choices,
+    }),
+  ).model;
+  for (const { workspaceId, id } of choices)
+    model = Search.update(
+      model,
+      Search.Message.ToggledFacetChoice({
+        facet: "tag",
+        value: `${workspaceId}/${id}`,
+        checked: true,
+      }),
+    ).model;
+  expect(model.filters.workspaceTags).toEqual(refs);
+  expect(model.facets.project.request).toBe(both.facets.project.request);
+  const { workspaceId, id } = refs[0]!;
+  model = Search.update(
+    model,
+    Search.Message.ToggledFacetChoice({
+      facet: "tag",
+      value: `${workspaceId}/${id}`,
+      checked: false,
+    }),
+  ).model;
+  expect(model.filters.workspaceTags).toEqual(refs.slice(1));
+});
 
 it("keeps workspace selection out of saved searches and URLs while intersecting their filters", () => {
   const restored = Search.selectWorkspaces(

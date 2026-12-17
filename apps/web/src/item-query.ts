@@ -37,6 +37,7 @@ import { checkReplicaAccess } from "./browser-replica-caches.ts";
 export type ItemQuery = {
   query?: string;
   kind?: ItemSummary["kind"];
+  kinds?: readonly ItemKind[];
   tagIds?: readonly string[];
   relatedTo?: string;
   excludeIds?: readonly string[];
@@ -51,6 +52,7 @@ export const queryItemIndex = (
   {
     query = "",
     kind,
+    kinds,
     tagIds,
     relatedTo,
     excludeIds,
@@ -74,7 +76,8 @@ export const queryItemIndex = (
     : null;
   const projects = new Set(projectIds);
   const matches = index.items.filter((item) => {
-    if (kind && item.kind !== kind) return false;
+    if ((kind && item.kind !== kind) || (kinds && !kinds.includes(item.kind)))
+      return false;
     if (excluded.has(item.id) || !matchesRelation(item.id, relatedTo, related))
       return false;
     if (tags.size && !item.tagIds.some((id) => tags.has(id))) return false;
@@ -115,12 +118,12 @@ export const relatedItems = (index: ItemIndex, id: string): ItemSummary[] =>
   );
 
 export const searchItemIndex = (index: ItemIndex, filters: SearchFilters) => {
-  const kinds = searchKinds(filters.type);
+  const kinds = searchKinds(filters.type, filters.types);
   if (!kinds.length || !requested(filters)) return [];
   return queryItemIndex(index, {
     ...filters,
     sort: filters.sort === "workspace" ? "recent" : filters.sort,
-    kind: kinds.length === 1 ? kinds[0] : undefined,
+    kinds,
     limit: searchLimit,
   });
 };
@@ -213,12 +216,11 @@ export const searchWorkspaceIndex = (
   index: ItemIndex | undefined,
   filters: SearchFilters,
 ): ItemSearchResult[] | null => {
-  const { workspaceIds, workspaceRelated, relatedTo, ready, tagIds, type } =
-    filters;
+  const { workspaceIds, workspaceRelated, relatedTo, ready, tagIds } = filters;
   const workspaceTags = filters.workspaceTags ?? [];
   const workspaceProjects = filters.workspaceProjects ?? [];
   const kinds = requested(filters)
-    ? searchKinds(type).filter(
+    ? searchKinds(filters.type, filters.types).filter(
         (kind) => !(ready || workspaceProjects.length) || kind === "task",
       )
     : [];
@@ -258,14 +260,12 @@ export const searchWorkspaceIndex = (
     projectIds: projects,
     ready,
     relatedTo: workspaceRelated?.id ?? relatedTo,
-    kind: kinds.length === 1 ? kinds[0] : undefined,
-  })
-    .filter(({ kind }) => kinds.includes(kind))
-    .map((row) => ({
-      ...row,
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
-    }));
+    kinds,
+  }).map((row) => ({
+    ...row,
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+  }));
 };
 
 export class ItemQuerySessionExpired extends Error {}

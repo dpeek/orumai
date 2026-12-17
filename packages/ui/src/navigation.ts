@@ -1,7 +1,13 @@
 import * as stylex from "@stylexjs/stylex";
+import { Effect, Layer, Schema } from "effect";
+import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Collapsible, CollapsibleEvents } from "effect/ui/kit";
+import { CustomElement } from "foldkit";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
+import { effectOutlineIcon } from "./icons.ts";
+import { PlaceLayerContent } from "./layer-content.ts";
 import { sidebarRowMarker } from "./navigation.stylex.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
@@ -91,6 +97,14 @@ const styles = stylex.create({
     fontWeight: 500,
     lineHeight: "1rem",
   },
+  disclosure: {
+    minBlockSize: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
+    marginBlockEnd: 0,
+    paddingInlineEnd: listRows.paddingInline,
+    justifyContent: "start",
+    borderRadius: controls.radius,
+  },
+  disclosureHeading: { margin: 0 },
   rowWithAction: {
     display: "grid",
     gridTemplateColumns: "minmax(0, 1fr) auto",
@@ -217,6 +231,115 @@ export const sidebarGroup = <Message>(
       props.content,
     ],
   );
+
+const disclosureElement = CustomElement.define({
+  tag: "orumai-sidebar-disclosure",
+  properties: {
+    contentId: Schema.String,
+    label: Schema.String,
+    open: Schema.Boolean,
+  },
+  events: { toggled: CollapsibleEvents.cases.Toggled },
+});
+
+const SidebarDisclosure = EffectHtml.component({
+  name: "OrumaiSidebarDisclosure",
+  props: Schema.Struct(disclosureElement.properties),
+  model: Schema.Void,
+  message: CollapsibleEvents,
+  events: CollapsibleEvents,
+}).make({
+  init: () => undefined,
+  update: {
+    Toggled: ($, event) => $.emit(event),
+    Settled: () => undefined,
+  },
+  view: (h) => {
+    const { contentId, label, open } = h.props;
+    return Collapsible(h, {
+      props: { open, keepMounted: true },
+      onEmit: { Toggled: (event) => event, Settled: () => undefined },
+      view: (parts) =>
+        parts
+          .root(
+            h.section.attrs({
+              "aria-label": label,
+              "data-slot": "sidebar-group",
+            }),
+          )
+          .children(
+            h.h2
+              .class(stylex.props(styles.disclosureHeading).className ?? "")
+              .children(
+                parts
+                  .trigger(
+                    h.button
+                      .attr("data-slot", "sidebar-group-header")
+                      .class(
+                        stylex.props(
+                          styles.groupHeader,
+                          styles.groupLabel,
+                          styles.sidebarButton,
+                          styles.rowHover,
+                          styles.disclosure,
+                          focusRingStyles.inset,
+                        ).className ?? "",
+                      ),
+                  )
+                  .children(
+                    label,
+                    effectOutlineIcon(
+                      h,
+                      [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
+                      12,
+                    ),
+                  ),
+              ),
+            parts
+              .panel(h.div)
+              ?.children(h.div.onMount(PlaceLayerContent({ id: contentId }))),
+          ),
+    });
+  },
+});
+
+export const registerSidebarDisclosure = () => {
+  if (customElements.get(disclosureElement.tag)) return;
+  BrowserHost.defineElement(disclosureElement.tag, SidebarDisclosure, {
+    props: { contentId: "", label: "", open: false },
+  }).pipe(Layer.launch, Effect.runFork);
+};
+
+export const sidebarDisclosure = <Message>(
+  {
+    id,
+    label,
+    open,
+    content,
+    onToggle,
+  }: {
+    id: string;
+    label: string;
+    open: boolean;
+    content: Html;
+    onToggle: (open: boolean) => Message;
+  },
+  h: HtmlBuilder<Message>,
+) => {
+  const element = disclosureElement.withMessage(h);
+  return h.div(
+    [h.Key(id)],
+    [
+      h.div([h.Hidden(true)], [h.div([h.Id(id)], [content])]),
+      element([
+        element.ContentId(id),
+        element.Label(label),
+        element.Open(open),
+        element.OnToggled(({ open }) => onToggle(open)),
+      ]),
+    ],
+  );
+};
 
 export const sidebarItemClassName = (current: boolean, asButton = false) =>
   stylex.props(

@@ -16,6 +16,7 @@ import {
   compareSearchResults,
   decodeWorkspaceSearchPage,
   searchApi,
+  searchIncludesMail,
   searchLimit,
   SearchFilters,
   type SearchResponse,
@@ -99,19 +100,7 @@ export const workspaceQuery = (
       });
     }
   }
-  if (
-    mailAvailable &&
-    (filters.type === "mail" ||
-      (filters.type === "all" &&
-        !filters.workspaceIds?.length &&
-        !filters.tagIds.length &&
-        !filters.workspaceTags?.length &&
-        !filters.workspaceProjects?.length &&
-        !filters.relatedTo &&
-        !filters.workspaceRelated &&
-        !filters.ready)) &&
-    filters.query.trim()
-  )
+  if (mailAvailable && searchIncludesMail(filters) && filters.query.trim())
     fallbacks.push({
       workspaceId: null,
       filters: {

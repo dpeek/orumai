@@ -53,15 +53,24 @@ export const WorkspaceFilters = {
   workspaceRelated: Schema.optionalKey(WorkspaceItemRef),
   ready: Schema.optionalKey(Schema.Boolean),
 };
-export const publicSearchTypes = [
-  "all",
+const filterTypes = [
   ...itemKinds.map((kind) => itemCatalog[kind].search),
   "mail",
 ] as const;
+export const publicSearchTypes = ["all", ...filterTypes] as const;
 export const SearchType = Schema.Literals([...publicSearchTypes, "items"]);
+export const SearchFilterType = Schema.Literals(filterTypes);
+export type SearchFilterType = typeof SearchFilterType.Type;
 export const SearchFilters = Schema.Struct({
   query: Schema.String.check(Schema.isMaxLength(searchQueryLimit)),
   type: SearchType,
+  types: Schema.optionalKey(
+    Schema.Array(SearchFilterType).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(filterTypes.length),
+      Schema.makeFilter((types) => new Set(types).size === types.length),
+    ),
+  ),
   tagIds: Schema.Array(ItemId),
   relatedTo: Schema.optionalKey(ItemId),
   ...WorkspaceFilters,
@@ -70,15 +79,47 @@ export const SearchFilters = Schema.Struct({
 export type SearchFilters = typeof SearchFilters.Type;
 
 // The local replica and the server fallback accept the same sources.
-export const searchKinds = (type: SearchFilters["type"]) =>
-  itemKinds.filter(
-    (kind) =>
-      type === "all" || type === "items" || itemCatalog[kind].search === type,
+export const selectedSearchTypes = ({
+  type,
+  types,
+}: Pick<SearchFilters, "type" | "types">): readonly SearchFilterType[] =>
+  types ?? (type === "all" || type === "items" ? [] : [type]);
+
+export const searchKinds = (
+  type: SearchFilters["type"],
+  selection?: SearchFilters["types"],
+) =>
+  itemKinds.filter((kind) =>
+    selection
+      ? selection.includes(itemCatalog[kind].search)
+      : type === "all" || type === "items" || itemCatalog[kind].search === type,
   );
+
+export const searchIncludesMail = ({
+  type,
+  types,
+  workspaceIds,
+  workspaceTags,
+  workspaceProjects,
+  workspaceRelated,
+  relatedTo,
+  tagIds,
+  ready,
+}: SearchFilters) =>
+  type !== "items" &&
+  (types ? types.includes("mail") : type === "all" || type === "mail") &&
+  (!workspaceIds?.length || type === "mail") &&
+  !workspaceTags?.length &&
+  !workspaceProjects?.length &&
+  !workspaceRelated &&
+  !relatedTo &&
+  !tagIds.length &&
+  !ready;
 
 export const requested = ({
   query,
   type,
+  types,
   tagIds,
   relatedTo,
   workspaceIds,
@@ -91,12 +132,13 @@ export const requested = ({
     query.trim() ||
     tagIds.length ||
     relatedTo ||
-    (workspaceIds !== undefined && type !== "mail") ||
+    (workspaceIds !== undefined && type !== "mail" && !types) ||
     workspaceTags?.length ||
     workspaceProjects?.length ||
     workspaceRelated ||
     ready ||
     type === "items" ||
+    types?.some((type) => type !== "mail") ||
     itemKinds.some(
       (kind) => itemCatalog[kind].browse && itemCatalog[kind].search === type,
     ),
@@ -215,6 +257,7 @@ export const compareSearchResults =
 
 export const workspaceSearchParams = (filters: SearchFilters, offset = 0) => {
   const params = new URLSearchParams({ q: filters.query, type: filters.type });
+  for (const type of filters.types ?? []) params.append("itemType", type);
   if (filters.sort) params.set("sort", filters.sort);
   if (filters.workspaceIds !== undefined)
     for (const id of filters.workspaceIds.length

@@ -5,7 +5,7 @@ import { Checkbox, CheckboxEvents } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { focusRingStyles } from "./focus-ring.ts";
-import { controls } from "./tokens.stylex.ts";
+import { controls, listRows } from "./tokens.stylex.ts";
 
 const Accent = Schema.Struct({
   background: Schema.String,
@@ -20,6 +20,7 @@ const checkboxElement = CustomElement.define({
     checked: Schema.Boolean,
     disabled: Schema.Boolean,
     accent: Schema.NullOr(Accent),
+    trailing: Schema.optionalKey(Schema.Boolean),
   },
   events: {
     toggled: Schema.TaggedStruct("Toggled", { checked: Schema.Boolean }),
@@ -30,6 +31,16 @@ const styles = stylex.create({
   host: { display: "contents" },
   row: { display: "flex", alignItems: "start" },
   accentRow: { alignItems: "center", flex: 1, minWidth: 0 },
+  trailingRow: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    gap: "0.5rem",
+    paddingInline: listRows.paddingInline,
+    borderRadius: controls.radius,
+    backgroundColor: {
+      "@media (hover: hover)": { ":hover": controls.hover },
+    },
+  },
   control: {
     display: "grid",
     placeItems: "center",
@@ -72,6 +83,14 @@ const styles = stylex.create({
     paddingBlock: "0.5rem",
     "@media (pointer: coarse)": { paddingBlock: "0.875rem" },
   },
+  trailingLabel: {
+    paddingInlineStart: 0,
+    fontWeight: 400,
+    minBlockSize: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
+    boxSizing: "border-box",
+    lineHeight: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
+    paddingBlock: 0,
+  },
   disabled: { opacity: 0.5, cursor: "default" },
 });
 
@@ -90,7 +109,8 @@ export const CheckboxComponent = EffectHtml.component({
   init: () => undefined,
   update: { Toggled: ($, event) => $.emit(event) },
   view: (h) => {
-    const { controlId, label, checked, disabled, accent, hideLabel } = h.props;
+    const { controlId, label, checked, disabled, accent, hideLabel, trailing } =
+      h.props;
     return Checkbox(h, {
       props: { checked, disabled },
       onEmit: { Toggled: (event) => event },
@@ -98,8 +118,11 @@ export const CheckboxComponent = EffectHtml.component({
         h.div
           .attr("data-slot", "checkbox-field")
           .class(
-            stylex.props(styles.row, accent && styles.accentRow).className ??
-              "",
+            stylex.props(
+              styles.row,
+              accent && styles.accentRow,
+              trailing && styles.trailingRow,
+            ).className ?? "",
           )
           .style(
             accent === null
@@ -153,11 +176,12 @@ export const CheckboxComponent = EffectHtml.component({
               h.label
                 .attr("for", controlId)
                 .attr("data-slot", "checkbox-label")
-                .attr("title", accent ? label : undefined)
+                .attr("title", accent || trailing ? label : undefined)
                 .class(
                   stylex.props(
                     styles.label,
-                    accent && styles.accentLabel,
+                    (accent || trailing) && styles.accentLabel,
+                    trailing && styles.trailingLabel,
                     disabled && styles.disabled,
                   ).className ?? "",
                 )
@@ -176,6 +200,7 @@ export const registerCheckbox = () => {
       checked: false,
       disabled: false,
       accent: null,
+      trailing: false,
     },
   }).pipe(Layer.launch, Effect.runFork);
 };
@@ -187,6 +212,7 @@ export const checkbox = <Message>(
     checked,
     disabled = false,
     accent,
+    trailing = false,
     onToggle,
   }: {
     id: string;
@@ -194,6 +220,7 @@ export const checkbox = <Message>(
     checked: boolean;
     disabled?: boolean;
     accent?: typeof Accent.Type;
+    trailing?: boolean;
     onToggle: (checked: boolean) => Message;
   },
   h: HtmlBuilder<Message>,
@@ -206,6 +233,7 @@ export const checkbox = <Message>(
     element.Checked(checked),
     element.Disabled(disabled),
     element.Accent(accent ?? null),
+    element.Trailing(trailing),
     element.OnToggled(({ checked }) => onToggle(checked)),
   ]);
 };

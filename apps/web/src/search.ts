@@ -1,12 +1,15 @@
 import {
   alert,
   button,
+  checkbox,
   collection,
   collectionLink,
   combobox,
   input,
   mailIconPaths,
   outlineIcon,
+  sidebarDisclosure,
+  sidebarClassNames,
   spinnerIcon,
   timestamp,
   visuallyHiddenStatus,
@@ -55,14 +58,18 @@ import {
   decodeWorkspaceSearchPage,
   rankSearchResults,
   requested,
+  compareSearchResults,
   searchApi,
+  searchIncludesMail,
   searchKinds,
   SearchFilters,
+  SearchFilterType,
   searchLimit,
   searchQueryLimit,
   SearchResponse,
   SearchType,
   SearchWorkspace,
+  selectedSearchTypes,
   workspaceSearchParams,
   ItemSearchResult,
   type SearchResult,
@@ -103,6 +110,21 @@ const TagCatalog = Schema.Array(Tag);
 const RequestId = Schema.NullOr(Schema.String);
 const WorkspacePicker = Schema.Literals(["tag", "project", "related"]);
 const WorkspaceChoices = Schema.Array(ItemSearchResult);
+const ChoiceFacet = Schema.Literals(["tag", "project"]);
+type ChoiceFacet = typeof ChoiceFacet.Type;
+const Facet = Schema.Struct({
+  open: Schema.Boolean,
+  query: Schema.String,
+  choices: Schema.NullOr(WorkspaceChoices),
+  request: RequestId,
+});
+type Facet = typeof Facet.Type;
+const emptyFacet: Facet = {
+  open: false,
+  query: "",
+  choices: null,
+  request: null,
+};
 
 export const MailReturn = Schema.Struct({
   accountId: Schema.String,
@@ -137,6 +159,8 @@ export const Model = Schema.Struct({
   tagsRequest: RequestId,
   tagPicker: Schema.Struct({ open: Schema.Boolean, query: Schema.String }),
   typePickerOpen: Schema.Boolean,
+  typesExpanded: Schema.Boolean,
+  facets: Schema.Struct({ tag: Facet, project: Facet }),
   workspaceCatalog: Schema.Array(SearchWorkspace),
   activeWorkspaceIds: Schema.NullOr(Schema.Array(SearchWorkspace.fields.id)),
   viewWorkspaceId: Schema.NullOr(SearchWorkspace.fields.id),
@@ -180,6 +204,8 @@ export const init = (
     tagsRequest: null,
     tagPicker,
     typePickerOpen: false,
+    typesExpanded: true,
+    facets: { tag: emptyFacet, project: emptyFacet },
     workspaceCatalog: [],
     activeWorkspaceIds: null,
     viewWorkspaceId: null,
@@ -231,8 +257,9 @@ export const openCollection = (
   };
   const safeFilters =
     type &&
-    filters.type !== type &&
-    !(type === "tasks" && filters.type === "projects")
+    (filters.types ||
+      (filters.type !== type &&
+        !(type === "tasks" && filters.type === "projects")))
       ? { ...base.filters, type }
       : filters;
   return update(
@@ -275,6 +302,17 @@ export const Message = defineMessageUnion({
   Typed: { query: Schema.String },
   ChangedTypePicker: { open: Schema.Boolean },
   SelectedType: { type: SearchType },
+  ChangedTypesSection: { open: Schema.Boolean },
+  ToggledSearchType: { type: SearchFilterType, checked: Schema.Boolean },
+  ChangedFacet: { facet: ChoiceFacet, open: Schema.Boolean },
+  QueriedFacet: { facet: ChoiceFacet, query: Schema.String },
+  RetriedFacet: { facet: ChoiceFacet },
+  ToggledFacetChoice: {
+    facet: ChoiceFacet,
+    value: Schema.String,
+    checked: Schema.Boolean,
+  },
+  ClearedFacet: { facet: ChoiceFacet },
   SelectedRelation: { id: Schema.NullOr(ItemId) },
   GotCollectionView: { message: CollectionView.Message },
   RetriedSearch: {},
@@ -304,7 +342,9 @@ type Message = typeof Message.Type;
 export const matchesRequest = (model: Model, request: string) =>
   request === model.request ||
   request === model.tagsRequest ||
-  request === model.choiceRequest;
+  request === model.choiceRequest ||
+  request === model.facets.tag.request ||
+  request === model.facets.project.request;
 
 const FocusSearchElement = Mount.define("FocusSearchElement", {
   messages: [Message.FocusUpdated],
@@ -421,9 +461,10 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
     filters: SearchFilters,
     fallbacks: Schema.optionalKey(Schema.Array(SearchFallback)),
     local: Schema.optionalKey(WorkspaceChoices),
+    fullLocal: Schema.optionalKey(Schema.Boolean),
   },
   messages: [Message.LoadedChoices, Message.SessionExpired],
-  execute: ({ request, accountId, filters, fallbacks, local }) =>
+  execute: ({ request, accountId, filters, fallbacks, local, fullLocal }) =>
     fallbacks
       ? loadSearchFallbacks(accountId, fallbacks, 0).pipe(
           Effect.match({
@@ -431,16 +472,20 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
             onSuccess: (response) =>
               Message.LoadedChoices({
                 request,
-                choices: mergeWorkspaceResults(
-                  {
-                    local: [{ workspaceId: "", rows: [...(local ?? [])] }],
-                    fallbacks: [...fallbacks],
-                    unavailable: false,
-                  },
-                  response,
-                  0,
-                  "title",
-                ).results.filter(Schema.is(ItemSearchResult)),
+                choices: fullLocal
+                  ? [...(local ?? []), ...response.results]
+                      .filter(Schema.is(ItemSearchResult))
+                      .sort(compareSearchResults("title"))
+                  : mergeWorkspaceResults(
+                      {
+                        local: [{ workspaceId: "", rows: [...(local ?? [])] }],
+                        fallbacks: [...fallbacks],
+                        unavailable: false,
+                      },
+                      response,
+                      0,
+                      "title",
+                    ).results.filter(Schema.is(ItemSearchResult)),
               }),
           }),
         )
@@ -496,8 +541,8 @@ const LoadTags = Command.define("LoadSearchTags", {
     ),
 });
 
-const supportsTags = (type: SearchFilters["type"]) =>
-  searchKinds(type).some((kind) => itemCatalog[kind].taggable);
+const supportsTags = ({ type, types }: Pick<SearchFilters, "type" | "types">) =>
+  searchKinds(type, types).some((kind) => itemCatalog[kind].taggable);
 
 // Older views identify personal items without a workspace id. Wait for the
 // corresponding source when restoring a workspace selection on a cold load.
@@ -515,10 +560,10 @@ export const initialActive = (model: Model) => {
 
 // Keep the control available to clear a filter in an older saved view.
 const showTags = ({ filters }: Model) =>
-  supportsTags(filters.type) || filters.tagIds.length > 0;
+  supportsTags(filters) || filters.tagIds.length > 0;
 
 const restoringTags = (model: Model) =>
-  supportsTags(model.filters.type) &&
+  supportsTags(model.filters) &&
   model.savedTagIds.length > 0 &&
   initialActive(model);
 
@@ -531,17 +576,12 @@ const localTags = (model: Model) =>
     : null;
 
 const remoteKinds = (model: Model): SearchResult["kind"][] => {
-  const { type, tagIds, relatedTo } = model.filters;
   const kinds: SearchResult["kind"][] =
     model.filters.workspaceIds === undefined &&
     (model.initialIndex || !initialActive(model))
       ? []
-      : searchKinds(type);
-  if (
-    model.mailAvailable &&
-    !relatedTo &&
-    (type === "mail" || (type === "all" && !tagIds.length))
-  )
+      : searchKinds(model.filters.type, model.filters.types);
+  if (model.mailAvailable && searchIncludesMail(model.filters))
     kinds.push("mail");
   return kinds;
 };
@@ -680,9 +720,14 @@ const loadResults = (model: Model, request: string) => {
             (initialIndex || !initialActive(model))
           ? "mail"
           : "all";
+  const { types, ...queryFiltersWithoutTypes } = queryFilters(model);
   return Load({
     request,
-    filters: { ...queryFilters(model), type },
+    filters: {
+      ...queryFiltersWithoutTypes,
+      type,
+      ...(types && type !== "mail" ? { types } : {}),
+    },
     accountId: model.accountId,
     offset: model.offset,
     ...(query ? { fallbacks: query.fallbacks } : {}),
@@ -788,6 +833,7 @@ const selectType = (
       ready,
       workspaceTags,
       tagIds,
+      types: _types,
       ...filters
     } = model.filters;
     return runSearch({
@@ -800,8 +846,10 @@ const selectType = (
               query,
               workspaceIds,
               type,
-              tagIds: supportsTags(type) ? tagIds : [],
-              ...(supportsTags(type) && workspaceTags ? { workspaceTags } : {}),
+              tagIds: supportsTags({ type }) ? tagIds : [],
+              ...(supportsTags({ type }) && workspaceTags
+                ? { workspaceTags }
+                : {}),
               ...(type === "all" || type === "tasks"
                 ? {
                     ...(workspaceProjects ? { workspaceProjects } : {}),
@@ -813,7 +861,7 @@ const selectType = (
       choiceRequest: null,
     });
   }
-  if (!supportsTags(type))
+  if (!supportsTags({ type }))
     return runSearch({
       ...model,
       filters:
@@ -837,57 +885,132 @@ const requestChoices = (
   model: Model,
   picker: typeof WorkspacePicker.Type,
   query: string,
+  facet?: ChoiceFacet,
 ) => {
+  const store = (choices: Facet["choices"], request: Facet["request"]) =>
+    facet
+      ? withFacet(model, facet, { open: true, query, choices, request })
+      : {
+          ...model,
+          choicePicker: picker,
+          choiceQuery: query,
+          choices,
+          choiceRequest: request,
+        };
+  const initialId = initialWorkspaceId(model);
+  const workspaceIds =
+    model.filters.workspaceIds ?? (facet && initialId ? [initialId] : []);
   const filters: SearchFilters = {
     type:
       picker === "tag" ? "tags" : picker === "project" ? "projects" : "items",
-    workspaceIds: model.filters.workspaceIds ?? [],
+    workspaceIds,
     query,
     tagIds: [],
     sort: "title",
   };
-  const local = queryFor(model, filters, false);
-  if (!local)
-    return {
-      model: {
-        ...model,
-        choicePicker: picker,
-        choiceQuery: query,
-        choiceRequest: null,
-        choices: [],
-      },
-    };
+  const local =
+    facet && model.filters.workspaceIds === undefined && !initialId
+      ? null
+      : queryFor(model, filters, false);
+  if (!local) return { model: store([], null) };
+  const rows = local.local.flatMap(({ rows }) => rows);
   if (!local.fallbacks.length)
     return {
-      model: {
-        ...model,
-        choicePicker: picker,
-        choiceQuery: query,
-        choiceRequest: null,
-        choices: mergeWorkspaceResults(local, null, 0, "title").results.filter(
-          Schema.is(ItemSearchResult),
-        ),
-      },
+      model: store(
+        facet
+          ? rows.sort(compareSearchResults("title"))
+          : mergeWorkspaceResults(local, null, 0, "title").results.filter(
+              Schema.is(ItemSearchResult),
+            ),
+        null,
+      ),
     };
   const request = crypto.randomUUID();
   return {
-    model: {
-      ...model,
-      choicePicker: picker,
-      choiceQuery: query,
-      choices: null,
-      choiceRequest: request,
-    },
+    model: store(
+      facet && query === model.facets[facet].query
+        ? model.facets[facet].choices
+        : null,
+      request,
+    ),
     commands: [
       LoadChoices({
         request,
         accountId: model.accountId,
         filters,
         fallbacks: local.fallbacks,
-        local: local.local.flatMap(({ rows }) => rows),
+        local: rows,
+        ...(facet ? { fullLocal: true } : {}),
       }),
     ],
   };
+};
+
+const withFacet = (model: Model, facet: ChoiceFacet, value: Facet): Model => ({
+  ...model,
+  facets: { ...model.facets, [facet]: value },
+});
+
+const refreshFacets = (model: Model) =>
+  Update.combine(
+    model,
+    ChoiceFacet.literals.map(
+      (facet) => (model: Model) =>
+        model.facets[facet].open
+          ? requestChoices(model, facet, model.facets[facet].query, facet)
+          : { model },
+    ),
+  );
+
+const facetRefs = (model: Model, facet: ChoiceFacet) => {
+  if (facet === "project") return model.filters.workspaceProjects ?? [];
+  const workspaceId = initialWorkspaceId(model);
+  return [
+    ...(model.filters.workspaceTags ?? []),
+    ...(workspaceId
+      ? model.filters.tagIds.map((id) => ({ workspaceId, id }))
+      : []),
+  ];
+};
+
+const setFacetFilter = (
+  model: Model,
+  facet: ChoiceFacet,
+  value?: string,
+  checked?: boolean,
+) => {
+  const filters = { ...model.filters };
+  const choice = model.facets[facet].choices?.find(
+    (row) => choiceKey(row) === value,
+  );
+  const previous = facetRefs(model, facet);
+  const selected = previous.some((row) => choiceKey(row) === value);
+  if (value && (selected === checked || (checked && !choice?.workspaceId)))
+    return { model };
+  const refs = !value
+    ? []
+    : checked && choice?.workspaceId
+      ? [...previous, { workspaceId: choice.workspaceId, id: choice.id }]
+      : previous.filter((ref) => choiceKey(ref) !== value);
+  if (facet === "tag") {
+    if (filters.workspaceIds === undefined) {
+      filters.tagIds = refs.map(({ id }) => id);
+    } else {
+      filters.tagIds = [];
+      if (refs.length) filters.workspaceTags = refs;
+      else delete filters.workspaceTags;
+    }
+  } else if (refs.length) {
+    filters.workspaceProjects = refs;
+    // A project belongs to a workspace. Keep a legacy personal search in
+    // that same workspace when it first adds a project filter.
+    filters.workspaceIds ??= [refs[0]!.workspaceId];
+  } else delete filters.workspaceProjects;
+  if (refs.length && filters.type === "mail") {
+    filters.type = "all";
+    filters.types = ["mail"];
+  }
+  return runSearch({ ...model, filters });
 };
 
 const pickChoice = (
@@ -933,7 +1056,7 @@ const refreshWorkspaceQuery = (
 ) => {
   if (!active) return { model: next };
   if (next.filters.workspaceIds === undefined)
-    return force ? update(next, Message.Opened()) : { model: next };
+    return force ? update(next, Message.Opened()) : refreshFacets(next);
   return Update.combine(next, [
     (model) => {
       const old = queryFor(previous)?.fallbacks;
@@ -946,8 +1069,14 @@ const refreshWorkspaceQuery = (
       model.choicePicker
         ? requestChoices(model, model.choicePicker, model.choiceQuery)
         : { model },
+    refreshFacets,
   ]);
 };
+
+const discardFacetResults = ({ facets }: Model): Model["facets"] => ({
+  tag: { ...facets.tag, choices: null, request: null },
+  project: { ...facets.project, choices: null, request: null },
+});
 
 const sameSelection = Schema.toEquivalence(Model.fields.activeWorkspaceIds);
 
@@ -971,6 +1100,7 @@ export const selectWorkspaces = (
     choicePicker: null,
     choiceRequest: null,
     choices: null,
+    facets: discardFacetResults(model),
   };
   return active ? update(next, Message.Opened()) : { model: next };
 };
@@ -1012,6 +1142,7 @@ export const receiveWorkspaceSources = (
         model.choices?.filter(
           (row) => !row.workspaceId || !changed.has(row.workspaceId),
         ) ?? null,
+      facets: changed.size ? discardFacetResults(model) : model.facets,
     },
     active,
     true,
@@ -1054,6 +1185,7 @@ export const receiveWorkspaceSync = (
       choiceRequest: null,
       choices:
         model.choices?.filter((row) => row.workspaceId !== workspaceId) ?? null,
+      facets: discardFacetResults(model),
     };
     return refreshWorkspaceQuery(model, clampOffset(pruned), active, true);
   }
@@ -1104,9 +1236,10 @@ export const update = (
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
     Opened: () =>
-      Update.combine(model, [
+      Update.combine<Model, Message>(model, [
         (next) => (next.offset ? requestResults(next) : runSearch(next)),
         restoreFilters,
+        refreshFacets,
       ]),
     Left: () => ({
       model: {
@@ -1118,6 +1251,7 @@ export const update = (
         choicePicker: null,
         typePickerOpen: false,
         tagPicker,
+        facets: { tag: emptyFacet, project: emptyFacet },
       },
     }),
     ChangedLayoutWidth: ({ wide }) => ({
@@ -1144,6 +1278,21 @@ export const update = (
     }),
     SelectedType: ({ type }) =>
       selectType({ ...model, typePickerOpen: false }, type),
+    ChangedTypesSection: ({ open }) => ({
+      model: { ...model, typesExpanded: open },
+    }),
+    ToggledSearchType: ({ type, checked }) => {
+      const selected = selectedSearchTypes(model.filters);
+      if (selected.includes(type) === checked) return { model };
+      const next = toggleFilter(selected, type);
+      const types = SearchFilterType.literals.filter((type) =>
+        next.includes(type),
+      );
+      const filters = { ...model.filters, type: "all" as const };
+      if (types.length) filters.types = types;
+      else delete filters.types;
+      return runSearch({ ...model, filters });
+    },
     SelectedRelation: ({ id }) => {
       const { relatedTo, ...filters } = model.filters;
       if (filters.type === "mail" || (relatedTo ?? null) === id)
@@ -1165,10 +1314,40 @@ export const update = (
         ? requestChoices(model, model.choicePicker, query)
         : { model },
     PickedChoice: ({ picker, value }) => pickChoice(model, picker, value),
-    LoadedChoices: ({ request, choices }) =>
-      request === model.choiceRequest
-        ? { model: { ...model, choices, choiceRequest: null } }
+    ChangedFacet: ({ facet, open }) =>
+      open
+        ? requestChoices(model, facet, model.facets[facet].query, facet)
+        : {
+            model: withFacet(model, facet, {
+              ...emptyFacet,
+              query: model.facets[facet].query,
+            }),
+          },
+    QueriedFacet: ({ facet, query }) =>
+      model.facets[facet].open
+        ? requestChoices(model, facet, query, facet)
         : { model },
+    RetriedFacet: ({ facet }) =>
+      requestChoices(model, facet, model.facets[facet].query, facet),
+    ToggledFacetChoice: ({ facet, value, checked }) =>
+      setFacetFilter(model, facet, value, checked),
+    ClearedFacet: ({ facet }) => setFacetFilter(model, facet),
+    LoadedChoices: ({ request, choices }) => {
+      const facet = ChoiceFacet.literals.find(
+        (facet) => model.facets[facet].request === request,
+      );
+      return facet
+        ? {
+            model: withFacet(model, facet, {
+              ...model.facets[facet],
+              request: null,
+              choices,
+            }),
+          }
+        : request === model.choiceRequest
+          ? { model: { ...model, choices, choiceRequest: null } }
+          : { model };
+    },
     GotCollectionView: ({ message }) => {
       const collectionView = CollectionView.update(
         model.collectionView,
@@ -1306,6 +1485,7 @@ export const definition = ({ filters, collectionView }: Model): SearchView => ({
   source: "search",
   query: {
     type: filters.type === "items" ? "all" : filters.type,
+    ...(filters.types ? { types: filters.types } : {}),
     query: filters.query,
     tagIds: filters.tagIds,
     ...(filters.relatedTo ? { relatedTo: filters.relatedTo } : {}),
@@ -1386,6 +1566,151 @@ const types = [
   })),
   { value: "mail", label: "Mail", choice: true },
 ] as const;
+
+export const filterSections = <ParentMessage>(
+  model: Model,
+  canReadMail: boolean,
+  surface: "sidebar" | "sheet",
+  toParent: (message: Message) => ParentMessage,
+  h: HtmlBuilder<ParentMessage>,
+) => {
+  const catalog = visibleWorkspaces(model);
+  const selected = selectedSearchTypes(model.filters);
+  const rows = <Value extends string>(
+    id: string,
+    options: readonly { value: Value; label: string }[],
+    checkedValues: readonly Value[],
+    toggle: (value: Value, checked: boolean) => Message,
+  ) =>
+    h.ul(
+      [h.Class(sidebarClassNames.list)],
+      options.map(({ value, label }) =>
+        h.li(
+          [h.Key(value)],
+          [
+            checkbox(
+              {
+                id: `${id}-${value}`,
+                label,
+                checked: checkedValues.includes(value),
+                trailing: true,
+                onToggle: (checked) => toParent(toggle(value, checked)),
+              },
+              h,
+            ),
+          ],
+        ),
+      ),
+    );
+
+  return [
+    sidebarDisclosure(
+      {
+        id: `search-${surface}-types`,
+        label: "Type",
+        open: model.typesExpanded,
+        onToggle: (open) => toParent(Message.ChangedTypesSection({ open })),
+        content: model.typesExpanded
+          ? rows(
+              `search-${surface}-type`,
+              types.flatMap(({ value, choice, label }) =>
+                value !== "all" &&
+                ((choice &&
+                  (value !== "mail" ||
+                    (canReadMail && !model.filters.workspaceIds?.length))) ||
+                  selected.includes(value))
+                  ? [{ value, label }]
+                  : [],
+              ),
+              selected,
+              (value, checked) =>
+                Message.ToggledSearchType({ type: value, checked }),
+            )
+          : h.empty,
+      },
+      h,
+    ),
+    ...ChoiceFacet.literals.map((facet) => {
+      const { open, query, choices, request } = model.facets[facet];
+      const label = facet === "tag" ? "Tags" : "Projects";
+      const id = `search-${surface}-${facet}`;
+      const options = (choices ?? []).map((row) => ({
+        value: choiceKey(row),
+        label:
+          catalog.length > 1
+            ? `${row.title} · ${workspaceLabel(row, catalog)}`
+            : row.title,
+      }));
+      const selected = facetRefs(model, facet).map(choiceKey);
+      const missingSelection = selected.some(
+        (value) => !options.some((option) => option.value === value),
+      );
+      return sidebarDisclosure(
+        {
+          id,
+          label,
+          open,
+          onToggle: (open) => toParent(Message.ChangedFacet({ facet, open })),
+          content: open
+            ? h.div(
+                [h.Class("search-facet")],
+                [
+                  input(
+                    [
+                      h.Class("search-facet-input"),
+                      h.Type("search"),
+                      h.AriaLabel(`Search ${label.toLowerCase()}`),
+                      h.Placeholder(`Search ${label.toLowerCase()}`),
+                      h.Maxlength(searchQueryLimit),
+                      h.Value(query),
+                      h.OnInput((query) =>
+                        toParent(Message.QueriedFacet({ facet, query })),
+                      ),
+                    ],
+                    h,
+                  ),
+                  rows(id, options, selected, (value, checked) =>
+                    Message.ToggledFacetChoice({ facet, value, checked }),
+                  ),
+                  request && !options.length
+                    ? h.p([h.Role("status")], ["Loading…"])
+                    : choices === null
+                      ? h.p(
+                          [h.Role("status")],
+                          [
+                            `Could not load ${label.toLowerCase()}.`,
+                            retryButton(
+                              toParent(Message.RetriedFacet({ facet })),
+                              h,
+                            ),
+                          ],
+                        )
+                      : !options.length
+                        ? h.p(
+                            [h.Role("status")],
+                            [`No matching ${label.toLowerCase()}.`],
+                          )
+                        : h.empty,
+                  !query && missingSelection
+                    ? button(
+                        {
+                          size: "sm",
+                          variant: "ghost",
+                          children: [`Clear ${label.toLowerCase()}`],
+                          onClick: toParent(Message.ClearedFacet({ facet })),
+                        },
+                        h,
+                      )
+                    : h.empty,
+                ],
+              )
+            : h.empty,
+        },
+        h,
+      );
+    }),
+  ];
+};
 
 const typeFilter = <ParentMessage>(
   model: Model,
@@ -1686,6 +2011,7 @@ const searchResults = <ParentMessage>(
     ({ id }) => model.workspaceSync[id]?.status === "syncing",
   );
   const remaining = remoteKinds(model);
+  const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
   const failure =
     stale.length && model.filters.type !== "mail"
       ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
@@ -1697,7 +2023,7 @@ const searchResults = <ParentMessage>(
   const status = restoringTags(model)
     ? "Loading tags…"
     : !requested(model.filters)
-      ? model.filters.type === "mail"
+      ? mailOnly
         ? "Enter a search term."
         : "Enter a search term, select tags, or choose a related item."
       : model.request && !hasMore
@@ -2009,22 +2335,26 @@ export const view = <ParentMessage>(
           layoutButton,
         ],
         viewControls: [
-          typeFilter(model, options.type, canReadMail, toParent, h),
+          ...(!savedViews.sidebar
+            ? [typeFilter(model, options.type, canReadMail, toParent, h)]
+            : []),
           ...(model.filters.workspaceIds !== undefined &&
           model.filters.type !== "mail"
             ? [
-                ...(showTags(model)
+                ...(!savedViews.sidebar && showTags(model)
                   ? [scopedChoiceFilter(model, catalog, "tag", toParent, h)]
                   : []),
-                ...(model.filters.type === "all" ||
-                model.filters.type === "tasks"
+                ...(!savedViews.sidebar &&
+                (model.filters.type === "all" || model.filters.type === "tasks")
                   ? [scopedChoiceFilter(model, catalog, "project", toParent, h)]
                   : []),
                 scopedChoiceFilter(model, catalog, "related", toParent, h),
               ]
             : initialActive(model)
               ? [
-                  ...(showTags(model) ? [tagsFilter(model, toParent, h)] : []),
+                  ...(!savedViews.sidebar && showTags(model)
+                    ? [tagsFilter(model, toParent, h)]
+                    : []),
                   ...(model.filters.type === "mail" ? [] : [relationFilter]),
                 ]
               : []),

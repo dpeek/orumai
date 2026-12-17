@@ -261,6 +261,38 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
       (row) => row.kind === "task" && row.workspaceId === extra.id,
     ),
   ).toBe(true);
+  const multiType: SearchFilters = {
+    ...base,
+    query: "",
+    type: "all",
+    types: ["projects", "tasks"],
+    sort: "title",
+  };
+  const mixed = await fetchPage(multiType);
+  expect(mixed.total).toBe(109);
+  expect(new Set(mixed.results.map(({ kind }) => kind))).toEqual(
+    new Set(["project", "task"]),
+  );
+  expect(mixed.results).toEqual(
+    searchWorkspaceIndexes(workspaces, data, multiType)?.results,
+  );
+  const multiFacet = {
+    ...multiType,
+    workspaceTags: workspaces.map(({ id }) => ({ workspaceId: id, id: tag })),
+    workspaceProjects: workspaces.map(({ id }) => ({
+      workspaceId: id,
+      id: project,
+    })),
+  };
+  expect((await fetchPage(multiFacet)).total).toBe(107);
+  const intersected = {
+    ...multiFacet,
+    workspaceProjects: [{ workspaceId: extra.id, id: project }],
+  };
+  expect(await fetchPage(intersected)).toMatchObject({
+    total: 53,
+    results: searchWorkspaceIndexes(workspaces, data, intersected)?.results,
+  });
   const ready = {
     ...base,
     ready: true,

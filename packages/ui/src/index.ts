@@ -117,7 +117,9 @@ export { combobox, registerCombobox } from "./combobox.ts";
 export { createNativeSelect, nativeSelect } from "./native-select.ts";
 export {
   navigationLinks,
+  registerSidebarDisclosure,
   sidebarClassNames,
+  sidebarDisclosure,
   sidebarGroup,
   sidebarLabel,
   sidebarItemClassName,

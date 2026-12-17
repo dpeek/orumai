@@ -37,6 +37,7 @@ import {
   registerCombobox,
   registerCommandMenu,
   registerPopover,
+  registerSidebarDisclosure,
   registerToastStack,
   sidebarGroup,
   spinner,
@@ -5401,7 +5402,18 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       canReadMail(model),
       model.page === "search"
         ? searchNavigation(
-            { ...viewProps(), cancel: Message.CanceledSearchViewChanges() },
+            {
+              ...viewProps(),
+              cancel: Message.CanceledSearchViewChanges(),
+              filterSections: (surface) =>
+                Search.filterSections(
+                  model.search,
+                  canReadMail(model),
+                  surface,
+                  toSearchMessage,
+                  h,
+                ),
+            },
             h,
           )
         : { controls: [savedViewsControl(viewProps(), h)] },
@@ -6508,6 +6520,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerComponentGallery();
   DropdownMenu.register();
   registerPopover();
+  registerSidebarDisclosure();
   registerToastStack();
   Tooltip.register();
   // Page history can restore this document and its JavaScript heap.

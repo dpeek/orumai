@@ -101,7 +101,11 @@ export const readableViewDefinition = (
     ? `${scoped} IN (${readableWorkspaces})`
     : `${scoped} = ${initial}`;
   return `coalesce(((json_extract(${definition}, '$.source') <> 'search'
-    OR json_extract(${definition}, '$.query.type') IN ('all', 'mail', ${types}))
+    OR (json_extract(${definition}, '$.query.type') IN ('all', 'mail', ${types})
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(${definition}, '$.query.types') selected
+        WHERE selected.value NOT IN ('mail', ${types})
+      )))
     AND ${reference(
       initial,
       `coalesce(

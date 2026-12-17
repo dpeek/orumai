@@ -100,6 +100,21 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
   ).toEqual(["Private record"]);
   expect(indexes[first.workspaceId]?.progress).toBe(7);
 
+  const mixed = workspaceQuery(
+    [],
+    sources,
+    indexes,
+    { ...filters, type: "all", types: ["files", "mail"] },
+    true,
+  );
+  expect(mixed.fallbacks).toMatchObject([
+    {
+      workspaceId: second.workspaceId,
+      filters: { type: "items", types: ["files", "mail"] },
+    },
+    { workspaceId: null, filters: { type: "mail" } },
+  ]);
+
   for (const scope of [
     { workspaceIds: [first.workspaceId, second.workspaceId] },
     { workspaceTags: [{ workspaceId: second.workspaceId, id }] },

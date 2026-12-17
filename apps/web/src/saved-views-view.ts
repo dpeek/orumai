@@ -39,7 +39,7 @@ import {
   type Model,
   type Surface,
 } from "./saved-views.ts";
-import { searchPath } from "./search-contract.ts";
+import { searchPath, selectedSearchTypes } from "./search-contract.ts";
 import {
   addSavedViewButton,
   savedViewActions,
@@ -220,9 +220,11 @@ export const searchNavigation = <ParentMessage>(
     workspaceSources,
     toParentMessage: send,
     cancel,
+    filterSections,
   }: ViewProps<ParentMessage> & {
     cancel: ParentMessage;
     workspaceSources: readonly ItemSource[];
+    filterSections: (surface: Surface) => readonly Html[];
   },
   h: HtmlBuilder<ParentMessage>,
 ) => {
@@ -238,6 +240,9 @@ export const searchNavigation = <ParentMessage>(
   );
   const editable = !active?.workspaceId || activeSource?.writable === true;
   const saved = views.filter((view) => view.definition.source === "search");
+  const selectedTypes =
+    definition.source === "search" ? selectedSearchTypes(definition.query) : [];
+  const mailOnly = selectedTypes.length === 1 && selectedTypes[0] === "mail";
   const rows = (surface: Surface, source?: ItemSource) =>
     savedViewRows(
       {
@@ -289,6 +294,7 @@ export const searchNavigation = <ParentMessage>(
         additionalContent: h.div(
           [h.Class("workspace-sidebar-groups")],
           [
+            ...filterSections(surface),
             sidebarGroup(
               {
                 label: "Personal views",
@@ -323,7 +329,7 @@ export const searchNavigation = <ParentMessage>(
                   {
                     label: `${name} views`,
                     action:
-                      writable && definition.query.type !== "mail"
+                      writable && !mailOnly
                         ? addSavedViewButton(
                             {
                               id: addViewId(surface, workspaceId),

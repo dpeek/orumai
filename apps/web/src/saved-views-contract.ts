@@ -87,6 +87,7 @@ export const SavedViewDefinition = Schema.Union([
     query: Schema.Struct({
       query: SearchFilters.fields.query,
       type: Schema.Literals(publicSearchTypes),
+      types: SearchFilters.fields.types,
       tagIds: SearchFilters.fields.tagIds,
       relatedTo: SearchFilters.fields.relatedTo,
       ...WorkspaceFilters,
@@ -94,6 +95,7 @@ export const SavedViewDefinition = Schema.Union([
       Schema.makeFilter(
         ({
           type,
+          types,
           tagIds,
           relatedTo,
           workspaceIds,
@@ -109,6 +111,7 @@ export const SavedViewDefinition = Schema.Union([
             ready,
           );
           if (workspaceIds === undefined && scopedFilters) return false;
+          if (types && type !== "all") return false;
           if (type === "mail")
             return (
               tagIds.length === 0 &&
@@ -158,6 +161,7 @@ export const workspaceViewReferences = (
   const {
     workspaceIds,
     type,
+    types,
     tagIds,
     relatedTo,
     workspaceTags = [],
@@ -168,6 +172,7 @@ export const workspaceViewReferences = (
     workspaceIds?.length !== 1 ||
     workspaceIds[0] !== workspaceId ||
     type === "mail" ||
+    types?.includes("mail") ||
     tagIds.length ||
     relatedTo
   )
@@ -185,6 +190,7 @@ export const scopeSearchView = (
   workspaceId: string,
 ): SearchView => {
   const { query } = definition;
+  const types = query.types?.filter((type) => type !== "mail");
   const tags = query.workspaceTags?.filter(
     (ref) => ref.workspaceId === workspaceId,
   );
@@ -197,6 +203,7 @@ export const scopeSearchView = (
     query: {
       query: query.query,
       type: query.type === "mail" ? "all" : query.type,
+      ...(types?.length ? { types } : {}),
       tagIds: [],
       workspaceIds: [workspaceId],
       ...(tags?.length ? { workspaceTags: tags } : {}),

@@ -23,6 +23,7 @@ import {
   requested,
   searchExcludeFilesParam,
   searchExcludeTasksParam,
+  searchIncludesMail,
   searchLinkKindParam,
   SearchFilters,
   searchLimit,
@@ -174,7 +175,7 @@ const search = async (
     source === null ? null : { id: source, linked: relatedTo !== undefined };
   const mixedItems = type === "all" || type === "items";
   const allowed = readableItemKinds(format);
-  const kinds = searchKinds(type).filter(
+  const kinds = searchKinds(type, filters.types).filter(
     (kind) =>
       allowed.includes(kind) &&
       (!linkFrom || kind !== "contact") &&
@@ -188,10 +189,7 @@ const search = async (
     kinds.length
       ? searchItems(db, account, kinds, words, tagIds, relation, sort, format)
       : [],
-    !relation &&
-    words.length &&
-    !tagIds.length &&
-    (type === "all" || type === "mail")
+    !relation && words.length && searchIncludesMail(filters)
       ? searchMail(db, account, words, sort === "title" ? sort : "recent")
       : [],
   ]);
@@ -242,17 +240,11 @@ const aggregateSearch = async (
   const visible = readableItemReference(options.format, true);
   const searchMailAllowed =
     !workspaceIds.length &&
-    !workspaceRelated &&
-    !relatedTo &&
     !options.linkFrom &&
-    !ready &&
-    !workspaceTags.length &&
-    !workspaceProjects.length &&
-    !tagIds.length &&
     words.length > 0 &&
-    (type === "all" || type === "mail");
+    searchIncludesMail(filters);
   const kinds = requested(filters)
-    ? searchKinds(type).filter(
+    ? searchKinds(type, filters.types).filter(
         (kind) =>
           allowed.includes(kind) &&
           (!options.linkKind || options.linkKind === kind) &&
@@ -515,9 +507,11 @@ export const searchResponse = async (
     const workspaceRelated = refs("workspaceRelated");
     const offset = params.get("offset") ?? "0";
     const ready = params.get("ready");
+    const types = params.getAll("itemType");
     const filters = {
       query: params.get("q") ?? "",
       type: params.get("type") ?? "all",
+      ...(types.length ? { types } : {}),
       tagIds: params.getAll("tag"),
       sort: params.get("sort") ?? "recent",
       ...(related.length ? { relatedTo: related[0]! } : {}),
@@ -551,6 +545,13 @@ export const searchResponse = async (
       !Schema.is(SearchFilters)(filters) ||
       (!["all", "items", "mail"].includes(filters.type) &&
         !allowed.some((kind) => itemCatalog[kind].search === filters.type)) ||
+      (filters.types &&
+        ((filters.type !== "all" && filters.type !== "items") ||
+          filters.types.some(
+            (type) =>
+              type !== "mail" &&
+              !allowed.some((kind) => itemCatalog[kind].search === type),
+          ))) ||
       !/^\d+$/u.test(offset) ||
       !Number.isSafeInteger(Number(offset) + searchLimit) ||
       (ready !== null && ready !== "1") ||
@@ -575,7 +576,9 @@ export const searchResponse = async (
           !allowed.includes(linkKind))) ||
       (related.length && (linkFrom !== null || filters.type === "mail")) ||
       (linkFrom !== null &&
-        (filters.type !== "items" || !Schema.is(ItemId)(linkFrom)))
+        (filters.type !== "items" ||
+          filters.types ||
+          !Schema.is(ItemId)(linkFrom)))
     )
       return reply({ error: "Invalid search filters" }, 400);
     const options = {
