@@ -1,10 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { once } from "node:events";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi } from "vitest";
+import { itWithUnixSocket } from "./unix-socket.ts";
 import {
   type LiveOptions,
   liveRunning,
@@ -52,23 +51,6 @@ it("refuses unsafe origins, recipients, ids and expired requests before opening 
 });
 
 const hostname = "oru-synthetic-example.trycloudflare.com";
-
-async function canBindUnixSocket() {
-  using temp = mkdtempDisposableSync(join(tmpdir(), "oru-live-"));
-  const server = createServer();
-  try {
-    server.listen(join(temp.path, "probe.sock"));
-    await once(server, "listening");
-  } catch (error) {
-    // The task-runner sandbox denies Unix socket binds on macOS.
-    if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
-    throw error;
-  }
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return true;
-}
-
-const itWithUnixSocket = it.skipIf(!(await canBindUnixSocket()));
 
 async function fixture(
   verify: (opts: LiveOptions, stopOrigin: () => void) => Promise<void>,

@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { previewFor, runTarget } from "./run-preview.ts";
 import { expect, it } from "@effect/vitest";
+import { itWithUnixSocket } from "../../packages/devtools/test/unix-socket.ts";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -366,7 +367,7 @@ it("rejects unknown refs, revision expressions and non-commit objects before run
   expect(existsSync(join(repo, "built"))).toBe(false);
 });
 
-it("serves the agent's live edits then the published revision at one URL after checkout removal", async () => {
+itWithUnixSocket("serves the agent's live edits then the published revision at one URL after checkout removal", async () => {
   await using f = await fixture();
   const source = join(f.root, "one");
   await repository(source);
@@ -503,7 +504,7 @@ it("serves the agent's live edits then the published revision at one URL after c
   }
 }, 15000);
 
-it("falls back to the last checkpoint on disconnect and saves tracked edits on shutdown", async () => {
+itWithUnixSocket("falls back to the last checkpoint on disconnect and saves tracked edits on shutdown", async () => {
   await using f = await fixture();
   const repo = join(f.root, "one");
   await repository(repo);
@@ -560,7 +561,7 @@ it("falls back to the last checkpoint on disconnect and saves tracked edits on s
   }
 }, 15000);
 
-it("drains large live assets even when the upstream closes after the last byte", async () => {
+itWithUnixSocket("drains large live assets even when the upstream closes after the last byte", async () => {
   await using f = await fixture();
   const source = join(f.root, "one");
   await repository(source);
