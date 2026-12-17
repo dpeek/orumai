@@ -33,7 +33,11 @@ import {
 import { type Task, taskPriorities, taskStatuses } from "./tasks-contract.ts";
 import { creationFieldsLocked, Message, type Model } from "./tasks.ts";
 
-export type ViewInputs = { owner: SelfProfile | null; ownerEmail: string };
+export type ViewInputs = {
+  owner: SelfProfile | null;
+  ownerEmail: string;
+  sharedDestination?: boolean;
+};
 export type TaskRowValue = { label: string; icon: readonly string[] };
 
 const statusDisplay = {
@@ -143,7 +147,11 @@ export const taskProperty = (
   inputs: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
-  const id = pickerId({ id: task.id, field, surface });
+  const key = pickerId({ id: task.id, field, surface });
+  const id =
+    surface === "row" && model.source?.initial === false
+      ? `${key}-${model.source.workspaceId}`
+      : key;
   if (field !== "tagIds" && field !== "dueOn") {
     const value = task[field] ?? "";
     const choices = dropdownOptions(field, model.projects.projects, inputs);
@@ -178,14 +186,21 @@ export const taskProperty = (
           },
         ],
         groups: [{ id: field, radio: true }],
-        items: choices.map(({ value: action, ...option }) => ({
-          ...option,
-          action,
-          group: field,
-          selection: "radio",
-          checked: action === value,
-          closeOnClick: true,
-        })),
+        items: choices
+          .filter(
+            ({ value }) =>
+              field !== "assignee" ||
+              (model.source?.initial !== false && !inputs.sharedDestination) ||
+              value !== "oru",
+          )
+          .map(({ value: action, ...option }) => ({
+            ...option,
+            action,
+            group: field,
+            selection: "radio",
+            checked: action === value,
+            closeOnClick: true,
+          })),
         onPick: (value) =>
           Message.PickedPropertyOption({
             target: { id: task.id, field, surface },
@@ -197,7 +212,7 @@ export const taskProperty = (
   }
   const target = { id: task.id, field, surface };
   const picker =
-    model.picker && pickerId(model.picker) === id ? model.picker : null;
+    model.picker && pickerId(model.picker) === key ? model.picker : null;
   if (field === "tagIds")
     return tagCombobox(
       {

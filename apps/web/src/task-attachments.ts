@@ -5,11 +5,7 @@ import {
 } from "./creation-destination.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { readSessionChange } from "./browser-session-change.ts";
-import {
-  ItemSource,
-  itemCursor,
-  itemsAccessHeader,
-} from "./item-sync-contract.ts";
+import { editorHeaders, ItemSource } from "./item-sync-contract.ts";
 import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { tasksAccountHeader } from "./tasks-contract.ts";
 import { Effect, Schema } from "effect";
@@ -136,7 +132,7 @@ export const Run = Command.define("UploadTaskImage", {
         signal,
         headers: {
           ...(accountId ? { [tasksAccountHeader]: accountId } : {}),
-          ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+          ...editorHeaders(source),
           [fileNameHeader]: encodeURIComponent(name),
           [taskAttachmentIdHeader]: id,
           [taskInlineImageHeader]: "1",

@@ -25,6 +25,12 @@ export const workspaceItemApi = <W extends string, I extends string>(
   workspaceId: W,
   id: I,
 ) => `/api/workspace-items/${workspaceId}/${id}` as const;
+export const workspaceRelationApi = (
+  workspaceId: string,
+  id: string,
+  kind: "dependency" | "related" | "tag",
+  targetId: string,
+) => `${workspaceItemApi(workspaceId, id)}/${kind}/${workspaceId}/${targetId}`;
 export const workspaceFileContentApi = <W extends string, I extends string>(
   workspaceId: W,
   id: I,

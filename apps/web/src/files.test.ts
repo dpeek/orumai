@@ -50,6 +50,97 @@ const open = () =>
     [original],
   ).model;
 
+it("loads and saves an embedded document without changing the Files collection", () => {
+  const collection = {
+    category: "image" as const,
+    relatedTo: crypto.randomUUID(),
+    collectionView: { ...CollectionView.initial, grouped: true },
+  };
+  const current = replica(
+    {
+      ...Files.initial,
+      session: { id: crypto.randomUUID(), accountId },
+      ...collection,
+    },
+    1,
+    [original],
+  ).model;
+  const opened = Files.update(
+    current,
+    Message.OpenedDetail({ id: original.id }),
+  ).model;
+  expect(opened).toMatchObject(collection);
+  expect(opened.request?.operation).toMatchObject({
+    _tag: "ReadDocument",
+    id: original.id,
+  });
+  const loaded = Files.update(
+    opened,
+    Message.LookedUpDocument({
+      request: opened.request!.id,
+      markdown: "Initial",
+    }),
+  ).model;
+  const edited = Files.update(
+    loaded,
+    Message.EditedDocument({
+      id: original.id,
+      field: "markdown",
+      value: "Edits",
+    }),
+  ).model;
+  const left = Files.update(edited, Message.LeftDetail());
+  expect(left.model).toMatchObject({ ...collection, selectedId: null });
+  expect(left.model.request?.operation).toMatchObject({
+    _tag: "SaveDocument",
+    id: original.id,
+    input: { revision: original.revision, markdown: "Edits" },
+  });
+  expect(left).not.toHaveProperty("outMessage");
+  const latest = { file: updated, markdown: "Remote" };
+  const conflict = Files.update(
+    left.model,
+    Message.DocumentSaved({
+      request: left.model.request!.id,
+      document: latest,
+      conflict: true,
+    }),
+  ).model;
+  const reopened = Files.update(
+    conflict,
+    Message.OpenedDetail({ id: original.id }),
+  ).model;
+  expect(reopened.documents[original.id]).toMatchObject({
+    markdown: "Edits",
+    latest,
+  });
+  expect(Files.hasUnsavedSelectedFile(reopened)).toBe(true);
+  expect(reopened.request).toBeNull();
+});
+
+it("ignores late reads after switching embedded document editors", () => {
+  const other = { ...original, id: crypto.randomUUID(), name: "Other" };
+  const first = replica(open(), 2, [original, other]).model;
+  const next = Files.update(
+    first,
+    Message.OpenedDetail({ id: other.id }),
+  ).model;
+  expect(next.request?.operation).toMatchObject({
+    _tag: "ReadDocument",
+    id: other.id,
+  });
+  const late = Files.update(
+    next,
+    Message.DocumentLoaded({
+      request: first.request!.id,
+      document: { file: original, markdown: "Late" },
+    }),
+  ).model;
+  expect(late.documents).toEqual({});
+  expect(late.request).toEqual(next.request);
+  expect(late.selectedId).toBe(other.id);
+});
+
 it("keeps a file deletion open while it is pending or failed and navigates after closing", () => {
   const file = { ...original, authored: false };
   const selected = replica(
@@ -460,4 +551,53 @@ it("uses a confirmed snapshot that arrived before the write response", () => {
   );
   expect(saved.model.index?.files).toEqual([newer]);
   expect(saved.model.index?.version).toBe(4);
+});
+
+it("scopes native file categories and keeps duplicate IDs and tags in their workspace", () => {
+  const model = { ...open(), category: "document" as const };
+  const mine = {
+    id: crypto.randomUUID(),
+    name: "Mine",
+    initial: true,
+    index: model.index,
+  };
+  const tag = { id: crypto.randomUUID(), name: "Shared tag" };
+  const shared = {
+    ...original,
+    name: "Team doc",
+    createdAt: 2,
+    tagIds: [tag.id],
+  };
+  const image = {
+    ...original,
+    id: crypto.randomUUID(),
+    authored: false,
+    name: "Example.png",
+    mediaType: "image/png",
+  };
+  const team = {
+    id: crypto.randomUUID(),
+    name: "Team",
+    initial: false,
+    index: { files: [shared, image], tags: [tag], version: 1 },
+  };
+  const rows = Files.categoryRows(model, [mine, team]);
+  expect(rows.map((row) => [row.name, row.workspaceName])).toEqual([
+    ["Team doc", "Team"],
+    ["Fixture", "Mine"],
+  ]);
+  expect(rows[0]?.workspaceId).toBe(team.id);
+  expect(rows[0]?.workspaceTags?.get(tag.id)).toBe(tag.name);
+  expect(rows[1]?.workspaceId).toBeUndefined();
+  expect(
+    Files.categoryRows({ ...model, category: "image" }, [team]).map((row) => [
+      row.name,
+      row.workspaceName,
+    ]),
+  ).toEqual([["Example.png", undefined]]);
+  expect(Files.categoryRows({ ...model, tagFilter: tag.id }, [team])).toEqual(
+    [],
+  );
+  expect(Files.categoryRows(model, [])).toEqual([]);
+  expect(Files.selectedFile(model)).toStrictEqual(original);
 });

@@ -9,10 +9,16 @@ import {
   DependencySide as Side,
 } from "./item-relationships.ts";
 import { refreshItems } from "./item-replica.ts";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
+import {
+  ItemSource,
+  itemCursor,
+  itemsAccessHeader,
+  itemsAccountHeader,
+} from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
 import {
+  workspaceRelationApi,
   compareTitles,
   searchLimit,
   searchWords,
@@ -31,13 +37,19 @@ const change = {
 export const Model = Schema.Struct({
   ...scope,
   accountId: Schema.String,
+  source: Schema.optionalKey(ItemSource),
   dialog: Dialog.Model,
   query: Schema.String,
   write: Schema.NullOr(Schema.Struct(change)),
   error: Schema.NullOr(Schema.String),
 });
 export type Model = typeof Model.Type;
-export const init = (accountId: string, id: string): Model => ({
+export const init = (
+  accountId: string,
+  id: string,
+  source?: ItemSource,
+): Model => ({
+  ...(source ? { source } : {}),
   accountId,
   id,
   side: "dependsOn",
@@ -128,18 +140,35 @@ const Refresh = Command.define("RefreshTaskDependencies", {
 });
 
 const Save = Command.define("SaveTaskDependency", {
-  args: { accountId: Schema.String, id: ItemId, ...change },
+  args: {
+    accountId: Schema.String,
+    source: Schema.optionalKey(ItemSource),
+    id: ItemId,
+    ...change,
+  },
   messages: [Message.Saved, Message.SessionExpired],
-  execute: ({ accountId, id, otherId, side, adding, request }) => {
+  execute: ({ accountId, source, id, otherId, side, adding, request }) => {
     const { sourceId, targetId } = dependencyEdge(id, otherId, side);
     const failed = adding
       ? "Could not add the dependency. Try again."
       : "Could not remove the dependency. Try again.";
     return Effect.tryPromise(async (signal) => {
-      const response = await fetch(itemDependencyApi(sourceId, targetId), {
+      const path = source
+        ? workspaceRelationApi(
+            source.workspaceId,
+            sourceId,
+            "dependency",
+            targetId,
+          )
+        : itemDependencyApi(sourceId, targetId);
+      const response = await fetch(path, {
         method: adding ? "PUT" : "DELETE",
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        headers: { [itemsAccountHeader]: accountId, "x-effect-auth-csrf": "1" },
+        headers: {
+          [itemsAccountHeader]: accountId,
+          ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+          "x-effect-auth-csrf": "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
@@ -192,7 +221,14 @@ const save = (
   const write = { side, otherId, adding, request: crypto.randomUUID() };
   return {
     model: { ...model, write, error: null },
-    commands: [Save({ id: model.id, accountId: model.accountId, ...write })],
+    commands: [
+      Save({
+        id: model.id,
+        accountId: model.accountId,
+        ...(model.source ? { source: model.source } : {}),
+        ...write,
+      }),
+    ],
   };
 };
 

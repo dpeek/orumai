@@ -8,7 +8,14 @@ import {
   itemRelationApi,
   itemRelationsApi,
 } from "./item-relations-contract.ts";
-import { ItemIndex, itemsAccountHeader } from "./item-sync-contract.ts";
+import { workspaceRelationApi } from "./search-contract.ts";
+import {
+  ItemSource,
+  ItemIndex,
+  itemsAccountHeader,
+  itemsAccessHeader,
+  itemCursor,
+} from "./item-sync-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import {
   ItemQuerySessionExpired,
@@ -16,7 +23,11 @@ import {
   relatedItems,
 } from "./item-query.ts";
 
-const item = { accountId: Schema.String, id: ItemId };
+const item = {
+  accountId: Schema.String,
+  id: ItemId,
+  source: Schema.optionalKey(ItemSource),
+};
 const request = { request: Schema.String };
 const Kind = Schema.NullOr(ItemSummary.fields.kind);
 const scope = { kind: Schema.optionalKey(ItemSummary.fields.kind) };
@@ -36,7 +47,12 @@ export const Model = Schema.Struct({
   writeError: Schema.NullOr(Schema.String),
 });
 export type Model = typeof Model.Type;
-export const init = (accountId: string, id: string): Model => ({
+export const init = (
+  accountId: string,
+  id: string,
+  source?: ItemSource,
+): Model => ({
+  ...(source ? { source } : {}),
   accountId,
   id,
   items: null,
@@ -147,12 +163,19 @@ const Save = Command.define("SaveItemRelation", {
     kind: Kind,
   },
   messages: [Message.Saved, Message.SessionExpired],
-  execute: ({ id, accountId, target, linked, request, kind }) =>
+  execute: ({ id, accountId, source, target, linked, request, kind }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(itemRelationApi(id, target), {
+      const path = source
+        ? workspaceRelationApi(source.workspaceId, id, "related", target)
+        : itemRelationApi(id, target);
+      const response = await fetch(path, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         method: linked ? "PUT" : "DELETE",
-        headers: { [itemsAccountHeader]: accountId, "x-effect-auth-csrf": "1" },
+        headers: {
+          [itemsAccountHeader]: accountId,
+          ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+          "x-effect-auth-csrf": "1",
+        },
       });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
@@ -210,6 +233,7 @@ export const receiveItemIndex = (model: Model, index: ItemIndex): Model => ({
 });
 
 const refresh = (model: Model): Update.Return<Model, Message> => {
+  if (model.source) return { model };
   const load = crypto.randomUUID();
   return {
     model: {
@@ -250,6 +274,7 @@ const save = (
       Save({
         id: model.id,
         accountId: model.accountId,
+        ...(model.source ? { source: model.source } : {}),
         target,
         linked,
         kind,

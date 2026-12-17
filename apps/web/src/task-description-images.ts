@@ -5,11 +5,7 @@ import {
   readSessionChange,
   sessionChangeKey,
 } from "./browser-session-change.ts";
-import {
-  ItemSource,
-  itemCursor,
-  itemsAccessHeader,
-} from "./item-sync-contract.ts";
+import { editorHeaders, ItemSource } from "./item-sync-contract.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { detectFilePreviewType } from "./file-preview-type.ts";
 import { ImageMediaType, imageUploadLimit } from "./image-upload.ts";
@@ -34,7 +30,7 @@ const requestImage = async (
       redirect: "error",
       headers: {
         [tasksAccountHeader]: accountId,
-        ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+        ...editorHeaders(source),
       },
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     });

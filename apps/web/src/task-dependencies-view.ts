@@ -30,6 +30,7 @@ import { blockedTaskIds } from "./tasks-filters.ts";
 import { type Task, taskPath } from "./tasks-contract.ts";
 
 type Inputs = {
+  href?: (id: string) => string;
   tasks: readonly Task[];
   edges: readonly ItemEdge[] | null;
   failed: boolean;
@@ -119,7 +120,7 @@ const pickerDialog = (
 
 const section = (
   model: Model,
-  { tasks, edges }: Inputs,
+  { tasks, edges, href }: Inputs,
   side: Side,
   h: HtmlBuilder<Message>,
 ) => {
@@ -177,7 +178,7 @@ const section = (
                     ? " · Has unfinished prerequisites"
                     : "";
               return {
-                href: taskPath(task.id),
+                href: href ? href(task.id) : taskPath(task.id),
                 title: task.title,
                 media: outlineIcon(h, status.iconPaths),
                 description: h.span([], [status.label + detail]),

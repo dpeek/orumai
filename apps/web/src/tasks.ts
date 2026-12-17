@@ -7,8 +7,7 @@ import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import {
   ItemSource,
-  itemCursor,
-  itemsAccessHeader,
+  editorHeaders,
   sameItemSource,
 } from "./item-sync-contract.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
@@ -72,6 +71,7 @@ import {
 } from "./tasks-contract.ts";
 import {
   emptyFilters,
+  filtersForWorkspace,
   Filters,
   taskPredicate,
   DependencyState,
@@ -189,13 +189,38 @@ export const Model = Schema.Struct({
   ),
 });
 export type Model = typeof Model.Type;
+const hasDraftChanges = (edit: Edits.Draft) =>
+  edit.flight !== null ||
+  Edits.changed(edit.pending) ||
+  Object.keys(edit.text).length > 0;
+
+export const hasUnsavedSelectedTask = (model: Model) => {
+  if (!model.selectedId) return false;
+  const draft = model.edits[model.selectedId];
+  return (
+    Boolean(draft && hasDraftChanges(draft)) ||
+    (model.attachments.taskId === model.selectedId &&
+      model.attachments.pending.length > 0)
+  );
+};
+
+export const hasUnsavedProject = (model: Model) => {
+  const form = model.projects.form;
+  if (!form) return false;
+  const project = Projects.find(model.projects, form.id);
+  return (
+    form.fields.name !== (project?.name ?? "") ||
+    form.fields.description !== (project?.description ?? "") ||
+    form.fields.repositoryUrl !== (project?.repositoryUrl ?? "") ||
+    form.fields.baseBranch !== (project?.baseBranch ?? "main")
+  );
+};
+
 export const hasUnsavedChanges = (model: Model) => {
   const { creation, edits, attachments, savedViews } = model;
   const view = selectedView(model);
   const rename = savedViews.rename;
   const draft = creation?.draft;
-  const projectForm = model.projects.form;
-  const project = Projects.find(model.projects, projectForm?.id ?? null);
   return (
     (creation !== null &&
       draft !== undefined &&
@@ -208,20 +233,12 @@ export const hasUnsavedChanges = (model: Model) => {
         draft.projectId !== creation.initialProjectId ||
         draft.tagIds.length > 0 ||
         creation.validatingScreenshots > 0)) ||
-    Object.values(edits).some(
-      (edit) =>
-        edit.flight !== null ||
-        Edits.changed(edit.pending) ||
-        Object.keys(edit.text).length > 0,
-    ) ||
+    Object.values(edits).some(hasDraftChanges) ||
     attachments.pending.length > 0 ||
     (view !== undefined && Views.changed(view, model)) ||
     (rename !== null &&
       rename.name !== Views.find(savedViews, rename.id)?.name) ||
-    (projectForm !== null &&
-      (projectForm.fields.name !== (project?.name ?? "") ||
-        projectForm.fields.repositoryUrl !== (project?.repositoryUrl ?? "") ||
-        projectForm.fields.baseBranch !== (project?.baseBranch ?? "main")))
+    hasUnsavedProject(model)
   );
 };
 export const initial: Model = {
@@ -277,6 +294,8 @@ export const bindSource = (
 
 export const Message = defineMessageUnion({
   Opened: { ...TaskRoute.fields, refresh: Schema.Boolean },
+  OpenedDetail: { id: ItemId },
+  LeftDetail: {},
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
   GotFolderSheetMessage: { message: Dialog.Message },
@@ -304,13 +323,17 @@ export const Message = defineMessageUnion({
   ToggledStatusFilter: { value: TaskStatus },
   ToggledPriorityFilter: { value: TaskPriority },
   ToggledAssigneeFilter: { value: TaskAssignee },
-  ToggledTagFilter: { value: ItemId },
+  ToggledTagFilter: {
+    value: ItemId,
+    workspaceId: Schema.optionalKey(ItemSource.fields.workspaceId),
+  },
   UpdatedRelationMembers: {
     members: Schema.NullOr(RelationMembers),
     edges: Schema.NullOr(Schema.Array(ItemEdge)),
   },
   SelectedRelation: {
     id: Schema.NullOr(ItemId),
+    workspaceId: Schema.optionalKey(ItemSource.fields.workspaceId),
     relationType: Schema.optionalKey(TaskRelation),
   },
   SelectedDependencyState: { value: Schema.NullOr(DependencyState) },
@@ -532,12 +555,13 @@ const RecoverViewFilterFocus = Command.define("RecoverTaskViewFilterFocus", {
   ),
 });
 
-const FocusList = Command.define("FocusTaskList", {
-  args: { id: ItemId },
+export const FocusList = Command.define("FocusTaskList", {
+  args: { id: ItemId, workspaceId: Schema.optionalKey(Schema.String) },
   messages: [Message.FocusUpdated],
-  execute: ({ id }) => {
+  execute: ({ id, workspaceId }) => {
+    const key = workspaceId ? `${workspaceId}/${id}` : id;
     const list = ".tasks-workspace:not([data-panel]) .task-list";
-    return focus(`${list} [data-task-id="${id}"]`, {
+    return focus(`${list} [data-task-id="${key}"]`, {
       preventScroll: true,
     }).pipe(
       Effect.catch(() => focus(list, { preventScroll: true })),
@@ -548,7 +572,7 @@ const FocusList = Command.define("FocusTaskList", {
 });
 
 const RecoverTaskRowFocus = Command.define("RecoverTaskRowFocus", {
-  args: { rowId: Schema.NullOr(ItemId) },
+  args: { rowId: Schema.NullOr(Schema.String) },
   messages: [Message.FocusUpdated],
   execute: ({ rowId }) =>
     Render.afterCommit.pipe(
@@ -663,7 +687,7 @@ const Request = Command.define("RequestTasks", {
           cache: "no-store",
           headers: {
             [tasksAccountHeader]: accountId,
-            ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+            ...editorHeaders(source),
             "content-type": "application/json",
             ...(operation._tag === "Create"
               ? creationHeaders(operation.destination)
@@ -768,10 +792,9 @@ export const selectedTask = (model: Model) =>
   model.index?.tasks.find((task) => task.id === model.selectedId) ?? null;
 
 const priorityRank = { "": 0, low: 1, medium: 2, high: 3, urgent: 4 };
-export const visibleTasks = ({
+export const matchingTasks = ({
   index,
   filters,
-  sort,
   projectId,
   relationMembers,
   dependencyEdges,
@@ -783,31 +806,37 @@ export const visibleTasks = ({
     relationMembers,
     dependencyEdges,
   );
-  return tasks
-    .filter(
-      (task) =>
-        (!projectId ||
-          (task.projectId === projectId &&
-            activeTaskStatuses.some((status) => status === task.status))) &&
-        matches(task),
-    )
-    .sort((left, right) => {
-      if (sort === "priority") {
-        const order =
-          priorityRank[right.priority ?? ""] -
-          priorityRank[left.priority ?? ""];
-        if (order) return order;
-      }
-      if (sort === "due") {
-        const order = (left.dueOn ?? "9999-99-99").localeCompare(
-          right.dueOn ?? "9999-99-99",
-        );
-        if (order) return order;
-      }
-      return (
-        right.updatedAt - left.updatedAt || right.id.localeCompare(left.id)
-      );
-    });
+  return tasks.filter(
+    (task) =>
+      (!projectId ||
+        (task.projectId === projectId &&
+          activeTaskStatuses.some((status) => status === task.status))) &&
+      matches(task),
+  );
+};
+
+export const compareTasks = (sort: Model["sort"], left: Task, right: Task) => {
+  if (sort === "priority") {
+    const order =
+      priorityRank[right.priority ?? ""] - priorityRank[left.priority ?? ""];
+    if (order) return order;
+  }
+  if (sort === "due") {
+    const order = (left.dueOn ?? "9999-99-99").localeCompare(
+      right.dueOn ?? "9999-99-99",
+    );
+    if (order) return order;
+  }
+  return right.updatedAt - left.updatedAt || right.id.localeCompare(left.id);
+};
+
+export const visibleTasks = (model: Model) => {
+  const filters = filtersForWorkspace(model.filters, model.source);
+  return filters
+    ? matchingTasks({ ...model, filters }).sort((left, right) =>
+        compareTasks(model.sort, left, right),
+      )
+    : [];
 };
 
 export const writingCreation = (model: Model) =>
@@ -868,6 +897,24 @@ const flushText = (
   return task && draft
     ? setDraft(model, id, Edits.commitText(task, draft, field, blur))
     : model;
+};
+
+const flushTask = (model: Model, id: string) =>
+  flushText(flushText(model, id, "title", true), id, "description", true);
+
+// The same editor can be selected without navigating the Tasks collection.
+const selectTaskDetail = (model: Model, id: string | null): Model => {
+  if (model.selectedId === id) return model;
+  return {
+    ...(model.selectedId ? flushTask(model, model.selectedId) : model),
+    selectedId: id,
+    picker: null,
+    tagPickerError: null,
+    attachments: Attachments.initial,
+    deleteDialogOpen: false,
+    deletion: null,
+    error: model.index ? null : model.error,
+  };
 };
 
 const changePicker = (
@@ -1384,6 +1431,8 @@ const transition = (
         };
       },
       FinishedSavingSplitView: () => ({ model }),
+      OpenedDetail: ({ id }) => ({ model: selectTaskDetail(model, id) }),
+      LeftDetail: () => ({ model: selectTaskDetail(model, null) }),
       Opened: ({ id, list, viewId, projectId, refresh }) => {
         const nextViewId = viewId ?? null;
         const nextProjectId = projectId ?? null;
@@ -1398,24 +1447,9 @@ const transition = (
           nextList !== model.list ||
           nextViewId !== model.viewId ||
           nextProjectId !== model.projectId;
-        let next =
-          id !== model.selectedId
-            ? {
-                ...model,
-                ...closedTaskMenus,
-                selectedId: id,
-                picker: null,
-                attachments: Attachments.initial,
-                deleteDialogOpen: false,
-                deletion: null,
-                error: model.index ? null : model.error,
-              }
-            : refresh || listChanged
-              ? {
-                  ...model,
-                  ...closedTaskMenus,
-                }
-              : model;
+        let next = selectTaskDetail(model, id);
+        if (next !== model || refresh || listChanged)
+          next = { ...next, ...closedTaskMenus };
         if (listChanged) {
           const saved = Views.find(next.savedViews, nextViewId);
           next = {
@@ -1568,15 +1602,34 @@ const transition = (
           },
         },
       }),
-      ToggledTagFilter: ({ value }) => ({
-        model: {
-          ...model,
-          filters: {
-            ...model.filters,
-            tagIds: toggleFilter(model.filters.tagIds, value),
+      ToggledTagFilter: ({ value, workspaceId }) => {
+        if (!workspaceId)
+          return {
+            model: {
+              ...model,
+              filters: {
+                ...model.filters,
+                tagIds: toggleFilter(model.filters.tagIds, value),
+              },
+            },
+          };
+        const { workspaceTags = [], ...filters } = model.filters;
+        const remaining = workspaceTags.filter(
+          (tag) => tag.workspaceId !== workspaceId || tag.id !== value,
+        );
+        const next =
+          remaining.length === workspaceTags.length
+            ? [...workspaceTags, { workspaceId, id: value }]
+            : remaining;
+        return {
+          model: {
+            ...model,
+            filters: next.length
+              ? { ...filters, workspaceTags: next }
+              : filters,
           },
-        },
-      }),
+        };
+      },
       UpdatedRelationMembers: ({ members, edges }) => ({
         model: { ...model, relationMembers: members, dependencyEdges: edges },
       }),
@@ -1590,9 +1643,18 @@ const transition = (
           },
         };
       },
-      SelectedRelation: ({ id, relationType }) => {
-        const { relatedTo, relationType: previous, ...filters } = model.filters;
-        if ((relatedTo ?? null) === id && previous === relationType)
+      SelectedRelation: ({ id, relationType, workspaceId }) => {
+        const {
+          relatedTo,
+          relatedWorkspaceId,
+          relationType: previous,
+          ...filters
+        } = model.filters;
+        if (
+          (relatedTo ?? null) === id &&
+          previous === relationType &&
+          relatedWorkspaceId === workspaceId
+        )
           return { model };
         return {
           model: {
@@ -1601,6 +1663,7 @@ const transition = (
               ? {
                   ...filters,
                   relatedTo: id,
+                  ...(workspaceId ? { relatedWorkspaceId: workspaceId } : {}),
                   ...(relationType ? { relationType } : {}),
                 }
               : filters,
@@ -1703,24 +1766,12 @@ const transition = (
           deleteDialogOpen: false,
           deletion: null,
         };
-        for (const id of Object.keys(model.edits)) {
-          next = flushText(
-            flushText(next, id, "title", true),
-            id,
-            "description",
-            true,
-          );
-        }
+        for (const id of Object.keys(model.edits)) next = flushTask(next, id);
         return { model: next };
       },
       RetriedEdit: ({ id }) => {
         const task = findTask(model, id);
-        const next = flushText(
-          flushText(model, id, "title", true),
-          id,
-          "description",
-          true,
-        );
+        const next = flushTask(model, id);
         const draft = next.edits[id];
         if (!task || !draft?.error) return { model };
         return {
@@ -1756,7 +1807,11 @@ const transition = (
             patch = { priority: selection };
             break;
           case "assignee":
-            if (!Schema.is(TaskAssignee)(selection)) return { model };
+            if (
+              !Schema.is(TaskAssignee)(selection) ||
+              (selection === "oru" && model.source?.initial === false)
+            )
+              return { model };
             patch = { assignee: selection };
             break;
           case "projectId":
@@ -2112,13 +2167,17 @@ export const update = (model: Model, message: Message) => {
       const position = visibleTasks(model).findIndex(
         ({ id }) => id === message.task.id,
       );
+      const target = (visible[position] ?? visible.at(-1))?.id;
       if (position >= 0)
         result = {
           ...result,
           commands: [
             ...(result.commands ?? []),
             RecoverTaskRowFocus({
-              rowId: (visible[position] ?? visible.at(-1))?.id ?? null,
+              rowId:
+                target && before.source?.initial === false
+                  ? `${before.source.workspaceId}/${target}`
+                  : (target ?? null),
             }),
           ],
         };

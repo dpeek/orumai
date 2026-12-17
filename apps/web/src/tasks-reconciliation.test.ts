@@ -97,6 +97,104 @@ const syncViews = (model: Tasks.Model, ...views: TaskView[]) =>
     ),
   );
 
+it("switches embedded task editors without changing the task collection or losing pending text", () => {
+  const other = { ...task, id: crypto.randomUUID(), title: "Other" };
+  const current = receive(syncViews(openView(), view).model, 1, [task, other]);
+  const collection = {
+    list: current.list,
+    viewId: view.id,
+    filters: emptyFilters,
+    sort: "priority" as const,
+  };
+  const first = update(
+    { ...current, ...collection },
+    Message.OpenedDetail({ id: task.id }),
+  ).model;
+  expect(Tasks.selectedTask(first)).toEqual(task);
+  expect(Tasks.hasUnsavedChanges(first)).toBe(true);
+  expect(Tasks.hasUnsavedSelectedTask(first)).toBe(false);
+  const editing = update(
+    first,
+    Message.EditedText({ id: task.id, field: "title", value: "Renamed" }),
+  ).model;
+  expect(Tasks.hasUnsavedSelectedTask(editing)).toBe(true);
+  const switched = update(editing, Message.OpenedDetail({ id: other.id }));
+  expect(switched.model).toMatchObject(collection);
+  expect(Tasks.selectedTask(switched.model)).toEqual(other);
+  expect(Tasks.hasUnsavedSelectedTask(switched.model)).toBe(false);
+  const flight = switched.model.edits[task.id]?.flight;
+  expect(flight?.patch).toEqual({ title: "Renamed" });
+  expect(switched.commands).toHaveLength(1);
+  const settled = update(
+    switched.model,
+    Message.TaskSaved({
+      request: flight!.request,
+      task: { ...task, title: "Renamed", revision: crypto.randomUUID() },
+      version: 2,
+      conflict: false,
+    }),
+  ).model;
+  expect(Tasks.selectedTask(settled)).toEqual(other);
+  const second = update(
+    settled,
+    Message.EditedText({ id: other.id, field: "description", value: "Next" }),
+  ).model;
+  const left = update(second, Message.LeftDetail());
+  expect(left.model).toMatchObject({ ...collection, selectedId: null });
+  expect(left.model.edits[other.id]?.flight?.patch).toEqual({
+    description: "Next",
+  });
+  expect(left.outMessage).toBeUndefined();
+});
+
+it("only asks the host to close an embedded task that is still selected after deletion", () => {
+  const first = update(open(), Message.RequestedDelete()).model;
+  const pending = update(first, Message.ConfirmedDelete()).model;
+  const deleted = Message.TaskDeleted({
+    id: task.id,
+    request: pending.request!.id,
+    version: 2,
+  });
+  const closed = update(
+    update(pending, deleted).model,
+    Message.ClosedDeleteDialog(),
+  );
+  expect(closed.outMessage).toEqual(
+    Tasks.OutMessage.OpenList({ mode: "replace" }),
+  );
+  const switched = update(
+    pending,
+    Message.OpenedDetail({ id: crypto.randomUUID() }),
+  ).model;
+  const late = update(switched, deleted);
+  expect(late.outMessage).toBeUndefined();
+  expect(late.model.selectedId).toEqual(switched.selectedId);
+});
+
+it("counts a changed project description as an unsaved project edit", () => {
+  const project = {
+    id: crypto.randomUUID(),
+    name: "Launch",
+    description: "Original",
+    repositoryUrl: "https://example.test/project",
+    baseBranch: "main",
+  };
+  const opened = update(
+    { ...open(), projects: { ...Projects.initial, projects: [project] } },
+    Tasks.toProjectMessage(Projects.Message.OpenedEdit({ id: project.id })),
+  ).model;
+  expect(Tasks.hasUnsavedProject(opened)).toBe(false);
+  const changed = update(
+    opened,
+    Tasks.toProjectMessage(
+      Projects.Message.ChangedField({ field: "description", value: "Revised" }),
+    ),
+  ).model;
+  expect(Tasks.hasUnsavedProject(changed)).toBe(true);
+  expect(Tasks.hasUnsavedChanges(changed)).toBe(true);
+  expect(Tasks.hasUnsavedSelectedTask(changed)).toBe(false);
+});
+
 it("opens saved task views from the item catalog and applies remote edits only while clean", () => {
   const opened = openView();
   expect(opened.savedViews.load).toBeNull();
@@ -413,6 +511,37 @@ it("uses the newest matching lease through snapshots and marks an expired run in
   );
   expect(Tasks.taskRunActivity(done, done.index!.tasks[0]!)).toEqual(finished);
   expect(Tasks.nextRunExpiry(done)).toBeNull();
+});
+
+it("toggles identical tag IDs separately and retargets a relation across workspaces", () => {
+  const workspaceId = crypto.randomUUID();
+  const initial = update(
+    open(),
+    Message.ToggledTagFilter({ value: tag.id }),
+  ).model;
+  const toggle = Message.ToggledTagFilter({ value: tag.id, workspaceId });
+  const both = update(initial, toggle).model;
+  expect(both.filters).toMatchObject({
+    tagIds: [tag.id],
+    workspaceTags: [{ id: tag.id, workspaceId }],
+  });
+  expect(update(both, toggle).model.filters).toStrictEqual(initial.filters);
+  const target = { id: task.id, relationType: "blocks" } as const;
+  const local = update(both, Message.SelectedRelation(target)).model;
+  const remote = update(
+    local,
+    Message.SelectedRelation({ ...target, workspaceId }),
+  ).model;
+  expect(remote.filters).toStrictEqual({
+    ...local.filters,
+    relatedWorkspaceId: workspaceId,
+  });
+  expect(
+    update(remote, Message.SelectedRelation(target)).model.filters,
+  ).toStrictEqual(local.filters);
+  expect(
+    update(remote, Message.SelectedRelation({ id: null })).model.filters,
+  ).toStrictEqual(both.filters);
 });
 
 it("saves and resets direct relationship filters alongside task properties", () => {

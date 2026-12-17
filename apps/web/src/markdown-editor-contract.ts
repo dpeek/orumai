@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { CustomElement } from "foldkit";
 import { ItemId } from "./items-contract.ts";
+import { ItemSource } from "./item-sync-contract.ts";
 export const InlineImagePaste = Schema.Struct({
   id: ItemId,
   file: Schema.instanceOf(File),
@@ -16,6 +17,7 @@ export const markdownEditor = CustomElement.define({
     value: Schema.String,
     readOnly: Schema.Boolean,
     imageCollection: Schema.NullOr(Schema.String),
+    imageSource: Schema.NullOr(ItemSource),
     label: Schema.String,
     placeholder: Schema.String,
     limit: Schema.Number,

@@ -1,10 +1,6 @@
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { readSessionChange } from "./browser-session-change.ts";
-import {
-  ItemSource,
-  itemCursor,
-  itemsAccessHeader,
-} from "./item-sync-contract.ts";
+import { ItemSource, editorHeaders } from "./item-sync-contract.ts";
 import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
@@ -170,8 +166,6 @@ const requestArgs = {
   source: Schema.optionalKey(ItemSource),
   epoch: Schema.NullOr(Schema.String),
 };
-const accessHeaders = (source?: ItemSource): Record<string, string> =>
-  source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {};
 const checkAccess = ({
   epoch,
   accountId,
@@ -198,7 +192,7 @@ const Load = Command.define("LoadTaskProjects", {
         cache: "no-store",
         headers: {
           [tasksAccountHeader]: accountId,
-          ...accessHeaders(source),
+          ...editorHeaders(source),
           [itemsFallbackHeader]: "1",
         },
       });
@@ -229,7 +223,7 @@ const Save = Command.define("SaveTaskProject", {
         signal,
         headers: {
           [tasksAccountHeader]: accountId,
-          ...accessHeaders(source),
+          ...editorHeaders(source),
           "content-type": "application/json",
           "x-effect-auth-csrf": "1",
         },

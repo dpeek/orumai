@@ -1,8 +1,9 @@
 import { expect, it } from "@effect/vitest";
+import { Schema } from "effect";
 import { vi } from "vitest";
 import { taskViewDefinition } from "./saved-views-contract.ts";
 import { taskViewSnapshot } from "./saved-view-selection.ts";
-import { type TaskView } from "./task-views-contract.ts";
+import { TaskView } from "./task-views-contract.ts";
 import {
   changed,
   find,
@@ -84,6 +85,52 @@ const wrote = (model: Model) =>
       view: saved,
     }),
   );
+
+it("retains workspace filters on sync and compares tag selections independently of order", () => {
+  const team = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const tagId = crypto.randomUUID();
+  const tags = [
+    { workspaceId: team, id: tagId },
+    { workspaceId: other, id: tagId },
+  ];
+  const scoped = {
+    ...saved,
+    filters: {
+      ...saved.filters,
+      workspaceTags: tags,
+      relatedWorkspaceId: team,
+    },
+  };
+  const decoded = Schema.decodeUnknownSync(TaskView)(scoped);
+  expect(find(step(initial, snapshot(decoded, revision)).model, id)).toEqual(
+    scoped,
+  );
+  expect(
+    changed(scoped, {
+      ...scoped,
+      filters: { ...scoped.filters, workspaceTags: [...tags].reverse() },
+    }),
+  ).toBe(false);
+  expect(
+    changed(scoped, {
+      ...scoped,
+      filters: {
+        ...scoped.filters,
+        workspaceTags: [
+          { workspaceId: team, id: tagId },
+          { workspaceId: crypto.randomUUID(), id: tagId },
+        ],
+      },
+    }),
+  ).toBe(true);
+  expect(
+    changed(scoped, {
+      ...scoped,
+      filters: { ...scoped.filters, relatedWorkspaceId: other },
+    }),
+  ).toBe(true);
+});
 
 it("preserves a local save on replay but adopts a newer revision that restored the old relationship filter", () => {
   const acknowledged = wrote(pending());

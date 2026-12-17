@@ -8,6 +8,8 @@ import {
   taskRelations,
 } from "./item-relationships.ts";
 import { ItemId } from "./items-contract.ts";
+import type { ItemSource } from "./item-sync-contract.ts";
+import { WorkspaceItemRef } from "./search-contract.ts";
 import {
   activeTaskStatuses,
   TaskPriority,
@@ -16,6 +18,7 @@ import {
   type TaskList,
   TaskStatus,
 } from "./tasks-contract.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const DependencyState = Schema.Literals([
   "ready",
@@ -27,12 +30,15 @@ export const Filters = Schema.Struct({
   priorities: Schema.Array(TaskPriority),
   assignees: Schema.Array(TaskAssignee),
   tagIds: Schema.Array(ItemId),
+  workspaceTags: Schema.optionalKey(Schema.Array(WorkspaceItemRef)),
   relatedTo: Schema.optionalKey(ItemId),
+  relatedWorkspaceId: Schema.optionalKey(WorkspaceId),
   relationType: Schema.optionalKey(TaskRelation),
   dependencyState: Schema.optionalKey(DependencyState),
 }).check(
   Schema.makeFilter(
-    ({ relatedTo, relationType }) => !relationType || !!relatedTo,
+    ({ relatedTo, relationType, relatedWorkspaceId }) =>
+      !!relatedTo || (!relationType && !relatedWorkspaceId),
   ),
 );
 export const emptyFilters: typeof Filters.Type = {
@@ -46,6 +52,36 @@ export const taskListFilters: Record<TaskList, typeof Filters.Type> = {
   all: emptyFilters,
 };
 
+// Legacy IDs belong to the initial workspace. Project each filter before
+// looking up local IDs, so two replicas can safely contain the same UUID.
+export const filtersForWorkspace = (
+  filters: typeof Filters.Type,
+  source?: ItemSource,
+): typeof Filters.Type | null => {
+  const workspaceId =
+    source?.initial === false ? source.workspaceId : undefined;
+  const { workspaceTags = [], relatedWorkspaceId, ...local } = filters;
+  if (local.relatedTo && relatedWorkspaceId !== workspaceId) return null;
+  if (local.tagIds.length || workspaceTags.length) {
+    if (workspaceId)
+      local.tagIds = workspaceTags
+        .filter((tag) => tag.workspaceId === workspaceId)
+        .map((tag) => tag.id);
+    if (!local.tagIds.length) return null;
+  }
+  // "Me" is stored as the workspace owner's role. A reader cannot
+  // inherit somebody else's assignments through that role.
+  const owned =
+    source?.initial === false
+      ? source.writable === true
+      : source?.writable !== false;
+  if (!owned && local.assignees.includes("owner")) {
+    local.assignees = local.assignees.filter((value) => value !== "owner");
+    if (!local.assignees.length) return null;
+  }
+  return local;
+};
+
 export const toggleFilter = <Value>(values: readonly Value[], value: Value) =>
   values.includes(value)
     ? values.filter((entry) => entry !== value)
@@ -56,6 +92,7 @@ export const taskFilterCount = ({
   priorities,
   assignees,
   tagIds,
+  workspaceTags,
   relatedTo,
   dependencyState,
 }: typeof Filters.Type) =>
@@ -63,6 +100,7 @@ export const taskFilterCount = ({
   priorities.length +
   assignees.length +
   tagIds.length +
+  (workspaceTags?.length ?? 0) +
   (relatedTo ? 1 : 0) +
   (dependencyState ? 1 : 0);
 

@@ -103,6 +103,7 @@ import {
   taskDescriptionLink,
 } from "./markdown.ts";
 import { markdownImageId } from "./markdown-images.ts";
+import { editorMediaUrl, type ItemSource } from "./item-sync-contract.ts";
 
 const setBlock = (create: () => ElementNode) => {
   const selection = $getSelection();
@@ -368,6 +369,7 @@ export class MarkdownEditor extends HTMLElement {
   #value = "";
   #limit = 20_000;
   #imageCollection: string | null = null;
+  #imageSource: ItemSource | null = null;
   #revision: string | null = null;
   #inlineImageUploads: typeof InlineImageUploads.Type = {};
   #imagePreviews = new Map<File, string>();
@@ -407,13 +409,22 @@ export class MarkdownEditor extends HTMLElement {
     if (this.#listeners) this.#receiveValue();
   }
 
+  set imageSource(source: ItemSource | null) {
+    if (this.#imageSource === source) return;
+    this.#imageSource = source;
+    this.#refreshImages();
+  }
+
   set revision(revision: string | null) {
     if (this.#revision === revision) return;
     this.#revision = revision;
+    this.#refreshImages();
+  }
+
+  #refreshImages() {
     if (this.#listeners)
       queueMicrotask(() => {
-        if (this.#listeners && this.#revision === revision)
-          this.#editor.read(() => this.#syncImages());
+        if (this.#listeners) this.#editor.read(() => this.#syncImages());
       });
   }
 
@@ -921,7 +932,7 @@ export class MarkdownEditor extends HTMLElement {
         outcome instanceof File
           ? this.#imagePreview(outcome)
           : outcome === true || (!uploadId && outcome === undefined)
-            ? url
+            ? editorMediaUrl(url, this.#imageSource ?? undefined)
             : null;
       image.hidden = src === null;
       if (!src) {
@@ -956,7 +967,7 @@ export class MarkdownEditor extends HTMLElement {
       return;
     // Undo can render before autosave has restored access to the attachment.
     image.dataset.revision = revision;
-    image.src = `${src}?revision=${revision}`;
+    image.src = `${src}${src.includes("?") ? "&" : "?"}revision=${revision}`;
   }
 
   #imagePreview(file: File) {

@@ -74,8 +74,10 @@ export const find = (model: Model, id: string | null) =>
 const sameFilterValues = <Value>(
   left: readonly Value[],
   right: readonly Value[],
+  same: (left: Value, right: Value) => boolean = (a, b) => a === b,
 ) =>
-  left.length === right.length && left.every((value) => right.includes(value));
+  left.length === right.length &&
+  left.every((value) => right.some((other) => same(value, other)));
 
 export const changed = (
   view: TaskView,
@@ -83,12 +85,18 @@ export const changed = (
 ) =>
   view.sort !== sort ||
   view.filters.relatedTo !== filters.relatedTo ||
+  view.filters.relatedWorkspaceId !== filters.relatedWorkspaceId ||
   view.filters.relationType !== filters.relationType ||
   view.filters.dependencyState !== filters.dependencyState ||
   !sameFilterValues(view.filters.statuses, filters.statuses) ||
   !sameFilterValues(view.filters.priorities, filters.priorities) ||
   !sameFilterValues(view.filters.assignees, filters.assignees) ||
-  !sameFilterValues(view.filters.tagIds, filters.tagIds);
+  !sameFilterValues(view.filters.tagIds, filters.tagIds) ||
+  !sameFilterValues(
+    view.filters.workspaceTags ?? [],
+    filters.workspaceTags ?? [],
+    (a, b) => a.id === b.id && a.workspaceId === b.workspaceId,
+  );
 
 export const Message = defineMessageUnion({
   Synced: { views: TaskViews, revisions: Revisions },

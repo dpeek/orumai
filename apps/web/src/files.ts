@@ -67,8 +67,8 @@ import { refreshItems } from "./item-replica.ts";
 import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
   ItemSource,
-  itemCursor,
-  itemsAccessHeader,
+  editorHeaders,
+  editorMediaUrl,
   filesVersionHeader,
   itemVersionOf,
   sameItemSource,
@@ -79,6 +79,7 @@ import {
   SaveWorkspaceSplitView,
   WorkspaceLayout,
   workspaceLayoutMessages,
+  workspaceSourceLabel,
 } from "./workspace.ts";
 
 export const createUploadInputId = "create-file-upload";
@@ -144,7 +145,7 @@ export const fileRequestHeaders = ({
   source,
 }: typeof Session.Type) => ({
   [filesAccountHeader]: accountId,
-  ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
+  ...editorHeaders(source),
 });
 const DocumentRevision = Schema.Struct({ id: ItemId, revision: ItemId });
 
@@ -161,7 +162,10 @@ export const sessionSignal = (session: typeof Session.Type) => {
   if (
     activeSession?.id !== session.id ||
     activeSession.version !== readSessionChange() ||
-    (activeSession.source &&
+    (session.source &&
+      scopeRevoked(replicaScope(session.accountId, session.source))) ||
+    (!session.source &&
+      activeSession.source &&
       scopeRevoked(replicaScope(session.accountId, activeSession.source)))
   )
     return AbortSignal.abort();
@@ -279,6 +283,8 @@ export const Message = defineMessageUnion({
     category: FileCategory,
     refresh: Schema.Boolean,
   },
+  OpenedDetail: { id: ItemId },
+  LeftDetail: {},
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
   Retried: {},
@@ -383,12 +389,12 @@ const OpenFileRow = Command.define("OpenFileRow", {
 });
 
 const DownloadFileRow = Command.define("DownloadFileRow", {
-  args: { id: ItemId, name: FileName },
+  args: { id: ItemId, name: FileName, source: Schema.optionalKey(ItemSource) },
   messages: [Message.ActivatedFileAction],
-  execute: ({ id, name }) =>
+  execute: ({ id, name, source }) =>
     Effect.sync(() => {
       const link = document.createElement("a");
-      link.href = fileContentApi(id, "download");
+      link.href = editorMediaUrl(fileContentApi(id, "download"), source);
       link.download = name;
       link.click();
       return Message.ActivatedFileAction();
@@ -844,6 +850,57 @@ export const matchesFileFilter = (
   matchesFileCategory(file, category) &&
   (tagFilter === null || file.tagIds.includes(tagFilter));
 
+// Category routes still have a native file list. Keep its account editor
+// index separate from the additional rows, even when two files share an ID.
+export type FileListSource = {
+  id: string;
+  name: string;
+  initial: boolean;
+  index: typeof FileIndex.Type | null;
+};
+
+export type FileListRow = StoredFile & {
+  workspaceId?: string;
+  workspaceName?: string;
+  workspaceTags?: ReadonlyMap<string, string>;
+};
+
+export const categoryRows = (
+  model: Model,
+  sources: readonly FileListSource[] | null,
+): FileListRow[] => {
+  if (!sources)
+    return (model.index?.files ?? []).filter((file) =>
+      matchesFileFilter(file, model),
+    );
+  const rows: FileListRow[] = [];
+  for (const source of sources) {
+    // Native tag and relation filters refer to personal IDs.
+    if (!source.initial && (model.tagFilter || model.relatedTo)) continue;
+    const context = {
+      ...(sources.length > 1
+        ? { workspaceName: workspaceSourceLabel(source, sources) }
+        : {}),
+      ...(source.initial
+        ? {}
+        : {
+            workspaceId: source.id,
+            workspaceTags: new Map(
+              source.index?.tags.map(({ id, name }) => [id, name]),
+            ),
+          }),
+    };
+    for (const file of source.index?.files ?? []) {
+      if (matchesFileFilter(file, model)) rows.push({ ...file, ...context });
+    }
+  }
+  return sources.length > 1
+    ? rows.sort(
+        (a, b) => b.createdAt - a.createdAt || compareBinary(b.id, a.id),
+      )
+    : rows;
+};
+
 // The file index already arrives in descending date-added order.
 export const fileOrder = {
   default: undefined,
@@ -896,7 +953,13 @@ const foldActionMenu = Update.foldChild({
         commands: [
           action === "open"
             ? OpenFileRow({ id: file.id })
-            : DownloadFileRow({ id: file.id, name: file.name }),
+            : DownloadFileRow({
+                id: file.id,
+                name: file.name,
+                ...(model.session?.source
+                  ? { source: model.session.source }
+                  : {}),
+              }),
         ],
       };
     },
@@ -1026,6 +1089,30 @@ const withDocument = (model: Model, id: string, draft: Edits.Draft): Model => ({
   ...model,
   documents: { ...model.documents, [id]: draft },
 });
+
+const queueDocument = (model: Model, id: string, draft: Edits.Draft) =>
+  withDocument(model, id, { ...draft, timer: null, queued: true });
+
+// Opening a document from another collection must not change the Files view.
+const selectFileDetail = (model: Model, id: string | null): Model => {
+  const previous = model.selectedId;
+  if (id === previous) return model;
+  const draft = previous && model.documents[previous];
+  return {
+    ...(previous && draft && draft.timer
+      ? queueDocument(model, previous, draft)
+      : model),
+    selectedId: id,
+    tagPicker: null,
+    previewFailed: false,
+    editingRawMarkdown: false,
+    documentLoadFailed: null,
+    deleteDialogOpen: false,
+    deletion: null,
+    rename: model.rename?.id === id ? model.rename : null,
+    error: model.documentLoadFailed ? null : model.error,
+  };
+};
 
 const replaceFile = (model: Model, file: StoredFile): Model => ({
   ...model,
@@ -1200,39 +1287,16 @@ const transition = (
       },
       FinishedSavingSplitView: () => ({ model }),
       DocumentCacheUpdated: () => ({ model }),
-      Left: () => ({
-        model: {
-          ...closeListMenus(model),
-          selectedId: null,
-          documentLoadFailed: null,
-          deleteDialogOpen: false,
-          deletion: null,
-        },
-      }),
+      Left: () => ({ model: selectFileDetail(closeListMenus(model), null) }),
+      OpenedDetail: ({ id }) => ({ model: selectFileDetail(model, id) }),
+      LeftDetail: () => ({ model: selectFileDetail(model, null) }),
       Opened: ({ id, category, refresh }) => {
         const current =
           refresh || id !== model.selectedId || category !== model.category
-            ? {
-                ...closeListMenus(model),
-                category,
-                rename: id && model.rename?.id !== id ? null : model.rename,
-              }
+            ? { ...closeListMenus(model), category }
             : model;
-        const next =
-          id === current.selectedId
-            ? current
-            : {
-                ...current,
-                selectedId: id,
-                tagPicker: null,
-                previewFailed: false,
-                editingRawMarkdown: false,
-                documentLoadFailed: null,
-                deleteDialogOpen: false,
-                deletion: null,
-              };
         return {
-          model: next,
+          model: selectFileDetail(current, id),
           ...(id === null && model.selectedId && !selectedFile(model)
             ? { commands: [FocusFileHeader()] }
             : {}),
@@ -1502,27 +1566,19 @@ const transition = (
       },
       BlurredDocument: ({ id }) => {
         const draft = model.documents[id];
-        return draft && Edits.changed(draft)
-          ? {
-              model: withDocument(model, id, {
-                ...draft,
-                timer: null,
-                queued: true,
-              }),
-            }
-          : { model };
+        return {
+          model:
+            draft && Edits.changed(draft)
+              ? queueDocument(model, id, draft)
+              : model,
+        };
       },
       DocumentDebounced: ({ id, timer }) => {
         const draft = model.documents[id];
-        return draft?.timer === timer
-          ? {
-              model: withDocument(model, id, {
-                ...draft,
-                timer: null,
-                queued: true,
-              }),
-            }
-          : { model };
+        return {
+          model:
+            draft?.timer === timer ? queueDocument(model, id, draft) : model,
+        };
       },
       DocumentSaved: ({ document, conflict }) => {
         const operation = model.request?.operation;
