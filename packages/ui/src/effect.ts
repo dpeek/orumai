@@ -1,5 +1,6 @@
 export { effectAlert as alert } from "./alert.ts";
 export { Confirmation as AlertDialog } from "./alert-dialog.ts";
+export { effectAvatar as avatar } from "./avatar.ts";
 export {
   buttonClassName,
   buttonIconClassNames,

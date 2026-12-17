@@ -79,7 +79,10 @@ const checkmark = { d: "m5 12 4 4L19 6", transform: "translate(0 1)" };
 
 export const CheckboxComponent = EffectHtml.component({
   name: "OrumaiCheckbox",
-  props: Schema.Struct(checkboxElement.properties),
+  props: Schema.Struct({
+    ...checkboxElement.properties,
+    hideLabel: Schema.optionalKey(Schema.Boolean),
+  }),
   model: Schema.Void,
   message: CheckboxEvents,
   events: CheckboxEvents,
@@ -87,7 +90,7 @@ export const CheckboxComponent = EffectHtml.component({
   init: () => undefined,
   update: { Toggled: ($, event) => $.emit(event) },
   view: (h) => {
-    const { controlId, label, checked, disabled, accent } = h.props;
+    const { controlId, label, checked, disabled, accent, hideLabel } = h.props;
     return Checkbox(h, {
       props: { checked, disabled },
       onEmit: { Toggled: (event) => event },
@@ -112,6 +115,7 @@ export const CheckboxComponent = EffectHtml.component({
                 h.button
                   .id(controlId)
                   .attr("data-slot", "checkbox")
+                  .attr("aria-label", hideLabel ? label : undefined)
                   .class(
                     stylex.props(
                       styles.control,
@@ -145,18 +149,19 @@ export const CheckboxComponent = EffectHtml.component({
                         .children(h.path.attrs(checkmark)),
                     ),
               ),
-            h.label
-              .attr("for", controlId)
-              .attr("data-slot", "checkbox-label")
-              .attr("title", accent ? label : undefined)
-              .class(
-                stylex.props(
-                  styles.label,
-                  accent && styles.accentLabel,
-                  disabled && styles.disabled,
-                ).className ?? "",
-              )
-              .children(label),
+            !hideLabel &&
+              h.label
+                .attr("for", controlId)
+                .attr("data-slot", "checkbox-label")
+                .attr("title", accent ? label : undefined)
+                .class(
+                  stylex.props(
+                    styles.label,
+                    accent && styles.accentLabel,
+                    disabled && styles.disabled,
+                  ).className ?? "",
+                )
+                .children(label),
           ),
     });
   },

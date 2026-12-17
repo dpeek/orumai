@@ -1038,7 +1038,8 @@ class VaultReader extends HTMLElement {
     this.#clearMoveMenu();
     bulk.hidden = true;
     const moveMenu = view === "trash" ? undefined : create("div");
-    let lastCheckbox: HTMLInputElement | undefined;
+    let itemList: ReturnType<typeof mountVaultItemList> | undefined;
+    let lastCheckboxId: string | undefined;
     const operation = (label: string, kind: BulkLifecycleAction) => ({
       label,
       ...(kind === "trash" ? { title: "Move to Trash" } : {}),
@@ -1062,16 +1063,15 @@ class VaultReader extends HTMLElement {
       onClear: () => {
         const focusWasInBar = bar.element.contains(document.activeElement);
         selected.clear();
-        for (const checkbox of list.querySelectorAll<HTMLInputElement>(
-          "input:checked",
-        ))
-          checkbox.checked = false;
         updateSelection();
         if (focusWasInBar)
-          (lastCheckbox ?? search).focus({ preventScroll: true });
+          (document.getElementById(lastCheckboxId ?? "") ?? search).focus({
+            preventScroll: true,
+          });
       },
     });
     const updateSelection = () => {
+      itemList?.setSelection(selected);
       // Close any menu opened for the previous set of selected items.
       this.#clearMoveMenu();
       bar.setCount(selected.size);
@@ -1141,11 +1141,8 @@ class VaultReader extends HTMLElement {
     results.replaceChildren(entries.length ? list : empty);
     updateSelection();
     if (entries.length) {
-      // Foldkit replaces its mount node. Keep a stable parent for this result set.
-      const mount = create("div");
-      list.append(mount);
-      this.#disposeItemList = mountVaultItemList(
-        mount,
+      itemList = mountVaultItemList(
+        list,
         entries.map(({ item, title, iconHost }) => ({
           id: item.id,
           title: title ?? "Unreadable item",
@@ -1158,25 +1155,25 @@ class VaultReader extends HTMLElement {
           actions: vaultRowActions(view, title !== null),
         })),
         selected,
-        ({ key, action }) => {
+        (event) => {
           if (!list.isConnected || this.#busy || workspace.listPane.inert)
             return;
+          const { key } = event;
           const entry = this.#vault?.entries.find(
             ({ item }) => item.id === key,
           );
           if (!entry || this.#viewFor(entry) !== view) return;
-          if (action === "selection") {
-            const checkbox = document.getElementById(vaultRowCheckboxId(key));
-            if (!(checkbox instanceof HTMLInputElement)) return;
-            lastCheckbox = checkbox;
-            if (checkbox.checked) selected.add(key);
+          if (event._tag === "Selection") {
+            lastCheckboxId = vaultRowCheckboxId(key);
+            if (event.checked) selected.add(key);
             else selected.delete(key);
             updateSelection();
-          } else if (action === "open") {
+          } else if (event._tag === "Open") {
             this.#open(entry);
-          } else if (
-            vaultRowActions(view, entry.title !== null).includes(action)
-          ) {
+          } else {
+            const { action } = event;
+            if (!vaultRowActions(view, entry.title !== null).includes(action))
+              return;
             const index = entries.findIndex(({ item }) => item.id === key);
             const focus = [
               key,
@@ -1205,6 +1202,7 @@ class VaultReader extends HTMLElement {
               ?.focus({ preventScroll: true });
         },
       );
+      this.#disposeItemList = itemList.dispose;
     }
   }
 

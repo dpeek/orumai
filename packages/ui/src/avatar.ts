@@ -1,5 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
 import { Effect, Schema } from "effect";
+import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
 import { Avatar as EffectAvatar } from "effect/ui/kit";
 import type { Html, HtmlBuilder } from "foldkit/html";
@@ -103,9 +104,20 @@ export const SmallAvatar = Schema.Struct({
   className: Schema.optionalKey(Schema.String),
 });
 
-export const smallAvatar = <Message>(
+export const effectAvatar = <Message>(
   h: EffectHtml.H<Message>,
-  { fallback, src, className }: typeof SmallAvatar.Type,
+  {
+    fallback,
+    src,
+    className,
+    variant = "round",
+    size,
+    fit,
+  }: AvatarAppearance & {
+    fallback: View.Input<Message>;
+    src: string | null;
+    className?: string;
+  },
   key: string,
 ) =>
   EffectAvatar(h, {
@@ -116,13 +128,13 @@ export const smallAvatar = <Message>(
         .root(
           h.span
             .class(
-              [avatarClassName({ size: "sm" }), className]
+              [avatarClassName({ variant, size }), className]
                 .filter(Boolean)
                 .join(" "),
             )
             .attrs({
               "data-slot": "avatar",
-              "data-variant": "round",
+              "data-variant": variant,
               "aria-hidden": "true",
             }),
         )
@@ -135,7 +147,7 @@ export const smallAvatar = <Message>(
             )
             ?.children(fallback),
           parts.image(
-            h.img.class(imageClassName("cover")).attrs({
+            h.img.class(imageClassName(fit)).attrs({
               "data-slot": "avatar-image",
               "data-loaded": "",
               alt: "",
@@ -143,6 +155,12 @@ export const smallAvatar = <Message>(
           ),
         ),
   });
+
+export const smallAvatar = <Message>(
+  h: EffectHtml.H<Message>,
+  props: typeof SmallAvatar.Type,
+  key: string,
+) => effectAvatar(h, { ...props, size: "sm", fit: "cover" }, key);
 
 export const avatar = <Message>(
   {
