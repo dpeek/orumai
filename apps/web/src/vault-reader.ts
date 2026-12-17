@@ -7,12 +7,14 @@ import {
   createFieldGroup,
   createFileInput,
   createNativeSelect,
+  DropdownMenu,
   inputClassName,
   lockIconPaths,
   sidebarClassNames,
   sidebarItemClassName,
 } from "@orumai/ui";
-import { Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
+import { BrowserHost } from "effect/ui/html";
 import { CustomElement } from "foldkit";
 import {
   decryptItemDetails,
@@ -46,6 +48,7 @@ import { webLinkHref } from "./links-client.ts";
 import { vaultField } from "./vault-field.ts";
 import {
   vaultFolderIcon,
+  vaultFolderPaths,
   vaultIcon,
   vaultItemIcon,
   vaultItemIconSrc,
@@ -81,7 +84,6 @@ import {
 import type { AttachmentMetadata } from "./vault-attachment-contract.ts";
 import { writeVaultZip } from "./vault-zip.ts";
 import { vaultPasswordMaximum } from "./vault-setup-contract.ts";
-import { mountVaultMoveMenu } from "./vault-move-menu.ts";
 import {
   mountVaultItemList,
   vaultRowActions,
@@ -447,7 +449,7 @@ class VaultReader extends HTMLElement {
   #checked = new Set<string>();
   #panelBack: (() => void) | undefined;
   #browsingItem = false;
-  #disposeMoveMenu: (() => void) | undefined;
+  #moveMenu: AbortController | undefined;
   #disposeItemList: (() => void) | undefined;
   #busy = false;
 
@@ -500,8 +502,7 @@ class VaultReader extends HTMLElement {
   #clear() {
     this.#stopWork();
     this.#vault = null;
-    this.#disposeMoveMenu?.();
-    this.#disposeMoveMenu = undefined;
+    this.#clearMoveMenu();
     this.#disposeItemList?.();
     this.#disposeItemList = undefined;
     this.#workspace?.header.dispose();
@@ -515,6 +516,11 @@ class VaultReader extends HTMLElement {
     this.#browsingItem = false;
     this.querySelectorAll("form").forEach((form) => form.reset());
     this.replaceChildren();
+  }
+
+  #clearMoveMenu() {
+    this.#moveMenu?.abort();
+    this.#moveMenu = undefined;
   }
 
   async #run<T>(
@@ -1029,8 +1035,7 @@ class VaultReader extends HTMLElement {
       entries.filter(({ item }) => selected.has(item.id));
     this.#disposeItemList?.();
     this.#disposeItemList = undefined;
-    this.#disposeMoveMenu?.();
-    this.#disposeMoveMenu = undefined;
+    this.#clearMoveMenu();
     bulk.hidden = true;
     const moveMenu = view === "trash" ? undefined : create("div");
     let lastCheckbox: HTMLInputElement | undefined;
@@ -1067,16 +1072,61 @@ class VaultReader extends HTMLElement {
       },
     });
     const updateSelection = () => {
+      // Close any menu opened for the previous set of selected items.
+      this.#clearMoveMenu();
       bar.setCount(selected.size);
       bulk.hidden = selected.size === 0;
-      if (!bulk.hidden && moveMenu && !this.#disposeMoveMenu) {
-        this.#disposeMoveMenu = mountVaultMoveMenu(
-          moveMenu,
-          vault.folders,
-          (folderId) =>
-            this.#applyBulk(view, selectedEntries(), "move", folderId),
-        );
-      }
+      if (bulk.hidden || !moveMenu) return;
+      const controller = new AbortController();
+      this.#moveMenu = controller;
+      const { signal } = controller;
+      const label = "Move…";
+      Effect.runFork(
+        Layer.launch(
+          BrowserHost.mount(
+            DropdownMenu.ActionMenu,
+            {
+              menuId: "vault-move-menu",
+              label,
+              content: {
+                options: { side: "top", align: "start" },
+                items: [
+                  {
+                    action: "",
+                    label: "No folder",
+                    iconPaths: ["M5 12h14"],
+                  },
+                  ...vault.folders.map(({ folder, title }) => ({
+                    action: folder.id,
+                    label: title,
+                    iconPaths: vaultFolderPaths,
+                  })),
+                ],
+              },
+              triggers: [{ label, text: label, variant: "ghost" }],
+              triggerSize: "icon-sm",
+              contextLabel: null,
+              rowLinkId: null,
+              hideRowTrigger: false,
+              open: null,
+            },
+            moveMenu,
+            {
+              head: false,
+              onEmit: (event) => {
+                if (event._tag === "Picked" && !signal.aborted)
+                  this.#applyBulk(
+                    view,
+                    selectedEntries(),
+                    "move",
+                    event.action || null,
+                  );
+              },
+            },
+          ),
+        ),
+        { signal },
+      );
     };
     bulk.replaceChildren(bar.element);
     const filtered =
