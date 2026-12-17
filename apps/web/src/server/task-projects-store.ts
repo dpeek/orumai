@@ -3,26 +3,75 @@ import type {
   D1PreparedStatement,
 } from "@cloudflare/workers-types";
 import type { Project } from "../task-projects-contract.ts";
+import {
+  contentCreationGuard,
+  contentWriteGuard,
+  resolveContentScope,
+  type ContentScope,
+} from "./content-scope.ts";
 import { itemCursorStatement } from "./item-cursor.ts";
-import { initialWorkspace } from "./soup-scope.ts";
+import { accountSoup, initialWorkspace } from "./soup-scope.ts";
+
+// Both project and task editors bind ?1 to the selected storage identity.
+// Keep legacy callers on account tables, whose triggers mirror their writes.
+export const taskEditorScope = async (db: D1Database, source: ContentScope) => {
+  if (typeof source === "string")
+    return {
+      ...accountSoup,
+      id: source,
+      access: { sql: "1", bindings: [] },
+    };
+  const content = await resolveContentScope(db, source);
+  const guard = contentCreationGuard(content);
+  return {
+    ...content,
+    access: {
+      sql: `${contentWriteGuard(content, "?")} AND ${guard.sql}`,
+      bindings: [content.accountId, ...guard.bindings],
+    },
+  };
+};
+export type TaskEditorScope = Awaited<ReturnType<typeof taskEditorScope>>;
 
 const projectColumns =
   "id, name, repository_url AS repositoryUrl, base_branch AS baseBranch";
-const projectSource = `FROM workspace_task_projects WHERE workspace_id = (${initialWorkspace})`;
-const projectSummary = `SELECT ${projectColumns} ${projectSource}`;
-const projectDetails = `SELECT ${projectColumns}, description ${projectSource}`;
+const projectSource = (workspace: string) =>
+  `FROM workspace_task_projects WHERE workspace_id = (${workspace})`;
+const projectSummary = `SELECT ${projectColumns} ${projectSource(initialWorkspace)}`;
+const projectDetails = (workspace = initialWorkspace) =>
+  `SELECT ${projectColumns}, description ${projectSource(workspace)}`;
 const projectFromRow = ({ description, ...project }: Project): Project =>
   description ? { ...project, description } : project;
 
 type Receipt = { itemVersion: number };
 
+const projectReceipt = (
+  db: D1Database,
+  { prefix, id, access }: TaskEditorScope,
+) =>
+  prefix
+    ? db
+        .prepare(
+          `SELECT coalesce(max(version), 0) AS itemVersion FROM workspace_item_changes
+           WHERE workspace_id = ?1 AND ${access.sql}`,
+        )
+        .bind(id, ...access.bindings)
+    : itemCursorStatement(db, id);
+
 export const readProjectsWithVersion = async (
   db: D1Database,
-  account: string,
+  source: ContentScope,
 ) => {
+  const scope = await taskEditorScope(db, source);
+  const { access } = scope;
   const [read, receipt] = await db.batch<Project | Receipt>([
-    db.prepare(`${projectDetails} ORDER BY created_at, id`).bind(account),
-    itemCursorStatement(db, account),
+    db
+      .prepare(
+        `${projectDetails(scope.prefix ? "?1" : initialWorkspace)}
+         AND ${access.sql} ORDER BY created_at, id`,
+      )
+      .bind(scope.id, ...access.bindings),
+    projectReceipt(db, scope),
   ]);
   return {
     projects: (read!.results as Project[]).map(projectFromRow),
@@ -38,7 +87,7 @@ export const listTaskProjects = async (
   const query = page?.query.trim().toLowerCase();
   // MCP catalog pages and embedded task references retain their summary
   // projection. The project editor and detail pane read full records.
-  const projection = page ? projectSummary : projectDetails;
+  const projection = page ? projectSummary : projectDetails();
   const authority = page?.runner
     ? `AND ${runnerProject("workspace_task_projects.id")}`
     : "";
@@ -72,25 +121,33 @@ export const projectsByIdsStatement = (
 
 const writeProject = async (
   db: D1Database,
-  account: string,
+  scope: TaskEditorScope,
   id: string,
   statement: D1PreparedStatement,
+  publish?: D1PreparedStatement,
 ) => {
-  const [write, read, receipt] = await db.batch<Project | Receipt>([
+  const { access } = scope;
+  const results = await db.batch<Project | Receipt>([
     statement,
-    db.prepare(`${projectDetails} AND id = ?`).bind(account, id),
-    itemCursorStatement(db, account),
+    ...(publish ? [publish] : []),
+    db
+      .prepare(
+        `${projectDetails(scope.prefix ? "?1" : initialWorkspace)}
+         AND id = ?2 AND ${access.sql}`,
+      )
+      .bind(scope.id, id, ...access.bindings),
+    projectReceipt(db, scope),
   ]);
-  const project = read!.results[0] as Project | undefined;
+  const project = results.at(-2)!.results[0] as Project | undefined;
   if (!project) return { project: null, changed: false };
   return {
     project: projectFromRow(project),
-    changed: write!.meta.changes > 0,
-    itemVersion: (receipt!.results[0]! as Receipt).itemVersion,
+    changed: results[0]!.meta.changes > 0,
+    itemVersion: (results.at(-1)!.results[0]! as Receipt).itemVersion,
   };
 };
 
-export const createTaskProject = (
+export const createTaskProject = async (
   db: D1Database,
   account: string,
   { id, name, repositoryUrl, baseBranch, description = "" }: Project,
@@ -98,7 +155,7 @@ export const createTaskProject = (
 ) =>
   writeProject(
     db,
-    account,
+    await taskEditorScope(db, account),
     id,
     db
       .prepare(
@@ -110,25 +167,50 @@ export const createTaskProject = (
       .bind(id, account, name, repositoryUrl, baseBranch, now, description),
   );
 
-export const updateTaskProject = (
+export const updateTaskProject = async (
   db: D1Database,
-  account: string,
+  source: ContentScope,
   { id, name, repositoryUrl, baseBranch, description }: Project,
-) =>
-  writeProject(
+) => {
+  const scope = await taskEditorScope(db, source);
+  const { prefix, column, access } = scope;
+  return writeProject(
     db,
-    account,
+    scope,
     id,
     db
       .prepare(
-        `UPDATE task_projects SET name = ?1, repository_url = ?2, base_branch = ?3,
+        `UPDATE ${prefix}task_projects SET name = ?3, repository_url = ?4, base_branch = ?5,
            description = coalesce(?6, description)
-         WHERE account_id = ?4 AND id = ?5
-           AND (name <> ?1 OR repository_url <> ?2 OR base_branch <> ?3
-             OR (?6 IS NOT NULL AND description <> ?6))`,
+         WHERE ${column} = ?1 AND id = ?2
+           AND (name <> ?3 OR repository_url <> ?4 OR base_branch <> ?5
+             OR (?6 IS NOT NULL AND description <> ?6))
+           AND EXISTS (SELECT 1 FROM ${prefix}items
+             WHERE ${column} = ?1 AND id = ?2 AND kind = 'project')
+           AND ${access.sql}`,
       )
-      .bind(name, repositoryUrl, baseBranch, account, id, description ?? null),
+      .bind(
+        scope.id,
+        id,
+        name,
+        repositoryUrl,
+        baseBranch,
+        description ?? null,
+        ...access.bindings,
+      ),
+    // Legacy project triggers already publish an item revision. Independent
+    // workspaces must do this explicitly, including for description-only edits.
+    prefix
+      ? db
+          .prepare(
+            `UPDATE workspace_items SET title = ?3, revision = ?4,
+               updated_at = max(updated_at + 1, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+             WHERE workspace_id = ?1 AND id = ?2 AND kind = 'project' AND changes() = 1`,
+          )
+          .bind(scope.id, id, name, crypto.randomUUID())
+      : undefined,
   );
+};
 
 export const projectIsAvailable = (parameter: string) =>
   `(${parameter} IS NULL OR EXISTS (

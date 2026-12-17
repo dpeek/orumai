@@ -93,6 +93,7 @@ import { privateHeaders } from "./api-response.ts";
 import { workspaceIdHeader, workspacesApi } from "../workspaces-contract.ts";
 import {
   itemChangesApi,
+  itemsAccessHeader,
   itemsFormatHeader,
   workspaceItemsFormat,
 } from "../item-sync-contract.ts";
@@ -154,6 +155,32 @@ import {
 const workspaceSelectionPath = new RegExp(
   `^${workspacesApi}/[^/]+(?:/invitations|/transfer|/leave|/members(?:/[^/]+)?)?$`,
 );
+
+// Limit explicit editor scope to routes that validate the matching access
+// revision. In particular, runner and account-level APIs remain private.
+const editorPath = (method: string, path: string) => {
+  switch (method) {
+    case "GET":
+      return /^\/api\/(?:task-projects|tasks\/[^/]+\/attachments(?:\/[^/]+)?|files\/[^/]+(?:\/(?:preview|download|document(?:\/images\/[^/]+)?))?)$/u.test(
+        path,
+      );
+    case "PUT":
+      return /^\/api\/(?:task-projects|tasks\/[^/]+|files\/[^/]+(?:\/(?:document|name))?)$/u.test(
+        path,
+      );
+    case "DELETE":
+      return /^\/api\/(?:tasks\/[^/]+(?:\/attachments\/[^/]+)?|files\/[^/]+)$/u.test(
+        path,
+      );
+    case "POST":
+      return (
+        path === "/api/tags" ||
+        /^\/api\/files\/[^/]+\/document\/images(?:\/[^/]+)?$/u.test(path)
+      );
+    default:
+      return false;
+  }
+};
 
 const messageMailbox = async (
   env: WorkerEnv,
@@ -329,6 +356,10 @@ export default {
     if (
       request.headers.has(workspaceIdHeader) &&
       !workspaceSelectionPath.test(path) &&
+      !(
+        request.headers.has(itemsAccessHeader) &&
+        editorPath(request.method, path)
+      ) &&
       !(
         request.method === "POST" &&
         /^\/api\/(?:tasks(?:\/[^/]+\/attachments)?|links|files(?:\/documents)?)$/u.test(

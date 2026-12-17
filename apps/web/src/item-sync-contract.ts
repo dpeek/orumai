@@ -8,7 +8,7 @@ import {
   projectDescriptionLimit,
 } from "./task-projects-contract.ts";
 import { Task } from "./tasks-contract.ts";
-import { WorkspaceId } from "./workspaces-contract.ts";
+import { WorkspaceId, workspaceIdHeader } from "./workspaces-contract.ts";
 
 export const itemChangesApi = "/api/items/changes";
 export const itemSourcesApi = "/api/items/sources";
@@ -48,6 +48,26 @@ export const itemCursor = (
 
 const isWorkspaceId = Schema.is(WorkspaceId);
 const isAccessRevision = Schema.is(AccessRevision);
+export const editorHeaders = (source?: ItemSource): Record<string, string> =>
+  source
+    ? {
+        [itemsAccessHeader]: itemCursor(source, 0),
+        ...(source.initial ? {} : { [workspaceIdHeader]: source.workspaceId }),
+      }
+    : {};
+
+// Scope browser media requests at render time only. Persisted Markdown uses
+// stable paths, independent of the viewer and their current access revision.
+export const editorMediaUrl = (url: string, source?: ItemSource) => {
+  if (!source || source.initial || !/^\/api\/(?:files|tasks)\//u.test(url))
+    return url;
+  const params = new URLSearchParams({
+    workspaceId: source.workspaceId,
+    accessRevision: source.accessRevision,
+  });
+  return url + (url.includes("?") ? "&" : "?") + params;
+};
+
 export const parseItemCursor = (cursor: string) => {
   const [workspaceId, accessRevision, version, extra] = cursor.split(".");
   if (

@@ -8,28 +8,47 @@ import {
   taskAttachmentObjectKey,
 } from "../task-attachment-contract.ts";
 import type { WorkspaceActor } from "../tasks-contract.ts";
-import { claimed } from "./items-store.ts";
+import { claimed, claimedIn } from "./items-store.ts";
+import {
+  contentCreationGuard,
+  contentOwner,
+  resolveContentScope,
+  type ContentScope,
+  type ResolvedContentScope,
+} from "./content-scope.ts";
 import type { CreationScope } from "./creation-destination.ts";
-import { initialWorkspace } from "./soup-scope.ts";
+import { initialWorkspace, type SoupTables } from "./soup-scope.ts";
 
 const columns =
   "id, name, media_type AS mediaType, size, created_at AS createdAt";
-const visibleAttachmentSource = `FROM workspace_task_attachments
-  WHERE workspace_id = (${initialWorkspace}) AND state = 'ready' AND inline_delete_after IS NULL`;
+const visible = "state = 'ready' AND inline_delete_after IS NULL";
 const pendingLifetime = 60 * 60_000;
 const imageUndoWindow = 60 * 60_000;
 
+// Re-evaluate the editor grant in the statement that uses it. The reservation
+// and the final publish can be separated by a long object upload.
+const attachmentGuard = (scope: ResolvedContentScope) => {
+  const guard = contentCreationGuard(scope);
+  return {
+    sql: `${contentOwner("?", "?")} AND (${guard.sql})`,
+    bindings: [scope.workspaceId, scope.accountId, ...guard.bindings],
+  };
+};
+
 export const listTaskAttachments = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   taskId: string,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const guard = attachmentGuard(scope);
   const { results } = await db
     .prepare(
-      `SELECT ${columns} ${visibleAttachmentSource} AND task_id = ?
+      `SELECT ${columns} FROM workspace_task_attachments
+       WHERE workspace_id = ? AND task_id = ? AND ${visible} AND ${guard.sql}
        ORDER BY created_at, id`,
     )
-    .bind(account, taskId)
+    .bind(scope.workspaceId, taskId, ...guard.bindings)
     .all<TaskAttachment>();
   return results;
 };
@@ -41,46 +60,57 @@ export const taskAttachmentsByIdsStatement = (
 ) =>
   db
     .prepare(
-      `SELECT task_id AS taskId, ${columns} ${visibleAttachmentSource}
+      `SELECT task_id AS taskId, ${columns} FROM workspace_task_attachments
+       WHERE workspace_id = (${initialWorkspace}) AND ${visible}
        AND task_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id`,
     )
     .bind(account, JSON.stringify(taskIds));
 
 const getAttachment = (
   db: D1Database,
-  account: string,
+  scope: ResolvedContentScope,
   taskId: string,
   id: string,
-) =>
-  db
+) => {
+  const guard = attachmentGuard(scope);
+  return db
     .prepare(
       `SELECT ${columns}, object_id AS objectId, object_key AS objectKey
-       FROM workspace_task_attachments WHERE workspace_id = (${initialWorkspace}) AND task_id = ? AND id = ?
-         AND ((state = 'staged' AND object_id IS NULL)
-           OR (state = 'ready' AND inline_delete_after IS NULL))`,
+       FROM workspace_task_attachments
+       WHERE workspace_id = ? AND task_id = ? AND id = ? AND ${guard.sql}
+         AND ((state = 'staged' AND object_id IS NULL) OR (${visible}))`,
     )
-    .bind(account, taskId, id)
+    .bind(scope.workspaceId, taskId, id, ...guard.bindings)
     .first<TaskAttachment & { objectId: string | null; objectKey: string }>();
+};
 
 export const readTaskAttachment = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   taskId: string,
   id: string,
 ) => {
-  const stored = await getAttachment(db, account, taskId, id);
+  const scope = await resolveContentScope(db, collection);
+  const stored = await getAttachment(db, scope, taskId, id);
   if (!stored) return null;
   const { objectId: _, objectKey, ...attachment } = stored;
   const object = await bucket.get(objectKey);
   if (!object) return null;
+  if (
+    scope.prefix &&
+    (await getAttachment(db, scope, taskId, id))?.objectKey !== objectKey
+  ) {
+    await object.body?.cancel();
+    return null;
+  }
   return { attachment, object };
 };
 
 export const createTaskAttachment = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   taskId: string,
   metadata: Pick<TaskAttachment, "name" | "mediaType">,
   bytes: ArrayBuffer,
@@ -89,14 +119,29 @@ export const createTaskAttachment = async (
   inline = false,
   destination?: CreationScope,
 ) => {
-  const guard = destination?.guard() ?? { sql: "1", bindings: [] };
+  // Only the private creation flow supplies a separate destination. A
+  // shared editor is already pinned to the existing task's workspace.
+  if (
+    destination &&
+    (!destination.initial || destination.accountId !== collection)
+  )
+    return null;
+  const scope = await resolveContentScope(db, destination ?? collection);
+  const { column, prefix } = scope;
+  const guard = attachmentGuard(scope);
   const size = bytes.byteLength;
+  // The workspace owns the key even if its owner changes. A new reservation
+  // gets a distinct key so late cleanup cannot delete a replacement.
+  let key = prefix
+    ? `workspace-content/${scope.workspaceId}/task-attachments/${taskId}/${crypto.randomUUID()}`
+    : taskAttachmentObjectKey(scope.id, taskId, id);
   const reserved = await db
     .prepare(
-      `INSERT INTO task_attachments
-        (account_id, task_id, id, name, media_type, size, created_at, state, inline_delete_after)
-       SELECT account_id, item_id, ?, ?, ?, ?, ?, 'pending', ?
-       FROM tasks WHERE account_id = ? AND item_id = ? AND ${guard.sql}
+      `INSERT INTO ${prefix}task_attachments
+        (${column}, task_id, id, name, media_type, size, created_at, state,
+          inline_delete_after${prefix ? ", object_key" : ""})
+       SELECT ${column}, item_id, ?, ?, ?, ?, ?, 'pending', ?${prefix ? ", ?" : ""}
+       FROM ${prefix}tasks WHERE ${column} = ? AND item_id = ? AND ${guard.sql}
        ON CONFLICT DO NOTHING
        RETURNING id`,
     )
@@ -107,26 +152,27 @@ export const createTaskAttachment = async (
       size,
       now,
       inline ? now + pendingLifetime : null,
-      account,
+      ...(prefix ? [key] : []),
+      scope.id,
       taskId,
       ...guard.bindings,
     )
     .first<{ id: string }>();
   if (!reserved) {
-    if (
-      !(await db
-        .prepare(`SELECT 1 WHERE ${guard.sql}`)
-        .bind(...guard.bindings)
-        .first())
-    )
-      return null;
     const existing = await db
       .prepare(
-        `SELECT ${columns}, state, object_id AS objectId FROM task_attachments
-         WHERE account_id = ? AND task_id = ? AND id = ?`,
+        `SELECT ${columns}, state, object_id AS objectId, object_key AS objectKey
+         FROM workspace_task_attachments
+         WHERE workspace_id = ? AND task_id = ? AND id = ? AND ${guard.sql}`,
       )
-      .bind(account, taskId, id)
-      .first<TaskAttachment & { state: string; objectId: string | null }>();
+      .bind(scope.workspaceId, taskId, id, ...guard.bindings)
+      .first<
+        TaskAttachment & {
+          state: string;
+          objectId: string | null;
+          objectKey: string;
+        }
+      >();
     if (!existing || existing.state === "removed") return null;
     if (
       existing.objectId !== null ||
@@ -136,48 +182,50 @@ export const createTaskAttachment = async (
     )
       throw new Error("Screenshot ID already in use.");
     if (existing.state === "ready" || existing.state === "staged")
-      return readWebAttachmentMetadata(db, account, taskId, id);
+      return readWebAttachmentMetadata(db, scope, taskId, id);
+    key = existing.objectKey;
   }
 
-  const key = taskAttachmentObjectKey(account, taskId, id);
   // Abandoned reservations give the collector an object key even when a put
   // succeeds but its response is lost. The conditional put lets a retry
   // finalize the existing object without overwriting it.
   await putImmutableFileObject(
     db,
     bucket,
-    account,
+    scope.accountId,
     key,
     bytes,
     metadata.mediaType,
   );
   try {
+    const publish = attachmentGuard(scope);
     const saved = await db
       .prepare(
-        `UPDATE task_attachments
+        `UPDATE ${prefix}task_attachments
          SET state = CASE WHEN inline_delete_after IS NULL THEN 'ready' ELSE 'staged' END
-         WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'pending'
-           AND object_id IS NULL AND ${guard.sql}
+         WHERE ${column} = ? AND task_id = ? AND id = ? AND state = 'pending'
+           ${prefix ? "AND object_key = ?" : ""}
+           AND object_id IS NULL AND ${publish.sql}
          RETURNING ${columns}`,
       )
-      .bind(account, taskId, id, ...guard.bindings)
+      .bind(scope.id, taskId, id, ...(prefix ? [key] : []), ...publish.bindings)
       .first<TaskAttachment>();
     if (saved) return saved;
   } catch (error) {
-    const saved = await readWebAttachmentMetadata(db, account, taskId, id);
+    const saved = await readWebAttachmentMetadata(db, scope, taskId, id);
     if (saved) return saved;
     throw error;
   }
-  return readWebAttachmentMetadata(db, account, taskId, id);
+  return readWebAttachmentMetadata(db, scope, taskId, id);
 };
 
 const readWebAttachmentMetadata = async (
   db: D1Database,
-  account: string,
+  scope: ResolvedContentScope,
   taskId: string,
   id: string,
 ) => {
-  const stored = await getAttachment(db, account, taskId, id);
+  const stored = await getAttachment(db, scope, taskId, id);
   if (!stored || stored.objectId !== null) return null;
   const { objectId: _, objectKey: _key, ...attachment } = stored;
   return attachment;
@@ -382,108 +430,124 @@ export const commitDraftImages = (
 // or conflicting deletion must leave the attachment available.
 export const reconcileTaskImages = (
   db: D1Database,
-  account: string,
+  scope: SoupTables & { id: string },
   taskId: string,
   revision: string,
   added: readonly string[],
   unlinked: readonly string[],
   now: number,
-) => [
-  ...(added.length
-    ? [
-        db
-          .prepare(
-            `UPDATE task_attachments SET state = 'ready', inline_delete_after = NULL
-     WHERE account_id = ?1 AND task_id = ?2 AND ${claimed}
-       AND state IN ('ready', 'staged') AND inline_delete_after IS NOT NULL
-       AND id IN (SELECT value FROM json_each(?4))`,
-          )
-          .bind(account, taskId, revision, JSON.stringify(added)),
-      ]
-    : []),
-  ...(unlinked.length
-    ? [
-        db
-          .prepare(
-            `UPDATE task_attachments SET inline_delete_after = ?5
-     WHERE account_id = ?1 AND task_id = ?2 AND ${claimed} AND state = 'ready'
-       AND id IN (SELECT value FROM json_each(?4))`,
-          )
-          .bind(
-            account,
-            taskId,
-            revision,
-            JSON.stringify(unlinked),
-            now + imageUndoWindow,
-          ),
-      ]
-    : []),
-];
+) => {
+  const update = `UPDATE ${scope.prefix}task_attachments SET`;
+  const selected = `WHERE ${scope.column} = ?1 AND task_id = ?2 AND ${claimedIn(scope)}
+    AND id IN (SELECT value FROM json_each(?4))`;
+  const changes = [];
+  if (added.length)
+    changes.push(
+      db
+        .prepare(
+          `${update} state = 'ready', inline_delete_after = NULL
+           ${selected} AND state IN ('ready', 'staged') AND inline_delete_after IS NOT NULL`,
+        )
+        .bind(scope.id, taskId, revision, JSON.stringify(added)),
+    );
+  if (unlinked.length)
+    changes.push(
+      db
+        .prepare(
+          `${update} inline_delete_after = ?5 ${selected} AND state = 'ready'`,
+        )
+        .bind(
+          scope.id,
+          taskId,
+          revision,
+          JSON.stringify(unlinked),
+          now + imageUndoWindow,
+        ),
+    );
+  return changes;
+};
 
-export const removeTaskAttachment = (
+export const removeTaskAttachment = async (
   db: D1Database,
-  account: string,
+  collection: ContentScope,
   taskId: string,
   id: string,
-) =>
-  db
+) => {
+  const scope = await resolveContentScope(db, collection);
+  const guard = attachmentGuard(scope);
+  return db
     .prepare(
-      `UPDATE task_attachments SET state = 'removed'
-       WHERE account_id = ? AND task_id = ? AND id = ? AND state IN ('ready', 'staged', 'removed')
+      `UPDATE ${scope.prefix}task_attachments SET state = 'removed'
+       WHERE ${scope.column} = ? AND task_id = ? AND id = ? AND ${guard.sql}
+         AND state IN ('ready', 'staged', 'removed')
        RETURNING id`,
     )
-    .bind(account, taskId, id)
+    .bind(scope.id, taskId, id, ...guard.bindings)
     .first<{ id: string }>();
+};
+
+type AttachmentTable =
+  "task_attachments" | "task_attachment_drafts" | "workspace_task_attachments";
 
 const deleteRemoved = (
   db: D1Database,
-  table: "task_attachments" | "task_attachment_drafts",
-  account: string,
+  table: AttachmentTable,
+  scopeId: string,
   taskId: string,
   id: string,
-  objectId: string,
-) =>
-  db
+  object: string,
+) => {
+  const shared = table === "workspace_task_attachments";
+  return db
     .prepare(
       `DELETE FROM ${table}
-       WHERE account_id = ? AND task_id = ? AND id = ? AND state = 'removed'
-         AND COALESCE(object_id, id) = ?`,
+       WHERE ${shared ? "workspace_id" : "account_id"} = ? AND task_id = ? AND id = ? AND state = 'removed'
+         AND ${shared ? "object_key" : "COALESCE(object_id, id)"} = ?`,
     )
-    .bind(account, taskId, id, objectId);
+    .bind(scopeId, taskId, id, object);
+};
 
 export const purgeTaskAttachment = async (
   db: D1Database,
   bucket: R2Bucket,
-  account: string,
+  collection: ContentScope,
   taskId: string,
   id: string,
 ) => {
+  const scope = await resolveContentScope(db, collection);
+  const guard = attachmentGuard(scope);
   const row = await db
     .prepare(
       `SELECT COALESCE(object_id, id) AS objectId, object_key AS objectKey
        FROM workspace_task_attachments
-       WHERE workspace_id = (${initialWorkspace}) AND task_id = ? AND id = ? AND state = 'removed'`,
+       WHERE workspace_id = ? AND task_id = ? AND id = ? AND state = 'removed' AND ${guard.sql}`,
     )
-    .bind(account, taskId, id)
+    .bind(scope.workspaceId, taskId, id, ...guard.bindings)
     .first<{ objectId: string; objectKey: string }>();
   if (!row) return;
   await bucket.delete(row.objectKey);
   await deleteRemoved(
     db,
-    "task_attachments",
-    account,
+    `${scope.prefix}task_attachments`,
+    scope.id,
     taskId,
     id,
-    row.objectId,
+    scope.prefix ? row.objectKey : row.objectId,
   ).run();
 };
+
+// Mapped workspaces are still collected through their original tables. The
+// triggers there keep workspace rows in sync, including legacy object keys.
+const unmapped = `workspace_id NOT IN (SELECT workspace_id FROM account_initial_workspaces)`;
 
 const collectRemovedAttachments = async (
   db: D1Database,
   bucket: R2Bucket,
   now: number,
-  table: "task_attachments" | "task_attachment_drafts",
+  table: AttachmentTable,
 ) => {
+  const shared = table === "workspace_task_attachments";
+  const column = shared ? "workspace_id" : "account_id";
   const due =
     table === "task_attachment_drafts"
       ? "created_at <= ?"
@@ -492,28 +556,29 @@ const collectRemovedAttachments = async (
   const { results } = await db
     .prepare(
       `UPDATE ${table} SET state = 'removed'
-       WHERE (account_id, task_id, id) IN (
-         SELECT account_id, task_id, id FROM ${table}
-         WHERE state = 'removed' OR ${due}
+       WHERE (${column}, task_id, id) IN (
+         SELECT ${column}, task_id, id FROM ${table}
+         WHERE ${shared ? unmapped + " AND " : ""}(state = 'removed' OR ${due})
          ORDER BY created_at, id LIMIT 100
        )
-       RETURNING account_id AS account, task_id AS taskId, id, COALESCE(object_id, id) AS objectId`,
+       RETURNING ${column} AS scopeId, task_id AS taskId, id,
+         ${shared ? "object_key" : "COALESCE(object_id, id)"} AS object`,
     )
     .bind(
       ...(table === "task_attachment_drafts"
         ? [now - pendingLifetime]
         : [now - pendingLifetime, now]),
     )
-    .all<{ account: string; taskId: string; id: string; objectId: string }>();
+    .all<{ scopeId: string; taskId: string; id: string; object: string }>();
   if (!results.length) return;
   await bucket.delete(
-    results.map(({ account, taskId, objectId }) =>
-      taskAttachmentObjectKey(account, taskId, objectId),
+    results.map(({ scopeId, taskId, object }) =>
+      shared ? object : taskAttachmentObjectKey(scopeId, taskId, object),
     ),
   );
   await db.batch(
-    results.map(({ account, taskId, id, objectId }) =>
-      deleteRemoved(db, table, account, taskId, id, objectId),
+    results.map(({ scopeId, taskId, id, object }) =>
+      deleteRemoved(db, table, scopeId, taskId, id, object),
     ),
   );
 };
@@ -525,27 +590,41 @@ const collectDeletedTaskAttachments = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT a.account_id AS account, a.task_id AS taskId, a.id,
-         COALESCE(w.object_key, 'task-attachments/' || a.account_id || '/' || a.task_id || '/' || a.id) AS objectKey
+      `SELECT a.account_id AS scopeId, a.task_id AS taskId, a.id, 0 AS shared,
+         COALESCE(w.object_key, 'task-attachments/' || a.account_id || '/' || a.task_id || '/' || a.id) AS objectKey,
+         a.delete_after AS due
        FROM deleted_task_attachments a
        LEFT JOIN account_initial_workspaces m ON m.account_id = a.account_id
        LEFT JOIN workspace_deleted_task_attachments w
          ON w.workspace_id = m.workspace_id AND w.task_id = a.task_id AND w.id = a.id
-       WHERE a.delete_after <= ?
-       ORDER BY a.delete_after LIMIT 100`,
+       WHERE a.delete_after <= ?1
+       UNION ALL
+       SELECT workspace_id, task_id, id, 1, object_key, delete_after
+       FROM workspace_deleted_task_attachments
+       WHERE delete_after <= ?1 AND ${unmapped}
+       ORDER BY due LIMIT 100`,
     )
     .bind(now)
-    .all<{ account: string; taskId: string; id: string; objectKey: string }>();
+    .all<{
+      scopeId: string;
+      taskId: string;
+      id: string;
+      shared: number;
+      objectKey: string;
+    }>();
   if (!results.length) return;
   await bucket.delete(results.map(({ objectKey }) => objectKey));
   await db.batch(
-    results.map(({ account, taskId, id }) =>
+    results.map(({ scopeId, taskId, id, shared, objectKey }) =>
       db
         .prepare(
-          `DELETE FROM deleted_task_attachments
-           WHERE account_id = ? AND task_id = ? AND id = ?`,
+          shared
+            ? `DELETE FROM workspace_deleted_task_attachments
+               WHERE workspace_id = ? AND task_id = ? AND id = ? AND object_key = ?`
+            : `DELETE FROM deleted_task_attachments
+               WHERE account_id = ? AND task_id = ? AND id = ?`,
         )
-        .bind(account, taskId, id),
+        .bind(scopeId, taskId, id, ...(shared ? [objectKey] : [])),
     ),
   );
 };
@@ -557,6 +636,7 @@ export const collectTaskAttachments = (
 ) =>
   Promise.all([
     collectRemovedAttachments(db, bucket, now, "task_attachments"),
+    collectRemovedAttachments(db, bucket, now, "workspace_task_attachments"),
     collectRemovedAttachments(db, bucket, now, "task_attachment_drafts"),
     collectDeletedTaskAttachments(db, bucket, now),
   ]);

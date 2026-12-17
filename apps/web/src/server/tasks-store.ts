@@ -44,12 +44,16 @@ import {
   projectIsAvailable,
   projectsByIdsStatement,
   runnerProject,
+  taskEditorScope,
+  type TaskEditorScope,
 } from "./task-projects-store.ts";
+import type { ContentScope } from "./content-scope.ts";
 import type { CreationScope } from "./creation-destination.ts";
 import {
   accountSoup,
   initialSoup,
   initialWorkspace,
+  scopedSoup,
   workspaceSoup,
 } from "./soup-scope.ts";
 
@@ -84,17 +88,25 @@ const taskSoup = initialSoup("items", "tasks", "task_runs", "item_tags");
 const taskProjection = `WITH ${taskSoup} SELECT ${taskColumns}, t.description ${taskSource}`;
 const taskOrder = "ORDER BY i.updated_at DESC, i.id DESC";
 
-const taskStatement = (db: D1Database, account: string, id: string) =>
-  db.prepare(`${taskProjection} AND i.id = ?2`).bind(account, id);
-
-const versionedTaskStatement = (db: D1Database, account: string, id: string) =>
-  db
+const workspaceTaskSoup = `granted AS (SELECT ?1 AS workspaceId, NULL AS initialAccount),
+  ${scopedSoup("items", "tasks", "task_runs", "item_tags")}`;
+const versionedTaskStatement = (
+  db: D1Database,
+  scope: Pick<TaskEditorScope, "prefix" | "id" | "access">,
+  id: string,
+) => {
+  const { prefix, access } = scope;
+  const version = prefix
+    ? "SELECT max(version) FROM workspace_item_changes WHERE workspace_id = ?1"
+    : "SELECT version FROM task_changes WHERE account_id = ?1";
+  return db
     .prepare(
-      `WITH ${taskSoup} SELECT ${taskColumns}, t.description,
-    coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0) AS version
-    ${taskSource} AND i.id = ?2`,
+      `WITH ${prefix ? workspaceTaskSoup : taskSoup}
+       SELECT ${taskColumns}, t.description, coalesce((${version}), 0) AS version
+       ${taskSource} AND i.id = ?2 AND ${access.sql}`,
     )
-    .bind(account, id);
+    .bind(scope.id, id, ...access.bindings);
+};
 
 const versionStatement = (db: D1Database, account: string) =>
   itemVersionStatement(db, "task", account);
@@ -120,9 +132,18 @@ const decodeTask = <T extends TaskRow<TaskSummary>>({
     latestRun === null ? null : (JSON.parse(latestRun) as Task["latestRun"]),
 });
 
-export const getTask = async (db: D1Database, account: string, id: string) => {
-  const task = await taskStatement(db, account, id).first<TaskRow>();
-  return task ? decodeTask(task) : null;
+export const getTask = async (
+  db: D1Database,
+  source: ContentScope,
+  id: string,
+) => {
+  const scope = await taskEditorScope(db, source);
+  const row = await versionedTaskStatement(db, scope, id).first<
+    TaskRow & { version: number }
+  >();
+  if (!row) return null;
+  const { version: _, ...task } = row;
+  return decodeTask(task);
 };
 
 export const resolveTaskRelations = async <T extends TaskSummary>(
@@ -485,22 +506,7 @@ export const createTask = async (
           ...commitDraftImages(db, account, id, revision, images),
           recordTaskChange(db, account, id, revision),
         ]),
-    prefix
-      ? db
-          .prepare(
-            `SELECT i.id, i.title, i.revision, i.created_at AS createdAt,
-             i.updated_at AS updatedAt, t.description, t.status, t.priority,
-             t.due_on AS dueOn, t.author, t.assignee, t.project_id AS projectId,
-             NULL AS latestRun,
-             (SELECT json_group_array(tag_id) FROM workspace_item_tags
-               WHERE workspace_id = ?1 AND item_id = ?2) AS tagIds,
-             (SELECT coalesce(max(version), 0) FROM workspace_item_changes WHERE workspace_id = ?1) AS version
-           FROM workspace_items i JOIN workspace_tasks t
-             ON t.workspace_id = i.workspace_id AND t.item_id = i.id
-           WHERE i.workspace_id = ?1 AND i.id = ?2`,
-          )
-          .bind(scope, id)
-      : versionedTaskStatement(db, account, id),
+    versionedTaskStatement(db, { id: scope, prefix, access: guard }, id),
   ]);
   const row = writes.at(-1)!.results[0];
   if (
@@ -549,19 +555,25 @@ type TaskUpdateResult =
 
 const taskFieldStatements = async (
   db: D1Database,
-  account: string,
+  scope: TaskEditorScope,
   id: string,
   input: typeof TaskUpdate.Type,
   now: number,
   revision: string,
   patch: string | undefined,
 ) => {
+  const { id: key, prefix, column, access } = scope;
+  const workspace = prefix ? "?1" : `(${initialWorkspace})`;
+  const projectAvailable = prefix
+    ? "(?10 IS NULL OR EXISTS (SELECT 1 FROM workspace_task_projects WHERE workspace_id = ?1 AND id = ?10))"
+    : projectIsAvailable("?10");
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
   const previous = await db
     .prepare(
-      `SELECT description FROM tasks WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}`,
+      `SELECT description FROM ${prefix}tasks
+       WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)} AND ${access.sql}`,
     )
-    .bind(account, id, input.revision)
+    .bind(key, id, input.revision, ...access.bindings)
     .first<{ description: string }>();
   const textChanged = previous && previous.description !== input.description;
   const previousImages = textChanged
@@ -575,30 +587,30 @@ const taskFieldStatements = async (
   return [
     db
       .prepare(
-        `UPDATE items SET title = ?4, revision = ?5, updated_at = ?6
-         WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
-         AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2)
-         AND ${tagsAreAvailable("?7")}
-         AND ${projectIsAvailable("?10")}
+        `UPDATE ${prefix}items SET title = ?4, revision = ?5, updated_at = ?6
+         WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
+         AND EXISTS (SELECT 1 FROM ${prefix}tasks WHERE ${column} = ?1 AND item_id = ?2)
+         AND ${tagsAreAvailable("?7", scope)}
+         AND ${projectAvailable}
          ${patch ? `AND ${dependencyProblem("?11")} IS NULL` : ""}
          AND NOT EXISTS (
            SELECT 1 FROM json_each(?8) requested
            WHERE NOT EXISTS (
              SELECT 1 FROM workspace_task_attachments
-             WHERE workspace_id = (${initialWorkspace}) AND task_id = ?2 AND id = requested.value
+             WHERE workspace_id = ${workspace} AND task_id = ?2 AND id = requested.value
                AND state IN ('ready', 'staged')
                AND (state = 'ready' OR object_id IS NULL OR (
                  inline_delete_after > ?6 AND ?9 IN ('not-started', 'in-review')
                  AND EXISTS (
-                   SELECT 1 FROM workspace_tasks WHERE workspace_id = (${initialWorkspace}) AND item_id = ?2
+                   SELECT 1 FROM workspace_tasks WHERE workspace_id = ${workspace} AND item_id = ?2
                      AND status IN ('not-started', 'in-review')
                  )
                ))
            )
-         )`,
+         ) AND ${access.sql}`,
       )
       .bind(
-        account,
+        key,
         id,
         input.revision,
         input.title,
@@ -609,16 +621,17 @@ const taskFieldStatements = async (
         input.status,
         input.projectId ?? null,
         ...(patch ? [patch] : []),
+        ...access.bindings,
       ),
     db
       .prepare(
-        `UPDATE tasks SET description = ?4, status = ?5, priority = ?6, due_on = ?7,
+        `UPDATE ${prefix}tasks SET description = ?4, status = ?5, priority = ?6, due_on = ?7,
            assignee = CASE WHEN ?8 THEN ?9 ELSE assignee END,
            project_id = CASE WHEN ?10 THEN ?11 ELSE project_id END
-         WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}`,
+         WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)}`,
       )
       .bind(
-        account,
+        key,
         id,
         revision,
         input.description,
@@ -630,32 +643,37 @@ const taskFieldStatements = async (
         input.projectId !== undefined ? 1 : 0,
         input.projectId ?? null,
       ),
-    deleteTags(db, account, id, revision),
-    insertTags(db, account, id, revision, tagIds),
-    ...reconcileTaskImages(db, account, id, revision, added, unlinked, now),
-    recordTaskChange(db, account, id, revision),
+    deleteTags(db, key, id, revision, scope),
+    insertTags(db, key, id, revision, tagIds, scope),
+    ...reconcileTaskImages(db, scope, id, revision, added, unlinked, now),
+    ...(prefix ? [] : [recordTaskChange(db, key, id, revision)]),
   ];
 };
 
 export const updateTask = async (
   db: D1Database,
-  account: string,
+  source: ContentScope,
   id: string,
   input: TaskEdit,
   now: number,
 ): Promise<TaskUpdateResult> => {
   const fields = "title" in input ? input : undefined;
+  const scope = await taskEditorScope(db, source);
+  // Runner assignments and combined MCP dependency edits remain private.
+  // Shared dependencies are edited via the scoped relationship route.
+  if (scope.prefix && (fields?.assignee === "oru" || input.dependencies))
+    return { status: "unavailable" };
   const revision = fields ? crypto.randomUUID() : input.revision;
   const patch = input.dependencies && JSON.stringify(input.dependencies);
   const fieldWrites = fields
-    ? await taskFieldStatements(db, account, id, fields, now, revision, patch)
+    ? await taskFieldStatements(db, scope, id, fields, now, revision, patch)
     : [];
   const dependencies = patch
-    ? dependencyStatements(db, account, id, revision, patch, !!fields)
+    ? dependencyStatements(db, scope.id, id, revision, patch, !!fields)
     : [];
   const writes = await db.batch<
     TaskRow & { version: number; problem?: DependencyProblem | null }
-  >([...fieldWrites, ...dependencies, versionedTaskStatement(db, account, id)]);
+  >([...fieldWrites, ...dependencies, versionedTaskStatement(db, scope, id)]);
   const row = writes.at(-1)!.results[0];
   if (!row) return { status: "missing" };
   const { version, ...task } = row;
@@ -675,32 +693,61 @@ export const updateTask = async (
 
 export const deleteTask = async (
   db: D1Database,
-  account: string,
+  source: ContentScope,
   id: string,
   revision: string,
 ) => {
-  const [deleted, , remaining, versions] = await db.batch<{
+  const { id: key, prefix, column, access } = await taskEditorScope(db, source);
+  const matches = `${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
+    AND EXISTS (SELECT 1 FROM ${prefix}tasks WHERE ${column} = ?1 AND item_id = ?2)
+    AND ${access.sql}`;
+  // The legacy cleanup trigger runs only on account tasks. Capture the exact
+  // object keys before cascading a workspace delete, allowing pending uploads
+  // to finish before collection.
+  const retireAttachments = prefix
+    ? [
+        db
+          .prepare(
+            `INSERT INTO workspace_deleted_task_attachments
+               (workspace_id, task_id, id, object_key, delete_after)
+             SELECT ?1, ?2, coalesce(object_id, id), object_key,
+               CASE WHEN state = 'pending' THEN created_at + 3600000 ELSE 0 END
+             FROM workspace_task_attachments
+             WHERE workspace_id = ?1 AND task_id = ?2
+               AND EXISTS (SELECT 1 FROM workspace_items WHERE ${matches})
+             ON CONFLICT DO NOTHING`,
+          )
+          .bind(key, id, revision, ...access.bindings),
+      ]
+    : [];
+  const writes = await db.batch<{
     id: string;
     version: number;
   }>([
+    ...retireAttachments,
+    db
+      .prepare(`DELETE FROM ${prefix}items WHERE ${matches} RETURNING id`)
+      .bind(key, id, revision, ...access.bindings),
+    ...(prefix ? [] : [incrementTaskVersion(db, "changes() = 1").bind(key)]),
     db
       .prepare(
-        `DELETE FROM items
-         WHERE account_id = ?1 AND id = ?2 AND revision = ?3 AND kind = 'task'
-           AND EXISTS (SELECT 1 FROM tasks WHERE account_id = ?1 AND item_id = ?2)
-         RETURNING id`,
+        `WITH ${prefix ? workspaceTaskSoup : taskSoup}
+         SELECT i.id ${taskSource} AND i.id = ?2 AND ${access.sql}`,
       )
-      .bind(account, id, revision),
-    incrementTaskVersion(db, "changes() = 1").bind(account),
-    db
-      .prepare(`WITH ${taskSoup} SELECT i.id ${taskSource} AND i.id = ?2`)
-      .bind(account, id),
-    versionStatement(db, account),
+      .bind(key, id, ...access.bindings),
+    prefix
+      ? db
+          .prepare(
+            `SELECT coalesce(max(version), 0) AS version FROM workspace_item_changes
+             WHERE workspace_id = ?1 AND ${access.sql}`,
+          )
+          .bind(key, ...access.bindings)
+      : versionStatement(db, key),
   ]);
-  const status = deleted!.results.length
+  const status = writes[retireAttachments.length]!.results.length
     ? "deleted"
-    : remaining!.results.length
+    : writes.at(-2)!.results.length
       ? "conflict"
       : "missing";
-  return { status, version: versions!.results[0]?.version ?? 0 };
+  return { status, version: writes.at(-1)!.results[0]?.version ?? 0 };
 };

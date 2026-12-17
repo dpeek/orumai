@@ -127,6 +127,8 @@ import {
   taskVersion,
   updateTask,
 } from "./tasks-store.ts";
+import type { ContentScope } from "./content-scope.ts";
+import { notifyEditor, requireEditorScope } from "./editor-scope.ts";
 import { readImageUpload } from "./image-upload.ts";
 import {
   createTaskAttachment,
@@ -195,6 +197,12 @@ export const tasksRoutes = (
       }
       return yield* handler(subjectId);
     });
+  const editor = <E, R>(
+    handler: (
+      scope: ContentScope,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+    media = false,
+  ) => Effect.flatMap(requireEditorScope(db, { media }), handler);
   const handle = <E, R>(
     handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
     unavailable = "Tasks are unavailable. Try again.",
@@ -205,6 +213,11 @@ export const tasksRoutes = (
           typeof error === "object" && error !== null && "_tag" in error
             ? error._tag
             : null;
+        if (tag === "EditorAccessChanged")
+          return jsonError(
+            itemsAccessChangedStatus,
+            "Workspace access changed",
+          );
         if (tag === "AuthenticationRequired")
           return jsonError(401, "Sign in required");
         if (
@@ -235,20 +248,31 @@ export const tasksRoutes = (
     method: "GET" | "POST" | "DELETE",
     path: typeof attachmentsPath | typeof attachmentPath,
     handler: (
-      account: string,
+      account: ContentScope,
       taskId: string,
       attachmentId: string,
     ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ) => {
-    const access = authenticated((account) =>
-      Effect.gen(function* () {
-        const { taskId, attachmentId } = yield* HttpRouter.params;
-        if (!isId(taskId)) return yield* jsonError(404, "Task not found.");
-        if (path === attachmentPath && !isId(attachmentId))
-          return yield* jsonError(404, "Screenshot not found.");
-        return yield* handler(account, taskId, attachmentId ?? "");
-      }),
-    );
+    const access = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const attachment = (account: ContentScope) =>
+        Effect.gen(function* () {
+          const { taskId, attachmentId } = yield* HttpRouter.params;
+          if (!isId(taskId)) return yield* jsonError(404, "Task not found.");
+          if (path === attachmentPath && !isId(attachmentId))
+            return yield* jsonError(404, "Screenshot not found.");
+          return yield* handler(account, taskId, attachmentId ?? "");
+        });
+      if (
+        method === "POST" &&
+        request.headers[creationAudienceHeader] !== undefined
+      )
+        return yield* authenticated(attachment);
+      return yield* editor(
+        attachment,
+        method === "GET" && path === attachmentPath,
+      );
+    });
     return HttpRouter.add(
       method,
       path,
@@ -313,14 +337,16 @@ export const tasksRoutes = (
       taskProjectsApi,
       handle(
         http.protect(
-          authenticated((account) =>
+          editor((account) =>
             Effect.gen(function* () {
+              if (method === "POST" && typeof account !== "string")
+                return yield* jsonError(400, "Choose a project to edit.");
               const input = yield* readInput(Project);
               if (input._tag === "None")
                 return yield* jsonError(400, "Check the project details.");
               const now = yield* Clock.currentTimeMillis;
               const result = yield* Effect.tryPromise(() =>
-                method === "POST"
+                method === "POST" && typeof account === "string"
                   ? createTaskProject(db, account, input.value, now)
                   : updateTaskProject(db, account, input.value),
               );
@@ -328,7 +354,10 @@ export const tasksRoutes = (
                 return yield* method === "POST"
                   ? jsonError(409, "Project ID is already in use.")
                   : jsonError(404, "Project not found.");
-              if (result.changed) notifyItemChange(account, projectsChanged);
+              if (result.changed)
+                defer(
+                  notifyEditor(db, account, notifyItemChange, projectsChanged),
+                );
               return itemResponse(
                 result.itemVersion,
                 yield* json(result.project, method === "POST" ? 201 : 200),
@@ -591,7 +620,7 @@ export const tasksRoutes = (
       "GET",
       taskProjectsApi,
       handle(
-        authenticated((account) =>
+        editor((account) =>
           Effect.gen(function* () {
             const { projects, itemVersion } = yield* Effect.tryPromise(() =>
               readProjectsWithVersion(db, account),
@@ -682,10 +711,13 @@ export const tasksRoutes = (
         const id = request.headers[taskAttachmentIdHeader];
         if (id !== undefined && !isId(id))
           return yield* jsonError(400, "Invalid screenshot ID.");
-        const destination = yield* requestCreation(db, {
-          parents: [{ kind: "task", id: taskId }],
-        });
-        if ("error" in destination)
+        const destination =
+          typeof account === "string"
+            ? yield* requestCreation(db, {
+                parents: [{ kind: "task", id: taskId }],
+              })
+            : undefined;
+        if (destination && "error" in destination)
           return yield* jsonError(422, destination.error);
         const name = readFileName(request.headers[fileNameHeader]);
         if (!name)
@@ -897,7 +929,7 @@ export const tasksRoutes = (
       taskApi(":id"),
       handle(
         http.protect(
-          authenticated((account) =>
+          editor((account) =>
             Effect.gen(function* () {
               const { id } = yield* HttpRouter.params;
               if (!Schema.is(ItemId)(id))
@@ -914,7 +946,9 @@ export const tasksRoutes = (
               );
               switch (result.status) {
                 case "updated":
-                  notifyItemChange(account, tasksChanged);
+                  defer(
+                    notifyEditor(db, account, notifyItemChange, tasksChanged),
+                  );
                   return yield* json(result.task, 200, result.version);
                 case "missing":
                   return yield* jsonError(404, "Task not found.");
@@ -936,7 +970,7 @@ export const tasksRoutes = (
       taskApi(":id"),
       handle(
         http.protect(
-          authenticated((account) =>
+          editor((account) =>
             Effect.gen(function* () {
               const { id } = yield* HttpRouter.params;
               if (!isId(id)) return yield* jsonError(404, "Task not found.");
@@ -953,7 +987,7 @@ export const tasksRoutes = (
                   yield* jsonError(404, "Task not found."),
                   versionHeaders(result.version),
                 );
-              notifyItemChange(account, tasksChanged);
+              defer(notifyEditor(db, account, notifyItemChange, tasksChanged));
               return HttpServerResponse.empty({
                 status: 204,
                 headers: versionHeaders(result.version),
@@ -987,12 +1021,8 @@ export const tasksRoutes = (
       tagsApi,
       handle(
         http.protect(
-          authenticated((account) =>
+          editor((account) =>
             Effect.gen(function* () {
-              const request = yield* HttpServerRequest.HttpServerRequest;
-              const expectedAccount = request.headers[filesAccountHeader];
-              if (expectedAccount !== undefined && expectedAccount !== account)
-                return yield* jsonError(403, "Files access denied");
               const input = yield* readInput(TagCreate);
               if (input._tag === "None")
                 return yield* jsonError(400, "Enter a tag name.");
@@ -1000,7 +1030,8 @@ export const tasksRoutes = (
                 createTag(db, account, input.value.name),
               );
               if (!created) return yield* jsonError(400, "Enter a tag name.");
-              if (created.changed) notifyItemChange(account, tagsChanged);
+              if (created.changed)
+                defer(notifyEditor(db, account, notifyItemChange, tagsChanged));
               return itemResponse(
                 created.itemVersion,
                 HttpServerResponse.setHeader(

@@ -1,5 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { Schema } from "effect";
+import type { ContentScope } from "./content-scope.ts";
 import {
   itemKinds,
   itemTagLimit,
@@ -159,11 +160,12 @@ export const insertTags = (
   id: string,
   revision: string,
   tagIds: string,
+  tables: SoupTables = accountSoup,
 ) =>
   db
     .prepare(
-      `INSERT INTO item_tags (account_id, item_id, tag_id)
-      SELECT ?1, ?2, value FROM json_each(?4) WHERE ${claimed}`,
+      `INSERT INTO ${tables.prefix}item_tags (${tables.column}, item_id, tag_id)
+      SELECT ?1, ?2, value FROM json_each(?4) WHERE ${claimedIn(tables)}`,
     )
     .bind(account, id, revision, tagIds);
 
@@ -172,10 +174,12 @@ export const deleteTags = (
   account: string,
   id: string,
   revision: string,
+  tables: SoupTables = accountSoup,
 ) =>
   db
     .prepare(
-      `DELETE FROM item_tags WHERE account_id = ?1 AND item_id = ?2 AND ${claimed}`,
+      `DELETE FROM ${tables.prefix}item_tags
+       WHERE ${tables.column} = ?1 AND item_id = ?2 AND ${claimedIn(tables)}`,
     )
     .bind(account, id, revision);
 
@@ -269,40 +273,45 @@ export const changeWorkspaceItemTag = async (
 
 export const createTag = async (
   db: D1Database,
-  collection: SoupScope,
+  collection: SoupScope | ContentScope,
   input: string,
 ) => {
   const name = normalizeTagName(input);
   if (!Schema.is(TagName)(name)) return null;
   const scope = await soupWriteScope(db, collection);
   const { id, prefix, column } = scope;
+  const guard =
+    typeof collection !== "string" && "guard" in collection
+      ? collection.guard?.()
+      : undefined;
   const nameKey = tagNameKey(name);
   const accountCounters = column === "account_id";
   const insert = db
     .prepare(
-      `INSERT INTO ${prefix}tags (${column}, id, name, name_key) VALUES (?, ?, ?, ?)
+      `INSERT INTO ${prefix}tags (${column}, id, name, name_key) SELECT ?, ?, ?, ? WHERE ${guard?.sql ?? "1"}
      ON CONFLICT (${column}, name_key) DO NOTHING`,
     )
-    .bind(id, crypto.randomUUID(), name, nameKey);
+    .bind(id, crypto.randomUUID(), name, nameKey, ...(guard?.bindings ?? []));
   const read = db
     .prepare(
       `SELECT id, name, ${tagItemVersion(scope, `${prefix}tags.id`)},
       ${accountCounters ? `coalesce((SELECT version FROM file_changes WHERE account_id = ?1), 0)` : "0"} AS filesVersion,
       ${accountCounters ? `coalesce((SELECT version FROM task_changes WHERE account_id = ?1), 0)` : "0"} AS version
-     FROM ${prefix}tags WHERE ${column} = ?1 AND name_key = ?2`,
+     FROM ${prefix}tags WHERE ${column} = ?1 AND name_key = ?2 AND ${guard?.sql ?? "1"}`,
     )
-    .bind(id, nameKey);
+    .bind(id, nameKey, ...(guard?.bindings ?? []));
   const results = await db.batch<
     Tag & TagReceipt & { version: number; filesVersion: number }
   >([insert, ...(accountCounters ? recordTagChange(db, id) : []), read]);
-  const { version, itemVersion, filesVersion, ...tag } =
-    results.at(-1)!.results[0]!;
+  const row = results.at(-1)!.results[0];
+  if (!row) return null;
+  const { version, itemVersion, filesVersion, ...tag } = row;
   return {
     tag,
     changed: results[0]!.meta.changes > 0,
-    version,
+    version: accountCounters ? version : (itemVersion ?? 0),
     itemVersion,
-    filesVersion,
+    filesVersion: accountCounters ? filesVersion : (itemVersion ?? 0),
   };
 };
 

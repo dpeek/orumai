@@ -1,6 +1,7 @@
 import { creationRequestHeader } from "../creation-destination.ts";
 import { notifyCreation, requestCreation } from "./creation-destination.ts";
-import { itemsAccessChangedStatus } from "../item-sync-contract.ts";
+import type { ContentScope } from "./content-scope.ts";
+import { notifyEditor, requireEditorScope } from "./editor-scope.ts";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { ByteSize, Clock, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -25,7 +26,10 @@ import {
   fileUploadLimit,
 } from "../files-contract.ts";
 import { ImageMediaType, invalidImage } from "../image-upload.ts";
-import { filesVersionHeader } from "../item-sync-contract.ts";
+import {
+  filesVersionHeader,
+  itemsAccessChangedStatus,
+} from "../item-sync-contract.ts";
 import {
   workspaceFileContentApi,
   WorkspaceItemRef,
@@ -114,10 +118,18 @@ export const filesRoutes = (
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: HttpRouter.PathInput,
     handler: (
-      account: string,
+      scope: ContentScope,
     ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+    options?: { media: true },
   ) => {
-    const access = authenticated(handler);
+    // Collection reads remain personal. Creation has its own destination and
+    // audience check. Only existing-file operations use the editor scope.
+    const access = Effect.gen(function* () {
+      if (path === filesApi || path === fileDocumentsApi)
+        return yield* authenticated(handler);
+      const scope = yield* requireEditorScope(db, options);
+      return yield* handler(scope);
+    });
     return HttpRouter.add(
       method,
       path,
@@ -129,6 +141,13 @@ export const filesRoutes = (
               : null;
           if (tag === "AuthenticationRequired")
             return jsonError(401, "Sign in required");
+          if (tag === "EditorAccessChanged")
+            return jsonError(
+              itemsAccessChangedStatus,
+              "Workspace access changed",
+            );
+          if (tag === "WorkspaceAccountMismatch" || tag === "WorkspaceNotFound")
+            return jsonError(403, "Files access denied");
           if (tag === "HookDenied")
             return jsonError(403, "Request not allowed");
           return jsonError(503, "Files are unavailable. Try again.");
@@ -136,6 +155,11 @@ export const filesRoutes = (
       ),
     );
   };
+
+  const notifyEdit = (scope: ContentScope) =>
+    Effect.promise(() =>
+      notifyEditor(db, scope, notifyItemChange, filesChanged),
+    );
 
   const uploadedContent = (
     file: { name: string; revision: string },
@@ -205,30 +229,50 @@ export const filesRoutes = (
   );
 
   const content = (action: "preview" | "download") =>
-    route("GET", fileContentApi(":id", action), (account) =>
-      Effect.gen(function* () {
-        const { id } = yield* HttpRouter.params;
-        if (!isId(id)) return yield* notFound();
-        const uploaded = yield* Effect.tryPromise(() =>
-          getUploadedFile(db, account, id),
-        );
-        if (!uploaded) return yield* notFound();
-        const { file, key } = uploaded;
-        const preview = action === "preview" ? file.previewType : null;
-        if (action === "preview" && !preview)
-          return yield* jsonError(415, "Preview is unavailable for this file.");
-        return yield* uploadedContent(file, key, preview);
-      }),
+    route(
+      "GET",
+      fileContentApi(":id", action),
+      (scope) =>
+        Effect.gen(function* () {
+          const { id } = yield* HttpRouter.params;
+          if (!isId(id)) return yield* notFound();
+          const uploaded = yield* Effect.tryPromise(() =>
+            getUploadedFile(db, scope, id),
+          );
+          if (!uploaded) return yield* notFound();
+          const { file, key } = uploaded;
+          const preview = action === "preview" ? file.previewType : null;
+          if (action === "preview" && !preview)
+            return yield* jsonError(
+              415,
+              "Preview is unavailable for this file.",
+            );
+          return yield* uploadedContent(
+            file,
+            key,
+            preview,
+            typeof scope === "string"
+              ? undefined
+              : async () => {
+                  const current = await getUploadedFile(db, scope, id);
+                  return (
+                    current?.key === key &&
+                    current.file.revision === file.revision
+                  );
+                },
+          );
+        }),
+      { media: true },
     );
 
   return Layer.mergeAll(
     scopedDownload,
-    route("GET", filesApi, (account) =>
+    route("GET", filesApi, (scope) =>
       Effect.gen(function* () {
         const { since } = yield* HttpServerRequest.ParsedSearchParams;
         if (typeof since === "string") {
           const version = yield* Effect.tryPromise(() =>
-            fileVersion(db, account),
+            fileVersion(db, scope),
           );
           if (since === String(version))
             return HttpServerResponse.empty({
@@ -236,15 +280,15 @@ export const filesRoutes = (
               headers: privateHeaders,
             });
         }
-        const index = yield* Effect.tryPromise(() => fileIndex(db, account));
+        const index = yield* Effect.tryPromise(() => fileIndex(db, scope));
         return yield* json(index);
       }),
     ),
-    route("GET", fileApi(":id"), (account) =>
+    route("GET", fileApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
-        const file = yield* Effect.tryPromise(() => getFile(db, account, id));
+        const file = yield* Effect.tryPromise(() => getFile(db, scope, id));
         return yield* file ? json(file) : notFound();
       }),
     ),
@@ -307,7 +351,7 @@ export const filesRoutes = (
         return yield* json(result.value.value, 201, result.value.version);
       }),
     ),
-    route("PUT", fileApi(":id"), (account) =>
+    route("PUT", fileApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
@@ -327,11 +371,11 @@ export const filesRoutes = (
           value: { file, changed },
           version,
         } = yield* Effect.tryPromise(() =>
-          updateFileTagsWithVersion(db, account, id, input.value, now),
+          updateFileTagsWithVersion(db, scope, id, input.value, now),
         );
         if (!file) return yield* notFound();
         if (changed) {
-          notifyItemChange(account, filesChanged);
+          yield* notifyEdit(scope);
           return yield* json(file, 200, version);
         }
         if (file.revision !== input.value.revision)
@@ -339,7 +383,7 @@ export const filesRoutes = (
         return yield* jsonError(400, "One or more tags are unavailable.");
       }),
     ),
-    route("PUT", fileNameApi(":id"), (account) =>
+    route("PUT", fileNameApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
@@ -357,10 +401,10 @@ export const filesRoutes = (
           value: { file, changed },
           version,
         } = yield* Effect.tryPromise(() =>
-          renameFileWithVersion(db, account, id, input.value, now),
+          renameFileWithVersion(db, scope, id, input.value, now),
         );
         if (!file) return yield* notFound();
-        if (changed) notifyItemChange(account, filesChanged);
+        if (changed) yield* notifyEdit(scope);
         return yield* json(
           file,
           changed || file.revision === input.value.revision ? 200 : 409,
@@ -419,17 +463,17 @@ export const filesRoutes = (
         return yield* json(document, changed ? 201 : 200, version);
       }),
     ),
-    route("GET", fileDocumentApi(":id"), (account) =>
+    route("GET", fileDocumentApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
         const document = yield* Effect.tryPromise(() =>
-          readDocument(db, bucket, account, id),
+          readDocument(db, bucket, scope, id),
         );
         return yield* document ? json(document) : notFound();
       }),
     ),
-    route("PUT", fileDocumentApi(":id"), (account) =>
+    route("PUT", fileDocumentApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
@@ -449,7 +493,7 @@ export const filesRoutes = (
           );
         const now = yield* Clock.currentTimeMillis;
         const receipt = yield* Effect.tryPromise(() =>
-          updateDocumentWithVersion(db, bucket, account, id, input.value, now),
+          updateDocumentWithVersion(db, bucket, scope, id, input.value, now),
         );
         if (receipt.value === "missing") return yield* notFound();
         if (receipt.value === "image_unavailable")
@@ -463,17 +507,20 @@ export const filesRoutes = (
             ? json(document, 409, receipt.version)
             : notFound();
         }
-        notifyItemChange(account, filesChanged);
+        yield* notifyEdit(scope);
         return yield* json(receipt.value, 200, receipt.version);
       }),
     ),
-    route("POST", fileImageApi(":id", ":imageId"), () =>
+    route("POST", fileImageApi(":id", ":imageId"), (scope) =>
       Effect.gen(function* () {
         const { id, imageId } = yield* HttpRouter.params;
         if (!isId(id) || !isId(imageId)) return yield* notFound();
-        const destination = yield* requestCreation(db, {
-          parents: [{ kind: "document", id }],
-        });
+        const destination =
+          typeof scope === "string"
+            ? yield* requestCreation(db, {
+                parents: [{ kind: "document", id }],
+              })
+            : scope;
         if ("error" in destination) return yield* notFound();
         const image = yield* readImageUpload;
         if (image === "tooLarge") return yield* jsonError(413, invalidImage);
@@ -494,33 +541,37 @@ export const filesRoutes = (
         return yield* saved ? json({ id: imageId }, 201) : notFound();
       }),
     ),
-    route("GET", fileImageApi(":id", ":imageId"), (account) =>
-      Effect.gen(function* () {
-        const { id, imageId } = yield* HttpRouter.params;
-        if (!isId(id) || !isId(imageId)) return yield* notFound();
-        const object = yield* Effect.tryPromise(() =>
-          readDocumentImage(db, bucket, account, id, imageId),
-        );
-        if (!object) return yield* notFound();
-        const mediaType = object.httpMetadata?.contentType;
-        return HttpServerResponse.fromWeb(
-          new Response(object.body as unknown as ReadableStream<Uint8Array>, {
-            headers: {
-              ...privateHeaders,
-              "content-type": Schema.is(ImageMediaType)(mediaType)
-                ? mediaType
-                : "application/octet-stream",
-              "content-disposition": "inline",
-              "content-length": String(object.size),
-              "x-content-type-options": "nosniff",
-              "content-security-policy": "default-src 'none'; sandbox",
-              "cross-origin-resource-policy": "same-origin",
-            },
-          }),
-        );
-      }),
+    route(
+      "GET",
+      fileImageApi(":id", ":imageId"),
+      (scope) =>
+        Effect.gen(function* () {
+          const { id, imageId } = yield* HttpRouter.params;
+          if (!isId(id) || !isId(imageId)) return yield* notFound();
+          const object = yield* Effect.tryPromise(() =>
+            readDocumentImage(db, bucket, scope, id, imageId),
+          );
+          if (!object) return yield* notFound();
+          const mediaType = object.httpMetadata?.contentType;
+          return HttpServerResponse.fromWeb(
+            new Response(object.body as unknown as ReadableStream<Uint8Array>, {
+              headers: {
+                ...privateHeaders,
+                "content-type": Schema.is(ImageMediaType)(mediaType)
+                  ? mediaType
+                  : "application/octet-stream",
+                "content-disposition": "inline",
+                "content-length": String(object.size),
+                "x-content-type-options": "nosniff",
+                "content-security-policy": "default-src 'none'; sandbox",
+                "cross-origin-resource-policy": "same-origin",
+              },
+            }),
+          );
+        }),
+      { media: true },
     ),
-    route("DELETE", fileApi(":id"), (account) =>
+    route("DELETE", fileApi(":id"), (scope) =>
       Effect.gen(function* () {
         const { id } = yield* HttpRouter.params;
         if (!isId(id)) return yield* notFound();
@@ -540,7 +591,7 @@ export const filesRoutes = (
           deleteFileWithVersion(
             db,
             bucket,
-            account,
+            scope,
             id,
             input.value.revision,
             now,
@@ -548,7 +599,7 @@ export const filesRoutes = (
         );
         if (!result) return yield* notFound();
         if (result !== "deleted") return yield* json(result, 409, version);
-        notifyItemChange(account, filesChanged);
+        yield* notifyEdit(scope);
         return HttpServerResponse.empty({
           status: 204,
           headers: writeHeaders(version),

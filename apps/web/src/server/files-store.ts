@@ -99,10 +99,12 @@ const fileStatement = (
   db: D1Database,
   scope: ResolvedContentScope,
   id: string,
-) =>
-  db
-    .prepare(`${fileProjection} AND i.id = ?3`)
-    .bind(scope.workspaceId, scope.accountId, id);
+) => {
+  const guard = contentCreationGuard(scope);
+  return db
+    .prepare(`${fileProjection} AND i.id = ?3 AND ${guard.sql}`)
+    .bind(scope.workspaceId, scope.accountId, id, ...guard.bindings);
+};
 
 export const scopedFileDownload = async (
   db: D1Database,
@@ -509,6 +511,7 @@ export const renameFileWithVersion = async (
   const scope = await resolveContentScope(db, collection);
   const { prefix, column } = scope;
   const revision = crypto.randomUUID();
+  const guard = contentCreationGuard(scope);
   const {
     results: [item],
     row,
@@ -520,7 +523,7 @@ export const renameFileWithVersion = async (
        WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
        AND ${contentWriteGuard(scope, "?7")} AND title <> ?5 AND EXISTS (
          SELECT 1 FROM ${prefix}files WHERE ${column} = ?1 AND item_id = ?2 AND document_key IS NULL
-       )`,
+       ) AND ${guard.sql}`,
       )
       .bind(
         scope.id,
@@ -530,6 +533,7 @@ export const renameFileWithVersion = async (
         input.name,
         now,
         scope.accountId,
+        ...guard.bindings,
       ),
     ...advanceVersion(db, scope, "changes() = 1"),
   ]);
@@ -567,6 +571,7 @@ export const updateFileTagsWithVersion = async (
   const { prefix, column } = scope;
   const revision = crypto.randomUUID();
   const tagIds = JSON.stringify([...new Set(input.tagIds)]);
+  const guard = contentCreationGuard(scope);
   const {
     results: [item],
     row,
@@ -578,7 +583,7 @@ export const updateFileTagsWithVersion = async (
        WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
        AND ${contentWriteGuard(scope, "?7")}
        AND EXISTS (SELECT 1 FROM ${prefix}files WHERE ${column} = ?1 AND item_id = ?2)
-       AND ${tagsAreAvailable("?6", scope)}`,
+       AND ${tagsAreAvailable("?6", scope)} AND ${guard.sql}`,
       )
       .bind(
         scope.id,
@@ -588,6 +593,7 @@ export const updateFileTagsWithVersion = async (
         now,
         tagIds,
         scope.accountId,
+        ...guard.bindings,
       ),
     db
       .prepare(
@@ -607,7 +613,9 @@ export const updateFileTagsWithVersion = async (
 };
 
 const documentFromRow = async (
+  db: D1Database,
   bucket: R2Bucket,
+  scope: ResolvedContentScope,
   row: FileRow | undefined | null,
 ): Promise<FileDocument | null> => {
   if (!row?.documentKey) return null;
@@ -616,6 +624,11 @@ const documentFromRow = async (
   const markdown = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
     await object.arrayBuffer(),
   );
+  // A workspace grant or the document itself can disappear during the R2 read.
+  if (scope.guard) {
+    const current = await fileStatement(db, scope, row.id).first<FileRow>();
+    if (current?.bodyKey !== row.bodyKey) return null;
+  }
   return { file: decodeFile(row), markdown };
 };
 
@@ -634,7 +647,7 @@ export const createDocumentWithVersion = async (
   const scope = await resolveContentScope(db, collection);
   const { prefix, column } = scope;
   const existing = await fileBatch(db, scope, id);
-  const document = await documentFromRow(bucket, existing.row);
+  const document = await documentFromRow(db, bucket, scope, existing.row);
   if (document)
     return { value: { document, changed: false }, version: existing.version };
 
@@ -687,7 +700,10 @@ export const createDocumentWithVersion = async (
   const value =
     row?.revision === revision
       ? { document: { file: decodeFile(row), markdown }, changed: true }
-      : { document: await documentFromRow(bucket, row), changed: false };
+      : {
+          document: await documentFromRow(db, bucket, scope, row),
+          changed: false,
+        };
   return { value, version };
 };
 
@@ -696,15 +712,11 @@ export const readDocument = async (
   bucket: R2Bucket,
   collection: ContentScope,
   id: string,
-) =>
-  documentFromRow(
-    bucket,
-    await fileStatement(
-      db,
-      await resolveContentScope(db, collection),
-      id,
-    ).first<FileRow>(),
-  );
+) => {
+  const scope = await resolveContentScope(db, collection);
+  const row = await fileStatement(db, scope, id).first<FileRow>();
+  return documentFromRow(db, bucket, scope, row);
+};
 
 export const updateDocumentWithVersion = async (
   db: D1Database,
@@ -721,7 +733,7 @@ export const updateDocumentWithVersion = async (
     version,
     readCurrent: async () => {
       await resolveContentScope(db, collection);
-      return documentFromRow(bucket, row);
+      return documentFromRow(db, bucket, scope, row);
     },
   });
   const initial = await fileBatch(db, scope, id);
@@ -751,6 +763,7 @@ export const updateDocumentWithVersion = async (
     JOIN json_each(?4) linked ON linked.value = o.image_id
     WHERE o.workspace_id = ?5 AND o.item_id = ?2 AND o.kind = 'image'
       AND o.state IN ('staged', 'live')`;
+  const guard = contentCreationGuard(scope);
   const {
     results: [item],
     row: current,
@@ -768,7 +781,7 @@ export const updateDocumentWithVersion = async (
              SELECT 1 FROM workspace_file_objects o WHERE o.workspace_id = ?9 AND o.item_id = ?2
                AND o.kind = 'image' AND o.image_id = linked.value AND o.state IN ('staged', 'live')
            )
-         )`,
+         ) AND ${guard.sql}`,
       )
       .bind(
         scope.id,
@@ -781,6 +794,7 @@ export const updateDocumentWithVersion = async (
         linked,
         scope.workspaceId,
         scope.accountId,
+        ...guard.bindings,
       ),
     db
       .prepare(
@@ -880,18 +894,29 @@ export const readDocumentImage = async (
   image: string,
 ) => {
   const scope = await resolveContentScope(db, collection);
-  const key = await db
-    .prepare(
-      `SELECT o.key FROM workspace_file_objects o
+  const imageKey = () => {
+    const guard = contentCreationGuard(scope);
+    return db
+      .prepare(
+        `SELECT o.key FROM workspace_file_objects o
      JOIN workspace_files f ON ${objectForFile}
      JOIN workspace_items i ON i.workspace_id = f.workspace_id AND i.id = f.item_id AND i.kind = 'file'
      WHERE o.workspace_id = ?1 AND o.item_id = ?2 AND o.kind = 'image' AND o.image_id = ?3
        AND ${contentOwner("?1", "?4")} AND f.document_key IS NOT NULL
-       AND (o.state = 'staged' OR (o.state = 'live' AND o.expires_at IS NULL))`,
-    )
-    .bind(scope.workspaceId, id, image, scope.accountId)
-    .first<string>("key");
-  return key ? bucket.get(key) : null;
+       AND (o.state = 'staged' OR (o.state = 'live' AND o.expires_at IS NULL))
+       AND ${guard.sql}`,
+      )
+      .bind(scope.workspaceId, id, image, scope.accountId, ...guard.bindings)
+      .first<string>("key");
+  };
+  const key = await imageKey();
+  if (!key) return null;
+  const object = await bucket.get(key);
+  if (object && scope.guard && (await imageKey()) !== key) {
+    await object.body.cancel().catch(() => {});
+    return null;
+  }
+  return object;
 };
 
 const purgeFileObjects = async (
@@ -961,6 +986,7 @@ export const deleteFileWithVersion = async (
   const scope = await resolveContentScope(db, collection);
   const { prefix, column } = scope;
   const authorized = contentWriteGuard(scope, "?5");
+  const guard = contentCreationGuard(scope);
   const {
     results: [, , removed],
     row,
@@ -971,23 +997,31 @@ export const deleteFileWithVersion = async (
         `INSERT INTO ${prefix}file_objects (key, ${column}, item_id, kind, state, expires_at)
        SELECT f.upload_key, ?1, ?2, 'upload', 'removed', ?4 FROM workspace_files f
        WHERE f.workspace_id = ?6 AND f.item_id = ?2 AND ${readableUpload}
-         AND f.document_key IS NULL AND ${claimedIn(scope)} AND ${authorized}
+         AND f.document_key IS NULL AND ${claimedIn(scope)} AND ${authorized} AND ${guard.sql}
        ON CONFLICT DO NOTHING`,
       )
-      .bind(scope.id, id, revision, now, scope.accountId, scope.workspaceId),
+      .bind(
+        scope.id,
+        id,
+        revision,
+        now,
+        scope.accountId,
+        scope.workspaceId,
+        ...guard.bindings,
+      ),
     db
       .prepare(
         `UPDATE ${prefix}file_objects SET expires_at = ?4
        WHERE ${column} = ?1 AND item_id = ?2 AND ${claimedIn(scope)} AND ${authorized}
-         AND kind <> 'project-chat-image' AND state <> 'pending'`,
+         AND kind <> 'project-chat-image' AND state <> 'pending' AND ${guard.sql}`,
       )
-      .bind(scope.id, id, revision, now, scope.accountId),
+      .bind(scope.id, id, revision, now, scope.accountId, ...guard.bindings),
     db
       .prepare(
         `DELETE FROM ${prefix}items WHERE ${column} = ?1 AND id = ?2 AND revision = ?3 AND kind = 'file'
-       AND ${contentWriteGuard(scope, "?4")}`,
+       AND ${contentWriteGuard(scope, "?4")} AND ${guard.sql}`,
       )
-      .bind(scope.id, id, revision, scope.accountId),
+      .bind(scope.id, id, revision, scope.accountId, ...guard.bindings),
     ...advanceVersion(db, scope, "changes() = 1"),
   ]);
   if (!removed!.meta.changes)
