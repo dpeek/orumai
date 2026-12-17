@@ -137,6 +137,21 @@ body:has(.app-shell, .session-check-loading) {
   text-decoration: none;
 }
 
+.app-nav .account-trigger {
+  padding: 0;
+}
+
+.app-nav .account-trigger [data-slot="avatar"] {
+  inline-size: 2rem;
+  block-size: 2rem;
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+
+.app-nav-settings[data-current="true"] .account-trigger {
+  background: var(--selected);
+}
+
 .app-nav-link svg {
   width: 1.375rem;
   height: 1.375rem;
@@ -1618,9 +1633,9 @@ nav > ul + .workspace-sidebar-groups {
     padding-inline: 0;
   }
 
-  .app-nav-more > div {
-    display: flex;
-    justify-content: center;
+  .app-nav-more > orumai-action-menu {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .page:not(:has(.workspace)) {
@@ -1722,8 +1737,13 @@ nav > ul + .workspace-sidebar-groups {
   }
 }
 
-@media (width > 40rem) and (max-height: 35rem) {
-  .app-shell > .app-nav {
+@media (width > 40rem) and (max-height: 41rem) {
+  .app-shell > .app-nav orumai-tooltip-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    inline-size: 100%;
+    gap: 0.125rem;
     overflow-y: auto;
   }
 }

@@ -120,6 +120,7 @@ import {
   readSelection,
   reconcileSelection,
   saveSelection,
+  toggleWorkspace,
 } from "./active-workspaces.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
@@ -362,6 +363,7 @@ const Message = defineMessageUnion({
   RequestedUrl: { request: Navigation.UrlRequest },
   ChangedUrl: { url: Url.Url },
   GotNavigationMessage: { message: AppNavigation.Message },
+  ToggledWorkspace: { id: Schema.String },
   NavigationFinished: {},
   RequestedFolderSheetClose: {},
   RetriedSessionCheck: {},
@@ -957,6 +959,78 @@ const fileListSources = ({
       ? files.index
       : filesFromItems(editorIndex(search, source)),
   }));
+};
+
+const toggleActiveWorkspace = (
+  model: Model,
+  id: string,
+): Update.Return<Model, Message> => {
+  const { account, search, searchSelection, homeSelection } = model;
+  if (!account || !search.sources || model.creationDraft) return { model };
+  const ids = toggleWorkspace(
+    search.activeWorkspaceIds,
+    availableSources(search.sources, search.workspaceSync),
+    id,
+  );
+  if (!ids || ids === search.activeWorkspaceIds) return { model };
+  const browsing = showsSearchCollection(model);
+  // A direct link remains open even outside the selection. Only close a
+  // detail when its row is being removed from the current list.
+  const personalTask =
+    model.page === "tasks" &&
+    !browsing &&
+    model.taskRoute?.id &&
+    !model.taskRoute.projectId;
+  const selectedWorkspace =
+    model.taskSelection?.workspaceId ??
+    (browsing && searchSelection && "workspaceId" in searchSelection
+      ? searchSelection.workspaceId
+      : personalTask || (homeSelection && homeSelection.source !== "mail")
+        ? Search.initialWorkspaceId(search)
+        : undefined);
+  const close = selectedWorkspace === id && !ids.includes(id);
+  if (close && hasUnsavedEditor(model) && !confirmLeaveEditor())
+    return { model };
+
+  const selected = Search.selectWorkspaces(search, ids, browsing);
+  saveSelection(account.id, ids);
+  const resetPage = browsing && !!model.collectionLocation?.offset;
+  const collectionLocation = resetPage
+    ? Search.location(selected.model)
+    : model.collectionLocation;
+  const next = { ...model, search: selected.model, collectionLocation };
+  if (close && personalTask) {
+    return {
+      model: next,
+      commands: [
+        ...Command.mapMessages(selected.commands ?? [], toSearchMessage),
+        Navigate({ href: Tasks.currentListPath(model.tasks), mode: "replace" }),
+      ],
+    };
+  }
+  if (close || resetPage) {
+    const { pathname, search: query, hash } = window.location;
+    const href = pathname + query + (close ? "" : hash);
+    history.replaceState(
+      history.state,
+      "",
+      resetPage && collectionLocation
+        ? collectionHref(href, collectionLocation)
+        : href,
+    );
+  }
+  return {
+    model: close
+      ? {
+          ...next,
+          searchSelection: null,
+          taskSelection: null,
+          homeSelection: null,
+          workspaceItem: null,
+        }
+      : next,
+    commands: Command.mapMessages(selected.commands ?? [], toSearchMessage),
+  };
 };
 
 const openCollection = (
@@ -1914,7 +1988,7 @@ const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
 };
 
 const closeNavigationOverflow = (model: Model) =>
-  model.navigation.overflow.isOpen
+  model.navigation.overflowOpen
     ? foldNavigation(model, AppNavigation.closeOverflow())
     : { model };
 
@@ -3280,6 +3354,7 @@ const update = (
     RequestedFolderSheetClose: () => closeFolderSheet(model),
     GotSettingsSheetMessage: ({ message }) => foldSettingsSheet(model, message),
     GotNavigationMessage: ({ message }) => foldNavigation(model, message),
+    ToggledWorkspace: ({ id }) => toggleActiveWorkspace(model, id),
     NavigationFinished: () => ({ model }),
     RetriedSessionCheck: () =>
       model.sessionRequest === null && model.sessionCheck === "failed"
@@ -5322,6 +5397,26 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           },
           toNavigationMessage,
           h,
+          {
+            email: model.account.email,
+            name: model.people.self?.name ?? "",
+            photo: model.people.self?.photo ?? null,
+            workspaces: availableSources(
+              model.search.sources ?? [],
+              model.search.workspaceSync,
+            ).map(({ workspaceId, name, initial, writable }) => ({
+              id: workspaceId,
+              name: name ?? (initial ? "Personal" : workspaceId),
+              initial,
+              ...(writable === undefined ? {} : { writable }),
+            })),
+            activeIds: activeSources(model.search).map(
+              ({ workspaceId }) => workspaceId,
+            ),
+            toggle: (id) => Message.ToggledWorkspace({ id }),
+            signOut: Message.ClickedSignOut(),
+            signOutDisabled: signOutDisabled(model),
+          },
         ),
         h.main(
           [h.Class("page"), h.AriaLabel(title)],

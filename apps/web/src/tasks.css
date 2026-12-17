@@ -6,6 +6,8 @@
 }
 
 .task-table {
+  /* Keep row controls above their links and below the floating mobile nav. */
+  isolation: isolate;
   margin-block: calc(var(--workspace-list-inset) - var(--list-row-gap));
 }
 

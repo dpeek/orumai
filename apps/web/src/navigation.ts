@@ -1,22 +1,21 @@
 import { vaultPath, workspacePath } from "@orumai/core";
 import {
+  DropdownMenu,
   buttonClassName,
   calendarIconPaths,
-  ellipsisIcon,
+  ellipsisIconPaths,
   filesIconPaths,
   linkIconPaths,
   lockIconPaths,
   mailIconPaths,
   messageCircleIconPaths,
-  navigationLinks,
-  outlineIcon,
   peopleIconPaths,
   plusIconPaths,
   Popover,
   taskIconPaths,
   Tooltip,
 } from "@orumai/ui";
-import { Option, Schema, Stream } from "effect";
+import { Schema, Stream } from "effect";
 import { Mount, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
@@ -27,11 +26,12 @@ import { filesPath } from "./files-contract.ts";
 import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
-import { contactsPath } from "./people-contract.ts";
+import { profileInitials } from "./people.ts";
+import { contactsPath, selfProfilePhotoPath } from "./people-contract.ts";
 import { searchPath } from "./search-contract.ts";
-import { settingsPath } from "./settings-route.ts";
+import { settingsPath, settingsSectionPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
-import { workspaceDrawerMedia } from "./workspace.ts";
+import { workspaceDrawerMedia, workspaceSourceLabel } from "./workspace.ts";
 import type { Page } from "./workspace-route.ts";
 
 const mainDestinations = [
@@ -121,7 +121,6 @@ const mobileDestinations = [
   homeDestination,
   linksDestination,
   ...otherMainDestinations,
-  settingsDestination,
 ];
 
 const primaryPages = new Set<Page>([
@@ -183,7 +182,7 @@ export const creationShortcut = "C";
 export const Model = Schema.Struct({
   mobile: Schema.Boolean,
   drawer: Schema.Boolean,
-  overflow: Popover.Model,
+  overflowOpen: Schema.Boolean,
   switcherOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
@@ -191,31 +190,18 @@ type Model = typeof Model.Type;
 export const init = (): Model => ({
   mobile: matchMedia(mobileNavMedia).matches,
   drawer: matchMedia(workspaceDrawerMedia).matches,
-  overflow: Popover.init({ id: "nav-more" }),
+  overflowOpen: false,
   switcherOpen: false,
 });
 
 export const Message = defineMessageUnion({
   ChangedLayout: { mobile: Schema.Boolean, drawer: Schema.Boolean },
-  GotOverflowMessage: { message: Popover.Message },
+  ChangedOverflowOpen: { open: Schema.Boolean },
   ChangedSwitcherOpen: { open: Schema.Boolean },
 });
 type Message = typeof Message.Type;
 
-const toOverflowMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotOverflowMessage({ message });
-
-export const closeOverflow = () =>
-  toOverflowMessage(Popover.Message.RequestedClose());
-
-const foldOverflow = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) => Option.some(model.overflow),
-  write: (model, overflow) => ({ ...model, overflow }),
-  toParentMessage: toOverflowMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-
+export const closeOverflow = () => Message.ChangedOverflowOpen({ open: false });
 export const closeSwitcher = () => Message.ChangedSwitcherOpen({ open: false });
 
 export const update = (
@@ -225,30 +211,43 @@ export const update = (
   Message.match(message, {
     ChangedLayout: ({ mobile, drawer }) => {
       if (model.mobile === mobile && model.drawer === drawer) return { model };
-      const next = { ...model, mobile, drawer, switcherOpen: false };
-      return !mobile && next.overflow.isOpen
-        ? foldOverflow(next, Popover.Message.RequestedClose())
-        : { model: next };
+      return {
+        model: {
+          ...model,
+          mobile,
+          drawer,
+          switcherOpen: false,
+          overflowOpen: mobile === model.mobile && model.overflowOpen,
+        },
+      };
     },
-    GotOverflowMessage: ({ message }) => foldOverflow(model, message),
+    ChangedOverflowOpen: ({ open }) => ({
+      model: { ...model, overflowOpen: open },
+    }),
     ChangedSwitcherOpen: ({ open }) => ({
       model: { ...model, switcherOpen: open },
     }),
   });
 
-const WatchNavigationLayout = Mount.defineStream("WatchNavigationLayout", {
-  messages: [Message.ChangedLayout],
-  execute: () => {
-    const mobile = matchMedia(mobileNavMedia);
-    const drawer = matchMedia(workspaceDrawerMedia);
-    const layout = () =>
-      Message.ChangedLayout({ mobile: mobile.matches, drawer: drawer.matches });
-    return Stream.merge(
-      Stream.fromEventListener<MediaQueryListEvent>(mobile, "change"),
-      Stream.fromEventListener<MediaQueryListEvent>(drawer, "change"),
-    ).pipe(Stream.map(layout), Stream.prepend([layout()]));
+export const WatchNavigationLayout = Mount.defineStream(
+  "WatchNavigationLayout",
+  {
+    messages: [Message.ChangedLayout],
+    execute: () => {
+      const mobile = matchMedia(mobileNavMedia);
+      const drawer = matchMedia(workspaceDrawerMedia);
+      const layout = () =>
+        Message.ChangedLayout({
+          mobile: mobile.matches,
+          drawer: drawer.matches,
+        });
+      return Stream.merge(
+        Stream.fromEventListener<MediaQueryListEvent>(mobile, "change"),
+        Stream.fromEventListener<MediaQueryListEvent>(drawer, "change"),
+      ).pipe(Stream.map(layout), Stream.prepend([layout()]));
+    },
   },
-});
+);
 
 export const screenSwitcherView = <ParentMessage>(
   page: Page,
@@ -278,47 +277,132 @@ export const screenSwitcherView = <ParentMessage>(
   );
 };
 
-const overflowNavigation = <ParentMessage>(
+export type AccountMenuInputs<ParentMessage> = {
+  email: string;
+  name?: string;
+  photo?: string | null;
+  workspaces: readonly {
+    id: string;
+    name: string;
+    initial: boolean;
+    writable?: boolean;
+  }[];
+  activeIds: readonly string[];
+  toggle: (id: string) => ParentMessage;
+  signOut: ParentMessage;
+  signOutDisabled?: boolean;
+};
+
+const accountMenu = <ParentMessage>(
   page: Page,
   model: Model,
+  isOwner: boolean,
+  canReadMail: boolean,
+  account: AccountMenuInputs<ParentMessage>,
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
-  const current = overflowDestinations.find(
-    (destination) => destination.page === page,
+  const { mobile } = model;
+  const { email, name, photo } = account;
+  const extra = mobile
+    ? overflowDestinations.filter(({ page }) =>
+        canAccessDestination(page, isOwner, canReadMail),
+      )
+    : [];
+  const current = [...extra, settingsDestination].find(
+    ({ page: key }) => key === page,
   );
+  const label = mobile
+    ? "More destinations, account and workspaces"
+    : "Account and workspaces";
   return h.div(
     [
-      h.Class("app-nav-more"),
+      h.Class(mobile ? "app-nav-more" : "app-nav-settings"),
       h.DataAttribute("current", String(current !== undefined)),
     ],
     [
-      Popover.view(
+      DropdownMenu.actionMenu(
         {
-          model: model.overflow,
-          label: "More destinations",
-          triggerLabel: current
-            ? `More destinations, current page: ${current.label}`
-            : "More destinations",
-          trigger: ellipsisIcon(h),
-          triggerClassName: "app-nav-link",
-          placement: "top-end",
-          focusSelector: '[data-slot="navigation-link"]',
-          content: navigationLinks(
+          id: "nav-more",
+          label,
+          open: model.overflowOpen,
+          triggerSize: "icon",
+          options: { side: "top", align: mobile ? "end" : "start" },
+          triggers: [
             {
-              label: "Additional destinations",
-              variant: "sidebar",
-              destinations: overflowDestinations.map((destination) => ({
-                href: destination.href,
-                label: destination.label,
-                icon: outlineIcon(h, destination.paths),
-                current: page === destination.page,
-              })),
+              label: current
+                ? `${label}, current page: ${current.label}`
+                : label,
+              className: "app-nav-link account-trigger",
+              ...(mobile
+                ? { iconPaths: ellipsisIconPaths }
+                : {
+                    avatar: {
+                      fallback: profileInitials(name ?? "", email),
+                      src: photo ? selfProfilePhotoPath(photo) : null,
+                    },
+                  }),
             },
-            h,
-          ),
-          toParentMessage: (message) =>
-            toParentMessage(toOverflowMessage(message)),
+          ],
+          header: name ? { title: name, description: email } : { title: email },
+          groups: [{ id: "workspaces", label: "Workspaces" }],
+          items: [
+            ...extra.map(({ page: destination, href, label, paths }) => ({
+              action: href,
+              label,
+              href,
+              iconPaths: paths,
+              current: page === destination,
+              closeOnClick: true,
+            })),
+            ...account.workspaces.map((workspace, index) => {
+              const checked = account.activeIds.includes(workspace.id);
+              return {
+                action: workspace.id,
+                group: "workspaces",
+                label: workspaceSourceLabel(workspace, account.workspaces),
+                ...(workspace.writable === false
+                  ? { detail: "Read-only" }
+                  : {}),
+                selection: "checkbox" as const,
+                checked,
+                disabled: checked && account.activeIds.length === 1,
+                closeOnClick: false,
+                separatorBefore: index === 0,
+              };
+            }),
+            {
+              action: settingsSectionPath("workspaces"),
+              label: "Manage workspaces",
+              href: settingsSectionPath("workspaces"),
+              iconPaths: peopleIconPaths,
+              separatorBefore: true,
+              closeOnClick: true,
+            },
+            {
+              action: settingsPath,
+              label: "Account settings",
+              href: settingsPath,
+              iconPaths: settingsDestination.paths,
+              closeOnClick: true,
+            },
+            {
+              action: "sign-out",
+              label: "Sign out",
+              iconPaths: ["M9 4H4v16h5", "M9 12h12m-5-5 5 5-5 5"],
+              disabled: account.signOutDisabled ?? false,
+            },
+          ],
+          onOpenChange: (event) =>
+            toParentMessage(
+              Message.ChangedOverflowOpen({ open: event._tag === "Opened" }),
+            ),
+          onPick: (action, checked) =>
+            checked !== undefined
+              ? account.toggle(action)
+              : action === "sign-out"
+                ? account.signOut
+                : toParentMessage(closeOverflow()),
         },
         h,
       ),
@@ -335,20 +419,22 @@ export const navigationView = <ParentMessage>(
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  account: AccountMenuInputs<ParentMessage>,
 ) => {
   const [search, ...links] = (
     model.mobile ? mobileDestinations : desktopDestinations
   )
-    .filter(({ page }) => canAccessDestination(page, isOwner, canReadMail))
+    .filter(
+      ({ page }) =>
+        page !== "settings" && canAccessDestination(page, isOwner, canReadMail),
+    )
     .map((destination): Tooltip.GroupItem => {
       const count = destination.page === "mail" ? unreadCount : 0;
-      const classNames = ["app-nav-destination"];
-      if (destination.page === "settings") classNames.push("app-nav-settings");
-      if (isOwner && !primaryPages.has(destination.page))
-        classNames.push("app-nav-overflow");
       return {
         id: destination.page,
-        rootClassName: classNames.join(" "),
+        rootClassName: primaryPages.has(destination.page)
+          ? "app-nav-destination"
+          : "app-nav-destination app-nav-overflow",
         label: destination.label,
         ...(count
           ? { ariaLabel: `${destination.label}, ${count} unread` }
@@ -399,7 +485,15 @@ export const navigationView = <ParentMessage>(
         },
         h,
       ),
-      ...(isOwner ? [overflowNavigation(page, model, toParentMessage, h)] : []),
+      accountMenu(
+        page,
+        model,
+        isOwner,
+        canReadMail,
+        account,
+        toParentMessage,
+        h,
+      ),
     ],
   );
 };
