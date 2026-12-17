@@ -1,17 +1,16 @@
 import { appName, workspacePath } from "@orumai/core";
-import { alert, button, field, input, registerToastStack } from "@orumai/ui";
+import { buttonClassName, fieldClassNames, inputClassName } from "@orumai/ui";
+import { alert } from "@orumai/ui/effect";
 import { EmailDelivery } from "@yielded/auth";
-import { Effect, Option, Redacted, Schema } from "effect";
-import { Command, Runtime, Update } from "foldkit";
-import type { Document, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Command, Head, UiSchema } from "effect/ui";
+import { BrowserHost, Html } from "effect/ui/html";
+import { Button } from "effect/ui/kit";
 import {
   acceptInvitationPage,
   InvitationSecret,
   redeemInvitationPath,
 } from "./account-invitation-contract.ts";
-import * as Notifications from "./notifications.ts";
-import { notificationView } from "./notification-view.ts";
 import {
   forgotPasswordPage,
   passwordResetPath,
@@ -28,16 +27,14 @@ const Model = Schema.Struct({
   ]),
   pending: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
-  notifications: Notifications.Model,
 });
 type Model = typeof Model.Type;
 
-const Message = defineMessageUnion({
+const Message = UiSchema.TaggedEnum({
   Submitted: {},
   Requested: {},
   ResetComplete: {},
   Failed: { error: Schema.String },
-  GotNotification: { message: Notifications.Message },
 });
 type Message = typeof Message.Type;
 
@@ -69,297 +66,256 @@ const submit = <Success extends Message>(
     ),
   );
 
+const readInvitation = () => {
+  if (!location.hash) return undefined;
+  const secret = location.hash.slice(1);
+  history.replaceState(history.state, "", acceptInvitationPage);
+  return Schema.is(InvitationSecret)(secret)
+    ? Redacted.make(secret)
+    : undefined;
+};
+
+const readResetLink = () => {
+  if (!location.hash) return undefined;
+  const fragment = Redacted.make(location.hash);
+  history.replaceState(history.state, "", resetPasswordPage);
+  return Option.getOrUndefined(
+    Effect.runSync(
+      EmailDelivery.parseLinkFragment(fragment).pipe(Effect.option),
+    ),
+  );
+};
+
+const formId = "password-recovery";
+
+const inputField = (
+  h: Html.H<Message>,
+  label: string,
+  id: string,
+  name: string,
+  type: "email" | "password",
+) =>
+  h.label
+    .class(fieldClassNames.root)
+    .attr("data-slot", "field")
+    .children(
+      h.span
+        .class(fieldClassNames.label)
+        .attr("data-slot", "field-label")
+        .children(label),
+      h.input.class(inputClassName).attrs({
+        id,
+        name,
+        type,
+        autocomplete: type === "password" ? "new-password" : "username",
+        required: "",
+        "data-slot": "input",
+      }),
+    );
+
+const formView = (h: Html.H<Message>, model: Model, inviting: boolean) => {
+  const requesting = model.phase === "request";
+  const label = requesting
+    ? "Send reset link"
+    : inviting
+      ? "Create account"
+      : "Reset password";
+  const pendingLabel = requesting
+    ? "Requesting…"
+    : inviting
+      ? "Creating account…"
+      : "Resetting…";
+
+  return h.form
+    .attrs({ id: formId, method: "post" })
+    .on("submit", Message.Submitted(), { preventDefault: "always" })
+    .children(
+      requesting
+        ? inputField(h, "Email", "recovery-email", "email", "email")
+        : [
+            h.p(
+              inviting
+                ? "Set a password of at least 15 characters for your Orumai account."
+                : "Use at least 15 characters. Resetting your password signs out all browsers.",
+            ),
+            inputField(
+              h,
+              "New password",
+              "new-password",
+              "new-password",
+              "password",
+            ),
+            inputField(
+              h,
+              "Confirm new password",
+              "confirm-password",
+              "confirm-password",
+              "password",
+            ),
+          ],
+      alert(
+        { message: model.error, severity: "error", announcement: "alert" },
+        h,
+      ),
+      Button(h, {
+        props: {
+          type: model.pending ? "button" : "submit",
+          disabled: model.pending,
+          focusableWhenDisabled: true,
+        },
+      })
+        .class(buttonClassName({}))
+        .attr("data-slot", "button")
+        .children(model.pending ? pendingLabel : label),
+    );
+};
+
+const pageBody = (h: Html.H<Message>, model: Model, inviting: boolean) => {
+  switch (model.phase) {
+    case "request":
+    case "reset":
+      return formView(h, model, inviting);
+    case "requested":
+      return h.p
+        .attr("role", "status")
+        .children(
+          "If that address is verified on Orumai, check your inbox for a reset link. The link expires in five minutes.",
+        );
+    case "reset-complete":
+      return h.p
+        .attr("role", "status")
+        .children(
+          inviting
+            ? "Your email is verified. Sign in with the invited address and your new password."
+            : "Password reset. Sign in with your new password.",
+        );
+    case "invalid":
+      return alert(
+        {
+          message: inviting
+            ? "Reopen the invitation link from your email or ask the Orumai administrator for a new one."
+            : "This reset link is invalid or missing. Reopen it from your email or request a new link.",
+          severity: "error",
+          announcement: "alert",
+        },
+        h,
+      );
+  }
+};
+
 export const isRecoveryPage = (pathname: string) =>
   pathname === forgotPasswordPage ||
   pathname === resetPasswordPage ||
   pathname === acceptInvitationPage;
 
 export const run = (pathname: string) => {
-  registerToastStack();
   const inviting = pathname === acceptInvitationPage;
   const resetting = pathname === resetPasswordPage;
   const settingPassword = resetting || inviting;
-  let invitation: Redacted.Redacted<string> | undefined;
-  if (inviting && location.hash) {
-    const secret = location.hash.slice(1);
-    history.replaceState(history.state, "", acceptInvitationPage);
-    if (Schema.is(InvitationSecret)(secret)) invitation = Redacted.make(secret);
-  }
-  let link =
-    Option.none<
-      Effect.Success<ReturnType<typeof EmailDelivery.parseLinkFragment>>
-    >();
-  if (resetting && location.hash) {
-    const fragment = Redacted.make(location.hash);
-    history.replaceState(history.state, "", resetPasswordPage);
-    link = Effect.runSync(
-      EmailDelivery.parseLinkFragment(fragment).pipe(Effect.option),
-    );
-  }
+  let invitation = inviting ? readInvitation() : undefined;
+  let link = resetting ? readResetLink() : undefined;
+  const title = inviting
+    ? "Accept your invitation"
+    : resetting
+      ? "Reset password"
+      : "Forgot password";
+  const container = document.getElementById("root");
+  if (!container) return;
 
-  const Submit = Command.define("SubmitPasswordRecovery", {
-    args: {},
-    messages: [Message.Requested, Message.ResetComplete, Message.Failed],
-    execute: () =>
-      Effect.suspend(
-        (): Effect.Effect<
-          Extract<Message, { _tag: "Requested" | "ResetComplete" | "Failed" }>
-        > => {
-          const element = document.getElementById("password-recovery");
-          if (!(element instanceof HTMLFormElement)) {
-            return Effect.succeed(
-              Message.Failed({ error: "Could not read the form." }),
-            );
-          }
-          const values = new FormData(element);
-          if (!settingPassword) {
-            return submit(
-              passwordResetPath,
-              { email: values.get("email") },
-              Message.Requested(),
-            );
-          }
-          const newPassword = values.get("new-password");
-          const confirmPassword = values.get("confirm-password");
-          element.reset();
-          if (newPassword !== confirmPassword) {
-            return Effect.succeed(
-              Message.Failed({ error: "The new passwords do not match." }),
-            );
-          }
-          if (invitation) {
-            return submit(
-              redeemInvitationPath,
-              { secret: Redacted.value(invitation), newPassword },
-              Message.ResetComplete(),
-            ).pipe(
-              Effect.tap((result) =>
-                Effect.sync(() => {
-                  if (result._tag === "ResetComplete") invitation = undefined;
-                }),
-              ),
-            );
-          }
-          if (Option.isNone(link)) {
-            return Effect.succeed(
-              Message.Failed({ error: "Reopen the link from your email." }),
-            );
-          }
-          return submit(
-            `${passwordResetPath}/complete`,
-            {
-              reference: link.value.reference,
-              secret: Redacted.value(link.value.secret),
-              newPassword,
-            },
-            Message.ResetComplete(),
-          ).pipe(
-            Effect.tap((result) =>
-              Effect.sync(() => {
-                if (result._tag === "ResetComplete") link = Option.none();
-              }),
-            ),
-          );
+  const Submit = Command.make("SubmitPasswordRecovery", {}, () =>
+    Effect.gen(function* () {
+      // Read passwords from the form so they stay out of UI state and messages.
+      const form = document.getElementById(formId);
+      if (!(form instanceof HTMLFormElement))
+        return Message.Failed({ error: "Could not read the form." });
+
+      const values = new FormData(form);
+      if (!settingPassword) {
+        return yield* submit(
+          passwordResetPath,
+          { email: values.get("email") },
+          Message.Requested(),
+        );
+      }
+      const newPassword = values.get("new-password");
+      const confirmPassword = values.get("confirm-password");
+      form.reset();
+      if (newPassword !== confirmPassword)
+        return Message.Failed({ error: "The new passwords do not match." });
+
+      if (invitation) {
+        const result = yield* submit(
+          redeemInvitationPath,
+          { secret: Redacted.value(invitation), newPassword },
+          Message.ResetComplete(),
+        );
+        if (result._tag === "ResetComplete") invitation = undefined;
+        return result;
+      }
+      if (!link)
+        return Message.Failed({ error: "Reopen the link from your email." });
+
+      const result = yield* submit(
+        `${passwordResetPath}/complete`,
+        {
+          reference: link.reference,
+          secret: Redacted.value(link.secret),
+          newPassword,
         },
-      ),
-  });
+        Message.ResetComplete(),
+      );
+      if (result._tag === "ResetComplete") link = undefined;
+      return result;
+    }),
+  );
 
-  const init = (): Update.Return<Model, Message> => ({
-    model: {
+  const RecoveryPage = Html.component({
+    name: "PasswordRecovery",
+    model: Model,
+    message: Message,
+  }).make({
+    init: (): Model => ({
       phase: settingPassword
-        ? invitation || Option.isSome(link)
+        ? invitation || link
           ? "reset"
           : "invalid"
         : "request",
       pending: false,
       error: null,
-      notifications: Notifications.init(),
+    }),
+    update: {
+      Submitted: ($) =>
+        $.model.pending
+          ? $.model
+          : $.evolve({ pending: true, error: null }).run(Submit.make()),
+      Requested: ($) =>
+        $.evolve({ phase: "requested", pending: false, error: null }),
+      ResetComplete: ($) =>
+        $.evolve({ phase: "reset-complete", pending: false, error: null }),
+      Failed: ($, { error }) => $.evolve({ pending: false, error }),
     },
+    head: () => [Head.title(`${title} · ${appName}`)],
+    view: (h, model) =>
+      h.main
+        .class("standalone")
+        .children(
+          h.h1(title),
+          pageBody(h, model, inviting),
+          h.div
+            .class("password-recovery-links")
+            .children(
+              resetting &&
+                (model.phase === "invalid" || model.phase === "reset") &&
+                h.a
+                  .attr("href", forgotPasswordPage)
+                  .children("Request a new link"),
+              h.a.attr("href", workspacePath).children("Back to sign in"),
+            ),
+        ),
   });
 
-  const update = (model: Model, message: Message) =>
-    Message.match<Update.Return<Model, Message>>(message, {
-      Submitted: () =>
-        model.pending
-          ? { model }
-          : {
-              model: { ...model, pending: true, error: null },
-              commands: [Submit({})],
-            },
-      Requested: () => ({
-        model: { ...model, phase: "requested", pending: false, error: null },
-      }),
-      ResetComplete: () => ({
-        model: {
-          ...model,
-          phase: "reset-complete",
-          pending: false,
-          error: null,
-        },
-      }),
-      Failed: ({ error }) => ({ model: { ...model, pending: false, error } }),
-      GotNotification: ({ message }) => {
-        const result = Notifications.update(model.notifications, message);
-        return {
-          model: { ...model, notifications: result.model },
-        };
-      },
-    });
-
-  const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
-    const title = inviting
-      ? "Accept your invitation"
-      : resetting
-        ? "Reset password"
-        : "Forgot password";
-    const passwordField = (id: string, label: string) =>
-      field(
-        label,
-        input(
-          [
-            h.Id(id),
-            h.Name(id),
-            h.Type("password"),
-            h.Autocomplete("new-password"),
-            h.Required(true),
-          ],
-          h,
-        ),
-        h,
-      );
-    const formError = () =>
-      alert(
-        { message: model.error, severity: "error", announcement: "alert" },
-        h,
-      );
-    const submitButton = (label: string, pendingLabel: string) =>
-      button(
-        {
-          type: "submit",
-          disabled: model.pending,
-          focusableWhenDisabled: true,
-          children: [model.pending ? pendingLabel : label],
-        },
-        h,
-      );
-    const formAttributes = [
-      h.Id("password-recovery"),
-      h.Method("post"),
-      h.OnSubmit(Message.Submitted()),
-    ];
-    const body = {
-      request: () =>
-        h.form(formAttributes, [
-          field(
-            "Email",
-            input(
-              [
-                h.Id("recovery-email"),
-                h.Name("email"),
-                h.Type("email"),
-                h.Autocomplete("username"),
-                h.Required(true),
-              ],
-              h,
-            ),
-            h,
-          ),
-          formError(),
-          submitButton("Send reset link", "Requesting…"),
-        ]),
-      requested: () =>
-        h.p(
-          [h.Role("status")],
-          [
-            "If that address is verified on Orumai, check your inbox for a reset link. The link expires in five minutes.",
-          ],
-        ),
-      reset: () =>
-        h.form(formAttributes, [
-          h.p(
-            [],
-            [
-              inviting
-                ? "Set a password of at least 15 characters for your Orumai account."
-                : "Use at least 15 characters. Resetting your password signs out all browsers.",
-            ],
-          ),
-          passwordField("new-password", "New password"),
-          passwordField("confirm-password", "Confirm new password"),
-          formError(),
-          submitButton(
-            inviting ? "Create account" : "Reset password",
-            inviting ? "Creating account…" : "Resetting…",
-          ),
-        ]),
-      "reset-complete": () =>
-        h.p(
-          [h.Role("status")],
-          [
-            inviting
-              ? "Your email is verified. Sign in with the invited address and your new password."
-              : "Password reset. Sign in with your new password.",
-          ],
-        ),
-      invalid: () =>
-        alert(
-          {
-            message: inviting
-              ? "Reopen the invitation link from your email or ask the Orumai administrator for a new one."
-              : "This reset link is invalid or missing. Reopen it from your email or request a new link.",
-            severity: "error",
-            announcement: "alert",
-          },
-          h,
-        ),
-    }[model.phase]();
-    return {
-      title: `${title} · ${appName}`,
-      body: h.main(
-        [h.Class("standalone")],
-        [
-          h.h1([], [title]),
-          body,
-          h.div(
-            [h.Class("password-recovery-links")],
-            [
-              ...(!inviting &&
-              (model.phase === "invalid" || model.phase === "reset")
-                ? [h.a([h.Href(forgotPasswordPage)], ["Request a new link"])]
-                : []),
-              h.a([h.Href(workspacePath)], ["Back to sign in"]),
-            ],
-          ),
-        ],
-      ),
-    };
-  };
-
-  const view = (model: Model, h: HtmlBuilder<Message>): Document => {
-    const page = pageView(model, h);
-    return {
-      ...page,
-      body: h.div(
-        [],
-        [
-          page.body,
-          notificationView(
-            model.notifications,
-            (message) => Message.GotNotification({ message }),
-            h,
-          ),
-        ],
-      ),
-    };
-  };
-
-  Runtime.run(
-    Runtime.makeApplication({
-      Model,
-      init,
-      update,
-      view,
-      container: document.getElementById("root"),
-    }),
+  BrowserHost.mount(RecoveryPage, {}, container).pipe(
+    Layer.launch,
+    Effect.runFork,
   );
 };
