@@ -10,7 +10,7 @@ export const PlaceLayerContent = Mount.makeStream(
         const content = container.ownerDocument.getElementById(id);
         const parking = content?.parentElement;
         if (!content || !parking) return;
-        // FoldKit continues patching the original nodes after they move into the layer.
+        // Keep the original nodes, including their controls and listeners.
         yield* Effect.acquireRelease(
           Effect.sync(() => container.append(content)),
           () => Effect.sync(() => parking.append(content)),

@@ -5,9 +5,9 @@ import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Popover as EffectPopover } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { buttonClassName } from "./button.ts";
+import { buttonClassName, effectButton } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { outlineIcon } from "./icons.ts";
+import { effectOutlineIcon, outlineIcon } from "./icons.ts";
 import { sidebarClassNames, sidebarItemClassName } from "./navigation.ts";
 import { buttonId, Message, Model, panelId } from "./popover-state.ts";
 import {
@@ -422,20 +422,110 @@ export const anchored = <ParentMessage>(
     ),
   );
 
-export const navigation = <ParentMessage>(
-  props: {
-    id: string;
-    open: boolean;
+type NavigationProps<Message> = {
+  id: string;
+  open: boolean;
+  label: string;
+  triggerText: string;
+  triggerLabel: string;
+  links: readonly {
+    href: string;
     label: string;
-    triggerText: string;
-    triggerLabel: string;
-    links: readonly {
-      href: string;
-      label: string;
-      iconPaths: readonly string[];
-    }[];
-    onOpenChange: (open: boolean) => ParentMessage;
-  },
+    iconPaths: readonly string[];
+  }[];
+  onOpenChange: (open: boolean) => Message;
+};
+const navigationChevron = ["m6 9 6 6 6-6"] as const;
+const navigationTriggerClassName =
+  stylex.props(styles.navigationTriggerLabel).className ?? "";
+
+export const effectNavigation = <Message>(
+  h: EffectHtml.H<Message>,
+  {
+    id,
+    open,
+    label,
+    triggerText,
+    triggerLabel,
+    links,
+    onOpenChange,
+  }: NavigationProps<NoInfer<Message>>,
+) =>
+  h.div.class(popoverClassNames.root).children(
+    effectButton(h, {
+      variant: "ghost",
+      size: "sm",
+      onPress: onOpenChange(!open),
+    })
+      .class(popoverClassNames.trigger)
+      .attrs({
+        id: buttonId(id),
+        title: label,
+        "aria-label": triggerLabel,
+        "aria-haspopup": "dialog",
+        "aria-controls": panelId(id),
+        "aria-expanded": open ? "true" : "false",
+        "data-navigation-popover-trigger": "",
+        "data-popup-open": open ? "" : undefined,
+      })
+      .children(
+        h.span
+          .class(navigationTriggerClassName)
+          .children(triggerText, effectOutlineIcon(h, navigationChevron, 12)),
+      ),
+    Panel(h, {
+      key: id,
+      props: {
+        panelId: panelId(id),
+        contentId: "",
+        anchorId: buttonId(id),
+        label,
+        labelledBy: "",
+        open,
+        placement: "bottom-start",
+        topLayer: true,
+        backdrop: true,
+        panelClassName: "",
+        compact: true,
+        focusSelector: "",
+        focusPanel: false,
+        sideOffset: 4,
+      },
+      slots: {
+        content: h.ul
+          .class(sidebarClassNames.list)
+          .attr("role", "list")
+          .children(
+            links.map(({ href, label, iconPaths }, index) =>
+              h.li.key(href).children(
+                h.a
+                  .class(sidebarItemClassName(false))
+                  .attrs({
+                    href,
+                    "data-slot": "navigation-link",
+                    autofocus: index === 0 && open ? "" : undefined,
+                  })
+                  .children(
+                    h.span
+                      .class(sidebarClassNames.label)
+                      .children(
+                        h.span
+                          .class(sidebarClassNames.icon)
+                          .attr("aria-hidden", "true")
+                          .children(effectOutlineIcon(h, iconPaths)),
+                        h.span.class(sidebarClassNames.text).children(label),
+                      ),
+                  ),
+              ),
+            ),
+          ),
+      },
+      onEmit: { CloseRequested: () => onOpenChange(false) },
+    }),
+  );
+
+export const navigation = <ParentMessage>(
+  props: NavigationProps<ParentMessage>,
   h: HtmlBuilder<ParentMessage>,
 ): Html =>
   view(
@@ -446,7 +536,7 @@ export const navigation = <ParentMessage>(
       triggerButton: { variant: "ghost", size: "sm" },
       triggerAttributes: [h.DataAttribute("navigation-popover-trigger", "")],
       trigger: h.span(
-        [h.Class(stylex.props(styles.navigationTriggerLabel).className ?? "")],
+        [h.Class(navigationTriggerClassName)],
         [
           props.triggerText,
           h.svg(
@@ -461,7 +551,7 @@ export const navigation = <ParentMessage>(
               h.StrokeLinejoin("round"),
               h.AriaHidden(true),
             ],
-            [h.path([h.D("m6 9 6 6 6-6")], [])],
+            [h.path([h.D(navigationChevron[0])], [])],
           ),
         ],
       ),

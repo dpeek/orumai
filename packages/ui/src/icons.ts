@@ -1,3 +1,4 @@
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { HtmlBuilder } from "foldkit/html";
 
 export const noiseIconPath = "M3 10v4m4-7v10m5-14v18m5-14v10m4-7v4";
@@ -143,8 +144,28 @@ export const outlineIcon = <Message>(
     paths.map((path) => h.path([h.D(path)], [])),
   );
 
+export const effectOutlineIcon = <Message>(
+  h: EffectHtml.H<Message>,
+  paths: readonly string[],
+  size = 16,
+) =>
+  h.svg
+    .attrs({
+      viewBox: "0 0 24 24",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(paths.map((path) => h.path.attr("d", path)));
+
+export const backIconPaths = ["M19 12H5m7 7-7-7 7-7"] as const;
 export const backIcon = <Message>(h: HtmlBuilder<Message>) =>
-  outlineIcon(h, ["M19 12H5m7 7-7-7 7-7"]);
+  outlineIcon(h, backIconPaths);
 
 export const plusIconPaths = ["M12 5v14M5 12h14"] as const;
 

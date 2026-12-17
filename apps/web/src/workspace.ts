@@ -72,6 +72,15 @@ export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
     ),
   );
 
+export const screenHeaderClassName = (pane?: "detail", className?: string) =>
+  [
+    pane === "detail" ? "workspace-detail-header" : "workspace-header",
+    "workspace-screen-header",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
 export const screenHeader = <Message>(
   props: {
     title?: string;
@@ -103,17 +112,7 @@ export const screenHeader = <Message>(
     : h.empty;
   return h.header(
     [
-      h.Class(
-        [
-          props.pane === "detail"
-            ? "workspace-detail-header"
-            : "workspace-header",
-          "workspace-screen-header",
-          props.className,
-        ]
-          .filter(Boolean)
-          .join(" "),
-      ),
+      h.Class(screenHeaderClassName(props.pane, props.className)),
       ...(props.pane === "detail" ? [h.Key("workspace-detail-header")] : []),
       h.Tabindex(-1),
       ...(props.attributes ?? []),
@@ -228,6 +227,11 @@ const columnsIconPath =
   "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 3v18";
 const listIconPath = "M3 6h18M3 12h12M3 18h18";
 
+export const workspaceLayoutAction = (split: boolean) =>
+  split
+    ? { label: "Show list only", paths: [listIconPath] }
+    : { label: "Show split view", paths: [columnsIconPath] };
+
 export const WorkspaceLayout = Schema.Struct({
   wide: Schema.Boolean,
   split: Schema.Boolean,
@@ -288,19 +292,18 @@ export const workspaceLayoutButton = <Message>(
   onClick: Message,
   h: HtmlBuilder<Message>,
   disabled = false,
-) =>
-  layout.wide
-    ? button(
-        {
-          size: "icon-sm",
-          variant: "ghost",
-          ariaLabel: layout.split ? "Show list only" : "Show split view",
-          disabled,
-          onClick,
-          children: [
-            outlineIcon(h, [layout.split ? listIconPath : columnsIconPath]),
-          ],
-        },
-        h,
-      )
-    : h.empty;
+) => {
+  if (!layout.wide) return h.empty;
+  const { label, paths } = workspaceLayoutAction(layout.split);
+  return button(
+    {
+      size: "icon-sm",
+      variant: "ghost",
+      ariaLabel: label,
+      disabled,
+      onClick,
+      children: [outlineIcon(h, paths)],
+    },
+    h,
+  );
+};

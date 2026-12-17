@@ -12,9 +12,15 @@ export { CommandMenu } from "./command-menu.ts";
 export { dialogFooterClassName } from "./dialog-surface.ts";
 export { ActionMenu as DropdownMenu } from "./dropdown-menu.ts";
 export { fieldClassNames, inputClassName } from "./field.ts";
+export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
+export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
 export { NavigationDrawer } from "./navigation-drawer.ts";
-export { Panel as PopoverPanel, popoverClassNames } from "./popover.ts";
+export {
+  effectNavigation as NavigationPopover,
+  Panel as PopoverPanel,
+  popoverClassNames,
+} from "./popover.ts";
 export {
   effectSpinner as spinner,
   spinnerIconPath,
@@ -22,3 +28,4 @@ export {
 } from "./spinner.ts";
 export { Stack as ToastStack } from "./toast.ts";
 export { IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
+export { effectToolbar as toolbar } from "./toolbar.ts";

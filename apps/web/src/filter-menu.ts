@@ -1,6 +1,8 @@
 import { DropdownMenu } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
 
+export const filterIconPaths = ["M4 7h16M7 12h10m-7 5h4"] as const;
+
 type FilterItem<Message> = {
   id: string;
   label: string;
@@ -41,7 +43,7 @@ export const filterMenu = <Message>(
       triggers: [
         {
           label: props.count ? `Filters, ${props.count} selected` : "Filters",
-          iconPaths: ["M4 7h16M7 12h10m-7 5h4"],
+          iconPaths: filterIconPaths,
           badge: props.count ? String(props.count) : undefined,
         },
       ],
