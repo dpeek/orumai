@@ -307,10 +307,16 @@ export async function productionDeployer(options: {
   };
   return {
     deployMain: async () => {
-      const sha = await readBase(signal);
-      const run = await mkdtemp(join(directory, "manual-release-"));
-      console.log(`Deploying ${sha}. Logs: ${join(run, "deploy.log")}`);
-      return { sha, versionId: await deploy(sha, run, async () => {}, true) };
+      const slot = options.releaseQueue?.request();
+      try {
+        await slot?.enter(signal);
+        const sha = await readBase(signal);
+        const run = await mkdtemp(join(directory, "manual-release-"));
+        console.log(`Deploying ${sha}. Logs: ${join(run, "deploy.log")}`);
+        return { sha, versionId: await deploy(sha, run, async () => {}, true) };
+      } finally {
+        slot?.release();
+      }
     },
     async observe(
       sha: string,

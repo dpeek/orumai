@@ -149,6 +149,13 @@ it("keeps four sessions per project and refills capacity independently", async (
     second.jobs[1]!.resolve();
     await vi.waitFor(() => expect(second.start).toHaveBeenCalledTimes(5));
     expect(first.start).toHaveBeenCalledTimes(4);
+    shutdown.abort();
+    const finished = vi.fn();
+    void watcher.then(finished);
+    first.jobs[0]!.resolve();
+    await Bun.sleep(0);
+    expect(first.start).toHaveBeenCalledTimes(4);
+    expect(finished).not.toHaveBeenCalled();
   } finally {
     shutdown.abort();
     [...first.jobs, ...second.jobs].forEach(({ resolve }) => resolve());

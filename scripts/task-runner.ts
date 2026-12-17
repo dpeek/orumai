@@ -1,8 +1,9 @@
+import { defaultServerUrl } from "@orumai/core";
+import type { RunnerControl } from "./task-runner/control.ts";
 import { taskPath } from "../apps/web/src/tasks-contract.ts";
 import { join } from "node:path";
 import { orumaiDeployment } from "./production-release.ts";
 import {
-  lockRunner,
   openProjectRunner,
   resolveProjectTarget,
   runnerStateDirectory,
@@ -17,6 +18,7 @@ import { productionDeployer } from "./task-runner/production.ts";
 import { PublishQueue } from "./task-runner/publish-queue.ts";
 import { withTaskQueue } from "./task-runner/queue.ts";
 import { gitOrigin, resolveBunCache } from "./task-runner/run.ts";
+import { lockRunner } from "./task-runner/runner-lock.ts";
 import { loadProjectSettings } from "./task-runner/settings.ts";
 import { watchTaskQueue } from "./task-runner/watch-queue.ts";
 import { captureCommand } from "./task-runner/workflow.ts";
@@ -48,20 +50,27 @@ type RunnerMode =
   | { mode: "deploy-main" }
   | { mode: "watch" | "once" | "dry-run"; origin: string; token: string };
 
-export async function runTaskRunner(options: RunnerMode) {
+export async function runTaskRunner(
+  options: RunnerMode,
+  control?: RunnerControl,
+) {
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
-    await run(options, shutdown);
+    await run(options, shutdown, control);
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
 }
 
-async function run(options: RunnerMode, shutdown: AbortController) {
+async function run(
+  options: RunnerMode,
+  shutdown: AbortController,
+  control?: RunnerControl,
+) {
   const { signal } = shutdown;
   const root = await captureCommand(
     ["git", "rev-parse", "--show-toplevel"],
@@ -134,7 +143,9 @@ async function run(options: RunnerMode, shutdown: AbortController) {
   if (!Bun.which("codex"))
     throw new Error("Install the Codex CLI on the runner.");
 
-  await using lock = await lockRunner(runnerStateDirectory);
+  await using lock = control
+    ? undefined
+    : await lockRunner(runnerStateDirectory);
   const repositoryLocks = new Map<string, AsyncDisposable>();
   const runners = new Map<
     string,
@@ -212,6 +223,22 @@ async function run(options: RunnerMode, shutdown: AbortController) {
   if (!activeTargets.length && options.mode === "once")
     throw new Error("No project runners could start.");
   const once = options.mode === "once";
+  const intake = control
+    ? AbortSignal.any([signal, control.intake.signal])
+    : signal;
+  if (control) {
+    const main = activeTargets.find((target) => target.orumaiRelease);
+    if (main && origin === defaultServerUrl)
+      control.deploy = main.runner.deployMain;
+    control.pending = async () =>
+      (
+        await Promise.all(
+          [...runners.values()].map((runner) => runner?.pending() ?? []),
+        )
+      ).flat();
+    control.ready = true;
+    console.log(`Watching ${activeTargets.length} projects on ${origin}.`);
+  }
   const implementationFinished = new AbortController();
   const runOnce = async () => {
     const next = await candidates(activeTargets, (target) =>
@@ -227,8 +254,25 @@ async function run(options: RunnerMode, shutdown: AbortController) {
     start: async () => {
       if (runner.blocked) return;
       const claimed = Promise.withResolvers<boolean>();
+      let current: string | undefined;
       const done = runner
-        .run(target, undefined, () => claimed.resolve(true))
+        .run(
+          target,
+          undefined,
+          (taskId, title) => {
+            current = taskId;
+            control?.tasks.set(taskId, {
+              project: target.project.name,
+              taskId,
+              title,
+            });
+            claimed.resolve(true);
+          },
+          intake,
+        )
+        .finally(() => {
+          if (current) control?.tasks.delete(current);
+        })
         .then(
           () => claimed.resolve(false),
           (error: unknown) => {
@@ -244,24 +288,30 @@ async function run(options: RunnerMode, shutdown: AbortController) {
   if (!once) {
     const directory = projectChatDirectory(runnerStateDirectory);
     workers.push(
-      projectChatWorker(connection, targets, directory, (error) =>
-        reportFailure("Project chat", error),
+      projectChatWorker(
+        connection,
+        targets,
+        directory,
+        (error) => reportFailure("Project chat", error),
+        control?.chats,
       ),
     );
   }
   const implementations = (
     once
       ? runOnce()
-      : watchTaskQueue({ ...connection, workers }).catch((error: unknown) => {
-          shutdown.abort();
-          throw error;
-        })
+      : watchTaskQueue({ ...connection, signal: intake, workers }).catch(
+          (error: unknown) => {
+            shutdown.abort();
+            throw error;
+          },
+        )
   ).finally(() => implementationFinished.abort());
   const deployments = [...runners.entries()].flatMap(([directory, runner]) =>
     runner
       ? [
           runner
-            .watch(once ? implementationFinished.signal : undefined)
+            .watch(implementationFinished.signal, once)
             .catch((error: unknown) => {
               if (once) throw error;
               runner.stop();
@@ -271,6 +321,7 @@ async function run(options: RunnerMode, shutdown: AbortController) {
       : [],
   );
   const results = await Promise.allSettled([implementations, ...deployments]);
+  await control?.manual?.catch(() => {});
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
 }

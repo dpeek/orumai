@@ -353,7 +353,7 @@ export async function withManagedBrowser<T>(
       command,
       [
         "#!/bin/sh",
-        `exec ${shellQuote(bunExecutable())} --no-env-file ${shellQuote(join(source, "scripts", "task-runner", "browser-client.ts"))} ${shellQuote(bridge)} "$@"`,
+        `exec ${shellQuote(bunExecutable())} --no-env-file ${shellQuote(join(process.env.ORUMAI_INSTALLED_CLIENTS ?? join(source, "scripts", "task-runner"), "browser-client.ts"))} ${shellQuote(bridge)} "$@"`,
         "",
       ].join("\n"),
       { mode: 0o700 },

@@ -174,7 +174,8 @@ export async function runNext(
     deployPrivatePaths: string[];
     legacyOrumaiSession: boolean;
     waitForDeployment: (signal: AbortSignal) => Promise<void>;
-    claimed?: () => void;
+    claimed?: (id: string, title: string) => void;
+    intake?: AbortSignal | undefined;
   },
   selected?: NonNullable<Awaited<ReturnType<TaskQueue["next"]>>>,
 ) {
@@ -249,6 +250,7 @@ export async function runNext(
       repository,
       baseBranch,
     });
+    if (settings.intake?.aborted) return;
     const revision = await queue.claim(
       task.id,
       task.revision,
@@ -260,7 +262,7 @@ export async function runNext(
       return;
     }
     claimed = true;
-    settings.claimed?.();
+    settings.claimed?.(task.id, task.title);
     heartbeat = (async () => {
       while (!heartbeatSignal.aborted) {
         await setTimeout(taskRunHeartbeatMs, undefined, {
@@ -579,9 +581,8 @@ Your authenticated preview is ${live.url} (ORUMAI_PREVIEW_URL). It follows this 
                 ...workflowEnv,
                 ...(live ? { ORUMAI_PREVIEW_URL: live.url } : {}),
                 ORUMAI_WORKFLOW: join(
-                  source,
-                  "scripts",
-                  "task-runner",
+                  process.env.ORUMAI_INSTALLED_CLIENTS ??
+                    join(source, "scripts", "task-runner"),
                   "workflow-client.ts",
                 ),
                 CODEX_API_KEY: process.env.CODEX_API_KEY,
@@ -867,9 +868,8 @@ If you cannot resolve the issue, return blocked with what you found.`;
               ? { ORUMAI_PREVIEW_URL: existingPreview.url }
               : {}),
             ORUMAI_WORKFLOW: join(
-              source,
-              "scripts",
-              "task-runner",
+              process.env.ORUMAI_INSTALLED_CLIENTS ??
+                join(source, "scripts", "task-runner"),
               "workflow-client.ts",
             ),
             CODEX_API_KEY: process.env.CODEX_API_KEY,

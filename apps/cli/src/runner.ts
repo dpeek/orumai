@@ -4,6 +4,16 @@ import { Console, Effect, Option, Redacted, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { runTaskRunner } from "../../../scripts/task-runner.ts";
 import { runLocalPreviews } from "../../../scripts/task-runner/preview.ts";
+import { runnerStateDirectory as state } from "../../../scripts/task-runner/project-runner.ts";
+import {
+  attach,
+  describeRunner,
+  requestRelease,
+  runnerStatus,
+  showLogs,
+  showStatus,
+} from "../../../scripts/task-runner/service-client.ts";
+import { manageRunner } from "../../../scripts/task-runner/service-manager.ts";
 import { configureBrowser } from "../../../scripts/task-runner/settings.ts";
 import { credentialsFor, serverOrigin } from "./credentials.ts";
 import { CliError } from "./errors.ts";
@@ -57,13 +67,66 @@ const preview = Command.make(
   ),
 );
 
+async function login(origin?: string) {
+  const token = process.env.ORUMAI_RUNNER_TOKEN;
+  if (token !== undefined) {
+    if (!Schema.is(CliTokenSecret)(token))
+      throw new Error("ORUMAI_RUNNER_TOKEN is invalid.");
+    return { origin: origin ?? defaultServerUrl, token };
+  }
+  const result = await Effect.runPromise(credentialsFor(origin));
+  return { origin: result.origin, token: Redacted.value(result.token) };
+}
+
+function assertOperator() {
+  if (process.env.ORUMAI_WORKFLOW || process.env.ORUMAI_SESSION_DIR)
+    throw new Error("Managed task sessions cannot control the host runner.");
+}
+
+function manage(action: "start" | "restart" | "stop", origin?: string) {
+  return runnerEffect(async () => {
+    assertOperator();
+    const status = await manageRunner(state, action, login, origin);
+    if (status) console.log(describeRunner(status));
+    return status?.pid;
+  }).pipe(Effect.uninterruptible);
+}
+
+const status = Command.make("status", {}, () =>
+  runnerEffect(() => showStatus(state)),
+).pipe(
+  Command.withDescription("Show runner version, uptime, tasks and deployments"),
+);
+const logs = Command.make("logs", {}, () =>
+  runnerEffect(() => showLogs(state)),
+).pipe(Command.withDescription("Show recent runner logs"));
+const serverFlag = Flag.String("server").pipe(
+  Flag.optional,
+  Flag.withDescription("Use a specific Orumai server origin"),
+);
+function parseOrigin(server: Option.Option<string>) {
+  return Effect.try({
+    try: () => (Option.isSome(server) ? serverOrigin(server.value) : undefined),
+    catch: () =>
+      new CliError({
+        message: "Use an HTTPS server origin, or HTTP for localhost.",
+      }),
+  });
+}
+const start = Command.make("start", { server: serverFlag }, ({ server }) =>
+  parseOrigin(server).pipe(Effect.flatMap((origin) => manage("start", origin))),
+).pipe(Command.withDescription("Start the managed runner without attaching"));
+const stop = Command.make("stop", {}, () => manage("stop")).pipe(
+  Command.withDescription("Stop claiming tasks and wait for active work"),
+);
+const restart = Command.make("restart", {}, () => manage("restart")).pipe(
+  Command.withDescription("Rebuild, drain and restart the managed runner"),
+);
+
 export const runner = Command.make(
   "runner",
   {
-    server: Flag.String("server").pipe(
-      Flag.optional,
-      Flag.withDescription("Use a specific Orumai server origin"),
-    ),
+    server: serverFlag,
     once: Flag.Boolean("once").pipe(
       Flag.withDefault(false),
       Flag.withDescription(
@@ -90,17 +153,7 @@ export const runner = Command.make(
     deployMain,
     browserPath,
   }) {
-    const override = Option.getOrUndefined(server);
-    const origin =
-      override === undefined
-        ? undefined
-        : yield* Effect.try({
-            try: () => serverOrigin(override),
-            catch: () =>
-              new CliError({
-                message: "Use an HTTPS server origin, or HTTP for localhost.",
-              }),
-          });
+    const origin = yield* parseOrigin(server);
     if (
       deployMain &&
       (once ||
@@ -109,7 +162,18 @@ export const runner = Command.make(
         (origin && origin !== defaultServerUrl))
     )
       return yield* new CliError({ message: "Use --deploy-main on its own." });
-    if (deployMain) return yield* run({ mode: "deploy-main" });
+    if (deployMain) {
+      return yield* runnerEffect(async () => {
+        assertOperator();
+        if (!(await runnerStatus(state)))
+          return runTaskRunner({ mode: "deploy-main" });
+        console.log("Requesting deployment through the managed runner…");
+        const { sha, versionId } = await requestRelease(state);
+        console.log(
+          `Production is serving ${sha}${versionId ? ` (Worker version ${versionId})` : ""}.`,
+        );
+      }).pipe(Effect.uninterruptible);
+    }
     if (Option.isSome(browserPath)) {
       if (once || dryRun)
         return yield* new CliError({
@@ -123,26 +187,33 @@ export const runner = Command.make(
       );
     }
 
-    const mode = dryRun ? "dry-run" : once ? "once" : "watch";
-    const serviceToken = process.env.ORUMAI_RUNNER_TOKEN;
-    if (serviceToken !== undefined && !Schema.is(CliTokenSecret)(serviceToken))
-      return yield* new CliError({
-        message: "ORUMAI_RUNNER_TOKEN is invalid.",
+    if (once || dryRun) {
+      const credential = yield* runnerEffect(() => {
+        if (!dryRun) assertOperator();
+        return login(origin);
       });
-    const credential =
-      serviceToken === undefined
-        ? yield* credentialsFor(origin)
-        : {
-            origin: origin ?? defaultServerUrl,
-            token: Redacted.make(serviceToken),
-          };
-    return yield* run({
-      mode,
-      origin: credential.origin,
-      token: Redacted.value(credential.token),
+      return yield* run({ mode: dryRun ? "dry-run" : "once", ...credential });
+    }
+    // Codex can run probes in a pseudo-terminal, so check both signals.
+    if (
+      process.env.CODEX_THREAD_ID ||
+      !process.stdin.isTTY ||
+      !process.stdout.isTTY
+    )
+      return yield* runnerEffect(() => showStatus(state));
+    const pid = yield* manage("start", origin);
+    if (!pid) return;
+    yield* Effect.tryPromise({
+      try: (signal) => attach(state, pid, signal),
+      catch: (error) =>
+        new CliError({
+          message: error instanceof Error ? error.message : String(error),
+        }),
     });
   }),
 ).pipe(
-  Command.withDescription("Run eligible Orumai tasks across projects"),
-  Command.withSubcommands([preview]),
+  Command.withDescription(
+    "Start or attach in a terminal. Ctrl+C detaches. In Codex or with redirected I/O, show status.",
+  ),
+  Command.withSubcommands([start, status, logs, stop, restart, preview]),
 );

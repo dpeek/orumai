@@ -1,6 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempDisposableSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,9 +23,38 @@ it.effect("the CLI entry point runs from the workspace", () =>
     expect(help).toContain("Orumai");
     expect(help).toContain("Manage CLI access");
     expect(help).toContain("Manage saved links");
-    expect(help).toContain("Run eligible Orumai tasks across projects");
+    expect(help).toContain("Start or attach in a terminal");
   }),
 );
+
+it("keeps piped runner probes read-only and refuses host control from managed tasks", () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "oru-probe-"));
+  const entryPoint = fileURLToPath(new URL("./index.ts", import.meta.url));
+  const probe = (args: string[], workflow?: string) =>
+    Bun.spawnSync(
+      [process.execPath, "--no-env-file", entryPoint, "runner", ...args],
+      {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH,
+          HOME: root.path,
+          XDG_STATE_HOME: root.path,
+          XDG_CONFIG_HOME: root.path,
+          ORUMAI_WORKFLOW: workflow,
+          ORUMAI_RUNNER_TOKEN: "invalid-fixture",
+        },
+      },
+    );
+  const status = probe(["--server", "http://localhost:43210"]);
+  expect(status.exitCode).toBe(0);
+  expect(status.stdout.toString()).toContain("Runner stopped.");
+  const result = probe(["start", "--server", "http://localhost:43210"], "test");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("cannot control");
+  expect(existsSync(join(root.path, "orumai-task-runner"))).toBe(false);
+});
 
 it("checks CLI credentials when dry-run is the only runner flag", () => {
   const entryPoint = fileURLToPath(new URL("./index.ts", import.meta.url));

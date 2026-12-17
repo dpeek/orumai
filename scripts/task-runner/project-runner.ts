@@ -1,10 +1,14 @@
-import { mkdir, open, realpath, rm } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { orumaiDeployment, productionEnvFile } from "../production-release.ts";
 import type { Project } from "../../apps/web/src/task-projects-contract.ts";
 import { cloudflareBuilds } from "./cloudflare.ts";
-import { waitForDirectDeployments, watchDeployments } from "./deployments.ts";
+import {
+  deploymentStatus,
+  waitForDirectDeployments,
+  watchDeployments,
+} from "./deployments.ts";
 import { githubRepository } from "./git.ts";
 import { productionDeployer } from "./production.ts";
 import type { PublishQueue } from "./publish-queue.ts";
@@ -21,33 +25,6 @@ export const runnerStateDirectory = join(
   process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
   "orumai-task-runner",
 );
-
-export async function lockRunner(directory: string) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const path = join(directory, ".lock");
-  const lock = await open(path, "wx", 0o600).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-      throw new Error(
-        `A runner holds ${path}. Remove the lock only after confirming that runner has stopped.`,
-      );
-    },
-  );
-  const release = async () => {
-    try {
-      await lock.close();
-    } finally {
-      await rm(path);
-    }
-  };
-  try {
-    await lock.writeFile(String(process.pid));
-    return { [Symbol.asyncDispose]: release };
-  } catch (error) {
-    await release();
-    throw error;
-  }
-}
 
 export async function resolveProjectTarget(
   project: Project,
@@ -147,6 +124,7 @@ export async function openProjectRunner(
       join(source, ".env"),
       join(source, ".alchemy"),
       join(runnerStateDirectory, "deployments"),
+      join(runnerStateDirectory, "service"),
       ...privateDirectories,
     ]),
   ];
@@ -166,6 +144,28 @@ export async function openProjectRunner(
 
   return {
     signal,
+    pending: () => deploymentStatus(directory, origin, repository),
+    async deployMain() {
+      if (!orumaiRelease)
+        throw new Error("Only Orumai main can be deployed manually.");
+      // Exclude pushes between choosing the remote SHA and applying it. Do
+      // not wait on a recovery that may itself need this publication slot.
+      const slot = publishQueue.request();
+      try {
+        await slot.enter(signal);
+        if (
+          (await deploymentStatus(directory, origin, repository)).some(
+            (item) => item.direct,
+          )
+        )
+          throw new Error(
+            "An automatic release is pending. Retry after it finishes.",
+          );
+        return await production.deployMain();
+      } finally {
+        slot.release();
+      }
+    },
     get blocked() {
       return signal.aborted || publishQueue.blocked;
     },
@@ -173,7 +173,8 @@ export async function openProjectRunner(
     run: (
       projectTarget: ProjectTarget,
       candidate?: Candidate,
-      claimed?: () => void,
+      claimed?: (id: string, title: string) => void,
+      intake?: AbortSignal,
     ) =>
       withQueue(projectTarget.project, (queue) =>
         runNext(
@@ -190,6 +191,7 @@ export async function openProjectRunner(
             waitForDeployment: (signal) =>
               waitForDirectDeployments(directory, origin, repository, signal),
             claimed,
+            intake,
             remote: projectTarget.remote,
             baseBranch: projectTarget.baseBranch,
             deployPrivatePaths:
@@ -200,7 +202,7 @@ export async function openProjectRunner(
           candidate,
         ),
       ),
-    watch: async (implementationFinished?: AbortSignal) => {
+    watch: async (implementationFinished: AbortSignal, once: boolean) => {
       const watcher = {
         origin,
         repository,
@@ -255,7 +257,7 @@ export async function openProjectRunner(
             : []),
         ].map((result) =>
           result.catch((error: unknown) => {
-            if (!implementationFinished) shutdown.abort();
+            if (!once) shutdown.abort();
             throw error;
           }),
         ),

@@ -11,6 +11,7 @@ import {
   deployProduction,
   rejectedWorkerUpload,
 } from "../production-release.ts";
+import { PublishQueue } from "./publish-queue.ts";
 import { productionDeployer } from "./production.ts";
 
 const reconciliation = {
@@ -289,6 +290,21 @@ it("deploys the confirmed project branch through its script and resumes from the
       conclusion: "success",
       buildUrl: null,
     });
+    const queue = new PublishQueue();
+    const automatic = queue.request();
+    const manual = await productionDeployer({
+      ...options,
+      releaseQueue: queue,
+    });
+    const deployment = manual.deployMain();
+    automatic.release();
+    const next = queue.request();
+    expect(next.waiting).toBe(true);
+    // Only the manual deployment runs the fixture’s failing verification.
+    await expect(deployment).rejects.toThrow("orumai:verify exited");
+    await next.enter(options.signal);
+    next.release();
+    await manual.close();
     await restarted.close();
     expect(await readFile(attempts, "utf8")).toBe(sha + "\n");
   } finally {

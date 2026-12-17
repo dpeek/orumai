@@ -91,6 +91,36 @@ const readDeployment = async (file: string) => {
     return Schema.decodeUnknownSync(Deployment)(JSON.parse(json));
 };
 
+export async function deploymentStatus(
+  directory: string,
+  origin: string,
+  repository: string,
+  exceptRun?: string,
+) {
+  const candidates = (await pendingDeployments(directory)).filter(
+    (name) =>
+      name.endsWith(".json") &&
+      (!exceptRun || name !== `${basename(exceptRun)}.json`),
+  );
+  const releases = await Promise.all(
+    candidates.map((name) =>
+      readDeployment(join(directory, "deployments", name)),
+    ),
+  );
+  return releases.flatMap((item) =>
+    item?.origin === origin && item.repository === repository
+      ? [
+          {
+            repository,
+            taskId: item.taskId,
+            sha: item.sha,
+            direct: item.direct === true,
+          },
+        ]
+      : [],
+  );
+}
+
 export async function waitForDirectDeployments(
   directory: string,
   origin: string,
@@ -100,25 +130,13 @@ export async function waitForDirectDeployments(
 ) {
   while (true) {
     signal.throwIfAborted();
-    const candidates = (await pendingDeployments(directory)).filter(
-      (name) =>
-        name.endsWith(".json") &&
-        (!exceptRun || name !== `${basename(exceptRun)}.json`),
+    const pending = await deploymentStatus(
+      directory,
+      origin,
+      repository,
+      exceptRun,
     );
-    const releases = await Promise.all(
-      candidates.map((name) =>
-        readDeployment(join(directory, "deployments", name)),
-      ),
-    );
-    if (
-      !releases.some(
-        (release) =>
-          release?.direct &&
-          release.origin === origin &&
-          release.repository === repository,
-      )
-    )
-      return;
+    if (!pending.some((item) => item.direct)) return;
     await setTimeout(1_000, undefined, { signal });
   }
 }

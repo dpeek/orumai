@@ -26,6 +26,7 @@ export function projectChatWorker(
   targets: readonly Pick<ProjectTarget, "project" | "remote" | "repository">[],
   root: string,
   failed: (error: unknown) => void,
+  active = new Set<string>(),
 ) {
   const request = async (
     path: string,
@@ -203,7 +204,6 @@ export function projectChatWorker(
     }
   }
 
-  const active = new Set<string>();
   return {
     failed,
     async start() {
