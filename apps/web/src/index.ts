@@ -5404,6 +5404,14 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         ? searchNavigation(
             {
               ...viewProps(),
+              activeWorkspaceSources: activeSources(model.search).filter(
+                (source) =>
+                  readableSource(
+                    source,
+                    model.search.workspaceSync[source.workspaceId],
+                  ),
+              ),
+              initialActive: Search.initialActive(model.search),
               cancel: Message.CanceledSearchViewChanges(),
               filterSections: (surface) =>
                 Search.filterSections(

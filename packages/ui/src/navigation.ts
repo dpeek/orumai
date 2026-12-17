@@ -74,6 +74,13 @@ const styles = stylex.create({
     minInlineSize: 0,
     gap: "0.5rem",
   },
+  sidebarLabelText: { display: "grid", minInlineSize: 0 },
+  sidebarSubtitle: {
+    color: controls.mutedForeground,
+    fontSize: "0.75rem",
+    fontWeight: 400,
+    lineHeight: "1rem",
+  },
   sidebarIcon: {
     display: "grid",
     placeItems: "center",
@@ -105,6 +112,12 @@ const styles = stylex.create({
     borderRadius: controls.radius,
   },
   disclosureHeading: { margin: 0 },
+  disclosureHeader: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr) auto",
+    alignItems: "center",
+    gap: listRows.gap,
+  },
   rowWithAction: {
     display: "grid",
     gridTemplateColumns: "minmax(0, 1fr) auto",
@@ -186,10 +199,14 @@ export const sidebarClassNames = {
 };
 
 export const sidebarLabel = <Message>(
-  props: { label: string; icon?: Html },
+  props: { label: string; icon?: Html; subtitle?: string },
   h: HtmlBuilder<Message>,
-) =>
-  h.span(
+) => {
+  const label = h.span(
+    [h.Class(sidebarClassNames.text), h.Title(props.label)],
+    [props.label],
+  );
+  return h.span(
     [h.Class(sidebarClassNames.label)],
     [
       ...(props.icon
@@ -200,12 +217,27 @@ export const sidebarLabel = <Message>(
             ),
           ]
         : []),
-      h.span(
-        [h.Class(sidebarClassNames.text), h.Title(props.label)],
-        [props.label],
-      ),
+      props.subtitle
+        ? h.span(
+            [h.Class(stylex.props(styles.sidebarLabelText).className ?? "")],
+            [
+              label,
+              h.span(
+                [
+                  h.Class(
+                    stylex.props(styles.truncatedLabel, styles.sidebarSubtitle)
+                      .className ?? "",
+                  ),
+                  h.Title(props.subtitle),
+                ],
+                [props.subtitle],
+              ),
+            ],
+          )
+        : label,
     ],
   );
+};
 
 export const sidebarGroup = <Message>(
   props: { label: string; content: Html; action?: Html; className?: string },
@@ -236,6 +268,7 @@ const disclosureElement = CustomElement.define({
   tag: "orumai-sidebar-disclosure",
   properties: {
     contentId: Schema.String,
+    actionId: Schema.NullOr(Schema.String),
     label: Schema.String,
     open: Schema.Boolean,
   },
@@ -255,12 +288,39 @@ const SidebarDisclosure = EffectHtml.component({
     Settled: () => undefined,
   },
   view: (h) => {
-    const { contentId, label, open } = h.props;
+    const { contentId, actionId, label, open } = h.props;
     return Collapsible(h, {
       props: { open, keepMounted: true },
       onEmit: { Toggled: (event) => event, Settled: () => undefined },
-      view: (parts) =>
-        parts
+      view: (parts) => {
+        const heading = h.h2
+          .class(stylex.props(styles.disclosureHeading).className ?? "")
+          .children(
+            parts
+              .trigger(
+                h.button
+                  .attr("data-slot", "sidebar-group-header")
+                  .class(
+                    stylex.props(
+                      styles.groupHeader,
+                      styles.groupLabel,
+                      styles.sidebarButton,
+                      styles.rowHover,
+                      styles.disclosure,
+                      focusRingStyles.inset,
+                    ).className ?? "",
+                  ),
+              )
+              .children(
+                label,
+                effectOutlineIcon(
+                  h,
+                  [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
+                  12,
+                ),
+              ),
+          );
+        return parts
           .root(
             h.section.attrs({
               "aria-label": label,
@@ -268,37 +328,19 @@ const SidebarDisclosure = EffectHtml.component({
             }),
           )
           .children(
-            h.h2
-              .class(stylex.props(styles.disclosureHeading).className ?? "")
+            h.div
+              .class(stylex.props(styles.disclosureHeader).className ?? "")
               .children(
-                parts
-                  .trigger(
-                    h.button
-                      .attr("data-slot", "sidebar-group-header")
-                      .class(
-                        stylex.props(
-                          styles.groupHeader,
-                          styles.groupLabel,
-                          styles.sidebarButton,
-                          styles.rowHover,
-                          styles.disclosure,
-                          focusRingStyles.inset,
-                        ).className ?? "",
-                      ),
-                  )
-                  .children(
-                    label,
-                    effectOutlineIcon(
-                      h,
-                      [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
-                      12,
-                    ),
-                  ),
+                heading,
+                actionId
+                  ? h.div.onMount(PlaceLayerContent({ id: actionId }))
+                  : null,
               ),
             parts
               .panel(h.div)
               ?.children(h.div.onMount(PlaceLayerContent({ id: contentId }))),
-          ),
+          );
+      },
     });
   },
 });
@@ -306,7 +348,7 @@ const SidebarDisclosure = EffectHtml.component({
 export const registerSidebarDisclosure = () => {
   if (customElements.get(disclosureElement.tag)) return;
   BrowserHost.defineElement(disclosureElement.tag, SidebarDisclosure, {
-    props: { contentId: "", label: "", open: false },
+    props: { contentId: "", actionId: null, label: "", open: false },
   }).pipe(Layer.launch, Effect.runFork);
 };
 
@@ -316,23 +358,33 @@ export const sidebarDisclosure = <Message>(
     label,
     open,
     content,
+    action,
     onToggle,
   }: {
     id: string;
     label: string;
     open: boolean;
     content: Html;
+    action?: Html;
     onToggle: (open: boolean) => Message;
   },
   h: HtmlBuilder<Message>,
 ) => {
   const element = disclosureElement.withMessage(h);
+  const actionId = open && action ? `${id}-action` : null;
   return h.div(
     [h.Key(id)],
     [
-      h.div([h.Hidden(true)], [h.div([h.Id(id)], [content])]),
+      h.div(
+        [h.Hidden(true)],
+        [
+          h.div([h.Id(id)], [content]),
+          h.div([h.Id(`${id}-action`)], [(open && action) || h.empty]),
+        ],
+      ),
       element([
         element.ContentId(id),
+        element.ActionId(actionId),
         element.Label(label),
         element.Open(open),
         element.OnToggled(({ open }) => onToggle(open)),
@@ -355,6 +407,7 @@ export const sidebarRow = <Message>(
   props: {
     href: string;
     label: string;
+    subtitle?: string;
     icon?: Html;
     current?: "true" | "page";
     linkAttributes?: ReadonlyArray<Attribute<Message>>;

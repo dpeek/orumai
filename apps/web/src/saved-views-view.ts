@@ -13,7 +13,7 @@ import {
   outlineIcon,
   plusIconPaths,
   searchIconPaths,
-  sidebarGroup,
+  sidebarDisclosure,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
@@ -45,6 +45,7 @@ import {
   savedViewActions,
   savedViewRows,
 } from "./view-navigation.ts";
+import { workspaceSourceLabel } from "./workspace.ts";
 
 const bookmark = itemIcons.view;
 const check = ["m5 12 4 4L19 6"];
@@ -217,13 +218,17 @@ export const searchNavigation = <ParentMessage>(
     views,
     active,
     definition,
-    workspaceSources,
+    workspaceSources: sharedSources,
+    activeWorkspaceSources: workspaceSources,
+    initialActive,
     toParentMessage: send,
     cancel,
     filterSections,
   }: ViewProps<ParentMessage> & {
     cancel: ParentMessage;
     workspaceSources: readonly ItemSource[];
+    activeWorkspaceSources: readonly ItemSource[];
+    initialActive: boolean;
     filterSections: (surface: Surface) => readonly Html[];
   },
   h: HtmlBuilder<ParentMessage>,
@@ -235,29 +240,108 @@ export const searchNavigation = <ParentMessage>(
   const triggerId = `${sheet.id}-button`;
   const sheetMessage = (message: typeof Dialog.Message.Type) =>
     send(toSheet(message));
-  const activeSource = workspaceSources.find(
-    (source) => source.workspaceId === active?.workspaceId,
-  );
+  const activeSource = active?.workspaceId
+    ? sharedSources.find((source) => source.workspaceId === active.workspaceId)
+    : undefined;
   const editable = !active?.workspaceId || activeSource?.writable === true;
-  const saved = views.filter((view) => view.definition.source === "search");
+  const workspaces = workspaceSources.map((source) => ({
+    id: source.workspaceId,
+    name: source.name ?? (source.initial ? "Personal" : source.workspaceId),
+    initial: source.initial,
+  }));
+  const workspaceNames = new Map(
+    workspaces.map((workspace) => [
+      workspace.id,
+      workspaceSourceLabel(workspace, workspaces),
+    ]),
+  );
+  const multiple = workspaces.length > 1;
+  const initial = workspaceSources.find((source) => source.initial);
+  const initialName =
+    (initial && workspaceNames.get(initial.workspaceId)) ?? "Personal";
   const selectedTypes =
     definition.source === "search" ? selectedSearchTypes(definition.query) : [];
   const mailOnly = selectedTypes.length === 1 && selectedTypes[0] === "mail";
-  const rows = (surface: Surface, source?: ItemSource) =>
+  const personalCreate = Message.Create({
+    accountId,
+    definition,
+    untitled: true,
+  });
+  const destinations = [
+    ...(initialActive
+      ? [{ id: "personal", name: initialName, message: personalCreate }]
+      : []),
+    ...(definition.source === "search" && !mailOnly
+      ? workspaceSources.flatMap((source) =>
+          !source.initial && source.writable
+            ? [
+                {
+                  id: source.workspaceId,
+                  name: workspaceNames.get(source.workspaceId)!,
+                  message: Message.Create({
+                    accountId,
+                    source,
+                    definition: scopeSearchView(definition, source.workspaceId),
+                  }),
+                },
+              ]
+            : [],
+        )
+      : []),
+  ];
+  const add = (surface: Surface) => {
+    const [destination] = destinations;
+    if (!destination) return undefined;
+    const id = addViewId(surface);
+    const label = "Add saved view";
+    return multiple
+      ? DropdownMenu.actionMenu(
+          {
+            id: `${id}-menu`,
+            label,
+            triggerSize: "icon-xs",
+            disabled,
+            triggers: [{ id, label, title: label, iconPaths: plusIconPaths }],
+            items: destinations.map(({ id, name }) => ({
+              action: id,
+              label: `Create view in ${name}`,
+            })),
+            onPick: (id) =>
+              send(destinations.find((entry) => entry.id === id)!.message),
+          },
+          h,
+        )
+      : addSavedViewButton(
+          { id, disabled, onClick: send(destination.message) },
+          h,
+        );
+  };
+  const rows = (surface: Surface) =>
     savedViewRows(
       {
         menu: menus[surface],
         actions: menu,
         surface,
-        rows: saved
-          .filter((row) => row.workspaceId === source?.workspaceId)
-          .map((row) => {
-            const id = savedViewHref(row);
-            const current = !!active && savedViewHref(active) === id;
-            const view = current ? active : row;
-            return {
+        rows: views.flatMap((row) => {
+          if (row.definition.source !== "search") return [];
+          const source = row.workspaceId
+            ? workspaceSources.find(
+                ({ workspaceId }) => workspaceId === row.workspaceId,
+              )
+            : undefined;
+          if (row.workspaceId ? !source : !initialActive) return [];
+          const id = savedViewHref(row);
+          const current = !!active && savedViewHref(active) === id;
+          const view = current ? active : row;
+          return [
+            {
               id,
               name: view.name,
+              subtitle: multiple
+                ? source
+                  ? workspaceNames.get(source.workspaceId)
+                  : initialName
+                : undefined,
               href: savedViewHref(view, workspaceId),
               current,
               disabled,
@@ -273,8 +357,9 @@ export const searchNavigation = <ParentMessage>(
                     definition: current ? definition : view.definition,
                   }),
                 ),
-            };
-          }),
+            },
+          ];
+        }),
       },
       h,
     );
@@ -295,66 +380,17 @@ export const searchNavigation = <ParentMessage>(
           [h.Class("workspace-sidebar-groups")],
           [
             ...filterSections(surface),
-            sidebarGroup(
+            sidebarDisclosure(
               {
-                label: "Personal views",
-                action: addSavedViewButton(
-                  {
-                    id: addViewId(surface),
-                    disabled,
-                    onClick: send(
-                      Message.Create({ accountId, definition, untitled: true }),
-                    ),
-                  },
-                  h,
-                ),
-                content: rows(surface),
+                id: `search-${surface}-views`,
+                label: "Views",
+                open: model.sectionOpen,
+                onToggle: (open) => send(Message.ChangedSection({ open })),
+                action: model.sectionOpen ? add(surface) : undefined,
+                content: model.sectionOpen ? rows(surface) : h.empty,
               },
               h,
             ),
-            ...workspaceSources.flatMap((source) => {
-              const {
-                name = source.workspaceId,
-                workspaceId,
-                writable,
-              } = source;
-              if (
-                definition.source !== "search" ||
-                (!writable &&
-                  !saved.some((view) => view.workspaceId === workspaceId))
-              )
-                return [];
-              return [
-                sidebarGroup(
-                  {
-                    label: `${name} views`,
-                    action:
-                      writable && !mailOnly
-                        ? addSavedViewButton(
-                            {
-                              id: addViewId(surface, workspaceId),
-                              label: `Add saved view to ${name}`,
-                              disabled,
-                              onClick: send(
-                                Message.Create({
-                                  accountId,
-                                  source,
-                                  definition: scopeSearchView(
-                                    definition,
-                                    workspaceId,
-                                  ),
-                                }),
-                              ),
-                            },
-                            h,
-                          )
-                        : h.empty,
-                    content: rows(surface, source),
-                  },
-                  h,
-                ),
-              ];
-            }),
           ],
         ),
       },

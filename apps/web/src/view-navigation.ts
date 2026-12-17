@@ -16,6 +16,7 @@ export const viewNavigationRow = <Action extends string, ParentMessage>(
   {
     id,
     name,
+    subtitle,
     href,
     icon,
     current,
@@ -27,6 +28,7 @@ export const viewNavigationRow = <Action extends string, ParentMessage>(
   }: {
     id: string;
     name: string;
+    subtitle?: string;
     href: string;
     icon?: Html;
     current: boolean;
@@ -45,6 +47,7 @@ export const viewNavigationRow = <Action extends string, ParentMessage>(
         {
           href,
           label: name,
+          subtitle,
           icon,
           current: current ? "true" : undefined,
           linkAttributes: ItemActionMenu.rowLinkAttributes(menu.id, id, h),
@@ -104,6 +107,7 @@ export const savedViewRows = <Message>(
     rows: readonly {
       id: string;
       name: string;
+      subtitle?: string;
       href: string;
       current: boolean;
       disabled: boolean;

@@ -48,11 +48,11 @@ const Failure = Schema.Literals([
 ]);
 const Surface = Schema.Literals(["sidebar", "sheet"]);
 export type Surface = typeof Surface.Type;
-export const addViewId = (surface: Surface, workspaceId?: string) =>
-  `create-search-view-${surface}${workspaceId ? `-${workspaceId}` : ""}`;
+export const addViewId = (surface: Surface) => `create-search-view-${surface}`;
 export const menu = ItemActionMenu.create<"edit" | "delete">();
 export const Model = Schema.Struct({
   open: Schema.Boolean,
+  sectionOpen: Schema.Boolean,
   sheet: Dialog.Model,
   menus: Schema.Struct({
     sidebar: ItemActionMenu.Model,
@@ -68,6 +68,7 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const initial: Model = {
   open: false,
+  sectionOpen: true,
   sheet: Dialog.init({ id: "search-navigation" }),
   menus: {
     sidebar: ItemActionMenu.init("search-view-sidebar-actions"),
@@ -84,6 +85,7 @@ export const initial: Model = {
 const request = { request: Schema.String };
 export const Message = defineMessageUnion({
   ChangedOpen: { open: Schema.Boolean },
+  ChangedSection: { open: Schema.Boolean },
   GotSheet: { message: Dialog.Message },
   GotMenu: { surface: Surface, message: ItemActionMenu.Message, ...existing },
   Create: { ...context, untitled: Schema.optionalKey(Schema.Boolean) },
@@ -120,15 +122,13 @@ const FocusName = Command.define("FocusSavedViewName", {
 
 // The row that opened the confirmation no longer exists after deletion.
 const RecoverFocus = Command.define("RecoverSearchViewFocus", {
-  args: { surface: Surface, source: Schema.optionalKey(ItemSource) },
+  args: { surface: Surface },
   messages: [Message.Focused],
-  execute: ({ surface, source }) =>
+  execute: ({ surface }) =>
     Effect.gen(function* () {
       yield* Render.afterCommit;
       if (document.activeElement === document.body) {
-        document
-          .getElementById(addViewId(surface, source?.workspaceId))
-          ?.focus();
+        document.getElementById(addViewId(surface))?.focus();
         if (document.activeElement === document.body)
           document.getElementById("workspace-search-input")?.focus();
       }
@@ -303,6 +303,7 @@ const begin = (
 export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
     ChangedOpen: ({ open }) => ({ model: { ...model, open } }),
+    ChangedSection: ({ open }) => ({ model: { ...model, sectionOpen: open } }),
     GotSheet: ({ message }) => foldSheet(model, message),
     GotMenu: ({ surface, message, accountId, view, definition, source }) => {
       const result = menu.update(model.menus[surface], message);
@@ -354,7 +355,6 @@ export const update = (model: Model, message: Message): Result =>
             ? [
                 RecoverFocus({
                   surface: model.sheet.isOpen ? "sheet" : "sidebar",
-                  ...(draft.source ? { source: draft.source } : {}),
                 }),
               ]
             : [],
