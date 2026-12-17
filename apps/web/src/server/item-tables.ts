@@ -75,6 +75,8 @@ export const personalViews = sqliteTable(
   (table) => [primaryKey({ columns: [table.accountId, table.id] })],
 );
 
+// Mail pairs share the canonical account storage. The workspace mirror and
+// publication triggers only publish pairs between workspace items.
 export const itemRelations = sqliteTable(
   "item_relations",
   {

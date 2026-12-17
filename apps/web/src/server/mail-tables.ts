@@ -41,6 +41,30 @@ export const mailConversations = sqliteTable(
   ],
 );
 
+// A contact is physically removed during its Undo window. Keep its Mail
+// links here until the deletion receipt is consumed or expires.
+export const deletedContactMailRelations = sqliteTable(
+  "deleted_contact_mail_relations",
+  {
+    accountId: text("account_id").notNull(),
+    conversationItemId: text("conversation_item_id").notNull(),
+    contactId: text("contact_id").notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.accountId, table.conversationItemId, table.contactId],
+    }),
+    foreignKey({
+      columns: [table.accountId, table.conversationItemId],
+      foreignColumns: [mailConversations.accountId, mailConversations.itemId],
+    }).onDelete("cascade"),
+    index("deleted_contact_mail_relations_by_contact").on(
+      table.contactId,
+      table.accountId,
+    ),
+  ],
+);
+
 export const mailIndexMessages = sqliteTable(
   "mail_index_messages",
   {

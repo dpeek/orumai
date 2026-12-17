@@ -30,7 +30,20 @@ const visibleKey = (
   format: string | undefined,
   workspace: string,
 ) => `(${validItemId("id")} AND ${visibleEndpoint("id", format, workspace)}
-  AND (second_id = '' OR (${validItemId("second_id")} AND ${visibleEndpoint("second_id", format, workspace)})))`;
+  AND (second_id = '' OR (${validItemId("second_id")} AND ${visibleEndpoint("second_id", format, workspace)}))
+  AND (resource NOT IN ('related', 'dependency') OR (
+    ${publishedEndpoint("id")} AND ${publishedEndpoint("second_id")}
+  )))`;
+
+// A deleted public endpoint keeps its item key. Still-live endpoints can
+// include legacy hidden views that never acquired an item key.
+const publishedEndpoint = (column: "id" | "second_id") => `(EXISTS (
+  SELECT 1 FROM item_changes endpoint WHERE endpoint.account_id = item_changes.account_id
+    AND endpoint.resource = 'item' AND endpoint.id = item_changes.${column} AND endpoint.second_id = ''
+) OR EXISTS (
+  SELECT 1 FROM items endpoint WHERE endpoint.account_id = item_changes.account_id
+    AND endpoint.id = item_changes.${column} AND endpoint.kind = 'view'
+))`;
 
 // Filter before LIMIT. Write receipts use the same reachable cursor.
 export const itemCursorCondition = (

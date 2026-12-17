@@ -117,7 +117,8 @@ export const indexMailStatements = async (
     ...(originalId ? [localIdentity(originalId)] : []),
     ...(await Promise.all(messageIds.map(hashMessageId))),
   ]);
-  // D1 batches run atomically. Merge memberships, items and aliases together.
+  // D1 batches run atomically. Moving memberships also moves private pairs
+  // before the tag merge and losing item deletion below.
   return [
     db
       .prepare(

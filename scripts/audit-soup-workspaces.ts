@@ -305,6 +305,49 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_saved_views'",
       )
       .get() !== null;
+  const privateMailMigrated =
+    db
+      .query(
+        "SELECT 1 FROM sqlite_schema WHERE name='deleted_contact_mail_relations'",
+      )
+      .get() !== null;
+  issues.invalidWorkspaceMailKeys = migrated
+    ? count(
+        db,
+        `
+    WITH mail_ids AS (
+      SELECT workspace_id, id FROM workspace_items WHERE kind = 'mail-conversation'
+      UNION
+      SELECT w.workspace_id, i.id FROM account_initial_workspaces w JOIN items i
+        ON i.account_id = w.account_id AND i.kind = 'mail-conversation'
+    )
+    SELECT (SELECT count(*) FROM workspace_items WHERE kind = 'mail-conversation')
+      + (SELECT count(*) FROM workspace_item_relations r JOIN mail_ids i
+        ON i.workspace_id = r.workspace_id AND i.id IN (r.first_id, r.second_id))
+      + (SELECT count(*) FROM workspace_item_edges r JOIN mail_ids i
+        ON i.workspace_id = r.workspace_id AND i.id IN (r.source_id, r.target_id))
+      + (SELECT count(*) FROM workspace_item_tags t JOIN mail_ids i
+        ON i.workspace_id = t.workspace_id AND i.id = t.item_id)
+      + (SELECT count(*) FROM workspace_item_changes k WHERE EXISTS (
+        SELECT 1 FROM mail_ids i WHERE i.workspace_id = k.workspace_id
+          AND (i.id = k.id OR (k.resource IN ('related','dependency') AND i.id = k.second_id))
+      ) OR (k.resource IN ('related','dependency') AND (
+        NOT EXISTS (SELECT 1 FROM workspace_item_changes i WHERE i.workspace_id = k.workspace_id AND i.resource = 'item' AND i.id = k.id AND i.second_id = '')
+    AND NOT EXISTS (SELECT 1 FROM workspace_items i WHERE i.workspace_id = k.workspace_id AND i.id = k.id AND i.kind = 'view')
+        OR NOT EXISTS (SELECT 1 FROM workspace_item_changes i WHERE i.workspace_id = k.workspace_id AND i.resource = 'item' AND i.id = k.second_id AND i.second_id = '')
+    AND NOT EXISTS (SELECT 1 FROM workspace_items i WHERE i.workspace_id = k.workspace_id AND i.id = k.second_id AND i.kind = 'view')
+      )))`,
+      )
+    : 0;
+  issues.orphanDeletedContactMailRelations = privateMailMigrated
+    ? count(
+        db,
+        `
+    SELECT count(*) FROM deleted_contact_mail_relations r WHERE NOT EXISTS (
+      SELECT 1 FROM contact_deletions d WHERE d.id = r.contact_id AND d.directory_owner_id = r.account_id
+    )`,
+      )
+    : 0;
   const destinations = new Map([
     ...(migrated ? workspaceTables : []),
     ...(contentMigrated ? workspaceContent : []),
@@ -333,6 +376,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     ...new Set([...sourceTables, ...destinations.values()]),
     ...(personalViewsMigrated ? ["personal_views"] : []),
     ...(workspaceViewsMigrated ? ["workspace_saved_views"] : []),
+    ...(privateMailMigrated ? ["deleted_contact_mail_relations"] : []),
   ];
   const tableNames = relatedTables.map((name) => `'${name}'`).join(",");
   const dependentTables = [...relatedTables, "workspace_item_publications"];
@@ -414,6 +458,13 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
   const retainedScopes = new Map<string, Fingerprints>();
   const auditedInventory: Record<string, InventoryEntry> = {
     ...inventory,
+    ...(privateMailMigrated
+      ? {
+          deleted_contact_mail_relations: retained(
+            account("deleted_contact_mail_relations"),
+          ),
+        }
+      : {}),
     ...(personalViewsMigrated
       ? { personal_views: retained(account("personal_views")) }
       : {}),

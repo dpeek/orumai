@@ -45,10 +45,30 @@ conversation and selected message belong to that mailbox. Private Mail links
 also require the signed-in actor to own the mailbox and the linked initial
 workspace, with current read access to both. Mutations also require current
 mailbox management and workspace write access. Store and query those links
-outside workspace sync. The [Mail reference reader](../apps/web/src/server/mail-conversation-items.ts)
-resolves only the Mail endpoint against the active session, mailbox ownership
-and current read policy. A relationship reader must separately check the
-referenced item in the caller's private initial workspace.
+outside workspace sync. The [private Mail relations store](../apps/web/src/server/private-mail-relations.ts)
+checks the active session, the current workspace access revision, and both
+endpoints in the same database operation. Its writer is internal for this
+rollout. Call the reader again after reconnect or an account change and keep
+the results out of persistent Soup caches.
+
+Private pairs use canonical `item_relations` rows. The workspace mirror and
+change triggers exclude Mail endpoints. A conversation hidden in Trash keeps
+its pairs until its last retained message is purged. Saved view Undo keeps
+the original item. Contact Undo keeps pairs in account-scoped storage tied to
+the deletion receipt and the surviving Mail item. Permanent deletion drops
+the pairs. The [workspace audit](../scripts/audit-soup-workspaces.sql) checks
+private pair structure and flags public change keys that name Mail or lack
+evidence of a published endpoint.
+
+Keep the private Mail relations migration installed when rolling back the
+Worker. Its database trigger moves the losing pairs during the membership
+update, before the previous Worker's tag-only merge deletes losing items.
+The same transaction transfers pairs held for contact Undo. Verify that the
+rollback Worker still moves memberships before deleting conversation items.
+Before enabling creation, rehearse a merge, final purge, and contact Undo
+with the rollback build against a copy of the upgraded database. A schema
+rollback past this migration requires restoring a compatible backup before
+resuming Mail indexing once private pairs exist.
 
 ## Register the reader
 

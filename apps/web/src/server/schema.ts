@@ -19,6 +19,7 @@ export {
   contactDeletions,
 } from "./people-tables.ts";
 export {
+  deletedContactMailRelations,
   mailBodyTerms,
   mailBodyText,
   mailChanges,

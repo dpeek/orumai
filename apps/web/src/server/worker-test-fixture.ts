@@ -55,7 +55,8 @@ export const setupWorker = async (
     | "workspaces"
     | "workspace_tasks"
     | "personal_views"
-    | "initial_workspace_sharing",
+    | "initial_workspace_sharing"
+    | "private_mail_relations",
 ) => {
   const migrationRoot = new URL("../../drizzle/", import.meta.url).pathname;
   const migrations = Array.from(

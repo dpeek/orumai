@@ -13,15 +13,19 @@ import {
   type WorkspaceActor,
 } from "./workspace-access.ts";
 
-const ownedReadableConversations = (actor: WorkspaceActor) => {
+export const ownedReadableConversations = (
+  actor: WorkspaceActor,
+  permission: "read" | "manage" = "read",
+) => {
   const active = activeWorkspaceActor(actor);
   return {
     sql: `WITH active_actor AS (${active.sql}), readable_conversations AS (
-      SELECT c.mailbox_id, c.thread_id, c.item_id
+      SELECT c.mailbox_id, c.thread_id, c.item_id, c.account_id
       FROM active_actor a
       JOIN mail_conversations c ON c.account_id = a.id
       JOIN mailboxes b ON b.id = c.mailbox_id AND b.owner_account_id = a.id
-      WHERE ${mailboxAccess("b.id", "a.id")}
+      JOIN items i ON i.account_id = c.account_id AND i.id = c.item_id AND i.kind = 'mail-conversation'
+      WHERE ${mailboxAccess("b.id", "a.id", permission)}
     )`,
     bindings: active.bindings,
   };
@@ -54,11 +58,45 @@ export const resolveMailMessageReference = async (
   };
 };
 
-type ResolvedMailConversation = {
+export type ResolvedMailConversation = {
   reference: MailConversationReference;
   title: string;
   href: string;
 };
+
+const visibleMembers = `m.mailbox_id = c.mailbox_id AND m.thread_id = c.thread_id AND m.deleted = 0`;
+
+export const visibleConversation = `EXISTS (SELECT 1 FROM mail_index_messages m WHERE ${visibleMembers})`;
+
+export const mailConversationFields = `c.mailbox_id AS mailboxId, c.item_id AS conversationItemId,
+  coalesce((
+    SELECT trim(m.subject) FROM mail_index_messages m
+    WHERE ${visibleMembers} AND trim(m.subject) <> ''
+    ORDER BY m.timestamp, m.id LIMIT 1
+  ), '(No subject)') AS subject,
+  (SELECT m.id FROM mail_index_messages m WHERE ${visibleMembers}
+    ORDER BY m.timestamp DESC, m.id DESC LIMIT 1) AS messageId`;
+
+export type MailConversationFields = {
+  mailboxId: string;
+  conversationItemId: string;
+  subject: string;
+  messageId: string;
+};
+
+export const describeMailConversation = ({
+  mailboxId,
+  conversationItemId,
+  subject,
+  messageId,
+}: MailConversationFields): ResolvedMailConversation | null =>
+  Schema.is(MailMessageId)(messageId)
+    ? {
+        reference: { source: "mail", mailboxId, conversationItemId },
+        title: subject,
+        href: mailboxUrl(mailMessagePage("all", messageId), mailboxId),
+      }
+    : null;
 
 // This checks the Mail endpoint. A relationship also needs an independent
 // check of the caller's private initial workspace and the item within it.
@@ -75,48 +113,23 @@ export const resolveMailConversationReferences = async (
     ]);
   if (!keys.length) return [];
   const scope = ownedReadableConversations(actor);
-  const members = `m.mailbox_id = c.mailbox_id AND m.thread_id = c.thread_id
-    AND m.deleted = 0`;
   const { results } = await db
     .prepare(
       `${scope.sql}, requested AS (
         SELECT DISTINCT value ->> 0 AS mailbox_id, value ->> 1 AS item_id
         FROM json_each(?)
       )
-      SELECT c.mailbox_id AS mailboxId, c.item_id AS conversationItemId,
-        coalesce((
-          SELECT trim(m.subject) FROM mail_index_messages m
-          WHERE ${members} AND trim(m.subject) <> ''
-          ORDER BY m.timestamp, m.id LIMIT 1
-        ), '(No subject)') AS title,
-        newest.id AS messageId
+      SELECT ${mailConversationFields}
       FROM requested r JOIN readable_conversations c
         ON c.mailbox_id = r.mailbox_id AND c.item_id = r.item_id
-      JOIN mail_index_messages newest ON newest.mailbox_id = c.mailbox_id
-        AND newest.id = (
-          SELECT m.id FROM mail_index_messages m WHERE ${members}
-          ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
-        )`,
+      WHERE ${visibleConversation}`,
     )
     .bind(...scope.bindings, JSON.stringify(keys))
-    .all<{
-      mailboxId: string;
-      conversationItemId: string;
-      title: string;
-      messageId: string;
-    }>();
-  return results.flatMap(
-    ({ mailboxId, conversationItemId, title, messageId }) =>
-      Schema.is(MailMessageId)(messageId)
-        ? [
-            {
-              reference: { source: "mail", mailboxId, conversationItemId },
-              title,
-              href: mailboxUrl(mailMessagePage("all", messageId), mailboxId),
-            },
-          ]
-        : [],
-  );
+    .all<MailConversationFields>();
+  return results.flatMap((row) => {
+    const conversation = describeMailConversation(row);
+    return conversation ? [conversation] : [];
+  });
 };
 
 const retained = "(deleted = 0 OR deleted_at IS NOT NULL)";
