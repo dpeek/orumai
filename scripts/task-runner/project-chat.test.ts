@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { itWithUnixSocket } from "../../packages/devtools/test/unix-socket.ts";
 import { chatBrowser, projectChatSession } from "./project-chat-session.ts";
 import { priorChat, runProjectChatCodex } from "./project-chat-codex.ts";
 import {
@@ -398,7 +399,7 @@ it("recovers from conflicting test writes and closes the local app on stop", asy
     .toBe(false);
 }, 15000);
 
-it("routes chat commands through the requested managed socket and returns screenshot images", async () => {
+itWithUnixSocket("routes chat commands through the requested managed socket and returns screenshot images", async () => {
   const directory = await mkdtemp(join(tmpdir(), "chat-socket-"));
   const socket = join(directory, "member.sock");
   const session = {

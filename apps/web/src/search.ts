@@ -114,14 +114,12 @@ const ChoiceFacet = Schema.Literals(["tag", "project"]);
 type ChoiceFacet = typeof ChoiceFacet.Type;
 const Facet = Schema.Struct({
   open: Schema.Boolean,
-  query: Schema.String,
   choices: Schema.NullOr(WorkspaceChoices),
   request: RequestId,
 });
 type Facet = typeof Facet.Type;
 const emptyFacet: Facet = {
   open: false,
-  query: "",
   choices: null,
   request: null,
 };
@@ -305,7 +303,6 @@ export const Message = defineMessageUnion({
   ChangedTypesSection: { open: Schema.Boolean },
   ToggledSearchType: { type: SearchFilterType, checked: Schema.Boolean },
   ChangedFacet: { facet: ChoiceFacet, open: Schema.Boolean },
-  QueriedFacet: { facet: ChoiceFacet, query: Schema.String },
   RetriedFacet: { facet: ChoiceFacet },
   ToggledFacetChoice: {
     facet: ChoiceFacet,
@@ -411,7 +408,7 @@ const Load = Command.define("LoadSearchResults", {
   messages: [Message.Loaded, Message.SessionExpired],
   execute: ({ request, accountId, filters, offset, fallbacks, append }) =>
     fallbacks
-      ? loadSearchFallbacks(accountId, fallbacks, offset, append).pipe(
+      ? loadSearchFallbacks(accountId, fallbacks, offset, { append }).pipe(
           Effect.match({
             onFailure: (failure) =>
               failure instanceof SearchSessionExpired
@@ -461,18 +458,20 @@ const LoadChoices = Command.define("LoadWorkspaceFilterChoices", {
     filters: SearchFilters,
     fallbacks: Schema.optionalKey(Schema.Array(SearchFallback)),
     local: Schema.optionalKey(WorkspaceChoices),
-    fullLocal: Schema.optionalKey(Schema.Boolean),
+    allChoices: Schema.optionalKey(Schema.Boolean),
   },
   messages: [Message.LoadedChoices, Message.SessionExpired],
-  execute: ({ request, accountId, filters, fallbacks, local, fullLocal }) =>
+  execute: ({ request, accountId, filters, fallbacks, local, allChoices }) =>
     fallbacks
-      ? loadSearchFallbacks(accountId, fallbacks, 0).pipe(
+      ? loadSearchFallbacks(accountId, fallbacks, 0, {
+          allPages: allChoices,
+        }).pipe(
           Effect.match({
             onFailure: () => Message.SessionExpired({ request }),
             onSuccess: (response) =>
               Message.LoadedChoices({
                 request,
-                choices: fullLocal
+                choices: allChoices
                   ? [...(local ?? []), ...response.results]
                       .filter(Schema.is(ItemSearchResult))
                       .sort(compareSearchResults("title"))
@@ -889,7 +888,7 @@ const requestChoices = (
 ) => {
   const store = (choices: Facet["choices"], request: Facet["request"]) =>
     facet
-      ? withFacet(model, facet, { open: true, query, choices, request })
+      ? withFacet(model, facet, { open: true, choices, request })
       : {
           ...model,
           choicePicker: picker,
@@ -927,12 +926,7 @@ const requestChoices = (
     };
   const request = crypto.randomUUID();
   return {
-    model: store(
-      facet && query === model.facets[facet].query
-        ? model.facets[facet].choices
-        : null,
-      request,
-    ),
+    model: store(facet ? model.facets[facet].choices : null, request),
     commands: [
       LoadChoices({
         request,
@@ -940,7 +934,7 @@ const requestChoices = (
         filters,
         fallbacks: local.fallbacks,
         local: rows,
-        ...(facet ? { fullLocal: true } : {}),
+        ...(facet ? { allChoices: true } : {}),
       }),
     ],
   };
@@ -957,7 +951,7 @@ const refreshFacets = (model: Model) =>
     ChoiceFacet.literals.map(
       (facet) => (model: Model) =>
         model.facets[facet].open
-          ? requestChoices(model, facet, model.facets[facet].query, facet)
+          ? requestChoices(model, facet, "", facet)
           : { model },
     ),
   );
@@ -1316,19 +1310,9 @@ export const update = (
     PickedChoice: ({ picker, value }) => pickChoice(model, picker, value),
     ChangedFacet: ({ facet, open }) =>
       open
-        ? requestChoices(model, facet, model.facets[facet].query, facet)
-        : {
-            model: withFacet(model, facet, {
-              ...emptyFacet,
-              query: model.facets[facet].query,
-            }),
-          },
-    QueriedFacet: ({ facet, query }) =>
-      model.facets[facet].open
-        ? requestChoices(model, facet, query, facet)
-        : { model },
-    RetriedFacet: ({ facet }) =>
-      requestChoices(model, facet, model.facets[facet].query, facet),
+        ? requestChoices(model, facet, "", facet)
+        : { model: withFacet(model, facet, emptyFacet) },
+    RetriedFacet: ({ facet }) => requestChoices(model, facet, "", facet),
     ToggledFacetChoice: ({ facet, value, checked }) =>
       setFacetFilter(model, facet, value, checked),
     ClearedFacet: ({ facet }) => setFacetFilter(model, facet),
@@ -1631,7 +1615,7 @@ export const filterSections = <ParentMessage>(
       h,
     ),
     ...ChoiceFacet.literals.map((facet) => {
-      const { open, query, choices, request } = model.facets[facet];
+      const { open, choices, request } = model.facets[facet];
       const label = facet === "tag" ? "Tags" : "Projects";
       const id = `search-${surface}-${facet}`;
       const options = (choices ?? []).map((row) => ({
@@ -1655,20 +1639,6 @@ export const filterSections = <ParentMessage>(
             ? h.div(
                 [h.Class("search-facet")],
                 [
-                  input(
-                    [
-                      h.Class("search-facet-input"),
-                      h.Type("search"),
-                      h.AriaLabel(`Search ${label.toLowerCase()}`),
-                      h.Placeholder(`Search ${label.toLowerCase()}`),
-                      h.Maxlength(searchQueryLimit),
-                      h.Value(query),
-                      h.OnInput((query) =>
-                        toParent(Message.QueriedFacet({ facet, query })),
-                      ),
-                    ],
-                    h,
-                  ),
                   rows(id, options, selected, (value, checked) =>
                     Message.ToggledFacetChoice({ facet, value, checked }),
                   ),
@@ -1688,10 +1658,10 @@ export const filterSections = <ParentMessage>(
                       : !options.length
                         ? h.p(
                             [h.Role("status")],
-                            [`No matching ${label.toLowerCase()}.`],
+                            [`No ${label.toLowerCase()} yet.`],
                           )
                         : h.empty,
-                  !query && missingSelection
+                  missingSelection
                     ? button(
                         {
                           size: "sm",

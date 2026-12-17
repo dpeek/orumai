@@ -244,6 +244,62 @@ it("loads tag and project sections independently and toggles scoped selections",
   expect(model.filters.workspaceTags).toEqual(refs.slice(1));
 });
 
+it.each(["tag", "project"] as const)(
+  "loads every page of %s choices independently of the search query",
+  async (facet) => {
+    const initial = Search.receiveWorkspaceSources(
+      Search.init("owner", undefined, true),
+      [personal],
+      false,
+    ).model;
+    const typed = Search.update(
+      initial,
+      Search.Message.Typed({ query: "other" }),
+    );
+    const opened = Search.update(
+      typed.model,
+      Search.Message.ChangedFacet({ facet, open: true }),
+    );
+    const workspace = {
+      id: personal.workspaceId,
+      name: personal.name,
+      initial: true,
+    };
+    const choices = Array.from({ length: searchLimit + 1 }, (_, index) => ({
+      id: crypto.randomUUID(),
+      kind: facet,
+      title: `Choice ${String(index).padStart(2, "0")}`,
+      timestamp: 0,
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+    }));
+    const requests: { query: string | null; offset: number }[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const params = new URL(url, "https://example.test").searchParams;
+      const offset = Number(params.get("offset"));
+      requests.push({ query: params.get("q"), offset });
+      return Response.json({
+        workspaces: [workspace],
+        total: choices.length,
+        results: choices.slice(offset, offset + searchLimit),
+        nextOffset: offset === 0 ? searchLimit : null,
+        mailIncomplete: false,
+      });
+    });
+    try {
+      const loaded = await Effect.runPromise(opened.commands![0]!.effect);
+      const model = Search.update(opened.model, loaded).model;
+      expect(requests).toEqual([
+        { query: "", offset: 0 },
+        { query: "", offset: searchLimit },
+      ]);
+      expect(model.facets[facet].choices).toEqual(choices);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
 it("keeps workspace selection out of saved searches and URLs while intersecting their filters", () => {
   const restored = Search.selectWorkspaces(
     Search.init("owner", undefined, true),

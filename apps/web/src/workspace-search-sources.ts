@@ -121,7 +121,10 @@ export const loadSearchFallbacks = (
   accountId: string,
   fallbacks: readonly (typeof SearchFallback.Type)[],
   offset: number,
-  append = false,
+  {
+    append = false,
+    allPages = false,
+  }: { append?: boolean; allPages?: boolean } = {},
 ) =>
   Effect.forEach(
     fallbacks,
@@ -173,7 +176,9 @@ export const loadSearchFallbacks = (
               ),
             );
             pageOffset += searchLimit;
-          } while (pageOffset <= offset && page.nextOffset === pageOffset);
+          } while (
+            (allPages || pageOffset <= offset) && page.nextOffset === pageOffset
+          );
 
           const group = page.groups?.find(
             (group) => group.workspaceId === workspaceId,
