@@ -17,7 +17,6 @@ import {
   itemIcons,
   itemKey,
   itemLabels,
-  itemLink,
   itemRow,
   itemSearchLabel,
 } from "./item-detail.ts";
@@ -102,6 +101,7 @@ const links = (
   kind: ItemSummary["kind"] | null,
   rows: readonly ItemSummary[],
   h: HtmlBuilder<Message>,
+  href?: (id: string) => string,
 ) => {
   const pending = model.write !== null;
   const scope = kind ? { kind } : {};
@@ -134,7 +134,10 @@ const links = (
             rows,
             key: itemKey,
             layout: "list",
-            row: (row) => (kind ? itemLink(row, h) : itemRow(row, h)),
+            row: (row) => ({
+              ...itemRow(row, h),
+              ...(href && row.kind !== "view" ? { href: href(row.id) } : {}),
+            }),
             action: (row) =>
               button(
                 {
@@ -164,13 +167,13 @@ const links = (
 export const view = Submodel.defineView<
   Model,
   Message,
-  { collections: DetailCollections | undefined }
->((model, { collections }, h) => {
+  { collections: DetailCollections | undefined; href?: (id: string) => string }
+>((model, { collections, href }, h) => {
   return h.div(
     [h.Class("related-items")],
     [
       ...detailCollections(model.items ?? [], collections).map(
-        ({ kind, rows }) => links(model, kind, rows, h),
+        ({ kind, rows }) => links(model, kind, rows, h, href),
       ),
       visuallyHiddenStatus(model.write ? "Updating related items…" : null, h),
       alert(

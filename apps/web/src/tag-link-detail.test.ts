@@ -7,7 +7,7 @@ import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
 import { linksPage } from "./items-contract.ts";
 import type * as Links from "./links.ts";
 import { searchLimit, searchPath } from "./search-contract.ts";
-import { tagLinkDetail } from "./tag-link-detail.ts";
+import { tagLinkDetail, tagLinkDetailPane } from "./tag-link-detail.ts";
 
 // Render the shared Foldkit controls in Vitest without compiling StyleX.
 vi.mock(
@@ -102,6 +102,14 @@ it("lists all tagged items, independently of Related, and updates with the index
     focused,
     Scene.expect(Scene.label("Back to Search")).toHaveAttr("href", searchPath),
     Scene.expect(Scene.label("Tagged items")).toContainText("Notes"),
+    Scene.expect(Scene.role("link", { name: "Notes" })).toHaveAttr(
+      "aria-description",
+      "File",
+    ),
+    Scene.expectAll(Scene.all.selector('[data-slot="item-media"]')).toHaveCount(
+      rows.length + 1,
+    ),
+    Scene.expect(Scene.selector('[data-slot="item-description"]')).toBeAbsent(),
     Scene.expectAll(Scene.all.selector('[data-slot="item"]')).toHaveCount(
       rows.length + 1,
     ),
@@ -173,5 +181,54 @@ it("distinguishes loading from sync failure and keeps confirmed details visible"
     Scene.expect(Scene.text("Could not refresh this link.")).toExist(),
     Scene.expect(open).toHaveAttr("href", link.title),
     Scene.expect(related).toHaveText(id),
+  );
+});
+
+const pane = {
+  update: detail.update,
+  view: (model: Model, h: HtmlBuilder<Message>) =>
+    tagLinkDetailPane(
+      {
+        ...model,
+        id,
+        related: (source) => h.section([h.AriaLabel("Related")], [source]),
+        navigation: () => [h.a([h.Href(searchPath)], ["Back to results"])],
+        href: (itemId) => `${searchPath}#${itemId}`,
+        toLinksMessage: (message) => message,
+      },
+      h,
+    ),
+};
+
+it("renders the same tag and link controls inside a collection's detail pane", () => {
+  const task = {
+    ...tag,
+    id: crypto.randomUUID(),
+    title: "Prepare",
+    kind: "task" as const,
+    tagIds: [id],
+  };
+  Scene.scene(
+    pane,
+    Scene.given({ kind: "tag", index: snapshot(tag, task), failed: false }),
+    focused,
+    Scene.expect(Scene.role("link", { name: "Back to results" })).toHaveAttr(
+      "href",
+      searchPath,
+    ),
+    Scene.expect(Scene.role("link", { name: "Manage tags" })).toExist(),
+    Scene.expect(
+      Scene.selector(`a[href="${searchPath}#${task.id}"]`),
+    ).toContainText(task.title),
+    Scene.expect(related).toHaveText(id),
+  );
+  Scene.scene(
+    pane,
+    Scene.given({ kind: "link", index: snapshot(link), failed: false }),
+    focused,
+    Scene.expect(open).toHaveAttr("href", link.title),
+    Scene.expect(related).toHaveText(id),
+    Scene.click(Scene.role("button", { name: "Copy URL" })),
+    Scene.expectOutMessage(link.title),
   );
 });

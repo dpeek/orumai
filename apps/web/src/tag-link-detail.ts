@@ -10,7 +10,7 @@ import {
   outlineIcon,
 } from "@orumai/ui";
 import { Schema } from "effect";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import {
   itemDetail,
   type ItemDetailInputs,
@@ -37,22 +37,26 @@ const tagSections = <Message>(
   id: string,
   name: string,
   h: HtmlBuilder<Message>,
+  href?: (id: string) => string,
 ) => {
   const rows = queryItemIndex(index, { tagIds: [id], sort: "title" });
   return [
     detailHeader(
       {
         title: name,
-        actions: [
-          h.a(
-            [
-              h.Href(settingsSectionPath("tags")),
-              h.DataAttribute("slot", "button"),
-              h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
-            ],
-            ["Manage tags"],
-          ),
-        ],
+        actions:
+          index.source?.initial === false
+            ? []
+            : [
+                h.a(
+                  [
+                    h.Href(settingsSectionPath("tags")),
+                    h.DataAttribute("slot", "button"),
+                    h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
+                  ],
+                  ["Manage tags"],
+                ),
+              ],
       },
       h,
     ),
@@ -67,7 +71,10 @@ const tagSections = <Message>(
               rows,
               // One item can also have a separate row in Related.
               key: (row) => `tagged-${itemKey(row)}`,
-              row: (row) => itemRow(row, h),
+              row: (row) => ({
+                ...itemRow(row, h),
+                ...(href ? { href: href(row.id) } : {}),
+              }),
               empty: h.p([h.Class("tag-empty")], ["No items have this tag."]),
             },
             h,
@@ -125,23 +132,25 @@ const linkSections = <Message>(
 
 const isSavedUrl = Schema.is(Link.fields.url);
 
-export const tagLinkDetail = <ParentMessage>(
+type TagLinkInputs<ParentMessage> = ItemDetailInputs & {
+  kind: "tag" | "link";
+  id: string;
+  index: ItemIndex | null;
+  failed: boolean;
+  toLinksMessage: (message: Links.Message) => NoInfer<ParentMessage>;
+  href?: (id: string) => string;
+};
+
+const tagLinkParts = <ParentMessage>(
   {
     kind,
     id,
     index,
     failed,
     related,
-    screenSwitcher,
     toLinksMessage,
-  }: ItemDetailInputs &
-    ScreenSwitcherInputs & {
-      kind: "tag" | "link";
-      id: string;
-      index: ItemIndex | null;
-      failed: boolean;
-      toLinksMessage: (message: Links.Message) => NoInfer<ParentMessage>;
-    },
+    href,
+  }: TagLinkInputs<ParentMessage>,
   h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
 ) => {
   const record = index?.items.find(
@@ -149,8 +158,86 @@ export const tagLinkDetail = <ParentMessage>(
   );
   const available =
     index && record && (kind === "tag" || isSavedUrl(record.title));
+  const controls = [
+    h.span(
+      [h.Class("tag-link-label")],
+      [outlineIcon(h, itemIcons[kind]), itemLabels[kind]],
+    ),
+  ];
+  const feedback = [
+    alert(
+      {
+        message: failed && available ? `Could not refresh this ${kind}.` : null,
+        severity: "error",
+        announcement: "status",
+      },
+      h,
+    ),
+  ];
+  const body = available
+    ? {
+        sections:
+          kind === "tag"
+            ? tagSections(index, id, record.title, h, href)
+            : linkSections(
+                record.title,
+                record.savedAt,
+                toLinksMessage(
+                  Links.Message.RequestedCopyUrl({ url: record.title }),
+                ),
+                h,
+              ),
+        related,
+      }
+    : {
+        status: h.p(
+          [h.Role("status")],
+          [
+            failed
+              ? `Could not load this ${kind}.`
+              : index
+                ? `This ${kind} is unavailable.`
+                : `Loading ${kind}…`,
+          ],
+        ),
+      };
+  return { controls, feedback, body };
+};
+
+export const tagLinkDetailPane = <ParentMessage>(
+  {
+    navigation,
+    ...inputs
+  }: TagLinkInputs<ParentMessage> & {
+    navigation?: () => readonly Html[];
+  },
+  h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
+) => {
+  const { controls, feedback, body } = tagLinkParts(inputs, h);
+  return itemDetail(
+    {
+      kind: inputs.kind,
+      id: inputs.id,
+      header: screenHeader(
+        { pane: "detail", navigation: navigation?.(), controls, feedback },
+        h,
+      ),
+      body,
+    },
+    h,
+  );
+};
+
+export const tagLinkDetail = <ParentMessage>(
+  {
+    screenSwitcher,
+    ...inputs
+  }: TagLinkInputs<ParentMessage> & ScreenSwitcherInputs,
+  h: HtmlBuilder<ParentMessage | { readonly _tag: "FocusUpdated" }>,
+) => {
+  const { controls, feedback, body } = tagLinkParts(inputs, h);
   const back =
-    kind === "tag"
+    inputs.kind === "tag"
       ? { href: searchPath, label: "Back to Search" }
       : { href: linksPage, label: "Back to Links" };
   return workspace(
@@ -161,64 +248,14 @@ export const tagLinkDetail = <ParentMessage>(
         {
           screenSwitcher,
           navigation: [screenHeaderBack(back, h)],
-          controls: [
-            h.span(
-              [h.Class("tag-link-label")],
-              [outlineIcon(h, itemIcons[kind]), itemLabels[kind]],
-            ),
-          ],
-          feedback: [
-            alert(
-              {
-                message:
-                  failed && available
-                    ? `Could not refresh this ${kind}.`
-                    : null,
-                severity: "error",
-                announcement: "status",
-              },
-              h,
-            ),
-          ],
+          controls,
+          feedback,
         },
         h,
       ),
       hasSelection: true,
       list: h.empty,
-      detail: itemDetail(
-        {
-          id,
-          kind,
-          body: available
-            ? {
-                sections:
-                  kind === "tag"
-                    ? tagSections(index, id, record.title, h)
-                    : linkSections(
-                        record.title,
-                        record.savedAt,
-                        toLinksMessage(
-                          Links.Message.RequestedCopyUrl({ url: record.title }),
-                        ),
-                        h,
-                      ),
-                related,
-              }
-            : {
-                status: h.p(
-                  [h.Role("status")],
-                  [
-                    failed
-                      ? `Could not load this ${kind}.`
-                      : index
-                        ? `This ${kind} is unavailable.`
-                        : `Loading ${kind}…`,
-                  ],
-                ),
-              },
-        },
-        h,
-      ),
+      detail: itemDetail({ id: inputs.id, kind: inputs.kind, body }, h),
     },
     h,
   );

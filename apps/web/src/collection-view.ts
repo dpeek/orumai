@@ -3,7 +3,12 @@ import { Schema } from "effect";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 
-import { CollectionPresentation } from "./collection-location.ts";
+import {
+  CollectionPresentation,
+  collectionHref,
+} from "./collection-location.ts";
+import type { WorkspaceItemRef } from "./search-contract.ts";
+import { tasksPath } from "./tasks-contract.ts";
 
 const { layout: Layout, sort: Sort } = CollectionPresentation.fields;
 
@@ -19,6 +24,19 @@ export const initial: Model = {
   open: false,
   hiddenColumns: [],
 };
+
+export const workspaceProjectTasks = (project: WorkspaceItemRef) =>
+  collectionHref(tasksPath, {
+    filters: {
+      type: "tasks",
+      tagIds: [],
+      query: "",
+      workspaceIds: [project.workspaceId],
+      workspaceProjects: [project],
+    },
+    view: initial,
+    offset: 0,
+  });
 
 export const visibleColumns = <Key extends string>(
   model: Model,

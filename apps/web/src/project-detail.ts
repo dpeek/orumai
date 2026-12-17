@@ -20,16 +20,24 @@ export const projectDetail = (
     related,
     tasks,
     activity,
-  }: ItemDetailInputs & { tasks?: Html; activity?: Html },
+    pane,
+  }: ItemDetailInputs & {
+    tasks?: Html;
+    activity?: Html;
+    pane?: { header: Html; dialog: Html };
+  },
   h: HtmlBuilder<Message>,
 ) => {
   const { id, name, description, repositoryUrl, baseBranch } = project;
-  const { chat, repository } = Projects.projectLinks(project, model.accountId);
+  const { chat, repository } = Projects.projectLinks(
+    project,
+    model.source?.initial === false ? null : model.accountId,
+  );
   const detail = itemDetail(
     {
       id,
       kind: "project",
-      embedded: true,
+      ...(pane ?? { embedded: true }),
       body: {
         sections: [
           h.div(
@@ -108,6 +116,7 @@ export const projectDetail = (
     },
     h,
   );
+  if (pane) return detail;
   return h.div(
     [
       h.Key(id),

@@ -62,7 +62,7 @@ export const itemRow = <Message>(
   h: HtmlBuilder<Message>,
 ) => ({
   ...itemLink(row, h),
-  description: h.span([], [itemLabels[row.kind]]),
+  linkAttributes: [h.AriaDescription(itemLabels[row.kind])],
 });
 
 const DetailMessage = defineMessageUnion({ FocusUpdated: {} });

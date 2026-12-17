@@ -546,6 +546,20 @@ orumai-vault-reader {
   flex: 1;
 }
 
+.workspace-item-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+a.workspace-item-label {
+  display: inline-flex;
+}
+
+.workspace-item-label svg {
+  flex: none;
+}
+
 .search-header [data-slot="toolbar-end"] {
   display: none;
 }

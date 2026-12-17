@@ -1,15 +1,13 @@
-import { button, combobox } from "@orumai/ui";
+import { button, combobox, outlineIcon } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { collectionHref } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
 import { workspaceViewPath } from "./saved-views-contract.ts";
-import { tasksPath } from "./tasks-contract.ts";
 import { itemCatalog } from "./items-contract.ts";
 import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
-import { itemLabels, itemLink } from "./item-detail.ts";
+import { itemIcons, itemLabels, itemLink } from "./item-detail.ts";
 import { queryItems } from "./item-query.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
@@ -386,27 +384,21 @@ export const update = (
         },
       });
 
-export const view = <ParentMessage>(
+const itemTitle = (model: Model) =>
+  model.detail?.item.title ?? "Workspace item";
+
+const itemContent = <ParentMessage>(
   model: Model,
-  returnTo: string | null,
   showWorkspace: boolean,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
   onCreatePrerequisite?: ParentMessage,
+  relatedHref: (item: WorkspaceItemRef) => string = ({ workspaceId, id }) =>
+    workspaceItemPath(workspaceId, id),
 ) => {
   const { detail } = model;
   const canEdit = Boolean(model.source && detail?.canEdit);
-  const projectTasks = collectionHref(tasksPath, {
-    filters: {
-      type: "tasks",
-      tagIds: [],
-      query: "",
-      workspaceIds: [],
-      workspaceProjects: [model.item],
-    },
-    view: CollectionView.initial,
-    offset: 0,
-  });
+  const projectTasks = CollectionView.workspaceProjectTasks(model.item);
 
   const section = (
     title: string,
@@ -440,8 +432,17 @@ export const view = <ParentMessage>(
                     [h.Key(`${row.workspaceId}/${row.id}`)],
                     [
                       h.a(
-                        [h.Href(workspaceItemPath(row.workspaceId, row.id))],
-                        [row.title],
+                        [
+                          h.Class("workspace-item-label"),
+                          h.AriaDescription(itemLabels[row.kind]),
+                          h.Href(
+                            relatedHref({
+                              workspaceId: row.workspaceId,
+                              id: row.id,
+                            }),
+                          ),
+                        ],
+                        [outlineIcon(h, itemIcons[row.kind]), row.title],
                       ),
                       editable
                         ? button(
@@ -521,6 +522,153 @@ export const view = <ParentMessage>(
       ],
     );
   };
+  return [
+    model.error ? h.p([h.Role("alert")], [model.error]) : h.empty,
+    !detail
+      ? model.request
+        ? h.p([h.Role("status")], ["Loading workspace item…"])
+        : button(
+            {
+              variant: "outline",
+              size: "sm",
+              children: ["Try again"],
+              onClick: toParent(Message.Retry()),
+            },
+            h,
+          )
+      : h.div(
+          [],
+          [
+            h.p(
+              [
+                h.Class("workspace-item-label"),
+                h.Title(itemLabels[detail.item.kind]),
+              ],
+              [
+                outlineIcon(h, itemIcons[detail.item.kind]),
+                ...(showWorkspace || !detail.initial
+                  ? [detail.item.workspaceName]
+                  : []),
+              ],
+            ),
+            detail.description ? h.p([], [detail.description]) : h.empty,
+            detail.item.kind === "project"
+              ? h.p([], [h.a([h.Href(projectTasks)], ["View project tasks"])])
+              : h.empty,
+            detail.initial
+              ? h.p(
+                  [],
+                  [
+                    h.a(
+                      [
+                        h.Href(
+                          detail.item.kind === "view"
+                            ? workspaceViewPath(
+                                detail.item.workspaceId,
+                                detail.item.id,
+                              )
+                            : itemLink(detail.item, h).href,
+                        ),
+                      ],
+                      ["Open item"],
+                    ),
+                  ],
+                )
+              : h.empty,
+            !detail.initial && detail.downloadable
+              ? h.p(
+                  [],
+                  [
+                    h.a(
+                      [
+                        h.Href(
+                          workspaceFileContentApi(
+                            model.item.workspaceId,
+                            model.item.id,
+                          ),
+                        ),
+                        h.Attribute("download", ""),
+                      ],
+                      ["Download file"],
+                    ),
+                  ],
+                )
+              : h.empty,
+            detail.url && /^https?:\/\//iu.test(detail.url)
+              ? h.a([h.Href(detail.url)], [detail.url])
+              : h.empty,
+            ...(itemCatalog[detail.item.kind].taggable &&
+            ((canEdit && !detail.initial) || detail.tags?.length)
+              ? [
+                  section(
+                    "Tags",
+                    "tag",
+                    (detail.tags ?? []).map(({ id, name }) => ({
+                      id,
+                      title: name,
+                      kind: "tag",
+                      timestamp: 0,
+                      workspaceId: detail.item.workspaceId,
+                    })),
+                  ),
+                ]
+              : []),
+            section("Related items", "related", detail.related),
+            ...(detail.item.kind === "task"
+              ? [
+                  section("Prerequisite tasks", "dependency", detail.dependsOn),
+                  section("Dependent tasks", "dependency", detail.blocks, true),
+                ]
+              : []),
+          ],
+        ),
+  ];
+};
+
+export const pane = <ParentMessage>(
+  model: Model,
+  showWorkspace: boolean,
+  toParent: (message: Message) => ParentMessage,
+  h: HtmlBuilder<ParentMessage>,
+  onCreatePrerequisite?: ParentMessage,
+  relatedHref?: (item: WorkspaceItemRef) => string,
+) => ({
+  title: itemTitle(model),
+  detail: h.section(
+    [
+      h.Key(`${model.item.workspaceId}/${model.item.id}`),
+      h.Class("workspace-detail item-detail"),
+      h.AriaLabel(
+        model.detail
+          ? `${itemLabels[model.detail.item.kind]} details`
+          : "Workspace item details",
+      ),
+      h.Tabindex(-1),
+    ],
+    [
+      h.div(
+        [h.Class("item-detail-content")],
+        itemContent(
+          model,
+          showWorkspace,
+          toParent,
+          h,
+          onCreatePrerequisite,
+          relatedHref,
+        ),
+      ),
+    ],
+  ),
+});
+
+export const view = <ParentMessage>(
+  model: Model,
+  returnTo: string | null,
+  showWorkspace: boolean,
+  toParent: (message: Message) => ParentMessage,
+  h: HtmlBuilder<ParentMessage>,
+  onCreatePrerequisite?: ParentMessage,
+) => {
   const back = screenHeaderBack(
     {
       href: returnTo ?? searchPath,
@@ -535,7 +683,7 @@ export const view = <ParentMessage>(
       hasSelection: false,
       header: screenHeader(
         {
-          title: detail?.item.title ?? "Workspace item",
+          title: itemTitle(model),
           navigation: [back],
         },
         h,
@@ -545,123 +693,13 @@ export const view = <ParentMessage>(
         [
           h.div(
             [h.Class("workspace-results item-detail-content")],
-            [
-              model.error ? h.p([h.Role("alert")], [model.error]) : h.empty,
-              !detail
-                ? model.request
-                  ? h.p([h.Role("status")], ["Loading workspace item…"])
-                  : button(
-                      {
-                        variant: "outline",
-                        size: "sm",
-                        children: ["Try again"],
-                        onClick: toParent(Message.Retry()),
-                      },
-                      h,
-                    )
-                : h.div(
-                    [],
-                    [
-                      h.p(
-                        [],
-                        [
-                          itemLabels[detail.item.kind],
-                          ...(showWorkspace || !detail.initial
-                            ? [` · ${detail.item.workspaceName}`]
-                            : []),
-                        ],
-                      ),
-                      detail.description
-                        ? h.p([], [detail.description])
-                        : h.empty,
-                      detail.item.kind === "project"
-                        ? h.p(
-                            [],
-                            [
-                              h.a(
-                                [h.Href(projectTasks)],
-                                ["View project tasks"],
-                              ),
-                            ],
-                          )
-                        : h.empty,
-                      detail.initial
-                        ? h.p(
-                            [],
-                            [
-                              h.a(
-                                [
-                                  h.Href(
-                                    detail.item.kind === "view"
-                                      ? workspaceViewPath(
-                                          detail.item.workspaceId,
-                                          detail.item.id,
-                                        )
-                                      : itemLink(detail.item, h).href,
-                                  ),
-                                ],
-                                ["Open item"],
-                              ),
-                            ],
-                          )
-                        : h.empty,
-                      !detail.initial && detail.downloadable
-                        ? h.p(
-                            [],
-                            [
-                              h.a(
-                                [
-                                  h.Href(
-                                    workspaceFileContentApi(
-                                      model.item.workspaceId,
-                                      model.item.id,
-                                    ),
-                                  ),
-                                  h.Attribute("download", ""),
-                                ],
-                                ["Download file"],
-                              ),
-                            ],
-                          )
-                        : h.empty,
-                      detail.url && /^https?:\/\//iu.test(detail.url)
-                        ? h.a([h.Href(detail.url)], [detail.url])
-                        : h.empty,
-                      ...(itemCatalog[detail.item.kind].taggable &&
-                      ((canEdit && !detail.initial) || detail.tags?.length)
-                        ? [
-                            section(
-                              "Tags",
-                              "tag",
-                              (detail.tags ?? []).map(({ id, name }) => ({
-                                id,
-                                title: name,
-                                kind: "tag",
-                                timestamp: 0,
-                                workspaceId: detail.item.workspaceId,
-                              })),
-                            ),
-                          ]
-                        : []),
-                      section("Related items", "related", detail.related),
-                      ...(detail.item.kind === "task"
-                        ? [
-                            section(
-                              "Prerequisite tasks",
-                              "dependency",
-                              detail.dependsOn,
-                            ),
-                            section(
-                              "Dependent tasks",
-                              "dependency",
-                              detail.blocks,
-                              true,
-                            ),
-                          ]
-                        : []),
-                    ],
-                  ),
-            ],
+            itemContent(
+              model,
+              showWorkspace,
+              toParent,
+              h,
+              onCreatePrerequisite,
+            ),
           ),
         ],
       ),

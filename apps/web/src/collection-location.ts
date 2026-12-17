@@ -1,13 +1,19 @@
 import { workspacePath } from "@orumai/core";
+import { MailboxId } from "@orumai/core/mail-import";
 import { Option, Schema } from "effect";
-import { filesPath } from "./files-contract.ts";
+import { fileListPath, filesPath } from "./files-contract.ts";
+import { MailMessageId } from "./inbox-contract.ts";
 import { linksPage } from "./items-contract.ts";
 import {
   personalViewsPath,
   savedViewsPath,
   workspaceViewsPath,
 } from "./saved-views-contract.ts";
-import { searchPath, SearchFilters } from "./search-contract.ts";
+import {
+  searchPath,
+  SearchFilters,
+  WorkspaceItemRef,
+} from "./search-contract.ts";
 import { tasksPath } from "./tasks-contract.ts";
 
 export const CollectionPresentation = Schema.Struct({
@@ -25,6 +31,44 @@ export const CollectionLocation = Schema.Struct({
 });
 export type CollectionLocation = typeof CollectionLocation.Type;
 export const sameCollectionLocation = Schema.toEquivalence(CollectionLocation);
+
+export const SearchSelection = Schema.Union([
+  WorkspaceItemRef,
+  Schema.Struct({ mailboxId: MailboxId, id: MailMessageId }),
+]);
+export type SearchSelection = typeof SearchSelection.Type;
+
+export const searchSelectionFor = (
+  fragment?: string,
+): SearchSelection | null => {
+  const [kind, scope, id, extra] = (fragment ?? "").split("/");
+  if (extra !== undefined) return null;
+  const selection =
+    kind === "item"
+      ? { workspaceId: scope, id }
+      : kind === "mail"
+        ? { mailboxId: scope, id }
+        : null;
+  return Schema.is(SearchSelection)(selection) ? selection : null;
+};
+
+export const searchSelectionHash = (selection: SearchSelection) =>
+  "workspaceId" in selection
+    ? `#item/${selection.workspaceId}/${selection.id}`
+    : `#mail/${selection.mailboxId}/${selection.id}`;
+
+export const taskSelectionFor = (fragment: string): WorkspaceItemRef | null => {
+  const [kind, workspaceId, id, extra] = fragment.split("/");
+  const selection = { workspaceId, id };
+  return kind === "task" &&
+    extra === undefined &&
+    Schema.is(WorkspaceItemRef)(selection)
+    ? selection
+    : null;
+};
+
+export const taskSelectionHash = ({ workspaceId, id }: WorkspaceItemRef) =>
+  `#task/${workspaceId}/${id}`;
 
 const key = "collection";
 const decode = Schema.decodeUnknownOption(
@@ -51,6 +95,8 @@ const listPath = (path: string) =>
     searchPath,
     linksPage,
     filesPath,
+    fileListPath("image"),
+    fileListPath("document"),
     tasksPath,
     `${tasksPath}/all`,
   ].includes(path) ||
