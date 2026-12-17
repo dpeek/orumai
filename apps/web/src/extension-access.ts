@@ -1,5 +1,4 @@
 import { vaultPath, workspacePath } from "@orumai/core";
-import { alert, button } from "@orumai/ui";
 import {
   ExtensionApproval,
   ExtensionRequestId,
@@ -10,21 +9,19 @@ import {
   ExtensionScope,
   vaultExtensionApprovalHash,
 } from "@orumai/core/extension-auth";
+import { alert, button, buttonClassName } from "@orumai/ui/effect";
 import { Effect, Schema } from "effect";
-import { Command, Submodel, type Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
-import { linksPage } from "./links-client.ts";
+import { Command, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { linksPage } from "./items-contract.ts";
 
-export const Model = Schema.Struct({
-  approvalId: Schema.NullOr(ExtensionRequestId),
-  scope: Schema.NullOr(ExtensionScope),
+const Model = Schema.Struct({
   approved: Schema.Boolean,
   pending: Schema.Boolean,
-  error: Schema.String,
+  error: Schema.NullOr(Schema.String),
 });
-type Model = typeof Model.Type;
 
-export function initial(url: URL): Model {
+export function request(url: URL) {
   const hash = url.hash;
   const prefix = [
     extensionConnectionHash,
@@ -32,35 +29,30 @@ export function initial(url: URL): Model {
     vaultExtensionApprovalHash,
   ].find((candidate) => hash.startsWith(candidate));
   const id = prefix ? hash.slice(prefix.length) : null;
-  return {
-    approvalId: Schema.is(ExtensionRequestId)(id) ? id : null,
-    scope:
-      prefix === vaultExtensionApprovalHash
-        ? "vault-read"
-        : prefix === extensionApprovalHash
-          ? "links"
-          : null,
-    approved: false,
-    pending: false,
-    error: "",
-  };
+  if (!Schema.is(ExtensionRequestId)(id)) return null;
+  const scope: ExtensionScope | null =
+    prefix === vaultExtensionApprovalHash
+      ? "vault-read"
+      : prefix === extensionApprovalHash
+        ? "links"
+        : null;
+  return { id, scope };
 }
 
-export const Message = defineMessageUnion({
-  RequestedApproval: { scope: ExtensionScope },
+const Message = UiSchema.TaggedEnum({
+  RequestedApproval: {},
   Approved: {},
   Failed: { error: Schema.String },
 });
-type Message = typeof Message.Type;
 
 const csrf = { "x-effect-auth-csrf": "1" };
 const fail = (error: string) => () => Effect.succeed(Message.Failed({ error }));
 const isApproval = Schema.is(ExtensionApproval);
 
-const Approve = Command.define("ApproveChromeExtension", {
-  args: { id: ExtensionRequestId, scope: ExtensionScope },
-  messages: [Message.Approved, Message.Failed],
-  execute: ({ id, scope }) =>
+const Approve = Command.make(
+  "ApproveChromeExtension",
+  { args: { id: ExtensionRequestId, scope: ExtensionScope } },
+  ({ id, scope }) =>
     Effect.tryPromise(async (signal) => {
       const hash = window.location.hash;
       const runtime =
@@ -122,107 +114,72 @@ const Approve = Command.define("ApproveChromeExtension", {
         ),
       ),
     ),
-});
+);
 
-export const update = (model: Model, message: Message) => {
-  const pending = { ...model, pending: true, error: "" };
-  return Message.match<Update.Return<Model, Message>>(message, {
-    RequestedApproval: ({ scope }) =>
-      model.pending || !model.approvalId
-        ? { model }
-        : {
-            model: pending,
-            commands: [
-              Approve({ id: model.approvalId, scope: model.scope ?? scope }),
-            ],
-          },
-    Approved: () => ({
-      model: { ...model, approvalId: null, approved: true, pending: false },
-    }),
-    Failed: ({ error }) => ({ model: { ...model, pending: false, error } }),
-  });
-};
-
-type ViewInputs = { scope: typeof ExtensionScope.Type };
-
-export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { scope }, h) => {
-    const canSave = scope !== "vault-read";
-    const canReadVault = scope !== "links";
+export const ExtensionAccess = Html.component({
+  name: "ExtensionAccess",
+  props: Schema.Struct({ id: ExtensionRequestId, scope: ExtensionScope }),
+  model: Model,
+  message: Message,
+}).make({
+  init: () => ({ approved: false, pending: false, error: null }),
+  update: {
+    RequestedApproval: ($) =>
+      $.model.pending || $.model.approved
+        ? $.model
+        : $.evolve({ pending: true, error: null }).run(Approve.make($.props)),
+    Approved: ($) => $.evolve({ approved: true, pending: false }),
+    Failed: ($, { error }) => $.evolve({ pending: false, error }),
+  },
+  view: (h, model) => {
+    const { scope } = h.props;
+    const vault = scope === "vault-read";
     if (model.approved)
       return h.div(
-        [],
-        [
-          h.p(
-            [h.Role("status")],
-            ["Extension connected. Return to Chrome to use it."],
-          ),
-          h.a(
-            [h.Href(scope === "vault-read" ? vaultPath : linksPage)],
-            [scope === "vault-read" ? "Open Vault" : "Open Links"],
-          ),
-        ],
+        h.p
+          .attr("role", "status")
+          .children("Extension connected. Return to Chrome to use it."),
+        h.a
+          .attr("href", vault ? vaultPath : linksPage)
+          .children(vault ? "Open Vault" : "Open Links"),
       );
+
     return h.div(
-      [],
-      [
-        h.section(
-          [h.AriaLabelledBy("connection-permissions")],
-          [
-            h.h2([h.Id("connection-permissions")], ["Requested access"]),
-            h.ul(
-              [h.Class("connection-permissions")],
-              [
-                ...(canSave
-                  ? [h.li([], ["Save links to your Orumai account."])]
-                  : []),
-                ...(canReadVault
-                  ? [
-                      h.li(
-                        [],
-                        [
-                          "Read encrypted vault logins. Unlocking and matching happen in Chrome.",
-                        ],
-                      ),
-                    ]
-                  : []),
-              ],
+      h.section
+        .attr("aria-labelledby", "connection-permissions")
+        .children(
+          h.h2.id("connection-permissions").children("Requested access"),
+          h.ul
+            .class("connection-permissions")
+            .children(
+              !vault && h.li("Save links to your Orumai account."),
+              scope !== "links" &&
+                h.li(
+                  "Read encrypted vault logins. Unlocking and matching happen in Chrome.",
+                ),
             ),
-          ],
         ),
-        h.p([], ["You can revoke access in Settings under Clients."]),
-        alert(
-          { message: model.error, severity: "error", announcement: "alert" },
-          h,
+      h.p("You can revoke access in Settings under Clients."),
+      alert(
+        { message: model.error, severity: "error", announcement: "alert" },
+        h,
+      ),
+      h.div.class("connection-actions").children(
+        h.a
+          .class(buttonClassName({ variant: "outline" }))
+          .attrs({ href: workspacePath, "data-slot": "button" })
+          .children("Cancel"),
+        button(h, {
+          props: { disabled: model.pending, focusableWhenDisabled: true },
+          onPress: Message.RequestedApproval(),
+        }).children(
+          model.pending
+            ? "Connecting…"
+            : vault
+              ? "Connect vault"
+              : "Connect extension",
         ),
-        h.div(
-          [h.Class("connection-actions")],
-          [
-            h.a(
-              [
-                h.Href(workspacePath),
-                h.Class("connection-button connection-secondary"),
-              ],
-              ["Cancel"],
-            ),
-            button(
-              {
-                disabled: model.pending,
-                focusableWhenDisabled: true,
-                onClick: Message.RequestedApproval({ scope }),
-                children: [
-                  model.pending
-                    ? "Connecting…"
-                    : scope === "vault-read"
-                      ? "Connect vault"
-                      : "Connect extension",
-                ],
-              },
-              h,
-            ),
-          ],
-        ),
-      ],
+      ),
     );
   },
-);
+});

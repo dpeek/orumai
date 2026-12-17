@@ -62,12 +62,8 @@ import * as InvitationSettings from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
-import {
-  checkBrowserSession,
-  signIn,
-  signInView,
-  signOut,
-} from "./browser-session.ts";
+import { checkBrowserSession, signIn, signOut } from "./browser-session.ts";
+import { signInView } from "./browser-sign-in-view.ts";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,

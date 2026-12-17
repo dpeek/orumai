@@ -1,7 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import { View } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
-import { Button } from "effect/ui/kit";
+import { Button, type ButtonProps as EffectButtonProps } from "effect/ui/kit";
 import type {
   Attribute,
   ChildAttribute,
@@ -181,6 +181,17 @@ export const buttonClassName = (
       props.size === "sm" &&
       styles.smallTouchTarget,
   ).className ?? "";
+
+export const effectButton = <Message>(
+  h: EffectHtml.H<Message>,
+  options: Pick<ButtonProps<never>, "variant" | "size"> & {
+    props?: EffectButtonProps;
+    onPress?: NoInfer<Message>;
+  } = {},
+) =>
+  Button(h, options)
+    .class(buttonClassName(options))
+    .attr("data-slot", "button");
 
 export const buttonIconClassNames = {
   content: stylex.props(styles.withIcon).className ?? "",

@@ -107,12 +107,12 @@ body {
   letter-spacing: 0.08em;
 }
 
-.connection-card a {
+.connection-card a:not([data-slot="button"]) {
   color: var(--text);
   text-underline-offset: 0.2em;
 }
 
-.connection-card a:focus-visible,
+.connection-card a:not([data-slot="button"]):focus-visible,
 .connection-button:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
@@ -178,4 +178,8 @@ body {
 
 .connection-card [data-slot="alert"] {
   margin-block-start: 0.75rem;
+}
+
+.connection-card a[data-slot="button"] {
+  text-decoration: none;
 }

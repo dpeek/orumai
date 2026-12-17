@@ -1,15 +1,24 @@
 export { effectAlert as alert } from "./alert.ts";
 export { Confirmation as AlertDialog } from "./alert-dialog.ts";
-export { buttonIconClassNames } from "./button.ts";
+export {
+  buttonClassName,
+  buttonIconClassNames,
+  effectButton as button,
+} from "./button.ts";
 export { CalendarPicker } from "./calendar-picker.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
 export { Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
 export { dialogFooterClassName } from "./dialog-surface.ts";
 export { ActionMenu as DropdownMenu } from "./dropdown-menu.ts";
+export { fieldClassNames, inputClassName } from "./field.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
 export { NavigationDrawer } from "./navigation-drawer.ts";
 export { Panel as PopoverPanel, popoverClassNames } from "./popover.ts";
-export { spinnerIconPath, spinnerRotationClassName } from "./spinner.ts";
+export {
+  effectSpinner as spinner,
+  spinnerIconPath,
+  spinnerRotationClassName,
+} from "./spinner.ts";
 export { Stack as ToastStack } from "./toast.ts";
 export { IconTooltipGroup as TooltipGroup } from "./tooltip.ts";

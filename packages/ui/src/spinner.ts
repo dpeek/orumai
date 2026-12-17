@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
 
@@ -33,6 +34,28 @@ export const spinnerIconClassName =
 export const spinnerRotationClassName =
   stylex.props(styles.rotation).className ?? "";
 export const spinnerIconPath = "M21 12a9 9 0 1 1-9-9";
+const labelClassName = stylex.props(styles.label).className ?? "";
+
+export const effectSpinner = <Message>(
+  label: string,
+  h: EffectHtml.H<Message>,
+) =>
+  h.span.attrs({ role: "status", "data-slot": "spinner" }).children(
+    h.svg
+      .class(spinnerIconClassName)
+      .attrs({
+        viewBox: "0 0 24 24",
+        width: "24",
+        height: "24",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "2",
+        "stroke-linecap": "round",
+        "aria-hidden": "true",
+      })
+      .children(h.path.attr("d", spinnerIconPath)),
+    h.span.class(labelClassName).children(label),
+  );
 
 export const spinnerIcon = <Message>(
   h: HtmlBuilder<Message>,
@@ -59,8 +82,5 @@ export const spinner = <Message>(
 ): Html =>
   h.span(
     [h.Role("status"), h.DataAttribute("slot", "spinner")],
-    [
-      spinnerIcon(h),
-      h.span([h.Class(stylex.props(styles.label).className ?? "")], [label]),
-    ],
+    [spinnerIcon(h), h.span([h.Class(labelClassName)], [label])],
   );

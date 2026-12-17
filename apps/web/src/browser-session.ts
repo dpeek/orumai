@@ -1,7 +1,5 @@
-import { alert, button, field, input } from "@orumai/ui";
 import * as Client from "@yielded/auth/Client";
 import { Effect, Schema } from "effect";
-import type { HtmlBuilder } from "foldkit/html";
 import { Account, AuthApi } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { authorizeCalendar } from "./calendar-cache.ts";
@@ -9,7 +7,6 @@ import {
   markBrowserSessionChanged,
   readSessionChange,
 } from "./browser-session-change.ts";
-import { forgotPasswordPage } from "./password-recovery-contract.ts";
 import { clearPushAfterSignOut } from "./push-browser.ts";
 
 const publishSessionChange = Effect.sync(markBrowserSessionChanged);
@@ -43,12 +40,14 @@ export const checkBrowserSession = revalidateBrowserSession.pipe(
   Effect.tap((account) => clearReplicaCaches(account?.id)),
 );
 
+export const signInFormId = "sign-in";
+
 export const signIn = Effect.gen(function* () {
-  const form = document.getElementById("sign-in");
+  const form = document.getElementById(signInFormId);
   if (!(form instanceof HTMLFormElement))
     return yield* Effect.fail("Could not read the sign-in form.");
 
-  // Keep the password out of Foldkit messages, state, and command arguments.
+  // Keep the password out of UI messages, state, and command arguments.
   const values = new FormData(form);
   form.reset();
   const email = values.get("email");
@@ -95,56 +94,3 @@ export const signOut = Effect.gen(function* () {
   Effect.provide(AuthClient.layerFetch),
   Effect.mapError(() => "Could not sign out. Try again."),
 );
-
-export const signInView = <Message>(
-  model: { pending: boolean; error: string | null },
-  onSubmit: Message,
-  h: HtmlBuilder<Message>,
-) =>
-  h.form(
-    [h.Id("sign-in"), h.Method("post"), h.OnSubmit(onSubmit)],
-    [
-      field(
-        "Email",
-        input(
-          [
-            h.Id("email"),
-            h.Name("email"),
-            h.Type("email"),
-            h.Autocomplete("username"),
-            h.Required(true),
-          ],
-          h,
-        ),
-        h,
-      ),
-      field(
-        "Password",
-        input(
-          [
-            h.Id("password"),
-            h.Name("password"),
-            h.Type("password"),
-            h.Autocomplete("current-password"),
-            h.Required(true),
-          ],
-          h,
-        ),
-        h,
-      ),
-      alert(
-        { message: model.error, severity: "error", announcement: "alert" },
-        h,
-      ),
-      button(
-        {
-          type: "submit",
-          disabled: model.pending,
-          focusableWhenDisabled: true,
-          children: [model.pending ? "Signing in…" : "Sign in"],
-        },
-        h,
-      ),
-      h.a([h.Href(forgotPasswordPage)], ["Forgot password?"]),
-    ],
-  );
