@@ -6,7 +6,14 @@ import {
   projectActiveTasks,
   projectRecentDocuments,
 } from "./home-contract.ts";
-import { initial, Message, selectionIncluded, update } from "./home.ts";
+import {
+  initial,
+  Message,
+  recordPath,
+  selectionIncluded,
+  update,
+  workspaceHome,
+} from "./home.ts";
 import type { Task } from "./tasks-contract.ts";
 
 vi.mock("@orumai/ui", () => ({
@@ -287,4 +294,87 @@ it("queues only a Tasks fallback when a cold task change arrives during a Home r
   expect(
     update(update(queued, snapshot(0, [])).model, loaded).commands,
   ).toBeUndefined();
+});
+
+it("keeps initial workspace items in Home and scopes other items with the same ID", () => {
+  const row = { id: itemId(3), source: "tasks" as const };
+  const workspaceId = itemId(4);
+  expect(recordPath({ ...row, workspaceId, initial: true })).toBe(
+    recordPath(row),
+  );
+  expect(recordPath({ ...row, workspaceId, initial: false })).toBe(
+    `/app/workspace-items/${workspaceId}/${row.id}`,
+  );
+});
+
+it("filters before limiting Home and hides labels for a single active workspace", () => {
+  const mine = {
+    workspaceId: itemId(1),
+    initial: true,
+    name: "Mine",
+    accessRevision: "a".repeat(32),
+  };
+  const team = {
+    workspaceId: itemId(2),
+    initial: false,
+    name: "Team",
+    accessRevision: "b".repeat(32),
+  };
+  const sources = [mine, team];
+  const feed = {
+    tasks: projectActiveTasks([task(3)]),
+    documents: projectRecentDocuments(
+      [4, 5, 6, 7, 8].map((n) => file(n, now)),
+      now,
+    ),
+  };
+  const shared = file(4, now - 1, "Team plan");
+  const sync = {
+    [team.workspaceId]: {
+      source: team,
+      status: "ready" as const,
+      progress: 1,
+      snapshot: {
+        version: 1,
+        filesVersion: 1,
+        source: team,
+        relations: [],
+        items: [
+          {
+            id: shared.id,
+            title: shared.name,
+            tagIds: [],
+            updatedAt: shared.updatedAt,
+            kind: "file" as const,
+            file: shared,
+          },
+        ],
+      },
+    },
+  };
+  const only = [team.workspaceId];
+  expect(workspaceHome(feed, null, {}, now, only)).toMatchObject({
+    loading: true,
+    documents: [],
+    tasks: [],
+  });
+  expect(
+    workspaceHome(feed, sources, sync, now, [mine.workspaceId]),
+  ).toBeNull();
+  const teamHome = workspaceHome(feed, sources, sync, now, only)!;
+  expect(teamHome.tasks).toEqual([]);
+  expect(teamHome.documents).toEqual([
+    {
+      id: shared.id,
+      title: shared.name,
+      updatedAt: shared.updatedAt,
+      initial: false,
+      workspaceId: team.workspaceId,
+    },
+  ]);
+  expect(
+    workspaceHome(feed, sources, sync, now)?.documents.map(
+      (row) => row.workspaceName,
+    ),
+  ).toEqual(Array(5).fill("Mine"));
 });

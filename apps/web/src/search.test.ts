@@ -61,6 +61,459 @@ const mailResult = {
   timestamp: 1,
 } as const;
 
+it("selects results within their workspace or mailbox, including legacy search rows", () => {
+  const personal = crypto.randomUUID();
+  const shared = crypto.randomUUID();
+  const row = { ...task, timestamp: 1 };
+  expect(Search.resultSelection(row, personal)).toEqual({
+    workspaceId: personal,
+    id: row.id,
+  });
+  expect(
+    Search.resultSelection({ ...row, workspaceId: shared }, personal),
+  ).toEqual({
+    workspaceId: shared,
+    id: row.id,
+  });
+  expect(Search.resultSelection(row)).toBeNull();
+  expect(Search.resultSelection(mailResult, personal)).toEqual({
+    mailboxId: mailResult.mailboxId,
+    id: mailResult.id,
+  });
+});
+
+it("keeps the split preference when switching views or resizing the search list", () => {
+  const initial = Search.init("owner", undefined, true);
+  const wide = Search.update(
+    initial,
+    Search.Message.ChangedLayoutWidth({ wide: true }),
+  ).model;
+  expect(wide.layout.split).toBe(true);
+  const toggled = Search.update(wide, Search.Message.ToggledSplitView());
+  expect(toggled.commands?.[0]?.name).toBe("SaveWorkspaceSplitView");
+  expect(Search.location(toggled.model)).toEqual(Search.location(wide));
+  const reopened = Search.openCollection(toggled.model, "files", null).model;
+  const saved = Search.applyView(reopened, Search.definition(initial)).model;
+  expect(saved.layout).toEqual({ wide: true, split: false });
+  const narrow = Search.update(
+    saved,
+    Search.Message.ChangedLayoutWidth({ wide: false }),
+  ).model;
+  expect(
+    Search.update(narrow, Search.Message.ToggledSplitView()).model.layout.split,
+  ).toBe(false);
+});
+
+const more = (model: typeof Search.Model.Type, offset: number) =>
+  Search.Message.RequestedMore({
+    query: Search.queryKey(model),
+    offset,
+  });
+
+const personal = {
+  workspaceId: crypto.randomUUID(),
+  initial: true,
+  name: "Personal",
+  accessRevision: "a".repeat(32),
+};
+const team = {
+  workspaceId: crypto.randomUUID(),
+  initial: false,
+  name: "Studio",
+  accessRevision: "b".repeat(32),
+};
+const sources = [personal, team];
+
+it("keeps workspace selection out of saved searches and URLs while intersecting their filters", () => {
+  const restored = Search.selectWorkspaces(
+    Search.init("owner", undefined, true),
+    [team.workspaceId],
+    false,
+  ).model;
+  const cold = Search.receiveItemIndex(
+    restored,
+    { ...index, source: personal },
+    true,
+  ).model;
+  expect(Search.resultsFor(cold)).toEqual([]);
+  const inventory = Search.receiveWorkspaceSources(cold, sources, false).model;
+  const warm = sources.reduce(
+    (model, source) =>
+      Search.receiveWorkspaceSync(
+        model,
+        {
+          source,
+          status: "ready",
+          progress: 1,
+          snapshot: {
+            ...index,
+            source,
+            items: [doc, { ...task, kind: "link" }],
+          },
+        },
+        false,
+      ).model,
+    inventory,
+  );
+  expect(warm.sources).toHaveLength(2);
+  expect(warm.workspaceCatalog).toHaveLength(2);
+  expect(Search.resultsFor(warm)).toHaveLength(2);
+  for (const type of ["files", "links"] as const) {
+    const browse = Search.openCollection(warm, type, null).model;
+    expect(Search.resultsFor(browse)).toMatchObject([
+      { workspaceId: team.workspaceId },
+    ]);
+    const location = Search.location(browse);
+    const definition = Search.definition(browse);
+    expect(location.filters.workspaceIds).toEqual([]);
+    expect(definition.query.workspaceIds).toEqual([]);
+    const filters = {
+      ...location.filters,
+      workspaceIds: [personal.workspaceId],
+    };
+    const pinned = Search.openCollection(browse, type, {
+      ...location,
+      filters,
+    }).model;
+    expect(Search.resultsFor(pinned)).toEqual([]);
+    const saved = Search.applyView(browse, {
+      ...definition,
+      query: { ...definition.query, workspaceIds: [personal.workspaceId] },
+    }).model;
+    expect(Search.resultsFor(saved)).toEqual([]);
+    const both = Search.selectWorkspaces(saved, null, true).model;
+    expect(Search.resultsFor(both)).toMatchObject([
+      { workspaceId: personal.workspaceId },
+    ]);
+    expect(Search.definition(both)).toEqual(Search.definition(saved));
+    expect(
+      Search.resultsFor(Search.applyView(both, definition).model),
+    ).toHaveLength(2);
+    expect(
+      Search.resultsFor(Search.selectWorkspaces(browse, [], true).model),
+    ).toEqual([]);
+  }
+});
+
+it("limits fallback requests and picker choices to the new selection, keeping mail independent", () => {
+  const start = Search.receiveWorkspaceSources(
+    Search.init("owner", undefined, true),
+    sources,
+    false,
+  ).model;
+  const typed = Search.update(
+    start,
+    Search.Message.Typed({ query: "backlog" }),
+  ).model;
+  const pending = Search.update(
+    typed,
+    Search.Message.ChangedChoicePicker({ picker: "tag", open: true }),
+  ).model;
+  const selected = Search.selectWorkspaces(pending, [team.workspaceId], true);
+  expect(selected.commands?.[0]?.args).toMatchObject({
+    fallbacks: [
+      {
+        workspaceId: team.workspaceId,
+        filters: { workspaceIds: [team.workspaceId] },
+      },
+      { workspaceId: null, filters: { type: "mail" } },
+    ],
+  });
+  for (const late of [
+    Search.Message.Loaded({
+      request: pending.request!,
+      response: { results: [mailResult], mailIncomplete: false },
+    }),
+    Search.Message.LoadedChoices({
+      request: pending.choiceRequest!,
+      choices: [],
+    }),
+    Search.Message.Debounced({ request: pending.request! }),
+  ])
+    expect(Search.update(selected.model, late)).toEqual({
+      model: selected.model,
+    });
+  const current = Search.update(
+    selected.model,
+    Search.Message.Loaded({
+      request: selected.model.request!,
+      response: {
+        results: [
+          mailResult,
+          { ...doc, timestamp: 1, workspaceId: personal.workspaceId },
+        ],
+        mailIncomplete: false,
+      },
+    }),
+  ).model;
+  expect(Search.resultsFor(current)).toEqual([mailResult]);
+  for (const picker of ["project", "related", "tag"] as const) {
+    const open = Search.update(
+      current,
+      Search.Message.ChangedChoicePicker({ picker, open: true }),
+    );
+    expect(open.commands?.[0]?.args).toMatchObject({
+      fallbacks: [{ workspaceId: team.workspaceId }],
+    });
+  }
+  expect(
+    Search.workspaceChoiceOptions(
+      "tag",
+      [
+        {
+          kind: "tag",
+          id: doc.id,
+          title: "News",
+          timestamp: 0,
+          workspaceId: team.workspaceId,
+        },
+      ],
+      [{ id: team.workspaceId, name: team.name, initial: false }],
+    ).items,
+  ).toEqual([{ value: team.workspaceId + "/" + doc.id, label: "News" }]);
+});
+
+it("does not show personal items or tags in an older personal view while only a shared workspace is active", () => {
+  const initial = Search.selectWorkspaces(
+    Search.init("owner"),
+    [team.workspaceId],
+    false,
+  ).model;
+  const view = Search.applyView(initial, {
+    ...Search.definition(initial),
+    query: { type: "files", query: "backlog", tagIds: [] },
+  });
+  expect(view.commands ?? []).toEqual([]);
+  const indexed = Search.receiveItemIndex(
+    view.model,
+    { ...index, source: personal },
+    true,
+  ).model;
+  expect(Search.resultsFor(indexed)).toEqual([]);
+  expect(
+    Search.update(indexed, Search.Message.RequestedTags()).commands,
+  ).toBeUndefined();
+  expect(
+    Search.resultsFor(
+      Search.selectWorkspaces(indexed, [personal.workspaceId], true).model,
+    ),
+  ).toHaveLength(1);
+});
+
+it.each(["project", "related"] as const)(
+  "groups %s choices only when the matches span workspaces",
+  (picker) => {
+    const personal = { id: crypto.randomUUID(), name: "Studio", initial: true };
+    const shared = { id: crypto.randomUUID(), name: "Studio", initial: false };
+    const catalog = [personal, shared];
+    const first = {
+      kind: "project" as const,
+      id: crypto.randomUUID(),
+      title: "Design",
+      timestamp: 1,
+      workspaceId: personal.id,
+    };
+    const second = { ...first, workspaceId: shared.id };
+    const third = { ...first, id: crypto.randomUUID(), title: "Launch" };
+    const choices = Search.workspaceChoiceOptions(
+      picker,
+      [first, second, third],
+      catalog,
+    );
+    expect(choices.groups).toEqual([
+      { id: personal.id, label: "Studio (personal)" },
+      { id: shared.id, label: `Studio (${shared.id.slice(-8)})` },
+    ]);
+    const option = (row: typeof first) => ({
+      label: row.title,
+      value: `${row.workspaceId}/${row.id}`,
+    });
+    expect(choices.items).toEqual([
+      { ...option(first), group: personal.id },
+      { ...option(third), group: personal.id },
+      { ...option(second), group: shared.id },
+    ]);
+    expect(
+      Search.workspaceChoiceOptions(picker, [first, third], catalog),
+    ).toEqual({
+      groups: [],
+      items: [option(first), option(third)],
+    });
+    expect(Search.workspaceChoiceOptions(picker, [], catalog)).toEqual({
+      groups: [],
+      items: [],
+    });
+  },
+);
+
+it("expands local results in order and resets the window for a different query or sort", () => {
+  const source = {
+    workspaceId: crypto.randomUUID(),
+    initial: true,
+    accessRevision: "a".repeat(32),
+  };
+  const items = Array.from({ length: 2 * searchLimit + 7 }, (_, i) =>
+    taskFixture(`Task ${i}`, i),
+  );
+  const initial = Search.receiveWorkspaceSources(
+    Search.init("owner", undefined, true),
+    [source],
+    false,
+  ).model;
+  const start = Search.receiveWorkspaceSync(
+    initial,
+    {
+      status: "ready",
+      source,
+      progress: 1,
+      snapshot: { ...index, source, items },
+    },
+    true,
+  ).model;
+  const second = more(start, searchLimit);
+  const next = Search.update(start, second);
+  expect(next.commands ?? []).toEqual([]);
+  expect(Search.update(next.model, second).model).toBe(next.model);
+  const end = Search.update(
+    next.model,
+    more(next.model, searchLimit * 2),
+  ).model;
+  const expected = items.toReversed().map(({ id }) => id);
+  for (const [model, limit] of [
+    [start, searchLimit],
+    [next.model, searchLimit * 2],
+    [end, items.length],
+  ] as const) {
+    expect(Search.resultsFor(model).map(({ id }) => id)).toEqual(
+      expected.slice(0, limit),
+    );
+  }
+  expect(Search.update(end, more(end, searchLimit * 3)).model).toBe(end);
+  const changed = Search.update(
+    end,
+    Search.Message.Typed({ query: "Task" }),
+  ).model;
+  expect(Search.resultsFor(changed)).toHaveLength(searchLimit);
+  expect(Search.update(changed, second).model).toBe(changed);
+  const scoped = Search.selectWorkspaces(end, [source.workspaceId], true).model;
+  expect(scoped.offset).toBe(0);
+  expect(Search.update(scoped, second).model).toBe(scoped);
+  expect(Search.update(scoped, more(scoped, searchLimit)).model.offset).toBe(
+    searchLimit,
+  );
+  const sorted = Search.update(
+    end,
+    Search.Message.GotCollectionView({
+      message: CollectionView.Message.SelectedSort({ sort: "title" }),
+    }),
+  ).model;
+  expect(Search.resultsFor(sorted)).toHaveLength(searchLimit);
+  expect(Search.update(sorted, second).model).toBe(sorted);
+});
+
+it("retries only the missing page, keeping mixed results until access or the query changes", async () => {
+  const local = {
+    workspaceId: crypto.randomUUID(),
+    initial: true,
+    accessRevision: "a".repeat(32),
+  };
+  const shared = {
+    workspaceId: crypto.randomUUID(),
+    initial: false,
+    accessRevision: "b".repeat(32),
+  };
+  const items = Array.from({ length: searchLimit + 3 }, (_, i) =>
+    taskFixture(`Task ${i}`, i * 2),
+  );
+  const remote = items.map(({ id, title, kind, updatedAt }) => ({
+    id,
+    title,
+    kind,
+    timestamp: updatedAt + 1,
+    workspaceId: shared.workspaceId,
+    workspaceName: "Shared",
+  }));
+  const offsets: number[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    const offset = Number(
+      new URL(url, "https://example.test").searchParams.get("offset"),
+    );
+    offsets.push(offset);
+    if (offsets.length === 2) return new Response(null, { status: 503 });
+    return Response.json({
+      workspaces: [{ id: shared.workspaceId, name: "Shared", initial: false }],
+      total: remote.length,
+      groups: [{ workspaceId: shared.workspaceId, count: remote.length }],
+      results: remote.slice(offset, offset + searchLimit),
+      nextOffset: offset === 0 ? searchLimit : null,
+      mailIncomplete: false,
+    });
+  });
+  try {
+    const initial = Search.receiveWorkspaceSources(
+      Search.init("owner", undefined, true),
+      [local, shared],
+      false,
+    ).model;
+    const opened = Search.receiveWorkspaceSync(
+      initial,
+      {
+        status: "ready",
+        source: local,
+        progress: 1,
+        snapshot: { ...index, source: local, items },
+      },
+      true,
+    );
+    const first = Search.update(
+      opened.model,
+      await Effect.runPromise(opened.commands![0]!.effect),
+    ).model;
+    const second = more(first, searchLimit);
+    const pending = Search.update(first, second);
+    expect(Search.update(pending.model, second).model).toBe(pending.model);
+    const failed = Search.update(
+      pending.model,
+      await Effect.runPromise(pending.commands![0]!.effect),
+    ).model;
+    expect(failed.failed).toBe(true);
+    expect(Search.resultsFor(failed)).toEqual(Search.resultsFor(first));
+    const retry = Search.update(failed, second);
+    const loaded = await Effect.runPromise(retry.commands![0]!.effect);
+    const changed = Search.update(
+      retry.model,
+      Search.Message.Typed({ query: "other" }),
+    ).model;
+    expect(Search.update(changed, loaded).model).toBe(changed);
+    const next = Search.update(retry.model, loaded).model;
+    const end = Search.update(next, more(next, 2 * searchLimit));
+    expect(end.commands ?? []).toEqual([]);
+    expect(offsets).toEqual([0, searchLimit, searchLimit]);
+    expect(
+      Search.resultsFor(end.model).map(({ timestamp }) => timestamp),
+    ).toEqual(
+      Array.from(
+        { length: items.length * 2 },
+        (_, i) => items.length * 2 - i - 1,
+      ),
+    );
+    const lost = Search.receiveWorkspaceSync(
+      end.model,
+      {
+        status: "access-lost",
+        source: shared,
+        snapshot: null,
+        progress: 0,
+      },
+      true,
+    );
+    expect(Search.resultsFor(lost.model)).toHaveLength(items.length);
+    expect(lost.model.serverResponse?.results).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("reopens all files related to a project against the current account's links", () => {
   const owner = Search.init("owner");
   const linked = {
@@ -288,6 +741,34 @@ it("keeps a saved mail search scoped to Mail with no mailbox grant", () => {
 
 it("opens project results on the project's task list", () => {
   expect(itemLink(project, inertHtml).href).toBe(taskProjectPath(project.id));
+});
+
+it("keeps the type picker separate from the query and closes it on selection or navigation", () => {
+  const search = Search.init("owner", undefined, true);
+  const current = {
+    ...search,
+    filters: {
+      ...search.filters,
+      query: "backlog",
+      workspaceIds: [crypto.randomUUID()],
+    },
+  };
+  const open = Search.Message.ChangedTypePicker({ open: true });
+  const opened = Search.update(current, open);
+  expect(opened.model.typePickerOpen).toBe(true);
+  expect(opened.commands ?? []).toEqual([]);
+  expect(Search.location(opened.model)).toEqual(Search.location(current));
+
+  const picked = Search.update(
+    opened.model,
+    Search.Message.SelectedType({ type: "tasks" }),
+  ).model;
+  expect(picked.typePickerOpen).toBe(false);
+  expect(picked.filters).toEqual({ ...current.filters, type: "tasks" });
+  const reopened = Search.update(picked, open).model;
+  expect(
+    Search.update(reopened, Search.Message.Left()).model.typePickerOpen,
+  ).toBe(false);
 });
 
 it.each([

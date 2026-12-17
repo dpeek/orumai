@@ -16,6 +16,7 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { includesWorkspace } from "./active-workspaces.ts";
 import { FileIndex } from "./files-contract.ts";
 import {
   homeApi,
@@ -38,7 +39,12 @@ import { workspaceItemPath } from "./search-contract.ts";
 import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
 import { compareBinary } from "./replica-records.ts";
 import { TaskSnapshot } from "./tasks-contract.ts";
-import { screenHeader, screenHeaderBack, workspace } from "./workspace.ts";
+import {
+  screenHeader,
+  screenHeaderBack,
+  workspace,
+  workspaceSourceLabel,
+} from "./workspace.ts";
 
 export const homeIconPaths = [
   "m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z",
@@ -54,8 +60,15 @@ const recordIconPaths = {
   mail: mailIconPaths,
 } satisfies Record<HomeSource, readonly string[]>;
 
-const recordPath = ({ source, id }: HomeSelection) =>
-  `${workspacePath}#${source}/${id}`;
+export const recordPath = ({
+  source,
+  id,
+  workspaceId,
+  initial,
+}: HomeSelection & { workspaceId?: string; initial?: boolean }) =>
+  workspaceId && !initial
+    ? workspaceItemPath(workspaceId, id)
+    : `${workspacePath}#${source}/${id}`;
 
 export const selectionIncluded = (selection: HomeSelection, feed: HomeFeed) =>
   feed[selection.source]?.some(({ id }) => id === selection.id);
@@ -277,6 +290,7 @@ type WorkspaceHome = {
   tasks: readonly WorkspaceRecord[];
   documents: readonly WorkspaceRecord[];
   loading: boolean;
+  includesInitial: boolean;
 };
 
 type WorkspaceRecord = {
@@ -284,7 +298,8 @@ type WorkspaceRecord = {
   title: string;
   updatedAt: number;
   workspaceId: string;
-  workspaceName: string;
+  workspaceName?: string;
+  initial: boolean;
 };
 
 const recentFirst = (
@@ -297,22 +312,41 @@ export const workspaceHome = (
   sources: readonly ItemSource[] | null,
   sync: Readonly<Record<string, WorkspaceItemSync>>,
   now: number,
+  activeWorkspaceIds: readonly string[] | null = null,
 ): WorkspaceHome | null => {
-  if (!sources?.some(({ initial }) => !initial)) return null;
+  if (!sources) {
+    return activeWorkspaceIds === null
+      ? null
+      : { tasks: [], documents: [], loading: true, includesInitial: false };
+  }
+  const active = sources
+    .filter(
+      (source) =>
+        includesWorkspace(activeWorkspaceIds, source.workspaceId) &&
+        readableSource(source, sync[source.workspaceId]),
+    )
+    .map((source) => ({
+      ...source,
+      id: source.workspaceId,
+      name: source.name ?? (source.initial ? "Personal" : source.workspaceId),
+    }));
+  if (active.length === 1 && active[0]?.initial) return null;
   const tasks: WorkspaceRecord[] = [];
   const documents: WorkspaceRecord[] = [];
   let loading = false;
-  for (const source of sources) {
-    const { initial, workspaceId, name } = source;
-    if (!readableSource(source, sync[workspaceId])) continue;
+  for (const source of active) {
+    const { initial, workspaceId } = source;
     const snapshot = sourceSnapshot(source, sync[workspaceId]);
     const taskIndex = tasksFromItems(snapshot);
     const fileIndex = filesFromItems(snapshot);
     const scoped = {
+      initial,
       workspaceId,
-      workspaceName: name ?? (initial ? "Personal" : workspaceId),
+      ...(active.length > 1
+        ? { workspaceName: workspaceSourceLabel(source, active) }
+        : {}),
     };
-    const active = taskIndex
+    const assigned = taskIndex
       ? projectActiveTasks(taskIndex.tasks)
       : initial
         ? feed.tasks
@@ -322,11 +356,12 @@ export const workspaceHome = (
       : initial
         ? feed.documents
         : null;
-    tasks.push(...(active ?? []).map((task) => ({ ...task, ...scoped })));
+    tasks.push(...(assigned ?? []).map((task) => ({ ...task, ...scoped })));
     documents.push(...(recent ?? []).map((file) => ({ ...file, ...scoped })));
     loading ||= sync[workspaceId]?.status === "syncing";
   }
   return {
+    includesInitial: active.some(({ initial }) => initial),
     tasks: tasks.sort(recentFirst).slice(0, homeItemLimit),
     documents: documents.sort(recentFirst).slice(0, homeItemLimit),
     loading,
@@ -353,7 +388,8 @@ const listView = Submodel.defineView<
         (!scoped || source === "mail") && model.feed[source] === undefined,
     );
   const feedback = HomeSource.literals.flatMap((source) =>
-    model.feed[source] === null
+    model.feed[source] === null &&
+    (!scoped || scoped.includesInitial || source === "mail")
       ? [
           alert(
             {
@@ -392,11 +428,11 @@ const listView = Submodel.defineView<
                     key: (row) =>
                       `${row.source}/${"workspaceId" in row ? row.workspaceId : "mail"}/${row.id}`,
                     row: (row) => ({
-                      href:
-                        "workspaceId" in row &&
-                        typeof row.workspaceId === "string"
-                          ? workspaceItemPath(row.workspaceId, row.id)
-                          : recordPath(row),
+                      href: recordPath(row),
+                      linkAttributes:
+                        selection && recordPath(row) === recordPath(selection)
+                          ? [h.AriaCurrent("page")]
+                          : [],
                       title: row.title,
                       media: outlineIcon(h, recordIconPaths[row.source]),
                       ...("workspaceName" in row &&

@@ -1,9 +1,21 @@
 import { expect, it } from "@effect/vitest";
-import { collectionHref, collectionReturnFor } from "./collection-location.ts";
+import {
+  collectionHref,
+  collectionReturnFor,
+  searchSelectionFor,
+  searchSelectionHash,
+  taskSelectionHash,
+} from "./collection-location.ts";
 import { workspaceViewPath } from "./saved-views-contract.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
 import { legacyWorkspaceRedirect, userSettingsPath } from "./settings-route.ts";
-import { sameWorkspaceRoute, workspaceRouteFor } from "./workspace-route.ts";
+import {
+  sameSearchList,
+  sameTaskList,
+  sameWorkspaceRoute,
+  searchCollectionFor,
+  workspaceRouteFor,
+} from "./workspace-route.ts";
 
 const item = "522f353b-1de7-4595-8b40-11a8d7f66230";
 const otherItem = "522f353b-1de7-4595-8b40-11a8d7f66231";
@@ -210,24 +222,51 @@ it("redirects legacy Teams list and detail bookmarks to the same Settings select
   }
 });
 
+it("keeps My tasks and All tasks in the task workspace when other sources arrive", () => {
+  const sources = [
+    { workspaceId: item, accessRevision: "a".repeat(32), initial: true },
+    { workspaceId: otherItem, accessRevision: "b".repeat(32), initial: false },
+  ];
+  for (const path of ["/app/tasks", "/app/tasks/all"]) {
+    expect(searchCollectionFor(route(path), null)).toBeNull();
+    expect(searchCollectionFor(route(path), sources)).toBeNull();
+  }
+  expect(searchCollectionFor(route("/app/files"), sources)).toBe("files");
+  expect(searchCollectionFor(route("/app/links"), sources)).toBe("links");
+  expect(searchCollectionFor(route("/app/links"), null, [otherItem])).toBe(
+    "links",
+  );
+  expect(searchCollectionFor(route("/app/files"), null, [otherItem])).toBe(
+    "files",
+  );
+  expect(
+    searchCollectionFor(route("/app/files/images"), null, [otherItem]),
+  ).toBeNull();
+  expect(collectionReturnFor("/app/files/documents")).toBe(
+    "/app/files/documents",
+  );
+});
+
+const location = {
+  filters: {
+    type: "tasks",
+    query: "Shared title",
+    tagIds: [],
+    workspaceIds: [item, otherItem],
+  },
+  view: {
+    layout: "table",
+    grouped: false,
+    sort: "workspace",
+    hiddenColumns: ["date"],
+  },
+  offset: 50,
+} as const;
+
 it("keeps collection filters in the URL and scopes canonical records independently", () => {
-  const location = {
-    filters: {
-      type: "tasks",
-      query: "Shared title",
-      tagIds: [],
-      workspaceIds: [item, otherItem],
-    },
-    view: {
-      layout: "table",
-      grouped: false,
-      sort: "workspace",
-      hiddenColumns: ["date"],
-    },
-    offset: 50,
-  } as const;
   const filtered = collectionHref("/app/tasks?existing=1", location);
   expect(route(filtered)).toMatchObject({ collectionLocation: location });
+  expect(searchCollectionFor(route(filtered), null)).toBe("tasks");
   expect(route("/app/tasks").collectionLocation).toBeNull();
   expect(sameWorkspaceRoute(route(filtered), route("/app/tasks"))).toBe(false);
   expect(collectionReturnFor(filtered)).toBe(filtered);
@@ -246,4 +285,157 @@ it("keeps collection filters in the URL and scopes canonical records independent
     fileId: null,
   });
   expect(routeFor(`/app/workspace-views/invalid/${otherItem}`)).toBeNull();
+});
+
+const selection = { workspaceId: item, id: otherItem };
+const itemHash = searchSelectionHash(selection);
+const mailHash = searchSelectionHash({ mailboxId: "shared", id: received });
+const taskHash = taskSelectionHash(selection);
+
+it("keeps scoped task selections on their native list and distinguishes identical IDs across workspaces", () => {
+  expect(taskHash).toBe(`#task/${item}/${otherItem}`);
+  for (const path of [
+    "/app/tasks",
+    "/app/tasks/all",
+    `/app/tasks/views/${item}`,
+  ]) {
+    const list = route(path);
+    const selected = route(path + taskHash);
+    const other = route(
+      path + taskSelectionHash({ ...selection, workspaceId: otherItem }),
+    );
+    expect(selected).toEqual({ ...list, taskSelection: selection });
+    expect(searchCollectionFor(selected, null)).toBeNull();
+    expect(sameWorkspaceRoute(list, selected)).toBe(false);
+    expect(sameWorkspaceRoute(selected, other)).toBe(false);
+    expect(sameTaskList(list, selected)).toBe(true);
+    expect(sameTaskList(selected, other)).toBe(true);
+    expect(
+      route(collectionHref(path, location) + taskHash).taskSelection,
+    ).toBeNull();
+  }
+  expect(
+    sameTaskList(
+      route("/app/tasks" + taskHash),
+      route("/app/tasks/all" + taskHash),
+    ),
+  ).toBe(false);
+});
+
+it("ignores malformed and misplaced scoped task selections", () => {
+  for (const hash of [
+    `#task/${item}`,
+    `#task/unknown/${otherItem}`,
+    `#task/${item}/unknown`,
+    `#task//${otherItem}`,
+    taskHash + "/",
+    taskHash + "/extra",
+    itemHash,
+    mailHash,
+  ])
+    expect(route("/app/tasks" + hash).taskSelection).toBeNull();
+  for (const path of [
+    "/app",
+    "/app/search",
+    "/app/files",
+    "/app/links",
+    "/app/tasks/complete",
+    `/app/tasks/${item}`,
+    `/app/tasks/views/${item}/${otherItem}`,
+    `/app/tasks/projects/${item}`,
+    `/app/tasks/projects/${item}/${otherItem}`,
+    `/app/workspace-items/${item}/${otherItem}`,
+  ])
+    expect(route(path + taskHash)).toEqual(route(path));
+});
+
+it("keeps the search list and query when selecting scoped items and mail", () => {
+  expect(itemHash).toBe(`#item/${item}/${otherItem}`);
+  expect(mailHash).toBe(`#mail/shared/${received}`);
+  for (const path of [
+    "/app/search",
+    `/app/views/${item}`,
+    `/app/personal-views/${item}`,
+    workspaceViewPath(item, otherItem),
+  ]) {
+    const list = route(path);
+    const selected = route(path + itemHash);
+    const mail = route(path + mailHash);
+    expect(selected.searchSelection).toEqual(selection);
+    expect(mail.searchSelection).toEqual({ mailboxId: "shared", id: received });
+    expect(sameWorkspaceRoute(list, selected)).toBe(false);
+    expect(sameWorkspaceRoute(selected, mail)).toBe(false);
+    expect(sameSearchList(list, selected)).toBe(true);
+    expect(sameSearchList(selected, mail)).toBe(true);
+    const filtered = route(collectionHref(path + itemHash, location));
+    expect(filtered).toMatchObject({
+      collectionLocation: location,
+      searchSelection: selection,
+    });
+    expect(sameSearchList(filtered, selected)).toBe(false);
+  }
+  expect(
+    sameSearchList(route("/app/search"), route(`/app/views/${item}`)),
+  ).toBe(false);
+  expect(
+    sameWorkspaceRoute(
+      route("/app/search" + itemHash),
+      route(`/app/search#item/${otherItem}/${otherItem}`),
+    ),
+  ).toBe(false);
+  expect(
+    sameWorkspaceRoute(
+      route("/app/search" + mailHash),
+      route(`/app/search#mail/personal/${received}`),
+    ),
+  ).toBe(false);
+  expect(searchSelectionFor(`mail/personal/${mailKey}`)).toEqual({
+    mailboxId: "personal",
+    id: mailKey,
+  });
+});
+
+it("ignores malformed search selections and extra segments", () => {
+  for (const fragment of [
+    undefined,
+    `other/${item}/${otherItem}`,
+    `item/unknown/${otherItem}`,
+    `item/${item}/${received}`,
+    `item/${item}/${otherItem}/`,
+    `mail//${received}`,
+    `mail/a%2Fb/${received}`,
+    `mail/shared/${otherItem}`,
+    `mail/shared/${received}/extra`,
+  ])
+    expect(searchSelectionFor(fragment)).toBeNull();
+});
+
+it("allows only item selections in explicit feature collections", () => {
+  for (const path of [
+    "/app/files",
+    "/app/links",
+    "/app/tasks",
+    "/app/tasks/all",
+  ]) {
+    expect(route(path + itemHash).searchSelection).toBeNull();
+    const filtered = collectionHref(path, location);
+    expect(route(filtered + itemHash).searchSelection).toEqual(selection);
+    expect(route(filtered + mailHash).searchSelection).toBeNull();
+  }
+  for (const path of [
+    "/app",
+    "/app/mail",
+    "/app/files/images",
+    `/app/files/${item}`,
+    `/app/tasks/${item}`,
+    `/app/tasks/projects/${item}`,
+    `/app/links/${item}`,
+    `/app/tags/${item}`,
+    `/app/views/${item}/${otherItem}`,
+    `/app/workspace-items/${item}/${otherItem}`,
+  ]) {
+    const filtered = collectionHref(path, location);
+    expect(route(filtered + itemHash).searchSelection).toBeNull();
+    expect(route(filtered + mailHash).searchSelection).toBeNull();
+  }
 });

@@ -51,6 +51,9 @@ import {
   StoredFile,
 } from "./files-contract.ts";
 import {
+  categoryRows,
+  type FileListRow,
+  type FileListSource,
   creationTitleId,
   documentLoadFailed,
   fileActionMenu,
@@ -61,7 +64,6 @@ import {
   fileType,
   isListVisible,
   matchesFileCategory,
-  matchesFileFilter,
   Message,
   Session,
   sessionSignal,
@@ -76,6 +78,7 @@ import {
   type Model,
 } from "./files.ts";
 import { ItemId, type Tag } from "./items-contract.ts";
+import { editorMediaUrl } from "./item-sync-contract.ts";
 import {
   FocusDetail,
   itemDetail,
@@ -83,6 +86,7 @@ import {
 } from "./item-detail.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { savedViewPath } from "./saved-views-contract.ts";
+import { workspaceItemPath } from "./search-contract.ts";
 import { changed, uploading } from "./file-document-edits.ts";
 import { tagCombobox } from "./tag-picker-view.ts";
 import {
@@ -265,10 +269,16 @@ const fileNavigation = (category: FileCategory, h: HtmlBuilder<Message>) =>
     h,
   );
 
-const downloadLink = (file: StoredFile, h: HtmlBuilder<Message>) =>
+const downloadLink = (
+  file: StoredFile,
+  session: Model["session"],
+  h: HtmlBuilder<Message>,
+) =>
   h.a(
     [
-      h.Href(fileContentApi(file.id, "download")),
+      h.Href(
+        editorMediaUrl(fileContentApi(file.id, "download"), session?.source),
+      ),
       h.Download(file.name),
       h.DataAttribute("slot", "button"),
       h.AriaLabel(`Download ${file.name}`),
@@ -525,7 +535,12 @@ const documentEditor = (
             ],
           )
         : editor([
-            h.Key(file.id),
+            h.Key(
+              model.session
+                ? `${fileCacheScope(model.session)}:${file.id}`
+                : file.id,
+            ),
+            editor.ImageSource(model.session?.source ?? null),
             editor.Value(draft.markdown),
             editor.Label("Document body"),
             editor.Placeholder("Write something…"),
@@ -909,16 +924,17 @@ const fileFilters = (
   );
 
 const fileMetadata = (
-  file: StoredFile,
+  file: FileListRow,
   tagMap: ReadonlyMap<string, string>,
   h: HtmlBuilder<Message>,
 ) => {
   const metadata = [
+    ...(file.workspaceName ? [h.span([], [file.workspaceName])] : []),
     ...(file.authored || fileType(file) === "image"
       ? []
       : [h.span([], [fileSize(file.size)])]),
     ...file.tagIds.flatMap((id) => {
-      const name = tagMap.get(id);
+      const name = (file.workspaceTags ?? tagMap).get(id);
       return name ? [h.span([h.Key(id), h.Class("task-tag")], [name])] : [];
     }),
   ];
@@ -928,16 +944,18 @@ const fileMetadata = (
 };
 
 const fileLink = (
-  file: StoredFile,
+  file: FileListRow,
   model: Model,
   h: HtmlBuilder<Message>,
   viewId?: string,
 ) => {
   const { label, paths } = fileTypes[fileType(file)];
   return {
-    href: viewId
-      ? savedViewPath(viewId, file.id)
-      : filePath(file.id, model.category),
+    href: file.workspaceId
+      ? workspaceItemPath(file.workspaceId, file.id)
+      : viewId
+        ? savedViewPath(viewId, file.id)
+        : filePath(file.id, model.category),
     title: file.name,
     media: h.span(
       [
@@ -948,10 +966,12 @@ const fileLink = (
       ],
       [outlineIcon(h, paths)],
     ),
-    attributes: [
-      ...ItemActionMenu.rowLinkAttributes(fileActionsId, file.id, h),
-      ...(model.selectedId === file.id ? [h.AriaCurrent("page")] : []),
-    ],
+    attributes: file.workspaceId
+      ? []
+      : [
+          ...ItemActionMenu.rowLinkAttributes(fileActionsId, file.id, h),
+          ...(model.selectedId === file.id ? [h.AriaCurrent("page")] : []),
+        ],
   };
 };
 
@@ -1008,6 +1028,7 @@ const fileActions = (
 };
 
 type ViewInputs = {
+  listSources: readonly FileListSource[] | null;
   savedViews: () => Html;
   relationFilter: () => Html;
   viewRelated: () => Html;
@@ -1020,12 +1041,15 @@ const optionalColumns = (grouped: boolean) => [
 const fileList = (
   model: Model,
   tags: readonly Tag[],
-  { viewId, viewRelated }: ViewInputs,
+  { viewId, viewRelated, listSources }: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
-  const files = (model.index?.files ?? []).filter((file) =>
-    matchesFileFilter(file, model),
-  );
+  const files = categoryRows(model, listSources);
+  const loading =
+    !model.error &&
+    (listSources
+      ? listSources.some(({ index }) => !index) && !files.length
+      : !model.index);
   const tagMap = new Map(tags.map((tag) => [tag.id, tag.name]));
   const tagHidesCategory =
     model.tagFilter !== null &&
@@ -1035,7 +1059,7 @@ const fileList = (
     );
   const category = fileCategories[model.category];
   const emptyTitle =
-    !model.index || files.length
+    loading || files.length
       ? null
       : model.relatedTo
         ? "No matching related files"
@@ -1043,13 +1067,16 @@ const fileList = (
           ? "No files match this tag"
           : category.empty;
   const { layout, grouped, sort } = model.collectionView;
-  const loading = !model.index && !model.error;
+  const rowAttributes = (file: FileListRow) =>
+    file.workspaceId ? [] : ItemActionMenu.rowAttributes(h);
   const props = {
     rows: files,
-    key: (file: StoredFile) => file.id,
+    key: (file: FileListRow) =>
+      file.workspaceId ? `${file.workspaceId}/${file.id}` : file.id,
     compare: fileOrder[sort === "workspace" ? "default" : sort],
     groupBy: grouped ? fileGroup : undefined,
-    action: (file: StoredFile) => fileActions(file, model, h),
+    action: (file: FileListRow) =>
+      file.workspaceId ? h.empty : fileActions(file, model, h),
     empty: emptyTitle
       ? empty(
           {
@@ -1096,7 +1123,7 @@ const fileList = (
               const { attributes, ...link } = fileLink(file, model, h, viewId);
               return {
                 ...link,
-                attributes: ItemActionMenu.rowAttributes(h),
+                attributes: rowAttributes(file),
                 linkAttributes: attributes,
                 description: fileMetadata(file, tagMap, h),
               };
@@ -1111,7 +1138,7 @@ const fileList = (
             layout,
             label: category.label,
             loading,
-            rowAttributes: () => ItemActionMenu.rowAttributes(h),
+            rowAttributes,
             columns: [
               {
                 key: "name",
@@ -1119,6 +1146,16 @@ const fileList = (
                 cell: (file) =>
                   collectionLink(fileLink(file, model, h, viewId), h),
               },
+              ...(listSources && listSources.length > 1
+                ? [
+                    {
+                      key: "workspace",
+                      label: "Workspace",
+                      cell: (file: FileListRow) =>
+                        h.span([], [file.workspaceName ?? ""]),
+                    },
+                  ]
+                : []),
               ...optionalColumns(grouped)
                 .filter(
                   ({ key }) =>
@@ -1144,7 +1181,9 @@ const fileList = (
       h.OnUnmount(Message.Unmounted()),
     ],
     [
-      viewRelated(),
+      !listSources || listSources.some((source) => source.initial)
+        ? viewRelated()
+        : h.empty,
       visuallyHiddenStatus(emptyTitle, h),
       h.div([h.Class("workspace-results")], [results]),
     ],
@@ -1176,7 +1215,7 @@ const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
   return file
     ? [
         markdownToggle,
-        ...(file.authored ? [] : [downloadLink(file, h)]),
+        ...(file.authored ? [] : [downloadLink(file, model.session, h)]),
         button(
           {
             variant: "ghost",
@@ -1220,23 +1259,27 @@ const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
     h,
   );
 
-export const detailView = Submodel.defineView<Model, Message, ItemDetailInputs>(
-  (model, inputs, h) =>
-    fileDetail(
-      model,
-      sortedTags(model),
-      inputs,
+export const detailView = Submodel.defineView<
+  Model,
+  Message,
+  ItemDetailInputs & { navigation?: () => readonly Html[] }
+>((model, inputs, h) =>
+  fileDetail(
+    model,
+    sortedTags(model),
+    inputs,
+    h,
+    screenHeader(
+      {
+        pane: "detail",
+        navigation: inputs.navigation?.(),
+        endControls: fileDetailActions(model, h),
+        feedback: [fileLoadError(model, h)],
+      },
       h,
-      screenHeader(
-        {
-          pane: "detail",
-          endControls: fileDetailActions(model, h),
-          feedback: [fileLoadError(model, h)],
-        },
-        h,
-      ),
-      deleteFileDialog(model, h),
     ),
+    deleteFileDialog(model, h),
+  ),
 );
 
 export const view = Submodel.defineView(function filesView(
@@ -1245,6 +1288,8 @@ export const view = Submodel.defineView(function filesView(
   h: HtmlBuilder<Message>,
 ) {
   const { screenSwitcher } = inputs;
+  const initialActive =
+    !inputs.listSources || inputs.listSources.some(({ initial }) => initial);
   const tags = sortedTags(model);
   const split = isWorkspaceSplit(model.layout);
   const listVisible = isListVisible(model);
@@ -1304,8 +1349,9 @@ export const view = Submodel.defineView(function filesView(
           ],
           viewControls: listVisible
             ? [
-                fileFilters(model, tags, h),
-                inputs.relationFilter(),
+                ...(initialActive
+                  ? [fileFilters(model, tags, h), inputs.relationFilter()]
+                  : []),
                 CollectionView.control(
                   {
                     id: "file-collection-view",

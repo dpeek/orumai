@@ -1,14 +1,18 @@
 import { vaultPath, workspacePath } from "@orumai/core";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import {
   CollectionLocation,
   collectionLocationFor,
+  SearchSelection,
+  searchSelectionFor,
+  taskSelectionFor,
 } from "./collection-location.ts";
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
 import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
+import type { ItemSource } from "./item-sync-contract.ts";
 import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
 import {
   personalViewsPath,
@@ -23,7 +27,7 @@ import {
   settingsWorkspaceFor,
   settingsUserFor,
 } from "./settings-route.ts";
-import { TaskRoute, taskRouteFor } from "./tasks-contract.ts";
+import { taskListPath, TaskRoute, taskRouteFor } from "./tasks-contract.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Page = Schema.Literals([
@@ -58,6 +62,8 @@ export const WorkspaceRoute = Schema.Struct({
     }),
   ),
   scopedItem: Schema.NullOr(WorkspaceItemRef),
+  searchSelection: Schema.NullOr(SearchSelection),
+  taskSelection: Schema.NullOr(WorkspaceItemRef),
   homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsWorkspaceId: Schema.NullOr(WorkspaceId),
@@ -80,6 +86,8 @@ export const homeRoute: WorkspaceRoute = {
   itemRoute: null,
   savedRoute: null,
   scopedItem: null,
+  searchSelection: null,
+  taskSelection: null,
   homeSelection: null,
   settingsSection: null,
   settingsWorkspaceId: null,
@@ -99,9 +107,34 @@ export const workspaceRouteFor = (
 ): WorkspaceRoute | null => {
   const route = baseRouteFor(pathname, fragment);
   if (!route) return null;
-  if (["search", "tasks", "files", "links"].includes(route.page))
-    return { ...route, collectionLocation: collectionLocationFor(search) };
-  return route;
+  if (!["search", "tasks", "files", "links"].includes(route.page)) return route;
+  const list = { ...route, collectionLocation: collectionLocationFor(search) };
+  if (
+    !fragment ||
+    route.scopedItem ||
+    route.itemRoute ||
+    route.savedRoute?.fileId
+  )
+    return list;
+  // A scoped task stays on its native list. Direct task and project paths
+  // already identify their own detail, and explicit collections use #item.
+  const { taskRoute } = list;
+  if (
+    taskRoute?.id === null &&
+    !list.collectionLocation &&
+    (taskRoute.viewId ||
+      (taskRoute.list &&
+        pathname.replace(/\/$/u, "") === taskListPath(taskRoute.list)))
+  )
+    return { ...list, taskSelection: taskSelectionFor(fragment) };
+  const searchSelection = searchSelectionFor(fragment);
+  if (!searchSelection) return list;
+  if (
+    list.page !== "search" &&
+    ("mailboxId" in searchSelection || !searchCollectionFor(list, null))
+  )
+    return list;
+  return { ...list, searchSelection };
 };
 
 const baseRouteFor = (
@@ -197,3 +230,36 @@ const baseRouteFor = (
 };
 
 export const sameWorkspaceRoute = Schema.toEquivalence(WorkspaceRoute);
+export const sameSearchList = Schema.toEquivalence(
+  WorkspaceRoute.mapFields(Struct.omit(["searchSelection"])),
+);
+export const sameTaskList = Schema.toEquivalence(
+  WorkspaceRoute.mapFields(Struct.omit(["taskSelection"])),
+);
+
+export const searchCollectionFor = (
+  route: WorkspaceRoute,
+  sources: readonly ItemSource[] | null,
+  activeWorkspaceIds: readonly string[] | null = null,
+) => {
+  if (route.savedRoute || route.scopedItem || route.itemRoute) return null;
+  // Workspace project links carry an explicit query. My tasks and All tasks
+  // keep their own filters and detail pane regardless of workspace membership.
+  if (route.page === "tasks")
+    return route.taskRoute?.list && route.collectionLocation ? "tasks" : null;
+  // On reload, wait for the restored scope instead of briefly showing
+  // personal files and links before the workspace inventory arrives.
+  if (
+    !route.collectionLocation &&
+    !(sources === null && activeWorkspaceIds) &&
+    !sources?.some(({ initial }) => !initial)
+  )
+    return null;
+  if (
+    route.page === "files" &&
+    route.fileRoute?.category === "all" &&
+    !route.fileRoute.id
+  )
+    return "files";
+  return route.page === "links" ? "links" : null;
+};

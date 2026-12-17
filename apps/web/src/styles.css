@@ -522,24 +522,61 @@ orumai-vault-reader {
   margin-block: 0.25rem 0;
 }
 
+.search-workspace {
+  --workspace-list-width: clamp(21rem, 33vw, 34rem);
+}
+
+/* Only the result list starts below the wrapping search filters. */
+@media (width > 64rem) {
+  .workspace.search-workspace.workspace-split {
+    grid-template-areas:
+      "header detail-header"
+      "header detail"
+      "items  detail";
+    grid-template-rows: calc(1rem + var(--workspace-header-row)) auto minmax(
+        0,
+        1fr
+      );
+  }
+
+  .search-workspace.workspace-split:has(> .workspace-sidebar) {
+    grid-template-areas:
+      "sidebar-header header detail-header"
+      "filters        header detail"
+      "filters        items  detail";
+  }
+
+  /* Embedded editors include their own header and actions. */
+  .search-editor.workspace-split > .workspace-detail,
+  .home-workspace.workspace-split > .item-detail {
+    grid-row: 1 / -1;
+  }
+}
+
+:is(.search-editor, .item-workspace, .home-workspace) > .item-detail {
+  padding-block-start: 0;
+}
+
+:is(.search-editor, .item-workspace, .home-workspace)
+  .item-detail
+  > .workspace-detail-header {
+  padding-inline: 0;
+}
+
 .search-header > [data-slot="toolbar"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-inline-size: 48rem;
   margin-inline: auto;
-  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .search-header [data-slot="toolbar-start"] {
-  flex: 1 0 min(19rem, 100%);
   gap: 0.75rem;
 }
 
 .search-header [data-slot="toolbar-controls"] {
-  max-inline-size: 100%;
-}
-
-.search-header [data-slot="toolbar-start"] h1 {
-  flex: none;
+  grid-column: 1 / -1;
 }
 
 .search-header [data-slot="toolbar-start"] > input[data-slot="input"] {
@@ -566,6 +603,20 @@ a.workspace-item-label {
 
 .search-workspace .workspace-results {
   container: search-results / inline-size;
+  overflow-anchor: auto;
+}
+
+/* Keep native links in tab order and remember the height of wrapped titles. */
+.search-workspace .workspace-results [data-slot="item"]:not(:focus-within) {
+  content-visibility: auto;
+  /* Reserve the title height before rendering, excluding row padding. */
+  contain-intrinsic-block-size: auto 1.1875rem;
+}
+
+.search-workspace
+  .workspace-results
+  [data-slot="item"]:has([data-slot="item-description"]) {
+  contain-intrinsic-block-size: auto 2.375rem;
 }
 
 .search-workspace [data-column="kind"] {
@@ -866,6 +917,16 @@ nav > ul + .workspace-sidebar-groups {
   flex: none;
 }
 
+.workspace-screen-header [data-slot="toolbar-start"] > .detail-workspace-name {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workspace-screen-header h1 {
   flex: 1 1 auto;
   min-inline-size: 0;
@@ -878,6 +939,7 @@ nav > ul + .workspace-sidebar-groups {
   white-space: nowrap;
 }
 
+.search-header [data-slot="toolbar-start"] h1,
 [data-slot="toolbar-start"]:has([data-navigation-popover-trigger])
   [data-workspace-screen-title] {
   position: absolute;
@@ -907,6 +969,10 @@ nav > ul + .workspace-sidebar-groups {
 }
 
 @media (max-width: 32rem) {
+  .search-header [data-slot="toolbar-start"] {
+    gap: 0.25rem;
+  }
+
   .workspace-screen-header:not([data-calendar-toolbar])
     [data-slot="toolbar"]:has(> [data-slot="toolbar-controls"]) {
     display: grid;
@@ -1495,11 +1561,6 @@ nav > ul + .workspace-sidebar-groups {
     padding-inline-start: 0;
   }
 
-  .search-header > [data-slot="toolbar"] {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .app-nav {
     inset: auto env(safe-area-inset-right, 0px) var(--mobile-nav-bottom)
       env(safe-area-inset-left, 0px);
@@ -1732,7 +1793,8 @@ button {
   block-size: 1rem;
 }
 
-.inbox-list-end {
+.inbox-list-end,
+.search-list-end {
   block-size: 1px;
 }
 
@@ -1754,6 +1816,8 @@ button {
   align-items: flex-start;
 }
 
+.home-list [data-slot="item"]:has([aria-current="page"]),
+.search-workspace .workspace-list [data-slot="item"]:has([aria-current="page"]),
 .inbox-list [data-slot="item"]:has([aria-current="page"]) {
   background: var(--selected);
 }

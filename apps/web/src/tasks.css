@@ -25,6 +25,20 @@
   padding-inline-start: 0;
 }
 
+.task-row-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.125rem;
+}
+
+.task-row-workspace {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .task-table th.task-cell-status {
   inline-size: 9rem;
 }
@@ -135,6 +149,7 @@
     .task-property-status,
     .task-property-priority,
     .task-property-assignee,
+    .task-property-tagIds,
     .task-property-projectId
   )
   .task-property-label {
@@ -346,7 +361,7 @@
   font-size: 0.75rem;
 }
 
-.tasks-workspace .workspace-screen-header {
+:is(.tasks-workspace, .task-detail) .workspace-screen-header {
   position: relative;
 }
 
@@ -357,7 +372,9 @@
 }
 
 @media (pointer: coarse) {
-  .tasks-workspace .workspace-screen-header [aria-label="Delete task"] {
+  :is(.tasks-workspace, .task-detail)
+    .workspace-screen-header
+    [aria-label="Delete task"] {
     min-inline-size: 2.75rem;
     min-block-size: 2.75rem;
   }
