@@ -977,7 +977,7 @@ const toggleActiveWorkspace = (
     availableSources(search.sources, search.workspaceSync),
     id,
   );
-  if (!ids || ids === search.activeWorkspaceIds) return { model };
+  if (ids === search.activeWorkspaceIds) return { model };
   const browsing = showsSearchCollection(model);
   // A direct link remains open even outside the selection. Only close a
   // detail when its row is being removed from the current list.
@@ -993,7 +993,7 @@ const toggleActiveWorkspace = (
       : personalTask || (homeSelection && homeSelection.source !== "mail")
         ? Search.initialWorkspaceId(search)
         : undefined);
-  const close = selectedWorkspace === id && !ids.includes(id);
+  const close = selectedWorkspace === id && !includesWorkspace(ids, id);
   if (close && hasUnsavedEditor(model) && !confirmLeaveEditor())
     return { model };
 
@@ -3595,6 +3595,13 @@ const update = (
       return Update.combine(next, [
         (current) => loadPage(current),
         (current) =>
+          account && current.settingsSection !== "workspaces"
+            ? foldWorkspaceSettings(
+                current,
+                WorkspaceSettings.Message.Refreshed(),
+              )
+            : { model: current },
+        (current) =>
           account
             ? foldPeople(current, People.Message.RequestedSelf())
             : { model: current },
@@ -4927,9 +4934,7 @@ const update = (
       foldConnectedClients(model, message),
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
     GotWorkspaceSettingsMessage: ({ message }) =>
-      message._tag === "Refreshed" && model.settingsSection !== "workspaces"
-        ? { model }
-        : foldWorkspaceSettings(model, message),
+      foldWorkspaceSettings(model, message),
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
@@ -5416,6 +5421,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
             email: model.account.email,
             name: model.people.self?.name ?? "",
             photo: model.people.self?.photo ?? null,
+            invitationLabel: WorkspaceSettings.invitationLabel(
+              model.workspaceSettings,
+            ),
             workspaces: availableSources(
               model.search.sources ?? [],
               model.search.workspaceSync,
@@ -5468,6 +5476,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         ),
                         toHomeMessage,
                         h,
+                        WorkspaceSettings.invitationLabel(
+                          model.workspaceSettings,
+                        ),
                       ),
                     links:
                       browseType === "links"

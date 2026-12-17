@@ -33,6 +33,7 @@ import {
   WorkspaceDetail,
   WorkspaceId,
   workspaceInvitationsApi,
+  workspaceInvitationApi,
   workspaceInviteRecipientUnavailable,
   WorkspaceList,
   workspaceMemberApi,
@@ -45,7 +46,8 @@ const Action = defineMessageUnion({
   Create: { name: Schema.String },
   Invite: { workspaceId: WorkspaceId, email: Schema.String },
   Add: { workspaceId: WorkspaceId, email: Schema.String },
-  Accept: { invitationId: WorkspaceId },
+  CancelInvite: { workspaceId: WorkspaceId, invitationId: WorkspaceId },
+  Accept: { invitationId: WorkspaceId, sharesContent: Schema.Boolean },
   Remove: { workspaceId: WorkspaceId, accountId: Schema.String },
   Leave: { workspaceId: WorkspaceId },
   Transfer: { workspaceId: WorkspaceId, ...TransferWorkspace.fields },
@@ -82,6 +84,13 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
+export function invitationLabel({ data }: Model) {
+  const count = data && "workspaces" in data ? data.invitations.length : 0;
+  return count
+    ? `${count} workspace invitation${count === 1 ? "" : "s"}`
+    : undefined;
+}
+
 export const initial: Model = {
   accountId: null,
   workspaceId: null,
@@ -107,6 +116,7 @@ export const Message = defineMessageUnion({
   Submitted: {},
   SubmittedAdd: {},
   GotNameMessage: { workspaceId: WorkspaceId, message: Name.Message },
+  CanceledInvite: { invitationId: WorkspaceId },
   Accepted: { invitationId: WorkspaceId },
   RequestedRemove: { accountId: Schema.String },
   RequestedLeave: {},
@@ -209,10 +219,14 @@ const save = Command.define("SaveWorkspaceSettings", {
           "POST",
           { email, confirmSharedContent: true },
         ],
-        Accept: ({ invitationId }) => [
+        CancelInvite: ({ workspaceId, invitationId }) => [
+          workspaceInvitationApi(workspaceId, invitationId),
+          "DELETE",
+        ],
+        Accept: ({ invitationId, sharesContent }) => [
           acceptWorkspaceInvitationApi(invitationId),
           "POST",
-          { confirmSharedContent: true },
+          sharesContent ? { confirmSharedContent: true } : {},
         ],
         Remove: ({ workspaceId, accountId }) => [
           workspaceMemberApi(workspaceId, accountId),
@@ -319,6 +333,7 @@ const statusFor = {
   Create: "Workspace created.",
   Invite: "Invitation sent.",
   Add: "Member added.",
+  CancelInvite: "Invitation canceled.",
   Accept: "Invitation accepted.",
   Remove: "Member removed.",
   Leave: "You left the workspace.",
@@ -410,9 +425,8 @@ export const update = (model: Model, message: Message): Result => {
     return { model };
   const detail = model.data && "members" in model.data ? model.data : null;
   return Message.match<Result>(message, {
-    Left: () => ({
-      model: { ...initial, accountId: model.accountId, names: model.names },
-    }),
+    Left: () =>
+      reload({ ...initial, accountId: model.accountId, names: model.names }),
     Requested: ({ workspaceId }) =>
       workspaceId !== model.workspaceId
         ? reload(
@@ -496,13 +510,31 @@ export const update = (model: Model, message: Message): Result => {
     },
     GotNameMessage: ({ workspaceId, message }) =>
       editName(model, workspaceId, message),
-    Accepted: ({ invitationId }) =>
+    CanceledInvite: ({ invitationId }) =>
       model.request ||
-      !model.data ||
-      !("workspaces" in model.data) ||
-      !model.data.invitations.some(({ id }) => id === invitationId)
+      detail?.role !== "owner" ||
+      !detail.invitations.some((row) => row.id === invitationId)
         ? { model }
-        : submit(model, Action.Accept({ invitationId })),
+        : submit(
+            model,
+            Action.CancelInvite({ workspaceId: detail.id, invitationId }),
+          ),
+    Accepted: ({ invitationId }) => {
+      if (model.request || !model.data || !("workspaces" in model.data))
+        return { model };
+      const invitation = model.data.invitations.find(
+        ({ id }) => id === invitationId,
+      );
+      return invitation
+        ? submit(
+            model,
+            Action.Accept({
+              invitationId,
+              sharesContent: invitation.sharesContent === true,
+            }),
+          )
+        : { model };
+    },
     RequestedRemove: ({ accountId }) => {
       if (
         model.request ||
@@ -733,7 +765,8 @@ const form = (
         ? checkbox(
             {
               id: "workspace-content-consent",
-              label: "Give this person access to existing workspace content",
+              label:
+                "Allow this person to view and edit existing and future workspace content",
               checked: model.confirmSharedContent,
               disabled: model.request !== null,
               onToggle: (confirmed) =>
@@ -861,18 +894,20 @@ const workspaceListView = (
           ? h.div(
               [],
               [
-                h.p(
-                  [],
-                  [
-                    "Joining gives you access to existing workspace content and lets you contribute.",
-                  ],
-                ),
                 itemGroup(
-                  data.invitations.map(({ id, name }) =>
+                  data.invitations.map(({ id, name, sharesContent }) =>
                     item(
                       {
                         key: id,
                         title: name,
+                        description: h.span(
+                          [],
+                          [
+                            sharesContent
+                              ? "Joining lets you view and edit existing and future workspace content."
+                              : "This invitation is for membership only. It does not grant access to workspace items.",
+                          ],
+                        ),
                         variant: "outline",
                         action: button(
                           {
@@ -1070,6 +1105,12 @@ const workspaceDetailView = (
           [h.Class("settings-section")],
           [
             h.h2([], ["Add or invite a member"]),
+            h.p(
+              [],
+              [
+                "An invitation requires acceptance in Settings. Adding a member gives them immediate access without asking them to accept.",
+              ],
+            ),
             form(model, h, { canInviteAccounts }),
           ],
         ),
@@ -1118,6 +1159,19 @@ const workspaceDetailView = (
                         key: id,
                         title: email ?? "Email unavailable",
                         variant: "outline",
+                        action: button(
+                          {
+                            variant: "outline",
+                            size: "sm",
+                            disabled: model.request !== null,
+                            ariaLabel: `Cancel invitation to ${email ?? "this account"}`,
+                            children: ["Cancel invitation"],
+                            onClick: Message.CanceledInvite({
+                              invitationId: id,
+                            }),
+                          },
+                          h,
+                        ),
                       },
                       h,
                     ),

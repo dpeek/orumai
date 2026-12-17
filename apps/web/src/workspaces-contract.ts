@@ -27,6 +27,10 @@ export const {
   member: workspaceMemberApi,
   leave: leaveWorkspaceApi,
 } = workspaceMembershipPaths(workspacesApi);
+export const workspaceInvitationApi = (
+  workspaceId: string,
+  invitationId: string,
+) => `${workspaceInvitationsApi(workspaceId)}/${invitationId}` as const;
 export const transferWorkspaceApi = (id: string) =>
   `${workspaceApi(id)}/transfer` as const;
 
@@ -74,7 +78,11 @@ export const WorkspaceList = Schema.Struct({
   initialWorkspace: Schema.NullOr(Workspace),
   workspaces: Schema.Array(Workspace),
   invitations: Schema.Array(
-    Schema.Struct({ id: WorkspaceId, name: Schema.String }),
+    Schema.Struct({
+      id: WorkspaceId,
+      name: Schema.String,
+      sharesContent: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
 });
 export const WorkspaceDetail = Schema.Struct({

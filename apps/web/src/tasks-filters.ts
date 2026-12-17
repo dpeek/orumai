@@ -73,7 +73,7 @@ export const filtersForWorkspace = (
   // inherit somebody else's assignments through that role.
   const owned =
     source?.initial === false
-      ? source.writable === true
+      ? (source.owner ?? source.writable === true)
       : source?.writable !== false;
   if (!owned && local.assignees.includes("owner")) {
     local.assignees = local.assignees.filter((value) => value !== "owner");

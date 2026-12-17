@@ -86,7 +86,7 @@ type PropertyOption = Pick<
 const dropdownOptions = (
   field: DropdownTarget["field"],
   projects: Model["projects"]["projects"],
-  { owner, ownerEmail }: ViewInputs,
+  { owner, ownerEmail, sharedDestination }: ViewInputs,
 ): readonly PropertyOption[] => {
   switch (field) {
     case "status":
@@ -94,24 +94,34 @@ const dropdownOptions = (
     case "priority":
       return priorityOptions;
     case "assignee":
-      return assigneeOptions.map((option) => ({
-        ...option,
-        avatar:
-          option.value === "owner"
-            ? {
-                fallback: profileInitials(owner?.name ?? "", ownerEmail),
-                src: owner?.photo ? selfProfilePhotoPath(owner.photo) : null,
-                className: "task-assignee-avatar",
-              }
-            : {
-                fallback: "",
-                src: null,
-                className:
-                  option.value === "oru"
-                    ? "task-assignee-avatar task-assignee-oru"
-                    : "task-assignee-avatar task-assignee-unassigned",
-              },
-      }));
+      return assigneeOptions.map((option) =>
+        sharedDestination && option.value === "owner"
+          ? {
+              value: option.value,
+              label: "Workspace owner",
+              iconPaths: userCheckIconPaths,
+            }
+          : {
+              ...option,
+              avatar:
+                option.value === "owner"
+                  ? {
+                      fallback: profileInitials(owner?.name ?? "", ownerEmail),
+                      src: owner?.photo
+                        ? selfProfilePhotoPath(owner.photo)
+                        : null,
+                      className: "task-assignee-avatar",
+                    }
+                  : {
+                      fallback: "",
+                      src: null,
+                      className:
+                        option.value === "oru"
+                          ? "task-assignee-avatar task-assignee-oru"
+                          : "task-assignee-avatar task-assignee-unassigned",
+                    },
+            },
+      );
     case "projectId":
       return [
         { value: "", label: "No project" },
@@ -154,7 +164,13 @@ export const taskProperty = (
       : key;
   if (field !== "tagIds" && field !== "dueOn") {
     const value = task[field] ?? "";
-    const choices = dropdownOptions(field, model.projects.projects, inputs);
+    const choices = dropdownOptions(
+      field,
+      model.projects.projects,
+      model.source?.initial === false
+        ? { ...inputs, sharedDestination: true }
+        : inputs,
+    );
     const selected =
       choices.find((choice) => choice.value === value) ?? choices[0]!;
     const label = propertyLabels[field];

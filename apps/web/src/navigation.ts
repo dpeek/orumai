@@ -281,6 +281,7 @@ export type AccountMenuInputs<ParentMessage> = {
   email: string;
   name?: string;
   photo?: string | null;
+  invitationLabel?: string | undefined;
   workspaces: readonly {
     id: string;
     name: string;
@@ -373,7 +374,7 @@ const accountMenu = <ParentMessage>(
             }),
             {
               action: settingsSectionPath("workspaces"),
-              label: "Manage workspaces",
+              label: account.invitationLabel ?? "Manage workspaces",
               href: settingsSectionPath("workspaces"),
               iconPaths: peopleIconPaths,
               separatorBefore: true,

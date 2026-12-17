@@ -30,6 +30,7 @@ import {
   leaveWorkspaceApi,
   workspaceIdHeader,
   workspaceInvitationsApi,
+  workspaceInvitationApi,
   workspaceMemberApi,
   workspaceMembersApi,
 } from "../workspaces-contract.ts";
@@ -398,6 +399,44 @@ it("revokes workspace notifications, downloads and sync without ending other acc
       )
     ).status,
   ).toBe(201);
+  const cancel = (id: string, session: string) =>
+    request(workspaceInvitationApi(workspaceId, id), {
+      method: "DELETE",
+      headers: { cookie: session, origin, "x-effect-auth-csrf": "1" },
+    });
+  const canceled = sqlite
+    .query<{ invitation_id: string }, [string, string]>(
+      "SELECT invitation_id FROM team_memberships WHERE team_id=? AND account_id=?",
+    )
+    .get(workspaceId, member)!.invitation_id;
+  expect([403, 404]).toContain((await cancel(canceled, outsiderCookie)).status);
+  expect((await cancel(canceled, owner)).status).toBe(204);
+  expect(
+    sqlite
+      .query(
+        "SELECT * FROM workspace_item_readers WHERE workspace_id=? AND account_id=?",
+      )
+      .get(workspaceId, member),
+  ).toBeNull();
+  expect(
+    (
+      await call(
+        workspaceInvitationsApi(workspaceId),
+        { email: pilotEmail, confirmSharedContent: true },
+        owner,
+      )
+    ).status,
+  ).toBe(201);
+  expect((await cancel(canceled, owner)).status).toBe(409);
+  expect(
+    (
+      await call(
+        acceptWorkspaceInvitationApi(canceled),
+        { confirmSharedContent: true },
+        cookie,
+      )
+    ).status,
+  ).toBe(404);
   const invitation = sqlite
     .query<{ invitation_id: string }, [string, string]>(
       "SELECT invitation_id FROM team_memberships WHERE team_id = ? AND account_id = ?",
@@ -423,6 +462,7 @@ it("revokes workspace notifications, downloads and sync without ending other acc
     ).status,
   ).toBe(204);
   const [, rejoined] = await list();
+  expect((await cancel(invitation.invitation_id, owner)).status).toBe(409);
   expect(rejoined).toMatchObject({ writable: true, owner: false });
   expect(rejoined!.accessRevision).not.toBe(shared!.accessRevision);
   expect((await read(shared!, first.version)).status).toBe(409);

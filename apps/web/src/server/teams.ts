@@ -16,6 +16,7 @@ import {
   transferWorkspaceApi,
   WorkspaceDetail,
   WorkspaceContentConsent,
+  workspaceInvitationApi,
   WorkspaceId,
   WorkspaceList,
   workspaceInviteRecipientUnavailable,
@@ -121,13 +122,14 @@ const membershipRoutes = (
         .prepare(
           `
         WITH actor AS (${active.sql})
-        SELECT t.id AS id, t.name AS name, 'owner' AS role, NULL AS invitationId
+        SELECT t.id AS id, t.name AS name, 'owner' AS role, NULL AS invitationId, 0 AS sharesContent
         FROM teams t JOIN actor a ON a.id = t.owner_id
         WHERE NOT EXISTS (
           SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = t.id
         )
         UNION ALL
-        SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END
+        SELECT t.id, t.name, 'member', CASE WHEN m.accepted_at IS NULL THEN m.invitation_id END,
+          EXISTS (SELECT 1 FROM workspace_item_readers r WHERE r.workspace_id=t.id AND r.account_id=m.account_id AND r.can_edit=1)
         FROM team_memberships m JOIN teams t ON t.id = m.team_id
         JOIN actor a ON a.id = m.account_id
         WHERE NOT EXISTS (
@@ -142,13 +144,19 @@ const membershipRoutes = (
           name: string;
           role: "owner" | "member";
           invitationId: string | null;
+          sharesContent: number;
         }>(),
     );
     const workspaces: (typeof WorkspaceList.Type.workspaces)[number][] = [];
     const invitations: (typeof WorkspaceList.Type.invitations)[number][] = [];
-    for (const { id, name, role, invitationId } of results) {
+    for (const { id, name, role, invitationId, sharesContent } of results) {
       if (invitationId === null) workspaces.push({ id, name, role });
-      else invitations.push({ id: invitationId, name });
+      else
+        invitations.push({
+          id: invitationId,
+          name,
+          ...(!legacy && sharesContent ? { sharesContent: true } : {}),
+        });
     }
     const options = { headers: privateHeaders };
     return legacy
@@ -425,7 +433,7 @@ const membershipRoutes = (
     // Accepting rotates a retained pending grant. Pin the grant revision so a
     // delayed acceptance cannot restore access after rollback or removal.
     const [accepted] = yield* Effect.tryPromise(() =>
-      db.batch([
+      db.batch<{ ownerId: string }>([
         db
           .prepare(
             `
@@ -436,7 +444,7 @@ const membershipRoutes = (
             SELECT 1 FROM account_initial_workspaces w WHERE w.workspace_id = team_memberships.team_id
           )
           AND (${grant}) IS ?
-        RETURNING invitation_id
+        RETURNING (SELECT owner_id FROM teams WHERE id = team_memberships.team_id) AS ownerId
       `,
           )
           .bind(
@@ -460,9 +468,39 @@ const membershipRoutes = (
           ),
       ]),
     );
-    if (!accepted!.results.length)
+    const ownerId = accepted!.results[0]?.ownerId;
+    if (typeof ownerId !== "string")
       return yield* jsonError(404, "Invitation not found.");
+    notify(ownerId, itemSourcesChanged);
     notify(actor.accountId, itemSourcesChanged);
+    return noContent();
+  });
+
+  const cancelInvitation = Effect.gen(function* () {
+    const { context, allowed } = yield* accessWorkspace("manage");
+    if (!allowed) return yield* ownerRequired();
+    const { invitationId } = yield* HttpRouter.params;
+    if (!Schema.is(WorkspaceId)(invitationId))
+      return yield* jsonError(404, "Invitation not found.");
+    const guard = workspaceAccessGuard(context, "manage");
+    // The delete trigger revokes the pending grant. A stale cancel must
+    // never remove an accepted membership or a replacement invitation.
+    const removed = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `DELETE FROM team_memberships WHERE team_id=?1 AND invitation_id=?2
+       AND accepted_at IS NULL AND ${guard.sql} RETURNING account_id AS accountId`,
+        )
+        .bind(context.workspaceId, invitationId, ...guard.bindings)
+        .first<{ accountId: string }>(),
+    );
+    if (!removed)
+      return yield* jsonError(
+        409,
+        "This invitation is no longer pending. Refresh the workspace.",
+      );
+    notify(removed.accountId, itemSourcesChanged);
+    notify(context.actor.accountId, itemSourcesChanged);
     return noContent();
   });
 
@@ -630,6 +668,11 @@ const membershipRoutes = (
     ...(legacy
       ? []
       : [
+          HttpRouter.add(
+            "DELETE",
+            workspaceInvitationApi(":workspaceId", ":invitationId"),
+            handle(http.protect(cancelInvitation)),
+          ),
           HttpRouter.add(
             "POST",
             transferWorkspaceApi(":workspaceId"),

@@ -28,7 +28,14 @@ it("selects workspaces individually without allowing an empty selection", () => 
   expect(toggleWorkspace(only, sources, team.workspaceId)).toBe(only);
   expect(toggleWorkspace(only, sources, crypto.randomUUID())).toBe(only);
   const both = toggleWorkspace(only, sources, personal.workspaceId);
-  expect(both).toEqual([personal.workspaceId, team.workspaceId]);
+  expect(both).toBeNull();
+  expect(
+    reconcileSelection(both, [
+      personal,
+      team,
+      { ...team, workspaceId: crypto.randomUUID() },
+    ]),
+  ).toBeNull();
   expect(toggleWorkspace(both, sources, team.workspaceId)).toEqual([
     personal.workspaceId,
   ]);
@@ -44,6 +51,8 @@ it("keeps a per-account preference and handles bad or unavailable storage", () =
   saveSelection("first", [team.workspaceId]);
   expect(readSelection("first")).toEqual([team.workspaceId]);
   expect(readSelection("second")).toBeNull();
+  saveSelection("first", null);
+  expect(readSelection("first")).toBeNull();
   saveSelection("first", ["bad id"]);
   expect(readSelection("first")).toBeNull();
   vi.stubGlobal("localStorage", undefined);

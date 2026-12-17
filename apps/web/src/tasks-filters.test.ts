@@ -136,6 +136,12 @@ it("never treats another owner's assignments as mine, preserving other assignees
   expect(filtersForWorkspace(mine, { ...source, writable: true })).toEqual(
     mine,
   );
+  expect(
+    filtersForWorkspace(mine, { ...source, writable: true, owner: false }),
+  ).toBeNull();
+  expect(
+    filtersForWorkspace(mine, { ...source, writable: true, owner: true }),
+  ).toEqual(mine);
   expect(filtersForWorkspace(mine, source)).toBeNull();
   expect(filtersForWorkspace(mine, { ...source, writable: false })).toBeNull();
   expect(

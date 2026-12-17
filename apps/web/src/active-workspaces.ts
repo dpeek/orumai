@@ -25,7 +25,7 @@ export const readSelection = (accountId: string): Selection => {
   return null;
 };
 
-export const saveSelection = (accountId: string, ids: readonly string[]) => {
+export const saveSelection = (accountId: string, ids: Selection) => {
   try {
     localStorage.setItem(preferenceKey(accountId), JSON.stringify(ids));
   } catch {
@@ -78,5 +78,7 @@ export const toggleWorkspace = (
       (workspaceId) =>
         includesWorkspace(ids, workspaceId) !== (workspaceId === id),
     );
-  return next.length ? next : ids;
+  if (!next.length) return ids;
+  // Checking the last workspace clears the filter, so new grants appear too.
+  return next.length === sources.length ? null : next;
 };

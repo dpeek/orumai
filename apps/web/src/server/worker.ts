@@ -153,7 +153,7 @@ import {
 } from "./workspace-events.ts";
 
 const workspaceSelectionPath = new RegExp(
-  `^${workspacesApi}/[^/]+(?:/invitations|/transfer|/leave|/members(?:/[^/]+)?)?$`,
+  `^${workspacesApi}/[^/]+(?:/invitations(?:/[^/]+)?|/transfer|/leave|/members(?:/[^/]+)?)?$`,
 );
 
 // Limit explicit editor scope to routes that validate the matching access

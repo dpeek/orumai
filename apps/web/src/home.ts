@@ -16,6 +16,7 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
+import { settingsSectionPath } from "./settings-route.ts";
 import { includesWorkspace } from "./active-workspaces.ts";
 import { FileIndex } from "./files-contract.ts";
 import {
@@ -489,6 +490,7 @@ export const view = <ParentMessage>(
   scoped: WorkspaceHome | null,
   toParentMessage: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  invitationLabel?: string,
 ) =>
   workspace(
     {
@@ -497,6 +499,14 @@ export const view = <ParentMessage>(
       header: screenHeader(
         {
           title: "Home",
+          endControls: invitationLabel
+            ? [
+                h.a(
+                  [h.Href(settingsSectionPath("workspaces"))],
+                  [invitationLabel],
+                ),
+              ]
+            : [],
           navigation: selection
             ? [
                 h.div(
