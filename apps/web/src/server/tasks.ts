@@ -6,10 +6,14 @@ import {
   workspaceItemReference,
 } from "../item-reference-contract.ts";
 import {
+  ItemRelationEndpoints,
+  PrivateRelationQuery,
   itemDependencyApi,
   itemRelationApi,
   itemRelationsApi,
   itemRelationsChanged,
+  privateMailRelationsApi,
+  privateMailRelationsChanged,
   taskDependenciesChanged,
 } from "../item-relations-contract.ts";
 import {
@@ -109,8 +113,10 @@ import {
   listItemRelations,
   setItemReferenceRelation,
   setItemRelation,
+  setPrivateTaskMailRelation,
   setTaskDependency,
 } from "./item-relations-store.ts";
+import { readPrivateTaskMailRelations } from "./private-mail-relations.ts";
 import { readItemPage, readWorkspaceItemPage } from "./item-sync.ts";
 import { creationAudienceHeader } from "../creation-destination.ts";
 import {
@@ -349,6 +355,54 @@ export const tasksRoutes = (
       ),
     );
   };
+
+  const privateMailRelationRoute = (method: "POST" | "PUT" | "DELETE") =>
+    HttpRouter.add(
+      method,
+      privateMailRelationsApi,
+      handle(
+        http.protect(
+          Effect.gen(function* () {
+            const actor = yield* requireWorkspaceActor;
+            const access = yield* requestedItemAccess;
+            if (!access)
+              return yield* jsonError(404, "Related items unavailable.");
+            if (method === "POST") {
+              const input = yield* readInput(PrivateRelationQuery);
+              if (Option.isNone(input))
+                return yield* jsonError(404, "Related items unavailable.");
+              const related = yield* Effect.tryPromise(() =>
+                readPrivateTaskMailRelations(db, actor, input.value, access),
+              );
+              return yield* related
+                ? json(related)
+                : jsonError(404, "Related items unavailable.");
+            }
+            const input = yield* readInput(ItemRelationEndpoints);
+            if (Option.isNone(input))
+              return yield* jsonError(404, "Related items unavailable.");
+            const changed = yield* Effect.tryPromise(async () =>
+              setPrivateTaskMailRelation(
+                db,
+                actor,
+                input.value,
+                method === "PUT",
+                access,
+              ),
+            );
+            if (changed === null)
+              return yield* jsonError(404, "Related items unavailable.");
+            if (changed)
+              notifyItemChange(actor.accountId, privateMailRelationsChanged);
+            return HttpServerResponse.empty({
+              status: 204,
+              headers: privateHeaders,
+            });
+          }),
+        ),
+        "Related items are unavailable. Try again.",
+      ),
+    );
 
   const writeProject = (method: "POST" | "PUT") =>
     HttpRouter.add(
@@ -708,6 +762,9 @@ export const tasksRoutes = (
     relationRoute("GET"),
     relationRoute("PUT"),
     relationRoute("DELETE"),
+    privateMailRelationRoute("POST"),
+    privateMailRelationRoute("PUT"),
+    privateMailRelationRoute("DELETE"),
     relationRoute("PUT", "dependency"),
     relationRoute("DELETE", "dependency"),
     viewWriteRoute(savedViewsApi),

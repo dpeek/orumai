@@ -5,6 +5,7 @@ import { ItemRelationEndpoints } from "../item-relations-contract.ts";
 import { catalogItemsFormat } from "../item-sync-contract.ts";
 import type { ItemSummary } from "../items-contract.ts";
 import type { Task } from "../tasks-contract.ts";
+import { setPrivateMailRelation } from "./private-mail-relations.ts";
 import {
   accountItemWorkspace,
   claimedIn,
@@ -311,4 +312,23 @@ export const setItemReferenceRelation = async (
     return null;
   const write = kind === "related" ? setItemRelation : setTaskDependency;
   return write(db, source, source.id, target.id, linked, actor, accessRevision);
+};
+
+export const setPrivateTaskMailRelation = (
+  db: D1Database,
+  actor: WorkspaceActor,
+  endpoints: ItemRelationEndpoints,
+  linked: boolean,
+  {
+    workspaceId,
+    accessRevision,
+  }: { workspaceId: string; accessRevision: string },
+) => {
+  const item =
+    endpoints.source.source === "workspace"
+      ? endpoints.source
+      : endpoints.target;
+  return item.source === "workspace" && item.workspaceId === workspaceId
+    ? setPrivateMailRelation(db, actor, endpoints, linked, accessRevision, true)
+    : null;
 };

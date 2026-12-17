@@ -5,7 +5,9 @@ import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import {
   itemRelationApi,
   itemRelationsApi,
+  privateMailRelationsApi,
 } from "../item-relations-contract.ts";
+import { itemCursor, itemsAccessHeader } from "../item-sync-contract.ts";
 import { workspaceItemReference } from "../item-reference-contract.ts";
 import { taskViewDefinition } from "../saved-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
@@ -140,6 +142,195 @@ const fixture = async (sqlite: Database, populated = false) => {
     audit,
   };
 };
+
+it("links and unlinks through either authorized detail without exposing private pairs through ordinary item reads", async () => {
+  using sqlite = new Database(":memory:");
+  const f = await fixture(sqlite);
+  const mail = message(1, 1);
+  await indexMail(f.box, mail);
+  const task = f.task(itemId("low", 1));
+  const secondTask = f.task(itemId("high", 2));
+  const firstSession = f.cookie;
+  const secondSession = f.cookies(await f.signIn(password));
+  expect(secondSession).not.toBe(firstSession);
+  const send = (
+    method: string,
+    value: unknown,
+    cookie = firstSession,
+    cursor = itemCursor(f.source, 0),
+  ) =>
+    f.request(privateMailRelationsApi, {
+      method,
+      headers: {
+        cookie,
+        origin: f.origin,
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+        [itemsAccessHeader]: cursor,
+      },
+      body: JSON.stringify(value),
+    });
+  const selection = { source: "mail", mailboxId: f.box.mailboxId, id: mail.id };
+  const options = await send("POST", { origin: task, query: "thread" });
+  expect(options.status).toBe(200);
+  expect(options.headers.get("cache-control")).toBe("no-store");
+  const {
+    items: [conversation],
+  } = (await options.json()) as { items: { reference: unknown }[] };
+  expect(conversation).toMatchObject({
+    title: mail.subject,
+    kind: "mail-conversation",
+  });
+  const endpoints = { source: task, target: conversation!.reference };
+  const before = await f.receipt();
+  expect((await send("PUT", endpoints)).status).toBe(204);
+  expect((await send("PUT", endpoints, secondSession)).status).toBe(204);
+  expect(f.pairs()).toHaveLength(1);
+  expect(
+    await (await send("POST", { origin: task }, secondSession)).json(),
+  ).toMatchObject({
+    items: [conversation],
+  });
+  const reverse = await send("POST", { origin: selection }, secondSession);
+  expect(reverse.status).toBe(200);
+  const mailDetail = (await reverse.json()) as { origin: unknown };
+  expect(mailDetail).toMatchObject({
+    items: [{ title: `Task ${task.id}`, reference: task }],
+  });
+  expect(
+    await (
+      await f.call(itemRelationsApi(task.id), undefined, secondSession)
+    ).json(),
+  ).toEqual([]);
+  expect(await f.receipt()).toEqual(before);
+
+  // A linked high-ranked task must not occupy one of the picker slots.
+  for (let index = 2; index <= 50; index++) f.task(itemId("low", index));
+  const choices = await send(
+    "POST",
+    { origin: selection, query: "Task" },
+    secondSession,
+  );
+  expect(choices.status).toBe(200);
+  const result = (await choices.json()) as { items: { reference: unknown }[] };
+  expect(result.items).toHaveLength(50);
+  expect(result.items.map(({ reference }) => reference)).toContainEqual(
+    secondTask,
+  );
+  expect(result.items.map(({ reference }) => reference)).not.toContainEqual(
+    task,
+  );
+  const reverseEndpoints = { source: mailDetail.origin, target: secondTask };
+  expect((await send("PUT", reverseEndpoints, secondSession)).status).toBe(204);
+
+  const { accountId, secret } = await invitePilot({
+    ...f,
+    session: firstSession,
+  });
+  screenPilotPasswords();
+  try {
+    expect(
+      (
+        await f.call(redeemInvitationPath, {
+          secret,
+          newPassword: pilotPassword,
+        })
+      ).status,
+    ).toBe(204);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const delegate = f.cookies(await f.signIn(pilotPassword, pilotEmail));
+  const [delegateSource] = (await listItemSources(
+    f.d1,
+    workspaceActorFixture(sqlite, accountId),
+  ))!;
+  sqlite.run("INSERT INTO mailbox_grants VALUES (?, ?, 1, 0, 1)", [
+    accountId,
+    f.box.mailboxId!,
+  ]);
+  expect(
+    await canAccessMailbox(mailDatabase(f.d1, f.box.mailboxId!, accountId)),
+  ).toBe(true);
+  const delegateResponse = await send(
+    "POST",
+    { origin: selection },
+    delegate,
+    itemCursor(delegateSource!, 0),
+  );
+  expect(delegateResponse.status).toBe(404);
+  expect(await delegateResponse.json()).toEqual({
+    error: "Related items unavailable.",
+  });
+  expect((await send("DELETE", endpoints, delegate)).status).toBe(404);
+  expect(
+    (
+      await send("PUT", {
+        source: task,
+        target: { ...(await f.ref(mail.id)), mailboxId: "forged" },
+      })
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await send(
+        "PUT",
+        endpoints,
+        firstSession,
+        itemCursor({ ...f.source, accessRevision: "0".repeat(32) }, 0),
+      )
+    ).status,
+  ).toBe(404);
+  const file = itemId("low", 51);
+  sqlite.run(
+    "INSERT INTO items VALUES ('owner', ?, 'file', 'Private file', 'r', 1, 1)",
+    [file],
+  );
+  expect(
+    (
+      await send("PUT", {
+        source: { ...task, id: file },
+        target: conversation!.reference,
+      })
+    ).status,
+  ).toBe(404);
+
+  // The picker was opened before the owner lost management. Existing links
+  // stay readable while mutations in either direction are denied.
+  sqlite.run(
+    "UPDATE mailbox_grants SET can_manage = 0 WHERE account_id = 'owner' AND mailbox_id = ?",
+    [f.box.mailboxId!],
+  );
+  expect((await send("DELETE", reverseEndpoints, secondSession)).status).toBe(
+    404,
+  );
+  expect(
+    await (await send("POST", { origin: selection }, secondSession)).json(),
+  ).toMatchObject({
+    canWrite: false,
+    items: [{ reference: task }, { reference: secondTask }].sort((a, b) =>
+      a.reference.id.localeCompare(b.reference.id),
+    ),
+  });
+  sqlite.run(
+    "UPDATE mailbox_grants SET can_manage = 1 WHERE account_id = 'owner' AND mailbox_id = ?",
+    [f.box.mailboxId!],
+  );
+  expect((await send("DELETE", reverseEndpoints, secondSession)).status).toBe(
+    204,
+  );
+  expect(
+    (
+      await send(
+        "DELETE",
+        { source: mailDetail.origin, target: task },
+        secondSession,
+      )
+    ).status,
+  ).toBe(204);
+  expect((await send("DELETE", endpoints)).status).toBe(204);
+  expect(f.pairs()).toEqual([]);
+});
 
 it("moves both orders of private links atomically through a multi-thread merge and keeps Trash private", async () => {
   using sqlite = new Database(":memory:");

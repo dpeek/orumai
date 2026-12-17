@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { Dialog } from "@orumai/ui";
 import { vi } from "vitest";
+import { privateMailRelationsApi } from "./item-relations-contract.ts";
 import {
   choices,
   init,
@@ -222,4 +223,75 @@ it("only expires the session for requests from the active detail", () => {
   const expired = Message.SessionExpired({ request: owner.load! });
   expect(update(owner, expired).outMessage).toBe("session-expired");
   expect(update(other, expired).outMessage).toBeUndefined();
+});
+
+it("refetches private links after a lost write response without committing a local link", async () => {
+  const source = {
+    workspaceId: crypto.randomUUID(),
+    accessRevision: "1".repeat(32),
+    initial: true,
+  };
+  const origin = {
+    source: "workspace",
+    workspaceId: source.workspaceId,
+    id,
+  } as const;
+  const reference = {
+    source: "mail",
+    mailboxId: "personal",
+    conversationItemId: crypto.randomUUID(),
+  } as const;
+  const conversation = {
+    id: reference.conversationItemId,
+    kind: "mail-conversation",
+    title: "Planning notes",
+    href: "/app/mail/all",
+    reference,
+    canUnlink: true,
+  } as const;
+  const model = {
+    ...init("owner", id, source, origin),
+    endpoint: origin,
+    canWrite: true,
+    items: [],
+  };
+  const opened = update(
+    model,
+    Message.Add({ kind: "mail-conversation" }),
+  ).model;
+  const found = update(
+    opened,
+    Message.Found({ request: opened.search!, items: [conversation] }),
+  ).model;
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("Connection lost"))
+    .mockResolvedValueOnce(
+      Response.json({ origin, canWrite: true, items: [conversation] }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const pending = update(found, Message.Link({ id: conversation.id }));
+    const saved = await Effect.runPromise(pending.commands![0]!.effect);
+    const failed = update(pending.model, saved);
+    expect(failed.model.dialog.isOpen).toBe(true);
+    expect(failed.model.writeError).toBe(
+      "Could not link this item. Try again.",
+    );
+    expect(failed.model.items).toBeNull();
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      privateMailRelationsApi,
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ source: origin, target: reference }),
+      }),
+    );
+    const loaded = await Effect.runPromise(failed.commands![0]!.effect);
+    const refreshed = update(failed.model, loaded).model;
+    expect(refreshed.items).toEqual([conversation]);
+    expect(choices(refreshed)).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

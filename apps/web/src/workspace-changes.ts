@@ -17,6 +17,7 @@ import {
 import { tagsChanged } from "./items-contract.ts";
 import {
   itemRelationsChanged,
+  privateMailRelationsChanged,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectsChanged } from "./task-projects-contract.ts";
@@ -200,6 +201,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
             changed(tagsChanged);
             changed(itemSourcesChanged);
             changed(chatMembershipsChanged);
+            changed(privateMailRelationsChanged);
           };
           const connect = (mailboxId: string | null, watchMail: boolean) => {
             const watchWorkspace =
@@ -226,6 +228,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   changed(tagsChanged);
                   changed(itemSourcesChanged);
                   changed(chatHistoryInvalidated);
+                  changed(privateMailRelationsChanged);
                 }
               };
               socket.onmessage = ({ data }) => {
@@ -235,6 +238,8 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 )
                   checkMailAccess();
                 else if (watchMail && data === inboxChanged) checkMail();
+                if (data === mailboxAccessChanged || data === inboxChanged)
+                  changed(privateMailRelationsChanged);
                 if (!watchWorkspace) return;
                 if (data === itemSourcesChanged) {
                   refreshItems(accountId);
@@ -259,6 +264,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 if (isOwner && data === tasksChanged) checkDeployment();
                 if (
                   isIndexChange(data) ||
+                  data === privateMailRelationsChanged ||
                   data === chatMembershipsChanged ||
                   data === chatHistoryInvalidated ||
                   isChatChannelChange(data)
@@ -282,8 +288,10 @@ export const changes = (accountId: string, isOwner: boolean) =>
           const resumed = () => {
             if (document.visibilityState !== "hidden") refresh();
           };
+          const offline = () => changed(privateMailRelationsChanged);
           document.addEventListener("visibilitychange", resumed);
           window.addEventListener("online", resumed);
+          window.addEventListener("offline", offline);
           window.addEventListener("focus", resumed);
           const poll = window.setInterval(() => {
             if (document.visibilityState === "visible") {
@@ -304,6 +312,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
           return () => {
             document.removeEventListener("visibilitychange", resumed);
             window.removeEventListener("online", resumed);
+            window.removeEventListener("offline", offline);
             window.removeEventListener("focus", resumed);
             stopped = true;
             checks.abort();

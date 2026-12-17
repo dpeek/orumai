@@ -4,10 +4,16 @@ import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { ItemId, ItemSummary } from "./items-contract.ts";
 import {
+  ItemRelationEndpoints,
   ItemRelations,
+  PrivateRelatedItem,
+  PrivateRelatedItems,
+  PrivateRelationOrigin,
+  privateMailRelationsApi,
   itemRelationApi,
   itemRelationsApi,
 } from "./item-relations-contract.ts";
+import { ItemReference } from "./item-reference-contract.ts";
 import {
   WorkspaceItemDetail,
   workspaceItemApi,
@@ -31,15 +37,27 @@ import {
 
 const item = {
   accountId: Schema.String,
-  id: ItemId,
+  id: Schema.String,
   source: Schema.optionalKey(ItemSource),
+  privateOrigin: Schema.optionalKey(PrivateRelationOrigin),
 };
 const request = { request: Schema.String };
-const Kind = Schema.NullOr(ItemSummary.fields.kind);
-const scope = { kind: Schema.optionalKey(ItemSummary.fields.kind) };
+const RelatedItem = Schema.Union([PrivateRelatedItem, ItemSummary]);
+const RelatedItems = Schema.Array(RelatedItem);
+const RelatedKind = Schema.Union([
+  ItemSummary.fields.kind,
+  Schema.Literal("mail-conversation"),
+]);
+const Kind = Schema.NullOr(RelatedKind);
+const scope = { kind: Schema.optionalKey(RelatedKind) };
+const privateAccess = {
+  endpoint: Schema.optionalKey(ItemReference),
+  canWrite: Schema.optionalKey(Schema.Boolean),
+};
 export const Model = Schema.Struct({
   ...item,
-  items: Schema.NullOr(ItemRelations),
+  ...privateAccess,
+  items: Schema.NullOr(RelatedItems),
   indexed: Schema.Boolean,
   load: Schema.NullOr(Schema.String),
   loadError: Schema.Boolean,
@@ -48,7 +66,7 @@ export const Model = Schema.Struct({
   query: Schema.String,
   search: Schema.NullOr(Schema.String),
   searchError: Schema.Boolean,
-  matches: Schema.NullOr(ItemRelations),
+  matches: Schema.NullOr(RelatedItems),
   write: Schema.NullOr(Schema.String),
   writeError: Schema.NullOr(Schema.String),
 });
@@ -57,15 +75,19 @@ export const init = (
   accountId: string,
   id: string,
   source?: ItemSource,
+  privateOrigin?: PrivateRelationOrigin,
 ): Model => ({
   ...(source ? { source } : {}),
+  ...(privateOrigin ? { privateOrigin } : {}),
   accountId,
   id,
   items: null,
   indexed: false,
   load: null,
   loadError: false,
-  dialog: Dialog.init({ id: `related-dialog-${id}` }),
+  dialog: Dialog.init({
+    id: `related-dialog-${privateOrigin ? "private-" : ""}${id}`,
+  }),
   kind: null,
   query: "",
   search: null,
@@ -80,11 +102,11 @@ export const Message = defineMessageUnion({
   Add: scope,
   GotDialog: { message: Dialog.Message },
   ChangedQuery: { query: Schema.String },
-  Found: { ...request, items: Schema.NullOr(ItemRelations) },
+  Found: { ...request, items: Schema.NullOr(RelatedItems) },
   Link: { id: ItemId },
   Unlink: { id: ItemId, ...scope },
   Saved: { ...request, success: Schema.Boolean },
-  Loaded: { ...request, items: Schema.NullOr(ItemRelations) },
+  Loaded: { ...request, ...privateAccess, items: Schema.NullOr(RelatedItems) },
   Unavailable: request,
   SessionExpired: request,
 });
@@ -96,24 +118,84 @@ export const queryDependencies = {
   query: Schema.String,
   sourceId: Schema.String,
   source: Schema.optionalKey(ItemSource),
+  privateOrigin: Schema.optionalKey(PrivateRelationOrigin),
   kind: Kind,
   excludeIds: Schema.Array(ItemId),
   index: Schema.NullOr(ItemIndex),
+};
+
+const privateRequest = (
+  accountId: string,
+  source: ItemSource,
+  method: "POST" | "PUT" | "DELETE",
+  body: unknown,
+  signal: AbortSignal,
+) =>
+  fetch(privateMailRelationsApi, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    method,
+    cache: "no-store",
+    headers: {
+      "content-type": "application/json",
+      "x-effect-auth-csrf": "1",
+      [itemsAccountHeader]: accountId,
+      [itemsAccessHeader]: itemCursor(source, 0),
+    },
+    body: JSON.stringify(body),
+  });
+
+const readPrivate = async (
+  accountId: string,
+  source: ItemSource,
+  body: unknown,
+  signal: AbortSignal,
+) => {
+  const scope = replicaScope(accountId, source);
+  if (scopeRevoked(scope)) return null;
+  const response = await privateRequest(
+    accountId,
+    source,
+    "POST",
+    body,
+    signal,
+  );
+  if (response.status === 401 || response.status === 403)
+    throw new ItemQuerySessionExpired();
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Related items unavailable");
+  const payload: unknown = await response.json();
+  return scopeRevoked(scope)
+    ? null
+    : Schema.decodeUnknownSync(PrivateRelatedItems)(payload);
 };
 
 // Changing the input or closing the picker interrupts the previous query.
 export const searchItems = ({
   search,
   source,
+  privateOrigin,
   ...args
 }: Schema.Struct.Type<typeof queryDependencies>) =>
   search === null
     ? Stream.empty
     : Stream.fromEffect(
         Effect.tryPromise(async (signal) => {
+          if (privateOrigin && source) {
+            const result = await readPrivate(
+              args.accountId,
+              source,
+              { origin: privateOrigin, query: args.query },
+              signal,
+            );
+            return Message.Found({
+              request: search,
+              items: result?.items ?? [],
+            });
+          }
           const scope = source && replicaScope(args.accountId, source);
           const items = await queryItems({
             ...args,
+            kind: args.kind === "mail-conversation" ? null : args.kind,
             ...(source
               ? {
                   access: source,
@@ -142,6 +224,7 @@ export const searchItems = ({
       );
 
 export const choices = (model: Model) => {
+  if (model.privateOrigin && (!model.items || !model.canWrite)) return [];
   const excluded = new Set(model.items?.map(({ id }) => id));
   excluded.add(model.id);
   return (
@@ -155,8 +238,24 @@ export const choices = (model: Model) => {
 const Load = Command.define("LoadRelatedItems", {
   args: { ...item, ...request },
   messages: [Message.Loaded, Message.Unavailable, Message.SessionExpired],
-  execute: ({ id, accountId, request, source }) =>
+  execute: ({ id, accountId, request, source, privateOrigin }) =>
     Effect.tryPromise(async (signal) => {
+      if (privateOrigin && source) {
+        const result = await readPrivate(
+          accountId,
+          source,
+          { origin: privateOrigin },
+          signal,
+        );
+        return result
+          ? Message.Loaded({
+              request,
+              items: result.items,
+              endpoint: result.origin,
+              canWrite: result.canWrite,
+            })
+          : Message.Unavailable({ request });
+      }
       const scope = source && replicaScope(accountId, source);
       const response = await fetch(
         source
@@ -197,7 +296,13 @@ const Load = Command.define("LoadRelatedItems", {
           : Schema.decodeUnknownSync(ItemRelations)(payload),
       });
     }).pipe(
-      Effect.orElseSucceed(() => Message.Loaded({ request, items: null })),
+      Effect.catch((error) =>
+        Effect.succeed(
+          error.cause instanceof ItemQuerySessionExpired
+            ? Message.SessionExpired({ request })
+            : Message.Loaded({ request, items: null }),
+        ),
+      ),
     ),
 });
 
@@ -213,27 +318,45 @@ const Save = Command.define("SaveItemRelation", {
     target: ItemId,
     linked: Schema.Boolean,
     kind: Kind,
+    endpoints: Schema.optionalKey(ItemRelationEndpoints),
   },
   messages: [Message.Saved, Message.SessionExpired],
-  execute: ({ id, accountId, source, target, linked, request, kind }) =>
+  execute: ({
+    id,
+    accountId,
+    source,
+    target,
+    linked,
+    request,
+    kind,
+    endpoints,
+  }) =>
     Effect.tryPromise(async (signal) => {
       const path = source
         ? workspaceRelationApi(source.workspaceId, id, "related", target)
         : itemRelationApi(id, target);
-      const response = await fetch(path, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        method: linked ? "PUT" : "DELETE",
-        headers: {
-          [itemsAccountHeader]: accountId,
-          ...(source ? { [itemsAccessHeader]: itemCursor(source, 0) } : {}),
-          "x-effect-auth-csrf": "1",
-        },
-      });
+      const method = linked ? "PUT" : "DELETE";
+      const response =
+        endpoints && source
+          ? await privateRequest(accountId, source, method, endpoints, signal)
+          : await fetch(path, {
+              signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+              method,
+              headers: {
+                [itemsAccountHeader]: accountId,
+                ...(source
+                  ? { [itemsAccessHeader]: itemCursor(source, 0) }
+                  : {}),
+                "x-effect-auth-csrf": "1",
+              },
+            });
       if (response.status === 401 || response.status === 403)
         return Message.SessionExpired({ request });
-      if (source && response.status === 404)
-        recheckItemAccess(accountId, source.workspaceId);
-      refreshItems(accountId);
+      if (!endpoints) {
+        if (source && response.status === 404)
+          recheckItemAccess(accountId, source.workspaceId);
+        refreshItems(accountId);
+      }
       if (
         response.ok &&
         !linked &&
@@ -294,7 +417,8 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
       indexed: false,
       load,
       loadError: false,
-      // Retain results during live refreshes so the picker stays in place.
+      // Private rows only come from the current online read.
+      ...(model.privateOrigin ? { items: null, matches: null } : {}),
       ...(model.dialog.isOpen
         ? { search: crypto.randomUUID() }
         : { search: null, matches: null }),
@@ -305,6 +429,7 @@ const refresh = (model: Model): Update.Return<Model, Message> => {
         accountId: model.accountId,
         request: load,
         ...(model.source ? { source: model.source } : {}),
+        ...(model.privateOrigin ? { privateOrigin: model.privateOrigin } : {}),
       }),
     ],
   };
@@ -316,15 +441,21 @@ const save = (
   linked: boolean,
   kind: Model["kind"] = null,
 ): Result => {
-  if (model.write || !model.items) return { model };
-  if (
-    linked
-      ? !model.dialog.isOpen || !choices(model).some((row) => row.id === target)
-      : !model.items.some(
-          (row) => row.id === target && (!kind || row.kind === kind),
-        )
-  )
+  if (model.write || !model.items || (linked && !model.dialog.isOpen))
     return { model };
+  const row = (linked ? choices(model) : model.items).find(
+    (row) => row.id === target && (!kind || row.kind === kind),
+  );
+  if (!row) return { model };
+  const endpoints =
+    model.privateOrigin &&
+    model.canWrite &&
+    model.endpoint &&
+    "reference" in row &&
+    (linked || row.canUnlink)
+      ? { source: model.endpoint, target: row.reference }
+      : undefined;
+  if (model.privateOrigin && !endpoints) return { model };
   const write = crypto.randomUUID();
   return {
     model: { ...model, write, writeError: null, load: null },
@@ -334,6 +465,7 @@ const save = (
         accountId: model.accountId,
         ...(model.source ? { source: model.source } : {}),
         target,
+        ...(endpoints ? { endpoints } : {}),
         linked,
         kind,
         request: write,
@@ -347,7 +479,10 @@ export const update = (model: Model, message: Message): Result =>
     Refresh: () =>
       model.write ? { model: { ...model, indexed: false } } : refresh(model),
     Add: ({ kind }) =>
-      !model.items || model.write || model.dialog.isOpen
+      !model.items ||
+      model.write ||
+      model.dialog.isOpen ||
+      (model.privateOrigin && !model.canWrite)
         ? { model }
         : foldDialog(
             {
@@ -394,7 +529,7 @@ export const update = (model: Model, message: Message): Result =>
         (current) => (current.indexed ? { model: current } : refresh(current)),
       ]);
     },
-    Loaded: ({ request, items }) =>
+    Loaded: ({ request, items, endpoint, canWrite }) =>
       request !== model.load
         ? { model }
         : {
@@ -402,15 +537,21 @@ export const update = (model: Model, message: Message): Result =>
               ...model,
               load: null,
               loadError: items === null,
-              items: items ?? model.items,
+              items: model.privateOrigin ? items : (items ?? model.items),
+              ...(endpoint ? { endpoint, canWrite } : {}),
             },
           },
     Unavailable: ({ request }) =>
       request === model.load
         ? {
             model: {
-              ...init(model.accountId, model.id, model.source),
-              loadError: true,
+              ...init(
+                model.accountId,
+                model.id,
+                model.source,
+                model.privateOrigin,
+              ),
+              loadError: !model.privateOrigin,
             },
           }
         : { model },

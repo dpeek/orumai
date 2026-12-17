@@ -5,6 +5,8 @@ import {
   creationProblems,
 } from "./creation-destination.ts";
 import * as MailSettings from "./mail-settings.ts";
+import { defaultMailboxId } from "./mail-settings-contract.ts";
+import { workspaceItemReference } from "./item-reference-contract.ts";
 import {
   mailboxFromSearch,
   selectedMailbox,
@@ -167,6 +169,8 @@ import { itemLabels, type ItemDetailInputs } from "./item-detail.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   itemRelationsChanged,
+  privateMailRelationsChanged,
+  type PrivateRelationOrigin,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import {
@@ -337,6 +341,7 @@ const Model = Schema.Struct({
   activeView: Schema.NullOr(SavedView),
   itemSyncFailed: Schema.Boolean,
   related: Schema.NullOr(Related.Model),
+  privateRelated: Schema.NullOr(Related.Model),
   dependencies: Schema.NullOr(Dependencies.Model),
   people: People.Model,
   calendar: Calendar.Model,
@@ -439,6 +444,7 @@ const Message = defineMessageUnion({
     ]),
   },
   GotRelatedMessage: { message: Related.Message },
+  GotPrivateRelatedMessage: { message: Related.Message },
   GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
@@ -1201,6 +1207,17 @@ const foldRelated = Update.foldChild({
   toParentMessage: toRelatedMessage,
   foldOutMessage: () => (model) => expireReplicaSession(model),
 });
+const toPrivateRelatedMessage = (message: Related.Message) =>
+  Message.GotPrivateRelatedMessage({ message });
+const foldPrivateRelated = Update.foldChild({
+  update: Related.update,
+  read: (model: Model) => Option.fromNullishOr(model.privateRelated),
+  write: (model, privateRelated) => ({ ...model, privateRelated }),
+  toParentMessage: toPrivateRelatedMessage,
+  foldOutMessage: () => (model) => expireReplicaSession(model),
+});
+const refreshPrivateRelated = (model: Model) =>
+  foldPrivateRelated(model, Related.Message.Refresh());
 const toDependenciesMessage = (message: Dependencies.Message) =>
   Message.GotDependenciesMessage({ message });
 const foldDependencies = Update.foldChild({
@@ -2044,6 +2061,21 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     dependenciesToStream: (args) =>
       Related.searchItems(args).pipe(Stream.map(toRelatedMessage)),
   }),
+  privateItemPicker: entry(Related.queryDependencies, {
+    modelToDependencies: ({ privateRelated: active }) => ({
+      accountId: active?.accountId ?? "",
+      search: active?.search ?? null,
+      query: active?.query ?? "",
+      sourceId: active?.id ?? "",
+      kind: active?.kind ?? null,
+      ...(active?.source ? { source: active.source } : {}),
+      ...(active?.privateOrigin ? { privateOrigin: active.privateOrigin } : {}),
+      excludeIds: [],
+      index: null,
+    }),
+    dependenciesToStream: (args) =>
+      Related.searchItems(args).pipe(Stream.map(toPrivateRelatedMessage)),
+  }),
   browserSession: entry(
     {},
     {
@@ -2289,6 +2321,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     }),
                   );
                 switch (change) {
+                  case privateMailRelationsChanged:
+                    return toPrivateRelatedMessage(Related.Message.Refresh());
                   case itemSourcesChanged:
                     return toWorkspaceSettingsMessage(
                       WorkspaceSettings.Message.Refreshed(),
@@ -3045,6 +3079,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     activeView: null,
     itemSyncFailed: false,
     related: null,
+    privateRelated: null,
     dependencies: null,
     people: People.initial,
     calendar: Calendar.initial(),
@@ -3487,6 +3522,7 @@ const update = (
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
         related: null,
+        privateRelated: null,
         dependencies: null,
         itemSyncFailed: false,
         search: {
@@ -4115,6 +4151,10 @@ const update = (
           current.related && !current.related.load && current.itemSyncFailed
             ? foldRelated(current, Related.Message.Refresh())
             : { model: current },
+        (current) =>
+          source === "tasks"
+            ? refreshPrivateRelated(current)
+            : { model: current },
       ]);
     },
     GotRelationFilterMessage: ({ message }) =>
@@ -4374,6 +4414,8 @@ const update = (
       ]);
     },
     GotRelatedMessage: ({ message }) => foldRelated(model, message),
+    GotPrivateRelatedMessage: ({ message }) =>
+      foldPrivateRelated(model, message),
     GotDependenciesMessage: ({ message }) =>
       message._tag === "CreatedPrerequisite"
         ? startCreation(model, "task", {
@@ -5537,6 +5579,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                           screenSwitcher,
                           mailboxes: model.sharedMailboxes,
                           mailboxesError: "",
+                          related: () =>
+                            privateRelatedSlot(model, model.inbox.selected, h),
                         },
                         toParentMessage: toInboxMessage,
                       }),
@@ -5979,10 +6023,31 @@ const relatedSlot =
           slotId: "related-items",
           view: relatedItemsView,
           model: model.related,
-          viewInputs: { collections, href },
+          viewInputs: {
+            collections,
+            href,
+            additional: () => privateRelatedSlot(model, id, h),
+          },
           toParentMessage: toRelatedMessage,
         })
       : h.empty;
+
+const privateRelatedSlot = (
+  model: Model,
+  id: string | null,
+  h: HtmlBuilder<Message>,
+) =>
+  model.privateRelated?.id === id &&
+  model.privateRelated.endpoint &&
+  (model.privateRelated.canWrite || model.privateRelated.items?.length)
+    ? h.submodel({
+        slotId: "private-related-items",
+        view: relatedItemsView,
+        model: model.privateRelated,
+        viewInputs: { collections: undefined },
+        toParentMessage: toPrivateRelatedMessage,
+      })
+    : undefined;
 
 const noEdges = [] as const;
 const dependencySlot =
@@ -6358,6 +6423,49 @@ const selectRelated: Update.Step<Model, Message> = (model) => {
     : { model: next };
 };
 
+const selectPrivateRelated: Update.Step<Model, Message> = (model) => {
+  const source = model.search.sources?.find(({ initial }) => initial);
+  const anchor =
+    model.page === "mail" && model.inbox.folder !== "trash"
+      ? model.inbox.thread?.messages.find(
+          ({ id }) => id === model.inbox.selected,
+        )
+      : undefined;
+  const taskId = model.embeddedDetail
+    ? model.embeddedDetail.kind === "task" &&
+      model.embeddedDetail.source?.initial
+      ? model.embeddedDetail.id
+      : null
+    : model.taskRoute?.id;
+  const id = anchor?.id ?? taskId;
+  if (!model.account || !source || !id)
+    return {
+      model: model.privateRelated ? { ...model, privateRelated: null } : model,
+    };
+  const origin: PrivateRelationOrigin = anchor
+    ? {
+        source: "mail",
+        id,
+        mailboxId: anchor.mailboxId ?? selectedMailbox() ?? defaultMailboxId,
+      }
+    : workspaceItemReference({ workspaceId: source.workspaceId, id });
+  const current = model.privateRelated;
+  if (
+    current?.id === id &&
+    current.accountId === model.account.id &&
+    sameItemSource(current.source, source) &&
+    current.privateOrigin?.source === origin.source &&
+    (origin.source !== "mail" ||
+      (current.privateOrigin.source === "mail" &&
+        current.privateOrigin.mailboxId === origin.mailboxId))
+  )
+    return { model };
+  return refreshPrivateRelated({
+    ...model,
+    privateRelated: Related.init(model.account.id, id, source, origin),
+  });
+};
+
 const selectDependencies: Update.Step<Model, Message> = (model) => {
   const source = sharedSource(model);
   const id =
@@ -6483,6 +6591,7 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectProjects(model, message),
     selectContactDirectory(model),
     selectRelated,
+    selectPrivateRelated,
     selectDependencies,
     selectMembers,
   ]);

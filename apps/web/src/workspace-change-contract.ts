@@ -8,6 +8,7 @@ import type { inboxChanged } from "./inbox-contract.ts";
 import { tagsChanged } from "./items-contract.ts";
 import {
   type itemRelationsChanged,
+  type privateMailRelationsChanged,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectChatQueued } from "./project-chat-contract.ts";
@@ -47,6 +48,7 @@ export type ItemChange =
   | typeof projectsChanged
   | typeof viewsChanged
   | typeof itemRelationsChanged
+  | typeof privateMailRelationsChanged
   | typeof taskDependenciesChanged
   | typeof filesChanged
   | typeof linksChanged
