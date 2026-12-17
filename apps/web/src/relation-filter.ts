@@ -7,7 +7,9 @@ import { queryItemIndex } from "./item-query.ts";
 import { TaskRelation, taskRelations } from "./item-relationships.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
-import { searchLimit } from "./search-contract.ts";
+import { searchLimit, type SearchWorkspace } from "./search-contract.ts";
+import { workspaceSourceLabel } from "./workspace.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Model = Schema.Struct({
   dialog: Dialog.Model,
@@ -28,12 +30,17 @@ export const Message = defineMessageUnion({
   Focused: {},
   GotDialog: { message: Dialog.Message },
   ChangedQuery: { ...relation, query: Schema.String },
-  Picked: { ...relation, id: Schema.String },
+  Picked: {
+    ...relation,
+    id: Schema.String,
+    workspaceId: Schema.optionalKey(WorkspaceId),
+  },
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   Selected: {
     id: Schema.NullOr(ItemId),
+    workspaceId: Schema.optionalKey(WorkspaceId),
     relationType: Schema.optionalKey(TaskRelation),
   },
 });
@@ -49,7 +56,7 @@ const FocusTrigger = Command.define("FocusRelationFilter", {
 });
 
 // Read the current snapshot at render time. A saved filter retains just
-// the ID, even if the item is renamed or is no longer available.
+// the item's identity, even if it is renamed or is no longer available.
 export const selectedTitle = (
   index: ItemIndex | null,
   failed: boolean,
@@ -76,6 +83,39 @@ export const choices = (
         limit: searchLimit,
       })
     : [];
+
+export type RelationWorkspace = SearchWorkspace & { index: ItemIndex | null };
+
+export const workspaceChoices = (
+  workspaces: readonly RelationWorkspace[],
+  query: string,
+  relation: TaskRelation | null,
+) => {
+  const matches = workspaces
+    .map((workspace) => ({
+      workspace,
+      rows: choices(workspace.index, query, relation),
+    }))
+    .filter(({ rows }) => rows.length);
+  const groups =
+    matches.length > 1
+      ? matches.map(({ workspace }) => ({
+          id: workspace.id,
+          label: workspaceSourceLabel(workspace, workspaces),
+        }))
+      : [];
+  const items = matches.flatMap(({ workspace, rows }) =>
+    rows.map(({ id, title, kind }) => ({
+      id,
+      title,
+      kind,
+      value: workspace.initial ? id : `${workspace.id}/${id}`,
+      ...(!workspace.initial && { workspaceId: workspace.id }),
+      ...(groups.length > 0 && { group: workspace.id }),
+    })),
+  );
+  return { groups, items };
+};
 
 export const toDialog = (message: typeof Dialog.Message.Type) =>
   Message.GotDialog({ message });
@@ -114,7 +154,7 @@ export const update = (model: Model, message: Message): Result =>
       query === model.query
         ? { model }
         : { model: { ...model, query } },
-    Picked: ({ id, relationType }) =>
+    Picked: ({ id, relationType, workspaceId }) =>
       !model.dialog.isOpen ||
       model.relationType !== relationType ||
       !Schema.is(ItemId)(id)
@@ -123,6 +163,7 @@ export const update = (model: Model, message: Message): Result =>
             ...foldDialog(model, Dialog.Message.RequestedClose()),
             outMessage: OutMessage.Selected({
               id,
+              ...(workspaceId && { workspaceId }),
               ...(relationType && { relationType }),
             }),
           },

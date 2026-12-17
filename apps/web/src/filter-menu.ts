@@ -4,6 +4,7 @@ import type { HtmlBuilder } from "foldkit/html";
 type FilterItem<Message> = {
   id: string;
   label: string;
+  group?: string;
   checked?: boolean;
   keywords?: readonly string[];
   message: Message;
@@ -13,6 +14,7 @@ export type FilterCategory<Message> = {
   id: string;
   label: string;
   items: readonly FilterItem<Message>[];
+  groups?: readonly { id: string; label: string }[];
   radio?: boolean;
   searchLabel?: string;
   searchFilter?: "contains" | null;
@@ -55,9 +57,9 @@ export const filterMenu = <Message>(
               : undefined,
             groups: category.radio
               ? [{ id: "choices", radio: true }]
-              : undefined,
+              : category.groups,
             items: category.items.map(
-              ({ id, label, checked, keywords, message }) => {
+              ({ id, label, checked, keywords, message, group }) => {
                 const action = `${category.id}/${id}`;
                 messages.set(action, message);
                 return {
@@ -71,7 +73,7 @@ export const filterMenu = <Message>(
                       : category.radio
                         ? ("radio" as const)
                         : ("checkbox" as const),
-                  group: category.radio ? "choices" : undefined,
+                  group: category.radio ? "choices" : group,
                   closeOnClick: false,
                 };
               },

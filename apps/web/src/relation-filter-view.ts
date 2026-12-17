@@ -17,13 +17,14 @@ import {
 } from "./item-relationships.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import {
-  choices,
   Message,
   type Model,
+  type RelationWorkspace,
   selectedTitle,
   targetKind,
   toDialog,
   triggerId,
+  workspaceChoices,
 } from "./relation-filter.ts";
 import { searchQueryLimit } from "./search-contract.ts";
 
@@ -42,21 +43,32 @@ export const control = <ParentMessage>(
   {
     model,
     index,
+    workspaces = [{ id: "", name: "", initial: true, index }],
     failed,
     selected,
+    selectedWorkspaceId,
     taskRelation,
     toParentMessage,
   }: {
     model: Model;
     index: ItemIndex | null;
+    workspaces?: readonly RelationWorkspace[];
     failed: boolean;
     selected: string | null;
+    selectedWorkspaceId?: string | undefined;
     taskRelation?: TaskRelation | null;
     toParentMessage: (message: Message) => ParentMessage;
   },
   h: HtmlBuilder<ParentMessage>,
 ): Html => {
-  const title = selected ? selectedTitle(index, failed, selected) : null;
+  const source = workspaces.find((workspace) =>
+    selectedWorkspaceId
+      ? !workspace.initial && workspace.id === selectedWorkspaceId
+      : workspace.initial,
+  );
+  const title = selected
+    ? selectedTitle(source?.index ?? null, !source || failed, selected)
+    : null;
   const applied = relationshipLabel(taskRelation ?? null);
   const label = title === null ? applied : `${applied} ${title}`;
   const clearLabel = `Clear ${applied} filter`;
@@ -116,6 +128,11 @@ export const control = <ParentMessage>(
           padded: false,
           showHeader: false,
           content: () => {
+            const { items, groups } = workspaceChoices(
+              workspaces,
+              query,
+              relationType,
+            );
             const picker = commandMenu(
               {
                 id: `relation-filter-picker-${relationType ?? "related"}`,
@@ -124,27 +141,39 @@ export const control = <ParentMessage>(
                 searchAtTop: taskRelation === undefined,
                 listLabel: relationshipLabel(relationType),
                 maxLength: searchQueryLimit,
-                emptyMessage: !index
-                  ? failed
-                    ? "Items are unavailable. Reconnect to try again."
-                    : "Loading items…"
-                  : query.trim()
-                    ? `No matching ${noun}.`
-                    : `No ${noun} yet.`,
-                items: choices(index, query, relationType).map(
-                  ({ id, kind, title }) => ({
-                    value: id,
-                    label: title,
-                    detail: itemLabels[kind],
-                    iconPaths: itemIcons[kind],
-                  }),
-                ),
+                emptyMessage:
+                  workspaces.length > 0 &&
+                  !workspaces.some(({ index }) => index)
+                    ? failed
+                      ? "Items are unavailable. Reconnect to try again."
+                      : "Loading items…"
+                    : query.trim()
+                      ? `No matching ${noun}.`
+                      : `No ${noun} yet.`,
+                groups,
+                items: items.map(({ value, group, kind, title }) => ({
+                  value,
+                  ...(group && { group }),
+                  label: title,
+                  detail: itemLabels[kind],
+                  iconPaths: itemIcons[kind],
+                })),
                 onQuery: (query) =>
                   toParentMessage(
                     Message.ChangedQuery({ query, relationType }),
                   ),
-                onPick: (id) =>
-                  toParentMessage(Message.Picked({ id, relationType })),
+                onPick: (value) => {
+                  const item = items.find((row) => row.value === value);
+                  return toParentMessage(
+                    Message.Picked({
+                      id: item?.id ?? "",
+                      ...(item?.workspaceId && {
+                        workspaceId: item.workspaceId,
+                      }),
+                      relationType,
+                    }),
+                  );
+                },
               },
               h,
             );

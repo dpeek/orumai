@@ -11,6 +11,7 @@ import {
   selectedTitle,
   toDialog,
   update,
+  workspaceChoices,
 } from "./relation-filter.ts";
 
 vi.mock("@orumai/ui", async () => {
@@ -58,6 +59,49 @@ it("offers recent tasks, files and views and filters by title from the current l
     file.id,
   ]);
   expect(choices({ ...index, items: [view] }, typed.model.query)).toEqual([]);
+});
+
+it("groups matching targets across workspaces and sends the selected item's exact source", () => {
+  const personal = {
+    id: crypto.randomUUID(),
+    name: "My workspace",
+    initial: true,
+    index,
+  };
+  const shared = {
+    id: crypto.randomUUID(),
+    name: "Team",
+    initial: false,
+    index: { ...index, items: [{ ...task, title: "Team launch" }] },
+  };
+  const sources = [personal, shared];
+  const { groups, items } = workspaceChoices(sources, "", "blocks");
+  expect(groups).toEqual([
+    { id: personal.id, label: personal.name },
+    { id: shared.id, label: shared.name },
+  ]);
+  expect(items).toMatchObject([
+    { id: task.id, value: task.id, group: personal.id },
+    {
+      id: task.id,
+      value: `${shared.id}/${task.id}`,
+      workspaceId: shared.id,
+      group: shared.id,
+    },
+  ]);
+  const filtered = workspaceChoices(sources, "team", "blocks");
+  expect(filtered.groups).toEqual([]);
+  expect(filtered.items[0]).not.toHaveProperty("group");
+  const selection = {
+    id: task.id,
+    workspaceId: shared.id,
+    relationType: "blocks",
+  } as const;
+  const model = update(initial, Message.Open({ relationType: "blocks" })).model;
+  expect(update(model, Message.Picked(selection)).outMessage).toEqual({
+    _tag: "Selected",
+    ...selection,
+  });
 });
 
 it("limits the results after selecting the correct target kind for each relationship", () => {

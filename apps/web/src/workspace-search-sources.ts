@@ -1,5 +1,6 @@
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Effect, Schema } from "effect";
+import { includesWorkspace } from "./active-workspaces.ts";
 import { searchWorkspaceIndex } from "./item-query.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
@@ -17,6 +18,7 @@ import {
   searchLimit,
   SearchFilters,
   type SearchResponse,
+  type SearchResult,
   type SearchWorkspace,
   workspaceSearchParams,
 } from "./search-contract.ts";
@@ -51,6 +53,7 @@ export const workspaceQuery = (
   sync: Readonly<Record<string, WorkspaceItemSync>>,
   filters: SearchFilters,
   mailAvailable: boolean,
+  activeWorkspaceIds: readonly string[] | null = null,
 ) => {
   const available = sources.filter((source) =>
     readableSource(source, sync[source.workspaceId]),
@@ -67,6 +70,9 @@ export const workspaceQuery = (
   const fallbacks: (typeof SearchFallback.Type)[] = [];
   for (const source of available) {
     const id = source.workspaceId;
+    // Keep the selection separate from the saved query. Encoding an empty
+    // intersection as workspaceIds: [] would search every workspace.
+    if (!includesWorkspace(activeWorkspaceIds, id)) continue;
     const status = sync[id];
     const workspace = catalog.find((workspace) => workspace.id === id) ?? {
       id,
@@ -119,11 +125,13 @@ export const workspaceQuery = (
 };
 
 export class SearchSessionExpired extends Error {}
+class SearchPageFailed extends Error {}
 
 export const loadSearchFallbacks = (
   accountId: string,
   fallbacks: readonly (typeof SearchFallback.Type)[],
   offset: number,
+  append = false,
 ) =>
   Effect.forEach(
     fallbacks,
@@ -143,7 +151,8 @@ export const loadSearchFallbacks = (
             AbortSignal.timeout(10_000),
           ]);
           const results = [];
-          let pageOffset = 0;
+          // A restored URL needs the whole prefix. Scrolling needs only the new page.
+          let pageOffset = append ? offset : 0;
           let page: typeof SearchResponse.Type;
           do {
             const response = await fetch(
@@ -175,28 +184,30 @@ export const loadSearchFallbacks = (
             pageOffset += searchLimit;
           } while (pageOffset <= offset && page.nextOffset === pageOffset);
 
+          const group = page.groups?.find(
+            (group) => group.workspaceId === workspaceId,
+          );
           return {
             ...page,
             results,
-            groups:
-              page.groups?.filter(
-                (group) => group.workspaceId === workspaceId,
-              ) ?? [],
+            groups: group ? [group] : [{ workspaceId, count: 0 }],
           };
         } finally {
           stop?.();
         }
       }).pipe(
-        Effect.catch((failure) =>
-          failure.cause instanceof SearchSessionExpired
-            ? Effect.fail(failure.cause)
-            : Effect.succeed<typeof SearchResponse.Type>({
-                results: [],
-                mailIncomplete: false,
-                indexIncomplete: true,
-                groups: [],
-              }),
-        ),
+        Effect.catch((failure) => {
+          if (failure.cause instanceof SearchSessionExpired)
+            return Effect.fail(failure.cause);
+          // Do not advance past a missing page in any of the merged sources.
+          if (append) return Effect.fail(new SearchPageFailed());
+          return Effect.succeed<typeof SearchResponse.Type>({
+            results: [],
+            mailIncomplete: false,
+            indexIncomplete: true,
+            groups: [],
+          });
+        }),
       ),
     { concurrency: 4 },
   ).pipe(
@@ -210,6 +221,36 @@ export const loadSearchFallbacks = (
       ),
     })),
   );
+
+export const searchResultKey = (row: SearchResult) =>
+  row.kind === "mail"
+    ? `mail-${row.mailboxId}-${row.id}`
+    : `${row.workspaceId ?? ""}/${row.kind}-${row.id}`;
+
+export const appendWorkspaceResults = (
+  previous: typeof SearchResponse.Type,
+  page: typeof SearchResponse.Type,
+): typeof SearchResponse.Type => {
+  const groups = new Map(
+    previous.groups?.map((group) => [group.workspaceId, group]),
+  );
+  for (const group of page.groups ?? []) groups.set(group.workspaceId, group);
+  // A live update can move a row across the boundary between requests.
+  const rows = new Map(
+    previous.results.map((row) => [searchResultKey(row), row]),
+  );
+  for (const row of page.results) rows.set(searchResultKey(row), row);
+  return {
+    ...page,
+    groups: [...groups.values()],
+    results: [...rows.values()].filter(
+      (row) =>
+        groups.get(row.kind === "mail" ? null : (row.workspaceId ?? ""))?.count,
+    ),
+    mailIncomplete: previous.mailIncomplete || page.mailIncomplete,
+    indexIncomplete: !!(previous.indexIncomplete || page.indexIncomplete),
+  };
+};
 
 export const mergeWorkspaceResults = (
   query: ReturnType<typeof workspaceQuery>,
@@ -237,7 +278,7 @@ export const mergeWorkspaceResults = (
     ),
   ]
     .sort(compareSearchResults(sort))
-    .slice(offset, offset + searchLimit);
+    .slice(0, offset + searchLimit);
   return {
     groups,
     results,

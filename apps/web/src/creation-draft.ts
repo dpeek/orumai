@@ -1,5 +1,8 @@
 import { Schema } from "effect";
+import { includesWorkspace } from "./active-workspaces.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
+import type { SearchFilters } from "./search-contract.ts";
+import { WorkspaceId } from "./workspaces-contract.ts";
 import {
   creationDestinationsApi,
   creationProblems,
@@ -11,7 +14,7 @@ const Kind = Schema.Literals(["task", "document", "link", "upload"]);
 export const Draft = Schema.Struct({
   id: Schema.String,
   kind: Kind,
-  filter: Schema.Array(Schema.String),
+  activeWorkspaceIds: Schema.NullOr(Schema.Array(WorkspaceId)),
   parent: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
@@ -44,15 +47,55 @@ export const loadWorkspaces = async (
   return Schema.decodeUnknownSync(CreationWorkspaces)(await response.json());
 };
 
+const intersect = (
+  active: Draft["activeWorkspaceIds"],
+  ids: readonly string[],
+) => [...new Set(ids)].filter((id) => includesWorkspace(active, id));
+
+// Match Search's OR within each filter and AND between filters. Null is
+// unrestricted, while an empty intersection must never become a private default.
+export const destinations = (
+  filters: SearchFilters | null,
+  activeWorkspaceIds: Draft["activeWorkspaceIds"],
+  initialId?: string,
+): Draft["activeWorkspaceIds"] => {
+  if (!filters || filters.type === "mail") return activeWorkspaceIds;
+  const initial = initialId ? [initialId] : [];
+  const {
+    workspaceIds,
+    workspaceTags = [],
+    tagIds,
+    workspaceProjects,
+    workspaceRelated,
+    relatedTo,
+  } = filters;
+  if (workspaceIds === undefined) return intersect(activeWorkspaceIds, initial);
+  let ids = workspaceIds.length
+    ? intersect(activeWorkspaceIds, workspaceIds)
+    : activeWorkspaceIds;
+  if (tagIds.length || workspaceTags.length)
+    ids = intersect(ids, [
+      ...(tagIds.length ? initial : []),
+      ...workspaceTags.map((tag) => tag.workspaceId),
+    ]);
+  if (workspaceProjects?.length)
+    ids = intersect(
+      ids,
+      workspaceProjects.map((project) => project.workspaceId),
+    );
+  if (workspaceRelated) return intersect(ids, [workspaceRelated.workspaceId]);
+  return relatedTo ? intersect(ids, initial) : ids;
+};
+
 export const opened = (
   kind: Draft["kind"],
-  filter: Draft["filter"],
+  activeWorkspaceIds: Draft["activeWorkspaceIds"],
   projectId: string | null,
   parent: Draft["parent"],
 ): Draft => ({
   id: crypto.randomUUID(),
   kind,
-  filter,
+  activeWorkspaceIds,
   parent,
   projectId,
   projectWorkspace: null,
@@ -91,50 +134,62 @@ export const withoutWorkspace = (draft: Draft, workspaceId: string): Draft => {
     draft.workspaceId === workspaceId ||
     draft.parent?.workspaceId === workspaceId ||
     draft.projectWorkspace === workspaceId ||
-    (draft.filter.length === 1 && draft.filter[0] === workspaceId);
+    (!draft.parent &&
+      !draft.projectId &&
+      draft.activeWorkspaceIds?.length === 1 &&
+      draft.activeWorkspaceIds[0] === workspaceId);
   const workspaces =
     draft.workspaces?.filter(({ id }) => id !== workspaceId) ?? null;
-  return affected
-    ? {
-        ...draft,
-        id: crypto.randomUUID(),
-        workspaces,
-        workspaceId,
-        loading: false,
-        tagIds: [],
-        uploadId: null,
-        error: creationProblems.unavailable,
-      }
-    : { ...draft, workspaces };
+  if (affected)
+    return {
+      ...draft,
+      id: crypto.randomUUID(),
+      workspaces,
+      workspaceId,
+      loading: false,
+      tagIds: [],
+      uploadId: null,
+      error: creationProblems.unavailable,
+    };
+  if (workspaces && !draft.loading && draft.error === creationProblems.choose)
+    return loaded(draft, workspaces);
+  return { ...draft, workspaces };
 };
 
-export const loaded = (
-  draft: Draft,
-  workspaces: Draft["workspaces"],
-): Draft => {
-  if (!workspaces)
+export const loaded = (draft: Draft, available: Draft["workspaces"]): Draft => {
+  if (!available)
     return {
       ...draft,
       loading: false,
       error: "Could not load writable workspaces. Try again.",
     };
-  const initial = workspaces.find(({ initial }) => initial)?.id;
+  const initial = available.find(({ initial }) => initial)?.id;
   const parentId = draft.parent && (draft.parent.workspaceId ?? initial);
   const projectWorkspace = draft.projectId
     ? (draft.projectWorkspace ?? initial)
     : null;
-  if ((draft.parent && !parentId) || (draft.projectId && !projectWorkspace))
+  // Prerequisites and project children always belong with their parent,
+  // including when a direct link was opened outside the active workspaces.
+  const parents = [parentId, projectWorkspace].filter(
+    (id): id is string => !!id,
+  );
+  const ids = parents.length ? parents : draft.activeWorkspaceIds;
+  const workspaces = available.filter(({ id }) => includesWorkspace(ids, id));
+  if (
+    !workspaces.length ||
+    (draft.parent && !parentId) ||
+    (draft.projectId && !projectWorkspace)
+  )
     return {
       ...draft,
-      workspaces,
+      workspaces: [],
       loading: false,
       error: creationProblems.unavailable,
     };
   const result = resolveDestination(workspaces, {
     explicit: draft.workspaceId ?? undefined,
-    parents: [parentId, projectWorkspace].filter((id): id is string => !!id),
-    filter: draft.filter,
-    global: draft.filter.length === 0,
+    parents,
+    filter: workspaces.map(({ id }) => id),
   });
   const workspaceId = "error" in result ? draft.workspaceId : result.id;
   const current = workspaces.find(({ id }) => id === workspaceId);
@@ -173,8 +228,16 @@ export const pickWorkspace = (draft: Draft, workspaceId: string): Draft =>
           : null,
       };
 
+// A direct project link can place this draft outside the active selection.
+// Only its children can use that destination.
+export const projectRequired = (draft: Draft) =>
+  !draft.parent &&
+  !!draft.projectId &&
+  !!draft.projectWorkspace &&
+  !includesWorkspace(draft.activeWorkspaceIds, draft.projectWorkspace);
+
 export const pickProject = (draft: Draft, value: string): Draft => {
-  if (draft.locked) return draft;
+  if (draft.locked || projectRequired(draft)) return draft;
   const [workspaceId, projectId] = value.split("/");
   if (!value)
     return { ...draft, projectId: null, projectWorkspace: null, error: null };
