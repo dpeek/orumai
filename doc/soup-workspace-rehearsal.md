@@ -2,7 +2,7 @@
 
 The read-only audit runs on a consistent SQLite snapshot. Before the Soup migration it projects the move from the account tables and expects `workspace_items` to be empty. After the migration it compares the six workspace-owned tables with the sources and checks that converted workspaces inherited zero rows.
 
-The current Worker reads the workspace item feed and search index. Initial workspace writes still enter through the account tables so previous Workers, detail tables, and existing foreign keys can use the same path. The compatibility triggers resolve the destination through `account_initial_workspaces` and copy each row or change key within the write transaction. The published version is copied unchanged. Workspaces outside the mapping have their own item, tag, relationship, and change keys. Their collections are still disabled in the public app.
+The current Worker reads the workspace item feed and search index. Initial workspace writes still enter through the account tables so previous Workers, detail tables, and existing foreign keys can use the same path. The compatibility triggers resolve the destination through `account_initial_workspaces` and copy each row or change key within the write transaction. The published version is copied unchanged. Workspaces outside the mapping have their own item, tag, relationship, and change keys. Their collections are available to owners and to accepted members with item access.
 
 ## Inventory and boundaries
 
@@ -64,7 +64,7 @@ Use the offline restore for parity checks. The development snapshot importer int
 
 ## Rollout and rollback
 
-Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients must acknowledge the warning when accepting an invitation that includes item access. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay. Initial workspaces retain their private account storage and runner integration. Use an independently created workspace for collaboration.
+Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients review the warning when accepting an invitation that includes item access. Owners can cancel a pending invitation without affecting an accepted membership. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay. Initial workspaces retain their private account storage and runner integration. Use an independently created workspace for collaboration.
 
 To pause shared access during a rollback, stop new grants by reverting the membership routes through the release runner. Remove the non-owner grants in one transaction. This preserves roster entries, workspace ownership, items, and object keys. Existing member sessions recheck access and discard the revoked workspace cache. Owners can continue to read their workspaces. Preserve the additive `can_edit` column while either Worker version may be serving requests.
 

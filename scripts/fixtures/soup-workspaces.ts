@@ -218,12 +218,15 @@ export async function upgradeSoupWorkspaceFixture(
 
 export async function upgradeSoupContactsFixture(db: Database) {
   const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
-  const path = [...new Bun.Glob("*/migration.sql").scanSync(root)].find(
-    (file) => file.endsWith("_soup_contacts/migration.sql"),
+  const migrations = [...new Bun.Glob("*/migration.sql").scanSync(root)].sort();
+  const start = migrations.findIndex((path) =>
+    path.endsWith("_soup_contacts/migration.sql"),
   );
-  if (!path) throw new Error("Missing Contacts Soup migration.");
-  const sql = await Bun.file(root + path).text();
-  db.transaction(() => db.exec(sql))();
+  if (start < 0) throw new Error("Missing Contacts Soup migration.");
+  for (const path of migrations.slice(start)) {
+    const sql = await Bun.file(root + path).text();
+    db.transaction(() => db.exec(sql))();
+  }
 }
 
 const objectBodies = new Map<string, BlobPart>([

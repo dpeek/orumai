@@ -243,13 +243,24 @@ memberships. An account insert creates the association and workspace in the
 same statement. A pending account invitation gets a workspace on redemption,
 when the account is created.
 
-All workspace Soup starts empty. The existing account-scoped item stores,
-feeds and permissions continue to serve private Soup. This step creates
-`workspace_items` as the workspace-owned item store. Workspace item APIs,
-item moves, sharing the initial workspace, and workspace navigation come
-in later steps. Chat has its own channels and membership.
+### Share a workspace
 
-**Settings → Workspaces** manages workspace names, members and invitations.
+Your initial workspace stays private. Create a separate workspace in
+**Settings → Workspaces**. Enter an existing account's sign-in email and
+confirm access to all existing and future workspace content. **Send
+invitation** lets the recipient review and accept from Home or **Settings →
+Workspaces**. A pending invitation can be canceled. **Add member** grants
+access immediately. Use account invitations first if the person has no login.
+
+A member with content access can edit ordinary workspace items. Shared
+results appear alongside private ones in Home, lists and Search. Use the
+account menu to filter workspaces. Checking all of them clears the filter.
+Review the destination when creating a record or uploading a file. A task
+assigned to **Workspace owner** belongs to the owner's My tasks. Personal
+saved views remain private. This release leaves shared saved-view editing
+and sharing an initial workspace disabled. Contacts, Mail, Calendar, Chat
+and Vault retain their separate access rules.
+
 The legacy Teams API continues to serve existing clients.
 A database trigger rejects direct adds and invitations to initial workspaces
 from the preceding Worker as well. Account deletion checks the owned
@@ -266,10 +277,13 @@ An omitted selector resolves through the actor's original
 an error. Workspace Settings sends `X-Orumai-Items-Account` as an expected
 account check so a tab with an earlier sign-in cannot act as the new account.
 Workspace writes recheck live access in the statement that commits the change.
-Workspace owners can manage their roster. Accepted members can read workspace
-metadata. Shared item access is disabled, and workspace roles grant no
-instance administration or runner permissions. Existing item and token routes
-retain their original scope and reject the workspace selector.
+Owners manage membership. A member needs an accepted membership and a
+separate grant for item access. Existing roster entries keep their previous
+access. For an existing member, the owner can confirm the email again with
+**Add member**. Legacy membership routes do not create item grants. A
+workspace role grants no instance administration, repository configuration
+or runner access. The [workspace rehearsal and rollback guide](doc/soup-workspace-rehearsal.md#rollout-and-rollback)
+covers revocation and recovery without deleting shared content.
 
 To roll back the Worker, leave the additive migration applied. A preceding
 Worker can list an account's initial workspace as a team owned by that account.
