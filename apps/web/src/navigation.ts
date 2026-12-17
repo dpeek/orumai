@@ -1,4 +1,4 @@
-import { vaultPath, workspacePath } from "@orumai/core";
+import { vaultPath } from "@orumai/core";
 import {
   DropdownMenu,
   buttonClassName,
@@ -23,7 +23,6 @@ import { mapMessage } from "foldkit/mount";
 import { calendarPath } from "./calendar-contract.ts";
 import { chatPath } from "./chat-contract.ts";
 import { filesPath } from "./files-contract.ts";
-import { homeIconPaths } from "./home.ts";
 import { mailPath } from "./inbox-contract.ts";
 import { linksPage } from "./links-client.ts";
 import { profileInitials } from "./people.ts";
@@ -36,10 +35,10 @@ import type { Page } from "./workspace-route.ts";
 
 const mainDestinations = [
   {
-    page: "home",
-    href: workspacePath,
-    label: "Home",
-    paths: homeIconPaths,
+    page: "search",
+    href: searchPath,
+    label: "Search",
+    paths: ["m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z", "M9 21v-7h6v7"],
   },
   {
     page: "mail",
@@ -92,13 +91,6 @@ const linksDestination = {
   paths: linkIconPaths,
 } as const;
 
-const searchDestination = {
-  page: "search",
-  href: searchPath,
-  label: "Search",
-  paths: ["M21 21l-5-5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z"],
-} as const;
-
 const settingsDestination = {
   page: "settings",
   href: settingsPath,
@@ -110,22 +102,19 @@ const settingsDestination = {
 } as const;
 
 const desktopDestinations = [
-  searchDestination,
   ...mainDestinations,
   linksDestination,
   settingsDestination,
 ];
-const [homeDestination, ...otherMainDestinations] = mainDestinations;
+const [searchDestination, ...otherMainDestinations] = mainDestinations;
 const mobileDestinations = [
   searchDestination,
-  homeDestination,
   linksDestination,
   ...otherMainDestinations,
 ];
 
 const primaryPages = new Set<Page>([
   "search",
-  "home",
   "mail",
   "chat",
   "calendar",
@@ -133,7 +122,6 @@ const primaryPages = new Set<Page>([
   "files",
 ]);
 export const pilotPages = new Set<Page>([
-  "home",
   "search",
   "chat",
   "calendar",

@@ -1,4 +1,3 @@
-import { workspacePath } from "@orumai/core";
 import { Option, Schema } from "effect";
 import { fileListPath, filesPath } from "./files-contract.ts";
 import {
@@ -89,7 +88,6 @@ export const collectionHref = (href: string, state: CollectionLocation) => {
 const listPath = (path: string) =>
   (path.startsWith(`${workspaceViewsPath}/`) && path.split("/").length === 5) ||
   [
-    workspacePath,
     searchPath,
     linksPage,
     filesPath,

@@ -836,30 +836,6 @@ const incomingConversation = (archived: string) =>
 const conversationPriority = (priority: string) =>
   `${classifiedPriority("m")} = ${priority}`;
 
-export const unreadInboxConversations = async (
-  db: MailDatabase,
-  limit: number,
-  ids?: readonly string[],
-) => {
-  const visible = db.readerAccount ? "1" : conversationPriority("'signal'");
-  const { results } = await db
-    .prepare(
-      `SELECT m.id, m.subject, m.timestamp AS updatedAt
-       FROM mail_index_messages m
-       WHERE m.mailbox_id IN ${mailScopeSql(db, ids)} AND m.deleted = 0
-         AND ${incomingConversation("0")} AND ${visible} AND ${scopedMailboxAccess(db, "m.mailbox_id")}
-         AND ${latestConversationMessage(true)}
-         AND EXISTS (SELECT 1 ${unreadConversationMembers(db)})
-       ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`,
-    )
-    .bind(limit)
-    .all<{ id: string; subject: string; updatedAt: number }>();
-  return results.map(({ subject, ...row }) => ({
-    ...row,
-    title: conversationSubject([{ subject }]),
-  }));
-};
-
 export const listConversations = async (
   db: MailDatabase,
   cursor: NonNullable<ReturnType<typeof conversationCursor>>,

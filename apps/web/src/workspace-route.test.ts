@@ -33,7 +33,7 @@ const route = (href: string) => {
 };
 
 it("parses canonical workspace direct links with feature selections", () => {
-  expect(route("/app/").page).toBe("home");
+  expect(route("/app/").page).toBe("search");
   expect(route("/app/links").page).toBe("links");
   expect(route("/app/components").page).toBe("components");
   expect(route("/app/components/?review=checkbox").page).toBe("components");
@@ -98,16 +98,7 @@ it("keeps the Files category on list and detail routes", () => {
   }
 });
 
-it("scopes Home selections and message focus to their respective pages", () => {
-  for (const [source, id] of [
-    ["tasks", item],
-    ["documents", item],
-    ["mail", received],
-  ] as const) {
-    expect(route(`/app#${source}/${id}`).homeSelection).toEqual({ source, id });
-    expect(route(`/app/tasks#${source}/${id}`).homeSelection).toBeNull();
-  }
-  expect(route("/app#tasks/invalid").homeSelection).toBeNull();
+it("scopes message focus to the Mail route", () => {
   expect(route(mailMessageLink(received))).toMatchObject({
     page: "mail",
     mailRoute: { folder: "all", id: received, focusMessage: true },
@@ -129,9 +120,6 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
   ).toBe(true);
   for (const [from, to] of [
     ["/app", "/app/mail"],
-    [`/app#tasks/${item}`, `/app#tasks/${otherItem}`],
-    [`/app#tasks/${item}`, `/app#documents/${item}`],
-    [`/app#mail/${received}`, "/app"],
     ["/app/chat", `/app/chat/${channel}`],
     ["/app/calendar", `/app/calendar/event/${item}`],
     ["/app/tasks", "/app/tasks/all"],
@@ -190,7 +178,7 @@ it("keeps a stable view ID across saved file list and detail routes", () => {
     id: item,
     fileId: otherItem,
   });
-  expect(sameWorkspaceRoute(route(path), route("/app/search"))).toBe(false);
+  expect(sameWorkspaceRoute(route(path), route("/app"))).toBe(false);
   expect(routeFor(`${path}/invalid`)).toBeNull();
   expect(routeFor(`${path}/${otherItem}/more`)).toBeNull();
   expect(routeFor("/app/views/invalid")).toBeNull();
@@ -336,7 +324,6 @@ it("ignores malformed and misplaced scoped task selections", () => {
     expect(route("/app/tasks" + hash).taskSelection).toBeNull();
   for (const path of [
     "/app",
-    "/app/search",
     "/app/files",
     "/app/links",
     "/app/tasks/complete",
@@ -353,7 +340,7 @@ it("keeps the search list and query when selecting scoped items and mail", () =>
   expect(itemHash).toBe(`#item/${item}/${otherItem}`);
   expect(mailHash).toBe(`#mail/shared/${received}`);
   for (const path of [
-    "/app/search",
+    "/app",
     `/app/views/${item}`,
     `/app/personal-views/${item}`,
     workspaceViewPath(item, otherItem),
@@ -374,19 +361,19 @@ it("keeps the search list and query when selecting scoped items and mail", () =>
     });
     expect(sameSearchList(filtered, selected)).toBe(false);
   }
-  expect(
-    sameSearchList(route("/app/search"), route(`/app/views/${item}`)),
-  ).toBe(false);
+  expect(sameSearchList(route("/app"), route(`/app/views/${item}`))).toBe(
+    false,
+  );
   expect(
     sameWorkspaceRoute(
-      route("/app/search" + itemHash),
-      route(`/app/search#item/${otherItem}/${otherItem}`),
+      route("/app" + itemHash),
+      route(`/app#item/${otherItem}/${otherItem}`),
     ),
   ).toBe(false);
   expect(
     sameWorkspaceRoute(
-      route("/app/search" + mailHash),
-      route(`/app/search#mail/personal/${received}`),
+      route("/app" + mailHash),
+      route(`/app#mail/personal/${received}`),
     ),
   ).toBe(false);
   expect(searchSelectionFor(`mail/personal/${mailKey}`)).toEqual({
@@ -423,7 +410,6 @@ it("allows only item selections in explicit feature collections", () => {
     expect(route(filtered + mailHash).searchSelection).toBeNull();
   }
   for (const path of [
-    "/app",
     "/app/mail",
     "/app/files/images",
     `/app/files/${item}`,

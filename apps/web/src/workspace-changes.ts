@@ -90,7 +90,7 @@ const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
 
 type InboxChange = { inboxVersion: number | null };
 type Update =
-  | Extract<WorkspaceChange, string>
+  | Exclude<Extract<WorkspaceChange, string>, typeof inboxChanged>
   | TaskDeployment
   | { taskRunLeases: readonly TaskRunLease[] }
   | InboxChange
@@ -234,10 +234,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                   (!isOwner && data === inboxChanged)
                 )
                   checkMailAccess();
-                else if (data === inboxChanged) {
-                  if (watchMail) checkMail();
-                  else if (watchWorkspace) changed(inboxChanged);
-                }
+                else if (watchMail && data === inboxChanged) checkMail();
                 if (!watchWorkspace) return;
                 if (data === itemSourcesChanged) {
                   refreshItems(accountId);

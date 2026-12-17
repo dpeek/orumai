@@ -76,25 +76,6 @@ const fileWithTagsProjection = `SELECT ${fileColumns}, (
 ) AS tags ${fileSource}`;
 const fileOrder = "ORDER BY i.created_at DESC, i.id DESC";
 
-export const recentDocuments = async (
-  db: D1Database,
-  account: string,
-  since: number,
-  now: number,
-  limit: number,
-) => {
-  const scope = await resolveContentScope(db, account);
-  const { results } = await db
-    .prepare(
-      `SELECT i.id, i.title, i.updated_at AS updatedAt ${fileSource}
-       AND f.document_key IS NOT NULL AND i.updated_at BETWEEN ?3 AND ?4
-       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?5`,
-    )
-    .bind(scope.workspaceId, scope.accountId, since, now, limit)
-    .all<{ id: string; title: string; updatedAt: number }>();
-  return results;
-};
-
 const fileStatement = (
   db: D1Database,
   scope: ResolvedContentScope,

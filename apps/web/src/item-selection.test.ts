@@ -17,7 +17,6 @@ const shared: ItemSource = {
 const id = crypto.randomUUID();
 const item = { workspaceId: source.workspaceId, id };
 const state = (kind: ItemKind = "task") => ({
-  homeSelection: null,
   scopedItem: null,
   searchSelection: item,
   embeddedDetail: null,
@@ -225,19 +224,6 @@ it("requires a contact detail from the selected workspace and grant", () => {
         detail: { ...detail, contact: { ...detail.contact, self: true } },
       },
     }),
-  ).toBeNull();
-});
-
-it("uses Home's task and document selections without taking ownership of mail", () => {
-  const model = { ...state(), searchSelection: null };
-  expect(
-    embeddedDetailFor({ ...model, homeSelection: { id, source: "tasks" } }),
-  ).toEqual({ id, kind: "task" });
-  expect(
-    embeddedDetailFor({ ...model, homeSelection: { id, source: "documents" } }),
-  ).toEqual({ id, kind: "file" });
-  expect(
-    embeddedDetailFor({ ...model, homeSelection: { id, source: "mail" } }),
   ).toBeNull();
 });
 

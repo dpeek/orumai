@@ -47,7 +47,6 @@ import {
 import { accountInvitationRoutes } from "./account-invitations.ts";
 import { accountPath } from "../account-contract.ts";
 import { connectionPages } from "../connection-routes.ts";
-import { homeApi, HomeRequestSource } from "../home-contract.ts";
 import { searchApi } from "../search-contract.ts";
 import { searchResponse } from "./search.ts";
 import {
@@ -139,7 +138,6 @@ import {
 } from "./password-recovery.ts";
 import { collectFileObjects } from "./files-store.ts";
 import { filesRoutes } from "./files.ts";
-import { readHome } from "./home.ts";
 import { tasksRoutes } from "./tasks.ts";
 import { collectTaskAttachments } from "./task-attachments-store.ts";
 import { collectAttachments } from "./vault/attachments.ts";
@@ -709,28 +707,6 @@ export default {
         request,
         verifyBrowserSession,
       );
-    if (path === homeApi && request.method === "GET") {
-      const reply = (body: unknown, status = 200) =>
-        Response.json(body, { status, headers: privateHeaders });
-      try {
-        const session = await verifyBrowserSession();
-        if (!session) return reply({ error: "Sign in required" }, 401);
-        const source = url.searchParams.get("source");
-        if (source !== null && !Schema.is(HomeRequestSource)(source))
-          return reply({ error: "Invalid Home source" }, 400);
-        const account = session.subjectId;
-        const feed = await readHome(
-          env.DB,
-          account,
-          () => browserMailboxes(account),
-          source,
-          Date.now(),
-        );
-        return reply(feed);
-      } catch {
-        return reply({ error: "Home is unavailable. Try again." }, 503);
-      }
-    }
     let mailRoutes: ReturnType<typeof inboxRoutes> = Layer.empty;
     if (path === inboxApiPath || path.startsWith(`${inboxApiPath}/`)) {
       const session = await verifyBrowserSession();

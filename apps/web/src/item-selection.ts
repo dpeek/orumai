@@ -1,6 +1,5 @@
 import { Schema } from "effect";
 import type { SearchSelection } from "./collection-location.ts";
-import type { HomeSelection } from "./home-contract.ts";
 import {
   type ItemIndex,
   ItemSource,
@@ -38,7 +37,6 @@ export const EmbeddedDetail = Schema.Struct({
 export type EmbeddedDetail = typeof EmbeddedDetail.Type;
 
 type Selection = {
-  homeSelection: HomeSelection | null;
   scopedItem: WorkspaceItemRef | null;
   taskSelection?: WorkspaceItemRef | null;
   searchSelection: SearchSelection | null;
@@ -63,7 +61,6 @@ export const editorIndex = (
     : search.initialIndex;
 
 export const embeddedDetailFor = ({
-  homeSelection,
   scopedItem,
   taskSelection,
   searchSelection,
@@ -71,17 +68,6 @@ export const embeddedDetailFor = ({
   workspaceItem,
   embeddedDetail,
 }: Selection): EmbeddedDetail | null => {
-  if (homeSelection) {
-    const { source, id } = homeSelection;
-    if (source === "mail") return null;
-    const kind = source === "tasks" ? "task" : "file";
-    return embeddedDetail?.id === id &&
-      embeddedDetail.kind === kind &&
-      !embeddedDetail.source
-      ? embeddedDetail
-      : { kind, id };
-  }
-
   const item = workspaceDetailSelection({
     scopedItem,
     taskSelection: taskSelection ?? null,

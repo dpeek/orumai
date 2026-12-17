@@ -93,12 +93,9 @@ import {
   registerComponentGallery,
 } from "./component-gallery-host.ts";
 import * as ConnectedClients from "./connected-clients.ts";
-import * as Home from "./home.ts";
-import type { HomeSource } from "./home-contract.ts";
 import * as Inbox from "./inbox.ts";
 import {
   folderPath,
-  inboxChanged,
   mailMessagePage,
   mailPath,
   ReadableMailboxes,
@@ -263,13 +260,13 @@ import {
 } from "./workspace.ts";
 import { changes as workspaceChanges } from "./workspace-changes.ts";
 import {
-  homeRoute,
   type Page,
   sameSearchList,
   sameTaskList,
   sameWorkspaceRoute,
   workspaceDetailSelection,
   searchCollectionFor,
+  searchRoute,
   WorkspaceRoute,
   workspaceRouteFor,
 } from "./workspace-route.ts";
@@ -340,12 +337,12 @@ const Model = Schema.Struct({
   itemSyncFailed: Schema.Boolean,
   related: Schema.NullOr(Related.Model),
   dependencies: Schema.NullOr(Dependencies.Model),
-  home: Home.Model,
   people: People.Model,
   calendar: Calendar.Model,
   chat: Chat.Model,
   tasks: Tasks.Model,
   files: Files.Model,
+  confirmedFileIndex: Schema.NullOr(FileIndex),
   creationDialog: Dialog.Model,
   creationDraft: Schema.NullOr(CreationDraft.Draft),
   creationMenuOpen: Schema.Boolean,
@@ -419,7 +416,6 @@ const Message = defineMessageUnion({
   GotVaultSetupMessage: { message: VaultSetup.Message },
   SelectedVaultAutoLock: { value: Schema.String },
   GotInboxMessage: { message: Inbox.Message },
-  GotHomeMessage: { message: Home.Message },
   GotSearchMessage: { message: Search.Message },
   GotWorkspaceItemMessage: { message: WorkspaceItem.Message },
   GotWorkspaceEditor: { source: ItemSource, message: WorkspaceEditor.Message },
@@ -506,6 +502,11 @@ const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 
 const initialUrl = new URL(window.location.href);
+// Preserve filters and selections in bookmarks from before Search moved.
+if (initialUrl.pathname.replace(/\/$/u, "") === `${searchPath}/search`) {
+  initialUrl.pathname = searchPath;
+  history.replaceState(history.state, "", initialUrl);
+}
 const routeForUrl = (url: Url.Url, historyEntry = false) => {
   const route = workspaceRouteFor(
     url.pathname,
@@ -928,8 +929,6 @@ const foldNotifications = Update.foldChild({
 });
 const toLinksMessage = (message: Links.Message) =>
   Message.GotLinksMessage({ message });
-const toHomeMessage = (message: typeof Home.Message.Type) =>
-  Message.GotHomeMessage({ message });
 const toSearchMessage = (message: typeof Search.Message.Type) =>
   Message.GotSearchMessage({ message });
 const toSearchMailMessage = (message: SearchMail.Message) =>
@@ -990,7 +989,7 @@ const toggleActiveWorkspace = (
   model: Model,
   id: string,
 ): Update.Return<Model, Message> => {
-  const { account, search, searchSelection, homeSelection } = model;
+  const { account, search, searchSelection } = model;
   if (!account || !search.sources || model.creationDraft) return { model };
   const ids = toggleWorkspace(
     search.activeWorkspaceIds,
@@ -1010,7 +1009,7 @@ const toggleActiveWorkspace = (
     model.taskSelection?.workspaceId ??
     (browsing && searchSelection && "workspaceId" in searchSelection
       ? searchSelection.workspaceId
-      : personalTask || (homeSelection && homeSelection.source !== "mail")
+      : personalTask
         ? Search.initialWorkspaceId(search)
         : undefined);
   const close = selectedWorkspace === id && !includesWorkspace(ids, id);
@@ -1050,7 +1049,6 @@ const toggleActiveWorkspace = (
           ...next,
           searchSelection: null,
           taskSelection: null,
-          homeSelection: null,
           workspaceItem: null,
         }
       : next,
@@ -1219,23 +1217,6 @@ const foldSearch = Update.foldChild({
   toParentMessage: toSearchMessage,
   foldOutMessage: () => (model) => ({ model }),
 });
-const foldHome = Update.foldChild({
-  update: Home.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.home) : Option.none(),
-  write: (model, home) => ({ ...model, home }),
-  toParentMessage: toHomeMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-const refreshHome = (model: Model) => {
-  if (model.page !== "home" || !model.account) return { model };
-  const result = foldHome(model, Home.Message.RefreshRequested());
-  const selection = model.homeSelection;
-  return selection?.source === "documents" &&
-    Home.selectionIncluded(selection, model.home.feed)
-    ? reconcileHomeSelection(result, "documents")
-    : result;
-};
 const foldLinksFeature = (index: ItemIndex | null) =>
   Update.foldChild({
     update: (model: Links.Model, message: Links.Message) =>
@@ -1367,11 +1348,9 @@ const FocusCreationField = Command.define("FocusCreationField", {
     ),
 });
 const returnFromDetail = (model: Model, mode: "push" | "replace") => {
-  const href = model.homeSelection
-    ? workspacePath
-    : model.scopedItem
-      ? (model.collectionReturn ?? searchPath)
-      : window.location.pathname + window.location.search;
+  const href = model.scopedItem
+    ? (model.collectionReturn ?? searchPath)
+    : window.location.pathname + window.location.search;
   return { model, commands: [Navigate({ href, mode })] };
 };
 
@@ -1452,24 +1431,11 @@ const foldTasks = (model: Model, message: Tasks.Message) =>
 const receiveTaskIndex = (
   model: Model,
   snapshot: typeof TaskSnapshot.Type,
-): Update.Return<Model, Message> => {
-  if (
-    (model.tasks.index?.version ?? -1) >= snapshot.version &&
-    (model.home.tasksVersion ?? -1) >= snapshot.version
-  )
-    return { model };
-  const result = Update.combine(model, [
-    (next) => foldTasks(next, Tasks.Message.IndexChanged({ index: snapshot })),
-    (next) => foldHome(next, Home.Message.TasksSnapshotChanged({ snapshot })),
-    (next) =>
-      model.home.tasksVersion === undefined
-        ? refreshHome(next)
-        : { model: next },
-  ]);
-  return result.model.home.tasksVersion !== model.home.tasksVersion
-    ? reconcileHomeSelection(result, "tasks")
-    : result;
-};
+): Update.Return<Model, Message> =>
+  (model.tasks.index?.version ?? -1) >= snapshot.version
+    ? { model }
+    : foldTasks(model, Tasks.Message.IndexChanged({ index: snapshot }));
+
 const receiveItemTasks: Update.Step<Model, Message> = (model) => {
   const snapshot = tasksFromItems(model.search.initialIndex);
   return snapshot ? receiveTaskIndex(model, snapshot) : { model };
@@ -1493,9 +1459,7 @@ const toFilesMessage = (message: Files.Message) =>
 const fileUploadNotificationKey = "files-upload";
 const expireReplicaSession = (model: Model) =>
   update(model, Message.SessionDenied());
-const foldFilesFeature = (
-  confirmed: typeof FileIndex.Type | null | undefined,
-) =>
+const foldFilesFeature = (confirmed: typeof FileIndex.Type | null) =>
   Update.foldChild({
     update: (model: Files.Model, message: Files.Message) =>
       Files.update(model, message, confirmed),
@@ -1563,7 +1527,7 @@ const foldFilesFeature = (
 
 const foldFiles = (model: Model, message: Files.Message) =>
   foldCreationEditor(model, (next) =>
-    foldFilesFeature(next.home.filesIndex)(next, message),
+    foldFilesFeature(next.confirmedFileIndex)(next, message),
   );
 
 const receiveFileIndex = (
@@ -1571,44 +1535,20 @@ const receiveFileIndex = (
   index: typeof FileIndex.Type,
 ): Update.Return<Model, Message> => {
   const accountId = model.account?.id;
+  if (!accountId) return { model };
+  // Keep the newest snapshot available while a file write is in flight.
+  const previous = model.confirmedFileIndex;
+  const confirmed =
+    previous && previous.version >= index.version ? previous : index;
   if (
-    !accountId ||
-    (model.home.filesIndex &&
-      model.home.filesIndex.version >= index.version &&
-      model.files.index &&
-      model.files.index.version >= index.version)
+    confirmed === previous &&
+    (model.files.index?.version ?? -1) >= index.version
   )
     return { model };
-  const result = Update.combine(model, [
-    (next) => foldHome(next, Home.Message.FilesIndexChanged({ index })),
-    (next) => {
-      const confirmed = next.home.filesIndex ?? index;
-      const selection = next.homeSelection;
-      const leftFeed =
-        model.page === "home" &&
-        selection?.source === "documents" &&
-        Home.selectionIncluded(selection, next.home.feed) === false;
-      return Update.combine(next, [
-        (current) =>
-          leftFeed && current.files.selectedId
-            ? foldFiles(current, Files.Message.LeftDetail())
-            : { model: current },
-        (current) =>
-          foldFiles(
-            current,
-            Files.Message.IndexChanged({ accountId, index: confirmed }),
-          ),
-      ]);
-    },
-    (next) =>
-      model.page === "home" && model.home.filesIndex === undefined
-        ? refreshHome(next)
-        : { model: next },
-  ]);
-  return model.page === "home" &&
-    result.model.home.filesIndex !== model.home.filesIndex
-    ? reconcileHomeSelection(result, "documents")
-    : result;
+  return foldFiles(
+    { ...model, confirmedFileIndex: confirmed },
+    Files.Message.IndexChanged({ accountId, index: confirmed }),
+  );
 };
 
 const receiveItemFiles: Update.Step<Model, Message> = (model) => {
@@ -1992,7 +1932,6 @@ const SignOut = Command.define("SignOut", {
 });
 
 const closeFolderSheet = (model: Model): Update.Return<Model, Message> => {
-  if (model.page === "home") return { model };
   if (model.page === "search")
     return foldSavedViews(
       model,
@@ -2030,7 +1969,6 @@ const detailProjectId = (model: Model) =>
 const needsFiles = (model: Model) =>
   (!sharedSource(model) && model.embeddedDetail?.kind === "file") ||
   model.page === "files" ||
-  model.page === "home" ||
   model.files.creation !== null;
 
 const needsTasks = (model: Model) =>
@@ -2038,7 +1976,6 @@ const needsTasks = (model: Model) =>
     (model.embeddedDetail?.kind === "task" ||
       model.embeddedDetail?.kind === "project")) ||
   model.page === "tasks" ||
-  model.page === "home" ||
   model.tasks.creation !== null;
 
 const needsProjects = (model: Model) =>
@@ -2355,8 +2292,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     return toWorkspaceSettingsMessage(
                       WorkspaceSettings.Message.Refreshed(),
                     );
-                  case inboxChanged:
-                    return toHomeMessage(Home.Message.RefreshRequested());
                   case tasksChanged:
                     return Message.ItemViewsRefreshRequested({
                       source: "tasks",
@@ -2393,8 +2328,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
       modelToDependencies: (model) => ({
         active:
           model.account !== null &&
-          (model.page === "home" ||
-            (model.page === "links" && model.links.fallback !== null) ||
+          ((model.page === "links" && model.links.fallback !== null) ||
             (model.settingsSection === "tags" &&
               model.tagSettings.fallback !== null) ||
             model.related !== null),
@@ -2448,59 +2382,6 @@ const canCreate = (model: Model, action: string) =>
     Boolean(Inbox.composeSender(model.inbox)),
   );
 const sameMailboxes = Schema.toEquivalence(ReadableMailboxes.fields.mailboxes);
-
-const showsHomeSource = (model: Model, source: HomeSource) =>
-  model.page === "home" && model.homeSelection?.source === source;
-
-const loadHomeSelection = (model: Model): Update.Return<Model, Message> => {
-  const selection = model.homeSelection;
-  if (!selection) return { model };
-  const included = Home.selectionIncluded(selection, model.home.feed);
-  if (
-    included === false &&
-    (!model.home.request || Home.hasLocalSource(model.home, selection.source))
-  )
-    return {
-      model,
-      commands: [Navigate({ href: workspacePath, mode: "replace" })],
-    };
-  return selection.source === "mail" && (isOwner(model) || included)
-    ? foldInbox(
-        model,
-        Inbox.Message.Opened({
-          id: selection.id,
-          folder: "inbox",
-          preview: true,
-        }),
-      )
-    : { model };
-};
-
-const reconcileHomeSelection = (
-  result: Update.Return<Model, Message>,
-  source: HomeSource,
-): Update.Return<Model, Message> => {
-  const { model } = result;
-  const selection = model.homeSelection;
-  if (model.page !== "home" || selection?.source !== source) return result;
-  const included = Home.selectionIncluded(selection, model.home.feed);
-  if (included === false)
-    return {
-      ...result,
-      commands: [
-        ...(result.commands ?? []),
-        Navigate({ href: workspacePath, mode: "replace" }),
-      ],
-    };
-  if (
-    included &&
-    source === "mail" &&
-    !isOwner(model) &&
-    (!model.inbox.preview || model.inbox.selected !== selection.id)
-  )
-    return Update.combine(model, [() => result, loadHomeSelection]);
-  return result;
-};
 
 const viewFor = (index: typeof ItemIndex.Type | null, id: string) =>
   savedViewCatalog(index).find((view) => view.id === id);
@@ -2758,10 +2639,7 @@ const selectEmbeddedDetail: Update.Step<Model, Message> = (model) => {
     model.scopedItem ||
     model.taskSelection ||
     (model.searchSelection && showsSearchCollection(model));
-  const home =
-    model.homeSelection &&
-    Home.selectionIncluded(model.homeSelection, model.home.feed) !== false;
-  const detail = scoped || home ? embeddedDetailFor(model) : null;
+  const detail = scoped ? embeddedDetailFor(model) : null;
   const source = detail?.source?.initial === false ? detail.source : undefined;
   if (
     detail === model.embeddedDetail &&
@@ -2999,11 +2877,6 @@ const loadPage = (
           (next) =>
             next.page === "search" ? loadPersonalViews(next) : { model: next },
         ]);
-  if (model.page === "home")
-    return Update.combine(model, [
-      (next) => (previousPage === "home" ? { model: next } : refreshHome(next)),
-      loadHomeSelection,
-    ]);
   if (model.page === "search" || collectionType(model))
     return Update.combine(model, [
       (next) =>
@@ -3138,7 +3011,7 @@ const loadPage = (
 
 const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
   const model: Model = {
-    ...(routeForUrl(url, true) ?? homeRoute),
+    ...(routeForUrl(url, true) ?? searchRoute),
     navigation: AppNavigation.init(),
     account: null,
     appearance: AccountSettings.initialAppearance,
@@ -3172,12 +3045,12 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     itemSyncFailed: false,
     related: null,
     dependencies: null,
-    home: Home.initial,
     people: People.initial,
     calendar: Calendar.initial(),
     chat: Chat.initial,
     tasks: Tasks.initial,
     files: Files.initial,
+    confirmedFileIndex: null,
     creationDialog: Dialog.init({ id: creationDialogId }),
     creationMenuOpen: false,
     creationDraft: null,
@@ -3266,7 +3139,7 @@ const update = (
       };
     },
     ChangedUrl: ({ url }) => {
-      const requested = routeForUrl(url, true) ?? homeRoute;
+      const requested = routeForUrl(url, true) ?? searchRoute;
       const activeView =
         requested.savedRoute?.id === model.activeView?.id &&
         (model.activeView?.workspaceId
@@ -3381,10 +3254,6 @@ const update = (
             ? foldFiles(next, Files.Message.Left())
             : { model: next },
         (next) =>
-          next.page === "home" && route.page !== "home"
-            ? foldHome(next, Home.Message.Left())
-            : { model: next },
-        (next) =>
           showsSearchCollection(next)
             ? foldSearch(next, Search.Message.Left())
             : { model: next },
@@ -3428,15 +3297,6 @@ const update = (
             },
             model.page,
           ),
-        (next) =>
-          next.page === "home" && !next.homeSelection && model.homeSelection
-            ? foldHome(
-                next,
-                Home.Message.ReturnedToList({
-                  selection: model.homeSelection,
-                }),
-              )
-            : { model: next },
       ]);
     },
     RequestedFolderSheetClose: () => closeFolderSheet(model),
@@ -3636,8 +3496,6 @@ const update = (
           ),
           activeWorkspaceIds: account ? readSelection(account.id) : null,
         },
-        home: Home.initial,
-        homeSelection: model.homeSelection,
         people: {
           ...people,
           selfEditor: {
@@ -3656,6 +3514,7 @@ const update = (
         chatRoute: model.chatRoute,
         tasks: Tasks.init(account?.id),
         files: Files.init(account?.id),
+        confirmedFileIndex: null,
         fileRoute: model.savedRoute ? null : model.fileRoute,
         creationDialog: Dialog.init({ id: creationDialogId }),
         creationMenuOpen: false,
@@ -3849,13 +3708,6 @@ const update = (
       };
       return Update.combine(next, [
         (current) => foldInbox(current, refreshed),
-        (current) =>
-          foldHome(
-            current,
-            Home.Message.MailAccessChanged({
-              refresh: current.page === "home",
-            }),
-          ),
         (current) =>
           current.page === "mail" || current.page === "search"
             ? loadPage(current)
@@ -4201,17 +4053,7 @@ const update = (
         return { model };
       if (change === "session-expired") return expireReplicaSession(model);
       if (change === "unavailable")
-        return Update.combine(model, [
-          (next) => foldTasks(next, Tasks.Message.IndexUnavailable()),
-          (next) =>
-            next.page === "home" && next.home.tasksVersion === undefined
-              ? Update.combine(next, [
-                  (current) =>
-                    foldHome(current, Home.Message.TasksCacheMissed()),
-                  refreshHome,
-                ])
-              : { model: next },
-        ]);
+        return foldTasks(model, Tasks.Message.IndexUnavailable());
       return receiveTaskIndex(model, change);
     },
     GotFileFallback: ({ generation, accountId, change }) => {
@@ -4223,18 +4065,7 @@ const update = (
         return { model };
       if (change === "session-expired") return expireReplicaSession(model);
       if (change === "unavailable")
-        return Update.combine(model, [
-          (next) =>
-            foldFiles(next, Files.Message.IndexUnavailable({ accountId })),
-          (next) =>
-            next.page === "home" && next.home.filesIndex === undefined
-              ? Update.combine(next, [
-                  (current) =>
-                    foldHome(current, Home.Message.FilesCacheMissed()),
-                  refreshHome,
-                ])
-              : { model: next },
-        ]);
+        return foldFiles(model, Files.Message.IndexUnavailable({ accountId }));
       return receiveFileIndex(model, change);
     },
     GotFilesMessage: ({ message }) => {
@@ -4283,11 +4114,6 @@ const update = (
           current.related && !current.related.load && current.itemSyncFailed
             ? foldRelated(current, Related.Message.Refresh())
             : { model: current },
-        (current) =>
-          source === "tasks" && current.page === "home"
-            ? foldHome(current, Home.Message.TasksRefreshRequested())
-            : { model: current },
-        (current) => (!source ? refreshHome(current) : { model: current }),
       ]);
     },
     GotRelationFilterMessage: ({ message }) =>
@@ -4388,7 +4214,7 @@ const update = (
                 ...model.creationDraft,
                 error: creationProblems.changed,
               },
-              home: Home.withoutInitialItems(model.home),
+              confirmedFileIndex: null,
               activeView:
                 model.savedRoute?.personal || model.activeView?.workspaceId
                   ? model.activeView
@@ -4446,6 +4272,7 @@ const update = (
             tagsRequest: null,
           };
           next.related = null;
+          next.confirmedFileIndex = null;
           next.files = {
             ...Files.init(accountId),
             creation: model.files.creation,
@@ -4459,7 +4286,6 @@ const update = (
               ...model.creationDraft,
               error: creationProblems.changed,
             };
-          next.home = Home.withoutInitialItems(next.home);
           next.itemSyncFailed = true;
           if (!next.savedRoute?.personal && !next.activeView?.workspaceId)
             next.activeView = null;
@@ -4624,25 +4450,6 @@ const update = (
           toWorkspaceItemMessage,
         ),
       };
-    },
-    GotHomeMessage: ({ message }) => {
-      if (
-        message._tag === "SessionExpired" &&
-        model.home.request === message.request
-      )
-        return expireReplicaSession(model);
-      if (message._tag === "RefreshRequested") return refreshHome(model);
-      const result = foldHome(model, message);
-      const source = model.homeSelection?.source;
-      if (
-        message._tag === "Loaded" &&
-        message.request === model.home.request &&
-        source &&
-        message.feed[source] !== undefined &&
-        !Home.hasLocalSource(model.home, source)
-      )
-        return reconcileHomeSelection(result, source);
-      return result;
     },
     OpenedCreationMenu: () =>
       model.account &&
@@ -4971,10 +4778,7 @@ const update = (
           ],
         };
       }
-      if (
-        (model.page !== "mail" && !showsHomeSource(model, "mail")) ||
-        !(saved || deleted || restored)
-      )
+      if (model.page !== "mail" || !(saved || deleted || restored))
         return result;
       const inbox = foldInbox(result.model, Inbox.Message.UpdatedProfiles());
       return {
@@ -5001,17 +4805,13 @@ const update = (
             )
           : { model };
       if (message._tag === "LiveChanged" && model.page !== "mail")
-        return Update.combine(model, [
-          (next) =>
-            foldInbox(
-              next,
-              Inbox.Message.LiveChanged({
-                version: message.version,
-                refreshView: showsHomeSource(next, "mail"),
-              }),
-            ),
-          refreshHome,
-        ]);
+        return foldInbox(
+          model,
+          Inbox.Message.LiveChanged({
+            version: message.version,
+            refreshView: false,
+          }),
+        );
       if (
         message._tag === "RequestedBack" &&
         model.account &&
@@ -5513,7 +5313,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
     ? itemLabels[model.itemRoute.kind]
     : {
         search: "Search",
-        home: "Home",
         links: "Links",
         mail: "Mail",
         chat: "Chat",
@@ -5694,24 +5493,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                 ? savedViewStatus(model, h)
                 : {
                     search: browse,
-                    home: () =>
-                      Home.view(
-                        model.home,
-                        model.homeSelection,
-                        homeDetail(model, h),
-                        Home.workspaceHome(
-                          model.home.feed,
-                          model.search.sources,
-                          model.search.workspaceSync,
-                          Date.now(),
-                          model.search.activeWorkspaceIds,
-                        ),
-                        toHomeMessage,
-                        h,
-                        WorkspaceSettings.invitationLabel(
-                          model.workspaceSettings,
-                        ),
-                      ),
                     links:
                       browseType === "links"
                         ? browse
@@ -6332,7 +6113,7 @@ const nativeTaskInputs = (
 };
 
 // The host supplies navigation. The editor owns its actions, drafts, feedback
-// and dialogs whether opened from Home, a collection or a direct item link.
+// and dialogs whether opened from a collection or a direct item link.
 const embeddedDetailView = (
   model: Model,
   h: HtmlBuilder<Message>,
@@ -6365,7 +6146,7 @@ const embeddedDetailView = (
         ? (id: string) => workspaceItemPath(scope.workspaceId, id)
         : undefined;
   const related = relatedSlot(model, h, href);
-  const slotId = `detail-${kind}-${source?.workspaceId ?? "home"}-${source?.accessRevision ?? ""}`;
+  const slotId = `detail-${kind}-${source?.workspaceId ?? "initial"}-${source?.accessRevision ?? ""}`;
   switch (kind) {
     case "contact": {
       const scoped = scopedContact(model);
@@ -6429,24 +6210,6 @@ const embeddedDetailView = (
         h,
       );
   }
-};
-
-const homeDetail = (model: Model, h: HtmlBuilder<Message>) => {
-  const selection = model.homeSelection;
-  if (
-    !selection ||
-    Home.selectionIncluded(selection, model.home.feed) === false
-  )
-    return h.empty;
-  if (selection.source !== "mail") return embeddedDetailView(model, h);
-  return model.inbox.preview && model.inbox.selected === selection.id
-    ? h.submodel({
-        slotId: "home-mail-detail",
-        view: Inbox.detailView,
-        model: model.inbox,
-        toParentMessage: toInboxMessage,
-      })
-    : h.empty;
 };
 
 const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {

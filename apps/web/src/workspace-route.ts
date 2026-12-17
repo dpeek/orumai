@@ -10,7 +10,6 @@ import {
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
 import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
-import { HomeSelection, homeSelectionFor } from "./home-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
 import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
@@ -32,7 +31,6 @@ import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Page = Schema.Literals([
   "search",
-  "home",
   "links",
   "mail",
   "chat",
@@ -64,7 +62,6 @@ export const WorkspaceRoute = Schema.Struct({
   scopedItem: Schema.NullOr(WorkspaceItemRef),
   searchSelection: Schema.NullOr(SearchSelection),
   taskSelection: Schema.NullOr(WorkspaceItemRef),
-  homeSelection: Schema.NullOr(HomeSelection),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsWorkspaceId: Schema.NullOr(WorkspaceId),
   settingsUserId: Schema.NullOr(Schema.String),
@@ -79,8 +76,8 @@ type WorkspaceRoute = typeof WorkspaceRoute.Type;
 
 const componentsPath = `${workspacePath}/components`;
 
-export const homeRoute: WorkspaceRoute = {
-  page: "home",
+export const searchRoute: WorkspaceRoute = {
+  page: "search",
   collectionLocation: null,
   collectionReturn: null,
   itemRoute: null,
@@ -88,7 +85,6 @@ export const homeRoute: WorkspaceRoute = {
   scopedItem: null,
   searchSelection: null,
   taskSelection: null,
-  homeSelection: null,
   settingsSection: null,
   settingsWorkspaceId: null,
   settingsUserId: null,
@@ -142,21 +138,21 @@ const baseRouteFor = (
   fragment?: string,
 ): WorkspaceRoute | null => {
   const mailRoute = mailRouteFor(pathname, fragment);
-  if (mailRoute) return { ...homeRoute, page: "mail", mailRoute };
+  if (mailRoute) return { ...searchRoute, page: "mail", mailRoute };
   const chatRoute = chatRouteFor(pathname);
-  if (chatRoute) return { ...homeRoute, page: "chat", chatRoute };
+  if (chatRoute) return { ...searchRoute, page: "chat", chatRoute };
   const calendarRoute = calendarRouteFor(pathname);
-  if (calendarRoute) return { ...homeRoute, page: "calendar", calendarRoute };
+  if (calendarRoute) return { ...searchRoute, page: "calendar", calendarRoute };
   const taskRoute = taskRouteFor(pathname);
-  if (taskRoute) return { ...homeRoute, page: "tasks", taskRoute };
+  if (taskRoute) return { ...searchRoute, page: "tasks", taskRoute };
   const fileRoute = fileRouteFor(pathname);
-  if (fileRoute) return { ...homeRoute, page: "files", fileRoute };
+  if (fileRoute) return { ...searchRoute, page: "files", fileRoute };
   const peopleRoute = contactsRouteFor(pathname);
-  if (peopleRoute) return { ...homeRoute, page: "contacts", peopleRoute };
+  if (peopleRoute) return { ...searchRoute, page: "contacts", peopleRoute };
   const settingsSection = settingsSectionFor(pathname);
   if (settingsSection)
     return {
-      ...homeRoute,
+      ...searchRoute,
       page: "settings",
       settingsSection,
       settingsWorkspaceId: settingsWorkspaceFor(pathname),
@@ -168,7 +164,7 @@ const baseRouteFor = (
     const [workspaceId, id, extra] = path.slice(scopedPrefix.length).split("/");
     const scopedItem = { workspaceId, id };
     return extra === undefined && Schema.is(WorkspaceItemRef)(scopedItem)
-      ? { ...homeRoute, page: "search", scopedItem }
+      ? { ...searchRoute, scopedItem }
       : null;
   }
   for (const [base, page, kind] of [
@@ -178,7 +174,7 @@ const baseRouteFor = (
     if (!path.startsWith(`${base}/`)) continue;
     const id = path.slice(base.length + 1);
     return Schema.is(ItemId)(id)
-      ? { ...homeRoute, page, itemRoute: { id, kind } }
+      ? { ...searchRoute, page, itemRoute: { id, kind } }
       : null;
   }
   if (path.startsWith(`${workspaceViewsPath}/`)) {
@@ -193,8 +189,7 @@ const baseRouteFor = (
     )
       return null;
     return {
-      ...homeRoute,
-      page: "search",
+      ...searchRoute,
       savedRoute: { workspaceId, id, fileId: fileId ?? null },
     };
   }
@@ -211,8 +206,7 @@ const baseRouteFor = (
       return null;
     // The synced definition determines which collection the route will open.
     return {
-      ...homeRoute,
-      page: "search",
+      ...searchRoute,
       savedRoute: {
         id,
         fileId: fileId ?? null,
@@ -220,12 +214,10 @@ const baseRouteFor = (
       },
     };
   }
-  if (path === searchPath) return { ...homeRoute, page: "search" };
-  if (path === vaultPath) return { ...homeRoute, page: "vault" };
-  if (path === linksPage) return { ...homeRoute, page: "links" };
-  if (path === componentsPath) return { ...homeRoute, page: "components" };
-  if (path === workspacePath)
-    return { ...homeRoute, homeSelection: homeSelectionFor(fragment) };
+  if (path === searchPath) return searchRoute;
+  if (path === vaultPath) return { ...searchRoute, page: "vault" };
+  if (path === linksPage) return { ...searchRoute, page: "links" };
+  if (path === componentsPath) return { ...searchRoute, page: "components" };
   return null;
 };
 

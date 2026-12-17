@@ -15,7 +15,7 @@ import {
 import { compareBinary } from "./replica-records.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
-export const searchPath = `${workspacePath}/search`;
+export const searchPath = workspacePath;
 export const searchApi = "/api/search";
 export const searchExcludeFilesParam = "excludeFiles";
 export const searchExcludeTasksParam = "excludeTasks";

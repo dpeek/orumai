@@ -258,7 +258,6 @@ export const Model = Schema.Struct({
   readFailed: Schema.NullOr(InboxMessageId),
   selected: Schema.NullOr(MailMessageId),
   focusMessage: Schema.Boolean,
-  preview: Schema.Boolean,
   middleRevealed: Schema.Boolean,
   active: Schema.NullOr(MessageLocation),
   thread: Schema.NullOr(Conversation),
@@ -329,7 +328,6 @@ export const initial: Model = {
   readFailed: null,
   selected: null,
   focusMessage: false,
-  preview: false,
   middleRevealed: false,
   active: null,
   thread: null,
@@ -369,7 +367,6 @@ export const Message = defineMessageUnion({
   Opened: {
     ...MailRoute.fields,
     refresh: Schema.optionalKey(Schema.Boolean),
-    preview: Schema.optionalKey(Schema.Boolean),
   },
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
@@ -1956,13 +1953,7 @@ const transition = (model: Model, message: Message): Result =>
     UnmountedList: () => ({
       model: { ...model, rowActions, emptyTrashDialogOpen: false },
     }),
-    Opened: ({
-      id,
-      folder,
-      focusMessage = false,
-      refresh,
-      preview = false,
-    }) => {
+    Opened: ({ id, folder, focusMessage = false, refresh }) => {
       const base =
         folder === model.folder
           ? model
@@ -1994,15 +1985,12 @@ const transition = (model: Model, message: Message): Result =>
               liveChangeQueued: model.liveChangeQueued,
             };
       const next =
-        base.selected === id &&
-        base.focusMessage === focusMessage &&
-        base.preview === preview
+        base.selected === id && base.focusMessage === focusMessage
           ? base
           : {
               ...base,
               selected: id,
               focusMessage,
-              preview,
               filters: Filters.resetMenu(base.filters),
               conversationMenu: initial.conversationMenu,
               messageMenu: initial.messageMenu,
@@ -2718,10 +2706,7 @@ const transition = (model: Model, message: Message): Result =>
         imageError: false,
       };
       const read =
-        !model.preview &&
-        model.folder !== "trash" &&
-        "receivedAt" in entry &&
-        entry.unread
+        model.folder !== "trash" && "receivedAt" in entry && entry.unread
           ? setUnread(next, [entry.id], false)
           : { model: next };
       const images = entry.remoteImages?.available
@@ -4101,7 +4086,7 @@ const entryView = (
                     [h.Class("inbox-conversation-title")],
                     [
                       h.h1([], [conversationSubject(messages)]),
-                      isWorkspaceSplit(model.layout) && !model.preview
+                      isWorkspaceSplit(model.layout)
                         ? h.empty
                         : conversationActions(model, h),
                     ],
@@ -4270,10 +4255,6 @@ const readerModel = (snapshot: Model): Model => {
         : entry,
   };
 };
-
-export const detailView = Submodel.defineView<Model, Message>((model, h) =>
-  model.selected ? entryView(readerModel(model), model.selected, h) : h.empty,
-);
 
 const inboxView = (
   snapshot: Model,

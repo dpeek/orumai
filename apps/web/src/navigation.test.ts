@@ -31,9 +31,9 @@ vi.mock(
 
 it("switches between top-level workspace routes in primary navigation order", () => {
   const destinations = screenSwitcherDestinations("tasks", true, true);
+  expect(destinations[0]?.href).toBe("/app");
   expect(destinations.map(({ label }) => label)).toEqual([
     "Search",
-    "Home",
     "Mail",
     "Chat",
     "Calendar",
@@ -55,7 +55,6 @@ it("offers Mail to pilots only when they have delegated access", () => {
     );
   expect(pages(false)).toEqual([
     "search",
-    "home",
     "chat",
     "calendar",
     "files",
@@ -65,7 +64,6 @@ it("offers Mail to pilots only when they have delegated access", () => {
   ]);
   expect(pages(true)).toEqual([
     "search",
-    "home",
     "mail",
     "chat",
     "calendar",
@@ -92,7 +90,7 @@ const menu = (owner: boolean, activeIds: string[]) => ({
       : update(model, message),
   view: (model: typeof Model.Type, h: HtmlBuilder<Action>) =>
     navigationView<Action>(
-      "home",
+      "search",
       0,
       owner,
       false,
