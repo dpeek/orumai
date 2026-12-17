@@ -2,95 +2,26 @@ import {
   alert,
   button,
   Dialog,
-  DropdownMenu,
-  editIconPaths,
   field,
   input,
-  ItemActionMenu,
-  listFilterIconPaths,
-  outlineIcon,
-  plusIcon,
-  sidebarClassNames,
-  sidebarRow,
-  trashIconPaths,
+  type ItemActionMenu,
 } from "@orumai/ui";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import type { HtmlBuilder } from "foldkit/html";
 import { taskTitleLimit, taskViewPath } from "./tasks-contract.ts";
 import * as Views from "./task-views.ts";
 import { type Message, toViewMessage } from "./tasks.ts";
-
-export const taskNavigationRow = <Action extends string, ParentMessage>(
-  {
-    id,
-    name,
-    href,
-    icon,
-    current,
-    menu,
-    items,
-    actions,
-    toMenu,
-    keepActionVisible,
-  }: {
-    id: string;
-    name: string;
-    href: string;
-    icon?: Html;
-    current: boolean;
-    menu: ItemActionMenu.Model;
-    items: readonly DropdownMenu.Item<Action>[];
-    actions: ReturnType<typeof ItemActionMenu.create<Action>>;
-    toMenu: (message: ItemActionMenu.Message) => ParentMessage;
-    keepActionVisible: boolean;
-  },
-  h: HtmlBuilder<ParentMessage>,
-) =>
-  h.li(
-    [h.Key(id), ...ItemActionMenu.rowAttributes(h)],
-    [
-      sidebarRow(
-        {
-          href,
-          label: name,
-          icon,
-          current: current ? "true" : undefined,
-          linkAttributes: ItemActionMenu.rowLinkAttributes(menu.id, id, h),
-          keepActionVisible,
-          action: actions.view(
-            {
-              model: menu,
-              rowKey: id,
-              label: `More options for ${name}`,
-              items,
-              alwaysShowTrigger: true,
-              triggerSize: "icon-xs",
-              toParentMessage: toMenu,
-            },
-            h,
-          ),
-        },
-        h,
-      ),
-    ],
-  );
+import { addSavedViewButton, savedViewRows } from "./view-navigation.ts";
 
 export const createTaskViewButton = (
   model: Views.Model,
   surface: Views.Surface,
   h: HtmlBuilder<Message>,
 ) =>
-  button(
+  addSavedViewButton(
     {
-      variant: "ghost",
-      size: "icon-xs",
-      ariaLabel: "Add saved view",
+      id: Views.createTaskViewId(surface),
       disabled: model.views === null || Views.isCreating(model),
-      attributes: [
-        h.Id(Views.createTaskViewId(surface)),
-        h.Title("Add saved view"),
-      ],
       onClick: toViewMessage(Views.Message.Create()),
-      children: [plusIcon(h, "14")],
     },
     h,
   );
@@ -122,43 +53,21 @@ export const savedTaskViewItems = (
       },
       h,
     );
-  if (!model.views?.length) return h.empty;
-  return h.ul(
-    [h.Class(sidebarClassNames.list)],
-    model.views.map(({ id, name }) => {
-      const current = id === selectedId;
-      const disabled = model.writes[id] !== undefined;
-      const items = [
-        {
-          action: "edit",
-          label: "Edit",
-          iconPaths: editIconPaths,
-          disabled,
-        },
-        {
-          action: "delete",
-          label: "Delete",
-          iconPaths: trashIconPaths,
-          disabled,
-          destructive: true,
-        },
-      ] as const;
-      return taskNavigationRow(
-        {
-          id,
-          name,
-          href: taskViewPath(id),
-          icon: outlineIcon(h, listFilterIconPaths),
-          current,
-          menu,
-          items,
-          actions: Views.menu,
-          toMenu,
-          keepActionVisible: surface === "sheet",
-        },
-        h,
-      );
-    }),
+  return savedViewRows(
+    {
+      menu,
+      actions: Views.menu,
+      surface,
+      rows: (model.views ?? []).map(({ id, name }) => ({
+        id,
+        name,
+        href: taskViewPath(id),
+        current: id === selectedId,
+        disabled: model.writes[id] !== undefined,
+        toMenu,
+      })),
+    },
+    h,
   );
 };
 

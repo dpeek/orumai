@@ -1,19 +1,29 @@
 import { afterEach, expect, it } from "@effect/vitest";
-import { Dialog } from "@orumai/ui";
+import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect } from "effect";
 import { vi } from "vitest";
 import { refreshItems } from "./item-replica.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
 import {
+  personalViewsApi,
+  savedViewHref,
   savedViewsApi,
   type SavedView,
   type SavedViewDefinition,
 } from "./saved-views-contract.ts";
-import { initial, Message, toDialog, update } from "./saved-views.ts";
+import { initial, Message, toDialog, toSheet, update } from "./saved-views.ts";
 
 vi.mock("@orumai/ui", async () => {
   const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  return { Dialog };
+  const menu =
+    await import("../../../packages/ui/src/item-action-menu-state.ts");
+  return {
+    Dialog,
+    ItemActionMenu: {
+      ...menu,
+      create: () => ({ update: menu.createUpdate() }),
+    },
+  };
 });
 vi.mock("./item-replica.ts", () => ({ refreshItems: vi.fn() }));
 afterEach(() => {
@@ -50,6 +60,72 @@ const submit = Message.Submit();
 const close = toDialog(Dialog.Message.RequestedClose());
 const complete = async (result: ReturnType<typeof update>) =>
   update(result.model, await Effect.runPromise(result.commands![0]!.effect));
+
+it("adds and opens an untitled personal view with the current search in one step", async () => {
+  const search = {
+    ...definition,
+    query: { ...definition.query, workspaceIds: [] },
+  };
+  const add = Message.Create({
+    accountId: "pilot",
+    definition: search,
+    untitled: true,
+  });
+  const pending = update(initial, add);
+  expect(pending.model.dialog.isOpen).toBe(false);
+  expect(pending.model.pending).not.toBeNull();
+  expect(update(pending.model, add).commands).toBeUndefined();
+  const draft = pending.model.draft;
+  const id = draft?._tag === "Create" ? draft.id : null;
+  const saved = { ...view, id, name: "Untitled View", definition: search };
+  const post = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json(saved),
+  );
+  vi.stubGlobal("fetch", post);
+  const result = await complete(pending);
+  const [url, init] = post.mock.calls[0]!;
+  expect(url).toBe(personalViewsApi);
+  expect(JSON.parse(String(init.body))).toEqual({
+    _tag: "Create",
+    id,
+    name: "Untitled View",
+    definition: search,
+  });
+  expect(result.outMessage).toEqual({
+    _tag: "Saved",
+    view: saved,
+    created: true,
+  });
+});
+
+it("edits a saved search from the drawer without opening the desktop menu", () => {
+  const row = { ...view, definition };
+  const sheet = update(initial, toSheet(Dialog.Message.RequestedOpen())).model;
+  const action = (message: (typeof ItemActionMenu.Message.Type)["message"]) =>
+    Message.GotMenu({
+      surface: "sheet",
+      accountId: "pilot",
+      view: row,
+      definition,
+      message: ItemActionMenu.Message.GotMenu({
+        key: savedViewHref(row),
+        message,
+      }),
+    });
+  const opened = update(sheet, action({ _tag: "Opened" })).model;
+  expect(opened.menus.sheet.row?.menu.isOpen).toBe(true);
+  expect(opened.menus.sidebar.row).toBeNull();
+  const selected = update(
+    opened,
+    action({ _tag: "SelectedItem", item: "edit" }),
+  ).model;
+  expect(selected.dialog.isOpen).toBe(true);
+  expect(selected.draft).toMatchObject({ _tag: "Rename", view: row });
+  expect(selected.menus.sheet.row?.menu.isOpen).toBe(false);
+  expect(
+    update(sheet, toSheet(Dialog.Message.RequestedClose())).model.sheet.isOpen,
+  ).toBe(false);
+});
 
 it("validates a name and saves the captured search definition with account and CSRF headers", async () => {
   const opened = update(
@@ -178,7 +254,9 @@ it("requires confirmation to delete, rejects offline writes, and ignores stale r
     id: view.id,
     revision: view.revision,
   });
-  expect(done.outMessage).toEqual({ _tag: "Deleted", id: view.id });
+  expect(done.outMessage).toBeUndefined();
+  const closed = update(done.model, Message.ClosedDeleteDialog());
+  expect(closed.outMessage).toEqual({ _tag: "Deleted", view });
   expect(refreshItems).toHaveBeenCalledWith("owner");
 });
 

@@ -22,8 +22,8 @@ import {
   repositoryUrlLimit,
 } from "./task-projects-contract.ts";
 import * as Projects from "./task-projects.ts";
-import { taskNavigationRow } from "./task-views-view.ts";
 import { taskProjectPath, taskTitleLimit } from "./tasks-contract.ts";
+import { viewNavigationRow } from "./view-navigation.ts";
 
 export const createProjectButton = <Message>(
   model: Projects.Model,
@@ -87,7 +87,7 @@ export const projectNavigation = <Message>(
   return h.ul(
     [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],
     projects.map(({ id, name }) =>
-      taskNavigationRow(
+      viewNavigationRow(
         {
           id,
           name,

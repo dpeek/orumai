@@ -873,6 +873,10 @@ const foldSavedViews = Update.foldChild({
         case "SessionExpired":
           return expireReplicaSession(model);
         case "Saved": {
+          const select =
+            out.created ||
+            (model.activeView &&
+              savedViewHref(model.activeView) === savedViewHref(out.view));
           if (isPersonalView(out.view.definition)) {
             const personalViews = [
               ...(model.personalViews ?? []).filter(
@@ -885,7 +889,7 @@ const foldSavedViews = Update.foldChild({
             return {
               model: {
                 ...model,
-                activeView: out.view,
+                activeView: select ? out.view : model.activeView,
                 personalViews,
                 personalViewsRequest: null,
               },
@@ -894,6 +898,7 @@ const foldSavedViews = Update.foldChild({
                 : [],
             };
           }
+          if (!select) return { model };
           // A newer revision may have synced while the draft was open.
           // Missing index entries can also mean the write is still syncing.
           if (!out.created)
@@ -905,20 +910,22 @@ const foldSavedViews = Update.foldChild({
             ],
           };
         }
-        case "Deleted":
+        case "Deleted": {
+          const current =
+            model.activeView &&
+            savedViewHref(model.activeView) === savedViewHref(out.view);
+          const next = isPersonalView(out.view.definition)
+            ? {
+                ...model,
+                personalViews:
+                  model.personalViews?.filter(({ id }) => id !== out.view.id) ??
+                  null,
+                personalViewsRequest: null,
+              }
+            : model;
+          if (!current) return { model: next };
           return {
-            model: {
-              ...model,
-              activeView: null,
-              ...(model.savedRoute?.personal
-                ? {
-                    personalViews:
-                      model.personalViews?.filter(({ id }) => id !== out.id) ??
-                      null,
-                    personalViewsRequest: null,
-                  }
-                : {}),
-            },
+            model: { ...next, activeView: null },
             commands: [
               Navigate({
                 href:
@@ -929,6 +936,7 @@ const foldSavedViews = Update.foldChild({
               }),
             ],
           };
+        }
       }
     },
 });

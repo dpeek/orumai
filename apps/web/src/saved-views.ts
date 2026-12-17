@@ -1,6 +1,6 @@
-import { Dialog } from "@orumai/ui";
+import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Update } from "foldkit";
+import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
 import { refreshItems } from "./item-replica.ts";
@@ -13,6 +13,7 @@ import {
   savedViewsApi,
   personalViewsApi,
   isPersonalView,
+  savedViewHref,
   ViewName,
 } from "./saved-views-contract.ts";
 
@@ -22,11 +23,23 @@ const Draft = Schema.Union([
   Schema.TaggedStruct("Create", { ...context, id: ItemId }),
   Schema.TaggedStruct("Save", existing),
   Schema.TaggedStruct("Rename", existing),
-  Schema.TaggedStruct("Delete", existing),
+  Schema.TaggedStruct("Delete", {
+    ...existing,
+    completed: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 const Failure = Schema.Literals(["invalid", "conflict", "offline", "failed"]);
+const Surface = Schema.Literals(["sidebar", "sheet"]);
+export type Surface = typeof Surface.Type;
+export const addViewId = (surface: Surface) => `create-search-view-${surface}`;
+export const menu = ItemActionMenu.create<"edit" | "delete">();
 export const Model = Schema.Struct({
   open: Schema.Boolean,
+  sheet: Dialog.Model,
+  menus: Schema.Struct({
+    sidebar: ItemActionMenu.Model,
+    sheet: ItemActionMenu.Model,
+  }),
   dialog: Dialog.Model,
   deleteDialogOpen: Schema.Boolean,
   draft: Schema.NullOr(Draft),
@@ -37,6 +50,11 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const initial: Model = {
   open: false,
+  sheet: Dialog.init({ id: "search-navigation" }),
+  menus: {
+    sidebar: ItemActionMenu.init("search-view-sidebar-actions"),
+    sheet: ItemActionMenu.init("search-view-sheet-actions"),
+  },
   dialog: Dialog.init({ id: "saved-view-dialog" }),
   deleteDialogOpen: false,
   draft: null,
@@ -48,7 +66,9 @@ export const initial: Model = {
 const request = { request: Schema.String };
 export const Message = defineMessageUnion({
   ChangedOpen: { open: Schema.Boolean },
-  Create: context,
+  GotSheet: { message: Dialog.Message },
+  GotMenu: { surface: Surface, message: ItemActionMenu.Message, ...existing },
+  Create: { ...context, untitled: Schema.optionalKey(Schema.Boolean) },
   Save: existing,
   Rename: existing,
   Delete: existing,
@@ -66,7 +86,7 @@ export const Message = defineMessageUnion({
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
   Saved: { view: SavedView, created: Schema.Boolean },
-  Deleted: { id: ItemId },
+  Deleted: { view: SavedView },
   SessionExpired: {},
 });
 export type OutMessage = typeof OutMessage.Type;
@@ -78,6 +98,22 @@ const FocusName = Command.define("FocusSavedViewName", {
     Effect.ignore,
     Effect.as(Message.Focused()),
   ),
+});
+
+// The row that opened the confirmation no longer exists after deletion.
+const RecoverFocus = Command.define("RecoverSearchViewFocus", {
+  args: { surface: Surface },
+  messages: [Message.Focused],
+  execute: ({ surface }) =>
+    Effect.gen(function* () {
+      yield* Render.afterCommit;
+      if (document.activeElement === document.body) {
+        document.getElementById(addViewId(surface))?.focus();
+        if (document.activeElement === document.body)
+          document.getElementById("workspace-search-input")?.focus();
+      }
+      return Message.Focused();
+    }),
 });
 
 const Write = Command.define("WriteSavedView", {
@@ -135,6 +171,15 @@ const Write = Command.define("WriteSavedView", {
 
 export const toDialog = (message: typeof Dialog.Message.Type) =>
   Message.GotDialog({ message });
+export const toSheet = (message: typeof Dialog.Message.Type) =>
+  Message.GotSheet({ message });
+const foldSheet = Update.foldChild({
+  update: Dialog.update,
+  read: (model: Model) => Option.some(model.sheet),
+  write: (model, sheet) => ({ ...model, sheet }),
+  toParentMessage: toSheet,
+  foldOutMessage: () => (model) => ({ model }),
+});
 const foldDialog = Update.foldChild({
   update: Dialog.update,
   read: (model: Model) => Option.some(model.dialog),
@@ -196,19 +241,28 @@ const submit = (model: Model): Result => {
   };
 };
 
-const begin = (model: Model, draft: typeof Draft.Type): Result => {
+const begin = (
+  model: Model,
+  draft: typeof Draft.Type,
+  untitled = false,
+): Result => {
   if (model.pending || model.dialog.isOpen || model.draft?._tag === "Delete")
     return { model };
   const next = {
     ...model,
     open: false,
     draft,
-    name: draft._tag === "Create" ? "" : draft.view.name,
+    name:
+      draft._tag !== "Create"
+        ? draft.view.name
+        : untitled
+          ? "Untitled View"
+          : "",
     error: null,
   };
   if (draft._tag === "Delete")
     return { model: { ...next, deleteDialogOpen: true } };
-  return draft._tag === "Save"
+  return draft._tag === "Save" || untitled
     ? submit(next)
     : foldDialog(next, Dialog.Message.RequestedOpen());
 };
@@ -216,13 +270,32 @@ const begin = (model: Model, draft: typeof Draft.Type): Result => {
 export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
     ChangedOpen: ({ open }) => ({ model: { ...model, open } }),
-    Create: ({ accountId, definition }) =>
-      begin(model, {
-        _tag: "Create",
-        id: crypto.randomUUID(),
-        accountId,
-        definition,
-      }),
+    GotSheet: ({ message }) => foldSheet(model, message),
+    GotMenu: ({ surface, message, accountId, view, definition }) => {
+      const result = menu.update(model.menus[surface], message);
+      const next = {
+        ...model,
+        menus: { ...model.menus, [surface]: result.model },
+      };
+      const picked = result.outMessage;
+      if (!picked || picked.key !== savedViewHref(view)) return { model: next };
+      const args = { accountId, view, definition };
+      return begin(
+        next,
+        picked.action === "edit" ? Message.Rename(args) : Message.Delete(args),
+      );
+    },
+    Create: ({ accountId, definition, untitled }) =>
+      begin(
+        model,
+        {
+          _tag: "Create",
+          id: crypto.randomUUID(),
+          accountId,
+          definition,
+        },
+        untitled,
+      ),
     Save: (draft) => begin(model, draft),
     Rename: (draft) => begin(model, draft),
     Delete: (draft) => begin(model, draft),
@@ -230,12 +303,24 @@ export const update = (model: Model, message: Message): Result =>
     DismissedDeleteDialog: () => ({
       model: model.pending ? model : { ...model, deleteDialogOpen: false },
     }),
-    ClosedDeleteDialog: () => ({
-      model:
-        model.deleteDialogOpen || model.draft?._tag !== "Delete"
-          ? model
-          : { ...model, draft: null, name: "", error: null },
-    }),
+    ClosedDeleteDialog: () => {
+      const { draft } = model;
+      if (model.deleteDialogOpen || draft?._tag !== "Delete") return { model };
+      const closed = { ...model, draft: null, name: "", error: null };
+      if (!draft.completed) return { model: closed };
+      return {
+        model: closed,
+        commands:
+          draft.view.definition.source === "search"
+            ? [
+                RecoverFocus({
+                  surface: model.sheet.isOpen ? "sheet" : "sidebar",
+                }),
+              ]
+            : [],
+        outMessage: OutMessage.Deleted({ view: draft.view }),
+      };
+    },
     GotDialog: ({ message }) => {
       if (message._tag === "RequestedClose")
         return model.pending ? { model } : close(model);
@@ -299,8 +384,12 @@ export const update = (model: Model, message: Message): Result =>
     Deleted: ({ request }) =>
       request === model.pending && model.draft?._tag === "Delete"
         ? {
-            model: { ...model, deleteDialogOpen: false, pending: null },
-            outMessage: OutMessage.Deleted({ id: model.draft.view.id }),
+            model: {
+              ...model,
+              draft: { ...model.draft, completed: true },
+              deleteDialogOpen: false,
+              pending: null,
+            },
           }
         : { model },
   });

@@ -7,7 +7,13 @@ import {
   editIconPaths,
   field,
   input,
+  ItemActionMenu,
+  navigationDrawer,
+  navigationLinks,
+  outlineIcon,
   plusIconPaths,
+  searchIconPaths,
+  sidebarGroup,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
@@ -21,7 +27,22 @@ import {
   type SavedView,
   type SavedViewDefinition,
 } from "./saved-views-contract.ts";
-import { Message, nameId, toDialog, type Model } from "./saved-views.ts";
+import {
+  addViewId,
+  menu,
+  Message,
+  nameId,
+  toDialog,
+  toSheet,
+  type Model,
+  type Surface,
+} from "./saved-views.ts";
+import { searchPath } from "./search-contract.ts";
+import {
+  addSavedViewButton,
+  savedViewActions,
+  savedViewRows,
+} from "./view-navigation.ts";
 
 const bookmark = itemIcons.view;
 const check = ["m5 12 4 4L19 6"];
@@ -55,6 +76,7 @@ const dialog = <ParentMessage>(
   model: Model,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
+  deleteTriggerId = DropdownMenu.buttonId(menuId),
 ) => {
   const { draft, name, error } = model;
   const pending = model.pending !== null;
@@ -66,7 +88,7 @@ const dialog = <ParentMessage>(
     return alertDialog(
       {
         id: "saved-view-delete-dialog",
-        triggerId: DropdownMenu.buttonId(menuId),
+        triggerId: deleteTriggerId,
         open: model.deleteDialogOpen,
         title: "Delete view?",
         description: `Deleting “${draft.view.name}” keeps all its items.`,
@@ -168,6 +190,177 @@ const dialog = <ParentMessage>(
   );
 };
 
+type ViewProps<ParentMessage> = {
+  model: Model;
+  accountId: string;
+  workspaceId?: string;
+  views: readonly SavedView[];
+  active: SavedView | null;
+  definition: SavedViewDefinition;
+  toParentMessage: (message: Message) => ParentMessage;
+};
+
+export const searchNavigation = <ParentMessage>(
+  {
+    model,
+    accountId,
+    workspaceId,
+    views,
+    active,
+    definition,
+    toParentMessage: send,
+    cancel,
+  }: ViewProps<ParentMessage> & { cancel: ParentMessage },
+  h: HtmlBuilder<ParentMessage>,
+) => {
+  const { sheet, menus, pending, draft } = model;
+  const disabled = pending !== null;
+  const dirty = active && !sameDefinition(active.definition, definition);
+  const label = "Search navigation";
+  const triggerId = `${sheet.id}-button`;
+  const sheetMessage = (message: typeof Dialog.Message.Type) =>
+    send(toSheet(message));
+  const saved = views.filter((view) => view.definition.source === "search");
+  const rows = (surface: Surface) =>
+    savedViewRows(
+      {
+        menu: menus[surface],
+        actions: menu,
+        surface,
+        rows: saved.map((row) => {
+          const id = savedViewHref(row);
+          const current = !!active && savedViewHref(active) === id;
+          const view = current ? active : row;
+          return {
+            id,
+            name: view.name,
+            href: savedViewHref(view, workspaceId),
+            current,
+            disabled,
+            toMenu: (message: ItemActionMenu.Message) =>
+              send(
+                Message.GotMenu({
+                  surface,
+                  message,
+                  accountId,
+                  view,
+                  definition: current ? definition : view.definition,
+                }),
+              ),
+          };
+        }),
+      },
+      h,
+    );
+  const navigation = (surface: Surface) =>
+    navigationLinks(
+      {
+        label,
+        variant: "sidebar",
+        destinations: [
+          {
+            href: searchPath,
+            label: "All items",
+            icon: outlineIcon(h, searchIconPaths),
+            current: !active,
+          },
+        ],
+        additionalContent: h.div(
+          [h.Class("workspace-sidebar-groups")],
+          [
+            sidebarGroup(
+              {
+                label: "Views",
+                action: addSavedViewButton(
+                  {
+                    id: addViewId(surface),
+                    disabled,
+                    onClick: send(
+                      Message.Create({ accountId, definition, untitled: true }),
+                    ),
+                  },
+                  h,
+                ),
+                content: rows(surface),
+              },
+              h,
+            ),
+          ],
+        ),
+      },
+      h,
+    );
+
+  const controls =
+    active && dirty
+      ? savedViewActions(
+          {
+            disabled,
+            saving: disabled && draft?._tag === "Save",
+            save:
+              isPersonalView(active.definition) === isPersonalView(definition)
+                ? send(Message.Save({ accountId, view: active, definition }))
+                : undefined,
+            cancel,
+          },
+          h,
+        )
+      : [];
+  return {
+    controls,
+    navigation: [
+      h.div(
+        [h.Class("workspace-drawer-trigger")],
+        [
+          button(
+            {
+              variant: "ghost",
+              size: "icon-sm",
+              ariaLabel: label,
+              attributes: [h.Id(triggerId), h.AriaExpanded(sheet.isOpen)],
+              dialogId: sheet.id,
+              onClick: sheetMessage(Dialog.Message.RequestedOpen()),
+              children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+            },
+            h,
+          ),
+        ],
+      ),
+    ],
+    sidebar: navigation("sidebar"),
+    sheet: navigationDrawer(
+      {
+        model: sheet,
+        triggerId,
+        title: label,
+        content: navigation("sheet"),
+        toParentMessage: sheetMessage,
+      },
+      h,
+    ),
+    dialog: h.div(
+      [],
+      [
+        visuallyHiddenStatus(
+          disabled ? "Saving view…" : dirty ? "Unsaved view changes" : null,
+          h,
+        ),
+        dialog(
+          model,
+          send,
+          h,
+          draft?._tag === "Delete"
+            ? ItemActionMenu.triggerId(
+                menus[sheet.isOpen ? "sheet" : "sidebar"].id,
+                savedViewHref(draft.view),
+              )
+            : undefined,
+        ),
+      ],
+    ),
+  };
+};
+
 export const control = <ParentMessage>(
   {
     model,
@@ -179,16 +372,9 @@ export const control = <ParentMessage>(
     active,
     definition,
     toParentMessage,
-  }: {
-    model: Model;
-    accountId: string;
+  }: ViewProps<ParentMessage> & {
     source: "search" | "files";
     collectionType: "tasks" | "files" | "links" | null;
-    workspaceId?: string;
-    views: readonly SavedView[];
-    active: SavedView | null;
-    definition: SavedViewDefinition;
-    toParentMessage: (message: Message) => ParentMessage;
   },
   h: HtmlBuilder<ParentMessage>,
 ): Html => {
