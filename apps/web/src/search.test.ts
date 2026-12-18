@@ -762,6 +762,100 @@ it.each(["project", "related"] as const)(
   },
 );
 
+it("browses Mail alongside local items and only fetches another page on demand", async () => {
+  const messages = Array.from({ length: searchLimit + 2 }, (_, i) => ({
+    ...mailResult,
+    id: mailResult.id.slice(0, -12) + String(i + 1).padStart(12, "0"),
+    timestamp: searchLimit + 2 - i,
+  }));
+  const offsets: number[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    const params = new URL(url, "https://example.test").searchParams;
+    expect(params.get("type")).toBe("mail");
+    expect(params.get("workspace")).toBe("all");
+    expect(params.get("q")).toBe("");
+    const offset = Number(params.get("offset"));
+    offsets.push(offset);
+    return Response.json({
+      workspaces: [],
+      total: messages.length,
+      groups: [{ workspaceId: null, count: messages.length }],
+      results: messages.slice(offset, offset + searchLimit),
+      nextOffset: offset === 0 ? searchLimit : null,
+      mailIncomplete: false,
+    });
+  });
+  try {
+    const initial = Search.receiveWorkspaceSources(
+      Search.init("owner", undefined, true),
+      [personal],
+      false,
+    ).model;
+    const opened = Search.receiveWorkspaceSync(
+      initial,
+      {
+        status: "ready",
+        source: personal,
+        progress: 1,
+        snapshot: {
+          ...index,
+          source: personal,
+          items: [taskFixture("Recent", 100)],
+        },
+      },
+      true,
+    );
+    const first = Search.update(
+      opened.model,
+      await Effect.runPromise(opened.commands![0]!.effect),
+    ).model;
+    expect(offsets).toEqual([0]);
+    expect(Search.resultsFor(first)).toEqual([
+      expect.objectContaining({ kind: "task" }),
+      ...messages.slice(0, searchLimit - 1),
+    ]);
+    const moreResults = Search.update(first, more(first, searchLimit));
+    const last = Search.update(
+      moreResults.model,
+      await Effect.runPromise(moreResults.commands![0]!.effect),
+    ).model;
+    expect(offsets).toEqual([0, searchLimit]);
+    expect(Search.resultsFor(last).slice(1)).toEqual(messages);
+    expect(Search.update(last, more(last, searchLimit * 2)).model).toBe(last);
+    for (const select of [
+      Search.Message.ToggledSearchType({ type: "mail", checked: true }),
+      Search.Message.SelectedType({ type: "mail" }),
+    ]) {
+      const selected = Search.update(last, select);
+      const mail = Search.update(
+        selected.model,
+        await Effect.runPromise(selected.commands![0]!.effect),
+      ).model;
+      expect(Search.resultsFor(mail)).toEqual(messages.slice(0, searchLimit));
+    }
+    expect(offsets).toEqual([0, searchLimit, 0, 0]);
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    const refresh = Search.update(first, Search.Message.Opened());
+    const offline = Search.update(
+      refresh.model,
+      await Effect.runPromise(refresh.commands![0]!.effect),
+    ).model;
+    expect(offline.serverResponse).toMatchObject({
+      mailUnavailable: true,
+      indexIncomplete: false,
+    });
+    expect(Search.resultsFor(offline)).toMatchObject([{ kind: "task" }]);
+    const noMail = Search.update(
+      { ...first, mailAvailable: false },
+      Search.Message.Opened(),
+    );
+    expect(noMail.commands ?? []).toEqual([]);
+    expect(Search.resultsFor(noMail.model)).toMatchObject([{ kind: "task" }]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("expands local results in order and resets the window for a different query or sort", () => {
   const source = {
     workspaceId: crypto.randomUUID(),
@@ -772,7 +866,7 @@ it("expands local results in order and resets the window for a different query o
     taskFixture(`Task ${i}`, i),
   );
   const initial = Search.receiveWorkspaceSources(
-    Search.init("owner", undefined, true),
+    { ...Search.init("owner", undefined, true), mailAvailable: false },
     [source],
     false,
   ).model;
@@ -867,7 +961,7 @@ it("retries only the missing page, keeping mixed results until access or the que
   });
   try {
     const initial = Search.receiveWorkspaceSources(
-      Search.init("owner", undefined, true),
+      { ...Search.init("owner", undefined, true), mailAvailable: false },
       [local, shared],
       false,
     ).model;

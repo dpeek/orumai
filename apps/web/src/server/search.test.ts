@@ -12,6 +12,7 @@ import { createTaskProject } from "./task-projects-store.ts";
 import { writeTaskView } from "./task-views-store.ts";
 import { tagsApi } from "../items-contract.ts";
 import {
+  decodeWorkspaceSearchPage,
   rankSearchResults,
   searchApi,
   searchExcludeFilesParam,
@@ -193,6 +194,32 @@ it("searches scoped titles and the newest matching message per owned conversatio
     { mailboxId: "work", title: "Fwd: Atlas Project" },
   ]);
   expect(all.mailIncomplete).toBe(true);
+  const browse = await search("workspace=all");
+  expect(browse.results.filter(({ kind }) => kind === "mail")).toEqual([
+    {
+      kind: "mail",
+      mailboxId: "personal",
+      id: messageId(3),
+      title: "Unrelated subject",
+      timestamp: 80,
+    },
+    {
+      kind: "mail",
+      mailboxId: "work",
+      id: messageId(2),
+      title: "Fwd: Atlas Project",
+      timestamp: 30,
+    },
+  ]);
+  expect(browse.mailIncomplete).toBe(true);
+  expect(await search("workspace=all&type=mail", pilot)).toMatchObject({
+    total: 0,
+    results: [],
+    mailIncomplete: false,
+  });
+  expect(
+    (await search("workspace=all&type=mail&q=atlas+project")).results,
+  ).toEqual(all.results.filter(({ kind }) => kind === "mail"));
   await setItemRelation(env.DB, "owner", doc, completed, true);
   expect(await search(`q=atlas&relatedTo=${doc}`)).toMatchObject({
     results: [{ id: completed }],
@@ -553,6 +580,64 @@ it("searches scoped titles and the newest matching message per owned conversatio
   await write({ _tag: "Restore", id, receipt }, 602);
   expect((await search("type=views")).results).toEqual([]);
   expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
+});
+
+it("pages an empty search across readable mailboxes in a stable conversation order", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, signIn } = await setupWorker(sqlite);
+  const owner = cookies(await signIn(password));
+  sqlite.exec(`INSERT INTO mailboxes (id, owner_account_id, name) VALUES ('work', 'owner', 'Work');
+    INSERT INTO mailbox_grants VALUES ('owner', 'work', 1, 0, 0)`);
+  const insert = sqlite.query(`INSERT INTO mail_index_messages
+    (mailbox_id, id, thread_id, folder, sender, recipient, subject, timestamp)
+    VALUES (?, ?, ?, 'sent', '', '', ?, ?)`);
+  // Identical message IDs and dates in different mailboxes must remain distinct.
+  const expected = [];
+  for (let i = searchLimit + 1; i > 0; i--) {
+    const id = `0-0000000000001-00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+    for (const mailboxId of ["personal", "work"]) {
+      insert.run(mailboxId, id, id, "Planning", i);
+      expected.push({
+        kind: "mail",
+        id,
+        mailboxId,
+        title: "Planning",
+        timestamp: i,
+      });
+    }
+  }
+  for (const filters of [
+    "type=mail",
+    "itemType=mail&sort=title",
+    "sort=workspace",
+  ]) {
+    const rows = [];
+    for (const offset of [0, searchLimit, searchLimit * 2]) {
+      const response = await call(
+        `${searchApi}?workspace=all&q=+&${filters}&offset=${offset}`,
+        undefined,
+        owner,
+      );
+      expect(response.status).toBe(200);
+      const page = decodeWorkspaceSearchPage(await response.json());
+      expect(page.total).toBe(expected.length);
+      expect(page.groups).toEqual([
+        { workspaceId: null, count: expected.length },
+      ]);
+      expect(page.results).toHaveLength(
+        Math.min(searchLimit, expected.length - offset),
+      );
+      expect(page.nextOffset).toBe(
+        offset + searchLimit < expected.length ? offset + searchLimit : null,
+      );
+      rows.push(...page.results);
+    }
+    expect(rows).toEqual(
+      filters.includes("title")
+        ? expected.toSorted((a, b) => a.id.localeCompare(b.id))
+        : expected,
+    );
+  }
 });
 
 it("filters direct links in both directions before sorting and limiting results", async () => {

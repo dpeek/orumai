@@ -36,6 +36,7 @@ import {
   type ItemSearchResult,
   searchApi,
   type SearchFilters,
+  searchIncludesMail,
   searchLinkKindParam,
   searchLimit,
   searchKinds,
@@ -160,10 +161,6 @@ export const searchWorkspaceIndexes = (
     workspaceTags = [],
     workspaceProjects = [],
     workspaceRelated,
-    relatedTo,
-    ready,
-    tagIds,
-    type,
     sort,
   } = filters;
   const allowed = new Set(workspaces.map(({ id }) => id));
@@ -184,19 +181,7 @@ export const searchWorkspaceIndexes = (
       unavailable: true,
       mailIncomplete: false,
     };
-  if (
-    type === "mail" ||
-    (type === "all" &&
-      !workspaceIds?.length &&
-      filters.query.trim() &&
-      !tagIds.length &&
-      !workspaceTags.length &&
-      !workspaceProjects.length &&
-      !workspaceRelated &&
-      !relatedTo &&
-      !ready)
-  )
-    return null;
+  if (searchIncludesMail(filters)) return null;
 
   const rows: ItemSearchResult[] = [];
   const groups: { workspaceId: string; count: number }[] = [];

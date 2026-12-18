@@ -158,11 +158,15 @@ project lists in Tasks and Chat, Tags settings, the link picker, saved views
 and Related lists share the item model for projects, tasks, files, views,
 tags and saved links. Each workspace has a separate index and cursor.
 Search can combine results across authorized workspaces.
-It includes titles, update times, saved view definitions, tag assignments
-and relationships. Search matches
-every word in the title and any selected tag. It applies
-the selected order before taking up to 50 matches, then groups the displayed
-rows if requested. The picker excludes the current item and its existing links
+It searches each workspace locally when its replica covers the query and
+requests results from the server for workspaces with gaps. Mail comes from
+the server and appears alongside local results as it loads.
+
+Open Search or select **Mail** with the search box empty to browse recent
+conversations. Search matches every word in an item title or email subject.
+Each conversation appears once, using the newest matching message from a
+mailbox you can read. Search sorts the combined results and shows 50 at a
+time as you scroll. The picker excludes the current item and its existing links
 before taking the 50 most recent matches. Related lists show all linked items
 in title order. Files and Tasks also check the full set of links, including
 matches beyond the Search limit.

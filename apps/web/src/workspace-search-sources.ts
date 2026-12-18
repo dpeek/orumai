@@ -101,7 +101,7 @@ export const workspaceQuery = (
       });
     }
   }
-  if (mailAvailable && searchIncludesMail(filters) && filters.query.trim())
+  if (mailAvailable && searchIncludesMail(filters))
     fallbacks.push({
       workspaceId: null,
       filters: {
@@ -178,7 +178,8 @@ export const loadSearchFallbacks = (
             );
             pageOffset += searchLimit;
           } while (
-            (allPages || pageOffset <= offset) && page.nextOffset === pageOffset
+            (allPages || pageOffset <= offset) &&
+            page.nextOffset === pageOffset
           );
 
           const group = page.groups?.find(
@@ -201,7 +202,8 @@ export const loadSearchFallbacks = (
           return Effect.succeed<typeof SearchResponse.Type>({
             results: [],
             mailIncomplete: false,
-            indexIncomplete: true,
+            mailUnavailable: workspaceId === null,
+            indexIncomplete: workspaceId !== null,
             groups: [],
           });
         }),
@@ -212,6 +214,7 @@ export const loadSearchFallbacks = (
       results: pages.flatMap(({ results }) => results),
       groups: pages.flatMap(({ groups }) => groups ?? []),
       mailIncomplete: pages.some((page) => page.mailIncomplete),
+      mailUnavailable: pages.some((page) => page.mailUnavailable),
       indexIncomplete: pages.some((page) => page.indexIncomplete),
       unavailable: pages.some(
         (page) => "unavailable" in page && page.unavailable,
@@ -245,6 +248,7 @@ export const appendWorkspaceResults = (
         groups.get(row.kind === "mail" ? null : (row.workspaceId ?? ""))?.count,
     ),
     mailIncomplete: previous.mailIncomplete || page.mailIncomplete,
+    mailUnavailable: !!(previous.mailUnavailable || page.mailUnavailable),
     indexIncomplete: !!(previous.indexIncomplete || page.indexIncomplete),
   };
 };
@@ -281,7 +285,8 @@ export const mergeWorkspaceResults = (
     results,
     total,
     nextOffset: offset + searchLimit < total ? offset + searchLimit : null,
-    mailIncomplete: remote?.mailIncomplete ?? false,
+    mailIncomplete: fallbackIds.has(null) && !!remote?.mailIncomplete,
+    mailUnavailable: fallbackIds.has(null) && !!remote?.mailUnavailable,
     indexIncomplete: fallbackIds.size > 0 && (remote?.indexIncomplete ?? false),
     unavailable:
       query.unavailable ||

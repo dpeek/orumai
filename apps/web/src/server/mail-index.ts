@@ -6,7 +6,7 @@ import {
   scopedMailboxAccess,
   type MailDatabase,
 } from "./mailbox.ts";
-import type { R2Bucket, R2Object } from "@cloudflare/workers-types";
+import type { D1Database, R2Bucket, R2Object } from "@cloudflare/workers-types";
 import { Schema } from "effect";
 import {
   InboxMessageId,
@@ -560,15 +560,16 @@ const presentMessage = <Message extends IndexedThreadMember>({
   ...message
 }: Message) => ({ ...withPeople(message), unread: unread === 1 });
 
+const mailIndexReady = (mailbox: string) => `(
+  SELECT count(*) FROM mail_index_scans
+  WHERE mailbox_id = ${mailbox} AND folder IN ('${inboxIndexScan}', '${sentIndexScan}') AND ready = 1
+) = 2`;
+
 export const mailIndexCoverage = async (db: MailDatabase) => {
   const row = await db
-    .prepare(
-      `SELECT count(*) AS ready FROM mail_index_scans
-       WHERE mailbox_id = ${mailboxSql(db)} AND folder IN (?, ?) AND ready = 1`,
-    )
-    .bind(inboxIndexScan, sentIndexScan)
+    .prepare(`SELECT ${mailIndexReady(mailboxSql(db))} AS ready`)
     .first<{ ready: number }>();
-  return row?.ready === 2 ? "complete" : "incomplete";
+  return row?.ready ? "complete" : "incomplete";
 };
 
 const matchesSubject = (alias: "m" | "newer", words = "?1") => `NOT EXISTS (
@@ -577,7 +578,10 @@ const matchesSubject = (alias: "m" | "newer", words = "?1") => `NOT EXISTS (
 )`;
 
 // The candidate m is already scoped to a readable mailbox and is visible.
-export const newestMatchingMailSubject = (words = "?1") => `
+export const newestMatchingMailSubject = (words?: string) =>
+  words === undefined
+    ? latestConversationMessage(false)
+    : `
   ${matchesSubject("m", words)}
   AND NOT EXISTS (
     SELECT 1 FROM mail_index_messages newer
@@ -586,25 +590,41 @@ export const newestMatchingMailSubject = (words = "?1") => `
       AND ${matchesSubject("newer", words)}
   )`;
 
+// Count threads in the same batch as the page, without loading message rows
+// or evaluating subjects when browsing with an empty search box.
+export const mailSearchCounts = (
+  db: D1Database,
+  accountId: string,
+  words: readonly string[],
+) =>
+  db
+    .prepare(
+      `SELECT ${mailIndexReady("b.id")} AS ready,
+       (SELECT count(DISTINCT m.thread_id) FROM mail_index_messages m
+        WHERE m.mailbox_id = b.id AND m.deleted = 0
+          ${words.length ? `AND ${matchesSubject("m", "?2")}` : ""}) AS count
+     FROM mailboxes b WHERE ${mailboxAccess("b.id", "?1")}`,
+    )
+    .bind(accountId, ...(words.length ? [JSON.stringify(words)] : []));
+
 // Pick the newest matching message per thread before ordering and limiting.
 export const searchIndexedMailSubjects = async (
   db: MailDatabase,
   words: readonly string[],
   limit: number,
   sort: "recent" | "title" = "recent",
-  withCount = false,
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.subject, m.timestamp${withCount ? ", count(*) OVER () AS total" : ""}
+      `SELECT m.id, m.subject, m.timestamp
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
          AND ${scopedMailboxAccess(db, "m.mailbox_id")}
-         AND ${newestMatchingMailSubject()}
+         AND ${newestMatchingMailSubject("?1")}
        ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)
-    .all<{ id: string; subject: string; timestamp: number; total?: number }>();
+    .all<{ id: string; subject: string; timestamp: number }>();
   return results;
 };
 

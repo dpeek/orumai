@@ -164,7 +164,7 @@ export const requested = ({
     query.trim() ||
     tagIds.length ||
     relatedTo ||
-    (workspaceIds !== undefined && type !== "mail" && !types) ||
+    workspaceIds !== undefined ||
     workspaceTags?.length ||
     workspaceProjects?.length ||
     workspaceRelated ||
@@ -218,6 +218,7 @@ export type SearchResult = typeof SearchResult.Type;
 export const SearchResponse = Schema.Struct({
   results: Schema.Array(SearchResult),
   mailIncomplete: Schema.Boolean,
+  mailUnavailable: Schema.optionalKey(Schema.Boolean),
   workspaces: Schema.optionalKey(Schema.Array(SearchWorkspace)),
   total: Schema.optionalKey(Schema.Natural),
   nextOffset: Schema.optionalKey(Schema.NullOr(Schema.Natural)),

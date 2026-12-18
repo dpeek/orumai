@@ -2204,11 +2204,13 @@ const searchResults = <ParentMessage>(
       ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
       : response?.unavailable
         ? "A workspace used by these filters is unavailable."
-        : model.failed && !hasMore
-          ? model.privateRelation
-            ? "Related results are unavailable."
-            : `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
-          : null;
+        : response?.mailUnavailable
+          ? "Mail results are unavailable."
+          : model.failed && !hasMore
+            ? model.privateRelation
+              ? "Related results are unavailable."
+              : `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
+            : null;
   const status = restoringTags(model)
     ? "Loading tags…"
     : !model.privateRelation && !requested(model.filters)

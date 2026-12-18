@@ -20,7 +20,6 @@ import {
   ItemSummary,
 } from "../items-contract.ts";
 import {
-  compareSearchResults,
   type ItemSearchResult,
   rankSearchResults,
   requested,
@@ -45,10 +44,11 @@ import { privateMailMatches } from "./private-mail-relations.ts";
 import { initialSoup } from "./soup-scope.ts";
 import {
   mailIndexCoverage,
+  mailSearchCounts,
   newestMatchingMailSubject,
   searchIndexedMailSubjects,
 } from "./mail-index.ts";
-import { mailDatabase, readableMailboxes } from "./mailbox.ts";
+import { mailboxAccess, mailDatabase, readableMailboxes } from "./mailbox.ts";
 import {
   readableWorkspaceIndexes,
   type WorkspaceActor,
@@ -128,8 +128,6 @@ const searchMail = async (
   account: string,
   words: readonly string[],
   sort: "title" | "recent" | undefined,
-  limit = searchLimit,
-  withCount = false,
 ) => {
   const mailboxes = await readableMailboxes(db, account);
   return Promise.all(
@@ -140,13 +138,11 @@ const searchMail = async (
       const rows = await searchIndexedMailSubjects(
         mailbox,
         words,
-        limit,
+        searchLimit,
         sort,
-        withCount,
       );
       return {
         incomplete: coverage === "incomplete",
-        total: rows[0]?.total ?? rows.length,
         results: rows.map(({ subject, id, timestamp }) => ({
           id,
           timestamp,
@@ -251,13 +247,15 @@ const aggregateSearch = async (
   const selected = workspaceIds.length ? JSON.stringify(workspaceIds) : null;
   const references = [...workspaceTags, ...workspaceProjects];
   const words = searchWords(query);
+  const latestMail = newestMatchingMailSubject(
+    words.length ? "a.words" : undefined,
+  );
   const allowed = readableItemKinds(options.format);
   const visible = readableItemReference(options.format, true);
   const searchMailAllowed =
     !privateReference &&
     !workspaceIds.length &&
     !options.linkFrom &&
-    words.length > 0 &&
     searchIncludesMail(filters);
   const enabledKinds = privateReference
     ? itemKinds.filter((kind) =>
@@ -344,7 +342,7 @@ const aggregateSearch = async (
       JOIN mail_index_messages m ON m.mailbox_id = p.mailboxId AND m.thread_id = p.threadId
       CROSS JOIN args a
       WHERE (a.selected IS NULL OR p.workspaceId IN (SELECT value FROM json_each(a.selected)))
-        AND m.deleted = 0 AND ${newestMatchingMailSubject("a.words")}
+        AND m.deleted = 0 AND ${latestMail}
         AND ${searchIncludesMail({ ...filters, type: "mail" }) ? "1" : "0"}
       `
           : `
@@ -434,8 +432,21 @@ const aggregateSearch = async (
     ready ? 1 : 0,
     json(needed),
   ];
+  // Page the combined sources in D1 so later pages never fetch the preceding
+  // conversations from each mailbox into the Worker. The first scope binding
+  // is the signed-in account ID.
+  const pageRows = searchMailAllowed
+    ? `${kinds.length ? "SELECT *, NULL AS mailboxId FROM matched UNION ALL" : ""}
+       SELECT m.id, m.subject AS title, 'mail' AS kind, m.timestamp,
+         NULL AS workspaceId, 'Mail' AS workspaceName, m.mailbox_id AS mailboxId
+       FROM mail_index_messages m CROSS JOIN args a
+       WHERE m.mailbox_id IN (SELECT b.id FROM mailboxes b WHERE ${mailboxAccess("b.id", "?1")})
+         AND m.deleted = 0 AND ${latestMail}`
+    : "SELECT * FROM matched";
   const tiebreaker =
-    privateReference?.source === "workspace" ? ", mailboxId" : "";
+    searchMailAllowed || privateReference?.source === "workspace"
+      ? ", mailboxId"
+      : "";
   const recent = `timestamp DESC, kind, id DESC, workspaceId${tiebreaker}`;
   const order =
     sort === "title"
@@ -443,8 +454,7 @@ const aggregateSearch = async (
       : sort === "workspace"
         ? `workspaceName COLLATE NOCASE, workspaceId, ${recent}`
         : recent;
-  const pageSize =
-    searchMailAllowed || includePrevious ? offset + searchLimit : searchLimit;
+  const pageSize = includePrevious ? offset + searchLimit : searchLimit;
   const coverageKinds = [...kinds];
   if ((tagIds.length || workspaceTags.length) && !coverageKinds.includes("tag"))
     coverageKinds.push("tag");
@@ -466,27 +476,11 @@ const aggregateSearch = async (
     )`,
     ];
   });
-  const mail = searchMailAllowed
-    ? await searchMail(
-        db,
-        actor.accountId,
-        words,
-        sort === "title" ? sort : "recent",
-        pageSize,
-        true,
-      )
-    : [];
-  const [catalog, page, counts, coverage] = await db.batch([
+  const [catalog, page, counts, coverage, mail] = await db.batch([
     metadata,
     db
-      .prepare(
-        `${matching} SELECT * FROM matched ORDER BY ${order} LIMIT ? OFFSET ?`,
-      )
-      .bind(
-        ...bindings,
-        pageSize,
-        searchMailAllowed || includePrevious ? 0 : offset,
-      ),
+      .prepare(`${matching} ${pageRows} ORDER BY ${order} LIMIT ? OFFSET ?`)
+      .bind(...bindings, pageSize, includePrevious ? 0 : offset),
     db
       .prepare(
         `${matching} SELECT workspaceId, count(*) AS count FROM matched GROUP BY workspaceId`,
@@ -514,6 +508,9 @@ const aggregateSearch = async (
        ) LIMIT 1`,
       )
       .bind(...(privateReference ? [] : [...bindings, json(coverageKinds)])),
+    ...(searchMailAllowed
+      ? [mailSearchCounts(db, actor.accountId, words)]
+      : []),
   ]);
   const readable = catalog!.results as unknown as (SearchWorkspace & {
     accessRevision: string;
@@ -541,7 +538,8 @@ const aggregateSearch = async (
       workspaces,
       unavailable: true,
     };
-  const mailCount = mail.reduce((total, source) => total + source.total, 0);
+  const mailboxes = (mail?.results ?? []) as { count: number; ready: number }[];
+  const mailCount = mailboxes.reduce((total, box) => total + box.count, 0);
   const groups = counts!.results as unknown as {
     workspaceId: string | null;
     count: number;
@@ -551,18 +549,22 @@ const aggregateSearch = async (
   const items = (
     page!.results as unknown as (typeof SearchResponse.Type)["results"]
   ).map((row) => {
-    if (row.kind !== "mail") return row;
-    const { id, title, kind, timestamp, mailboxId } = row;
-    return { id, title, kind, timestamp, mailboxId };
+    const { id, title, timestamp } = row;
+    return row.kind === "mail"
+      ? { id, title, kind: row.kind, timestamp, mailboxId: row.mailboxId }
+      : {
+          id,
+          title,
+          kind: row.kind,
+          timestamp,
+          workspaceId: row.workspaceId,
+          workspaceName: row.workspaceName,
+        };
   });
   return {
-    results: searchMailAllowed
-      ? [...items, ...mail.flatMap((source) => source.results)]
-          .sort(compareSearchResults(sort))
-          .slice(offset, offset + searchLimit)
-      : items,
+    results: items,
     workspaces,
-    mailIncomplete: mail.some(({ incomplete }) => incomplete),
+    mailIncomplete: mailboxes.some(({ ready }) => !ready),
     indexIncomplete: coverage!.results.length > 0,
     total,
     nextOffset: offset + searchLimit < total ? offset + searchLimit : null,
