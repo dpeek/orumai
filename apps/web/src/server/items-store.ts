@@ -96,7 +96,8 @@ export const readableViewDefinition = (
         OR (ref.second_id = 'contact' AND NOT ${privateContactWorkspace(workspace)})
       )
   )`;
-  const scoped = `json_extract(${definition}, '$.query.workspaceRelated.workspaceId')`;
+  const scoped = `CASE WHEN json_extract(${definition}, '$.source') = 'search'
+    THEN json_extract(${definition}, '$.query.workspaceRelated.workspaceId') END`;
   const readableScope = readableWorkspaces
     ? `${scoped} IN (${readableWorkspaces})`
     : `${scoped} = ${initial}`;
@@ -110,7 +111,8 @@ export const readableViewDefinition = (
       initial,
       `coalesce(
       json_extract(${definition}, '$.query.relatedTo'),
-      json_extract(${definition}, '$.query.filters.relatedTo')
+      CASE WHEN json_extract(${definition}, '$.query.filters.relatedWorkspaceId') IS NULL
+        THEN json_extract(${definition}, '$.query.filters.relatedTo') END
     )`,
     )}
     AND (${scoped} IS NULL OR (

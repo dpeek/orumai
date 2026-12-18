@@ -135,6 +135,7 @@ import {
   searchPath,
 } from "./search-contract.ts";
 import * as SavedViews from "./saved-views.ts";
+import { readViews } from "./saved-view-client.ts";
 import {
   control as savedViewsControl,
   searchNavigation,
@@ -143,6 +144,7 @@ import {
   SavedView,
   isPersonalSavedView,
   personalViewsApi,
+  personalViewsChanged,
   savedViewHref,
   savedViewPath,
   workspaceViewPath,
@@ -151,8 +153,12 @@ import {
 } from "./saved-views-contract.ts";
 import {
   reconcileSavedView,
+  reconcileViewChanges,
+  recordViewChange,
   savedViewCatalog,
-  taskViewSnapshot,
+  taskViewCatalog,
+  ViewChanges,
+  viewsWithChanges,
 } from "./saved-view-selection.ts";
 import * as RelationFilter from "./relation-filter.ts";
 import {
@@ -181,8 +187,6 @@ import {
 } from "./item-relations-contract.ts";
 import {
   ItemIndex,
-  itemReadHeaders,
-  itemsAccountHeader,
   ItemSource,
   ItemSourceInventory,
   WorkspaceItemSync,
@@ -339,6 +343,7 @@ const Model = Schema.Struct({
   workspaceItem: Schema.NullOr(WorkspaceItem.Model),
   searchMail: Schema.NullOr(SearchMail.Model),
   savedViews: SavedViews.Model,
+  viewChanges: ViewChanges,
   personalViews: Schema.NullOr(Schema.Array(SavedView)),
   personalViewsRequest: Schema.NullOr(Schema.String),
   relationFilter: RelationFilter.Model,
@@ -471,6 +476,7 @@ const Message = defineMessageUnion({
       Schema.Literals(["session-expired", "unavailable"]),
     ]),
   },
+  PersonalViewsRefreshRequested: {},
   ItemViewsRefreshRequested: {
     source: Schema.optionalKey(
       Schema.Literals(["tasks", "files", "items", "projects", "links"]),
@@ -883,7 +889,9 @@ const fileListSources = (model: Model) =>
     model.files,
     model.soup,
     model.search.activeWorkspaceIds,
-    !!model.savedRoute || model.files.category === "all",
+    (Boolean(model.savedRoute) || model.files.category === "all") &&
+      model.files.tagSource?.initial !== false &&
+      model.files.relationSource?.initial !== false,
   );
 
 const toggleActiveWorkspace = (
@@ -972,6 +980,7 @@ const openCollection = (
     collectionType(model),
     model.collectionLocation,
     resumeMail,
+    !!model.savedRoute,
   );
   return {
     model: { ...model, search: Search.withoutSoup(search.model) },
@@ -998,34 +1007,24 @@ const foldSavedViews = Update.foldChild({
             out.created ||
             (model.activeView &&
               savedViewHref(model.activeView) === savedViewHref(out.view));
-          if (isPersonalSavedView(out.view)) {
-            const personalViews = [
-              ...(model.personalViews ?? []).filter(
-                ({ id }) => id !== out.view.id,
-              ),
-              out.view,
-            ].sort(
-              (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
-            );
-            return {
-              model: {
-                ...model,
-                activeView: select ? out.view : model.activeView,
-                personalViews,
-                personalViewsRequest: null,
-              },
-              commands: out.created
-                ? [Navigate({ href: savedViewHref(out.view), mode: "push" })]
-                : [],
-            };
-          }
-          if (!select) return { model };
-          // A newer revision may have synced while the draft was open.
-          // Missing index entries can also mean the write is still syncing.
+          const next = {
+            ...model,
+            viewChanges: recordViewChange(model.viewChanges, out.view),
+            personalViewsRequest: isPersonalSavedView(out.view)
+              ? null
+              : model.personalViewsRequest,
+          };
+          if (!select) return { model: next };
+          if (
+            !viewCatalog(next, true).some(
+              (view) => savedViewHref(view) === savedViewHref(out.view),
+            )
+          )
+            return syncSavedView(next, out.view);
           if (!out.created)
-            return syncSavedView({ ...model, activeView: out.view }, undefined);
+            return syncSavedView({ ...next, activeView: out.view }, undefined);
           return {
-            model: { ...model, activeView: out.view },
+            model: { ...next, activeView: out.view },
             commands: [
               Navigate({ href: savedViewHref(out.view), mode: "push" }),
             ],
@@ -1035,15 +1034,13 @@ const foldSavedViews = Update.foldChild({
           const current =
             model.activeView &&
             savedViewHref(model.activeView) === savedViewHref(out.view);
-          const next = isPersonalSavedView(out.view)
-            ? {
-                ...model,
-                personalViews:
-                  model.personalViews?.filter(({ id }) => id !== out.view.id) ??
-                  null,
-                personalViewsRequest: null,
-              }
-            : model;
+          const next = {
+            ...model,
+            viewChanges: recordViewChange(model.viewChanges, out.view, true),
+            personalViewsRequest: isPersonalSavedView(out.view)
+              ? null
+              : model.personalViewsRequest,
+          };
           if (!current) return { model: next };
           return {
             model: { ...next, activeView: null },
@@ -2264,6 +2261,8 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     return Message.ItemViewsRefreshRequested({
                       source: "links",
                     });
+                  case personalViewsChanged:
+                    return Message.PersonalViewsRefreshRequested();
                   case viewsChanged:
                   case itemRelationsChanged:
                   case taskDependenciesChanged:
@@ -2337,26 +2336,79 @@ const canCreate = (model: Model, action: string) =>
   );
 const sameMailboxes = Schema.toEquivalence(ReadableMailboxes.fields.mailboxes);
 
-const viewFor = (index: typeof ItemIndex.Type | null, id: string) =>
-  savedViewCatalog(index).find((view) => view.id === id);
-
 const sharedViewSources = (soup: Soup.Model) =>
   (soup.sources ?? []).filter(
     (source) => !source.initial && Soup.readable(soup, source),
   );
 
+const viewsFor = (
+  model: Model,
+  catalog: readonly SavedView[],
+  matches: (view: SavedView) => boolean,
+) =>
+  viewsWithChanges(
+    catalog,
+    model.viewChanges.filter(({ view }) => matches(view)),
+  );
+
+const initialView = (view: SavedView) =>
+  !view.workspaceId && !isPersonalSavedView(view);
+
+const viewCatalog = (model: Model, projected = false) => {
+  const read = (
+    catalog: readonly SavedView[],
+    matches: (view: SavedView) => boolean,
+  ) => (projected ? viewsFor(model, catalog, matches) : catalog);
+  return [
+    ...read(savedViewCatalog(Soup.snapshot(model.soup)), initialView),
+    ...read(model.personalViews ?? [], isPersonalSavedView),
+    ...sharedViewSources(model.soup).flatMap((source) =>
+      read(
+        savedViewCatalog(Soup.snapshot(model.soup, source)),
+        (view) => view.workspaceId === source.workspaceId,
+      ),
+    ),
+  ];
+};
+
+const pendingView = (model: Model, view: SavedView) => {
+  const draft = model.savedViews.draft;
+  return (
+    !!draft &&
+    (draft._tag === "Create"
+      ? view.id === draft.id && view.workspaceId === draft.source?.workspaceId
+      : savedViewHref(view) === savedViewHref(draft.view))
+  );
+};
+
 const selectedSavedView = (model: Model) => {
   const route = model.savedRoute;
-  if (!route || route.personal) return undefined;
+  if (!route) return undefined;
   const { soup } = model;
-  const index = Soup.snapshot(soup);
-  if (route.workspaceId && route.workspaceId !== index?.source?.workspaceId) {
-    const source = sharedViewSources(soup).find(
-      ({ workspaceId }) => workspaceId === route.workspaceId,
+  if (route.personal)
+    return viewsFor(model, model.personalViews ?? [], isPersonalSavedView).find(
+      ({ id }) => id === route.id,
     );
-    return source ? viewFor(Soup.snapshot(soup, source), route.id) : undefined;
-  }
-  return viewFor(index, route.id);
+  if (
+    !route.workspaceId ||
+    route.workspaceId === Soup.initialSource(soup)?.workspaceId
+  )
+    return viewsFor(
+      model,
+      savedViewCatalog(Soup.snapshot(soup)),
+      initialView,
+    ).find(({ id }) => id === route.id);
+  const source = sharedViewSources(soup).find(
+    ({ workspaceId }) => workspaceId === route.workspaceId,
+  );
+  return (
+    source &&
+    viewsFor(
+      model,
+      savedViewCatalog(Soup.snapshot(soup, source)),
+      (view) => view.workspaceId === source.workspaceId,
+    ).find(({ id }) => id === route.id)
+  );
 };
 
 const selectedSavedViewHref = (
@@ -2377,17 +2429,10 @@ const LoadPersonalViews = Command.define("LoadPersonalViews", {
   messages: [Message.LoadedPersonalViews],
   execute: ({ request, accountId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(personalViewsApi, {
-        signal,
-        cache: "no-store",
-        headers: { ...itemReadHeaders, [itemsAccountHeader]: accountId },
-      });
-      if (!response.ok) throw new Error("Could not load personal views");
+      const views = await readViews(personalViewsApi, accountId, signal);
       return Message.LoadedPersonalViews({
         request,
-        views: Schema.decodeUnknownSync(Schema.Array(SavedView))(
-          await response.json(),
-        ),
+        views: views === "session-expired" ? null : views,
       });
     }).pipe(
       Effect.orElseSucceed(() =>
@@ -2413,7 +2458,9 @@ const receiveTaskViews: Update.Step<Model, Message> = (model) => {
   return index
     ? foldTasks(
         model,
-        Tasks.toViewMessage(TaskViews.Message.Synced(taskViewSnapshot(index))),
+        Tasks.toViewMessage(
+          TaskViews.Message.Synced({ views: taskViewCatalog(index) }),
+        ),
       )
     : { model };
 };
@@ -2669,7 +2716,9 @@ const openSavedView = (
       ...unavailable,
       commands: [Navigate({ href: taskViewPath(view.id), mode: "replace" })],
     };
-  const sameView = model.activeView?.revision === view.revision;
+  const sameView =
+    model.activeView?.revision === view.revision &&
+    savedViewHref(model.activeView) === savedViewHref(view);
   if (definition.source === "files") {
     const fileRoute = { id: fileId, category: definition.query.category };
     const opened = foldFiles(
@@ -2720,7 +2769,6 @@ const syncSavedView = (
   const { savedRoute, savedViews, activeView } = model;
   if (
     !savedRoute ||
-    savedRoute.personal ||
     savedViews.draft ||
     (activeView && activeView.id !== savedRoute.id)
   )
@@ -2763,9 +2811,7 @@ const reconcileWorkspaceViews =
     const oldView = selectedSavedView(previous);
     if (
       next.activeView?.workspaceId &&
-      (!source ||
-        !sameItemSource(oldSource, source) ||
-        (oldView?.workspaceId === workspaceId && !selectedSavedView(next)))
+      (!source || !sameItemSource(oldSource, source))
     )
       return {
         model: {
@@ -2830,7 +2876,11 @@ const loadPage = (
   if (model.itemRoute || model.scopedItem) return { model };
   if (model.savedRoute)
     return model.savedRoute.personal
-      ? loadPersonalViews(model)
+      ? Update.combine(model, [
+          (next) =>
+            openSavedView(next, selectedSavedView(next) ?? null, previousPage),
+          loadPersonalViews,
+        ])
       : Update.combine(model, [
           (next) =>
             openSavedView(
@@ -2988,6 +3038,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     workspaceItem: null,
     searchMail: null,
     savedViews: SavedViews.initial,
+    viewChanges: [],
     personalViews: null,
     personalViewsRequest: null,
     relationFilter: RelationFilter.initial,
@@ -3429,6 +3480,7 @@ const update = (
         savedViews: SavedViews.initial,
         workspaceItem: null,
         searchMail: null,
+        viewChanges: [],
         personalViews: null,
         personalViewsRequest: null,
         relationFilter: RelationFilter.initial,
@@ -4089,6 +4141,10 @@ const update = (
       }
       return foldFiles(model, message);
     },
+    PersonalViewsRefreshRequested: () =>
+      showsSearchCollection(model) || model.savedRoute?.personal
+        ? loadPersonalViews(model)
+        : { model },
     ItemViewsRefreshRequested: ({ source }) => {
       return Update.combine(model, [
         // Older keys can change without advancing the item cursor.
@@ -4125,7 +4181,7 @@ const update = (
     },
     GotSavedViewsMessage: ({ message }) => {
       if (
-        model.search.privateRelation &&
+        (model.search.privateRelation || model.privateFilter.selection) &&
         (message._tag === "Create" ||
           message._tag === "Save" ||
           (message._tag === "Submit" &&
@@ -4149,17 +4205,29 @@ const update = (
     },
     LoadedPersonalViews: ({ request, views }) => {
       if (request !== model.personalViewsRequest) return { model };
+      const previous = selectedSavedView(model);
       const next = {
         ...model,
-        personalViews: views,
+        personalViews: views ?? model.personalViews,
         personalViewsRequest: null,
+        viewChanges: views
+          ? reconcileViewChanges(
+              model.viewChanges,
+              viewCatalog(model),
+              [
+                ...viewCatalog(model).filter(
+                  (view) => !isPersonalSavedView(view),
+                ),
+                ...views,
+              ],
+              isPersonalSavedView,
+              (view) => pendingView(model, view),
+            )
+          : model.viewChanges,
       };
-      if (next.savedRoute?.personal)
-        return openSavedView(
-          next,
-          views?.find(({ id }) => id === next.savedRoute?.id) ?? null,
-        );
-      return { model: next };
+      return model.savedRoute?.personal
+        ? syncSavedView(next, previous)
+        : { model: next };
     },
     GotItemReplicaMessage: ({ accountId, generation, change }) => {
       if (
@@ -4227,6 +4295,9 @@ const update = (
             error: creationProblems.changed,
           },
           fallbackFileIndex: null,
+          viewChanges: next.viewChanges.filter(
+            ({ view }) => view.workspaceId || isPersonalSavedView(view),
+          ),
           activeView:
             model.savedRoute?.personal || model.activeView?.workspaceId
               ? model.activeView
@@ -4254,6 +4325,38 @@ const update = (
 
       const index = Soup.snapshot(soup);
       const initialChanged = index !== Soup.snapshot(model.soup);
+      const confirmedSources = [
+        ...(index && initialChanged ? [undefined] : []),
+        ...(sync &&
+        !sync.source.initial &&
+        Soup.snapshot(soup, sync.source) &&
+        Soup.snapshot(soup, sync.source) !==
+          Soup.snapshot(model.soup, sync.source)
+          ? [sync.source.workspaceId]
+          : []),
+      ];
+      const changes = next.viewChanges.filter(({ view }) => {
+        if (!view.workspaceId) return true;
+        const source = sharedViewSources(soup).find(
+          ({ workspaceId }) => workspaceId === view.workspaceId,
+        );
+        const old = sharedViewSources(model.soup).find(
+          ({ workspaceId }) => workspaceId === view.workspaceId,
+        );
+        return source && sameItemSource(old, source);
+      });
+      next = {
+        ...next,
+        viewChanges: reconcileViewChanges(
+          changes,
+          viewCatalog(model),
+          viewCatalog(next),
+          (view) =>
+            !isPersonalSavedView(view) &&
+            confirmedSources.includes(view.workspaceId),
+          (view) => pendingView(model, view),
+        ),
+      };
       return Update.combine(next, [
         (current) => ({ model: current, commands }),
         (current) => {
@@ -4289,7 +4392,7 @@ const update = (
           initialChanged &&
           current.savedRoute &&
           !current.activeView?.workspaceId
-            ? syncSavedView(current, selectedSavedView(current))
+            ? syncSavedView(current, selectedSavedView(model))
             : { model: current },
         (current) => {
           if (
@@ -5396,19 +5499,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   const accountId = model.account.id;
   const viewProps = () => {
     const workspaceSources = sharedViewSources(model.soup);
-    const views = [
-      ...savedViewCatalog(Soup.snapshot(model.soup)),
-      ...(model.personalViews ?? []),
-      ...workspaceSources.flatMap((source) =>
-        savedViewCatalog(Soup.snapshot(model.soup, source)),
-      ),
-    ];
-    const active = model.activeView;
-    if (
-      active?.workspaceId &&
-      !views.some((view) => savedViewHref(view) === savedViewHref(active))
-    )
-      views.push(active);
+    const views = viewCatalog(model, true);
     return {
       model: model.savedViews,
       accountId,
@@ -5419,7 +5510,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       views,
       active: model.activeView,
       definition: currentDefinition(model),
-      privateFilterApplied: Boolean(model.search.privateRelation),
+      privateFilterApplied: Boolean(
+        model.search.privateRelation || model.privateFilter.selection,
+      ),
       toParentMessage: toSavedViewsMessage,
     } as const;
   };

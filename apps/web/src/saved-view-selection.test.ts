@@ -9,6 +9,9 @@ import {
 import { emptyFilters } from "./tasks-filters.ts";
 import {
   reconcileSavedView,
+  reconcileViewChanges,
+  recordViewChange,
+  viewsWithChanges,
   savedViewCatalog,
   taskViewCatalog,
 } from "./saved-view-selection.ts";
@@ -89,15 +92,7 @@ it("projects only task views into the Tasks sidebar in creation order", () => {
     relations: [],
   };
   expect(savedViewCatalog(index)).toEqual([view, task]);
-  expect(taskViewCatalog(index)).toEqual([
-    {
-      name: task.name,
-      id: task.id,
-      createdAt: task.createdAt,
-      sort: "due",
-      filters: emptyFilters,
-    },
-  ]);
+  expect(taskViewCatalog(index)).toEqual([task]);
   expect(savedViewCatalog(null)).toEqual([]);
 });
 
@@ -120,4 +115,38 @@ it("adopts renamed, edited or deleted views without reverting new saves or unsav
   // The write returned after another tab's newer change had already synced.
   expect(reconcileSavedView(view, definition, undefined, latest)).toBe(latest);
   expect(reconcileSavedView(view, edited, undefined, latest)).toBe(view);
+});
+
+it("reconciles writes and removals only against the matching workspace row", () => {
+  const workspaceId = crypto.randomUUID();
+  const local = { ...view, workspaceId };
+  const foreign = { ...view, workspaceId: crypto.randomUUID() };
+  const confirmed = {
+    ...local,
+    updatedAt: 3,
+    revision: crypto.randomUUID(),
+    name: "Confirmed",
+  };
+  const changes = recordViewChange([], confirmed);
+  expect(viewsWithChanges([local, foreign], changes)).toEqual([
+    confirmed,
+    foreign,
+  ]);
+  expect(reconcileViewChanges(changes, [local], [foreign])).toEqual(changes);
+
+  // The catalog observed the write and a subsequent deletion while its
+  // response was in flight. A late reply must not resurrect the row.
+  const removed = reconcileViewChanges(
+    [],
+    [confirmed, foreign],
+    [foreign],
+    undefined,
+    (row) => row.workspaceId === workspaceId,
+  );
+  expect(
+    viewsWithChanges([foreign], recordViewChange(removed, confirmed)),
+  ).toEqual([foreign]);
+  expect(viewsWithChanges([foreign], recordViewChange(removed, local))).toEqual(
+    [foreign],
+  );
 });

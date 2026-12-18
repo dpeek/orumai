@@ -24,6 +24,7 @@ import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
 import { mergeById } from "./replica-records.ts";
 import { refreshItems } from "./item-replica.ts";
 import * as Edits from "./task-edits.ts";
+import { isTaskSavedView, SavedView } from "./saved-views-contract.ts";
 import * as Views from "./task-views.ts";
 import * as Projects from "./task-projects.ts";
 import { defaultTaskSort, TaskSort } from "./task-views-contract.ts";
@@ -152,6 +153,7 @@ export const Model = Schema.Struct({
   list: TaskList,
   viewId: Schema.NullOr(ItemId),
   savedViews: Views.Model,
+  viewDraftBase: Schema.NullOr(SavedView),
   projectId: Schema.NullOr(ItemId),
   projects: Projects.Model,
   selectedId: Schema.NullOr(ItemId),
@@ -218,7 +220,6 @@ export const hasUnsavedProject = (model: Model) => {
 
 export const hasUnsavedChanges = (model: Model) => {
   const { creation, edits, attachments, savedViews } = model;
-  const view = selectedView(model);
   const rename = savedViews.rename;
   const draft = creation?.draft;
   return (
@@ -235,9 +236,8 @@ export const hasUnsavedChanges = (model: Model) => {
         creation.validatingScreenshots > 0)) ||
     Object.values(edits).some(hasDraftChanges) ||
     attachments.pending.length > 0 ||
-    (view !== undefined && Views.changed(view, model)) ||
-    (rename !== null &&
-      rename.name !== Views.find(savedViews, rename.id)?.name) ||
+    viewChanged(model) ||
+    (rename !== null && rename.name !== rename.view.name) ||
     hasUnsavedProject(model)
   );
 };
@@ -250,6 +250,7 @@ export const initial: Model = {
   list: defaultTaskList,
   viewId: null,
   savedViews: Views.initial,
+  viewDraftBase: null,
   projectId: null,
   projects: Projects.initial,
   selectedId: null,
@@ -401,8 +402,19 @@ export const OutMessage = defineMessageUnion({
 });
 export type OutMessage = typeof OutMessage.Type;
 
+const draftBase = (model: Model) => {
+  const view = model.viewDraftBase;
+  return view && isTaskSavedView(view) ? view : undefined;
+};
+
+export const viewChanged = (model: Model) => {
+  const base = draftBase(model);
+  return !!base && Views.changed(Views.options(base), model);
+};
+
 export const selectedView = (model: Model) =>
-  Views.find(model.savedViews, model.viewId);
+  Views.find(model.savedViews, model.viewId) ??
+  (viewChanged(model) ? draftBase(model) : undefined);
 
 export const selectedProject = (model: Model) =>
   Projects.find(model.projects, model.projectId);
@@ -447,17 +459,13 @@ const applySavedViews = Update.foldChild({
   read: (model: Model) => Option.some(model.savedViews),
   write: (model, savedViews) => {
     const next = { ...model, savedViews };
-    if (model.savedViews.views === savedViews.views) return next;
-    const previous = selectedView(model);
-    if (
-      previous &&
-      (Views.changed(previous, model) || model.savedViews.writes[previous.id])
-    )
-      return next;
-    const view = selectedView(next);
-    return view && Views.changed(view, model)
-      ? { ...next, filters: view.filters, sort: view.sort }
-      : next;
+    if (viewChanged(model)) return next;
+    const view = Views.find(savedViews, model.viewId);
+    return {
+      ...next,
+      viewDraftBase: view ?? null,
+      ...(view && Views.options(view)),
+    };
   },
   toParentMessage: toViewMessage,
   foldOutMessage:
@@ -1115,10 +1123,12 @@ const applyIndex = (model: Model, snapshot: Snapshot): Model => {
     ids.filter((id) => availableTags.has(id));
   return {
     ...next,
-    filters: {
-      ...model.filters,
-      tagIds: availableTagIds(model.filters.tagIds),
-    },
+    filters: model.viewId
+      ? model.filters
+      : {
+          ...model.filters,
+          tagIds: availableTagIds(model.filters.tagIds),
+        },
     creation: model.creation && {
       ...model.creation,
       draft: {
@@ -1463,8 +1473,13 @@ const transition = (
             list: nextList,
             viewId: nextViewId,
             projectId: nextProjectId,
-            filters: saved?.filters ?? taskListFilters[nextList],
-            sort: saved?.sort ?? defaultTaskSort,
+            viewDraftBase: saved ?? null,
+            ...(saved
+              ? Views.options(saved)
+              : {
+                  filters: taskListFilters[nextList],
+                  sort: defaultTaskSort,
+                }),
           };
         }
         if (refresh || listChanged || id !== null || !model.selectedId)
@@ -1688,25 +1703,56 @@ const transition = (
         const result = foldSavedViews(model, message);
         if (
           message._tag !== "Wrote" ||
-          message.id !== model.viewId ||
-          model.savedViews.writes[message.id]?.input._tag !== "Save"
+          !message.view ||
+          !isTaskSavedView(message.view) ||
+          message.id !== model.viewId
         )
           return result;
-        const view = selectedView(result.model);
-        return view && !Views.changed(view, result.model)
+        const write = model.savedViews.writes[message.id];
+        if (write?.request !== message.request) return result;
+        const { input } = write;
+        if (
+          input._tag === "Rename" &&
+          input.revision === model.viewDraftBase?.revision &&
+          viewChanged(model)
+        )
+          return {
+            ...result,
+            model: { ...result.model, viewDraftBase: message.view },
+          };
+        if (input._tag !== "Save") return result;
+        // User changes made after submitting still belong to the revision
+        // returned by this write. A newer catalog entry must not replace them.
+        const editedWhileSaving = Views.changed(input, model);
+        const latest = Views.find(result.model.savedViews, message.id);
+        return editedWhileSaving
           ? {
               ...result,
-              commands: [...(result.commands ?? []), RecoverViewFilterFocus()],
+              model: {
+                ...result.model,
+                viewDraftBase: message.view,
+                filters: model.filters,
+                sort: model.sort,
+              },
             }
-          : result;
+          : {
+              ...result,
+              model: {
+                ...result.model,
+                viewDraftBase: latest ?? null,
+                ...Views.options(latest ?? message.view),
+              },
+              commands: [...(result.commands ?? []), RecoverViewFilterFocus()],
+            };
       },
       SavedViewFilters: () => {
-        const view = selectedView(model);
-        return view && Views.changed(view, model)
+        const view = draftBase(model);
+        return view && viewChanged(model)
           ? foldSavedViews(
               model,
               Views.Message.Save({
                 id: view.id,
+                revision: view.revision,
                 filters: model.filters,
                 sort: model.sort,
               }),
@@ -1714,13 +1760,20 @@ const transition = (
           : { model };
       },
       CanceledViewFilters: () => {
-        const view = selectedView(model);
-        return view
-          ? {
-              model: { ...model, filters: view.filters, sort: view.sort },
-              commands: [RecoverViewFilterFocus()],
-            }
-          : { model };
+        const view = Views.find(model.savedViews, model.viewId);
+        return {
+          model: {
+            ...model,
+            viewDraftBase: view ?? null,
+            ...(view
+              ? Views.options(view)
+              : {
+                  filters: taskListFilters[model.list],
+                  sort: defaultTaskSort,
+                }),
+          },
+          commands: [RecoverViewFilterFocus()],
+        };
       },
       EditedText: ({ id, field, value }) => {
         const creation = model.creation;
@@ -2197,7 +2250,7 @@ export const update = (model: Model, message: Message) => {
     message.message._tag === "Loaded" &&
     message.message.request === model.savedViews.load &&
     message.message.views !== null &&
-    !selectedView(before)
+    !selectedView(result.model)
   )
     result = { ...result, outMessage: OutMessage.MissingView() };
   if (

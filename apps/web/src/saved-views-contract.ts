@@ -6,6 +6,7 @@ import {
   publicSearchTypes,
   SearchFilters,
   WorkspaceFilters,
+  WorkspaceItemRef,
 } from "./search-contract.ts";
 import {
   TaskSort,
@@ -20,6 +21,7 @@ export const savedViewsApi = "/api/views";
 export const personalViewsApi = "/api/personal-views";
 export const workspaceViewsApi = "/api/workspace-views";
 export const viewsChanged = "views.changed";
+export const personalViewsChanged = "personal-views.changed";
 export const savedViewsPath = `${workspacePath}/views`;
 export const personalViewsPath = `${workspacePath}/personal-views`;
 export const savedViewPath = (id: string, fileId?: string) =>
@@ -77,7 +79,14 @@ export const SavedViewDefinition = Schema.Union([
       category: FileCategory,
       tagFilter: Schema.NullOr(ItemId),
       relatedTo: Schema.optionalKey(ItemId),
-    }),
+      workspaceTag: Schema.optionalKey(WorkspaceItemRef),
+      workspaceRelated: Schema.optionalKey(WorkspaceItemRef),
+    }).check(
+      Schema.makeFilter(
+        ({ tagFilter, relatedTo, workspaceTag, workspaceRelated }) =>
+          !(tagFilter && workspaceTag) && !(relatedTo && workspaceRelated),
+      ),
+    ),
     ...presentation,
     sort: Schema.Literals(["default", "title", "updated"]),
     columns: columns(fileColumns),
@@ -188,38 +197,17 @@ export const workspaceViewReferences = (
 export const scopeSearchView = (
   definition: SearchView,
   workspaceId: string,
-): SearchView => {
-  const { query } = definition;
-  const types = query.types?.filter((type) => type !== "mail");
-  const tags = query.workspaceTags?.filter(
-    (ref) => ref.workspaceId === workspaceId,
-  );
-  const projects = query.workspaceProjects?.filter(
-    (ref) => ref.workspaceId === workspaceId,
-  );
-  const { workspaceRelated } = query;
-  return {
-    ...definition,
-    query: {
-      query: query.query,
-      type: query.type === "mail" ? "all" : query.type,
-      ...(types?.length ? { types } : {}),
-      tagIds: [],
-      workspaceIds: [workspaceId],
-      ...(tags?.length ? { workspaceTags: tags } : {}),
-      ...(projects?.length ? { workspaceProjects: projects } : {}),
-      ...(workspaceRelated?.workspaceId === workspaceId
-        ? { workspaceRelated }
-        : {}),
-      ...(query.ready ? { ready: true } : {}),
-    },
-  };
-};
+): SearchView => ({
+  ...definition,
+  query: { ...definition.query, workspaceIds: [workspaceId] },
+});
+
+type TaskDefinition = Extract<SavedViewDefinition, { source: "tasks" }>;
 
 export const taskViewDefinition = ({
   filters,
   sort,
-}: typeof TaskViewOptions.Type): SavedViewDefinition => ({
+}: typeof TaskViewOptions.Type): TaskDefinition => ({
   source: "tasks",
   query: { filters },
   sort,
@@ -241,6 +229,10 @@ export const SavedView = Schema.Struct({
   updatedAt: Schema.Number,
 });
 export type SavedView = typeof SavedView.Type;
+export type TaskSavedView = SavedView & { definition: TaskDefinition };
+export const isTaskSavedView = (view: SavedView): view is TaskSavedView =>
+  view.definition.source === "tasks";
+
 export const savedViewHref = (view: SavedView, workspaceId?: string) =>
   view.workspaceId
     ? workspaceViewPath(view.workspaceId, view.id)

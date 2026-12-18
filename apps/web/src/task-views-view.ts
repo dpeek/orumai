@@ -20,7 +20,7 @@ export const createTaskViewButton = (
   addSavedViewButton(
     {
       id: Views.createTaskViewId(surface),
-      disabled: model.views === null || Views.isCreating(model),
+      disabled: model.catalog === null || Views.isCreating(model),
       onClick: toViewMessage(Views.Message.Create()),
     },
     h,
@@ -58,7 +58,7 @@ export const savedTaskViewItems = (
       menu,
       actions: Views.menu,
       surface,
-      rows: (model.views ?? []).map(({ id, name }) => ({
+      rows: Views.views(model).map(({ id, name }) => ({
         id,
         name,
         href: taskViewPath(id),
@@ -76,7 +76,7 @@ export const renameTaskViewDialog = (
   h: HtmlBuilder<Message>,
 ) => {
   const rename = model.rename;
-  const pending = rename !== null && model.writes[rename.id] !== undefined;
+  const pending = rename !== null && model.writes[rename.view.id] !== undefined;
   const close = toViewMessage(
     Views.Message.GotDialog({ message: Dialog.Message.RequestedClose() }),
   );

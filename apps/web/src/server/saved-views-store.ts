@@ -64,10 +64,11 @@ export const listSavedViews = async (
 
 // Only the original Tasks controls submit partial edits without a revision.
 // Their receipt can restore exactly one deletion of a task view.
-type TaskViewEdit =
+type TaskViewEdit = (
   | { _tag: "Rename"; id: string; name: string }
   | { _tag: "Save"; id: string; definition: SavedViewDefinition }
-  | { _tag: "Hide" | "Restore"; id: string; receipt: string };
+  | { _tag: "Hide" | "Restore"; id: string; receipt: string }
+) & { revision?: string };
 
 export const writeSavedView = async (
   db: D1Database,
@@ -120,7 +121,7 @@ export const writeSavedView = async (
             revision,
             "name" in input ? input.name : null,
             now,
-            input._tag === "Update" ? input.revision : null,
+            "revision" in input ? (input.revision ?? null) : null,
             input._tag === "Update" ? input.definition.source : "tasks",
             input._tag === "Restore" ? input.receipt : null,
           ),
@@ -145,7 +146,11 @@ export const writeSavedView = async (
     (row.revision === revision || (receipt && row.deletedReceipt === receipt))
   )
     return decode(row);
-  return create || row?.deletedReceipt === null ? "conflict" : null;
+  return create ||
+    row?.deletedReceipt === null ||
+    (row && "revision" in input && input.revision !== undefined)
+    ? "conflict"
+    : null;
 };
 
 const personalProjection = `id, name, definition, revision, created_at AS createdAt, updated_at AS updatedAt`;

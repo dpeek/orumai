@@ -1,3 +1,4 @@
+import { taskViewDefinition, asTaskView } from "./saved-views-contract.ts";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { vi } from "vitest";
@@ -8,7 +9,10 @@ import {
   itemsFallbackHeader,
 } from "./item-sync-contract.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
-import { type TaskView, taskViewsApi } from "./task-views-contract.ts";
+import {
+  type TaskView,
+  revisionedTaskViewsApi,
+} from "./task-views-contract.ts";
 import * as Projects from "./task-projects.ts";
 import * as Views from "./task-views.ts";
 import { type Task, tasksVersionHeader } from "./tasks-contract.ts";
@@ -82,20 +86,22 @@ const openView = () =>
     }),
   ).model;
 const originalRevision = crypto.randomUUID();
+const typedView = (row: TaskView) => ({
+  id: row.id,
+  name: row.name,
+  createdAt: row.createdAt,
+  revision: row === view ? originalRevision : crypto.randomUUID(),
+  updatedAt: row === view ? 3 : 4,
+  definition: taskViewDefinition(row),
+});
+const selectedView = (model: Tasks.Model) => {
+  const selected = Tasks.selectedView(model);
+  return selected && asTaskView(selected);
+};
 const syncViews = (model: Tasks.Model, ...views: TaskView[]) =>
   update(
     model,
-    Tasks.toViewMessage(
-      Views.Message.Synced({
-        views,
-        revisions: Object.fromEntries(
-          views.map((row) => [
-            row.id,
-            row === view ? originalRevision : crypto.randomUUID(),
-          ]),
-        ),
-      }),
-    ),
+    Tasks.toViewMessage(Views.Message.Synced({ views: views.map(typedView) })),
   );
 
 it("switches embedded task editors without changing the task collection or losing pending text", () => {
@@ -212,8 +218,13 @@ it("opens saved task views from the item catalog and applies remote edits only w
   expect(clean).toMatchObject({ filters: latest.filters, sort: latest.sort });
   const local = { ...first.model, sort: "updated" as const };
   const dirty = syncViews(local, latest).model;
-  expect(Tasks.selectedView(dirty)).toEqual(latest);
+  expect(selectedView(dirty)).toEqual(latest);
   expect(dirty).toMatchObject({ filters: local.filters, sort: local.sort });
+  const stale = update(dirty, Message.SavedViewFilters()).model;
+  expect(stale.savedViews.writes[view.id]?.input).toMatchObject({
+    _tag: "Save",
+    revision: originalRevision,
+  });
   expect(update(dirty, Message.CanceledViewFilters()).model).toMatchObject({
     filters: latest.filters,
     sort: latest.sort,
@@ -232,7 +243,7 @@ it("confirms a missing route once and discards stale confirmations when a newer 
   );
   const found = syncViews(repeated.model, view).model;
   expect(update(found, absent).outMessage).toBeUndefined();
-  expect(Tasks.selectedView(update(found, absent).model)).toEqual(view);
+  expect(selectedView(update(found, absent).model)).toEqual(view);
   expect(update(repeated.model, absent).outMessage?._tag).toBe("MissingView");
   const failed = update(
     repeated.model,
@@ -260,7 +271,7 @@ it("retains confirmed views when the fallback GET fails and accepts a successful
     await Effect.runPromise(fallback.commands![0]!.effect),
   );
   expect(get).toHaveBeenCalledWith(
-    taskViewsApi,
+    revisionedTaskViewsApi,
     expect.objectContaining({
       headers: {
         ...itemReadHeaders,
@@ -269,17 +280,17 @@ it("retains confirmed views when the fallback GET fails and accepts a successful
       },
     }),
   );
-  expect(Tasks.selectedView(failed.model)).toEqual(view);
+  expect(selectedView(failed.model)).toEqual(view);
   expect(failed.model.savedViews.loadError).toBe(false);
   expect(failed.outMessage).toBeUndefined();
   const retry = update(failed.model, load);
   const changed = { ...view, name: "New" };
-  get.mockResolvedValueOnce(Response.json([changed]));
+  get.mockResolvedValueOnce(Response.json([typedView(changed)]));
   const done = update(
     retry.model,
     await Effect.runPromise(retry.commands![0]!.effect),
   );
-  expect(Tasks.selectedView(done.model)).toEqual(changed);
+  expect(selectedView(done.model)).toEqual(changed);
   expect(done.model.savedViews.loadError).toBe(false);
 });
 
@@ -296,7 +307,7 @@ it("keeps a task view write and newer local edits through sync and refreshes the
   );
   expect(during.sort).toBe("updated");
   const post = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json(saved),
+    Response.json(typedView(saved)),
   );
   vi.stubGlobal("fetch", post);
   const completed = update(
@@ -304,7 +315,7 @@ it("keeps a task view write and newer local edits through sync and refreshes the
     await Effect.runPromise(pending.commands![0]!.effect),
   );
   expect(post).toHaveBeenCalledWith(
-    taskViewsApi,
+    revisionedTaskViewsApi,
     expect.objectContaining({
       method: "POST",
       headers: expect.objectContaining({
@@ -313,10 +324,10 @@ it("keeps a task view write and newer local edits through sync and refreshes the
       }),
     }),
   );
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
   expect(completed.model.savedViews.writes).toEqual({});
   const replayed = syncViews(completed.model, view).model;
-  expect(Tasks.selectedView(replayed)).toEqual(saved);
+  expect(selectedView(replayed)).toEqual(saved);
   expect(replayed.sort).toBe("updated");
   expect(syncViews(replayed, saved).model.sort).toBe("updated");
 });
@@ -560,7 +571,8 @@ it("saves and resets direct relationship filters alongside task properties", () 
     viewId: view.id,
     filters: view.filters,
     sort: view.sort,
-    savedViews: { ...Views.initial, views: [view] },
+    savedViews: { ...Views.initial, catalog: [typedView(view)] },
+    viewDraftBase: typedView(view),
   };
   const source = crypto.randomUUID();
   const filtered = update(base, Message.SelectedRelation({ id: source })).model;

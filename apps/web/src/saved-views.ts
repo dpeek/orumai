@@ -3,14 +3,8 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
-import { invalidateReplicaScope } from "./browser-replica-caches.ts";
-import { refreshItems } from "./item-replica.ts";
-import {
-  editorHeaders,
-  ItemSource,
-  itemsAccessChangedStatus,
-  itemsAccountHeader,
-} from "./item-sync-contract.ts";
+import { writeView } from "./saved-view-client.ts";
+import { ItemSource } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   SavedView,
@@ -152,50 +146,23 @@ const Write = Command.define("WriteSavedView", {
   ],
   execute: ({ request, accountId, input, personal, source }) =>
     Effect.tryPromise(async (signal) => {
-      if (globalThis.navigator?.onLine === false)
-        return Message.Failed({ request, error: "offline" });
-      const response = await fetch(
+      const result = await writeView(
         source
           ? workspaceViewsApi
           : personal
             ? personalViewsApi
             : savedViewsApi,
-        {
-          method: "POST",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          cache: "no-store",
-          headers: {
-            ...editorHeaders(source),
-            [itemsAccountHeader]: accountId,
-            "content-type": "application/json",
-            "x-effect-auth-csrf": "1",
-          },
-          body: JSON.stringify(input),
-        },
+        accountId,
+        input,
+        signal,
+        { ...(source && { source }), noContent: input._tag === "Delete" },
       );
-      if (response.status === 401 || response.status === 403)
+      if (result === "session-expired")
         return Message.SessionExpired({ request });
-      if (source && response.status === itemsAccessChangedStatus) {
-        void invalidateReplicaScope(accountId, source);
-        return Message.Failed({ request, error: "failed" });
-      }
-      if (source && response.status === 400)
-        return Message.Failed({ request, error: "filters" });
-      if (response.status === 409 || response.status === 404) {
-        refreshItems(accountId);
-        return Message.Failed({ request, error: "conflict" });
-      }
-      if (!response.ok) return Message.Failed({ request, error: "failed" });
-      refreshItems(accountId, source);
-      if (input._tag === "Delete") {
-        if (response.status !== 204)
-          return Message.Failed({ request, error: "failed" });
-        return Message.Deleted({ request });
-      }
-      const view = Schema.decodeUnknownSync(SavedView)(await response.json());
-      if (view.id !== input.id || view.workspaceId !== source?.workspaceId)
-        return Message.Failed({ request, error: "failed" });
-      return Message.Saved({ request, view });
+      if (result === "deleted") return Message.Deleted({ request });
+      return typeof result === "string"
+        ? Message.Failed({ request, error: result })
+        : Message.Saved({ request, view: result });
     }).pipe(
       Effect.orElseSucceed(() => Message.Failed({ request, error: "failed" })),
     ),

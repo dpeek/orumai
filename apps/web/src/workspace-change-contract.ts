@@ -14,7 +14,10 @@ import {
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectChatQueued } from "./project-chat-contract.ts";
-import type { viewsChanged } from "./saved-views-contract.ts";
+import type {
+  personalViewsChanged,
+  viewsChanged,
+} from "./saved-views-contract.ts";
 import type { projectsChanged } from "./task-projects-contract.ts";
 import type { TaskRunLeaseChanged } from "./task-run-contract.ts";
 import { tasksChanged } from "./tasks-contract.ts";
@@ -51,6 +54,7 @@ export type ItemChange =
   | ItemAccessChanged
   | typeof projectsChanged
   | typeof viewsChanged
+  | typeof personalViewsChanged
   | typeof itemRelationsChanged
   | typeof privateMailRelationsChanged
   | typeof taskDependenciesChanged

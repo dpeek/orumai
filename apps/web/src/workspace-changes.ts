@@ -21,7 +21,7 @@ import {
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import { projectsChanged } from "./task-projects-contract.ts";
-import { viewsChanged } from "./saved-views-contract.ts";
+import { personalViewsChanged, viewsChanged } from "./saved-views-contract.ts";
 import { recheckItemAccess, refreshItems } from "./item-replica.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 import {
@@ -111,6 +111,7 @@ const isIndexChange = (change: unknown) =>
   change === tagsChanged ||
   change === projectsChanged ||
   change === viewsChanged ||
+  change === personalViewsChanged ||
   change === itemRelationsChanged ||
   change === taskDependenciesChanged;
 

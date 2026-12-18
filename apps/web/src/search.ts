@@ -161,6 +161,7 @@ export const Model = Schema.Struct({
     Schema.Struct({ ...PrivateRelation.fields, key: Schema.String }),
   ),
   savedTagIds: SearchFilters.fields.tagIds,
+  keepSavedFilters: Schema.Boolean,
   serverResponse: Schema.NullOr(SearchResponse),
   request: RequestId,
   failed: Schema.Boolean,
@@ -213,6 +214,7 @@ export const init = (
     },
     privateRelation: null,
     savedTagIds: resume?.tagIds ?? [],
+    keepSavedFilters: false,
     serverResponse: null,
     request: null,
     failed: false,
@@ -260,6 +262,7 @@ export const openCollection = (
   type: CollectionType | null,
   state: CollectionLocation | null,
   resumeMail = false,
+  keepSavedFilters = false,
 ) => {
   const base = init(
     model.accountId,
@@ -281,6 +284,7 @@ export const openCollection = (
   return update(
     {
       ...base,
+      keepSavedFilters,
       soup: model.soup,
       workspaceCatalog: model.workspaceCatalog,
       activeWorkspaceIds: model.activeWorkspaceIds,
@@ -862,7 +866,8 @@ const reconcileTags = (
     : model.filters;
   return {
     ...model,
-    filters: tags ? availableTags(filters, tags) : filters,
+    filters:
+      tags && !model.keepSavedFilters ? availableTags(filters, tags) : filters,
     savedTagIds: restore ? [] : model.savedTagIds,
     tagsRequest: null,
   };
@@ -1707,6 +1712,7 @@ export const applyView = (
       workspaceCatalog: model.workspaceCatalog,
       activeWorkspaceIds: model.activeWorkspaceIds,
       viewWorkspaceId: workspaceId ?? null,
+      keepSavedFilters: true,
       filters:
         saved.query.type === "mail"
           ? { ...saved.query, ...mailFilters(saved.query.query) }

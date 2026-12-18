@@ -2,13 +2,13 @@ import { expect, it } from "@effect/vitest";
 import { Schema } from "effect";
 import { vi } from "vitest";
 import { taskViewDefinition } from "./saved-views-contract.ts";
-import { taskViewSnapshot } from "./saved-view-selection.ts";
 import { TaskView } from "./task-views-contract.ts";
 import {
   changed,
   find,
   initial,
   Message,
+  options,
   type Model,
   update,
 } from "./task-views.ts";
@@ -42,36 +42,35 @@ const saved = {
 };
 const step = (model: Model, message: Message) =>
   update(model, { message, accountId: "owner", viewId: id });
-const snapshot = (view: TaskView, revision: string) =>
-  Message.Synced(
-    taskViewSnapshot({
-      version: 2,
-      relations: [],
-      items: [
-        {
-          kind: "view",
-          id,
-          title: view.name,
-          updatedAt: 2,
-          tagIds: [],
-          view: {
-            id,
-            name: view.name,
-            revision,
-            createdAt: view.createdAt,
-            updatedAt: 2,
-            definition: taskViewDefinition(view),
-          },
-        },
-      ],
-    }),
+const savedView = (view: TaskView, revision: string, updatedAt: number) => ({
+  id: view.id,
+  name: view.name,
+  createdAt: view.createdAt,
+  updatedAt,
+  revision,
+  definition: taskViewDefinition(view),
+});
+const snapshot = (view: TaskView, revision: string, updatedAt = 1) =>
+  Message.Synced({ views: [savedView(view, revision, updatedAt)] });
+const selected = (model: Model) => {
+  const view = find(model, id);
+  return (
+    view && {
+      id: view.id,
+      name: view.name,
+      createdAt: view.createdAt,
+      ...options(view),
+    }
   );
+};
+const savedRevision = crypto.randomUUID();
 const base = snapshot(original, revision);
 const pending = () =>
   step(
     step(initial, base).model,
     Message.Save({
       id,
+      revision,
       filters: saved.filters,
       sort: saved.sort,
     }),
@@ -82,7 +81,7 @@ const wrote = (model: Model) =>
     Message.Wrote({
       id,
       request: model.writes[id]!.request,
-      view: saved,
+      view: savedView(saved, savedRevision, 2),
     }),
   );
 
@@ -103,7 +102,7 @@ it("retains workspace filters on sync and compares tag selections independently 
     },
   };
   const decoded = Schema.decodeUnknownSync(TaskView)(scoped);
-  expect(find(step(initial, snapshot(decoded, revision)).model, id)).toEqual(
+  expect(selected(step(initial, snapshot(decoded, revision)).model)).toEqual(
     scoped,
   );
   expect(
@@ -135,32 +134,27 @@ it("retains workspace filters on sync and compares tag selections independently 
 it("preserves a local save on replay but adopts a newer revision that restored the old relationship filter", () => {
   const acknowledged = wrote(pending());
   const replay = step(acknowledged.model, base);
-  expect(find(replay.model, id)).toEqual(saved);
-  const reset = step(replay.model, snapshot(original, crypto.randomUUID()));
-  expect(find(reset.model, id)).toEqual(original);
+  expect(selected(replay.model)).toEqual(saved);
+  const reset = step(replay.model, snapshot(original, crypto.randomUUID(), 3));
+  expect(selected(reset.model)).toEqual(original);
   expect(reset.commands ?? []).toHaveLength(0);
 });
 
 it("accepts matching sync before the write response without another request", () => {
-  const during = step(pending(), snapshot(saved, crypto.randomUUID()));
-  expect(find(during.model, id)).toEqual(original);
+  const during = step(pending(), snapshot(saved, savedRevision, 2));
+  expect(selected(during.model)).toEqual(original);
   const done = wrote(during.model);
-  expect(find(done.model, id)).toEqual(saved);
+  expect(selected(done.model)).toEqual(saved);
   expect(done.commands ?? []).toHaveLength(0);
 });
 
-it("confirms an overlapping reset once and ignores the response if another sync wins", () => {
-  const during = step(pending(), snapshot(original, crypto.randomUUID()));
-  const confirmation = wrote(during.model);
-  expect(confirmation.commands).toHaveLength(1);
-  const loaded = Message.Loaded({
-    request: confirmation.model.load!,
-    views: [original],
-  });
-  expect(find(step(confirmation.model, loaded).model, id)).toEqual(original);
-  const latest = { ...saved, name: "Renamed" };
-  const newer = step(confirmation.model, snapshot(latest, crypto.randomUUID()));
-  expect(find(step(newer.model, loaded).model, id)).toEqual(latest);
+it("keeps a newer catalog revision when the successful write reply arrives late", () => {
+  const latest = { ...original, name: "Renamed" };
+  const during = step(pending(), snapshot(latest, crypto.randomUUID(), 3));
+  expect(selected(during.model)).toEqual(original);
+  const done = wrote(during.model);
+  expect(selected(done.model)).toEqual(latest);
+  expect(done.commands ?? []).toHaveLength(0);
 });
 
 it("rejects a fallback response that began before the successful save", () => {
@@ -169,9 +163,12 @@ it("rejects a fallback response that began before the successful save", () => {
   expect(done.model.load).not.toBe(during.load);
   const stale = step(
     done.model,
-    Message.Loaded({ request: during.load!, views: [original] }),
+    Message.Loaded({
+      request: during.load!,
+      views: [savedView(original, revision, 1)],
+    }),
   );
-  expect(find(stale.model, id)).toEqual(saved);
+  expect(selected(stale.model)).toEqual(saved);
 });
 
 it("tracks direction and readiness changes for a saved relationship target", () => {

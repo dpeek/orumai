@@ -460,7 +460,7 @@ it("keeps selected search types across links and saved views", () => {
   ).model;
   expect(
     scopeSearchView(Search.definition(mixed), personal.workspaceId).query.types,
-  ).toEqual(["files", "tasks"]);
+  ).toEqual(["files", "tasks", "mail"]);
 });
 
 it("loads tag and project sections independently and toggles scoped selections", () => {
@@ -1259,10 +1259,7 @@ it("reopens a saved search against current tags and drops stale requests and res
   };
   const opened = Search.applyView(current, saved);
   expect(opened.commands ?? []).toEqual([]);
-  expect(Search.definition(opened.model)).toEqual({
-    ...saved,
-    query: { ...saved.query, tagIds: [tag.id] },
-  });
+  expect(Search.definition(opened.model)).toEqual(saved);
   expect(opened.model).toMatchObject({
     request: null,
     tagsRequest: null,

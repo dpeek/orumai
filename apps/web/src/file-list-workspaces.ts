@@ -82,7 +82,7 @@ export const fileTagGroups = ({ workspaces }: FileListScope) =>
 export const reconcileFileFilters = (
   files: Model,
   { workspaces }: FileListScope,
-  retainLegacy: boolean,
+  retainFilters: boolean,
 ): Model => {
   const tag = workspaces.find((workspace) =>
     matchesFileSource(workspace, files.tagSource),
@@ -91,23 +91,22 @@ export const reconcileFileFilters = (
     matchesFileSource(workspace, files.relationSource),
   );
   const clearTag =
+    !retainFilters &&
     !!files.tagFilter &&
-    (tag
-      ? tag.tagsComplete &&
-        !tag.index?.tags.some(({ id }) => id === files.tagFilter)
-      : !(retainLegacy && !files.tagSource));
+    (!tag ||
+      (tag.tagsComplete &&
+        !tag.index?.tags.some(({ id }) => id === files.tagFilter)));
   const clearRelation =
+    !retainFilters &&
     !!files.relatedTo &&
-    !(retainLegacy && !files.relationSource) &&
-    (relation
-      ? !!relation.items &&
+    (!relation ||
+      (!!relation.items &&
         relation.items.filesVersion !== null &&
         relation.items.tasksVersion !== null &&
         relation.items.tagsComplete !== false &&
         relation.items.linksComplete !== false &&
         relation.items.projectsComplete !== false &&
-        !relation.items.items.some(({ id }) => id === files.relatedTo)
-      : true);
+        !relation.items.items.some(({ id }) => id === files.relatedTo)));
   const members = clearRelation
     ? null
     : relationMembers(

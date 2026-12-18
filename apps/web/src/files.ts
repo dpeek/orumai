@@ -174,6 +174,14 @@ export const sessionSignal = (session: typeof Session.Type) => {
   return activeSession.lifetime.signal;
 };
 
+const FileFilterSource = Schema.Union([
+  ItemSource,
+  Schema.Struct({
+    workspaceId: WorkspaceItemRef.fields.workspaceId,
+    initial: Schema.Literal(false),
+  }),
+]);
+
 export const Model = Schema.Struct({
   session: Schema.NullOr(Session),
   index: Schema.NullOr(FileIndex),
@@ -181,9 +189,9 @@ export const Model = Schema.Struct({
   selectedId: Schema.NullOr(ItemId),
   category: FileCategory,
   tagFilter: Schema.NullOr(ItemId),
-  tagSource: Schema.NullOr(ItemSource),
+  tagSource: Schema.NullOr(FileFilterSource),
   relatedTo: Schema.NullOr(ItemId),
-  relationSource: Schema.NullOr(ItemSource),
+  relationSource: Schema.NullOr(FileFilterSource),
   relationMembers: Schema.NullOr(RelationMembers),
   actions: ItemActionMenu.Model,
   categorySheet: Dialog.Model,
@@ -888,11 +896,13 @@ export type FileListSource = {
 
 export const matchesFileSource = (
   workspace: FileListSource,
-  source: ItemSource | null,
+  source: typeof FileFilterSource.Type | null,
 ) =>
-  source
-    ? !!workspace.source && sameItemSource(workspace.source, source)
-    : workspace.initial;
+  !source
+    ? workspace.initial
+    : "accessRevision" in source
+      ? !!workspace.source && sameItemSource(workspace.source, source)
+      : source.workspaceId === workspace.id;
 
 export type FileListRow = StoredFile & {
   workspaceId?: string;
@@ -1230,11 +1240,6 @@ const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
         index.tags.some(({ id }) => id === tagId),
       ),
     },
-    tagFilter:
-      model.tagSource?.initial === false ||
-      index.tags.some(({ id }) => id === model.tagFilter)
-        ? model.tagFilter
-        : null,
   };
 };
 
@@ -1279,6 +1284,7 @@ const closeListMenus = (model: Model): Model => ({
 });
 
 type FileView = Extract<SavedViewDefinition, { source: "files" }>;
+
 export const definition = ({
   category,
   tagFilter,
@@ -1291,7 +1297,19 @@ export const definition = ({
   query: {
     category,
     tagFilter: tagSource?.initial === false ? null : tagFilter,
-    ...(relatedTo && relationSource?.initial !== false ? { relatedTo } : {}),
+    ...(tagFilter &&
+      tagSource?.initial === false && {
+        workspaceTag: { workspaceId: tagSource.workspaceId, id: tagFilter },
+      }),
+    ...(relatedTo &&
+      (relationSource?.initial === false
+        ? {
+            workspaceRelated: {
+              workspaceId: relationSource.workspaceId,
+              id: relatedTo,
+            },
+          }
+        : { relatedTo })),
   },
   layout: collectionView.layout,
   sort: collectionView.sort === "workspace" ? "default" : collectionView.sort,
@@ -1299,20 +1317,24 @@ export const definition = ({
   columns: CollectionView.visibleColumns(collectionView, fileColumns),
 });
 
-export const applyView = (model: Model, saved: FileView): Model => ({
-  ...closeListMenus(model),
-  category: saved.query.category,
-  relatedTo: saved.query.relatedTo ?? null,
-  relationSource: null,
-  relationMembers: null,
-  tagSource: null,
-  tagFilter:
-    !model.index ||
-    model.index.tags.some(({ id }) => id === saved.query.tagFilter)
-      ? saved.query.tagFilter
+export const applyView = (model: Model, saved: FileView): Model => {
+  const { category, relatedTo, tagFilter, workspaceTag, workspaceRelated } =
+    saved.query;
+  return {
+    ...closeListMenus(model),
+    category,
+    relatedTo: workspaceRelated?.id ?? relatedTo ?? null,
+    relationSource: workspaceRelated
+      ? { workspaceId: workspaceRelated.workspaceId, initial: false }
       : null,
-  collectionView: CollectionView.fromDefinition(saved, fileColumns),
-});
+    relationMembers: null,
+    tagFilter: workspaceTag?.id ?? tagFilter,
+    tagSource: workspaceTag
+      ? { workspaceId: workspaceTag.workspaceId, initial: false }
+      : null,
+    collectionView: CollectionView.fromDefinition(saved, fileColumns),
+  };
+};
 
 const withLayout = (model: Model, layout: Model["layout"]): Model => {
   const next = { ...model, layout };

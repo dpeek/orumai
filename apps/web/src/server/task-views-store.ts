@@ -1,6 +1,10 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { asTaskView, taskViewDefinition } from "../saved-views-contract.ts";
-import { defaultTaskSort, type TaskViewWrite } from "../task-views-contract.ts";
+import {
+  defaultTaskSort,
+  type RevisionedTaskViewWrite,
+  type TaskViewWrite,
+} from "../task-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { listSavedViews, writeSavedView } from "./saved-views-store.ts";
 
@@ -13,7 +17,7 @@ export const listTaskViews = async (
     (view) => asTaskView(view) ?? [],
   );
 
-const taskWrite = (input: TaskViewWrite) => {
+const taskWrite = (input: TaskViewWrite | RevisionedTaskViewWrite) => {
   switch (input._tag) {
     case "Create":
       return {
@@ -28,6 +32,7 @@ const taskWrite = (input: TaskViewWrite) => {
       return {
         _tag: input._tag,
         id: input.id,
+        ...("revision" in input ? { revision: input.revision } : {}),
         definition: taskViewDefinition(input),
       };
     case "Delete":
@@ -36,6 +41,13 @@ const taskWrite = (input: TaskViewWrite) => {
       return input;
   }
 };
+
+export const writeRevisionedTaskView = (
+  db: D1Database,
+  account: string,
+  input: RevisionedTaskViewWrite,
+  now: number,
+) => writeSavedView(db, account, taskWrite(input), now);
 
 export const writeTaskView = async (
   db: D1Database,

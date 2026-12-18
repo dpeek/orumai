@@ -99,6 +99,7 @@ import {
   recentProjectRuns,
   toProjectMessage,
   selectedView,
+  viewChanged,
   taskRunActivity,
   taskSortMenu,
   toAttachmentsMessage,
@@ -492,7 +493,7 @@ const taskSort = (model: Model, h: HtmlBuilder<Message>) =>
   );
 
 const loadingViews = ({ savedViews }: Model) =>
-  !!savedViews.load || (!savedViews.views && !savedViews.loadError);
+  !!savedViews.load || (!savedViews.catalog && !savedViews.loadError);
 
 const projectActivity = (
   model: Model,
@@ -1454,7 +1455,7 @@ const taskNavigation = (
 
 const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
   const view = selectedView(model);
-  if (!view || !Views.changed(view, model)) return [];
+  if (!view || !viewChanged(model)) return [];
   const write = model.savedViews.writes[view.id];
   return savedViewActions(
     {

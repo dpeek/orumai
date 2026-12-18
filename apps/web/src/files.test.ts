@@ -193,7 +193,7 @@ it("keeps a file deletion open while it is pending or failed and navigates after
 const view = (model: Files.Model, message: CollectionView.Message) =>
   Files.update(model, Message.GotCollectionView({ message })).model;
 
-it("restores a saved file view without replacing a selection and drops deleted tags", () => {
+it("restores a saved file view without replacing a selection or dropping a missing tag filter", () => {
   const tag = { id: crypto.randomUUID(), name: "Docs" };
   const saved = {
     source: "files",
@@ -213,7 +213,7 @@ it("restores a saved file view without replacing a selection and drops deleted t
   );
   expect(restored.selectedId).toBe(original.id);
   expect(Files.definition(restored)).toEqual(saved);
-  expect(Files.applyView(current, saved).tagFilter).toBeNull();
+  expect(Files.definition(Files.applyView(current, saved))).toEqual(saved);
   expect(Files.applyView(Files.initial, saved).tagFilter).toBe(tag.id);
   const changed = (key: string, visible: boolean) =>
     CollectionView.Message.ChangedColumn({ key, visible });
@@ -747,10 +747,30 @@ it("binds tag and relationship choices to exact workspaces and orders tied rows 
       ).toEqual([]);
     }
   }
-  expect(Files.definition(related).query).toEqual({
+  const saved = Files.definition(related);
+  expect(saved.query).toEqual({
     category: "document",
     tagFilter: null,
+    workspaceTag: { workspaceId: shared.workspaceId, id: sharedTag },
+    workspaceRelated: { workspaceId: shared.workspaceId, id: sharedTag },
   });
+  const reopened = Files.applyView(files, saved);
+  const reopenedScope = fileListScope(reopened, soup, null, false);
+  expect(
+    Files.categoryRows(
+      reconcileFileFilters(reopened, reopenedScope, true),
+      reopenedScope.workspaces,
+    ).map(({ workspaceId }) => workspaceId),
+  ).toEqual([shared.workspaceId]);
+  const revoked = fileListScope(
+    reopened,
+    setSync(soup, shared, "access-lost"),
+    null,
+    false,
+  );
+  const blocked = reconcileFileFilters(reopened, revoked, true);
+  expect(Files.categoryRows(blocked, revoked.workspaces)).toEqual([]);
+  expect(Files.definition(blocked)).toEqual(saved);
   const legacy = Files.applyView(related, {
     ...Files.definition(files),
     query: { category: "document", tagFilter: sharedTag, relatedTo: sharedTag },

@@ -42,6 +42,7 @@ import {
   SavedViewWrite,
   savedViewsApi,
   personalViewsApi,
+  personalViewsChanged,
   workspaceViewsApi,
   viewsChanged,
 } from "../saved-views-contract.ts";
@@ -76,7 +77,12 @@ import {
   tasksChanged,
   TaskUpdate,
 } from "../tasks-contract.ts";
-import { taskViewsApi, TaskViewWrite } from "../task-views-contract.ts";
+import {
+  revisionedTaskViewsApi,
+  RevisionedTaskViewWrite,
+  taskViewsApi,
+  TaskViewWrite,
+} from "../task-views-contract.ts";
 import {
   ConfiguredProject,
   Project,
@@ -84,9 +90,14 @@ import {
   taskProjectsApi,
 } from "../task-projects-contract.ts";
 import { TaskPageRequest, tasksPageApi } from "../task-page-contract.ts";
-import { listTaskViews, writeTaskView } from "./task-views-store.ts";
+import {
+  listTaskViews,
+  writeRevisionedTaskView,
+  writeTaskView,
+} from "./task-views-store.ts";
 import {
   listPersonalViews,
+  listSavedViews,
   writePersonalView,
   writeSavedView,
   writeWorkspaceView,
@@ -546,8 +557,10 @@ export const tasksRoutes = (
                   409,
                   "The saved view changed. Try again.",
                 );
-              if (path === savedViewsApi)
-                notifyItemChange(account, viewsChanged);
+              notifyItemChange(
+                account,
+                path === personalViewsApi ? personalViewsChanged : viewsChanged,
+              );
               return result === "deleted"
                 ? HttpServerResponse.empty({
                     status: 204,
@@ -930,17 +943,67 @@ export const tasksRoutes = (
     ),
     HttpRouter.add(
       "GET",
+      revisionedTaskViewsApi,
+      handle(
+        authenticated((account) =>
+          Effect.gen(function* () {
+            const { headers } = yield* HttpServerRequest.HttpServerRequest;
+            if (headers[itemsAccountHeader] !== account)
+              return yield* jsonError(403, "Request not allowed");
+            const views = yield* Effect.tryPromise(() =>
+              listSavedViews(
+                db,
+                account,
+                "tasks",
+                itemReadFormat(headers[itemsAcceptFormatHeader]),
+              ),
+            );
+            return yield* json(views);
+          }),
+        ),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      revisionedTaskViewsApi,
+      handle(
+        http.protect(
+          authenticated((account) =>
+            Effect.gen(function* () {
+              const { headers } = yield* HttpServerRequest.HttpServerRequest;
+              if (headers[itemsAccountHeader] !== account)
+                return yield* jsonError(403, "Request not allowed");
+              const input = yield* readInput(RevisionedTaskViewWrite);
+              if (Option.isNone(input))
+                return yield* jsonError(400, "Check the task view details.");
+              const now = yield* Clock.currentTimeMillis;
+              const result = yield* Effect.tryPromise(() =>
+                writeRevisionedTaskView(db, account, input.value, now),
+              );
+              if (result === "conflict")
+                return yield* jsonError(
+                  409,
+                  "The saved view changed. Try again.",
+                );
+              if (!result || result === "deleted")
+                return yield* jsonError(404, "Task view not found.");
+              notifyItemChange(account, viewsChanged);
+              return yield* json(result);
+            }),
+          ),
+        ),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
       taskViewsApi,
       handle(
         authenticated((account) =>
           Effect.gen(function* () {
             const { headers } = yield* HttpServerRequest.HttpServerRequest;
+            const format = itemReadFormat(headers[itemsAcceptFormatHeader]);
             const views = yield* Effect.tryPromise(() =>
-              listTaskViews(
-                db,
-                account,
-                itemReadFormat(headers[itemsAcceptFormatHeader]),
-              ),
+              listTaskViews(db, account, format),
             );
             return yield* json(views);
           }),

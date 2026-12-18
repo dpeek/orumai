@@ -2,10 +2,13 @@ import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import {
   defaultTaskSort,
+  revisionedTaskViewsApi,
   taskViewsApi,
   type TaskView,
   type TaskViewWrite,
 } from "../task-views-contract.ts";
+import { itemsAccountHeader } from "../item-sync-contract.ts";
+import type { SavedView } from "../saved-views-contract.ts";
 import { emptyFilters } from "../tasks-filters.ts";
 import { listTaskViews, writeTaskView } from "./task-views-store.ts";
 import { password, setupWorker } from "./worker-test-fixture.ts";
@@ -79,4 +82,75 @@ it("persists task views per account and restores only the matching deletion", as
     (await write({ _tag: "Restore", id, receipt: newReceipt })).status,
   ).toBe(200);
   expect(await (await list()).json()).toEqual([renamed]);
+});
+
+it("checks current task edits against the revision they opened and keeps receipt-based undo", async () => {
+  using sqlite = new Database(":memory:");
+  const { call, cookies, signIn, request, env } = await setupWorker(sqlite);
+  const cookie = cookies(await signIn(password));
+  const id = crypto.randomUUID();
+  const access = (body?: object) =>
+    request(revisionedTaskViewsApi, {
+      method: body ? "POST" : "GET",
+      headers: {
+        cookie,
+        origin: env.APP_ORIGIN,
+        [itemsAccountHeader]: "owner",
+        "content-type": "application/json",
+        "x-effect-auth-csrf": "1",
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  expect(
+    (await call(taskViewsApi, { _tag: "Create", id }, cookie)).status,
+  ).toBe(200);
+  const [tabA]: SavedView[] = await (await access()).json();
+  const [tabB]: SavedView[] = await (await access()).json();
+  const save = { _tag: "Save", id, sort: "priority", filters: emptyFilters };
+  expect((await access(save)).status).toBe(400);
+  const renamed: SavedView = await (
+    await access({
+      _tag: "Rename",
+      id,
+      name: "Renamed",
+      revision: tabA!.revision,
+    })
+  ).json();
+  expect(renamed.definition).toEqual(tabA!.definition);
+  expect(renamed.revision).not.toBe(tabA!.revision);
+  const receipt = crypto.randomUUID();
+  const hide = { _tag: "Delete", id, receipt, revision: tabB!.revision };
+  expect((await access({ ...save, revision: tabB!.revision })).status).toBe(
+    409,
+  );
+  expect((await access(hide)).status).toBe(409);
+  const saved: SavedView = await (
+    await access({ ...save, revision: renamed.revision })
+  ).json();
+  expect(saved).toMatchObject({
+    name: renamed.name,
+    definition: { sort: "priority" },
+  });
+  expect((await access({ ...hide, revision: saved.revision })).status).toBe(
+    200,
+  );
+  expect(await (await access()).json()).toEqual([]);
+  expect((await access({ ...save, revision: saved.revision })).status).toBe(
+    409,
+  );
+  expect(
+    (await access({ _tag: "Restore", id, receipt: crypto.randomUUID() }))
+      .status,
+  ).toBe(404);
+  const restored: SavedView = await (
+    await access({ _tag: "Restore", id, receipt })
+  ).json();
+  expect(restored).toMatchObject({
+    id,
+    createdAt: tabA!.createdAt,
+    name: renamed.name,
+    definition: saved.definition,
+  });
+  expect(restored.revision).not.toBe(saved.revision);
+  expect(await (await access()).json()).toEqual([restored]);
 });

@@ -2,23 +2,27 @@ import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
-import { refreshItems } from "./item-replica.ts";
-import {
-  itemReadHeaders,
-  itemsAccountHeader,
-  itemsFallbackHeader,
-} from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
 import { Action, Notification } from "./notifications.ts";
-import { mergeById } from "./replica-records.ts";
+import { readViews, SavedViews, writeView } from "./saved-view-client.ts";
+import {
+  SavedView,
+  type TaskSavedView,
+  isTaskSavedView,
+} from "./saved-views-contract.ts";
+import {
+  compareViews,
+  reconcileViewChanges,
+  recordViewChange,
+  ViewChanges,
+  viewsWithChanges,
+} from "./saved-view-selection.ts";
 import { TaskTitle } from "./tasks-contract.ts";
 import {
-  TaskView,
+  RevisionedTaskViewWrite,
+  revisionedTaskViewsApi,
   TaskViewOptions,
-  TaskViews,
   TaskViewUndo,
-  TaskViewWrite,
-  taskViewsApi,
 } from "./task-views-contract.ts";
 
 export const creationErrorKey = "task-view-create";
@@ -30,22 +34,21 @@ export const createTaskViewId = (surface: Surface) =>
   `create-task-view-${surface}`;
 export const menu = ItemActionMenu.create<"edit" | "delete">();
 const Rename = Schema.Struct({
-  id: ItemId,
+  view: SavedView,
   name: Schema.String,
   error: Schema.NullOr(Schema.String),
 });
-const Revisions = Schema.Record(ItemId, ItemId);
 export const Model = Schema.Struct({
-  views: Schema.NullOr(TaskViews),
-  revisions: Schema.NullOr(Revisions),
+  catalog: Schema.NullOr(SavedViews),
+  changes: ViewChanges,
   load: Schema.NullOr(Schema.String),
   loadError: Schema.Boolean,
   writes: Schema.Record(
     ItemId,
     Schema.Struct({
       request: Schema.String,
-      input: TaskViewWrite,
-      observed: Schema.optionalKey(Schema.NullOr(TaskView)),
+      input: RevisionedTaskViewWrite,
+      previous: Schema.NullOr(SavedView),
     }),
   ),
   menus: Schema.Struct({
@@ -57,8 +60,8 @@ export const Model = Schema.Struct({
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {
-  views: null,
-  revisions: null,
+  catalog: null,
+  changes: [],
   load: null,
   loadError: false,
   writes: {},
@@ -69,8 +72,30 @@ export const initial: Model = {
   dialog: Dialog.init({ id: "rename-task-view" }),
   rename: null,
 };
-export const find = (model: Model, id: string | null) =>
-  model.views?.find((view) => view.id === id);
+export const views = (model: Model) => {
+  const catalog = viewsWithChanges(model.catalog ?? [], model.changes);
+  if (!Object.keys(model.writes).length) return catalog;
+  return [
+    ...catalog.filter(({ id }) => !model.writes[id]),
+    ...Object.values(model.writes).flatMap(({ previous }) => previous ?? []),
+  ].sort(compareViews);
+};
+
+export const find = (
+  model: Model,
+  id: string | null,
+): TaskSavedView | undefined => {
+  if (!id) return undefined;
+  const view = views(model).find((view) => view.id === id);
+  return view && isTaskSavedView(view) ? view : undefined;
+};
+
+export const options = ({
+  definition,
+}: TaskSavedView): typeof TaskViewOptions.Type => ({
+  filters: definition.query.filters,
+  sort: definition.sort,
+});
 
 const sameFilterValues = <Value>(
   left: readonly Value[],
@@ -81,7 +106,7 @@ const sameFilterValues = <Value>(
   left.every((value) => right.some((other) => same(value, other)));
 
 export const changed = (
-  view: TaskView,
+  view: typeof TaskViewOptions.Type,
   { filters, sort }: typeof TaskViewOptions.Type,
 ) =>
   view.sort !== sort ||
@@ -100,13 +125,18 @@ export const changed = (
   );
 
 export const Message = defineMessageUnion({
-  Synced: { views: TaskViews, revisions: Revisions },
+  Synced: { views: SavedViews },
   Load: {},
-  Loaded: { request: Schema.String, views: Schema.NullOr(TaskViews) },
+  Loaded: { request: Schema.String, views: Schema.NullOr(SavedViews) },
   Create: {},
-  Save: { id: ItemId, ...TaskViewOptions.fields },
+  Save: { id: ItemId, revision: ItemId, ...TaskViewOptions.fields },
   Restore: TaskViewUndo.fields,
-  Wrote: { request: Schema.String, id: ItemId, view: Schema.NullOr(TaskView) },
+  Wrote: {
+    request: Schema.String,
+    id: ItemId,
+    view: Schema.NullOr(SavedView),
+    conflict: Schema.optionalKey(Schema.Boolean),
+  },
   SessionExpired: { request: Schema.String },
   GotMenu: { surface: Surface, message: ItemActionMenu.Message },
   GotDialog: { message: Dialog.Message },
@@ -129,22 +159,13 @@ const Load = Command.define("LoadTaskViews", {
   messages: [Message.Loaded, Message.SessionExpired],
   execute: ({ request, accountId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(taskViewsApi, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        cache: "no-store",
-        headers: {
-          ...itemReadHeaders,
-          [itemsAccountHeader]: accountId,
-          [itemsFallbackHeader]: "1",
-        },
-      });
-      if (response.status === 401 || response.status === 403)
-        return Message.SessionExpired({ request });
-      if (!response.ok) throw new Error("Task view list request failed");
-      return Message.Loaded({
-        request,
-        views: Schema.decodeUnknownSync(TaskViews)(await response.json()),
-      });
+      const views = await readViews(revisionedTaskViewsApi, accountId, signal);
+      return views === "session-expired"
+        ? Message.SessionExpired({ request })
+        : Message.Loaded({
+            request,
+            views: views?.filter(isTaskSavedView) ?? null,
+          });
     }).pipe(
       Effect.orElseSucceed(() => Message.Loaded({ request, views: null })),
     ),
@@ -152,29 +173,27 @@ const Load = Command.define("LoadTaskViews", {
 const Write = Command.define("WriteTaskView", {
   args: {
     request: Schema.String,
-    input: TaskViewWrite,
+    input: RevisionedTaskViewWrite,
     accountId: Schema.String,
   },
   messages: [Message.Wrote, Message.SessionExpired],
   execute: ({ request, input, accountId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await fetch(taskViewsApi, {
-        method: "POST",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
-          [itemsAccountHeader]: accountId,
-        },
-        body: JSON.stringify(input),
-      });
-      if (response.status === 401 || response.status === 403)
+      const result = await writeView(
+        revisionedTaskViewsApi,
+        accountId,
+        input,
+        signal,
+      );
+      if (result === "session-expired")
         return Message.SessionExpired({ request });
-      if (!response.ok) throw new Error("Task view write failed");
-      const view = Schema.decodeUnknownSync(TaskView)(await response.json());
-      if (view.id !== input.id) throw new Error("Unexpected task view");
-      refreshItems(accountId);
-      return Message.Wrote({ request, id: input.id, view });
+      return Message.Wrote({
+        request,
+        id: input.id,
+        view:
+          typeof result !== "string" && isTaskSavedView(result) ? result : null,
+        ...(result === "conflict" && { conflict: true }),
+      });
     }).pipe(
       Effect.orElseSucceed(() =>
         Message.Wrote({ request, id: input.id, view: null }),
@@ -206,14 +225,17 @@ const RecoverFocus = Command.define("RecoverTaskViewFocus", {
 const write = (
   model: Model,
   accountId: string,
-  input: TaskViewWrite,
+  input: RevisionedTaskViewWrite,
 ): Result => {
   if (model.writes[input.id]) return { model };
   const request = crypto.randomUUID();
   return {
     model: {
       ...model,
-      writes: { ...model.writes, [input.id]: { request, input } },
+      writes: {
+        ...model.writes,
+        [input.id]: { request, input, previous: find(model, input.id) ?? null },
+      },
     },
     commands: [Write({ request, input, accountId })],
   };
@@ -233,10 +255,6 @@ const foldDialog = Update.foldChild({
 });
 type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 
-const compareViews = (left: TaskView, right: TaskView) =>
-  left.createdAt - right.createdAt || left.id.localeCompare(right.id);
-const sameView = Schema.toEquivalence(Schema.NullOr(TaskView));
-
 const load = (model: Model, accountId: string): Result => {
   if (model.load) return { model };
   const request = crypto.randomUUID();
@@ -246,28 +264,17 @@ const load = (model: Model, accountId: string): Result => {
   };
 };
 
-// A successful write can arrive before its item change. Apply only changes
-// since the last projection, so re-opening Tasks cannot replay an older value.
-const syncedViews = (
-  model: Model,
-  views: readonly TaskView[],
-  revisions: typeof Revisions.Type,
-) => {
-  const previous = model.revisions;
-  if (!previous || !model.views) return keepPending(model, views);
-  const changed = views.filter(({ id }) => previous[id] !== revisions[id]);
-  const removed = Object.keys(previous).filter((id) => !revisions[id]);
-  if (!changed.length && !removed.length) return model.views;
-  return mergeById(model.views, changed, removed).sort(compareViews);
-};
-
-const keepPending = (model: Model, views: readonly TaskView[]) => {
-  if (!model.views || !Object.keys(model.writes).length) return views;
-  return [
-    ...views.filter(({ id }) => !model.writes[id]),
-    ...model.views.filter(({ id }) => model.writes[id]),
-  ].sort(compareViews);
-};
+const receive = (model: Model, catalog: readonly SavedView[]): Model => ({
+  ...model,
+  catalog,
+  changes: reconcileViewChanges(
+    model.changes,
+    model.catalog ?? [],
+    catalog,
+    undefined,
+    ({ id }) => !!model.writes[id],
+  ),
+});
 
 type Input = { message: Message; accountId: string; viewId: string | null };
 const transition = (
@@ -275,31 +282,11 @@ const transition = (
   { message, accountId, viewId }: Input,
 ): Result =>
   Message.match(message, {
-    Synced: ({ views, revisions: incoming }) => {
-      const revisions = { ...incoming };
-      const writes = { ...model.writes };
-      for (const [id, operation] of Object.entries(writes)) {
-        const previous = model.revisions?.[id];
-        if (incoming[id] === previous) continue;
-        // Keep the displayed row and revision together until the POST
-        // returns, but remember a concurrent update, including deletion.
-        writes[id] = {
-          ...operation,
-          observed: views.find((view) => view.id === id) ?? null,
-        };
-        if (previous) revisions[id] = previous;
-        else delete revisions[id];
-      }
-      const next = {
-        ...model,
-        writes,
-        revisions,
-        views: syncedViews(model, views, revisions),
-      };
-      // The first projection may come from disk. Confirm a missing route
-      // before redirecting, and share a single in-flight confirmation.
+    Synced: ({ views }) => {
+      const next = receive(model, views);
+      // The first projection may come from disk. Confirm a missing bookmark.
       if (viewId && !find(next, viewId))
-        return model.loadError && model.revisions
+        return model.loadError && model.catalog
           ? { model: next }
           : load(next, accountId);
       return { model: { ...next, load: null, loadError: false } };
@@ -309,23 +296,20 @@ const transition = (
       model.load === request
         ? {
             model: {
-              ...model,
-              views: views ? keepPending(model, views) : model.views,
+              ...(views ? receive(model, views) : model),
               load: null,
               loadError:
                 views === null &&
-                (!model.views || (viewId !== null && !find(model, viewId))),
+                (!model.catalog || (viewId !== null && !find(model, viewId))),
             },
           }
         : { model },
     Create: () =>
-      model.views && !isCreating(model)
+      model.catalog && !isCreating(model)
         ? write(model, accountId, { _tag: "Create", id: crypto.randomUUID() })
         : { model },
-    Save: ({ id, filters, sort }) =>
-      find(model, id)
-        ? write(model, accountId, { _tag: "Save", id, filters, sort })
-        : { model },
+    Save: ({ id, filters, sort, revision }) =>
+      write(model, accountId, { _tag: "Save", id, filters, sort, revision }),
     Restore: ({ id, receipt }) =>
       write(model, accountId, { _tag: "Restore", id, receipt }),
     SessionExpired: ({ request }) =>
@@ -351,7 +335,7 @@ const transition = (
           ? foldDialog(
               {
                 ...next,
-                rename: { id: view.id, name: view.name, error: null },
+                rename: { view, name: view.name, error: null },
               },
               Dialog.Message.RequestedOpen(),
             )
@@ -359,6 +343,7 @@ const transition = (
               _tag: "Delete",
               id: view.id,
               receipt: crypto.randomUUID(),
+              revision: view.revision,
             });
       return { ...action, commands: [...commands, ...(action.commands ?? [])] };
     },
@@ -366,7 +351,7 @@ const transition = (
       if (
         message._tag === "RequestedClose" &&
         model.rename &&
-        model.writes[model.rename.id]
+        model.writes[model.rename.view.id]
       )
         return { model };
       const result = foldDialog(model, message);
@@ -391,11 +376,16 @@ const transition = (
             rename: { ...rename, error: "Enter a view name." },
           },
         };
-      if (name === find(model, rename.id)?.name)
+      if (name === rename.view.name)
         return foldDialog(model, Dialog.Message.RequestedClose());
-      return write(model, accountId, { _tag: "Rename", id: rename.id, name });
+      return write(model, accountId, {
+        _tag: "Rename",
+        id: rename.view.id,
+        revision: rename.view.revision,
+        name,
+      });
     },
-    Wrote: ({ request, id, view }) => {
+    Wrote: ({ request, id, view, conflict }) => {
       const operation = model.writes[id];
       if (operation?.request !== request) return { model };
       const writes = { ...model.writes };
@@ -403,13 +393,15 @@ const transition = (
       const next = { ...model, writes };
       const input = operation.input;
       if (!view) {
-        if (input._tag === "Rename" && next.rename?.id === id)
+        if (input._tag === "Rename" && next.rename?.view.id === id)
           return {
             model: {
               ...next,
               rename: {
                 ...next.rename,
-                error: "Could not rename the view. Try again.",
+                error: conflict
+                  ? "The saved view changed. Reopen it and try again."
+                  : "Could not rename the view. Try again.",
               },
             },
           };
@@ -422,13 +414,15 @@ const transition = (
                   ? creationErrorKey
                   : notificationKey(id),
               variant: "Error",
-              title: {
-                Create: "Could not create the view.",
-                Rename: "Could not rename the view.",
-                Save: "Could not save the view.",
-                Delete: "Could not delete the view.",
-                Restore: "Could not restore the view.",
-              }[input._tag],
+              title: conflict
+                ? "The saved view changed. Reopen it and try again."
+                : {
+                    Create: "Could not create the view.",
+                    Rename: "Could not rename the view.",
+                    Save: "Could not save the view.",
+                    Delete: "Could not delete the view.",
+                    Restore: "Could not restore the view.",
+                  }[input._tag],
               ...(input._tag === "Restore"
                 ? {
                     action: Action.RestoreTaskView({
@@ -442,24 +436,26 @@ const transition = (
           }),
         };
       }
-      const previous = model.views ?? [];
-      const views = previous.filter((entry) => entry.id !== id);
-      if (input._tag !== "Delete") views.push(view);
-      views.sort(compareViews);
-      const updated = { ...next, views };
+      const updated = {
+        ...next,
+        changes: recordViewChange(next.changes, view, input._tag === "Delete"),
+      };
       switch (input._tag) {
         case "Create":
           return { model: updated, outMessage: OutMessage.Created({ id }) };
         case "Rename":
-          return updated.rename?.id === id
+          return updated.rename?.view.id === id
             ? foldDialog(updated, Dialog.Message.RequestedClose())
             : { model: updated };
         case "Delete": {
-          const index = previous.findIndex((entry) => entry.id === id);
+          const index = views(model).findIndex((entry) => entry.id === id);
+          const remaining = views(updated);
           return {
             model: updated,
             commands: [
-              RecoverFocus({ id: (views[index] ?? views.at(-1))?.id ?? null }),
+              RecoverFocus({
+                id: (remaining[index] ?? remaining.at(-1))?.id ?? null,
+              }),
             ],
             outMessage: OutMessage.Deleted({ id, receipt: input.receipt }),
           };
@@ -484,13 +480,7 @@ export const update = (model: Model, input: Input): Result => {
   const operation = model.writes[message.id];
   if (operation?.request !== message.request) return result;
 
-  // A legacy response has no revision. If two different values arrived
-  // concurrently, confirm their ordering once after the write completes.
-  const { observed } = operation;
-  const expected = operation.input._tag === "Delete" ? null : message.view;
-  const raced =
-    observed !== undefined && (!message.view || !sameView(observed, expected));
-  if (!raced && !(message.view && model.load)) return result;
+  if (!message.conflict && !(message.view && model.load)) return result;
   const confirmation = load({ ...result.model, load: null }, input.accountId);
   return {
     ...result,
