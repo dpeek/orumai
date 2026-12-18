@@ -1,6 +1,7 @@
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Effect, Schema } from "effect";
 import { includesWorkspace } from "./active-workspaces.ts";
+import * as Soup from "./soup.ts";
 import { searchWorkspaceIndex } from "./item-query.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import {
@@ -9,8 +10,6 @@ import {
   itemsAccessHeader,
   itemReadHeaders,
   itemsAccountHeader,
-  sameItemSource,
-  type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
 import {
   compareSearchResults,
@@ -32,34 +31,15 @@ export const SearchFallback = Schema.Struct({
   source: Schema.optionalKey(ItemSource),
 });
 
-export const readableSource = (source: ItemSource, sync?: WorkspaceItemSync) =>
-  (sync?.status !== "access-lost" && sync?.status !== "checking-access") ||
-  !sameItemSource(sync.source, source);
-
-export const sourceSnapshot = (
-  source: ItemSource,
-  sync?: WorkspaceItemSync,
-) => {
-  const snapshot = sync?.snapshot;
-  return snapshot &&
-    readableSource(source, sync) &&
-    sameItemSource(sync.source, source) &&
-    (sameItemSource(snapshot.source, source) ||
-      (source.initial && !snapshot.source))
-    ? snapshot
-    : null;
-};
-
 export const workspaceQuery = (
   catalog: readonly SearchWorkspace[],
-  sources: readonly ItemSource[],
-  sync: Readonly<Record<string, WorkspaceItemSync>>,
+  soup: Soup.Model,
   filters: SearchRequest,
   mailAvailable: boolean,
   activeWorkspaceIds: readonly string[] | null = null,
 ) => {
-  const available = sources.filter((source) =>
-    readableSource(source, sync[source.workspaceId]),
+  const available = Soup.selectableSources(soup).filter((source) =>
+    Soup.readable(soup, source),
   );
   const authorized = new Set(available.map(({ workspaceId }) => workspaceId));
   const unavailable = [
@@ -76,7 +56,6 @@ export const workspaceQuery = (
     // Keep the selection separate from the saved query. Encoding an empty
     // intersection as workspaceIds: [] would search every workspace.
     if (!includesWorkspace(activeWorkspaceIds, id)) continue;
-    const status = sync[id];
     const workspace = catalog.find((workspace) => workspace.id === id) ?? {
       id,
       initial: source.initial,
@@ -84,7 +63,7 @@ export const workspaceQuery = (
     };
     const rows = searchWorkspaceIndex(
       workspace,
-      sourceSnapshot(source, status) ?? undefined,
+      Soup.snapshot(soup, source) ?? undefined,
       filters,
     );
     if (rows) {

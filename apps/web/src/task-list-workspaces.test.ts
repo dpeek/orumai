@@ -1,3 +1,4 @@
+import * as Soup from "./soup.ts";
 import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 import type {
@@ -119,22 +120,43 @@ const ready: WorkspaceItemSync = {
   status: "ready",
   progress: 1,
 };
-const search = {
-  initialIndex,
+const soup = {
+  ...Soup.initial,
   sources: [personal, team],
-  activeWorkspaceIds: null,
   workspaceSync: { [team.workspaceId]: ready },
 };
-const { workspaces } = taskListWorkspaces(tasks, search, {});
+const listFor = (
+  model: Tasks.Model,
+  selection: Soup.Model & { activeWorkspaceIds?: readonly string[] | null },
+  editors: Parameters<typeof taskListWorkspaces>[3],
+) =>
+  taskListWorkspaces(
+    model,
+    {
+      ...selection,
+      workspaceSync: {
+        [personal.workspaceId]: {
+          source: personal,
+          status: "ready",
+          snapshot: initialIndex,
+          progress: 1,
+        },
+        ...selection.workspaceSync,
+      },
+    },
+    selection.activeWorkspaceIds ?? null,
+    editors,
+  );
+const { workspaces } = listFor(tasks, soup, {});
 const titles = (model: Tasks.Model, sources = workspaces) =>
   taskListRows(model, sources).map(({ task }) => task.title);
 
 it("respects active workspaces before and after discovering the inventory", () => {
-  const selected = { ...search, activeWorkspaceIds: [team.workspaceId] };
-  const pending = taskListWorkspaces(tasks, { ...selected, sources: null }, {});
+  const selected = { ...soup, activeWorkspaceIds: [team.workspaceId] };
+  const pending = listFor(tasks, { ...selected, sources: null }, {});
   expect(pending.loading).toBe(true);
   expect(pending.workspaces).toEqual([]);
-  const active = taskListWorkspaces(tasks, selected, {});
+  const active = listFor(tasks, selected, {});
   expect(titles(tasks, active.workspaces)).toEqual(["B2", "B1"]);
   expect(taskTagGroups(active.workspaces)[0]?.label).toBeUndefined();
   expect(taskTagGroups(workspaces).map(({ label }) => label)).toEqual([
@@ -161,10 +183,10 @@ it("limits My tasks to active assignments in workspaces owned by the viewer", ()
     filters: taskListFilters.mine,
   };
   expect(titles(mine)).toEqual(["A1", "B1"]);
-  const readOnly = taskListWorkspaces(
+  const readOnly = listFor(
     tasks,
     {
-      ...search,
+      ...soup,
       sources: [personal, { ...team, writable: false }],
     },
     {},
@@ -185,7 +207,7 @@ it("isolates pending edits and discards them when the writable grant changes", (
   const editors = {
     [team.workspaceId]: { ...editor, tasks: { ...editor.tasks, edits } },
   };
-  const current = taskListWorkspaces(tasks, search, editors);
+  const current = listFor(tasks, soup, editors);
   expect(titles(tasks, current.workspaces)).toEqual([
     "B2",
     "A1",
@@ -197,10 +219,10 @@ it("isolates pending edits and discards them when the writable grant changes", (
     { ...team, accessRevision: "b".repeat(32) },
   ]) {
     const sync = { ...ready, source, snapshot: snapshot(source) };
-    const changed = taskListWorkspaces(
+    const changed = listFor(
       tasks,
       {
-        ...search,
+        ...soup,
         sources: [personal, source],
         workspaceSync: { [source.workspaceId]: sync },
       },
@@ -223,10 +245,10 @@ it("does not borrow personal tasks when an active shared snapshot is unreadable 
       snapshot:
         status === "syncing" || status === "unavailable" ? null : sharedIndex,
     };
-    const list = taskListWorkspaces(
+    const list = listFor(
       tasks,
       {
-        ...search,
+        ...soup,
         activeWorkspaceIds: [team.workspaceId],
         workspaceSync: { [team.workspaceId]: sync },
       },

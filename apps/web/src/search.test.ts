@@ -14,8 +14,11 @@ import {
   itemsFallbackHeader,
   type IndexedItem,
   type ItemIndex,
+  type ItemSource,
+  type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
 import * as Search from "./search.ts";
+import * as Soup from "./soup.ts";
 import { searchLimit } from "./search-contract.ts";
 import { scopeSearchView } from "./saved-views-contract.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
@@ -32,6 +35,36 @@ vi.mock("@orumai/ui", async () => {
     taskIconPaths: [],
   };
 });
+
+const init = (...args: Parameters<typeof Search.init>) =>
+  Search.withSoup(Search.init(...args), Soup.initial);
+const receiveWorkspaceSources = (
+  model: Search.Context,
+  sources: readonly ItemSource[],
+  active: boolean,
+) => Search.receiveSoup(model, Soup.receive(model.soup, { sources }), active);
+const receiveWorkspaceSync = (
+  model: Search.Context,
+  sync: WorkspaceItemSync,
+  active: boolean,
+) => Search.receiveSoup(model, Soup.receive(model.soup, sync), active, sync);
+const receiveItemIndex = (
+  model: Search.Context,
+  index: ItemIndex,
+  active: boolean,
+) =>
+  index.source
+    ? receiveWorkspaceSync(
+        model,
+        {
+          source: index.source,
+          snapshot: index,
+          status: "ready",
+          progress: index.version,
+        },
+        active,
+      )
+    : Search.receiveSoup(model, Soup.receive(model.soup, index), active);
 
 const taskFixture = (title: string, updatedAt = 1): IndexedItem => ({
   id: crypto.randomUUID(),
@@ -90,7 +123,7 @@ it("selects results within their workspace or mailbox, including legacy search r
 });
 
 it("keeps the split preference when switching views or resizing the search list", () => {
-  const initial = Search.init("owner", undefined, true);
+  const initial = init("owner", undefined, true);
   const wide = Search.update(
     initial,
     Search.Message.ChangedLayoutWidth({ wide: true }),
@@ -111,7 +144,7 @@ it("keeps the split preference when switching views or resizing the search list"
   ).toBe(false);
 });
 
-const more = (model: typeof Search.Model.Type, offset: number) =>
+const more = (model: Search.Context, offset: number) =>
   Search.Message.RequestedMore({
     query: Search.queryKey(model),
     offset,
@@ -133,8 +166,8 @@ const sources = [personal, team];
 
 it("replaces and clears a related item on workspace task collection routes", () => {
   const model = {
-    ...Search.init("owner"),
-    sources,
+    ...init("owner"),
+    soup: { ...Soup.initial, sources },
     filters: {
       type: "tasks" as const,
       query: "",
@@ -169,8 +202,8 @@ it("replaces and clears a related item on workspace task collection routes", () 
 });
 
 it("replaces a scoped relationship with Mail and back without saving private references", () => {
-  const start = Search.receiveWorkspaceSources(
-    Search.init("owner", undefined, true),
+  const start = receiveWorkspaceSources(
+    init("owner", undefined, true),
     sources,
     false,
   ).model;
@@ -230,8 +263,8 @@ it("replaces a scoped relationship with Mail and back without saving private ref
 });
 
 it("clears incompatible relationship targets when the Search sidebar switches to or from Mail only", () => {
-  const start = Search.receiveWorkspaceSources(
-    Search.init("owner", undefined, true),
+  const start = receiveWorkspaceSources(
+    init("owner", undefined, true),
     sources,
     false,
   ).model;
@@ -301,9 +334,8 @@ it("clears incompatible relationship targets when the Search sidebar switches to
 
 it("keeps private Related selections out of URLs and saved views and never falls back to Soup", () => {
   const model = {
-    ...Search.init("owner", undefined, true),
-    initialIndex: index,
-    sources: [personal],
+    ...init("owner", undefined, true),
+    soup: { ...Soup.initial, sources: [personal] },
     filters: {
       type: "tasks" as const,
       query: "Backlog",
@@ -311,7 +343,12 @@ it("keeps private Related selections out of URLs and saved views and never falls
       workspaceIds: [],
     },
   };
-  expect(Search.resultsFor({ ...model, sources: null })).toHaveLength(1);
+  expect(
+    Search.resultsFor({
+      ...model,
+      soup: { ...Soup.initial, legacyIndex: index },
+    }),
+  ).toHaveLength(1);
   const reference = {
     source: "mail" as const,
     mailboxId: "personal",
@@ -340,7 +377,7 @@ it("keeps private Related selections out of URLs and saved views and never falls
   expect(
     Search.resultsFor({
       ...revoked.model,
-      sources: null,
+      soup: { ...Soup.initial, legacyIndex: index },
     }),
   ).toEqual([]);
 
@@ -362,12 +399,9 @@ it("keeps private Related selections out of URLs and saved views and never falls
 });
 
 it("keeps selected search types across links and saved views", () => {
-  const warm = Search.receiveWorkspaceSync(
-    Search.receiveWorkspaceSources(
-      Search.init("owner", undefined, true),
-      [personal],
-      false,
-    ).model,
+  const warm = receiveWorkspaceSync(
+    receiveWorkspaceSources(init("owner", undefined, true), [personal], false)
+      .model,
     {
       source: personal,
       status: "ready",
@@ -383,7 +417,7 @@ it("keeps selected search types across links and saved views", () => {
     false,
   ).model;
   const toggle = (
-    model: Search.Model,
+    model: Search.Context,
     type: "files" | "tasks",
     checked: boolean,
   ) =>
@@ -421,8 +455,8 @@ it("keeps selected search types across links and saved views", () => {
 });
 
 it("loads tag and project sections independently and toggles scoped selections", () => {
-  const opened = Search.receiveWorkspaceSources(
-    Search.init("owner", undefined, true),
+  const opened = receiveWorkspaceSources(
+    init("owner", undefined, true),
     sources,
     false,
   ).model;
@@ -477,8 +511,8 @@ it("loads tag and project sections independently and toggles scoped selections",
 it.each(["tag", "project"] as const)(
   "loads every page of %s choices independently of the search query",
   async (facet) => {
-    const initial = Search.receiveWorkspaceSources(
-      Search.init("owner", undefined, true),
+    const initial = receiveWorkspaceSources(
+      init("owner", undefined, true),
       [personal],
       false,
     ).model;
@@ -532,20 +566,20 @@ it.each(["tag", "project"] as const)(
 
 it("keeps workspace selection out of saved searches and URLs while intersecting their filters", () => {
   const restored = Search.selectWorkspaces(
-    Search.init("owner", undefined, true),
+    init("owner", undefined, true),
     [team.workspaceId],
     false,
   ).model;
-  const cold = Search.receiveItemIndex(
+  const cold = receiveItemIndex(
     restored,
     { ...index, source: personal },
     true,
   ).model;
   expect(Search.resultsFor(cold)).toEqual([]);
-  const inventory = Search.receiveWorkspaceSources(cold, sources, false).model;
+  const inventory = receiveWorkspaceSources(cold, sources, false).model;
   const warm = sources.reduce(
     (model, source) =>
-      Search.receiveWorkspaceSync(
+      receiveWorkspaceSync(
         model,
         {
           source,
@@ -561,8 +595,8 @@ it("keeps workspace selection out of saved searches and URLs while intersecting 
       ).model,
     inventory,
   );
-  expect(warm.sources).toHaveLength(2);
-  expect(warm.workspaceCatalog).toHaveLength(2);
+  expect(warm.soup.sources).toHaveLength(2);
+  expect(Search.workspaceCatalogFor(warm)).toHaveLength(2);
   expect(Search.resultsFor(warm)).toHaveLength(2);
   const tasks = Search.openCollection(warm, "tasks", null).model;
   expect(Search.relationWorkspaces(tasks)).toMatchObject([
@@ -612,8 +646,8 @@ it("keeps workspace selection out of saved searches and URLs while intersecting 
 });
 
 it("limits fallback requests and picker choices to the new selection, keeping mail independent", () => {
-  const start = Search.receiveWorkspaceSources(
-    Search.init("owner", undefined, true),
+  const start = receiveWorkspaceSources(
+    init("owner", undefined, true),
     sources,
     false,
   ).model;
@@ -691,7 +725,7 @@ it("limits fallback requests and picker choices to the new selection, keeping ma
 
 it("does not show personal items or tags in an older personal view while only a shared workspace is active", () => {
   const initial = Search.selectWorkspaces(
-    Search.init("owner"),
+    init("owner"),
     [team.workspaceId],
     false,
   ).model;
@@ -700,7 +734,7 @@ it("does not show personal items or tags in an older personal view while only a 
     query: { type: "files", query: "backlog", tagIds: [] },
   });
   expect(view.commands ?? []).toEqual([]);
-  const indexed = Search.receiveItemIndex(
+  const indexed = receiveItemIndex(
     view.model,
     { ...index, source: personal },
     true,
@@ -786,12 +820,12 @@ it("browses Mail alongside local items and only fetches another page on demand",
     });
   });
   try {
-    const initial = Search.receiveWorkspaceSources(
-      Search.init("owner", undefined, true),
+    const initial = receiveWorkspaceSources(
+      init("owner", undefined, true),
       [personal],
       false,
     ).model;
-    const opened = Search.receiveWorkspaceSync(
+    const opened = receiveWorkspaceSync(
       initial,
       {
         status: "ready",
@@ -865,12 +899,12 @@ it("expands local results in order and resets the window for a different query o
   const items = Array.from({ length: 2 * searchLimit + 7 }, (_, i) =>
     taskFixture(`Task ${i}`, i),
   );
-  const initial = Search.receiveWorkspaceSources(
-    { ...Search.init("owner", undefined, true), mailAvailable: false },
+  const initial = receiveWorkspaceSources(
+    { ...init("owner", undefined, true), mailAvailable: false },
     [source],
     false,
   ).model;
-  const start = Search.receiveWorkspaceSync(
+  const start = receiveWorkspaceSync(
     initial,
     {
       status: "ready",
@@ -960,12 +994,12 @@ it("retries only the missing page, keeping mixed results until access or the que
     });
   });
   try {
-    const initial = Search.receiveWorkspaceSources(
-      { ...Search.init("owner", undefined, true), mailAvailable: false },
+    const initial = receiveWorkspaceSources(
+      { ...init("owner", undefined, true), mailAvailable: false },
       [local, shared],
       false,
     ).model;
-    const opened = Search.receiveWorkspaceSync(
+    const opened = receiveWorkspaceSync(
       initial,
       {
         status: "ready",
@@ -1007,7 +1041,7 @@ it("retries only the missing page, keeping mixed results until access or the que
         (_, i) => items.length * 2 - i - 1,
       ),
     );
-    const lost = Search.receiveWorkspaceSync(
+    const lost = receiveWorkspaceSync(
       end.model,
       {
         status: "access-lost",
@@ -1025,7 +1059,7 @@ it("retries only the missing page, keeping mixed results until access or the que
 });
 
 it("reopens all files related to a project against the current account's links", () => {
-  const owner = Search.init("owner");
+  const owner = init("owner");
   const linked = {
     ...index,
     items: [doc, project, task, { ...doc, id: crypto.randomUUID() }],
@@ -1034,7 +1068,7 @@ it("reopens all files related to a project against the current account's links",
       { firstId: task.id, secondId: project.id },
     ],
   };
-  const warm = Search.receiveItemIndex(owner, linked, true).model;
+  const warm = receiveItemIndex(owner, linked, true).model;
   const files = Search.update(
     warm,
     Search.Message.SelectedType({ type: "files" }),
@@ -1055,7 +1089,7 @@ it("reopens all files related to a project against the current account's links",
   expect(Search.resultsFor(reopened.model).map(({ id }) => id)).toEqual([
     doc.id,
   ]);
-  const unlinked = Search.receiveItemIndex(
+  const unlinked = receiveItemIndex(
     reopened.model,
     { ...linked, version: 2, relations: [] },
     true,
@@ -1068,11 +1102,7 @@ it("searches by a saved relation without text and keeps a missing source until c
     ...index,
     relations: [{ firstId: task.id, secondId: doc.id }],
   };
-  const owner = Search.receiveItemIndex(
-    Search.init("owner"),
-    linked,
-    true,
-  ).model;
+  const owner = receiveItemIndex(init("owner"), linked, true).model;
   const selected = Search.update(
     owner,
     Search.Message.SelectedRelation({ id: task.id }),
@@ -1085,7 +1115,7 @@ it("searches by a saved relation without text and keeps a missing source until c
   expect(saved.query.relatedTo).toBe(task.id);
   const restored = Search.applyView(owner, saved);
   expect(Search.definition(restored.model)).toEqual(saved);
-  const deleted = Search.receiveItemIndex(
+  const deleted = receiveItemIndex(
     restored.model,
     {
       ...index,
@@ -1119,7 +1149,7 @@ it("searches by a saved relation without text and keeps a missing source until c
 
 it("scopes a cold relation query to items and keeps mail isolated when switching", async () => {
   const pending = Search.update(
-    Search.init("owner"),
+    init("owner"),
     Search.Message.Typed({ query: "Backlog" }),
   ).model;
   const selected = Search.update(
@@ -1193,10 +1223,13 @@ it("reopens a saved search against current tags and drops stale requests and res
     columns: ["title", "date"],
   } as const;
   const current = {
-    ...Search.init("owner"),
-    initialIndex: {
-      ...index,
-      items: [tagItem(tag), doc, { ...task, tagIds: [tag.id] }],
+    ...init("owner"),
+    soup: {
+      ...Soup.initial,
+      legacyIndex: {
+        ...index,
+        items: [tagItem(tag), doc, { ...task, tagIds: [tag.id] }],
+      },
     },
     request: "old",
     tagsRequest: "old-tags",
@@ -1236,8 +1269,8 @@ it("reopens a saved search against current tags and drops stale requests and res
 
 it("keeps a saved mail search scoped to Mail with no mailbox grant", () => {
   const current = {
-    ...Search.init("owner"),
-    initialIndex: index,
+    ...init("owner"),
+    soup: { ...Soup.initial, legacyIndex: index },
     mailAvailable: false,
   };
   const saved = {
@@ -1255,7 +1288,7 @@ it("opens project results on the project's task list", () => {
 });
 
 it("keeps the type picker separate from the query and closes it on selection or navigation", () => {
-  const search = Search.init("owner", undefined, true);
+  const search = init("owner", undefined, true);
   const current = {
     ...search,
     filters: {
@@ -1288,7 +1321,7 @@ it.each([
 ] as const)(
   "loads a blank %s search remotely and then uses the item index",
   (type, kind) => {
-    const owner = Search.init("owner");
+    const owner = init("owner");
     const cold = Search.update(owner, Search.Message.SelectedType({ type }));
     expect(cold.commands?.[0]?.args).toMatchObject({
       filters: { type, query: "" },
@@ -1314,7 +1347,7 @@ it.each([
     expect(Search.resultsFor(loaded.model).map((row) => row.id)).toEqual([
       saved.id,
     ]);
-    const warm = Search.receiveItemIndex(
+    const warm = receiveItemIndex(
       loaded.model,
       {
         ...index,
@@ -1331,11 +1364,7 @@ it.each([
 
 it("changes layout and grouping locally, invalidating only requests with a different sort", () => {
   const data = { ...index, items: [{ ...task, updatedAt: 20 }, doc] };
-  const initial = Search.receiveItemIndex(
-    Search.init("owner"),
-    data,
-    true,
-  ).model;
+  const initial = receiveItemIndex(init("owner"), data, true).model;
   const pending = Search.update(
     initial,
     Search.Message.Typed({ query: "backlog" }),
@@ -1386,11 +1415,11 @@ it("changes layout and grouping locally, invalidating only requests with a diffe
     open: false,
     hiddenColumns: [],
   });
-  expect(Search.init("other").collectionView).toEqual(CollectionView.initial);
+  expect(init("other").collectionView).toEqual(CollectionView.initial);
 });
 
 it("lets the index supply tags unless a cold search needs the filter first", async () => {
-  const opened = Search.update(Search.init("owner"), Search.Message.Opened());
+  const opened = Search.update(init("owner"), Search.Message.Opened());
   expect(opened.commands ?? []).toEqual([]);
   const openTags = Search.Message.ChangedTagPicker({ open: true });
   const cold = Search.update(opened.model, openTags);
@@ -1408,15 +1437,15 @@ it("lets the index supply tags unless a cold search needs the filter first", asy
   } finally {
     vi.unstubAllGlobals();
   }
-  const warm = Search.receiveItemIndex(opened.model, index, true);
+  const warm = receiveItemIndex(opened.model, index, true);
   expect(Search.update(warm.model, openTags).model.tagsRequest).toBeNull();
 });
 
 it("uses renamed tag items in the open picker, then removes a confirmed deletion", () => {
   const tag = tagItem({ id: crypto.randomUUID(), name: "Draft" });
   const assigned = { ...task, tagIds: [tag.id] };
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
+  const warm = receiveItemIndex(
+    init("owner"),
     { ...index, items: [tag, assigned] },
     true,
   ).model;
@@ -1428,7 +1457,7 @@ it("uses renamed tag items in the open picker, then removes a confirmed deletion
     picker,
     Search.Message.QueriedTagPicker({ query: "draft" }),
   ).model;
-  const renamed = Search.receiveItemIndex(
+  const renamed = receiveItemIndex(
     query,
     { ...index, version: 2, items: [{ ...tag, title: "Planning" }, assigned] },
     true,
@@ -1442,7 +1471,7 @@ it("uses renamed tag items in the open picker, then removes a confirmed deletion
   const filtered = Search.update(matching, pick).model;
   expect(filtered.filters.tagIds).toEqual([tag.id]);
   expect(filtered.tagsRequest).toBeNull();
-  const deleted = Search.receiveItemIndex(
+  const deleted = receiveItemIndex(
     filtered,
     { ...index, version: 3 },
     true,
@@ -1454,8 +1483,8 @@ it("uses renamed tag items in the open picker, then removes a confirmed deletion
 it("preserves saved filters through a partial item catalog and ignores its late HTTP response", () => {
   const tag = tagItem({ id: crypto.randomUUID(), name: "Planning" });
   const assigned = { ...task, tagIds: [tag.id] };
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
+  const warm = receiveItemIndex(
+    init("owner"),
     { ...index, items: [assigned, doc] },
     false,
   ).model;
@@ -1475,7 +1504,7 @@ it("preserves saved filters through a partial item catalog and ignores its late 
   expect(Search.definition(failed)).toEqual(saved);
   expect(Search.resultsFor(failed).map(({ id }) => id)).toEqual([assigned.id]);
   const retry = Search.update(failed, Search.Message.RequestedTags()).model;
-  const recovered = Search.receiveItemIndex(
+  const recovered = receiveItemIndex(
     retry,
     { ...index, version: 2, items: [assigned, doc, tag] },
     true,
@@ -1501,23 +1530,19 @@ it("preserves filters if a skipped tag invalidates coverage at the same cursor",
     tagsComplete: true,
     linksComplete: true,
   };
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
-    snapshot,
-    true,
-  ).model;
+  const warm = receiveItemIndex(init("owner"), snapshot, true).model;
   const filtered = { ...warm, filters: { ...warm.filters, tagIds: [tag.id] } };
-  const partial = Search.receiveItemIndex(
+  const partial = receiveItemIndex(
     filtered,
     { ...snapshot, tagsComplete: false, linksComplete: false },
     true,
   );
-  expect(partial.model.initialIndex).toMatchObject({
+  expect(Soup.snapshot(partial.model.soup)).toMatchObject({
     tagsComplete: false,
     linksComplete: false,
   });
   expect(partial.commands?.map(({ name }) => name)).toEqual(["LoadSearchTags"]);
-  expect(Search.receiveItemIndex(partial.model, snapshot, true).model).toBe(
+  expect(receiveItemIndex(partial.model, snapshot, true).model).toBe(
     partial.model,
   );
   const stale = Search.update(
@@ -1528,7 +1553,7 @@ it("preserves filters if a skipped tag invalidates coverage at the same cursor",
     }),
   ).model;
   expect(stale.filters.tagIds).toEqual([tag.id]);
-  const complete = Search.receiveItemIndex(
+  const complete = receiveItemIndex(
     stale,
     { ...index, version: 2 },
     true,
@@ -1538,7 +1563,7 @@ it("preserves filters if a skipped tag invalidates coverage at the same cursor",
 
 it("restores the tagged search after leaving Mail even if the cold catalog request fails", () => {
   const tagIds = [crypto.randomUUID()];
-  const mail = Search.init("owner", {
+  const mail = init("owner", {
     accountId: "owner",
     query: "Backlog",
     tagIds,
@@ -1567,8 +1592,7 @@ it.each([
   "switches from cold %s to the item index, ignoring stale loads",
   (type, target) => {
     const query = Search.update(
-      Search.update(Search.init("owner"), Search.Message.SelectedType({ type }))
-        .model,
+      Search.update(init("owner"), Search.Message.SelectedType({ type })).model,
       Search.Message.Typed({ query: "backlog" }),
     ).model;
     expect(query.tagsRequest).toBeNull();
@@ -1582,7 +1606,7 @@ it.each([
     expect(
       Search.update(failed, Search.Message.RetriedSearch()).commands,
     ).toHaveLength(1);
-    const warm = Search.receiveItemIndex(
+    const warm = receiveItemIndex(
       cold,
       { ...index, items: [doc, task, project] },
       true,
@@ -1601,23 +1625,23 @@ it.each([
       Search.update(warm, Search.Message.RequestedTags()).commands,
     ).toBeUndefined();
 
-    const deleted = Search.receiveItemIndex(
+    const deleted = receiveItemIndex(
       warm,
       { ...index, items: [], version: 2 },
       true,
     ).model;
     expect(Search.resultsFor(deleted)).toEqual([]);
-    expect(Search.receiveItemIndex(deleted, index, true).model).toBe(deleted);
-    const switched = Search.init("another-account");
+    expect(receiveItemIndex(deleted, index, true).model).toBe(deleted);
+    const switched = init("another-account");
     expect(Search.update(switched, unavailable).model).toBe(switched);
-    expect(switched.initialIndex).toBeNull();
+    expect(Soup.snapshot(switched.soup)).toBeNull();
   },
 );
 
 it.each([false, true])(
   "orders tied All results after excluding tags and views (warm %s)",
   (warm) => {
-    const owner = Search.init("owner");
+    const owner = init("owner");
     const tag = { ...taskFixture("Backlog"), kind: "tag" } as const;
     const link = {
       ...taskFixture("https://example.org/backlog"),
@@ -1625,7 +1649,7 @@ it.each([false, true])(
     } as const;
     const view = { ...taskFixture("Backlog view"), kind: "view" } as const;
     const initial = warm
-      ? Search.receiveItemIndex(
+      ? receiveItemIndex(
           owner,
           { ...index, items: [view, task, tag, project, link, doc] },
           false,
@@ -1662,8 +1686,8 @@ it.each([false, true])(
     ]);
     expect(complete.serverResponse?.mailIncomplete).toBe(true);
     for (const switched of [
-      Search.init(),
-      Search.init("pilot"),
+      init(),
+      init("pilot"),
       Search.update(pending, Search.Message.Left()).model,
     ]) {
       expect(Search.update(switched, loaded).model).toBe(switched);
@@ -1672,11 +1696,7 @@ it.each([false, true])(
 );
 
 it("keeps local results through failed mail requests, retries and renames", () => {
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
-    index,
-    false,
-  ).model;
+  const warm = receiveItemIndex(init("owner"), index, false).model;
   const pending = Search.update(
     warm,
     Search.Message.Typed({ query: "Backlog" }),
@@ -1694,7 +1714,7 @@ it("keeps local results through failed mail requests, retries and renames", () =
   expect(retried.commands?.[0]?.args).toMatchObject({
     filters: { type: "mail" },
   });
-  const renamed = Search.receiveItemIndex(
+  const renamed = receiveItemIndex(
     retried.model,
     {
       ...index,
@@ -1712,7 +1732,7 @@ it("keeps local results through failed mail requests, retries and renames", () =
 
 it("refills mail when a capped response and the first item index arrive in either order", () => {
   const cold = Search.update(
-    Search.init("owner"),
+    init("owner"),
     Search.Message.Typed({ query: "backlog" }),
   ).model;
   const loaded = Search.Message.Loaded({
@@ -1728,8 +1748,8 @@ it("refills mail when a capped response and the first item index arrive in eithe
     },
   });
   const outcomes = [
-    Search.receiveItemIndex(Search.update(cold, loaded).model, index, true),
-    Search.update(Search.receiveItemIndex(cold, index, true).model, loaded),
+    receiveItemIndex(Search.update(cold, loaded).model, index, true),
+    Search.update(receiveItemIndex(cold, index, true).model, loaded),
   ];
   for (const outcome of outcomes) {
     expect(outcome.commands?.[0]?.args).toMatchObject({
@@ -1766,7 +1786,7 @@ it("refills mail when a capped response and the first item index arrive in eithe
 
 it("finishes a tagged All search locally and reconciles tag removal", () => {
   const tag = { id: crypto.randomUUID(), name: "Backlog" };
-  const initial = Search.init("pilot");
+  const initial = init("pilot");
   const pending = Search.update(
     {
       ...initial,
@@ -1781,7 +1801,7 @@ it("finishes a tagged All search locally and reconciles tag removal", () => {
       ...index.items.map((item) => ({ ...item, tagIds: [tag.id] })),
     ],
   };
-  const complete = Search.receiveItemIndex(pending.model, tagged, true);
+  const complete = receiveItemIndex(pending.model, tagged, true);
   expect(complete.commands).toEqual([]);
   expect(Search.resultsFor(complete.model).map(({ id }) => id)).toEqual([
     doc.id,
@@ -1789,7 +1809,7 @@ it("finishes a tagged All search locally and reconciles tag removal", () => {
   ]);
   expect(complete.model.request).toBeNull();
   expect(complete.model.tagsRequest).toBeNull();
-  const deleted = Search.receiveItemIndex(
+  const deleted = receiveItemIndex(
     complete.model,
     { ...index, version: 2 },
     true,
@@ -1810,8 +1830,8 @@ it("runs Mail immediately without tags and restores the tagged All results after
   const tag = { id: crypto.randomUUID(), name: "Planning" };
   const task = { ...taskFixture("Backlog planning"), tagIds: [tag.id] };
   const untagged = taskFixture("Backlog review");
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
+  const warm = receiveItemIndex(
+    init("owner"),
     { ...index, items: [tagItem(tag), task, untagged] },
     false,
   ).model;
@@ -1849,11 +1869,11 @@ it("runs Mail immediately without tags and restores the tagged All results after
     const result = Search.update(mail.model, loaded).model;
     expect(Search.resultsFor(result)).toEqual([message]);
     const historyEntry = Search.mailReturn(result);
-    expect(Search.init("owner", historyEntry)).toMatchObject({
+    expect(init("owner", historyEntry)).toMatchObject({
       filters: { type: "mail", query: "Backlog", tagIds: [] },
       savedTagIds: [tag.id],
     });
-    expect(Search.init("pilot", historyEntry)).toEqual(Search.init("pilot"));
+    expect(init("pilot", historyEntry)).toEqual(init("pilot"));
     const left = Search.update(result, Search.Message.Left()).model;
     const reopened = Search.update(left, Search.Message.Opened());
     expect(reopened.commands?.map(({ name }) => name)).toEqual([
@@ -1874,8 +1894,8 @@ it("runs Mail immediately without tags and restores the tagged All results after
 it("ignores a saved tag removed during Mail and keeps an empty query idle", () => {
   const tag = { id: crypto.randomUUID(), name: "Temporary" };
   const task = { ...taskFixture("Backlog"), tagIds: [tag.id] };
-  const warm = Search.receiveItemIndex(
-    Search.init("owner"),
+  const warm = receiveItemIndex(
+    init("owner"),
     { ...index, items: [tagItem(tag), task] },
     false,
   ).model;
@@ -1885,7 +1905,7 @@ it("ignores a saved tag removed during Mail and keeps an empty query idle", () =
   );
   expect(mail.model.request).toBeNull();
   expect(mail.commands).toEqual([]);
-  const refreshed = Search.receiveItemIndex(
+  const refreshed = receiveItemIndex(
     mail.model,
     { ...index, version: 2 },
     true,
@@ -1901,7 +1921,7 @@ it("ignores a saved tag removed during Mail and keeps an empty query idle", () =
 
 it("restores saved tags from a newly available index before a late catalog reply", () => {
   const tag = { id: crypto.randomUUID(), name: "Planning" };
-  const returning = Search.init("owner", {
+  const returning = init("owner", {
     accountId: "owner",
     query: "Backlog",
     tagIds: [tag.id],
@@ -1912,7 +1932,7 @@ it("restores saved tags from a newly available index before a late catalog reply
   ).model;
   expect(cold.tagsRequest).toBeTruthy();
   expect(cold.request).toBeNull();
-  const warm = Search.receiveItemIndex(
+  const warm = receiveItemIndex(
     cold,
     {
       ...index,
@@ -1933,7 +1953,7 @@ it("restores saved tags from a newly available index before a late catalog reply
 
 it("keeps only the current search and account when switching types rapidly", () => {
   const tag = { id: crypto.randomUUID(), name: "Planning" };
-  const owner = Search.init("owner");
+  const owner = init("owner");
   const tagged = {
     ...owner,
     filters: { ...owner.filters, query: "Backlog", tagIds: [tag.id] },
@@ -1991,7 +2011,7 @@ it("keeps only the current search and account when switching types rapidly", () 
   });
   expect(Search.update(current.model, lateMail).model).toBe(current.model);
 
-  const pilot = Search.init("pilot");
+  const pilot = init("pilot");
   expect(Search.update(pilot, lateTags).model).toBe(pilot);
   expect(Search.update(pilot, lateMail).model).toBe(pilot);
   const noMailbox = Search.update(
@@ -2011,8 +2031,8 @@ it.each(["tags", "links", "projects", "views"] as const)(
   (type) => {
     const tag = { id: crypto.randomUUID(), name: "Reference" };
     const relatedTo = crypto.randomUUID();
-    const initial = Search.receiveItemIndex(
-      Search.init("owner"),
+    const initial = receiveItemIndex(
+      init("owner"),
       { ...index, items: [...index.items, tagItem(tag)] },
       true,
     ).model;

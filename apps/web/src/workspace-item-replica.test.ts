@@ -1,8 +1,9 @@
-import { expect, it, vi } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
+import { vi } from "vitest";
 import { Effect, Stream } from "effect";
 import { IDBFactory } from "fake-indexeddb";
 import { markBrowserSessionChanged } from "./browser-session-change.ts";
-import { contactsFromItems } from "./item-contacts.ts";
+import { contactDirectorySource, contactsFromItems } from "./item-contacts.ts";
 import {
   itemCache,
   readScopedItemCache,
@@ -28,8 +29,31 @@ import {
 } from "./item-sync-contract.ts";
 import { requestResult } from "./replica-cache.ts";
 import { replicaScope } from "./replica-scope.ts";
+import * as Soup from "./soup.ts";
+import * as Tasks from "./tasks.ts";
+import * as Editor from "./workspace-editor.ts";
+import * as Edits from "./task-edits.ts";
+import { taskListFilters } from "./tasks-filters.ts";
+import { embeddedDetailFor } from "./item-selection.ts";
+import { tasksFromItems } from "./item-tasks.ts";
+import { taskListRows, taskListWorkspaces } from "./task-list-workspaces.ts";
+import { workspaceQuery } from "./workspace-search-sources.ts";
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import { workspaceIdHeader } from "./workspaces-contract.ts";
+
+vi.mock(
+  import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
+  () => ({
+    create: (styles: unknown) => styles,
+    defineVars: (tokens: unknown) => tokens,
+    createTheme: () => ({}),
+    defineMarker: () => ({}),
+    defaultMarker: () => ({}),
+    keyframes: () => "pulse",
+    props: () => ({ className: "test" }),
+    when: { ancestor: (selector: string) => selector },
+  }),
+);
 
 const source = (): ItemSource => ({
   workspaceId: crypto.randomUUID(),
@@ -38,37 +62,28 @@ const source = (): ItemSource => ({
 });
 
 it("keeps a stalled replay independent and fences a replaced grant", async () => {
-  const slow = source();
-  const healthy = source();
+  const slow = { ...source(), writable: true };
+  const healthy = { ...source(), initial: true, writable: true };
   const rotated = { ...slow, accessRevision: "b".repeat(32) };
   const rejoined = { ...slow, accessRevision: "c".repeat(32) };
   const id = crypto.randomUUID();
   const revision = crypto.randomUUID();
-  const item = (title: string, scope = slow): IndexedItem => ({
-    kind: "view",
+  const item = (title: string): IndexedItem => ({
+    kind: "task",
     id,
     title,
     updatedAt: 1,
     tagIds: [],
-    view: {
-      id,
-      name: title,
+    task: {
       revision,
+      description: "",
+      status: "not-started",
+      author: "owner",
+      assignee: null,
       createdAt: 1,
-      updatedAt: 1,
-      definition: {
-        source: "search",
-        query: {
-          type: "all",
-          workspaceIds: [scope.workspaceId],
-          tagIds: [],
-          query: "",
-        },
-        layout: "list",
-        grouped: false,
-        sort: "default",
-        columns: ["title"],
-      },
+      priority: null,
+      dueOn: null,
+      latestRun: null,
     },
   });
   const response = (
@@ -80,7 +95,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
     const page: ItemPage = {
       version,
       more,
-      changes: title ? [{ kind: "item", id, value: item(title, scope) }] : [],
+      changes: title ? [{ kind: "item", id, value: item(title) }] : [],
       ...(more
         ? {}
         : {
@@ -149,17 +164,53 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       return cursor.version === 0
         ? response(rejoined, 4, "Rejoined")
         : response(rejoined, cursor.version);
-    if (cursor.version === 9 && phase === "stale") return late.promise;
+    if (cursor.version === 10 && phase === "stale") return late.promise;
+    if (cursor.version === 9 && phase === "advance")
+      return response(slow, 10, "New feed revision");
     if (cursor.version === 0) return response(slow, 8, "Slow draft", true);
     if (phase === "initial") return stalled.promise;
     if (cursor.version === 8) return response(slow, 9, "Slow confirmed");
     return response(slow, cursor.version);
   });
   const latest = new Map<string, WorkspaceItemSync>();
+  let soup = Soup.initial;
+  const selected = () =>
+    embeddedDetailFor({
+      soup,
+      embeddedDetail: null,
+      scopedItem: { workspaceId: slow.workspaceId, id },
+      searchSelection: null,
+      workspaceItem: null,
+    });
+  const query = () =>
+    workspaceQuery(
+      [],
+      soup,
+      { type: "tasks", workspaceIds: [], tagIds: [], query: "" },
+      false,
+    );
+  const titles = (editor?: Editor.Model) => {
+    const tasks = {
+      ...Tasks.initial,
+      list: "all" as const,
+      filters: taskListFilters.all,
+      index: tasksFromItems(Soup.snapshot(soup)),
+    };
+    const scope = taskListWorkspaces(
+      tasks,
+      soup,
+      null,
+      editor ? { [slow.workspaceId]: editor } : {},
+    );
+    return taskListRows(tasks, scope.workspaces)
+      .map(({ task }) => task.title)
+      .sort();
+  };
   const controller = new AbortController();
   const stream = Effect.runPromise(
     Stream.runForEach(workspaceItemReplica("owner"), (update) =>
       Effect.sync(() => {
+        if (update !== "session-expired") soup = Soup.receive(soup, update);
         if (typeof update !== "string" && "status" in update)
           latest.set(update.source.workspaceId, update);
       }),
@@ -171,7 +222,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
   try {
     await vi.waitFor(() => {
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy initial", healthy),
+        item("Healthy initial"),
       ]);
       expect(latest.get(slow.workspaceId)).toMatchObject({
         status: "syncing",
@@ -181,6 +232,10 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       expect(calls).toContainEqual({ id: slow.workspaceId, version: 8 });
     });
     expect(interval).toHaveBeenCalledTimes(1);
+    expect(titles()).toEqual(["Healthy initial"]);
+    expect(query().fallbacks.map(({ workspaceId }) => workspaceId)).toEqual([
+      slow.workspaceId,
+    ]);
     stalled.resolve(new Response(null, { status: 503 }));
     await vi.waitFor(() =>
       expect(latest.get(slow.workspaceId)).toMatchObject({
@@ -196,7 +251,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         item("Slow confirmed"),
       ]);
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy edit", healthy),
+        item("Healthy edit"),
       ]);
     });
     expect(discoveries).toBe(2);
@@ -206,10 +261,41 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         .map((call) => call.version),
     ).toEqual([0, 8, 8]);
 
+    expect(titles()).toEqual(["Healthy edit", "Slow confirmed"]);
+    expect(selected()).toMatchObject({ id, kind: "task", source: slow });
+    expect(query().fallbacks).toEqual([]);
+    expect(
+      query().local.flatMap(({ rows }) => rows.map((row) => row.id)),
+    ).toEqual([id, id]);
+
+    const editor = Editor.receive(
+      Editor.init({ id: crypto.randomUUID(), accountId: "owner" }, slow),
+      Soup.snapshot(soup, slow)!,
+    ).model;
+    const task = editor.tasks.index!.tasks[0]!;
+    const pending = {
+      ...editor,
+      tasks: {
+        ...editor.tasks,
+        edits: {
+          [id]: Edits.stage(task, Edits.init(task), { title: "Pending title" }),
+        },
+      },
+    };
+    phase = "advance";
+    refreshItems("owner");
+    await vi.waitFor(() => expect(Soup.snapshot(soup, slow)?.version).toBe(10));
+    const reconciled = Editor.receive(
+      pending,
+      Soup.snapshot(soup, slow)!,
+    ).model;
+    expect(titles(reconciled)).toEqual(["Healthy edit", "Pending title"]);
+    expect(titles()).toEqual(["Healthy edit", "New feed revision"]);
+
     phase = "stale";
     refreshItems("owner");
     await vi.waitFor(() =>
-      expect(calls).toContainEqual({ id: slow.workspaceId, version: 9 }),
+      expect(calls).toContainEqual({ id: slow.workspaceId, version: 10 }),
     );
     phase = "rotate";
     recheckItemAccess("owner", slow.workspaceId);
@@ -219,10 +305,11 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         snapshot: null,
       });
       const unchanged = latest.get(healthy.workspaceId);
-      expect(unchanged?.snapshot?.items).toEqual([
-        item("Healthy edit", healthy),
-      ]);
+      expect(unchanged?.snapshot?.items).toEqual([item("Healthy edit")]);
     });
+    expect(titles(reconciled)).toEqual(["Healthy edit"]);
+    expect(selected()).toBeNull();
+    expect(query().fallbacks).toEqual([]);
     rechecked.resolve();
     await vi.waitFor(() => {
       expect(latest.get(slow.workspaceId)).toMatchObject({
@@ -242,7 +329,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         snapshot: null,
       });
       expect(latest.get(healthy.workspaceId)?.snapshot?.items).toEqual([
-        item("Healthy edit", healthy),
+        item("Healthy edit"),
       ]);
     });
 
@@ -256,7 +343,10 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
         snapshot: { items: [item("Rejoined")] },
       }),
     );
-    late.resolve(response(slow, 10, "Late response from removed grant"));
+    late.resolve(response(slow, 11, "Late response from removed grant"));
+    expect(titles(reconciled)).toEqual(["Healthy edit", "Rejoined"]);
+    expect(Soup.snapshot(soup, slow)).toBeNull();
+    expect(Soup.snapshot(soup, rotated)).toBeNull();
     expect(await readScopedItemCache("owner", slow)).toBeNull();
     expect((await readScopedItemCache("owner", rejoined))?.items).toEqual([
       item("Rejoined"),
@@ -278,6 +368,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       expect(latest.get(healthy.workspaceId)?.status).toBe("ready");
     });
     expect(await readScopedItemCache("owner", rejoined)).toBeNull();
+    expect(titles(reconciled)).toEqual(["Healthy edit"]);
   } finally {
     controller.abort();
     await stream;
@@ -314,10 +405,12 @@ it("restores only private cache while discovery is offline, then restores matchi
       false,
     );
   const updates: unknown[] = [];
+  let soup = Soup.initial;
   const running = Effect.runPromise(
     Stream.runForEach(workspaceItemReplica("owner"), (update) =>
       Effect.sync(() => {
         updates.push(update);
+        if (update !== "session-expired") soup = Soup.receive(soup, update);
       }),
     ),
     { signal: controller.signal },
@@ -326,12 +419,14 @@ it("restores only private cache while discovery is offline, then restores matchi
   });
   try {
     await vi.waitFor(() => expect(updates).toContain("unavailable"));
-    expect(updates).toContainEqual({
+    const cached = Soup.snapshot(soup);
+    expect(cached).toEqual({
       source: personal,
       version: 7,
       items: [],
       relations: [],
     });
+    expect(Soup.snapshot(soup, shared)).toBeNull();
     expect(updates).not.toContainEqual(
       expect.objectContaining({ source: shared }),
     );
@@ -357,6 +452,16 @@ it("restores only private cache while discovery is offline, then restores matchi
         `/api/items/changes?after=${itemCursor(personal, 7)}`,
       );
     });
+    expect(Soup.snapshot(soup)).toBe(cached);
+    expect(
+      updates.filter(
+        (update) =>
+          typeof update === "object" &&
+          update &&
+          "snapshot" in update &&
+          update.snapshot === cached,
+      ),
+    ).toHaveLength(1);
   } finally {
     controller.abort();
     page.resolve(new Response(null, { status: 503 }));
@@ -413,13 +518,20 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     getItem: (key: string) => storage.get(key),
     setItem: (key: string, value: string) => storage.set(key, value),
   });
+  const otherCache = { ...prior, items: [{ ...item, title: "Other account" }] };
   await itemCache.withStore("readwrite", async (store) => {
-    for (const account of ["owner", "other"]) {
-      await requestResult(
-        store.put({ ...prior, cacheVersion: 5 }, replicaScope(account, scope)),
-      );
-    }
+    await requestResult(
+      store.put({ ...prior, cacheVersion: 5 }, replicaScope("owner", scope)),
+    );
   });
+  await writeScopedItemCache(
+    "other",
+    scope,
+    otherCache,
+    new AbortController().signal,
+    () => true,
+    false,
+  );
 
   const calls: number[] = [];
   const late = Promise.withResolvers<Response>();
@@ -454,6 +566,8 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     );
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
+    if (headers.get(itemsAccountHeader) === "other")
+      return new Response(null, { status: 503 });
     expect(headers.get(itemsAccountHeader)).toBe("owner");
     if (path === itemSourcesApi) {
       return Response.json([phase === "rotate" ? rotated : scope], {
@@ -490,10 +604,12 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
   });
 
   let latest: WorkspaceItemSync | undefined;
+  let soup = Soup.initial;
   const controller = new AbortController();
   const stream = Effect.runPromise(
     Stream.runForEach(workspaceItemReplica("owner"), (update) =>
       Effect.sync(() => {
+        if (update !== "session-expired") soup = Soup.receive(soup, update);
         if (typeof update !== "string" && "status" in update) latest = update;
       }),
     ),
@@ -511,7 +627,7 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
     );
     expect(calls).toEqual([12, 0, 6]);
     expect(await readScopedItemCache("owner", scope)).toEqual(prior);
-    expect(contactsFromItems(latest?.snapshot ?? null)).toBeNull();
+    expect(contactDirectorySource(soup)._tag).toBe("Fallback");
 
     phase = "retry";
     refreshItems("owner");
@@ -526,6 +642,7 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
       }),
     );
     expect(calls).toEqual([12, 0, 6, 6]);
+    expect(contactDirectorySource(soup)._tag).toBe("Confirmed");
     expect(await readScopedItemCache("owner", scope)).toEqual(latest?.snapshot);
     expect(
       contactsFromItems(await readScopedItemCache("owner", scope)),
@@ -570,16 +687,107 @@ it("replays format upgrades and rollbacks atomically inside the confirmed worksp
       });
       expect(calls.slice(9)).toEqual([0]);
     });
+    expect(Soup.snapshot(soup)).toBeNull();
     markBrowserSessionChanged();
+    soup = Soup.initial;
+    await Effect.runPromise(
+      Stream.runForEach(
+        Stream.take(workspaceItemReplica("other"), 1),
+        (update) =>
+          Effect.sync(() => {
+            if (update !== "session-expired") soup = Soup.receive(soup, update);
+          }),
+      ),
+    );
     late.resolve(page(rotated, workspaceDirectoryItemsFormat, 13, [recovered]));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(latest?.snapshot).toBeNull();
+    expect(Soup.snapshot(soup)).toEqual(otherCache);
     expect(await readScopedItemCache("owner", rotated)).toBeNull();
     expect(await readScopedItemCache("owner", scope)).toBeNull();
-    expect(await readScopedItemCache("other", scope)).toEqual(prior);
+    expect(await readScopedItemCache("other", scope)).toEqual(otherCache);
   } finally {
     controller.abort();
     await stream;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("replaces a warm scoped cache with the legacy reader on server rollback", async () => {
+  const personal = { ...source(), initial: true };
+  const id = crypto.randomUUID();
+  const cached = {
+    source: personal,
+    version: 7,
+    items: [
+      {
+        id,
+        kind: "link",
+        title: "https://cached.example",
+        tagIds: [],
+        updatedAt: 1,
+      },
+    ] satisfies IndexedItem[],
+    relations: [],
+  };
+  const legacy = { ...cached.items[0]!, title: "https://legacy.example" };
+  vi.stubGlobal("window", { setInterval: vi.fn(), clearInterval: vi.fn() });
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const controller = new AbortController();
+  const response = Promise.withResolvers<Response>();
+  const fetchPage = vi.fn((path: string) =>
+    path === itemSourcesApi
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : response.promise,
+  );
+  vi.stubGlobal("fetch", fetchPage);
+  await writeScopedItemCache(
+    "owner",
+    personal,
+    cached,
+    controller.signal,
+    () => true,
+    false,
+  );
+  let soup = Soup.initial;
+  const running = Effect.runPromise(
+    Stream.runForEach(workspaceItemReplica("owner"), (change) =>
+      Effect.sync(() => {
+        if (change !== "session-expired") soup = Soup.receive(soup, change);
+      }),
+    ),
+    { signal: controller.signal },
+  ).catch((error) => {
+    if (!controller.signal.aborted) throw error;
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(Soup.snapshot(soup)).toEqual(cached);
+      expect(fetchPage).toHaveBeenCalledWith(
+        "/api/items/changes?after=0",
+        expect.anything(),
+      );
+    });
+    response.resolve(
+      Response.json({
+        version: 1,
+        more: false,
+        changes: [{ kind: "item", id, value: legacy }],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(Soup.snapshot(soup)).toEqual({
+        version: 1,
+        items: [legacy],
+        relations: [],
+      });
+      expect(Soup.snapshot(soup, personal)).toBeNull();
+    });
+  } finally {
+    response.resolve(new Response(null, { status: 503 }));
+    controller.abort();
+    await running;
     vi.unstubAllGlobals();
   }
 });

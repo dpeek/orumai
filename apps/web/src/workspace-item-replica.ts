@@ -40,7 +40,8 @@ import { filesFromItems } from "./item-files.ts";
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { workspaceIdHeader } from "./workspaces-contract.ts";
 
-type Update = ItemReplicaUpdate | WorkspaceItemSync | ItemSourceInventory;
+export type WorkspaceItemReplicaUpdate =
+  ItemReplicaUpdate | WorkspaceItemSync | ItemSourceInventory;
 const decodeSources = Schema.decodeUnknownSync(ItemSources);
 const parallelPages = 4;
 const requestSignal = (signal: AbortSignal) =>
@@ -114,7 +115,7 @@ const syncWorkspaces = (
   primary: ReturnType<typeof initialItemReplica>,
   signal: AbortSignal,
   current: () => boolean,
-  emit: (update: Update) => void,
+  emit: (update: WorkspaceItemReplicaUpdate) => void,
 ) => {
   const feeds = new Map<string, Feed>();
   const pending = new Set<Feed>();
@@ -122,7 +123,18 @@ const syncWorkspaces = (
   const legacy = makeFeed(null, cached?.source ? null : cached);
   let mode: "unknown" | "legacy" | "scoped" = "unknown";
   let initial = cached;
-  let primaryFailed = false;
+  const cachedSync: WorkspaceItemSync | undefined = cached?.source
+    ? {
+        source: cached.source,
+        status: "syncing",
+        progress: cached.version,
+        snapshot: cached,
+      }
+    : undefined;
+  if (cachedSync) emit(cachedSync);
+  else if (cached) emit(cached);
+  else if (globalThis.navigator?.onLine === false) emit("unavailable");
+  let legacyFailed = false;
   let discoveryPending = false;
   let discovering = false;
   let expired = false;
@@ -151,8 +163,8 @@ const syncWorkspaces = (
         emit(feed.published);
       }
     }
-    if ((!feed.source || feed.source.initial) && status === "unavailable") {
-      primaryFailed = true;
+    if (!feed.source && status === "unavailable") {
+      legacyFailed = true;
       emit("unavailable");
     }
   };
@@ -167,7 +179,10 @@ const syncWorkspaces = (
     feed.checking = false;
     feed.snapshot = null;
     feed.replay = undefined;
-    if (feed.source?.initial) initial = null;
+    if (feed.source?.initial) {
+      initial = null;
+      remove(legacy);
+    }
     if (feed.source) void invalidateReplicaScope(accountId, feed.source);
     publish(feed, "access-lost");
   };
@@ -298,11 +313,11 @@ const syncWorkspaces = (
         await primary.save(snapshot, pageSignal, previous);
         if (!active()) return;
       }
-      if (!source || source.initial) {
-        if (snapshot !== initial || primaryFailed) emit(snapshot);
-        initial = snapshot;
-        primaryFailed = false;
+      if (!source && (snapshot !== initial || legacyFailed)) {
+        emit(snapshot);
+        legacyFailed = false;
       }
+      if (!source || source.initial) initial = snapshot;
       publish(feed, "ready");
     } catch {
       if (active()) publish(feed, "unavailable");
@@ -356,7 +371,11 @@ const syncWorkspaces = (
           ? initial
           : null,
       );
-      feed.restoring = true;
+      // The cold-start cache is already visible. Reuse it for this grant
+      // and bind it on the first successful read, including migrated caches.
+      if (feed.snapshot && feed.snapshot === cachedSync?.snapshot)
+        feed.published = cachedSync;
+      feed.restoring = !feed.snapshot;
       const restore = async () => {
         const cached = await readScopedItemCache(accountId, source).catch(
           () => null,
@@ -382,7 +401,8 @@ const syncWorkspaces = (
         signal: feed.controller.signal,
       });
       publish(feed, "syncing");
-      void restore();
+      if (feed.restoring) void restore();
+      else pending.add(feed);
     }
     pump();
   };
@@ -451,8 +471,9 @@ const syncWorkspaces = (
     accessCheck++;
     for (const feed of feeds.values()) {
       if (
-        !feed.source?.initial &&
-        (!workspaceId || feed.source?.workspaceId === workspaceId)
+        workspaceId
+          ? feed.source?.workspaceId === workspaceId
+          : !feed.source?.initial
       )
         hold(feed);
     }
@@ -477,8 +498,8 @@ const syncWorkspaces = (
 
 export const workspaceItemReplica = (
   accountId: string,
-): Stream.Stream<Update> =>
-  Stream.callback<Update>((queue) =>
+): Stream.Stream<WorkspaceItemReplicaUpdate> =>
+  Stream.callback<WorkspaceItemReplicaUpdate>((queue) =>
     Effect.gen(function* () {
       const session = readSessionChange();
       const current = () => session === readSessionChange();
@@ -486,17 +507,18 @@ export const workspaceItemReplica = (
         Effect.sync(() => new AbortController()),
         (controller) => Effect.sync(() => controller.abort()),
       );
-      const emit = (update: Update) => Queue.offerUnsafe(queue, update);
+      const emit = (update: WorkspaceItemReplicaUpdate) =>
+        Queue.offerUnsafe(queue, update);
       const primary = initialItemReplica(accountId, current);
       const cached = yield* Effect.promise(() =>
         readInitialItemCache(accountId).catch(() => null),
       );
       if (!current() || controller.signal.aborted) return;
-      if (cached) emit(cached);
-      else if (globalThis.navigator?.onLine === false) emit("unavailable");
       const check = syncWorkspaces(
         accountId,
-        cached,
+        cached?.source && scopeRevoked(replicaScope(accountId, cached.source))
+          ? null
+          : cached,
         primary,
         controller.signal,
         current,

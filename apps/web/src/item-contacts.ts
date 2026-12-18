@@ -1,13 +1,11 @@
 import { Schema } from "effect";
 import { PersonId, type Person } from "./people-contract.ts";
+import * as Soup from "./soup.ts";
 import { compareBinary } from "./replica-records.ts";
 import {
   IndexedContact,
-  sameItemSource,
   type IndexedItem,
   type ItemIndex,
-  type ItemSource,
-  type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
 
 const validContact = Schema.is(IndexedContact);
@@ -74,38 +72,20 @@ export const contactsFromItems = (
     : null;
 };
 
-export const contactDirectorySource = ({
-  initialIndex,
-  sources,
-  workspaceSync,
-  failed,
-}: {
-  initialIndex: ItemIndex | null;
-  sources: readonly ItemSource[] | null;
-  workspaceSync: Readonly<Record<string, WorkspaceItemSync>>;
-  failed: boolean;
-}) => {
-  const initial = sources?.find(
-    (source) => source.initial && source.writable !== false,
-  );
-  if (sources && !initial) return { _tag: "Denied" } as const;
-  const scope = initial ?? initialIndex?.source;
-  const sync = scope
-    ? workspaceSync[scope.workspaceId]
-    : Object.values(workspaceSync).find(({ source }) => source.initial);
-  if (sync && (!scope || sameItemSource(scope, sync.source))) {
-    if (sync.status === "access-lost") return { _tag: "Denied" } as const;
-    if (sync.status === "checking-access") return { _tag: "Pending" } as const;
+export const contactDirectorySource = (soup: Soup.Model) => {
+  const source = Soup.initialSource(soup);
+  if (soup.sources && (!source || source.writable === false))
+    return { _tag: "Denied" } as const;
+  if (source) {
+    const status = Soup.syncFor(soup, source)?.status;
+    if (status === "access-lost") return { _tag: "Denied" } as const;
+    if (status === "checking-access") return { _tag: "Pending" } as const;
   }
-  const index =
-    initialIndex?.source?.initial === false ||
-    (initial && !sameItemSource(initialIndex?.source, initial))
-      ? null
-      : initialIndex;
+  const index = Soup.snapshot(soup);
   const people = contactsFromItems(index);
   if (people && index)
     return { _tag: "Confirmed", version: index.version, people } as const;
-  return initial || index || failed
+  return source || index || Soup.initialUnavailable(soup)
     ? ({ _tag: "Fallback" } as const)
     : ({ _tag: "Pending" } as const);
 };

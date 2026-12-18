@@ -2,12 +2,7 @@ import { Schema } from "effect";
 import type { SearchSelection } from "./collection-location.ts";
 import { mailRouteFor } from "./inbox-contract.ts";
 import type { PrivateRelatedItem } from "./item-relations-contract.ts";
-import {
-  type ItemIndex,
-  ItemSource,
-  sameItemSource,
-  type WorkspaceItemSync,
-} from "./item-sync-contract.ts";
+import { ItemSource, sameItemSource } from "./item-sync-contract.ts";
 import {
   itemCatalog,
   ItemId,
@@ -20,7 +15,7 @@ import type {
 } from "./search-contract.ts";
 import { filesFromItems } from "./item-files.ts";
 import { tasksFromItems } from "./item-tasks.ts";
-import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
+import * as Soup from "./soup.ts";
 import { workspaceDetailSelection } from "./workspace-route.ts";
 
 export const privateRelatedSelection = ({
@@ -53,30 +48,18 @@ type Selection = {
   taskSelection?: WorkspaceItemRef | null;
   searchSelection: SearchSelection | null;
   embeddedDetail: EmbeddedDetail | null;
-  search: {
-    sources: readonly ItemSource[] | null;
-    workspaceSync: Readonly<Record<string, WorkspaceItemSync>>;
-    initialIndex: ItemIndex | null;
-  };
+  soup: Soup.Model;
   workspaceItem: {
     source?: ItemSource;
     detail: WorkspaceItemDetail | null;
   } | null;
 };
 
-export const editorIndex = (
-  search: Selection["search"],
-  source?: ItemSource,
-) =>
-  source && !source.initial
-    ? sourceSnapshot(source, search.workspaceSync[source.workspaceId])
-    : search.initialIndex;
-
 export const embeddedDetailFor = ({
   scopedItem,
   taskSelection,
   searchSelection,
-  search,
+  soup,
   workspaceItem,
   embeddedDetail,
 }: Selection): EmbeddedDetail | null => {
@@ -87,19 +70,19 @@ export const embeddedDetailFor = ({
   });
   if (!item || !("workspaceId" in item)) return null;
   const { workspaceId, id } = item;
-  const source = search.sources?.find(
+  const source = soup.sources?.find(
     (candidate) => candidate.workspaceId === workspaceId,
   );
   if (
     !source ||
     (taskSelection && source.initial) ||
     (source.initial ? source.writable === false : source.writable !== true) ||
-    !readableSource(source, search.workspaceSync[workspaceId])
+    !Soup.readable(soup, source)
   )
     return null;
 
   // Never resolve an id against another workspace's replica or access grant.
-  const index = editorIndex(search, source);
+  const index = Soup.snapshot(soup, source);
   if (index?.source && !sameItemSource(index.source, source)) return null;
   if (!source.initial && !index) return null;
   const current =

@@ -21,17 +21,14 @@ import { focus } from "foldkit/dom";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { mapMessage } from "foldkit/mount";
-import { availableSources, includesWorkspace } from "./active-workspaces.ts";
+import { includesWorkspace } from "./active-workspaces.ts";
+import * as Soup from "./soup.ts";
 import {
-  ItemIndex,
   ItemSource,
-  ItemSources,
-  WorkspaceItemSync,
   sameItemSource,
   itemReadHeaders,
   itemsAccountHeader,
   itemsFallbackHeader,
-  mergeItemCoverage,
 } from "./item-sync-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import { itemTagCatalog, itemTagCatalogComplete } from "./item-tag-catalog.ts";
@@ -89,8 +86,6 @@ import {
   SearchFallback,
   searchResultKey,
   SearchSessionExpired,
-  sourceSnapshot,
-  readableSource,
   workspaceQuery,
 } from "./workspace-search-sources.ts";
 import { clearTagChoice } from "./tag-picker.ts";
@@ -158,9 +153,6 @@ const PrivateRelation = Schema.Struct({
 export const Model = Schema.Struct({
   accountId: Schema.String,
   mailAvailable: Schema.Boolean,
-  initialIndex: Schema.NullOr(ItemIndex),
-  sources: Schema.NullOr(ItemSources),
-  workspaceSync: Schema.Record(Schema.String, WorkspaceItemSync),
   collectionView: CollectionView.Model,
   layout: WorkspaceLayout,
   filters: SearchFilters,
@@ -188,6 +180,15 @@ export const Model = Schema.Struct({
 });
 export type Model = typeof Model.Type;
 
+// The application supplies Soup for each update and render. Only Model is
+// retained as Search state.
+export type Context = Model & { readonly soup: Soup.Model };
+export const withSoup = (model: Model, soup: Soup.Model): Context => ({
+  ...model,
+  soup,
+});
+export const withoutSoup = ({ soup: _, ...model }: Context): Model => model;
+
 export const init = (
   accountId = "",
   saved?: typeof MailReturn.Type,
@@ -201,9 +202,6 @@ export const init = (
     accountId,
     // Until mailbox access is known, HTTP can check it for a cold search.
     mailAvailable: true,
-    initialIndex: null,
-    sources: null,
-    workspaceSync: {},
     collectionView: CollectionView.initial,
     layout,
     filters: {
@@ -257,7 +255,7 @@ export const location = (model: Model): CollectionLocation => ({
 type CollectionType = "tasks" | "files" | "links";
 
 export const openCollection = (
-  model: Model,
+  model: Context,
   type: CollectionType | null,
   state: CollectionLocation | null,
   resumeMail = false,
@@ -282,11 +280,9 @@ export const openCollection = (
   return update(
     {
       ...base,
-      sources: model.sources,
+      soup: model.soup,
       workspaceCatalog: model.workspaceCatalog,
       activeWorkspaceIds: model.activeWorkspaceIds,
-      workspaceSync: model.workspaceSync,
-      initialIndex: model.initialIndex,
       mailAvailable: model.mailAvailable,
       filters: type
         ? { ...safeFilters, workspaceIds: safeFilters.workspaceIds ?? [] }
@@ -604,39 +600,33 @@ const supportsTags = ({ type, types }: Pick<SearchFilters, "type" | "types">) =>
 
 // Older views identify personal items without a workspace id. Wait for the
 // corresponding source when restoring a workspace selection on a cold load.
-export const initialWorkspaceId = ({ sources, initialIndex }: Model) =>
-  sources
-    ? sources.find((source) => source.initial)?.workspaceId
-    : initialIndex?.source?.workspaceId;
+export const initialWorkspaceId = (soup: Soup.Model) =>
+  Soup.initialSource(soup)?.workspaceId;
 
-export const initialActive = (model: Model) => {
-  const id = initialWorkspaceId(model);
-  return id === undefined
-    ? !model.sources && model.activeWorkspaceIds === null
-    : includesWorkspace(model.activeWorkspaceIds, id);
-};
+const initialActive = ({ soup, activeWorkspaceIds }: Context) =>
+  Soup.initialSelected(soup, activeWorkspaceIds);
 
 // Keep the control available to clear a filter in an older saved view.
 const showTags = ({ filters }: Model) =>
   supportsTags(filters) || filters.tagIds.length > 0;
 
-const restoringTags = (model: Model) =>
+const restoringTags = (model: Context) =>
   supportsTags(model.filters) &&
   model.savedTagIds.length > 0 &&
   initialActive(model);
 
-const localTags = (model: Model) =>
-  model.filters.type !== "mail" &&
-  initialActive(model) &&
-  model.initialIndex &&
-  itemTagCatalogComplete(model.initialIndex)
-    ? itemTagCatalog(model.initialIndex)
+const completeTagCatalog = (index: ReturnType<typeof Soup.snapshot>) =>
+  index && itemTagCatalogComplete(index) ? itemTagCatalog(index) : null;
+
+const localTags = (model: Context) =>
+  model.filters.type !== "mail" && initialActive(model)
+    ? completeTagCatalog(Soup.snapshot(model.soup))
     : null;
 
-const remoteKinds = (model: Model): SearchResult["kind"][] => {
+const remoteKinds = (model: Context): SearchResult["kind"][] => {
   const kinds: SearchResult["kind"][] =
     model.filters.workspaceIds === undefined &&
-    (model.initialIndex || !initialActive(model))
+    (Soup.snapshot(model.soup) || !initialActive(model))
       ? []
       : searchKinds(model.filters.type, model.filters.types);
   if (model.mailAvailable && searchIncludesMail(model.filters))
@@ -651,27 +641,26 @@ export const queryFilters = (model: Model): SearchFilters =>
     : model.filters;
 
 const queryFor = (
-  model: Model,
+  model: Context,
   filters: SearchRequest = queryFilters(model),
   mailAvailable = model.mailAvailable,
 ) => {
   if (
     model.privateRelation ||
     filters.workspaceIds === undefined ||
-    !model.sources
+    !model.soup.sources
   )
     return null;
   return workspaceQuery(
-    model.workspaceCatalog,
-    model.sources,
-    model.workspaceSync,
+    workspaceCatalogFor(model),
+    model.soup,
     filters,
     mailAvailable,
     model.viewWorkspaceId ? [model.viewWorkspaceId] : model.activeWorkspaceIds,
   );
 };
 
-const responseFor = (model: Model, query = queryFor(model)) =>
+const responseFor = (model: Context, query = queryFor(model)) =>
   query
     ? mergeWorkspaceResults(
         query,
@@ -681,7 +670,7 @@ const responseFor = (model: Model, query = queryFor(model)) =>
       )
     : model.serverResponse;
 
-const clampOffset = (model: Model): Model => {
+const clampOffset = (model: Context): Context => {
   if (!model.offset) return model;
   const total = responseFor(model)?.total;
   return total !== undefined && model.offset >= total
@@ -692,21 +681,22 @@ const clampOffset = (model: Model): Model => {
     : model;
 };
 
-export const resultsFor = (model: Model, response = responseFor(model)) => {
+export const resultsFor = (model: Context, response = responseFor(model)) => {
+  const index = Soup.snapshot(model.soup);
   if (model.privateRelation) return response?.results ?? [];
   if (model.filters.workspaceIds !== undefined) {
     if (response) return response.results;
     const { workspaceIds, workspaceTags, workspaceProjects, workspaceRelated } =
       model.filters;
-    return !model.sources &&
-      model.initialIndex &&
+    return !model.soup.sources &&
+      index &&
       initialActive(model) &&
       !workspaceIds.length &&
       !workspaceTags?.length &&
       !workspaceProjects?.length &&
       !workspaceRelated &&
       !model.filters.ready
-      ? searchItemIndex(model.initialIndex, queryFilters(model))
+      ? searchItemIndex(index, queryFilters(model))
       : [];
   }
   if (restoringTags(model)) return [];
@@ -714,10 +704,10 @@ export const resultsFor = (model: Model, response = responseFor(model)) => {
   const remote =
     model.serverResponse?.results.filter(({ kind }) => kinds.includes(kind)) ??
     [];
-  if (!model.initialIndex || !initialActive(model)) return remote;
+  if (!index || !initialActive(model)) return remote;
   const filters = queryFilters(model);
   return rankSearchResults(
-    [...searchItemIndex(model.initialIndex, filters), ...remote],
+    [...searchItemIndex(index, filters), ...remote],
     filters.sort,
   );
 };
@@ -730,10 +720,10 @@ export const queryKey = (model: Model) =>
   ]);
 
 const requestMore = (
-  model: Model,
+  model: Context,
   query: string,
   offset: number,
-): Update.Return<Model, Message> => {
+): Update.Return<Context, Message> => {
   if (model.request || query !== queryKey(model) || offset <= model.offset)
     return { model };
   if (model.privateRelation) {
@@ -780,7 +770,7 @@ const availableTags = (filters: SearchFilters, tags: readonly Tag[]) => {
     : { ...filters, tagIds };
 };
 
-const loadResults = (model: Model, request: string) => {
+const loadResults = (model: Context, request: string) => {
   if (model.privateRelation?.access) {
     const { access, reference } = model.privateRelation;
     return LoadPrivate({
@@ -792,7 +782,8 @@ const loadResults = (model: Model, request: string) => {
       offset: model.offset,
     });
   }
-  const { filters, initialIndex, mailAvailable } = model;
+  const { filters, mailAvailable } = model;
+  const initialIndex = Soup.snapshot(model.soup);
   const query = queryFor(model);
   const type =
     filters.type !== "all"
@@ -818,9 +809,9 @@ const loadResults = (model: Model, request: string) => {
 };
 
 const requestResults = (
-  model: Model,
+  model: Context,
   debounce = false,
-): Update.Return<Model, Message> => {
+): Update.Return<Context, Message> => {
   if (model.privateRelation) {
     const { access, reference } = model.privateRelation;
     const request =
@@ -860,7 +851,10 @@ const requestResults = (
   };
 };
 
-const reconcileTags = (model: Model, tags: readonly Tag[] | null): Model => {
+const reconcileTags = (
+  model: Context,
+  tags: readonly Tag[] | null,
+): Context => {
   const restore = restoringTags(model);
   const filters = restore
     ? { ...model.filters, tagIds: model.savedTagIds }
@@ -873,7 +867,7 @@ const reconcileTags = (model: Model, tags: readonly Tag[] | null): Model => {
   };
 };
 
-const runSearch = (model: Model, debounce = false) => {
+const runSearch = (model: Context, debounce = false) => {
   if (model.privateRelation || model.filters.workspaceIds !== undefined)
     return requestResults(
       { ...model, offset: 0, serverResponse: null },
@@ -884,7 +878,9 @@ const runSearch = (model: Model, debounce = false) => {
   return requestResults({ ...next, serverResponse: null }, debounce);
 };
 
-const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
+const refillRemoteResults = (
+  model: Context,
+): Update.Return<Context, Message> => {
   if (model.filters.workspaceIds !== undefined) return { model };
   const response = model.serverResponse;
   if (response?.results.length !== searchLimit) return { model };
@@ -896,7 +892,7 @@ const refillRemoteResults = (model: Model): Update.Return<Model, Message> => {
     : { model };
 };
 
-const requestTags = (model: Model) => {
+const requestTags = (model: Context) => {
   if (
     model.filters.type === "mail" ||
     !initialActive(model) ||
@@ -911,7 +907,7 @@ const requestTags = (model: Model) => {
   };
 };
 
-const restoreFilters = (model: Model) =>
+const restoreFilters = (model: Context) =>
   model.filters.workspaceIds === undefined &&
   (restoringTags(model) || model.filters.tagIds.length)
     ? requestTags(model)
@@ -924,9 +920,9 @@ const mailFilters = (query: string): SearchFilters => ({
 });
 
 const selectType = (
-  model: Model,
+  model: Context,
   type: SearchFilters["type"],
-): Update.Return<Model, Message> => {
+): Update.Return<Context, Message> => {
   if (type === model.filters.type) return { model };
   if (mailResultsOnly(model.filters) !== (type === "mail"))
     model = { ...model, privateRelation: null };
@@ -979,7 +975,7 @@ const selectType = (
       tagsRequest: null,
       tagPicker,
     });
-  const next: Model = { ...model, filters: { ...model.filters, type } };
+  const next: Context = { ...model, filters: { ...model.filters, type } };
   return Update.combine(next, [
     (next) => runSearch(next, type === "files"),
     restoreFilters,
@@ -987,7 +983,7 @@ const selectType = (
 };
 
 const requestChoices = (
-  model: Model,
+  model: Context,
   picker: typeof WorkspacePicker.Type,
   query: string,
   facet?: ChoiceFacet,
@@ -1002,7 +998,7 @@ const requestChoices = (
           choices,
           choiceRequest: request,
         };
-  const initialId = initialWorkspaceId(model);
+  const initialId = initialWorkspaceId(model.soup);
   const workspaceIds =
     model.filters.workspaceIds ?? (facet && initialId ? [initialId] : []);
   const filters: SearchRequest = {
@@ -1052,25 +1048,29 @@ const requestChoices = (
   };
 };
 
-const withFacet = (model: Model, facet: ChoiceFacet, value: Facet): Model => ({
+const withFacet = (
+  model: Context,
+  facet: ChoiceFacet,
+  value: Facet,
+): Context => ({
   ...model,
   facets: { ...model.facets, [facet]: value },
 });
 
-const refreshFacets = (model: Model) =>
+const refreshFacets = (model: Context) =>
   Update.combine(
     model,
     ChoiceFacet.literals.map(
-      (facet) => (model: Model) =>
+      (facet) => (model: Context) =>
         model.facets[facet].open
           ? requestChoices(model, facet, "", facet)
           : { model },
     ),
   );
 
-const facetRefs = (model: Model, facet: ChoiceFacet) => {
+const facetRefs = (model: Context, facet: ChoiceFacet) => {
   if (facet === "project") return model.filters.workspaceProjects ?? [];
-  const workspaceId = initialWorkspaceId(model);
+  const workspaceId = initialWorkspaceId(model.soup);
   return [
     ...(model.filters.workspaceTags ?? []),
     ...(workspaceId
@@ -1080,7 +1080,7 @@ const facetRefs = (model: Model, facet: ChoiceFacet) => {
 };
 
 const setFacetFilter = (
-  model: Model,
+  model: Context,
   facet: ChoiceFacet,
   value?: string,
   checked?: boolean,
@@ -1120,7 +1120,7 @@ const setFacetFilter = (
 };
 
 const pickChoice = (
-  model: Model,
+  model: Context,
   picker: typeof WorkspacePicker.Type,
   value: string,
 ) => {
@@ -1155,8 +1155,8 @@ const pickChoice = (
 };
 
 const refreshWorkspaceQuery = (
-  previous: Model,
-  next: Model,
+  previous: Context,
+  next: Context,
   active: boolean,
   force = false,
 ) => {
@@ -1187,14 +1187,14 @@ const discardFacetResults = ({ facets }: Model): Model["facets"] => ({
 const sameSelection = Schema.toEquivalence(Model.fields.activeWorkspaceIds);
 
 export const selectWorkspaces = (
-  model: Model,
+  model: Context,
   ids: readonly string[] | null,
   active: boolean,
-): Update.Return<Model, Message> => {
+): Update.Return<Context, Message> => {
   if (sameSelection(model.activeWorkspaceIds, ids)) return { model };
   if (model.viewWorkspaceId)
     return { model: { ...model, activeWorkspaceIds: ids } };
-  const next: Model = {
+  const next: Context = {
     ...model,
     activeWorkspaceIds: ids,
     offset: 0,
@@ -1211,22 +1211,14 @@ export const selectWorkspaces = (
   return active ? update(next, Message.Opened()) : { model: next };
 };
 
-export const receiveWorkspaceSources = (
-  model: Model,
-  sources: readonly ItemSource[],
+const receiveWorkspaceSources = (
+  model: Context,
+  next: Context,
   active: boolean,
 ) => {
-  const workspaceCatalog = sources.map((source) => ({
-    id: source.workspaceId,
-    initial: source.initial,
-    name:
-      source.name ??
-      model.workspaceCatalog.find(({ id }) => id === source.workspaceId)
-        ?.name ??
-      (source.initial ? "Personal" : source.workspaceId),
-  }));
+  const sources = next.soup.sources ?? [];
   const changed = new Set(
-    (model.sources ?? [])
+    (model.soup.sources ?? [])
       .filter(
         (previous) =>
           !sources.some((source) => sameItemSource(previous, source)),
@@ -1236,10 +1228,8 @@ export const receiveWorkspaceSources = (
   return refreshWorkspaceQuery(
     model,
     {
-      ...model,
-      sources,
-      workspaceCatalog,
-      serverResponse: model.sources
+      ...next,
+      serverResponse: model.soup.sources
         ? withoutWorkspaceResults(model, changed)
         : null,
       request: null,
@@ -1255,7 +1245,7 @@ export const receiveWorkspaceSources = (
   );
 };
 
-const withoutWorkspaceResults = (model: Model, ids: ReadonlySet<string>) => {
+const withoutWorkspaceResults = (model: Context, ids: ReadonlySet<string>) => {
   const response = model.serverResponse;
   return (
     response && {
@@ -1272,17 +1262,14 @@ const withoutWorkspaceResults = (model: Model, ids: ReadonlySet<string>) => {
   );
 };
 
-export const receiveWorkspaceSync = (
-  model: Model,
-  sync: WorkspaceItemSync,
+const receiveWorkspaceSync = (
+  model: Context,
+  next: Context,
+  sync: Soup.Model["workspaceSync"][string],
   active: boolean,
 ) => {
   const { workspaceId } = sync.source;
-  const previous = model.workspaceSync[workspaceId];
-  const next = {
-    ...model,
-    workspaceSync: { ...model.workspaceSync, [workspaceId]: sync },
-  };
+  const previous = Soup.syncFor(model.soup, sync.source);
   if (sync.status === "access-lost" || sync.status === "checking-access") {
     const pruned = {
       ...next,
@@ -1301,25 +1288,11 @@ export const receiveWorkspaceSync = (
     : refreshWorkspaceQuery(model, next, active);
 };
 
-export const receiveItemIndex = (
-  model: Model,
-  index: ItemIndex,
+const receiveInitialIndex = (
+  model: Context,
+  next: Context,
   searchActive: boolean,
-): Update.Return<Model, Message> => {
-  const previous = model.initialIndex;
-  const sameSource = index.source
-    ? sameItemSource(previous?.source, index.source)
-    : !previous?.source;
-  const sameFormat = previous?.format === index.format;
-  if (sameSource && sameFormat && previous && previous.version > index.version)
-    return { model };
-  if (sameSource && sameFormat && previous?.version === index.version) {
-    index = mergeItemCoverage(previous, index);
-    if (previous === index) return { model };
-    const tags = previous.tagsComplete !== index.tagsComplete;
-    if (!tags) return { model: { ...model, initialIndex: index } };
-  }
-  const next = { ...model, initialIndex: index, tags: null, tagsRequest: null };
+): Update.Return<Context, Message> => {
   if (model.filters.workspaceIds !== undefined) return { model: next };
   if (!searchActive || model.filters.type === "mail") return { model: next };
   const tags = localTags(next);
@@ -1336,13 +1309,51 @@ export const receiveItemIndex = (
       ]);
 };
 
+export const receiveSoup = (
+  model: Context,
+  soup: Soup.Model,
+  searchActive: boolean,
+  sync?: Soup.Model["workspaceSync"][string],
+): Update.Return<Context, Message> => {
+  if (model.soup === soup) return { model };
+  const previous = Soup.snapshot(model.soup);
+  const index = Soup.snapshot(soup);
+  const initialTagsChanged =
+    previous !== index &&
+    (!previous ||
+      !index ||
+      previous.format !== index.format ||
+      previous.version !== index.version ||
+      previous.tagsComplete !== index.tagsComplete ||
+      (index.source
+        ? !sameItemSource(previous.source, index.source)
+        : !!previous.source));
+  const next = {
+    ...model,
+    soup,
+    ...(initialTagsChanged ? { tags: null, tagsRequest: null } : {}),
+  };
+  if (model.soup.sources !== soup.sources)
+    return receiveWorkspaceSources(model, next, searchActive);
+  if (
+    sync &&
+    (soup.sources ||
+      sync.status === "access-lost" ||
+      sync.status === "checking-access")
+  )
+    return receiveWorkspaceSync(model, next, sync, searchActive);
+  return initialTagsChanged
+    ? receiveInitialIndex(model, next, searchActive)
+    : { model: next };
+};
+
 export const update = (
-  model: Model,
+  model: Context,
   message: Message,
-): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
+): Update.Return<Context, Message> =>
+  Message.match<Update.Return<Context, Message>>(message, {
     Opened: () =>
-      Update.combine<Model, Message>(model, [
+      Update.combine<Context, Message>(model, [
         (next) => (next.offset ? requestResults(next) : runSearch(next)),
         restoreFilters,
         refreshFacets,
@@ -1423,7 +1434,7 @@ export const update = (
       )
         return { model };
       if (filters.workspaceIds !== undefined) {
-        const source = workspaceId ?? initialWorkspaceId(model);
+        const source = workspaceId ?? initialWorkspaceId(model.soup);
         if (id && !source) return { model };
         delete filters.relatedTo;
         if (id && source)
@@ -1514,7 +1525,7 @@ export const update = (
         ...result,
         commands: [
           ...(result.commands ?? []),
-          ...(model.sources
+          ...(model.soup.sources
             ? [RefreshReplicas({ accountId: model.accountId })]
             : []),
         ],
@@ -1555,7 +1566,7 @@ export const update = (
         };
       }
       if (
-        !model.sources &&
+        !model.soup.sources &&
         response?.total !== undefined &&
         model.offset > 0 &&
         model.offset >= response.total
@@ -1569,7 +1580,7 @@ export const update = (
         });
       const next = {
         ...model,
-        workspaceCatalog: model.sources
+        workspaceCatalog: model.soup.sources
           ? model.workspaceCatalog
           : (response?.workspaces ?? model.workspaceCatalog),
         request: null,
@@ -1585,7 +1596,7 @@ export const update = (
         failed: response === null,
       };
       // A workspace refresh already contains all earlier pages.
-      if (model.sources && model.filters.workspaceIds !== undefined)
+      if (model.soup.sources && model.filters.workspaceIds !== undefined)
         return { model: clampOffset(next) };
       return refillRemoteResults(next);
     },
@@ -1593,7 +1604,10 @@ export const update = (
       if (request !== model.tagsRequest) return { model };
       const next = { ...model, tagsRequest: null, tags };
       // Failed loads and incomplete snapshots cannot confirm tag deletions.
-      const reconciled = reconcileTags(next, model.initialIndex ? null : tags);
+      const reconciled = reconcileTags(
+        next,
+        Soup.snapshot(model.soup) ? null : tags,
+      );
       return reconciled.filters === model.filters
         ? { model: reconciled }
         : runSearch(
@@ -1680,17 +1694,15 @@ export const definition = ({ filters, collectionView }: Model): SearchView => ({
 });
 
 export const applyView = (
-  model: Model,
+  model: Context,
   saved: SearchView,
   workspaceId?: string,
-): Update.Return<Model, Message> =>
+): Update.Return<Context, Message> =>
   update(
     {
       ...init(model.accountId, undefined, false, model.layout),
       mailAvailable: model.mailAvailable,
-      initialIndex: model.initialIndex,
-      sources: model.sources,
-      workspaceSync: model.workspaceSync,
+      soup: model.soup,
       workspaceCatalog: model.workspaceCatalog,
       activeWorkspaceIds: model.activeWorkspaceIds,
       viewWorkspaceId: workspaceId ?? null,
@@ -1728,7 +1740,7 @@ const types = [
 ] as const;
 
 export const filterSections = <ParentMessage>(
-  model: Model,
+  model: Context,
   canReadMail: boolean,
   surface: "sidebar" | "sheet",
   toParent: (message: Message) => ParentMessage,
@@ -1859,7 +1871,7 @@ export const filterSections = <ParentMessage>(
 };
 
 const typeFilter = <ParentMessage>(
-  model: Model,
+  model: Context,
   collection: CollectionType | undefined,
   canReadMail: boolean,
   toParent: (message: Message) => ParentMessage,
@@ -1942,22 +1954,22 @@ const workspaceLabel = (
     ? workspaceSourceLabel(source, catalog)
     : (row.workspaceName ?? "");
 };
-const visibleWorkspaces = (model: Model) => {
-  const {
-    activeWorkspaceIds,
-    viewWorkspaceId,
-    workspaceCatalog,
-    filters,
-    sources,
-    workspaceSync,
-  } = model;
+export const workspaceCatalogFor = ({ soup, workspaceCatalog }: Context) =>
+  soup.sources?.map((source) => ({
+    id: source.workspaceId,
+    initial: source.initial,
+    name:
+      source.name ??
+      workspaceCatalog.find(({ id }) => id === source.workspaceId)?.name ??
+      (source.initial ? "Personal" : source.workspaceId),
+  })) ?? workspaceCatalog;
+
+const visibleWorkspaces = (model: Context) => {
+  const { activeWorkspaceIds, viewWorkspaceId, filters, soup } = model;
   const available =
-    sources &&
-    new Set(
-      availableSources(sources, workspaceSync).map(
-        ({ workspaceId }) => workspaceId,
-      ),
-    );
+    soup.sources &&
+    new Set(Soup.selectableSources(soup).map(({ workspaceId }) => workspaceId));
+  const workspaceCatalog = workspaceCatalogFor(model);
   return workspaceCatalog.filter(
     ({ id, initial }) =>
       (!available || available.has(id)) &&
@@ -1970,22 +1982,22 @@ const visibleWorkspaces = (model: Model) => {
   );
 };
 
-export const relationWorkspaces = (model: Model) => {
+export const relationWorkspaces = (model: Context) => {
   if (mailResultsOnly(model.filters)) return [];
   // Older personal views can open before the workspace inventory is ready.
   if (
-    !model.sources &&
-    model.initialIndex &&
+    !model.soup.sources &&
+    Soup.snapshot(model.soup) &&
     initialActive(model) &&
     !model.filters.workspaceIds?.length &&
     !model.viewWorkspaceId
   )
     return [
       {
-        id: initialWorkspaceId(model) ?? "initial",
+        id: initialWorkspaceId(model.soup) ?? "initial",
         initial: true,
         name: "Personal",
-        index: model.initialIndex,
+        index: Soup.snapshot(model.soup),
       },
     ];
   const choices =
@@ -1993,16 +2005,11 @@ export const relationWorkspaces = (model: Model) => {
       ? Map.groupBy(model.choices, (row) => row.workspaceId)
       : null;
   return visibleWorkspaces(model).map((workspace) => {
-    const source = model.sources?.find(
+    const source = model.soup.sources?.find(
       ({ workspaceId }) => workspaceId === workspace.id,
     );
-    const sync = model.workspaceSync[workspace.id];
-    const readable = source && readableSource(source, sync);
-    const index = readable
-      ? workspace.initial
-        ? model.initialIndex
-        : sourceSnapshot(source, sync)
-      : null;
+    const readable = source && Soup.readable(model.soup, source);
+    const index = source ? Soup.snapshot(model.soup, source) : null;
     return {
       ...workspace,
       index,
@@ -2014,13 +2021,13 @@ export const relationWorkspaces = (model: Model) => {
 const resultCollection = <ParentMessage>(
   rows: readonly SearchResult[],
   response: typeof SearchResponse.Type | null,
-  model: Model,
+  model: Context,
   catalog: readonly SearchWorkspace[],
   { title, listHref, selection }: ResultList,
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const view = model.collectionView;
-  const initialId = initialWorkspaceId(model);
+  const initialId = initialWorkspaceId(model.soup);
   const selected = selection && searchSelectionHash(selection);
   const link = (row: SearchResult) => {
     const ref = resultSelection(row, initialId);
@@ -2128,7 +2135,7 @@ const retryButton = <ParentMessage>(
   );
 
 const tagsFilter = <ParentMessage>(
-  model: Model,
+  model: Context,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
@@ -2179,7 +2186,7 @@ const tagsFilter = <ParentMessage>(
 };
 
 const searchResults = <ParentMessage>(
-  model: Model,
+  model: Context,
   catalog: readonly SearchWorkspace[],
   list: ResultList,
   toParent: (message: Message) => ParentMessage,
@@ -2192,10 +2199,10 @@ const searchResults = <ParentMessage>(
   const hasMore =
     offset != null && (!model.request || model.serverResponse !== null);
   const stale = catalog.filter(
-    ({ id }) => model.workspaceSync[id]?.status === "unavailable",
+    ({ id }) => model.soup.workspaceSync[id]?.status === "unavailable",
   );
   const syncing = catalog.filter(
-    ({ id }) => model.workspaceSync[id]?.status === "syncing",
+    ({ id }) => model.soup.workspaceSync[id]?.status === "syncing",
   );
   const remaining = remoteKinds(model);
   const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
@@ -2224,7 +2231,9 @@ const searchResults = <ParentMessage>(
             !response?.indexIncomplete &&
             !response?.mailIncomplete &&
             (response || !remaining.length)
-          ? !catalog.length && model.sources && model.filters.type !== "mail"
+          ? !catalog.length &&
+            model.soup.sources &&
+            model.filters.type !== "mail"
             ? "No results in the selected workspaces."
             : model.filters.relatedTo ||
                 model.filters.workspaceRelated ||
@@ -2364,7 +2373,7 @@ export const workspaceChoiceOptions = (
 };
 
 const scopedChoiceFilter = <ParentMessage>(
-  model: Model,
+  model: Context,
   catalog: readonly SearchWorkspace[],
   picker: typeof WorkspacePicker.Type,
   toParent: (message: Message) => ParentMessage,
@@ -2433,7 +2442,7 @@ const scopedChoiceFilter = <ParentMessage>(
 };
 
 export const view = <ParentMessage>(
-  model: Model,
+  model: Context,
   canReadMail: boolean,
   savedViews: {
     controls: readonly Html[];

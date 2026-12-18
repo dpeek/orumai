@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { embeddedDetailFor } from "./item-selection.ts";
 import type { ItemKind } from "./items-contract.ts";
-import type { ItemSource } from "./item-sync-contract.ts";
+import * as Soup from "./soup.ts";
+import type { ItemIndex, ItemSource } from "./item-sync-contract.ts";
 
 const source = {
   workspaceId: crypto.randomUUID(),
@@ -16,21 +17,25 @@ const shared: ItemSource = {
 };
 const id = crypto.randomUUID();
 const item = { workspaceId: source.workspaceId, id };
+const snapshotFor = (kind: ItemKind): ItemIndex => ({
+  source,
+  version: 1,
+  items: [{ id, kind, title: "A record", tagIds: [], updatedAt: 1 }],
+  relations: [],
+});
+const initialSoup = (snapshot: ItemIndex | null): Soup.Model => ({
+  ...Soup.initial,
+  sources: [source, shared],
+  workspaceSync: {
+    [source.workspaceId]: { source, status: "ready", progress: 1, snapshot },
+  },
+});
 const state = (kind: ItemKind = "task") => ({
   scopedItem: null,
   searchSelection: item,
   embeddedDetail: null,
   workspaceItem: null,
-  search: {
-    sources: [source, shared],
-    workspaceSync: {},
-    initialIndex: {
-      source,
-      version: 1,
-      items: [{ id, kind, title: "A record", tagIds: [], updatedAt: 1 }],
-      relations: [],
-    },
-  },
+  soup: initialSoup(snapshotFor(kind)),
 });
 
 it.each(["task", "file", "project", "tag", "link"] as const)(
@@ -54,10 +59,7 @@ it("keeps the active editor while its delete dialog closes, then releases it", (
   const next = {
     ...model,
     embeddedDetail,
-    search: {
-      ...model.search,
-      initialIndex: { ...model.search.initialIndex, items: [] },
-    },
+    soup: initialSoup({ ...snapshotFor("task"), items: [] }),
   };
   expect(embeddedDetailFor(next)).toBe(embeddedDetail);
   expect(embeddedDetailFor({ ...next, searchSelection: null })).toBeNull();
@@ -89,7 +91,7 @@ it("drops the editor when access becomes uncertain, read-only or changes revisio
     embeddedDetailFor({
       ...model,
       embeddedDetail,
-      search: { ...model.search, sources },
+      soup: { ...model.soup, sources },
     });
   expect(select([])).toBeNull();
   expect(select([{ ...source, writable: false }])).toBeNull();
@@ -100,14 +102,14 @@ it("drops the editor when access becomes uncertain, read-only or changes revisio
         source,
         status,
         progress: 0,
-        snapshot: model.search.initialIndex,
+        snapshot: snapshotFor("task"),
       },
     };
     expect(
       embeddedDetailFor({
         ...model,
         embeddedDetail,
-        search: { ...model.search, workspaceSync },
+        soup: { ...model.soup, workspaceSync },
       }),
     ).toBeNull();
   }
@@ -133,7 +135,7 @@ it("allows a verified direct load to resolve before the initial replica", () => 
   };
   const cold = {
     ...model,
-    search: { ...model.search, initialIndex: null },
+    soup: initialSoup(null),
     workspaceItem: { source, detail },
   };
   expect(embeddedDetailFor(cold)).toEqual({ id, kind: "file", source });
@@ -195,7 +197,7 @@ it("requires a contact detail from the selected workspace and grant", () => {
       ...opened,
       searchSelection: null,
       scopedItem: item,
-      search: { ...model.search, initialIndex: null },
+      soup: initialSoup(null),
     }),
   ).toEqual(selected);
   expect(
@@ -209,9 +211,8 @@ it("requires a contact detail from the selected workspace and grant", () => {
     embeddedDetailFor({
       ...opened,
       embeddedDetail: selected,
-      search: {
-        ...model.search,
-        initialIndex: null,
+      soup: {
+        ...initialSoup(null),
         sources: [{ ...source, accessRevision: "b".repeat(32) }],
       },
     }),
@@ -231,7 +232,7 @@ it("uses a complete writable workspace snapshot even when the private item has a
   const model = state("project");
   const selection = { id, workspaceId: shared.workspaceId };
   const snapshot = {
-    ...model.search.initialIndex,
+    ...snapshotFor("project"),
     source: shared,
     tasksVersion: 1,
     items: [
@@ -261,11 +262,11 @@ it("uses a complete writable workspace snapshot even when the private item has a
     progress: 1,
     snapshot,
   };
-  const search = {
-    ...model.search,
+  const soup = {
+    ...model.soup,
     workspaceSync: { [shared.workspaceId]: sync },
   };
-  const selected = { ...model, search, searchSelection: selection };
+  const selected = { ...model, soup, searchSelection: selection };
   const detail = { id, kind: "task", source: shared } as const;
   expect(embeddedDetailFor(selected)).toEqual(detail);
   const native = {
@@ -277,12 +278,12 @@ it("uses a complete writable workspace snapshot even when the private item has a
   expect(embeddedDetailFor({ ...native, taskSelection: item })).toBeNull();
   const projects = {
     ...sync,
-    snapshot: { ...model.search.initialIndex, source: shared },
+    snapshot: { ...snapshotFor("project"), source: shared },
   };
   expect(
     embeddedDetailFor({
       ...native,
-      search: { ...search, workspaceSync: { [shared.workspaceId]: projects } },
+      soup: { ...soup, workspaceSync: { [shared.workspaceId]: projects } },
     }),
   ).toBeNull();
   expect(
@@ -295,8 +296,8 @@ it("uses a complete writable workspace snapshot even when the private item has a
   expect(
     embeddedDetailFor({
       ...selected,
-      search: {
-        ...search,
+      soup: {
+        ...soup,
         workspaceSync: {
           [shared.workspaceId]: {
             ...sync,
@@ -314,7 +315,7 @@ it("uses a complete writable workspace snapshot even when the private item has a
       embeddedDetailFor({
         ...selected,
         embeddedDetail: detail,
-        search: { ...search, sources: [source, changed] },
+        soup: { ...soup, sources: [source, changed] },
       }),
     ).toBeNull();
 });

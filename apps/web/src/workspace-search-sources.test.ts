@@ -3,6 +3,7 @@ import {
   mergeWorkspaceResults,
   workspaceQuery,
 } from "./workspace-search-sources.ts";
+import * as Soup from "./soup.ts";
 import type { ItemSource, WorkspaceItemSync } from "./item-sync-contract.ts";
 
 it("keeps local results and sends only the incomplete workspace to fallback", () => {
@@ -34,6 +35,7 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
     [first.workspaceId]: synced(first, "Private record", 7),
     [second.workspaceId]: synced(second, "Partial record", null),
   };
+  const soup = { ...Soup.initial, sources, workspaceSync: indexes };
   const filters = {
     type: "files",
     query: "record",
@@ -41,7 +43,7 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
     workspaceIds: [],
     sort: "title",
   } as const;
-  const query = workspaceQuery([], sources, indexes, filters, false);
+  const query = workspaceQuery([], soup, filters, false);
   expect(query.fallbacks.map(({ workspaceId }) => workspaceId)).toEqual([
     second.workspaceId,
   ]);
@@ -66,8 +68,7 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
 
   const narrowed = workspaceQuery(
     [],
-    sources,
-    indexes,
+    soup,
     { ...filters, workspaceIds: [first.workspaceId] },
     false,
   );
@@ -80,14 +81,16 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
 
   const removed = workspaceQuery(
     [],
-    sources,
     {
-      ...indexes,
-      [second.workspaceId]: {
-        source: second,
-        status: "access-lost",
-        snapshot: null,
-        progress: 0,
+      ...soup,
+      workspaceSync: {
+        ...indexes,
+        [second.workspaceId]: {
+          source: second,
+          status: "access-lost",
+          snapshot: null,
+          progress: 0,
+        },
       },
     },
     filters,
@@ -102,8 +105,7 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
 
   const mixed = workspaceQuery(
     [],
-    sources,
-    indexes,
+    soup,
     { ...filters, type: "all", types: ["files", "mail"] },
     true,
   );
@@ -122,12 +124,14 @@ it("keeps local results and sends only the incomplete workspace to fallback", ()
   ]) {
     const inaccessible = workspaceQuery(
       [],
-      sources,
       {
-        ...indexes,
-        [second.workspaceId]: {
-          ...indexes[second.workspaceId]!,
-          status: "checking-access",
+        ...soup,
+        workspaceSync: {
+          ...indexes,
+          [second.workspaceId]: {
+            ...indexes[second.workspaceId]!,
+            status: "checking-access",
+          },
         },
       },
       { ...filters, ...scope },

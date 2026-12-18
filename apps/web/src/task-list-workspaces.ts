@@ -1,11 +1,7 @@
-import type {
-  ItemIndex,
-  ItemSource,
-  WorkspaceItemSync,
-} from "./item-sync-contract.ts";
+import type { ItemIndex, ItemSource } from "./item-sync-contract.ts";
 import { sameItemSource } from "./item-sync-contract.ts";
 import { includesWorkspace } from "./active-workspaces.ts";
-import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
+import * as Soup from "./soup.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import { taskRelationMembers } from "./item-membership.ts";
@@ -14,13 +10,6 @@ import type { Task } from "./tasks-contract.ts";
 import { filtersForWorkspace } from "./tasks-filters.ts";
 import * as Tasks from "./tasks.ts";
 import type * as WorkspaceEditor from "./workspace-editor.ts";
-
-type SearchState = {
-  sources: readonly ItemSource[] | null;
-  workspaceSync: Readonly<Record<string, WorkspaceItemSync>>;
-  initialIndex: ItemIndex | null;
-  activeWorkspaceIds: readonly string[] | null;
-};
 
 export type TaskListWorkspace = {
   id: string;
@@ -44,22 +33,31 @@ export const sortedTags = (tasks: Tasks.Model) =>
 // arrives. Never substitute a personal snapshot for a missing shared one.
 export const taskListWorkspaces = (
   tasks: Tasks.Model,
-  search: SearchState,
+  soup: Soup.Model,
+  activeWorkspaceIds: readonly string[] | null,
   editors: Readonly<Record<string, WorkspaceEditor.Model>>,
 ) => {
-  const { sources, activeWorkspaceIds, workspaceSync, initialIndex } = search;
+  const { sources } = soup;
   const workspaces: TaskListWorkspace[] = [];
   let loading = false;
   const unavailable: string[] = [];
   if (tasks.projectId || (!sources && activeWorkspaceIds === null)) {
-    const source = initialIndex?.source ?? tasks.source;
+    const index = Soup.snapshot(soup);
+    const source = Soup.initialSource(soup);
+    if (source && !Soup.readable(soup, source))
+      return {
+        workspaces,
+        loading: Soup.syncFor(soup, source)?.status === "checking-access",
+        unavailable,
+      };
+    if (sources && !source) return { workspaces, loading, unavailable };
     workspaces.push({
       id: source?.workspaceId ?? "initial",
       initial: true,
       ...(source ? { source } : {}),
       name: source?.name ?? "Personal",
       tasks,
-      index: initialIndex,
+      index,
       tags: sortedTags(tasks),
     });
   } else if (!sources) {
@@ -68,13 +66,13 @@ export const taskListWorkspaces = (
     for (const source of sources) {
       const { workspaceId: id, initial } = source;
       if (!includesWorkspace(activeWorkspaceIds, id)) continue;
-      const sync = workspaceSync[id];
-      if (!readableSource(source, sync)) {
+      const sync = Soup.syncFor(soup, source);
+      if (!Soup.readable(soup, source)) {
         loading ||= sync?.status === "checking-access";
         continue;
       }
       const name = source.name ?? (initial ? "Personal" : id);
-      const index = initial ? initialIndex : sourceSnapshot(source, sync);
+      const index = Soup.snapshot(soup, source);
       let model = tasks;
       if (!initial) {
         const snapshot = tasksFromItems(index);
