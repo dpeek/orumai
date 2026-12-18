@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { itWithUnixSocket } from "../../packages/devtools/test/unix-socket.ts";
+import { relayReplyImages } from "./project-chat-images.ts";
 import { chatBrowser, projectChatSession } from "./project-chat-session.ts";
 import { priorChat, runProjectChatCodex } from "./project-chat-codex.ts";
 import {
@@ -325,6 +326,28 @@ it("checks a disposable draft with both URLs, syncs edits and stops the service"
     expect(noisy.failed).toBe(true);
     expect(noisy.text).toContain("Output truncated.\nfailed");
     expect(noisy.text.length).toBeLessThan(13000);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const outside = join(f.root, "outside.png");
+    await writeFile(outside, png);
+    await session.call("run_command", {
+      command: `printf '%s' '${png.toString("base64")}' | base64 -d > 'nav shot.png'
+ln -s '${outside}' shortcut.png
+mkfifo pipe.png`,
+    });
+    const uploads: string[] = [];
+    expect(
+      await relayReplyImages(
+        "Captured [the navigation](nav%20shot.png). ![Outside](shortcut.png) ![Pipe](pipe.png)",
+        session.readImage,
+        async (image) => {
+          expect(image.bytes).toEqual(new Uint8Array(png));
+          uploads.push(image.name);
+        },
+      ),
+    ).toBe(
+      "Captured the navigation. ![Outside](shortcut.png) ![Pipe](pipe.png)",
+    );
+    expect(uploads).toEqual(["nav shot.png"]);
     const visit = async () =>
       (await fetch(url)).json() as Promise<{ pid: number; title: string }>;
     const before = await visit();
@@ -448,6 +471,126 @@ itWithUnixSocket("routes chat commands through the requested managed socket and 
   }
 });
 
+it("relays browser capture and assistant image output with a plain-text final reply", async () => {
+  await using f = await fixture();
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const dataUrl = `data:image/png;base64,${bytes.toBase64()}`;
+  const uploads: string[] = [];
+  const replies: object[] = [];
+  const workspace = {
+    ...f.workspace,
+    runner: { source: f.remote, bunCache: f.root, denied: [] },
+  };
+  const open: NonNullable<Parameters<typeof runProjectChatCodex>[3]> = (
+    _,
+    __,
+    receive,
+  ) => ({
+    drained: new Promise<never>(() => {}),
+    async close() {},
+    send() {},
+    async request<T>(method: string) {
+      if (method === "turn/start") {
+        await receive(
+          {
+            id: 42,
+            method: "item/tool/call",
+            params: {
+              threadId: "thread",
+              tool: "browser",
+              arguments: {
+                session: "member",
+                args: ["screenshot"],
+              },
+            },
+          },
+          (response) => replies.push(response),
+        );
+        await receive(
+          {
+            method: "item/completed",
+            params: {
+              threadId: "thread",
+              item: {
+                id: "image",
+                type: "agentMessage",
+                phase: "commentary",
+                text: `![Image][capture]\n\n[capture]: ${dataUrl}`,
+              },
+            },
+          },
+          () => {},
+        );
+        await receive(
+          {
+            method: "item/completed",
+            params: {
+              threadId: "thread",
+              item: {
+                id: "answer",
+                type: "agentMessage",
+                text: "Captured the primary navigation.",
+              },
+            },
+          },
+          () => {},
+        );
+        await receive(
+          {
+            method: "turn/completed",
+            params: {
+              threadId: "thread",
+              turn: { id: "turn", status: "completed" },
+            },
+          },
+          () => {},
+        );
+      }
+      return { thread: { id: "thread" }, turn: { id: "turn" } } as T;
+    },
+  });
+  const answer = await runProjectChatCodex(
+    workspace,
+    { ...f.claim, body: "Capture the primary navigation", imageUrls: [] },
+    {
+      signal: f.signal,
+      stop: f.signal,
+      progress() {},
+      async upload(image) {
+        expect(image.bytes).toEqual(bytes);
+        uploads.push(image.name);
+      },
+    },
+    open,
+    () => ({
+      async call(name, input) {
+        expect(name).toBe("browser");
+        expect(input).toMatchObject({ args: ["screenshot"] });
+        return {
+          text: "Screenshot for inspection.",
+          imageUrl: dataUrl,
+          imageName: "Screenshot.png",
+        };
+      },
+      readImage: async () => null,
+      async [Symbol.asyncDispose]() {},
+    }),
+  );
+  expect(answer).toBe("Captured the primary navigation.");
+  expect(uploads).toEqual(["Screenshot.png", "Image.png"]);
+  expect(replies).toMatchObject([
+    {
+      id: 42,
+      result: {
+        contentItems: [
+          { type: "inputText" },
+          { type: "inputImage", imageUrl: dataUrl },
+        ],
+      },
+    },
+  ]);
+});
+
 it("upgrades a writable chat once, retains its history and passes the preview on every turn", async () => {
   await using f = await fixture();
   const workspace = {
@@ -527,7 +670,7 @@ it("upgrades a writable chat once, retains its history and passes the preview on
           body: "Check the page",
           imageUrls: [],
         },
-        { signal: f.signal, stop: f.signal, progress() {} },
+        { signal: f.signal, stop: f.signal, progress() {}, async upload() {} },
         open,
       ),
     ).toBe("Done");

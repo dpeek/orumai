@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
+import { fileNameHeader } from "../../apps/web/src/files-contract.ts";
 import {
   ImageMediaType,
   imageUploadLimit,
@@ -12,8 +13,10 @@ import {
   projectChatEventsApi,
   projectChatLeaseMs,
   projectChatRunnerImageApi,
+  projectChatRunnerUploadApi,
   type ProjectChatBatch,
 } from "../../apps/web/src/project-chat-contract.ts";
+import type { ReplyImage } from "./project-chat-images.ts";
 import { githubRepository } from "./git.ts";
 import type { ChatRunner } from "./project-chat-session.ts";
 import { runProjectChatCodex } from "./project-chat-codex.ts";
@@ -70,6 +73,40 @@ export function projectChatWorker(
       "Preparing repository";
     let revision = claim.revision;
     let outcome: typeof ProjectChatBatch.Type.outcome = "running";
+    const imageIds = new Map<string, string>();
+    const upload = async ({ bytes, mediaType, name }: ReplyImage) => {
+      const hash = Bun.CryptoHasher.hash("sha256", bytes, "hex");
+      if (imageIds.has(hash)) return;
+      const id = crypto.randomUUID();
+      const path = projectChatRunnerUploadApi(
+        claim.project.id,
+        claim.sequence,
+        claim.leaseId,
+        id,
+      );
+      const activeLease = AbortSignal.any([work, stopped.signal]);
+      for (let attempt = 0; ; attempt++) {
+        const response = await fetch(new URL(path, origin), {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": mediaType,
+            [fileNameHeader]: encodeURIComponent(name),
+          },
+          body: bytes,
+          redirect: "error",
+          signal: AbortSignal.any([activeLease, AbortSignal.timeout(8_000)]),
+        }).catch(() => null);
+        if (response?.ok) {
+          imageIds.set(hash, id);
+          return;
+        }
+        await response?.body?.cancel();
+        if (attempt === 2 || (response && response.status < 500))
+          throw new Error("Could not upload the project chat image.");
+        await setTimeout(400, undefined, { signal: activeLease });
+      }
+    };
 
     const checkpoint = () => ({
       projectId: claim.project.id,
@@ -77,6 +114,9 @@ export function projectChatWorker(
       sequence: claim.sequence,
       activity,
       reply,
+      ...(outcome === "completed" && imageIds.size
+        ? { imageIds: [...imageIds.values()] }
+        : {}),
       revision,
       outcome,
     });
@@ -175,6 +215,7 @@ export function projectChatWorker(
               {
                 signal: work,
                 stop: stopped.signal,
+                upload,
                 progress: (status, partial) => {
                   activity = status;
                   if (partial !== undefined) reply = partial;

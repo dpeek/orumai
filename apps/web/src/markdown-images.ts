@@ -73,3 +73,50 @@ export const markdownImageIds = (
   }
   return ids;
 };
+
+export function markdownMediaReferences(markdown: string) {
+  const tree = parseMarkdown(markdown);
+  type Definition = Extract<RootContent, { type: "definition" }>;
+  const definitions = new Map<string, Definition>();
+  const collect = (node: RootContent) => {
+    if (node.type === "definition" && !definitions.has(node.identifier))
+      definitions.set(node.identifier, node);
+    if ("children" in node) node.children.forEach(collect);
+  };
+  tree.children.forEach(collect);
+  const references: {
+    url: string;
+    label: string;
+    start: number;
+    end: number;
+    definition: Definition["position"];
+  }[] = [];
+  const visit = (node: RootContent) => {
+    if (
+      node.type === "image" ||
+      node.type === "imageReference" ||
+      node.type === "link" ||
+      node.type === "linkReference"
+    ) {
+      const definition =
+        "identifier" in node ? definitions.get(node.identifier) : undefined;
+      const url = "url" in node ? node.url : definition?.url;
+      if (url && node.position)
+        references.push({
+          url,
+          label:
+            "children" in node
+              ? node.children
+                  .map((child) => ("value" in child ? child.value : ""))
+                  .join("")
+              : (node.alt ?? ""),
+          start: node.position.start.offset!,
+          end: node.position.end.offset!,
+          definition: definition?.position,
+        });
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  tree.children.forEach(visit);
+  return references;
+}

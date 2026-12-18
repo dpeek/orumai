@@ -22,6 +22,7 @@ import {
   projectChatImageApi,
   projectChatQueued,
   projectChatRunnerImageApi,
+  projectChatRunnerUploadApi,
   projectChatStageImageApi,
 } from "../project-chat-contract.ts";
 import {
@@ -356,8 +357,30 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     },
   });
 
+  const outputId = crypto.randomUUID();
+  const output = projectChatImageApi(projectId, 2, outputId);
+  const upload = (
+    lease: string,
+    credential = token,
+    body = pngBytes,
+    sequence = 1,
+  ) =>
+    request(projectChatRunnerUploadApi(projectId, sequence, lease, outputId), {
+      method: "PUT",
+      headers: { ...bearer(credential), [fileNameHeader]: "Navigation.png" },
+      body,
+    });
+  expect((await upload(leaseId, otherRunner)).status).toBe(404);
+  expect((await upload(leaseId, token, pngBytes, 3)).status).toBe(404);
+  expect((await upload(leaseId, token, new Uint8Array([1]))).status).toBe(415);
+  expect(
+    (await upload(leaseId, token, new Uint8Array(imageUploadLimit + 1))).status,
+  ).toBe(413);
+  expect((await upload(leaseId)).status).toBe(204);
+  expect((await call(output, undefined, owner)).status).toBe(404);
   db.run("UPDATE project_chat_turns SET lease_until = 0");
   expect((await runner(runnerImage, imageLease)).status).toBe(404);
+  expect((await upload(leaseId)).status).toBe(404);
   expect(await history()).toMatchObject({
     project: { turn: { status: "interrupted" } },
   });
@@ -381,9 +404,24 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
     leaseId: retry.leaseId,
     outcome: "completed",
     reply: "src/beacon.ts",
+    imageIds: [outputId, outputId],
   };
+  expect((await upload(retry.leaseId)).status).toBe(204);
+  expect((await upload(retry.leaseId)).status).toBe(204);
+  expect(objects.size).toBe(4);
   await runner(projectChatEventsApi, finish);
   await runner(projectChatEventsApi, finish);
+  const capture = await call(output, undefined, owner);
+  expect(capture.headers.get("content-type")).toBe("image/png");
+  expect(new Uint8Array(await capture.arrayBuffer())).toEqual(pngBytes);
+  expect((await call(output, undefined, colleague)).status).toBe(404);
+  expect(
+    (await call(projectChatImageApi(projectId, 1, outputId), undefined, owner))
+      .status,
+  ).toBe(404);
+  db.run("UPDATE file_objects SET expires_at = 0 WHERE state = 'staged'");
+  await collectFileObjects(env.DB, env.FILE_UPLOADS);
+  expect(objects.size).toBe(3);
   expect(
     (await runner(runnerImage, { sequence: 1, leaseId: retry.leaseId })).status,
   ).toBe(404);
@@ -411,6 +449,7 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
         authorPhoto: null,
         body: "src/beacon.ts",
         revision,
+        images: [{ id: outputId, name: "Navigation.png" }],
       },
     ],
     project: { turn: null },

@@ -44,6 +44,7 @@ import {
   projectChatEventsApi,
   projectChatImageApi,
   projectChatRunnerImageApi,
+  projectChatRunnerUploadApi,
   projectChatStageImageApi,
 } from "../project-chat-contract.ts";
 import {
@@ -67,6 +68,7 @@ import { ItemId } from "../items-contract.ts";
 import { readImageUpload } from "./image-upload.ts";
 import {
   readProjectChatImage,
+  replyImageRequest,
   stageProjectChatImage,
 } from "./project-chat-images.ts";
 
@@ -702,18 +704,13 @@ export const chatRoutes = (
     });
   });
 
-  const projectStageImage = Effect.gen(function* () {
-    const { conversationId, accountId } = yield* conversationParams;
-    const { requestId, imageId } = yield* HttpRouter.params;
-    if (
-      !Schema.is(ProjectChatId)(conversationId) ||
-      !Schema.is(ItemId)(requestId) ||
-      !Schema.is(ItemId)(imageId) ||
-      !(yield* Effect.tryPromise(() =>
-        canReadProjectChat(db, conversationId, accountId),
-      ))
-    )
-      return yield* screenshotNotFound();
+  const stageImage = Effect.fnUntraced(function* (
+    accountId: string,
+    projectId: string,
+    requestId: string,
+    imageId: string,
+    lease?: { sequence: number; tokenId: string },
+  ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const name = readFileName(request.headers[fileNameHeader]);
     if (!name)
@@ -726,16 +723,55 @@ export const chatRoutes = (
         db,
         files,
         accountId,
-        conversationId,
+        projectId,
         requestId,
         imageId,
         name,
         image,
+        lease,
       ),
     );
     if (result === "conflict")
       return yield* jsonError(409, "Screenshot ID already in use.");
     return result === "saved" ? noContent() : yield* screenshotNotFound();
+  });
+
+  const projectStageImage = Effect.gen(function* () {
+    const { conversationId, accountId } = yield* conversationParams;
+    const { requestId, imageId } = yield* HttpRouter.params;
+    if (
+      !Schema.is(ProjectChatId)(conversationId) ||
+      !Schema.is(ItemId)(requestId) ||
+      !Schema.is(ItemId)(imageId) ||
+      !(yield* Effect.tryPromise(() =>
+        canReadProjectChat(db, conversationId, accountId),
+      ))
+    )
+      return yield* screenshotNotFound();
+    return yield* stageImage(accountId, conversationId, requestId, imageId);
+  });
+
+  const runnerUpload = Effect.gen(function* () {
+    const token = yield* requireCliScope(taskRunnerScope);
+    const { projectId, sequence, leaseId, imageId } = yield* HttpRouter.params;
+    if (
+      !Schema.is(ProjectChatId)(projectId) ||
+      !Schema.is(ItemId)(leaseId) ||
+      !Schema.is(ItemId)(imageId) ||
+      !sequence ||
+      !cursorValue(sequence) ||
+      !(yield* Effect.tryPromise(() =>
+        canReadProjectChat(db, projectId, token.ownerId),
+      ))
+    )
+      return yield* screenshotNotFound();
+    return yield* stageImage(
+      token.ownerId,
+      projectId,
+      replyImageRequest + leaseId,
+      imageId,
+      { sequence: Number(sequence), tokenId: token.id },
+    );
   });
 
   const projectImage = Effect.gen(function* () {
@@ -874,6 +910,16 @@ export const chatRoutes = (
       "POST",
       projectChatRunnerImageApi(":projectId", ":imageId"),
       handle(runnerImage),
+    ),
+    HttpRouter.add(
+      "PUT",
+      projectChatRunnerUploadApi(
+        ":projectId",
+        ":sequence",
+        ":leaseId",
+        ":imageId",
+      ),
+      handle(runnerUpload),
     ),
     HttpRouter.add(
       "POST",

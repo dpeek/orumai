@@ -5,6 +5,11 @@ import {
   type ProjectChatActivity,
 } from "../../apps/web/src/project-chat-contract.ts";
 import {
+  dataReplyImage,
+  relayReplyImages,
+  type ReplyImage,
+} from "./project-chat-images.ts";
+import {
   projectChatTool,
   repositoryTools,
   type projectChatCheckout,
@@ -232,12 +237,17 @@ export async function runProjectChatCodex(
     signal,
     stop,
     progress,
+    upload,
   }: {
     signal: AbortSignal;
     stop: AbortSignal;
     progress: (activity: Activity, reply?: string) => void;
+    upload: (image: ReplyImage) => Promise<void>;
   },
   openServer = openAppServer,
+  openSession: (
+    ...args: Parameters<typeof projectChatSession>
+  ) => ReturnType<typeof projectChatSession> = projectChatSession,
 ) {
   const { directory, revision } = workspace;
   const checkpointPath = (sequence: number) =>
@@ -256,13 +266,15 @@ export async function runProjectChatCodex(
   let threadId: string | undefined;
   let itemId: string | undefined;
   let reply = "";
+  let streamedReply = "";
   let finalReply: string | undefined;
+  let hasImages = false;
+  const relay = async (image: ReplyImage) => {
+    await upload(image);
+    hasImages = true;
+  };
   const toolSignal = AbortSignal.any([signal, stop]);
-  await using session = projectChatSession(
-    workspace,
-    workspace.runner,
-    toolSignal,
-  );
+  await using session = openSession(workspace, workspace.runner, toolSignal);
   const app = openServer(
     directory,
     signal,
@@ -285,23 +297,28 @@ export async function runProjectChatCodex(
         }
         const isSession = sessionTools.some(({ name }) => name === params.tool);
         progress(isSession ? "Thinking" : "Reading repository");
-        const operation = isSession
-          ? session.call(params.tool, params.arguments)
-          : projectChatTool(
-              workspace,
-              params.tool,
-              params.arguments,
-              toolSignal,
-              workspace.publishDraft,
-            ).then((text) => ({ text, failed: false, imageUrl: undefined }));
+        const operation: Promise<Awaited<ReturnType<typeof session.call>>> =
+          isSession
+            ? session.call(params.tool, params.arguments)
+            : projectChatTool(
+                workspace,
+                params.tool,
+                params.arguments,
+                toolSignal,
+                workspace.publishDraft,
+              ).then((text) => ({ text }));
         const result = await operation.then(
-          ({ text, failed, imageUrl }) => ({
-            success: !failed,
-            contentItems: [
-              { type: "inputText", text },
-              ...(imageUrl ? [{ type: "inputImage", imageUrl }] : []),
-            ],
-          }),
+          async ({ text, failed, imageUrl, imageName }) => {
+            const image = imageUrl && dataReplyImage(imageUrl, imageName);
+            if (image) await relay(image);
+            return {
+              success: !failed,
+              contentItems: [
+                { type: "inputText", text },
+                ...(imageUrl ? [{ type: "inputImage", imageUrl }] : []),
+              ],
+            };
+          },
           (error: unknown) => ({
             success: false,
             contentItems: [
@@ -329,15 +346,23 @@ export async function runProjectChatCodex(
           reply = "";
         }
         reply = (reply + params.delta).slice(0, projectChatReplyLimit);
-        progress("Writing reply", reply);
+        // Inline image bytes belong in storage, including while streaming.
+        const data = reply.search(/data:image\//iu);
+        streamedReply = data < 0 ? reply : reply.slice(0, data);
+        progress("Writing reply", streamedReply);
       }
       if (
         method === "item/completed" &&
         item?.type === "agentMessage" &&
         typeof item.text === "string"
       ) {
+        const text = await relayReplyImages(
+          item.text,
+          session.readImage,
+          relay,
+        );
         if (item.phase !== "commentary")
-          finalReply = item.text.slice(0, projectChatReplyLimit);
+          finalReply = text.slice(0, projectChatReplyLimit);
       }
       if (method === "turn/completed" && params.turn)
         completion.resolve(params.turn);
@@ -463,12 +488,13 @@ export async function runProjectChatCodex(
       }
       return null;
     }
-    if (result.status !== "completed" || !(finalReply ?? reply).trim())
+    const answer = finalReply ?? streamedReply;
+    if (result.status !== "completed" || (!hasImages && !answer.trim()))
       throw new Error("Codex did not complete the repository reply.");
     const checkpoint = { threadId, turnId: result.id, toolVersion };
     await writeState(checkpointPath(turn.sequence), checkpoint);
     await writeState(headPath, checkpoint);
-    return finalReply ?? reply;
+    return answer;
   } finally {
     stop.removeEventListener("abort", interrupt);
     signal.removeEventListener("abort", interrupt);

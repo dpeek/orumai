@@ -1,7 +1,8 @@
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { imageUploadLimit } from "../../apps/web/src/image-upload.ts";
 import { withAgentSession, type AgentSession } from "./agent-session.ts";
 import {
   checkoutPreview,
@@ -9,6 +10,12 @@ import {
   updateChatPreview,
 } from "./preview-git.ts";
 import { legacyChatLogin } from "./preview-login.ts";
+import { bunExecutable } from "./processes.ts";
+import {
+  imageBase64Limit,
+  readSessionImageScript,
+  replyImage,
+} from "./project-chat-images.ts";
 import { tool } from "./project-chat-repository.ts";
 import { sandboxArgsFor, sandboxCommand } from "./sandbox.ts";
 import { captureCommand, commandEnv } from "./workflow.ts";
@@ -50,7 +57,12 @@ type Draft = {
   previewUrl?: string | undefined;
 };
 type Active = AgentSession & { repo: string };
-type Result = { text: string; imageUrl?: string; failed?: boolean };
+type Result = {
+  text: string;
+  imageUrl?: string;
+  imageName?: string;
+  failed?: boolean;
+};
 
 export async function chatBrowser(
   session: AgentSession,
@@ -89,7 +101,7 @@ export async function chatBrowser(
     code: number;
     stdout?: string;
     stderr?: string;
-    screenshot?: { contents: string };
+    screenshot?: { contents: string; path?: string };
   };
   return {
     text: result.screenshot
@@ -98,6 +110,9 @@ export async function chatBrowser(
     failed: result.code !== 0,
     ...(result.screenshot && {
       imageUrl: "data:image/png;base64," + result.screenshot.contents,
+      imageName: result.screenshot.path
+        ? basename(result.screenshot.path)
+        : "Screenshot.png",
     }),
   };
 }
@@ -228,6 +243,29 @@ export function projectChatSession(
   }
 
   return {
+    async readImage(path: string) {
+      const session = await current?.ready;
+      if (!session || session.signal.aborted) return null;
+      const result = await captureCommand(
+        [
+          ...sandbox(session.sandbox),
+          bunExecutable(),
+          "--no-env-file",
+          "-e",
+          readSessionImageScript,
+          "--",
+          path,
+          String(imageUploadLimit),
+        ],
+        session.repo,
+        AbortSignal.any([session.signal, AbortSignal.timeout(5_000)]),
+        commandEnv,
+        imageBase64Limit,
+      );
+      return result.exitCode === 0
+        ? replyImage(result.stdout, basename(path))
+        : null;
+    },
     async call(name: string, input: unknown): Promise<Result> {
       const session = await acquire();
       if (name === "browser") return chatBrowser(session, input);

@@ -13,6 +13,7 @@ import {
   type ProjectChatState,
   type ProjectChatStatus,
 } from "../project-chat-contract.ts";
+import { replyImageRequest } from "./project-chat-images.ts";
 import { listTaskProjects } from "./task-projects-store.ts";
 
 const pending = "'queued', 'active', 'stopping', 'interrupted'";
@@ -220,7 +221,10 @@ export const readProjectHistory = async (
       WHERE t.project_id = ?1 AND ${hasInput("t")}
       UNION ALL
       SELECT sequence + 1, ?5, 'Oru', NULL, NULL,
-        reply, replied_at, branch, commit_sha, NULL
+        reply, replied_at, branch, commit_sha,
+        (SELECT json_group_array(json_object('id', i.id, 'name', i.name) ORDER BY i.position)
+          FROM project_chat_images i WHERE i.project_id = t.project_id
+            AND i.request_id = '${replyImageRequest}' || t.lease_id AND i.position IS NOT NULL)
       FROM project_chat_turns t WHERE project_id = ?1 AND status = 'completed' AND ${hasInput("t")}
     ) SELECT * FROM messages
     WHERE EXISTS (${projectOwnership}) AND ${ascending ? "sequence > ?3" : "(?3 IS NULL OR sequence < ?3)"}
@@ -479,31 +483,63 @@ export const updateProjectChat = async (
     };
   }
   const completed = input.outcome === "completed" && !!input.revision;
-  const changed = await db
-    .prepare(
-      `UPDATE project_chat_turns SET
+  const images = JSON.stringify(completed ? [...new Set(input.imageIds)] : []);
+  const requestId = replyImageRequest + input.leaseId;
+  const [changed] = await db.batch([
+    db
+      .prepare(
+        `UPDATE project_chat_turns SET
       status = CASE WHEN status = 'stopping' OR ?7 = 'stopped' THEN 'stopped'
-        WHEN ?8 AND (NOT ${hasInput("project_chat_turns")} OR length(trim(?9)) > 0)
+        WHEN ?8 AND (NOT ${hasInput("project_chat_turns")} OR length(trim(?9)) > 0 OR json_array_length(?12) > 0)
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(?12) selected WHERE NOT EXISTS (
+              SELECT 1 FROM project_chat_images i JOIN file_objects f ON f.key = i.object_key
+              WHERE i.project_id = ?1 AND i.request_id = ?13 AND i.id = selected.value
+                AND f.account_id = ?2 AND f.state = 'staged' AND f.expires_at > ?6
+            )
+          )
           THEN 'completed' ELSE 'interrupted' END,
       reply = CASE WHEN status = 'active' AND ?8 THEN ?9 ELSE '' END,
       replied_at = CASE WHEN status = 'active' AND ?8 THEN ?6 ELSE NULL END,
       branch = COALESCE(branch, ?10), commit_sha = COALESCE(commit_sha, ?11),
       activity = NULL, lease_until = NULL
     WHERE ${check} AND status IN ('active', 'stopping') RETURNING status`,
-    )
-    .bind(
-      input.projectId,
-      account,
-      input.sequence,
-      input.leaseId,
-      tokenId,
-      now,
-      input.outcome,
-      Number(completed),
-      input.reply,
-      input.revision?.branch ?? null,
-      input.revision?.commit ?? null,
-    )
-    .first();
-  return { result: "closed", changed: !!changed };
+      )
+      .bind(
+        input.projectId,
+        account,
+        input.sequence,
+        input.leaseId,
+        tokenId,
+        now,
+        input.outcome,
+        Number(completed),
+        input.reply,
+        input.revision?.branch ?? null,
+        input.revision?.commit ?? null,
+        images,
+        requestId,
+      ),
+    db
+      .prepare(
+        `UPDATE project_chat_images SET position = selected.key
+      FROM json_each(?4) selected
+      WHERE project_id = ?1 AND request_id = ?3 AND project_chat_images.id = selected.value
+        AND changes() = 1 AND EXISTS (
+          SELECT 1 FROM project_chat_turns WHERE project_id = ?1 AND sequence = ?2
+            AND status = 'completed' AND '${replyImageRequest}' || lease_id = ?3
+        )`,
+      )
+      .bind(input.projectId, input.sequence, requestId, images),
+    db
+      .prepare(
+        `UPDATE file_objects SET state = 'live', expires_at = NULL
+      WHERE state = 'staged' AND key IN (
+        SELECT object_key FROM project_chat_images
+        WHERE project_id = ?1 AND request_id = ?2 AND position IS NOT NULL
+      )`,
+      )
+      .bind(input.projectId, requestId),
+  ]);
+  return { result: "closed", changed: !!changed!.results.length };
 };

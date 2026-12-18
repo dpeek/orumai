@@ -4,6 +4,9 @@ import { putImmutableFileObject } from "./account-object-writes.ts";
 
 type MediaType = typeof ImageMediaType.Type;
 const stagingLifetime = 60 * 60_000;
+// Composer drafts use UUIDs. A separate key for each runner lease keeps
+// incomplete attempts eligible for collection after a turn is retried.
+export const replyImageRequest = "reply:";
 
 export const stageProjectChatImage = async (
   db: D1Database,
@@ -14,12 +17,21 @@ export const stageProjectChatImage = async (
   imageId: string,
   name: string,
   { bytes, mediaType }: { bytes: ArrayBuffer; mediaType: MediaType },
+  lease?: { sequence: number; tokenId: string },
 ) => {
   // Give each reservation its own R2 key so a delayed collector cannot
   // delete a retry that reuses the same request and image IDs.
   const key = `project-chat/${account}/${projectId}/${crypto.randomUUID()}`;
   const expiresAt = Date.now() + stagingLifetime;
   const identity = "i.project_id = ?1 AND i.request_id = ?2 AND i.id = ?3";
+  const leaseParams = lease ? [lease.sequence, lease.tokenId, Date.now()] : [];
+  const allowed = (index: number) =>
+    lease
+      ? `AND EXISTS (SELECT 1 FROM project_chat_turns t WHERE t.project_id = ?1
+          AND t.sequence = ?${index} AND '${replyImageRequest}' || t.lease_id = ?2
+          AND t.lease_token_id = ?${index + 1}
+          AND t.lease_until > ?${index + 2} AND t.status = 'active')`
+      : "";
   const [, , , selected] = await db.batch<{
     key: string;
     state: string;
@@ -32,12 +44,21 @@ export const stageProjectChatImage = async (
         `INSERT INTO file_objects (key, account_id, item_id, kind, state, expires_at)
         SELECT ?4, ?5, ?1, 'project-chat-image', 'pending', ?6
         WHERE EXISTS (SELECT 1 FROM task_projects WHERE id = ?1 AND account_id = ?5)
+          ${allowed(7)}
           AND NOT EXISTS (
             SELECT 1 FROM project_chat_images i JOIN file_objects f ON f.key = i.object_key
             WHERE ${identity} AND f.state <> 'removed'
           )`,
       )
-      .bind(projectId, requestId, imageId, key, account, expiresAt),
+      .bind(
+        projectId,
+        requestId,
+        imageId,
+        key,
+        account,
+        expiresAt,
+        ...leaseParams,
+      ),
     db
       .prepare(
         `INSERT INTO project_chat_images (project_id, request_id, id, object_key, name, media_type, size)
@@ -60,7 +81,7 @@ export const stageProjectChatImage = async (
         `UPDATE file_objects SET expires_at = ?4
         WHERE key = (SELECT i.object_key FROM project_chat_images i WHERE ${identity}
           AND i.name = ?5 AND i.media_type = ?6 AND i.size = ?7)
-          AND state IN ('pending', 'staged')`,
+          AND state IN ('pending', 'staged') ${allowed(8)}`,
       )
       .bind(
         projectId,
@@ -70,14 +91,15 @@ export const stageProjectChatImage = async (
         name,
         mediaType,
         bytes.byteLength,
+        ...leaseParams,
       ),
     db
       .prepare(
         `SELECT f.key, f.state, i.name, i.media_type AS mediaType, i.size
         FROM project_chat_images i JOIN file_objects f ON f.key = i.object_key
-        WHERE ${identity} AND f.account_id = ?4`,
+        WHERE ${identity} AND f.account_id = ?4 ${allowed(5)}`,
       )
-      .bind(projectId, requestId, imageId, account),
+      .bind(projectId, requestId, imageId, account, ...leaseParams),
   ]);
   const image = selected!.results[0];
   if (!image) return "missing";
@@ -120,9 +142,11 @@ export const readProjectChatImage = async (
     `SELECT f.key, i.media_type AS mediaType
     FROM project_chat_turns t
     JOIN task_projects p ON p.id = t.project_id
-    JOIN project_chat_images i ON i.project_id = t.project_id AND i.request_id = t.request_id
+    JOIN project_chat_images i ON i.project_id = t.project_id
     JOIN file_objects f ON f.key = i.object_key
-    WHERE t.project_id = ?1 AND p.account_id = ?2 AND t.sequence = ?3 AND i.id = ?4
+    WHERE t.project_id = ?1 AND p.account_id = ?2 AND i.id = ?4
+      AND ((t.sequence = ?3 AND i.request_id = t.request_id)
+        ${lease ? "" : `OR (t.sequence = ?3 - 1 AND t.status = 'completed' AND i.request_id = '${replyImageRequest}' || t.lease_id)`})
       AND i.position IS NOT NULL AND f.state = 'live'
       ${lease ? "AND t.status = 'active' AND t.lease_id = ?5 AND t.lease_token_id = ?6 AND t.lease_until > ?7" : ""}`,
   );

@@ -20,6 +20,13 @@ export const projectChatImageApi = (
   `/api/chat/projects/${projectId}/messages/${sequence}/images/${imageId}` as const;
 export const projectChatRunnerImageApi = (projectId: string, imageId: string) =>
   `/api/chat/runner/projects/${projectId}/images/${imageId}` as const;
+export const projectChatRunnerUploadApi = (
+  projectId: string,
+  sequence: number | string,
+  leaseId: string,
+  imageId: string,
+) =>
+  `/api/chat/runner/projects/${projectId}/turns/${sequence}/${leaseId}/images/${imageId}` as const;
 export const projectChatClaimApi = "/api/chat/runner/claim";
 export const projectChatEventsApi = "/api/chat/runner/events";
 export const projectChatQueued = "project-chat-queued";
@@ -97,6 +104,7 @@ export const ProjectChatBatch = Schema.Struct({
   leaseId: ItemId,
   sequence: Schema.Int,
   reply: Schema.String.check(Schema.isMaxLength(projectChatReplyLimit)),
+  imageIds: Schema.optionalKey(Schema.Array(ItemId)),
   activity: ProjectChatActivity,
   revision: Schema.NullOr(ProjectChatRevision),
   outcome: Schema.Literals(["running", "completed", "interrupted", "stopped"]),
