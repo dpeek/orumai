@@ -4782,7 +4782,12 @@ const update = (
             result.model !== model &&
             (message.status === 404 || message.status === 409)))
       )
-        refreshItems(model.account.id);
+        refreshItems(
+          model.account.id,
+          message._tag === "ContactMutationFailed"
+            ? undefined
+            : (scoped?.source ?? Soup.initialSource(model.soup)),
+        );
       if (
         scoped &&
         model.workspaceItem &&

@@ -164,7 +164,7 @@ it("validates a name and saves the captured search definition with account and C
     name: "Launch",
     definition,
   });
-  expect(refreshItems).toHaveBeenCalledWith("pilot");
+  expect(refreshItems).toHaveBeenCalledWith("pilot", undefined);
   expect(done.outMessage).toEqual({
     _tag: "Saved",
     view: saved,
@@ -257,7 +257,7 @@ it("requires confirmation to delete, rejects offline writes, and ignores stale r
   expect(done.outMessage).toBeUndefined();
   const closed = update(done.model, Message.ClosedDeleteDialog());
   expect(closed.outMessage).toEqual({ _tag: "Deleted", view });
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
 });
 
 it("expires the matching session when the server rejects the account", async () => {

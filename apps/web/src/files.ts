@@ -507,7 +507,7 @@ const Request = Command.define("RequestFiles", {
         });
         checkReplicaAccess(response, session.accountId, requestSession.source);
         if (init?.method && !signal.aborted && !denied(response))
-          refreshItems(session.accountId);
+          refreshItems(session.accountId, destination ?? requestSession.source);
         return response;
       };
       const expired = Message.SessionExpired({ request });

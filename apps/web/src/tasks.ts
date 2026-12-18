@@ -735,7 +735,13 @@ const Request = Command.define("RequestTasks", {
       // Check the shared feed after conflicts and interrupted responses too.
       Effect.ensuring(
         Effect.sync(() => {
-          if (epoch === readSessionChange()) refreshItems(accountId);
+          if (epoch === readSessionChange())
+            refreshItems(
+              accountId,
+              operation._tag === "Create"
+                ? (operation.destination ?? source)
+                : source,
+            );
         }),
       ),
       Effect.catch(() =>

@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import {
   chatChannelChanged,
   chatHistoryInvalidated,
@@ -6,6 +7,7 @@ import {
 import type { filesChanged } from "./files-contract.ts";
 import type { inboxChanged } from "./inbox-contract.ts";
 import { tagsChanged } from "./items-contract.ts";
+import { ItemSource } from "./item-sync-contract.ts";
 import {
   type itemRelationsChanged,
   type privateMailRelationsChanged,
@@ -19,15 +21,17 @@ import { tasksChanged } from "./tasks-contract.ts";
 
 export const workspaceEventsPath = "/api/workspace/events";
 export const taskRunnerEventsPath = `${workspaceEventsPath}/tasks`;
+export const scopedItemChangesParameter = "scopedItemChanges";
 
 export const mailboxAccessChanged = "mailbox-access-changed";
 export const linksChanged = "links.changed";
 export const itemSourcesChanged = "items.sources-changed";
-export type ScopedItemsChanged = {
-  type: "items.workspace-changed";
-  workspaceId: string;
-  accessRevision: string;
-};
+export const ScopedItemsChanged = Schema.Struct({
+  type: Schema.Literal("items.workspace-changed"),
+  workspaceId: ItemSource.fields.workspaceId,
+  accessRevision: ItemSource.fields.accessRevision,
+});
+export type ScopedItemsChanged = typeof ScopedItemsChanged.Type;
 export type ItemAccessChanged = {
   type: "items.access-changed";
   workspaceId: string;

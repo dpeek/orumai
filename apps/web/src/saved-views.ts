@@ -186,7 +186,7 @@ const Write = Command.define("WriteSavedView", {
         return Message.Failed({ request, error: "conflict" });
       }
       if (!response.ok) return Message.Failed({ request, error: "failed" });
-      refreshItems(accountId);
+      refreshItems(accountId, source);
       if (input._tag === "Delete") {
         if (response.status !== 204)
           return Message.Failed({ request, error: "failed" });

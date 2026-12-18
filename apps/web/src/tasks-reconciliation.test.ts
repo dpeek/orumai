@@ -321,11 +321,16 @@ it("keeps a task view write and newer local edits through sync and refreshes the
   expect(syncViews(replayed, saved).model.sort).toBe("updated");
 });
 
-it("refreshes the shared feed after editing and preserves text typed during the write", async () => {
+it("refreshes the edited workspace feed and preserves text typed during the write", async () => {
   vi.mocked(refreshItems).mockClear();
+  const source = {
+    workspaceId: crypto.randomUUID(),
+    accessRevision: "a".repeat(32),
+    initial: false,
+  };
   const input = { id: task.id, field: "description" as const };
   const draft = update(
-    open(),
+    { ...open(), source },
     Message.EditedText({ ...input, value: "First" }),
   ).model;
   const saving = update(draft, Message.BlurredText(input));
@@ -348,7 +353,7 @@ it("refreshes the shared feed after editing and preserves text typed during the 
   );
   const response = await Effect.runPromise(saving.commands![0]!.effect);
   expect(response._tag).toBe("TaskSaved");
-  expect(refreshItems).toHaveBeenCalledExactlyOnceWith("owner");
+  expect(refreshItems).toHaveBeenCalledExactlyOnceWith("owner", source);
   const acknowledged = update(next, response).model;
   const stale = receive(acknowledged, 2, [task]);
   expect(Tasks.selectedTask(stale)).toEqual(saved);

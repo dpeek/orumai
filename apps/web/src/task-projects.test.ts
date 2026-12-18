@@ -137,7 +137,7 @@ it("keeps a confirmed edit until its cursor arrives and ignores a save response 
       ),
   );
   const receipt = await Effect.runPromise(saving.commands![0]!.effect);
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
   const saved = update(saving.model, receipt, "owner").model;
   expect(sync(saved, 7, "Stale").projects?.[0]?.name).toBe("Local");
   expect(sync(saved, 9, "Latest").projects?.[0]?.name).toBe("Latest");

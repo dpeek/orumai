@@ -223,7 +223,7 @@ const Save = Command.define("SaveTaskDependency", {
         return Message.SessionExpired({ request });
       if (source && response.status === 404)
         recheckItemAccess(accountId, source.workspaceId);
-      refreshItems(accountId);
+      else refreshItems(accountId, source);
       const error =
         response.status === 204
           ? null

@@ -181,7 +181,7 @@ const Save = Command.define("StoreLink", {
     saveLink(accountId, url, destination, requestId).pipe(
       Effect.map((result) => {
         if (result === null) return Message.SessionExpired({ request });
-        refreshItems(accountId);
+        refreshItems(accountId, destination);
         return Message.Saved({ request, ...result });
       }),
       Effect.catch(({ cause }) =>

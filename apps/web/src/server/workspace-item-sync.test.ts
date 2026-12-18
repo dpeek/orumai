@@ -45,6 +45,7 @@ import {
 } from "../search-contract.ts";
 import {
   itemSourcesChanged,
+  scopedItemChangesParameter,
   workspaceEventsPath,
   type WorkspaceChange,
 } from "../workspace-change-contract.ts";
@@ -148,8 +149,11 @@ it("revokes workspace notifications, downloads and sync without ending other acc
   const member = accountId(pilotEmail);
   const outsider = accountId(outsiderEmail);
   const outsiderCookie = cookies(await signIn(pilotPassword, outsiderEmail));
-  const connect = async (cookie: string) => {
-    const response = await request(workspaceEventsPath, {
+  const connect = async (cookie: string, scoped = false) => {
+    const path = scoped
+      ? `${workspaceEventsPath}?${scopedItemChangesParameter}=1`
+      : workspaceEventsPath;
+    const response = await request(path, {
       headers: { cookie, origin, upgrade: "websocket" },
     });
     expect(response.status).toBe(204);
@@ -157,7 +161,9 @@ it("revokes workspace notifications, downloads and sync without ending other acc
   };
   const ownerSocket = await connect(owner);
   const memberSocket = await connect(cookie);
-  const outsiderSocket = await connect(outsiderCookie);
+  const scopedOwner = await connect(owner, true);
+  const scopedMember = await connect(cookie, true);
+  const outsiderSocket = await connect(outsiderCookie, true);
   const session = { cookie, [itemsAccountHeader]: member };
   const list = async () => {
     const response = await request(itemSourcesApi, { headers: session });
@@ -335,7 +341,14 @@ it("revokes workspace notifications, downloads and sync without ending other acc
   await awaitDeliveries();
   expect(ownerSocket.send).toHaveBeenCalledExactlyOnceWith(itemSourcesChanged);
   expect(memberSocket.send).toHaveBeenCalledExactlyOnceWith(itemSourcesChanged);
+  expect(scopedOwner.send).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify({ ...change, accessRevision: ownerSource.accessRevision }),
+  );
+  expect(scopedMember.send).toHaveBeenCalledExactlyOnceWith(
+    JSON.stringify(change),
+  );
   expect(outsiderSocket.send).not.toHaveBeenCalled();
+  for (const socket of [memberSocket, scopedMember]) socket.send.mockClear();
   delayRead = true;
   const interruptedDownload = download(cookie, shared);
   await reading.promise;
@@ -361,12 +374,19 @@ it("revokes workspace notifications, downloads and sync without ending other acc
       .get(),
   ).toBeNull();
   await awaitDeliveries();
-  expect(memberSocket.send).toHaveBeenLastCalledWith(
-    JSON.stringify({ type: "items.access-changed", workspaceId }),
-  );
-  memberSocket.send.mockClear();
+  const lostAccess = JSON.stringify({
+    type: "items.access-changed",
+    workspaceId,
+  });
+  expect(memberSocket.send.mock.calls).toEqual([
+    [itemSourcesChanged],
+    [lostAccess],
+  ]);
+  expect(scopedMember.send).toHaveBeenCalledExactlyOnceWith(lostAccess);
+  for (const socket of [memberSocket, scopedMember]) socket.send.mockClear();
   await publishWorkspaceChange(env.DB, sockets, change, member);
   expect(memberSocket.send).not.toHaveBeenCalled();
+  expect(scopedMember.send).not.toHaveBeenCalled();
   expect(memberSocket.close).not.toHaveBeenCalled();
   await connect(cookie);
   expect((await download(cookie)).status).toBe(404);

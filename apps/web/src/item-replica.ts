@@ -7,10 +7,12 @@ import {
   isCatalogFormat,
   isWorkspaceItemsFormat,
   itemChangesApi,
+  itemCursor,
   itemFormatOffer,
   type ItemIndex,
   ItemPage,
   type ItemPair,
+  type ItemSourceRef,
   itemsAccountHeader,
   itemsAcceptFormatHeader,
   itemsFormat,
@@ -235,8 +237,14 @@ const readChanges = async (
 };
 
 const refreshes = new EventTarget();
-export const refreshItems = (accountId: string): void => {
-  refreshes.dispatchEvent(new Event(accountId));
+export const refreshItems = (
+  accountId: string,
+  source?: { workspaceId: string; accessRevision?: string },
+): void => {
+  const detail: ItemSourceRef | undefined = source?.accessRevision
+    ? { workspaceId: source.workspaceId, accessRevision: source.accessRevision }
+    : undefined;
+  refreshes.dispatchEvent(new CustomEvent(accountId, { detail }));
 };
 
 const accessChecks = new EventTarget();
@@ -266,27 +274,35 @@ export const onItemAccessCheck = (
 };
 
 export const itemChecks = (accountId: string) =>
-  Stream.callback<void>(
+  Stream.callback<readonly ItemSourceRef[] | undefined>(
     (queue) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           // A write response and its WebSocket notification often arrive
           // together. Group them without postponing checks on a busy account.
           let pending: ReturnType<typeof setTimeout> | undefined;
-          const check = () => {
+          let sources: Map<string, ItemSourceRef> | undefined = new Map();
+          const schedule = (source?: ItemSourceRef) => {
+            if (source) sources?.set(itemCursor(source, 0), source);
+            else sources = undefined;
             pending ??= setTimeout(() => {
               pending = undefined;
-              Queue.offerUnsafe(queue, undefined);
+              const batch = sources && [...sources.values()];
+              sources = new Map();
+              Queue.offerUnsafe(queue, batch);
             }, 32);
           };
-          refreshes.addEventListener(accountId, check);
+          const refresh = (event: Event) =>
+            schedule((event as CustomEvent<ItemSourceRef | undefined>).detail);
+          const check = () => schedule();
+          refreshes.addEventListener(accountId, refresh);
           const timer = window.setInterval(() => {
             if (document.visibilityState === "visible") check();
           }, 30_000);
           window.addEventListener?.("online", check);
           check();
           return () => {
-            refreshes.removeEventListener(accountId, check);
+            refreshes.removeEventListener(accountId, refresh);
             window.removeEventListener?.("online", check);
             clearTimeout(pending);
             window.clearInterval(timer);

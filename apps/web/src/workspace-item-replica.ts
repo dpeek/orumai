@@ -25,6 +25,7 @@ import {
   type ItemIndex,
   type ItemSourceInventory,
   type ItemSource,
+  type ItemSourceRef,
   type WorkspaceItemSync,
 } from "./item-sync-contract.ts";
 import { invalidateReplicaScope } from "./browser-replica-caches.ts";
@@ -91,6 +92,7 @@ type Feed = {
   source: ItemSource | null;
   snapshot: ItemIndex | null;
   replay?: { pages: ReturnType<typeof replayItems>; after: number };
+  refreshAfterReplay?: boolean;
   controller: AbortController;
   blocked?: boolean;
   rewind?: boolean;
@@ -191,6 +193,7 @@ const syncWorkspaces = (
     feed.checking = true;
     feed.request?.abort();
     feed.replay = undefined;
+    feed.refreshAfterReplay = false;
     publish(feed, "checking-access");
   };
   const expire = () => {
@@ -213,6 +216,10 @@ const syncWorkspaces = (
       running.add(feed);
       void read(feed).finally(() => {
         running.delete(feed);
+        if (!feed.replay && feed.refreshAfterReplay) {
+          feed.refreshAfterReplay = false;
+          pending.add(feed);
+        }
         pump();
       });
     }
@@ -493,7 +500,28 @@ const syncWorkspaces = (
     );
     signal.addEventListener("abort", stopWatchingInitial, { once: true });
   }
-  return discover;
+  return (sources: readonly ItemSourceRef[] | undefined) => {
+    if (!live()) return;
+    if (!sources || mode !== "scoped") return discover();
+    for (const source of sources) {
+      const feed = feeds.get(source.workspaceId);
+      if (
+        !feed?.source ||
+        !sameItemSource(feed.source, source) ||
+        feed.checking ||
+        scopeRevoked(replicaScope(accountId, feed.source))
+      )
+        return discover();
+    }
+    for (const { workspaceId } of sources) {
+      const feed = feeds.get(workspaceId)!;
+      // A continuation page shares the pending slot with a notification.
+      // Remember the notification until the replay has fully finished.
+      if (feed.replay || running.has(feed)) feed.refreshAfterReplay = true;
+      pending.add(feed);
+    }
+    pump();
+  };
 };
 
 export const workspaceItemReplica = (
@@ -524,7 +552,9 @@ export const workspaceItemReplica = (
         current,
         emit,
       );
-      yield* Stream.runForEach(itemChecks(accountId), () => Effect.sync(check));
+      yield* Stream.runForEach(itemChecks(accountId), (sources) =>
+        Effect.sync(() => check(sources)),
+      );
     }),
   ).pipe(
     Stream.changesWith((previous, next) => previous === next),

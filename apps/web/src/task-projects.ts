@@ -234,7 +234,7 @@ const Save = Command.define("SaveTaskProject", {
         return Message.SessionExpired({ request });
       if (!response.ok) throw new Error("Project save failed");
       checkAccess({ epoch, accountId, source });
-      refreshItems(accountId);
+      refreshItems(accountId, source);
       return Message.Saved({
         request,
         itemVersion: itemVersionOf(response),

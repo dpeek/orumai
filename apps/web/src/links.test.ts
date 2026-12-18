@@ -91,7 +91,7 @@ it("refreshes the correct account's item index only on confirmed writes", async 
     .mockResolvedValueOnce(new Response(null, { status: 500 }));
   vi.stubGlobal("fetch", fetch);
   expect((await Effect.runPromise(save.effect))._tag).toBe("Saved");
-  expect(refreshItems).toHaveBeenCalledExactlyOnceWith("reader");
+  expect(refreshItems).toHaveBeenCalledExactlyOnceWith("reader", undefined);
   expect((await Effect.runPromise(remove.effect))._tag).toBe("Deleted");
   expect(refreshItems).toHaveBeenNthCalledWith(2, "reader");
   expect((await Effect.runPromise(save.effect))._tag).toBe("SessionExpired");

@@ -103,15 +103,13 @@ export const ItemSource = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
 });
 export type ItemSource = typeof ItemSource.Type;
+export type ItemSourceRef = Pick<ItemSource, "workspaceId" | "accessRevision">;
 export const ItemSources = Schema.Array(ItemSource);
 export const ItemSourceInventory = Schema.Struct({ sources: ItemSources });
 export type ItemSourceInventory = typeof ItemSourceInventory.Type;
 
 export const itemCursor = (
-  {
-    workspaceId,
-    accessRevision,
-  }: Pick<ItemSource, "workspaceId" | "accessRevision">,
+  { workspaceId, accessRevision }: ItemSourceRef,
   version: number,
 ) => `${workspaceId}.${accessRevision}.${version}`;
 
@@ -311,8 +309,8 @@ export const withoutContactDetails = (items: ItemIndex["items"]) =>
   });
 
 export const sameItemSource = (
-  first: ItemSource | undefined,
-  second: ItemSource,
+  first: ItemSourceRef | undefined,
+  second: ItemSourceRef,
 ) =>
   first?.workspaceId === second.workspaceId &&
   first.accessRevision === second.accessRevision;

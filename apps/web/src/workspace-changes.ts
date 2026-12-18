@@ -37,6 +37,8 @@ import {
   linksChanged,
   itemSourcesChanged,
   mailboxAccessChanged,
+  scopedItemChangesParameter,
+  ScopedItemsChanged,
   workspaceEventsPath,
   type WorkspaceChange,
 } from "./workspace-change-contract.ts";
@@ -65,6 +67,9 @@ const decodeAccessChange = Schema.decodeUnknownOption(
       workspaceId: WorkspaceId,
     }),
   ),
+);
+const decodeScopedItemsChanged = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ScopedItemsChanged),
 );
 
 const coalescedCheck = (signal: AbortSignal, check: () => Promise<void>) => {
@@ -213,6 +218,8 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 : workspaceEventsPath,
               window.location.href,
             );
+            if (watchWorkspace)
+              url.searchParams.set(scopedItemChangesParameter, "1");
             url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
             let socket: WebSocket;
             let retry: number | undefined;
@@ -233,6 +240,7 @@ export const changes = (accountId: string, isOwner: boolean) =>
                 }
               };
               socket.onmessage = ({ data }) => {
+                if (stopped) return;
                 if (
                   data === mailboxAccessChanged ||
                   (!isOwner && data === inboxChanged)
@@ -255,6 +263,11 @@ export const changes = (accountId: string, isOwner: boolean) =>
                       accessChange.value.workspaceId,
                     );
                     changed(itemSourcesChanged);
+                    return;
+                  }
+                  const scopedChange = decodeScopedItemsChanged(data);
+                  if (scopedChange._tag === "Some") {
+                    refreshItems(accountId, scopedChange.value);
                     return;
                   }
                   const leaseChange = decodeLeaseChange(data);

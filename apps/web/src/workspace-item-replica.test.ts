@@ -29,6 +29,11 @@ import {
 } from "./item-sync-contract.ts";
 import { requestResult } from "./replica-cache.ts";
 import { replicaScope } from "./replica-scope.ts";
+import {
+  itemSourcesChanged,
+  scopedItemChangesParameter,
+} from "./workspace-change-contract.ts";
+import { changes } from "./workspace-changes.ts";
 import * as Soup from "./soup.ts";
 import * as Tasks from "./tasks.ts";
 import * as Editor from "./workspace-editor.ts";
@@ -59,6 +64,191 @@ const source = (): ItemSource => ({
   workspaceId: crypto.randomUUID(),
   accessRevision: "a".repeat(32),
   initial: false,
+});
+
+it("requests only the notified workspace and catches up after replay and reconnect", async () => {
+  const a = source();
+  const b = { ...source(), initial: true };
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen!: () => void;
+    onclose!: (event: { code: number }) => void;
+    onmessage!: (event: { data: string }) => void;
+    constructor(readonly url: URL) {
+      sockets.push(this);
+    }
+    close() {}
+    deliver(data: string) {
+      this.onmessage({ data });
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      location: new URL("https://fixture.invalid/app/tasks"),
+      setInterval: vi.fn(),
+      clearInterval: vi.fn(),
+      setTimeout,
+      clearTimeout,
+    }),
+  );
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const id = crypto.randomUUID();
+  const item = (title: string): IndexedItem => ({
+    id,
+    kind: "link",
+    title,
+    updatedAt: 1,
+    tagIds: [],
+  });
+  const calls: string[] = [];
+  const replay = Promise.withResolvers<void>();
+  let aVersion = 1;
+  let bVersion = 1;
+  let continuation = false;
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path === itemSourcesApi) {
+      calls.push("inventory");
+      return Response.json([b, a], {
+        headers: { [itemsFormatHeader]: workspaceItemsFormat },
+      });
+    }
+    const after = new URL(path, "https://fixture.invalid").searchParams.get(
+      "after",
+    );
+    if (!after) return new Response(null, { status: 503 });
+    const cursor = parseItemCursor(after)!;
+    const isA = cursor.workspaceId === a.workspaceId;
+    calls.push(`${isA ? "A" : "B"}:${cursor.version}`);
+    const paginated = isA && cursor.version === 2 && aVersion === 3;
+    let version = isA ? aVersion : bVersion;
+    if (paginated) {
+      await replay.promise;
+      continuation = true;
+    } else if (isA && continuation) {
+      continuation = false;
+      version = cursor.version;
+    }
+    const page: ItemPage = {
+      version,
+      more: paginated,
+      changes:
+        version === cursor.version
+          ? []
+          : [
+              {
+                kind: "item",
+                id,
+                value:
+                  isA && version === 4
+                    ? null
+                    : item(`${isA ? "A" : "B"} ${version}`),
+              },
+            ],
+      projectsComplete: true,
+      linksComplete: true,
+      filesVersion: version,
+      tasksVersion: version,
+    };
+    return Response.json(page, {
+      headers: {
+        [itemsFormatHeader]: workspaceItemsFormat,
+        [itemsVersionHeader]: String(version),
+        [itemsCursorHeader]: itemCursor(cursor, version),
+        [workspaceIdHeader]: cursor.workspaceId,
+      },
+    });
+  });
+  const controller = new AbortController();
+  const latest = new Map<string, WorkspaceItemSync>();
+  const ready = (source: ItemSource, version: number, items?: IndexedItem[]) =>
+    vi.waitFor(() =>
+      expect(latest.get(source.workspaceId)).toMatchObject({
+        status: "ready",
+        progress: version,
+        ...(items && { snapshot: { items } }),
+      }),
+    );
+  const stream = Effect.runPromise(
+    Effect.all(
+      [
+        Stream.runDrain(changes("owner", false)),
+        Stream.runForEach(workspaceItemReplica("owner"), (update) =>
+          Effect.sync(() => {
+            if (typeof update !== "string" && "status" in update)
+              latest.set(update.source.workspaceId, update);
+          }),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    ),
+    { signal: controller.signal },
+  ).catch((error) => {
+    if (!controller.signal.aborted) throw error;
+  });
+  const event = JSON.stringify({ type: "items.workspace-changed", ...a });
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    expect(socket.url.searchParams.get(scopedItemChangesParameter)).toBe("1");
+    socket.onopen();
+    await Promise.all([ready(a, 1), ready(b, 1)]);
+    calls.length = 0;
+
+    aVersion = 2;
+    refreshItems("owner", a); // The writer's response and a burst of socket events.
+    for (let i = 0; i < 10; i++) socket.deliver(event);
+    await ready(a, 2, [item("A 2")]);
+    expect(calls).toEqual(["A:1"]);
+    calls.length = 0;
+
+    aVersion = 3;
+    socket.deliver(event);
+    await vi.waitFor(() => expect(calls).toEqual(["A:2"]));
+    aVersion = 4;
+    for (let i = 0; i < 10; i++) socket.deliver(event);
+    // Let the coalescing window elapse while the first page is still in flight.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    replay.resolve();
+    await ready(a, 4, []);
+    expect(calls).toEqual(["A:2", "A:3", "A:3"]);
+    calls.length = 0;
+
+    // An older Worker sends an inventory wakeup even on an opted-in connection.
+    bVersion = 2;
+    socket.deliver(itemSourcesChanged);
+    await ready(b, 2);
+    expect(calls).toEqual(["inventory", "B:1", "A:4"]);
+    calls.length = 0;
+
+    socket.onclose({ code: 1006 });
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 2_000 });
+    calls.length = 0;
+    bVersion = 3;
+    sockets[1]!.onopen();
+    await ready(b, 3);
+    expect(calls).toEqual(["inventory", "B:2", "A:4"]);
+
+    // An unrecognized grant revision is only a prompt to rediscover.
+    calls.length = 0;
+    aVersion = 5;
+    sockets[1]!.deliver(
+      JSON.stringify({
+        type: "items.workspace-changed",
+        ...a,
+        accessRevision: "b".repeat(32),
+      }),
+    );
+    await ready(a, 5, [item("A 5")]);
+    expect(calls).toEqual(["inventory", "B:3", "A:4"]);
+  } finally {
+    replay.resolve();
+    controller.abort();
+    await stream;
+    vi.unstubAllGlobals();
+  }
 });
 
 it("keeps a stalled replay independent and fences a replaced grant", async () => {
@@ -283,7 +473,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       },
     };
     phase = "advance";
-    refreshItems("owner");
+    refreshItems("owner", slow);
     await vi.waitFor(() => expect(Soup.snapshot(soup, slow)?.version).toBe(10));
     const reconciled = Editor.receive(
       pending,
@@ -293,7 +483,7 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
     expect(titles()).toEqual(["Healthy edit", "New feed revision"]);
 
     phase = "stale";
-    refreshItems("owner");
+    refreshItems("owner", slow);
     await vi.waitFor(() =>
       expect(calls).toContainEqual({ id: slow.workspaceId, version: 10 }),
     );
@@ -344,6 +534,11 @@ it("keeps a stalled replay independent and fences a replaced grant", async () =>
       }),
     );
     late.resolve(response(slow, 11, "Late response from removed grant"));
+    const beforeStaleWake = discoveries;
+    refreshItems("owner", slow);
+    await vi.waitFor(() =>
+      expect(discoveries).toBeGreaterThan(beforeStaleWake),
+    );
     expect(titles(reconciled)).toEqual(["Healthy edit", "Rejoined"]);
     expect(Soup.snapshot(soup, slow)).toBeNull();
     expect(Soup.snapshot(soup, rotated)).toBeNull();

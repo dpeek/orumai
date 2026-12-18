@@ -26,6 +26,7 @@ export const workspaceSessionHeaders = {
   id: "x-oneapp-inbox-session-id",
   revision: "x-oneapp-inbox-security-revision",
   mailbox: "x-oneapp-inbox-mailbox",
+  scopedItemChanges: "x-orumai-scoped-item-changes",
 };
 export const runnerSocketTokenHeader = "x-oneapp-runner-token-id";
 
@@ -34,6 +35,7 @@ type BrowserSocketSession = {
   sessionId: string;
   securityRevision: string;
   mailboxId: string | null;
+  scopedItemChanges?: boolean;
 };
 type RunnerSocketSession = { runnerTokenId: string };
 export type SocketSession = BrowserSocketSession | RunnerSocketSession;
@@ -48,7 +50,14 @@ export const socketSession = (headers: {
   const securityRevision = headers.get(workspaceSessionHeaders.revision);
   const mailboxId = headers.get(workspaceSessionHeaders.mailbox);
   return accountId && sessionId && securityRevision
-    ? { accountId, sessionId, securityRevision, mailboxId }
+    ? {
+        accountId,
+        sessionId,
+        securityRevision,
+        mailboxId,
+        scopedItemChanges:
+          headers.get(workspaceSessionHeaders.scopedItemChanges) === "1",
+      }
     : null;
 };
 
@@ -203,15 +212,13 @@ export const publishWorkspaceChange = async (
         : !!session.accountId && browser.has(index));
     try {
       if (active) {
-        // Older tabs use this wakeup to rediscover their grants.
-        if (scoped && change.type === "items.access-changed")
+        // Attachments from before negotiation also need the inventory wakeup.
+        if (scoped && "accountId" in session && !session.scopedItemChanges) {
           socket.send(itemSourcesChanged);
+          if (change.type === "items.workspace-changed") continue;
+        }
         socket.send(
-          scoped && change.type === "items.workspace-changed"
-            ? itemSourcesChanged
-            : typeof change === "string"
-              ? change
-              : JSON.stringify(change),
+          typeof change === "string" ? change : JSON.stringify(change),
         );
       } else if (
         !sourceMailbox ||

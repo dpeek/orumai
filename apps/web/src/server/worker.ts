@@ -70,6 +70,7 @@ import { mailSettingsRoutes } from "./mail-settings.ts";
 import { webMailSenders, webSenderCapabilities } from "./mail-web-senders.ts";
 import {
   mailboxAccessChanged,
+  scopedItemChangesParameter,
   taskRunnerEventsPath,
   workspaceEventsPath,
   type NotifyItemChange,
@@ -669,6 +670,9 @@ export default {
             [workspaceSessionHeaders.account]: session.subjectId,
             [workspaceSessionHeaders.id]: session.sessionId,
             [workspaceSessionHeaders.revision]: session.securityRevision,
+            ...(url.searchParams.get(scopedItemChangesParameter) === "1"
+              ? { [workspaceSessionHeaders.scopedItemChanges]: "1" }
+              : {}),
           },
         });
       } catch {

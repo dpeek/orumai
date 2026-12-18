@@ -127,7 +127,7 @@ it("writes prerequisites in the correct direction and keeps the picker open afte
     expect.objectContaining({ method: "DELETE" }),
   );
   expect(refreshItems).toHaveBeenCalledTimes(2);
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
 
   const focus = vi.fn();
   const getElementById = vi.fn(() => ({ focus }));
@@ -171,7 +171,7 @@ it("keeps the picker open after a concurrent cycle, lets the user change the que
   expect(failed.model.dialog.isOpen).toBe(true);
   expect(failed.model.error).toMatch(/cycle/);
   expect(failed.model.query).toBe("mockups");
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
   const retry = update(failed.model, change(failed.model, "other")).model;
   expect(retry.error).toBeNull();
   expect(update(retry, pick(retry, task("Other"))).model.write).not.toBeNull();
@@ -192,7 +192,7 @@ it("recovers from an unlink failure and refreshes when the other task disappeare
   const missing = await complete(update(offline.model, remove));
   expect(missing.model.error).toMatch(/no longer available/);
   expect(missing.model.write).toBeNull();
-  expect(refreshItems).toHaveBeenCalledWith("owner");
+  expect(refreshItems).toHaveBeenCalledWith("owner", undefined);
 });
 
 it.each([401, 403])(

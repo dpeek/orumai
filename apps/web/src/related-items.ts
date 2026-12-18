@@ -318,7 +318,7 @@ const Save = Command.define("SaveItemRelation", {
       if (!endpoints) {
         if (source && response.status === 404)
           recheckItemAccess(accountId, source.workspaceId);
-        refreshItems(accountId);
+        else refreshItems(accountId, source);
       }
       if (
         response.ok &&
