@@ -1,8 +1,8 @@
-import { button, item, itemGroup } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Mount, type Update } from "foldkit";
-import { type HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { itemClassName, itemClassNames } from "@orumai/ui";
+import { button } from "@orumai/ui/effect";
+import { Effect, Schema, Stream } from "effect";
+import { Command, Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import {
   bindNotificationPermission,
   disableNotifications,
@@ -10,15 +10,18 @@ import {
   notificationState,
 } from "./push-browser.ts";
 
-const Status = Schema.Literals([
-  "checking",
-  "unsupported",
-  "install",
-  "unconfigured",
-  "blocked",
-  "on",
-  "off",
-]);
+const DeviceState = Schema.Struct({
+  status: Schema.Literals([
+    "checking",
+    "unsupported",
+    "install",
+    "unconfigured",
+    "blocked",
+    "on",
+    "off",
+  ]),
+  publicKey: Schema.NullOr(Schema.String),
+});
 const PermissionEvent = Schema.Struct({
   request: Schema.String,
   permission: Schema.Literals([
@@ -29,227 +32,231 @@ const PermissionEvent = Schema.Struct({
     "error",
   ]),
 });
-export const Model = Schema.Struct({
-  status: Status,
-  publicKey: Schema.NullOr(Schema.String),
-  request: Schema.NullOr(Schema.String),
+const Pending = UiSchema.TaggedEnum({
+  Checking: {},
+  Permission: { request: Schema.String },
+  Enabling: {},
+  Disabling: {},
+});
+const Model = Schema.Struct({
+  ...DeviceState.fields,
+  pending: Schema.NullOr(Pending),
   error: Schema.String,
 });
-export type Model = typeof Model.Type;
-export const initial: Model = {
-  status: "checking",
-  publicKey: null,
-  request: null,
-  error: "",
-};
-export const Message = defineMessageUnion({
+
+export const Message = UiSchema.TaggedEnum({
   Requested: {},
-  Mounted: {},
   Permission: PermissionEvent.fields,
   Disable: {},
-  Loaded: {
-    request: Schema.String,
-    status: Status,
-    publicKey: Schema.NullOr(Schema.String),
-  },
-  Failed: { request: Schema.String, error: Schema.String },
-});
-type Message = typeof Message.Type;
-const failure = (request: string) =>
-  Effect.catch(() =>
-    Effect.succeed(
-      Message.Failed({
-        request,
-        error:
-          "Could not update notifications. Check your connection and try again.",
-      }),
-    ),
-  );
-const Load = Command.define("LoadPushSettings", {
-  args: { request: Schema.String },
-  messages: [Message.Loaded, Message.Failed],
-  execute: ({ request }) =>
-    Effect.tryPromise(notificationState).pipe(
-      Effect.map((state) => Message.Loaded({ request, ...state })),
-      failure(request),
-    ),
-});
-const Change = Command.define("ChangePushSettings", {
-  args: { request: Schema.String, publicKey: Schema.NullOr(Schema.String) },
-  messages: [Message.Loaded, Message.Failed],
-  execute: ({ request, publicKey }) =>
-    Effect.tryPromise(async () => {
-      if (publicKey) await enableNotifications(publicKey);
-      else await disableNotifications();
-      return Message.Loaded({ request, ...(await notificationState()) });
-    }).pipe(failure(request)),
-});
-const BindPermission = Mount.define("BindPushPermission", {
-  messages: [Message.Mounted],
-  execute: ({ element }) =>
-    Effect.gen(function* () {
-      if (element instanceof HTMLElement)
-        yield* Effect.acquireRelease(
-          Effect.sync(() => bindNotificationPermission(element)),
-          (cleanup) => Effect.sync(cleanup),
-        );
-      return Message.Mounted();
-    }),
+  Loaded: DeviceState.fields,
+  Failed: { error: Schema.String },
 });
 
-export const update = (
+const readState = (read: () => ReturnType<typeof notificationState>) =>
+  Effect.tryPromise(read).pipe(
+    Effect.match({
+      onSuccess: Message.Loaded,
+      onFailure: () =>
+        Message.Failed({
+          error:
+            "Could not update notifications. Check your connection and try again.",
+        }),
+    }),
+  );
+
+// A browser subscription change can finish after navigation removes the view.
+// Any newly mounted view waits for it before checking the device again.
+let changing: Promise<void> | undefined;
+export const Load = Command.make("LoadPushSettings", {}, () =>
+  readState(async () => {
+    await changing?.catch(() => {});
+    return notificationState();
+  }),
+);
+export const Change = Command.make(
+  "ChangePushSettings",
+  { args: { publicKey: Schema.NullOr(Schema.String) } },
+  ({ publicKey }) =>
+    readState(async () => {
+      changing = (
+        publicKey ? enableNotifications(publicKey) : disableNotifications()
+      ).finally(() => {
+        changing = undefined;
+      });
+      await changing;
+      return notificationState();
+    }),
+);
+
+export const BindPermission = Mount.makeStream(
+  "BindPushPermission",
+  { beforeCommit: true },
+  (button: HTMLButtonElement) =>
+    Stream.unwrap(
+      Effect.acquireRelease(
+        Effect.sync(() => bindNotificationPermission(button)),
+        (unbind) => Effect.sync(unbind),
+      ).pipe(
+        Effect.as(
+          Stream.fromEventListener<CustomEvent<unknown>>(
+            button,
+            "orumai-push-permission",
+          ).pipe(
+            Stream.filterMap((event) =>
+              Schema.decodeUnknownResult(PermissionEvent)(event.detail),
+            ),
+            Stream.map(Message.Permission),
+          ),
+        ),
+      ),
+    ),
+);
+
+export const PushSettings = Html.component({
+  name: "PushSettings",
+  props: Schema.Struct({ isOwner: Schema.Boolean }),
   model: Model,
   message: Message,
-): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Mounted: () => ({ model }),
-    Requested: () => {
-      if (model.request) return { model };
-      const request = crypto.randomUUID();
-      return {
-        model: { ...model, request, error: "" },
-        commands: [Load({ request })],
-      };
-    },
-    Permission: ({ request, permission }) => {
+}).make({
+  init: ($) =>
+    $.set({
+      status: "checking",
+      publicKey: null,
+      pending: Pending.Checking(),
+      error: "",
+    }).run(Load.make()),
+  update: {
+    Requested: ($) =>
+      $.model.pending
+        ? $.model
+        : $.evolve({ pending: Pending.Checking(), error: "" }).run(Load.make()),
+    Permission: ($, { request, permission }) => {
+      const { pending, publicKey, status } = $.model;
       if (permission === "pending")
-        return model.request
-          ? { model }
-          : { model: { ...model, request, error: "" } };
-      if (model.request !== request) return { model };
-      if (permission === "granted" && model.publicKey)
-        return {
-          model,
-          commands: [Change({ request, publicKey: model.publicKey })],
-        };
-      return {
-        model: {
-          ...model,
-          request: null,
-          status: permission === "denied" ? "blocked" : "off",
-          error:
-            permission === "error"
-              ? "Could not request permission. Try again."
-              : "",
-        },
-      };
+        return pending || status !== "off"
+          ? $.model
+          : $.evolve({ pending: Pending.Permission({ request }), error: "" });
+      if (pending?._tag !== "Permission" || pending.request !== request)
+        return $.model;
+      if (permission === "granted" && publicKey)
+        return $.evolve({ pending: Pending.Enabling() }).run(
+          Change.make({ publicKey }),
+        );
+      return $.evolve({
+        pending: null,
+        status: permission === "denied" ? "blocked" : "off",
+        error:
+          permission === "error"
+            ? "Could not request permission. Try again."
+            : "",
+      });
     },
-    Disable: () => {
-      if (model.request) return { model };
-      const request = crypto.randomUUID();
-      return {
-        model: { ...model, request, error: "" },
-        commands: [Change({ request, publicKey: null })],
-      };
-    },
-    Loaded: ({ request, status, publicKey }) =>
-      model.request === request
-        ? { model: { status, publicKey, request: null, error: "" } }
-        : { model },
-    Failed: ({ request, error }) =>
-      model.request === request
-        ? { model: { ...model, request: null, error } }
-        : { model },
-  });
-
-export const view = <Parent>(
-  model: Model,
-  isOwner: boolean,
-  emit: (message: Message) => Parent,
-  h: HtmlBuilder<Parent>,
-) => {
-  const privateDetails = isOwner
-    ? "Mail and event details stay private."
-    : "Event details stay private.";
-  const descriptions = {
-    checking: "Checking notifications on this device…",
-    unsupported: "This browser does not support push notifications.",
-    install:
-      "On iPhone or iPad, use Share → Add to Home Screen, then open Orumai from its icon to enable notifications.",
-    unconfigured: "Notifications are not available on this deployment yet.",
-    blocked:
-      "Notifications are blocked. Allow them in your device or browser notification settings, then check again.",
-    on: `Alerts are enabled on this device. ${privateDetails} Signing out or an expired session stops alerts.`,
-    off: `Get alerts even when Orumai is closed. ${privateDetails}`,
-  };
-  return h.section(
-    [h.Class("settings-section"), h.AriaLabel("Device notifications")],
-    [
-      itemGroup(
-        [
-          item(
-            {
-              key: "device-push",
-              title: isOwner
-                ? "New mail and Calendar reminders"
-                : "Calendar reminders",
-              description: h.div(
-                [],
-                [
-                  h.p([h.Role("status")], [descriptions[model.status]]),
-                  h.p([], ["Choose reminders on individual Calendar events."]),
-                ],
-              ),
-              action:
-                model.status === "off"
-                  ? button(
-                      {
-                        size: "sm",
-                        variant: "outline",
-                        disabled: model.request !== null,
-                        attributes: [
-                          h.OnMount(Mount.mapMessage(BindPermission(), emit)),
-                          {
-                            _tag: "OnCustomEvent",
-                            name: "orumai-push-permission",
-                            f: (event: CustomEvent<unknown>) =>
-                              Option.map(
-                                Schema.decodeUnknownOption(PermissionEvent)(
-                                  event.detail,
-                                ),
-                                (value) => emit(Message.Permission(value)),
-                              ),
-                          },
-                        ],
-                        children: [
-                          model.request ? "Enabling…" : "Enable notifications",
-                        ],
-                      },
-                      h,
-                    )
-                  : model.status === "on"
-                    ? button(
-                        {
-                          size: "sm",
-                          variant: "outline",
-                          disabled: model.request !== null,
-                          onClick: emit(Message.Disable()),
-                          children: [
-                            model.request
-                              ? "Disabling…"
-                              : "Disable notifications",
-                          ],
-                        },
-                        h,
-                      )
-                    : undefined,
-            },
-            h,
+    Disable: ($) =>
+      $.model.pending || $.model.status !== "on"
+        ? $.model
+        : $.evolve({ pending: Pending.Disabling(), error: "" }).run(
+            Change.make({ publicKey: null }),
           ),
-        ],
-        h,
-      ),
-      ...(model.error ? [h.p([h.Role("alert")], [model.error])] : []),
-      button(
-        {
+    Loaded: ($, { status, publicKey }) =>
+      $.evolve({ status, publicKey, pending: null, error: "" }),
+    Failed: ($, { error }) => $.evolve({ pending: null, error }),
+  },
+  view: (h, { status, pending, error }) => {
+    const { isOwner } = h.props;
+    const privateDetails = isOwner
+      ? "Mail and event details stay private."
+      : "Event details stay private.";
+    const descriptions = {
+      checking: "Checking notifications on this device…",
+      unsupported: "This browser does not support push notifications.",
+      install:
+        "On iPhone or iPad, use Share → Add to Home Screen, then open Orumai from its icon to enable notifications.",
+      unconfigured: "Notifications are not available on this deployment yet.",
+      blocked:
+        "Notifications are blocked. Allow them in your device or browser notification settings, then check again.",
+      on: `Alerts are enabled on this device. ${privateDetails} Signing out or an expired session stops alerts.`,
+      off: `Get alerts even when Orumai is closed. ${privateDetails}`,
+    };
+    const enabling =
+      pending?._tag === "Permission" || pending?._tag === "Enabling";
+    const disabling = pending?._tag === "Disabling";
+    const disabled = pending !== null;
+    const action =
+      status === "off"
+        ? button(h, { size: "sm", variant: "outline", props: { disabled } })
+            .key("enable")
+            .onMount(BindPermission())
+            .children(enabling ? "Enabling…" : "Enable notifications")
+        : status === "on"
+          ? button(h, {
+              size: "sm",
+              variant: "outline",
+              props: { disabled },
+              onPress: Message.Disable(),
+            })
+              .key("disable")
+              .children(disabling ? "Disabling…" : "Disable notifications")
+          : undefined;
+
+    return h.section
+      .class("settings-section")
+      .attr("aria-label", "Device notifications")
+      .children(
+        h.ul
+          .class(itemClassNames.group)
+          .attrs({ role: "list", "data-slot": "item-group" })
+          .children(
+            h.li
+              .class(itemClassName())
+              .attrs({ "data-slot": "item", "data-variant": "default" })
+              .children(
+                h.div
+                  .class(itemClassNames.body)
+                  .attr("data-slot", "item-body")
+                  .children(
+                    h.div
+                      .class(itemClassNames.content)
+                      .attr("data-slot", "item-content")
+                      .children(
+                        h.div
+                          .class(itemClassNames.title)
+                          .attr("data-slot", "item-title")
+                          .children(
+                            isOwner
+                              ? "New mail and Calendar reminders"
+                              : "Calendar reminders",
+                          ),
+                        h.div
+                          .class(itemClassNames.description)
+                          .attr("data-slot", "item-description")
+                          .children(
+                            h.p
+                              .attr("role", "status")
+                              .children(
+                                pending?._tag === "Checking"
+                                  ? descriptions.checking
+                                  : descriptions[status],
+                              ),
+                            h.p(
+                              "Choose reminders on individual Calendar events.",
+                            ),
+                          ),
+                      ),
+                  ),
+                action &&
+                  h.div
+                    .class(itemClassNames.actions)
+                    .attr("data-slot", "item-actions")
+                    .children(action),
+              ),
+          ),
+        error ? h.p.attr("role", "alert").children(error) : undefined,
+        button(h, {
           size: "sm",
           variant: "ghost",
-          disabled: model.request !== null,
-          onClick: emit(Message.Requested()),
-          children: ["Check status"],
-        },
-        h,
-      ),
-    ],
-  );
-};
+          props: { disabled },
+          onPress: Message.Requested(),
+        }).children("Check status"),
+      );
+  },
+});

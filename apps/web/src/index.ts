@@ -17,7 +17,7 @@ import {
 } from "./mailbox-client.ts";
 import "./mail-editor.ts";
 import "./markdown-editor.ts";
-import * as PushSettings from "./push-settings.ts";
+import { pushSettings, registerPushSettings } from "./push-settings-host.ts";
 import { registerServiceWorker } from "./push-browser.ts";
 import { appName, workspacePath } from "@orumai/core";
 import {
@@ -332,7 +332,6 @@ const Model = Schema.Struct({
       workspaces: WorkspaceSettings.Model.fields.names,
     }),
   ),
-  pushSettings: PushSettings.Model,
   sharedMailboxes: Schema.NullOr(ReadableMailboxes.fields.mailboxes),
   vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
@@ -418,7 +417,6 @@ const Message = defineMessageUnion({
   GotInvitationSettingsMessage: { message: InvitationSettings.Message },
   GotUserSettingsMessage: { message: UserSettings.Message },
   GotSettingsSheetMessage: { message: Dialog.Message },
-  GotPushSettingsMessage: { message: PushSettings.Message },
   LoadedSharedMailboxes: {
     generation: Schema.Int,
     ...ReadableMailboxes.fields,
@@ -595,15 +593,6 @@ const foldSettingsSheet = Update.foldChild({
   write: (model, settingsSheet) => ({ ...model, settingsSheet }),
   toParentMessage: toSettingsSheetMessage,
   foldOutMessage: () => (model) => ({ model }),
-});
-const toPushSettingsMessage = (message: typeof PushSettings.Message.Type) =>
-  Message.GotPushSettingsMessage({ message });
-const foldPushSettings = Update.foldChild({
-  update: PushSettings.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.pushSettings) : Option.none(),
-  write: (model, pushSettings) => ({ ...model, pushSettings }),
-  toParentMessage: toPushSettingsMessage,
 });
 const toVaultSetupMessage = (message: typeof VaultSetup.Message.Type) =>
   Message.GotVaultSetupMessage({ message });
@@ -3020,8 +3009,6 @@ const loadPage = (
           }),
         (next) => foldPeople(next, People.Message.RequestedSelf()),
       ]);
-    case "notifications":
-      return foldPushSettings(model, PushSettings.Message.Requested());
     case "clients":
       return foldConnectedClients(model, ConnectedClients.Message.Requested());
     case "workspaces": {
@@ -3074,6 +3061,7 @@ const loadPage = (
           ),
       ]);
     case "mail":
+    case "notifications":
     case null:
       return { model };
   }
@@ -3096,7 +3084,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     tagSettings: TagSettings.initial,
     workspaceSettings: WorkspaceSettings.initial,
     pausedNames: null,
-    pushSettings: PushSettings.initial,
     sharedMailboxes: null,
     vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
@@ -3562,7 +3549,6 @@ const update = (
           names: restored?.workspaces ?? {},
         },
         pausedNames: null,
-        pushSettings: PushSettings.initial,
         sharedMailboxes: null,
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
@@ -3741,7 +3727,6 @@ const update = (
       model.accountSettings.pending !== null
         ? update(model, Message.GotAccountSettingsMessage({ message }))
         : { model },
-    GotPushSettingsMessage: ({ message }) => foldPushSettings(model, message),
     GotInvitationSettingsMessage: ({ message }) =>
       foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
@@ -5183,9 +5168,7 @@ const settingsView = (
   const user = users === null ? undefined : UserSettings.selectedUser(users);
   const content = {
     account: () => accountSettingsView(model, h),
-    notifications: () => [
-      PushSettings.view(model.pushSettings, owner, toPushSettingsMessage, h),
-    ],
+    notifications: () => [pushSettings(owner, h)],
     mail: () => [mailSettings(h)],
     clients: () => [
       h.submodel({
@@ -6938,6 +6921,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCommandMenu();
   registerComponentGallery();
   registerMailSettings();
+  registerPushSettings();
   DropdownMenu.register();
   registerPopover();
   registerSidebarDisclosure();

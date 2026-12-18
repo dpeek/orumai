@@ -128,6 +128,7 @@ export const itemClassNames = {
   group: stylex.props(styles.group).className ?? "",
   button: stylex.props(styles.link, styles.linkButton).className ?? "",
   media: stylex.props(styles.media).className ?? "",
+  body: stylex.props(styles.body).className ?? "",
   content: stylex.props(styles.content).className ?? "",
   title: stylex.props(styles.title).className ?? "",
   description: stylex.props(styles.description).className ?? "",
@@ -229,10 +230,7 @@ export const item = <Message>(
     props.href && !props.linkTitleOnly
       ? link(content)
       : h.div(
-          [
-            h.DataAttribute("slot", "item-body"),
-            h.Class(stylex.props(styles.body).className ?? ""),
-          ],
+          [h.DataAttribute("slot", "item-body"), h.Class(itemClassNames.body)],
           content,
         );
   return h.li(

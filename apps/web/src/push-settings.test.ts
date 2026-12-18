@@ -1,60 +1,146 @@
 import { expect, it } from "@effect/vitest";
-import { button, item } from "@orumai/ui";
-import { inertHtml } from "foldkit/html";
+import { Effect } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { vi } from "vitest";
-vi.mock("@orumai/ui", () => ({
-  button: vi.fn(() => null),
-  item: vi.fn(() => null),
-  itemGroup: vi.fn(() => null),
-}));
-import { initial, Message, update, view } from "./push-settings.ts";
+import {
+  BindPermission,
+  Change,
+  Load,
+  Message,
+  PushSettings,
+} from "./push-settings.ts";
 import {
   bindNotificationPermission,
   enableNotifications,
 } from "./push-browser.ts";
 
+vi.mock("@orumai/ui", () => ({
+  itemClassName: () => "",
+  itemClassNames: {},
+}));
+vi.mock("@orumai/ui/effect", async () => {
+  const { Button } = await import("effect/ui/kit");
+  return { button: Button };
+});
+
+const button = (name: string) => HtmlLocator.role("button", { name });
+const enable = button("Enable notifications");
+const disable = button("Disable notifications");
+const checkStatus = button("Check status");
+const statusText = HtmlLocator.role("status");
+const owner = { isOwner: true };
+const off = Message.Loaded({ status: "off", publicKey: "key" });
+const on = Message.Loaded({ status: "on", publicKey: "key" });
+
 it.each([
-  ["off", "Enable notifications"],
-  ["on", "Disable notifications"],
-  ["unconfigured", null],
-  ["blocked", null],
+  ["unsupported", "This browser does not support push notifications."],
+  ["install", "On iPhone or iPad"],
+  ["unconfigured", "Notifications are not available on this deployment yet."],
+  ["blocked", "Notifications are blocked."],
 ] as const)(
-  "shares one device control between Mail and Calendar in the %s state",
-  (status, control) => {
-    vi.clearAllMocks();
-    view(
-      { ...initial, status },
-      true,
-      vi.fn<(message: typeof Message.Type) => never>(),
-      inertHtml,
-    );
-    expect(item).toHaveBeenCalledTimes(1);
-    const row = vi.mocked(item).mock.calls[0]![0];
-    expect(row.title).toBe("New mail and Calendar reminders");
-    expect(JSON.stringify(row.description)).toContain(
-      "Choose reminders on individual Calendar events.",
-    );
-    expect(
-      vi.mocked(button).mock.calls.map(([options]) => options.children),
-    ).toEqual(control ? [[control], ["Check status"]] : [["Check status"]]);
-  },
+  "explains the %s state and still allows a status check",
+  (status, text) =>
+    Effect.gen(function* () {
+      const screen = yield* HtmlScene.make(PushSettings, owner);
+      screen
+        .resolve(Load, Message.Loaded({ status, publicKey: null }))
+        .expect(statusText)
+        .toHaveText(new RegExp(text))
+        .expect(enable)
+        .toBeAbsent()
+        .expect(disable)
+        .toBeAbsent()
+        .click(checkStatus)
+        .expectExact(Load.make())
+        .resolve(Load, on)
+        .expect(disable)
+        .toExist();
+    }).pipe(Effect.scoped, Effect.runSync),
 );
 
-it("shows only Calendar reminders to invited accounts", () => {
-  vi.clearAllMocks();
-  view(
-    { ...initial, status: "on" },
-    false,
-    vi.fn<(message: typeof Message.Type) => never>(),
-    inertHtml,
-  );
-  const row = vi.mocked(item).mock.calls[0]![0];
-  expect(row.title).toBe("Calendar reminders");
-  expect(JSON.stringify(row.description)).toContain(
-    "Event details stay private.",
-  );
-  expect(JSON.stringify(row.description)).not.toContain("Mail");
-});
+it.each([
+  [
+    true,
+    "New mail and Calendar reminders",
+    "Mail and event details stay private.",
+  ],
+  [false, "Calendar reminders", "Event details stay private."],
+] as const)(
+  "shows one device control with the appropriate reminders for isOwner=%s",
+  (isOwner, title, privacy) =>
+    Effect.gen(function* () {
+      const screen = yield* HtmlScene.make(PushSettings, { isOwner });
+      screen
+        .resolve(Load, on)
+        .expect(HtmlLocator.role("listitem"))
+        .toHaveCount(1)
+        .expect(Locator.attr("data-slot", "item-title"))
+        .toHaveText(title)
+        .expect(statusText)
+        .toHaveText(
+          `Alerts are enabled on this device. ${privacy} Signing out or an expired session stops alerts.`,
+        )
+        .expect(disable)
+        .toExist();
+    }).pipe(Effect.scoped, Effect.runSync),
+);
+
+it("waits for the matching grant before subscribing and supports disabling", () =>
+  Effect.gen(function* () {
+    const screen = yield* HtmlScene.make(PushSettings, owner);
+    screen
+      .resolve(Load, off)
+      .expectMount(enable, BindPermission())
+      .mounted(
+        BindPermission,
+        Message.Permission({ request: "attempt", permission: "pending" }),
+      )
+      .expect(button("Enabling…"))
+      .toBeDisabled()
+      .expect(checkStatus)
+      .toBeDisabled()
+      .mounted(
+        BindPermission,
+        Message.Permission({ request: "stale", permission: "granted" }),
+      );
+    expect(screen.pending).toHaveLength(0);
+    screen
+      .mounted(
+        BindPermission,
+        Message.Permission({ request: "attempt", permission: "granted" }),
+      )
+      .expectExact(Change.make({ publicKey: "key" }))
+      .resolve(Change, on)
+      .click(disable)
+      .expect(button("Disabling…"))
+      .toBeDisabled()
+      .expectExact(Change.make({ publicKey: null }))
+      .resolve(Change, off)
+      .expectMount(enable, BindPermission());
+  }).pipe(Effect.scoped, Effect.runSync));
+
+it("reports denied permission without attempting to subscribe", () =>
+  Effect.gen(function* () {
+    const screen = yield* HtmlScene.make(PushSettings, owner);
+    screen
+      .resolve(Load, off)
+      .mounted(
+        BindPermission,
+        Message.Permission({ request: "attempt", permission: "pending" }),
+      )
+      .mounted(
+        BindPermission,
+        Message.Permission({ request: "attempt", permission: "denied" }),
+      )
+      .expect(statusText)
+      .toHaveText(/Notifications are blocked/)
+      .expect(enable)
+      .toBeAbsent()
+      .expect(checkStatus)
+      .toBeDisabled(false);
+    expect(screen.pending).toHaveLength(0);
+  }).pipe(Effect.scoped, Effect.runSync));
 
 it("replaces a conflicting browser endpoint and registers the replacement", async () => {
   const oldEndpoint = "https://web.push.apple.com/old";
@@ -127,36 +213,4 @@ it("calls permission from the click handler and cleans up the listener", async (
   } finally {
     vi.unstubAllGlobals();
   }
-});
-
-it("only subscribes after permission is granted and ignores stale completions after logout", () => {
-  const model = { ...initial, status: "off" as const, publicKey: "key" };
-  const started = update(
-    model,
-    Message.Permission({ request: "attempt", permission: "pending" }),
-  );
-  expect(started.commands).toBeUndefined();
-  const allowed = update(
-    started.model,
-    Message.Permission({ request: "attempt", permission: "granted" }),
-  );
-  expect(allowed.commands).toHaveLength(1);
-  const denied = update(
-    started.model,
-    Message.Permission({ request: "attempt", permission: "denied" }),
-  );
-  expect(denied.model.status).toBe("blocked");
-  expect(denied.commands).toBeUndefined();
-  expect(
-    update(
-      initial,
-      Message.Loaded({ request: "attempt", publicKey: "key", status: "on" }),
-    ).model,
-  ).toEqual(initial);
-  expect(
-    update(
-      initial,
-      Message.Permission({ request: "attempt", permission: "granted" }),
-    ).commands,
-  ).toBeUndefined();
 });
