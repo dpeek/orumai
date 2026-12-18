@@ -153,50 +153,59 @@ export const effectItem = <Message>(
     description,
     media,
     action,
+    href,
   }: {
     key: string;
     title: string;
     description?: View.Input<NoInfer<Message>>;
     media?: View.Input<NoInfer<Message>>;
     action?: View.Input<NoInfer<Message>>;
+    href?: string;
   },
   h: EffectHtml.H<Message>,
-) =>
-  h.li
+) => {
+  const body = [
+    media &&
+      h.div
+        .attr("data-slot", "item-media")
+        .class(itemClassNames.media)
+        .children(media),
+    h.div
+      .attr("data-slot", "item-content")
+      .class(itemClassNames.content)
+      .children(
+        h.div
+          .attr("data-slot", "item-title")
+          .class(itemClassNames.title)
+          .children(title),
+        description &&
+          h.div
+            .attr("data-slot", "item-description")
+            .class(itemClassNames.description)
+            .children(description),
+      ),
+  ];
+  return h.li
     .key(key)
     .attrs({ "data-slot": "item", "data-variant": "default" })
     .class(itemClassName())
     .children(
-      h.div
-        .attr("data-slot", "item-body")
-        .class(stylex.props(styles.body).className ?? "")
-        .children(
-          media &&
-            h.div
-              .attr("data-slot", "item-media")
-              .class(itemClassNames.media)
-              .children(media),
-          h.div
-            .attr("data-slot", "item-content")
-            .class(itemClassNames.content)
-            .children(
-              h.div
-                .attr("data-slot", "item-title")
-                .class(itemClassNames.title)
-                .children(title),
-              description &&
-                h.div
-                  .attr("data-slot", "item-description")
-                  .class(itemClassNames.description)
-                  .children(description),
-            ),
-        ),
+      href
+        ? h.a
+            .attrs({ href, "data-slot": "item-link", "aria-label": title })
+            .class(stylex.props(styles.link).className ?? "")
+            .children(...body)
+        : h.div
+            .attr("data-slot", "item-body")
+            .class(itemClassNames.body)
+            .children(...body),
       action &&
         h.div
           .attr("data-slot", "item-actions")
           .class(itemClassNames.actions)
           .children(action),
     );
+};
 
 export const itemGroup = <Message>(
   children: ReadonlyArray<Html>,

@@ -205,7 +205,8 @@ import {
   legacyWorkspaceRedirect,
   settingsSectionPath,
 } from "./settings-route.ts";
-import * as TagSettings from "./tag-settings.ts";
+import * as TagSettingsHost from "./tag-settings-host.ts";
+import { catalogFrom } from "./tag-settings.ts";
 import * as Name from "./settings-name.ts";
 import * as WorkspaceSettings from "./workspace-settings.ts";
 import * as Files from "./files.ts";
@@ -319,7 +320,6 @@ const Model = Schema.Struct({
   accountSettings: AccountSettings.Model,
   userSettings: UserSettings.Model,
   settingsSheet: Dialog.Model,
-  tagSettings: TagSettings.Model,
   workspaceSettings: WorkspaceSettings.Model,
   pausedNames: Schema.NullOr(
     Schema.Struct({
@@ -502,7 +502,6 @@ const Message = defineMessageUnion({
     generation: Schema.Int,
     outcome: ConnectedClients.Outcome,
   },
-  GotTagSettingsMessage: { message: TagSettings.Message },
   GotWorkspaceSettingsMessage: { message: WorkspaceSettings.Message },
   RequestFailed: { error: Schema.String },
 });
@@ -668,33 +667,6 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
           };
     },
   })(parent, message);
-const toTagSettingsMessage = (message: typeof TagSettings.Message.Type) =>
-  Message.GotTagSettingsMessage({ message });
-const foldTagSettings = (
-  parent: Model,
-  message: typeof TagSettings.Message.Type,
-) =>
-  Update.foldChild({
-    update: (
-      model: typeof TagSettings.Model.Type,
-      message: typeof TagSettings.Message.Type,
-    ) =>
-      TagSettings.update(model, message, {
-        visible: parent.settingsSection === "tags",
-        index: Soup.snapshot(parent.soup),
-        failed: Soup.initialUnavailable(parent.soup),
-        accountId: parent.account!.id,
-      }),
-    read: (model: Model) =>
-      model.account ? Option.some(model.tagSettings) : Option.none(),
-    write: (model, tagSettings) => ({ ...model, tagSettings }),
-    toParentMessage: toTagSettingsMessage,
-    foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
-  })(parent, message);
-const receiveTagSettings: Update.Step<Model, Message> = (model) =>
-  model.settingsSection === "tags" && mayUseInitialFallback(model)
-    ? foldTagSettings(model, TagSettings.Message.Source())
-    : { model };
 const applyNotification = (
   model: Model,
   outcome: Inbox.OutMessage,
@@ -791,7 +763,6 @@ const guardEditorHistory = (event: PopStateEvent) => {
 
 const hasUnsavedChanges = (model: Model) => {
   const { compose, quickReply } = model.inbox;
-  const tagAction = model.tagSettings.action;
   return (
     Tasks.hasUnsavedChanges(model.tasks) ||
     (model.creationDraft?.kind === "task" &&
@@ -818,8 +789,7 @@ const hasUnsavedChanges = (model: Model) => {
     model.calendar.preview !== null ||
     model.people.dialog.isOpen ||
     model.people.directory.edit !== null ||
-    model.tagSettings.name !== "" ||
-    (tagAction?._tag === "Rename" && tagAction.name !== tagAction.tag.name) ||
+    TagSettingsHost.hasUnsavedChanges() ||
     document.querySelector(".vault-item-form") !== null ||
     Array.from(
       document.querySelectorAll<HTMLInputElement>(
@@ -2309,8 +2279,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
         active:
           model.account !== null &&
           ((model.page === "links" && model.links.fallback !== null) ||
-            (model.settingsSection === "tags" &&
-              model.tagSettings.fallback !== null) ||
             model.related !== null),
       }),
       dependenciesToStream: ({ active }) =>
@@ -2937,6 +2905,7 @@ const loadPage = (
         (next) => foldPeople(next, People.Message.RequestedSelf()),
       ]);
     case "clients":
+    case "tags":
       return { model };
     case "workspaces": {
       const { pathname, search, hash } = window.location;
@@ -2960,8 +2929,6 @@ const loadPage = (
           ),
       ]);
     }
-    case "tags":
-      return foldTagSettings(model, TagSettings.Message.Requested());
     case "users":
       return Update.combine<Model, Message>(model, [
         (next) =>
@@ -3003,7 +2970,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     accountSettings: AccountSettings.initial,
     userSettings: UserSettings.initial,
     settingsSheet: Dialog.init({ id: settingsSheetId }),
-    tagSettings: TagSettings.initial,
     workspaceSettings: WorkspaceSettings.initial,
     pausedNames: null,
     sharedMailboxes: null,
@@ -3255,10 +3221,6 @@ const update = (
             ? foldUserSettings(next, UserSettings.Message.Left())
             : { model: next },
         (next) =>
-          next.settingsSection === "tags" && route.settingsSection !== "tags"
-            ? foldTagSettings(next, TagSettings.Message.Left())
-            : { model: next },
-        (next) =>
           loadPage(
             {
               ...next,
@@ -3456,7 +3418,6 @@ const update = (
         settingsWorkspaceId: model.settingsWorkspaceId,
         settingsUserId: model.settingsUserId,
         settingsSheet: Dialog.init({ id: settingsSheetId }),
-        tagSettings: TagSettings.initial,
         workspaceSettings: {
           ...WorkspaceSettings.initial,
           accountId: account?.id ?? null,
@@ -4081,10 +4042,6 @@ const update = (
       return Update.combine(model, [
         // Older keys can change without advancing the item cursor.
         (next) =>
-          !source && next.tagSettings.fallback
-            ? receiveTagSettings(next)
-            : { model: next },
-        (next) =>
           (source === "links" || !source) && next.links.fallback
             ? receiveLinks(next)
             : { model: next },
@@ -4253,7 +4210,7 @@ const update = (
           : []),
         ...(initialChanged ||
         Soup.initialUnavailable(model.soup) !== Soup.initialUnavailable(soup)
-          ? [receiveLinks, receiveTagSettings, receiveTaskViews]
+          ? [receiveLinks, receiveTaskViews]
           : []),
         (current) =>
           Soup.initialUnavailable(soup) &&
@@ -5002,7 +4959,6 @@ const update = (
           return applyNotification(model, outcome);
       }
     },
-    GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
     GotWorkspaceSettingsMessage: ({ message }) =>
       foldWorkspaceSettings(model, message),
   });
@@ -5115,15 +5071,7 @@ const settingsView = (
         toParentMessage: toWorkspaceSettingsMessage,
       }),
     ],
-    tags: () => [
-      h.submodel({
-        slotId: "tag-settings",
-        view: TagSettings.view,
-        model: model.tagSettings,
-        viewInputs: { index: Soup.snapshot(model.soup) },
-        toParentMessage: toTagSettingsMessage,
-      }),
-    ],
+    tags: () => [h.div([h.Id(TagSettingsHost.slotId)], [])],
     invitations: () => [invitationSettings(h)],
     users: () => [],
   }[section]();
@@ -6350,6 +6298,7 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
   const page = pageView(model, h);
   const clientsHost = ConnectedClients.host.withMessage(h);
   const generation = model.notifications.generation;
+  const tagCatalog = catalogFrom(Soup.snapshot(model.soup));
   return {
     ...page,
     body: h.div(
@@ -6373,6 +6322,22 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
                   Message.ConnectedClientsOutcome({ generation, outcome }),
                 ),
               ]),
+              TagSettingsHost.host(
+                {
+                  accountId: model.account.id,
+                  visible:
+                    model.page === "settings" &&
+                    model.settingsSection === "tags",
+                  readable: mayUseInitialFallback(model),
+                  catalog: tagCatalog,
+                  needsFallback:
+                    Soup.initialUnavailable(model.soup) ||
+                    tagCatalog?.tags === null,
+                },
+                generation,
+                Message.SessionDenied,
+                h,
+              ),
               alertDialog(
                 {
                   id: reloadDialogId,
@@ -6761,6 +6726,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerMailSettings();
   registerPushSettings();
   registerVaultSetup();
+  TagSettingsHost.register();
   registerInvitationSettings();
   DropdownMenu.register();
   registerPopover();

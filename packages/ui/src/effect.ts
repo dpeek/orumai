@@ -10,6 +10,7 @@ export { CalendarPicker } from "./calendar-picker.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
 export { Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
+export { dialogFormClassName } from "./modal-dialog.ts";
 export { dialogFooterClassName } from "./dialog-surface.ts";
 export { ActionMenu as DropdownMenu } from "./dropdown-menu.ts";
 export { effectEmpty as empty } from "./empty.ts";
@@ -37,3 +38,4 @@ export {
 export { Stack as ToastStack } from "./toast.ts";
 export { IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
 export { effectToolbar as toolbar } from "./toolbar.ts";
+export { effectVisuallyHiddenStatus as visuallyHiddenStatus } from "./status.ts";
