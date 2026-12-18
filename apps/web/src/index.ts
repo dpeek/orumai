@@ -64,7 +64,10 @@ import type { Document, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountSettings from "./account-settings.ts";
-import * as InvitationSettings from "./invitation-settings.ts";
+import {
+  invitationSettings,
+  registerInvitationSettings,
+} from "./invitation-settings.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
@@ -320,7 +323,6 @@ const Model = Schema.Struct({
   offlineUntil: Schema.NullOr(Schema.Number),
   sessionRequest: Schema.NullOr(Schema.String),
   accountSettings: AccountSettings.Model,
-  invitationSettings: InvitationSettings.Model,
   userSettings: UserSettings.Model,
   settingsSheet: Dialog.Model,
   tagSettings: TagSettings.Model,
@@ -414,7 +416,6 @@ const Message = defineMessageUnion({
   GotAppearanceMessage: { message: AccountSettings.AppearanceMessage },
   GotTaskFieldMessage: { message: AccountSettings.TaskFieldMessage },
   GotAccountSettingsMessage: { message: AccountSettings.Message },
-  GotInvitationSettingsMessage: { message: InvitationSettings.Message },
   GotUserSettingsMessage: { message: UserSettings.Message },
   GotSettingsSheetMessage: { message: Dialog.Message },
   LoadedSharedMailboxes: {
@@ -545,16 +546,6 @@ const toAccountSettingsMessage = (
   message: typeof AccountSettings.Message.Type,
 ) => Message.GotAccountSettingsMessage({ message });
 
-const toInvitationSettingsMessage = (
-  message: typeof InvitationSettings.Message.Type,
-) => Message.GotInvitationSettingsMessage({ message });
-const foldInvitationSettings = Update.foldChild({
-  update: InvitationSettings.update,
-  read: (model: Model) =>
-    isOwner(model) ? Option.some(model.invitationSettings) : Option.none(),
-  write: (model, invitationSettings) => ({ ...model, invitationSettings }),
-  toParentMessage: toInvitationSettingsMessage,
-});
 const toUserSettingsMessage = (message: typeof UserSettings.Message.Type) =>
   Message.GotUserSettingsMessage({ message });
 const foldUserSettings = Update.foldChild({
@@ -3010,11 +3001,6 @@ const loadPage = (
     }
     case "tags":
       return foldTagSettings(model, TagSettings.Message.Requested());
-    case "invitations":
-      return foldInvitationSettings(
-        model,
-        InvitationSettings.Message.Requested(),
-      );
     case "users":
       return Update.combine<Model, Message>(model, [
         (next) =>
@@ -3037,6 +3023,7 @@ const loadPage = (
       ]);
     case "mail":
     case "notifications":
+    case "invitations":
     case null:
       return { model };
   }
@@ -3053,7 +3040,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     offlineUntil: null,
     sessionRequest: null,
     accountSettings: AccountSettings.initial,
-    invitationSettings: InvitationSettings.initial,
     userSettings: UserSettings.initial,
     settingsSheet: Dialog.init({ id: settingsSheetId }),
     tagSettings: TagSettings.initial,
@@ -3310,11 +3296,6 @@ const update = (
             ? foldUserSettings(next, UserSettings.Message.Left())
             : { model: next },
         (next) =>
-          next.settingsSection === "invitations" &&
-          route.settingsSection !== "invitations"
-            ? foldInvitationSettings(next, InvitationSettings.Message.Left())
-            : { model: next },
-        (next) =>
           next.settingsSection === "tags" && route.settingsSection !== "tags"
             ? foldTagSettings(next, TagSettings.Message.Left())
             : { model: next },
@@ -3508,7 +3489,6 @@ const update = (
         offlineUntil: null,
         sessionRequest: null,
         accountSettings: AccountSettings.initial,
-        invitationSettings: InvitationSettings.initial,
         userSettings:
           account?.id === instanceOwnerId
             ? UserSettings.init()
@@ -3699,8 +3679,6 @@ const update = (
       model.accountSettings.pending !== null
         ? update(model, Message.GotAccountSettingsMessage({ message }))
         : { model },
-    GotInvitationSettingsMessage: ({ message }) =>
-      foldInvitationSettings(model, message),
     GotUserSettingsMessage: ({ message }) => foldUserSettings(model, message),
     LoadedSharedMailboxes: ({
       generation,
@@ -5173,14 +5151,7 @@ const settingsView = (
         toParentMessage: toTagSettingsMessage,
       }),
     ],
-    invitations: () => [
-      h.submodel({
-        slotId: "invitation-settings",
-        view: InvitationSettings.view,
-        model: model.invitationSettings,
-        toParentMessage: toInvitationSettingsMessage,
-      }),
-    ],
+    invitations: () => [invitationSettings(h)],
     users: () => [],
   }[section]();
 
@@ -6914,6 +6885,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   ConnectedClients.register();
   registerMailSettings();
   registerPushSettings();
+  registerInvitationSettings();
   DropdownMenu.register();
   registerPopover();
   registerSidebarDisclosure();
