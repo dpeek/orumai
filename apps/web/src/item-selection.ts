@@ -46,6 +46,7 @@ export type EmbeddedDetail = typeof EmbeddedDetail.Type;
 type Selection = {
   scopedItem: WorkspaceItemRef | null;
   taskSelection?: WorkspaceItemRef | null;
+  fileSelection?: WorkspaceItemRef | null;
   searchSelection: SearchSelection | null;
   embeddedDetail: EmbeddedDetail | null;
   soup: Soup.Model;
@@ -58,6 +59,7 @@ type Selection = {
 export const embeddedDetailFor = ({
   scopedItem,
   taskSelection,
+  fileSelection,
   searchSelection,
   soup,
   workspaceItem,
@@ -66,6 +68,7 @@ export const embeddedDetailFor = ({
   const item = workspaceDetailSelection({
     scopedItem,
     taskSelection: taskSelection ?? null,
+    ...(fileSelection && { fileSelection }),
     searchSelection,
   });
   if (!item || !("workspaceId" in item)) return null;
@@ -75,7 +78,7 @@ export const embeddedDetailFor = ({
   );
   if (
     !source ||
-    (taskSelection && source.initial) ||
+    ((taskSelection || fileSelection) && source.initial) ||
     (source.initial ? source.writable === false : source.writable !== true) ||
     !Soup.readable(soup, source)
   )
@@ -88,12 +91,14 @@ export const embeddedDetailFor = ({
   const current =
     embeddedDetail?.id === id &&
     (!taskSelection || embeddedDetail.kind === "task") &&
+    (!fileSelection || embeddedDetail.kind === "file") &&
     sameItemSource(embeddedDetail.source, source)
       ? embeddedDetail
       : null;
   if (current && current.kind !== "contact") return current;
   const record = index?.items.find((row) => row.id === id);
   if (taskSelection && record?.kind !== "task") return null;
+  if (fileSelection && record?.kind !== "file") return null;
   // A partial shared snapshot cannot use the account-only list fallbacks.
   if (
     !source.initial &&

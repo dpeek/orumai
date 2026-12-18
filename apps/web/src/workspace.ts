@@ -28,6 +28,24 @@ export const workspaceSourceLabel = (
   return `${name} (${matches.some((source) => source.id !== id && source.id.endsWith(suffix)) ? id : suffix})`;
 };
 
+export const workspaceTagGroups = <
+  Workspace extends {
+    id: string;
+    name: string;
+    initial: boolean;
+    tags: readonly unknown[];
+  },
+>(
+  workspaces: readonly Workspace[],
+) => {
+  const tagged = workspaces.filter(({ tags }) => tags.length);
+  return tagged.map((workspace) => ({
+    ...workspace,
+    label:
+      tagged.length > 1 ? workspaceSourceLabel(workspace, tagged) : undefined,
+  }));
+};
+
 // Key the marker by page so each mount asks for more at most once.
 export const observeListEnd = <Message>(
   element: Element,

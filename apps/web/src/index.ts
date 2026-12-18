@@ -159,7 +159,7 @@ import {
   control as relationFilterControl,
   privateControl as privateRelationFilterControl,
 } from "./relation-filter-view.ts";
-import { relationMembers, taskRelationMembers } from "./item-membership.ts";
+import { taskRelationMembers } from "./item-membership.ts";
 import * as Dependencies from "./task-dependencies.ts";
 import { view as dependencyView } from "./task-dependencies-view.ts";
 import * as Related from "./related-items.ts";
@@ -210,6 +210,7 @@ import { catalogFrom } from "./tag-settings.ts";
 import * as Name from "./settings-name.ts";
 import * as WorkspaceSettings from "./workspace-settings.ts";
 import * as Files from "./files.ts";
+import { fileListScope, reconcileFileFilters } from "./file-list-workspaces.ts";
 import {
   FileIndex,
   filesChanged,
@@ -273,6 +274,7 @@ import {
 import { changes as workspaceChanges } from "./workspace-changes.ts";
 import {
   type Page,
+  sameFileList,
   sameSearchList,
   sameTaskList,
   sameWorkspaceRoute,
@@ -463,6 +465,7 @@ const Message = defineMessageUnion({
   GotFileFallback: {
     generation: Schema.Int,
     accountId: Schema.String,
+    source: Schema.NullOr(ItemSource),
     change: Schema.Union([
       FileIndex,
       Schema.Literals(["session-expired", "unavailable"]),
@@ -875,29 +878,13 @@ const showWorkspaceName = (model: Model, workspaceId: string) => {
   return active.length !== 1 || active[0]?.workspaceId !== workspaceId;
 };
 
-const fileListSources = (
-  model: Model,
-): readonly Files.FileListSource[] | null => {
-  const { soup, files, savedRoute } = model;
-  // Older file views are stored against the initial workspace. A category
-  // without a saved view can include files from any active workspace.
-  if (savedRoute || !soup.sources)
-    return Soup.initialSelected(model.soup, model.search.activeWorkspaceIds)
-      ? null
-      : [];
-  const sources = activeSources(model).filter((source) =>
-    Soup.readable(soup, source),
+const fileListSources = (model: Model) =>
+  fileListScope(
+    model.files,
+    model.soup,
+    model.search.activeWorkspaceIds,
+    !!model.savedRoute || model.files.category === "all",
   );
-  if (sources.length === 1 && sources[0]?.initial) return null;
-  return sources.map((source) => ({
-    id: source.workspaceId,
-    name: source.name ?? (source.initial ? "Personal" : source.workspaceId),
-    initial: source.initial,
-    index: source.initial
-      ? files.index
-      : filesFromItems(Soup.snapshot(soup, source)),
-  }));
-};
 
 const toggleActiveWorkspace = (
   model: Model,
@@ -920,6 +907,7 @@ const toggleActiveWorkspace = (
     model.taskRoute?.id &&
     !model.taskRoute.projectId;
   const selectedWorkspace =
+    model.fileSelection?.workspaceId ??
     model.taskSelection?.workspaceId ??
     (browsing && searchSelection && "workspaceId" in searchSelection
       ? searchSelection.workspaceId
@@ -967,6 +955,7 @@ const toggleActiveWorkspace = (
           ...next,
           searchSelection: null,
           taskSelection: null,
+          fileSelection: null,
           workspaceItem: null,
         }
       : next,
@@ -1117,11 +1106,18 @@ const foldRelationFilter = Update.foldChild({
       workspaceId,
     }: RelationFilter.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (model.page === "files" && !showsSearchCollection(model))
+      if (model.page === "files" && !showsSearchCollection(model)) {
+        const workspace = fileListSources(model).workspaces.find((row) =>
+          workspaceId ? row.id === workspaceId : row.initial,
+        );
+        if (id && !workspace?.items?.items.some((item) => item.id === id))
+          return { model };
+        const source = workspace?.source;
         return foldFiles(
           clearPrivateFilter(model),
-          Files.Message.SelectedRelation({ id }),
+          Files.Message.SelectedRelation({ id, ...(source && { source }) }),
         );
+      }
       return selectRelation(clearPrivateFilter(model), id, workspaceId);
     },
 });
@@ -2098,17 +2094,27 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     },
   ),
   fileFallback: entry(
-    { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
+    {
+      accountId: Schema.NullOr(Schema.String),
+      generation: Schema.Int,
+      source: Schema.NullOr(ItemSource),
+    },
     {
       modelToDependencies: (model) => ({
         accountId: usesFileFallback(model) ? (model.account?.id ?? null) : null,
         generation: model.notifications.generation,
+        source: Soup.initialSource(model.soup) ?? null,
       }),
-      dependenciesToStream: ({ accountId, generation }) =>
+      dependenciesToStream: ({ accountId, generation, source }) =>
         accountId
           ? fileIndexFallback(accountId).pipe(
               Stream.map((change) =>
-                Message.GotFileFallback({ accountId, generation, change }),
+                Message.GotFileFallback({
+                  accountId,
+                  generation,
+                  source,
+                  change,
+                }),
               ),
             )
           : Stream.empty,
@@ -2591,6 +2597,7 @@ const selectEmbeddedDetail: Update.Step<Model, Message> = (model) => {
   const scoped =
     model.scopedItem ||
     model.taskSelection ||
+    model.fileSelection ||
     (model.searchSelection && showsSearchCollection(model));
   const detail = scoped ? embeddedDetailFor(model) : null;
   const source = detail?.source?.initial === false ? detail.source : undefined;
@@ -3147,6 +3154,29 @@ const update = (
           ],
         );
       }
+      if (model.page === "files" && sameFileList(route, model)) {
+        const previous = model.fileSelection;
+        return Update.combine(
+          { ...model, fileSelection: route.fileSelection, workspaceItem: null },
+          [
+            closeNavigationOverflow,
+            closeScreenSwitcher,
+            closeFolderSheet,
+            (next) => ({
+              model: next,
+              commands:
+                previous && !route.fileSelection
+                  ? [
+                      Command.mapMessage(
+                        Files.FocusList(previous),
+                        toFilesMessage,
+                      ),
+                    ]
+                  : [],
+            }),
+          ],
+        );
+      }
       // A selection change must not restart the current query or unmount its results.
       if (
         showsSearchCollection(model) &&
@@ -3391,6 +3421,7 @@ const update = (
         workspaceEditors: {},
         searchSelection: model.searchSelection,
         taskSelection: model.taskSelection,
+        fileSelection: model.fileSelection,
         collectionLocation: model.collectionLocation,
         collectionReturn: model.collectionReturn,
         itemRoute: model.itemRoute,
@@ -3990,11 +4021,13 @@ const update = (
         return foldTasks(model, Tasks.Message.IndexUnavailable());
       return receiveTaskIndex(model, change);
     },
-    GotFileFallback: ({ generation, accountId, change }) => {
+    GotFileFallback: ({ generation, accountId, source, change }) => {
+      const current = Soup.initialSource(model.soup);
       if (
         generation !== model.notifications.generation ||
         accountId !== model.account?.id ||
-        !usesFileFallback(model)
+        !usesFileFallback(model) ||
+        (current ? !sameItemSource(source ?? undefined, current) : !!source)
       )
         return { model };
       if (change === "session-expired") return expireReplicaSession(model);
@@ -4009,6 +4042,24 @@ const update = (
     },
     GotFilesMessage: ({ message }) => {
       if (message._tag === "CreatedDocument") return saveCreation(model);
+      if (message._tag === "SelectedTagFilter" && message.value) {
+        const workspace = fileListSources(model).workspaces.find((row) =>
+          Files.matchesFileSource(row, message.source ?? null),
+        );
+        if (!workspace?.index?.tags.some(({ id }) => id === message.value))
+          return { model };
+      }
+      if (
+        message._tag === "ToggledSplitView" &&
+        model.fileSelection &&
+        isWorkspaceSplit(model.files.layout)
+      ) {
+        if (hasUnsavedEditor(model) && !confirmLeaveEditor()) return { model };
+        return Update.combine(model, [
+          (next) => foldFiles(next, message),
+          (next) => returnFromDetail(next, "push"),
+        ]);
+      }
       if (
         model.files.request?.id ===
         ("request" in message ? message.request : null)
@@ -4150,7 +4201,21 @@ const update = (
       if (retiredInitial) {
         next = {
           ...next,
-          files: { ...Files.init(accountId), creation: model.files.creation },
+          files: {
+            ...Files.init(accountId),
+            category: model.files.category,
+            layout: model.files.layout,
+            collectionView: model.files.collectionView,
+            creation: model.files.creation,
+            ...(model.files.tagSource?.initial === false && {
+              tagFilter: model.files.tagFilter,
+              tagSource: model.files.tagSource,
+            }),
+            ...(model.files.relationSource?.initial === false && {
+              relatedTo: model.files.relatedTo,
+              relationSource: model.files.relationSource,
+            }),
+          },
           tasks: { ...Tasks.init(accountId), creation: model.tasks.creation },
           links: {
             ...Links.initial,
@@ -5624,8 +5689,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     files:
                       browseType === "files"
                         ? browse
-                        : () =>
-                            h.submodel({
+                        : () => {
+                            const scope = fileListSources(model);
+                            return h.submodel({
                               slotId: "files",
                               view: filesView,
                               model: initialReadable
@@ -5634,9 +5700,23 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                     ...Files.initial,
                                     category: model.files.category,
                                     layout: model.files.layout,
+                                    collectionView: model.files.collectionView,
+                                    filterMenu: model.files.filterMenu,
+                                    categorySheet: model.files.categorySheet,
+                                    tagFilter: model.files.tagFilter,
+                                    tagSource: model.files.tagSource,
+                                    relatedTo: model.files.relatedTo,
+                                    relationSource: model.files.relationSource,
+                                    relationMembers:
+                                      model.files.relationMembers,
                                   },
                               viewInputs: {
-                                listSources: fileListSources(model),
+                                scope,
+                                selection: model.fileSelection,
+                                ...(model.fileSelection && {
+                                  scopedDetail: () =>
+                                    nativeFileDetail(model, h),
+                                }),
                                 ...(model.privateFilter.selection
                                   ? {
                                       privateMembers: new Set(
@@ -5646,7 +5726,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                   : {}),
                                 screenSwitcher,
                                 related: relatedSlot(model, h),
-                                relationFilter: () => relationFilter(model, h),
+                                relationFilter: () =>
+                                  relationFilter(model, h, undefined, scope),
                                 savedViews: () =>
                                   savedViewsControl(viewProps(), h),
                                 ...(model.savedRoute
@@ -5654,7 +5735,8 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                   : {}),
                               },
                               toParentMessage: toFilesMessage,
-                            }),
+                            });
+                          },
                     vault: () =>
                       isOwner(model)
                         ? vaultSetup(accountId, model.vaultAutoLock, h)
@@ -5909,6 +5991,7 @@ const relationFilter = (
   model: Model,
   h: HtmlBuilder<Message>,
   nativeWorkspaces?: NativeListInputs["scope"]["workspaces"],
+  fileScope?: ReturnType<typeof fileListSources>,
 ) => {
   const { page, search, tasks } = model;
   const scoped = search.filters.workspaceRelated;
@@ -5921,22 +6004,29 @@ const relationFilter = (
     {
       model: relationPicker(model),
       index: Soup.snapshot(model.soup),
-      failed: Soup.initialUnavailable(model.soup),
+      failed: fileScope
+        ? fileScope.unavailable.length > 0
+        : Soup.initialUnavailable(model.soup),
       selected: selected ?? null,
       ...(combinedRelations(model) && {
-        ...(page !== "files" || showsSearchCollection(model)
-          ? {
-              workspaces:
-                nativeWorkspaces ??
-                Search.relationWorkspaces(searchContext(model)),
-            }
-          : {}),
-        loadingChoices:
-          search.choicePicker === "related" && !!search.choiceRequest,
+        workspaces: fileScope
+          ? fileScope.workspaces.map(({ id, name, initial, items }) => ({
+              id,
+              name,
+              initial,
+              index: items,
+            }))
+          : (nativeWorkspaces ??
+            Search.relationWorkspaces(searchContext(model))),
+        loadingChoices: fileScope
+          ? fileScope.loading
+          : search.choicePicker === "related" && !!search.choiceRequest,
         taskRelation: nativeWorkspaces ? tasks.filters.relationType : undefined,
-        selectedWorkspaceId: nativeWorkspaces
-          ? tasks.filters.relatedWorkspaceId
-          : scoped?.workspaceId,
+        selectedWorkspaceId: fileScope
+          ? model.files.relationSource?.workspaceId
+          : nativeWorkspaces
+            ? tasks.filters.relatedWorkspaceId
+            : scoped?.workspaceId,
         privateFilter: {
           target: privateFilterKind(model),
           model: model.privateFilter,
@@ -6294,6 +6384,21 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
     : h.empty;
 };
 
+const nativeFileDetail = (model: Model, h: HtmlBuilder<Message>) => {
+  if (model.embeddedDetail?.kind === "file")
+    return embeddedDetailView(model, h);
+  const item = model.workspaceItem;
+  if (!item) return h.empty;
+  return WorkspaceItem.pane(
+    item.detail && item.detail.item.kind !== "file"
+      ? WorkspaceItem.unavailable(item)
+      : item,
+    showWorkspaceName(model, item.item.workspaceId),
+    toWorkspaceItemMessage,
+    h,
+  ).detail;
+};
+
 const view = (model: Model, h: HtmlBuilder<Message>): Document => {
   const page = pageView(model, h);
   const clientsHost = ConnectedClients.host.withMessage(h);
@@ -6460,14 +6565,13 @@ const selectDependencies: Update.Step<Model, Message> = (model) => {
 // query as the rendered list, even when a link is removed in another tab.
 const selectMembers: Update.Step<Model, Message> = (model) => {
   const index = Soup.snapshot(model.soup);
-  if (model.page === "files") {
-    const { relatedTo, relationMembers: previous } = model.files;
-    const members = relationMembers(index, relatedTo, previous);
-    if (members !== previous)
-      return foldFiles(
-        model,
-        Files.Message.UpdatedRelationMembers({ members }),
-      );
+  if (model.page === "files" && !showsSearchCollection(model)) {
+    const files = reconcileFileFilters(
+      model.files,
+      fileListSources(model),
+      !!model.savedRoute,
+    );
+    if (files !== model.files) return { model: { ...model, files } };
   } else if (model.page === "tasks") {
     const { filters, relationMembers: previous } = model.tasks;
     const members =
@@ -6591,8 +6695,18 @@ const selectPrivateFilter =
       Soup.snapshot(previous.soup) !== Soup.snapshot(model.soup) ||
       previous.sharedMailboxes !== model.sharedMailboxes;
     const changedDirection = privateFilterKind(previous) !== kind;
+    const lostFileAccess =
+      model.page === "files" &&
+      !searching &&
+      !!model.privateFilter.access &&
+      (!canReadMail(model) ||
+        !Soup.initialSelected(model.soup, model.search.activeWorkspaceIds) ||
+        !RelationFilter.samePrivateAccess(
+          model.privateFilter.access,
+          Soup.initialSource(model.soup) ?? null,
+        ));
     const filter =
-      changedDirection && combinedRelations(model)
+      (changedDirection && combinedRelations(model)) || lostFileAccess
         ? RelationFilter.clearPrivateSelection(model.privateFilter)
         : model.privateFilter;
     const refresh =
@@ -6665,12 +6779,48 @@ const selectRelationChoices: Update.Step<Model, Message> = (model) => {
     : { model };
 };
 
+const validateFileSelection =
+  (previous: Model): Update.Step<Model, Message> =>
+  (model) => {
+    if (!model.fileSelection || !model.soup.sources) return { model };
+    const { workspaceId } = model.fileSelection;
+    const source = model.soup.sources.find(
+      (row) => row.workspaceId === workspaceId,
+    );
+    const old = previous.soup.sources?.find(
+      (row) => row.workspaceId === workspaceId,
+    );
+    if (
+      source &&
+      !source.initial &&
+      (!old || sameItemSource(old, source)) &&
+      Soup.syncFor(model.soup, source)?.status !== "access-lost" &&
+      includesWorkspace(model.search.activeWorkspaceIds, workspaceId)
+    )
+      return { model };
+    history.replaceState(
+      history.state,
+      "",
+      window.location.pathname + window.location.search,
+    );
+    return {
+      model: { ...model, fileSelection: null, workspaceItem: null },
+      commands: [
+        Command.mapMessage(
+          Files.FocusList(model.fileSelection),
+          toFilesMessage,
+        ),
+      ],
+    };
+  };
+
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
     ...(message._tag === "GotItemReplicaMessage"
       ? [pruneWorkspaceEditors, reconcileWorkspaceViews(model)]
       : []),
+    validateFileSelection(model),
     selectTaskEditors,
     selectEmbeddedDetail,
     selectProjects(model, message),

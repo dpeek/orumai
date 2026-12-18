@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   collectionHref,
   collectionReturnFor,
+  fileSelectionHash,
   searchSelectionFor,
   searchSelectionHash,
   taskSelectionHash,
@@ -13,6 +14,7 @@ import {
   sameSearchList,
   sameTaskList,
   sameWorkspaceRoute,
+  sameFileList,
   searchCollectionFor,
   workspaceRouteFor,
 } from "./workspace-route.ts";
@@ -279,6 +281,25 @@ const selection = { workspaceId: item, id: otherItem };
 const itemHash = searchSelectionHash(selection);
 const mailHash = searchSelectionHash({ mailboxId: "shared", id: received });
 const taskHash = taskSelectionHash(selection);
+
+it("keeps a shared file on its category route and preserves direct file and All Files routes", () => {
+  const hash = fileSelectionHash(selection);
+  for (const path of ["/app/files/documents", "/app/files/images"]) {
+    const list = route(path);
+    const selected = route(path + hash);
+    expect(selected).toEqual({ ...list, fileSelection: selection });
+    expect(sameFileList(list, selected)).toBe(true);
+    expect(sameFileList(route("/app/files"), selected)).toBe(false);
+    expect(searchCollectionFor(selected, null)).toBeNull();
+    expect(route(path + hash + "/extra").fileSelection).toBeNull();
+    expect(route(path + itemHash).fileSelection).toBeNull();
+    expect(route(`${path}/${item}` + hash).fileSelection).toBeNull();
+  }
+  expect(route("/app/files" + hash).fileSelection).toBeNull();
+  expect(route(`/app/workspace-items/${item}/${otherItem}`).scopedItem).toEqual(
+    selection,
+  );
+});
 
 it("keeps scoped task selections on their native list and distinguishes identical IDs across workspaces", () => {
   expect(taskHash).toBe(`#task/${item}/${otherItem}`);

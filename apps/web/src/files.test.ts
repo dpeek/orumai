@@ -17,7 +17,16 @@ vi.mock("@orumai/ui", async () => {
 });
 import { type StoredFile } from "./files-contract.ts";
 import * as CollectionView from "./collection-view.ts";
+import {
+  fileListScope,
+  fileTagGroups,
+  reconcileFileFilters,
+} from "./file-list-workspaces.ts";
+import { filesFromItems } from "./item-files.ts";
+import type { ItemIndex, ItemSource } from "./item-sync-contract.ts";
 import * as Files from "./files.ts";
+import * as RelationFilter from "./relation-filter.ts";
+import * as Soup from "./soup.ts";
 
 const accountId = "fixture";
 const original: StoredFile = {
@@ -600,4 +609,243 @@ it("scopes native file categories and keeps duplicate IDs and tags in their work
   );
   expect(Files.categoryRows(model, [])).toEqual([]);
   expect(Files.selectedFile(model)).toStrictEqual(original);
+});
+
+const personal: ItemSource = {
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  accessRevision: "a".repeat(32),
+  name: "Personal",
+  initial: true,
+};
+const shared: ItemSource = {
+  ...personal,
+  workspaceId: "00000000-0000-4000-8000-000000000002",
+  name: "Team",
+  initial: false,
+  writable: false,
+};
+const sharedTag = crypto.randomUUID();
+const sharedImage = crypto.randomUUID();
+const itemSnapshot = (source: ItemSource): ItemIndex => ({
+  source,
+  version: 1,
+  filesVersion: 1,
+  items: [
+    { id: sharedTag, kind: "tag", title: "Review", tagIds: [], updatedAt: 1 },
+    {
+      id: original.id,
+      kind: "file",
+      title: "Checklist",
+      tagIds: [sharedTag],
+      updatedAt: 1,
+      file: original,
+    },
+    {
+      id: sharedImage,
+      kind: "file",
+      title: "Mockup",
+      tagIds: [sharedTag],
+      updatedAt: 1,
+      file: { ...original, authored: false, mediaType: "image/png" },
+    },
+  ],
+  relations: [
+    { firstId: sharedTag, secondId: original.id },
+    { firstId: sharedTag, secondId: sharedImage },
+  ],
+});
+const setSync = (
+  soup: Soup.Model,
+  source: ItemSource,
+  status: "ready" | "unavailable" | "syncing" | "access-lost",
+  snapshot = itemSnapshot(source),
+) => Soup.receive(soup, { source, status, snapshot, progress: 0 });
+const fileFixture = () => {
+  const index = itemSnapshot(personal);
+  const soup = setSync(
+    setSync(
+      Soup.receive(Soup.initial, { sources: [personal, shared] }),
+      personal,
+      "ready",
+      index,
+    ),
+    shared,
+    "ready",
+  );
+  const files = {
+    ...Files.initial,
+    category: "document" as const,
+    index: filesFromItems(index),
+  };
+  return { soup, files };
+};
+
+it("binds tag and relationship choices to exact workspaces and orders tied rows consistently", () => {
+  const { soup, files } = fileFixture();
+  const scope = fileListScope(files, soup, null, false);
+  const rows = Files.categoryRows(files, scope.workspaces);
+  expect(rows.map(({ workspaceName }) => workspaceName)).toEqual([
+    "Personal",
+    "Team",
+  ]);
+  expect(rows.map(({ id }) => id)).toEqual([original.id, original.id]);
+  expect(Files.categoryRows(files, [...scope.workspaces].reverse())).toEqual(
+    rows,
+  );
+  for (const compare of [Files.fileOrder.title, Files.fileOrder.updated])
+    expect([...rows].reverse().sort(compare)).toEqual(rows);
+  expect(
+    fileTagGroups(scope).map(({ label, tags }) => [label, tags[0]?.id]),
+  ).toEqual([
+    ["Personal", sharedTag],
+    ["Team", sharedTag],
+  ]);
+  const choices = RelationFilter.workspaceChoices(
+    scope.workspaces.map(({ items, ...workspace }) => ({
+      ...workspace,
+      index: items,
+    })),
+    "Review",
+  );
+  expect(choices.items.map(({ id, workspaceId }) => [id, workspaceId])).toEqual(
+    [
+      [sharedTag, undefined],
+      [sharedTag, shared.workspaceId],
+    ],
+  );
+  const tagged = Files.update(
+    files,
+    Message.SelectedTagFilter({
+      value: sharedTag,
+      source: shared,
+    }),
+  ).model;
+  const related = Files.update(
+    tagged,
+    Message.SelectedRelation({
+      id: sharedTag,
+      source: shared,
+    }),
+  ).model;
+  for (const ids of [null, [shared.workspaceId]]) {
+    for (const model of [tagged, related]) {
+      const active = fileListScope(model, soup, ids, false);
+      const current = reconcileFileFilters(model, active, false);
+      expect(
+        Files.categoryRows(current, active.workspaces).map(
+          ({ workspaceId }) => workspaceId,
+        ),
+      ).toEqual([shared.workspaceId]);
+      expect(
+        Files.categoryRows(
+          { ...current, category: "image" },
+          active.workspaces,
+        ).map(({ id }) => id),
+      ).toEqual([sharedImage]);
+      expect(
+        Files.categoryRows(current, active.workspaces, new Set([original.id])),
+      ).toEqual([]);
+    }
+  }
+  expect(Files.definition(related).query).toEqual({
+    category: "document",
+    tagFilter: null,
+  });
+  const legacy = Files.applyView(related, {
+    ...Files.definition(files),
+    query: { category: "document", tagFilter: sharedTag, relatedTo: sharedTag },
+  });
+  const legacyScope = fileListScope(legacy, soup, null, true);
+  const restored = reconcileFileFilters(legacy, legacyScope, true);
+  expect(Files.categoryRows(restored, legacyScope.workspaces)).toEqual(
+    files.index?.files.filter(({ id }) => id === original.id),
+  );
+  expect(Files.definition(restored).query).toEqual({
+    category: "document",
+    tagFilter: sharedTag,
+    relatedTo: sharedTag,
+  });
+});
+
+it("keeps available rows during sync and incomplete coverage, and updates membership at the same cursor", () => {
+  const { soup, files } = fileFixture();
+  const incomplete = {
+    ...itemSnapshot(shared),
+    tagsComplete: false,
+    filesVersion: null,
+  };
+  const partial = fileListScope(
+    files,
+    setSync(soup, shared, "ready", incomplete),
+    null,
+    false,
+  );
+  expect(partial.unavailable).toEqual(["Team"]);
+  expect(Files.categoryRows(files, partial.workspaces)).toHaveLength(2);
+  expect(filesFromItems(incomplete)).toBeNull();
+  const loading = fileListScope(
+    files,
+    Soup.receive(soup, {
+      source: shared,
+      status: "syncing",
+      snapshot: null,
+      progress: 0,
+    }),
+    null,
+    false,
+  );
+  expect(loading.loading).toBe(true);
+  expect(Files.categoryRows(files, loading.workspaces)).toHaveLength(1);
+  const related = { ...files, relatedTo: sharedTag, relationSource: shared };
+  const before = reconcileFileFilters(related, partial, false);
+  expect(Files.categoryRows(before, partial.workspaces)).toHaveLength(1);
+  const removed = setSync(soup, shared, "ready", {
+    ...incomplete,
+    relations: [],
+  });
+  const next = fileListScope(before, removed, null, false);
+  expect(
+    Files.categoryRows(
+      reconcileFileFilters(before, next, false),
+      next.workspaces,
+    ),
+  ).toEqual([]);
+});
+
+it("drops revoked rows, choices and filters and ignores a late snapshot from a retired grant", () => {
+  const { soup, files } = fileFixture();
+  const filtered = {
+    ...files,
+    tagFilter: sharedTag,
+    tagSource: shared,
+    relatedTo: sharedTag,
+    relationSource: shared,
+  };
+  const lost = setSync(soup, shared, "access-lost");
+  const revoked = fileListScope(filtered, lost, null, false);
+  const current = reconcileFileFilters(filtered, revoked, false);
+  expect(current).toMatchObject({
+    tagFilter: null,
+    tagSource: null,
+    relatedTo: null,
+    relationSource: null,
+    relationMembers: null,
+  });
+  expect(fileTagGroups(revoked).map(({ id }) => id)).toEqual([
+    personal.workspaceId,
+  ]);
+  expect(Files.categoryRows(current, revoked.workspaces)).toHaveLength(1);
+
+  const replacement = { ...shared, accessRevision: "b".repeat(32) };
+  const inventory = Soup.receive(lost, { sources: [personal, replacement] });
+  const late = setSync(inventory, shared, "ready");
+  expect(late).toBe(inventory);
+  const scope = fileListScope(filtered, late, null, false);
+  expect(
+    scope.workspaces.find(({ id }) => id === shared.workspaceId)?.items,
+  ).toBeNull();
+  expect(reconcileFileFilters(filtered, scope, false)).toMatchObject({
+    tagFilter: null,
+    relatedTo: null,
+  });
 });

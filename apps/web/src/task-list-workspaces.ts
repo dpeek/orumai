@@ -1,8 +1,7 @@
 import type { ItemIndex, ItemSource } from "./item-sync-contract.ts";
 import { sameItemSource } from "./item-sync-contract.ts";
-import { includesWorkspace } from "./active-workspaces.ts";
 import * as Soup from "./soup.ts";
-import { workspaceSourceLabel } from "./workspace.ts";
+import { workspaceTagGroups } from "./workspace.ts";
 import { tasksFromItems } from "./item-tasks.ts";
 import { taskRelationMembers } from "./item-membership.ts";
 import type { Tag } from "./items-contract.ts";
@@ -63,9 +62,8 @@ export const taskListWorkspaces = (
   } else if (!sources) {
     loading = true;
   } else {
-    for (const source of sources) {
+    for (const source of Soup.selectedSources(soup, activeWorkspaceIds)) {
       const { workspaceId: id, initial } = source;
-      if (!includesWorkspace(activeWorkspaceIds, id)) continue;
       const sync = Soup.syncFor(soup, source);
       if (!Soup.readable(soup, source)) {
         loading ||= sync?.status === "checking-access";
@@ -143,11 +141,4 @@ export const taskListRows = (
   }));
 };
 
-export const taskTagGroups = (workspaces: readonly TaskListWorkspace[]) => {
-  const tagged = workspaces.filter(({ tags }) => tags.length);
-  return tagged.map((workspace) => ({
-    ...workspace,
-    label:
-      tagged.length > 1 ? workspaceSourceLabel(workspace, tagged) : undefined,
-  }));
-};
+export const taskTagGroups = workspaceTagGroups<TaskListWorkspace>;

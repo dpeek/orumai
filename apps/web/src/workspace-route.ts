@@ -3,6 +3,7 @@ import { Schema, Struct } from "effect";
 import {
   CollectionLocation,
   collectionLocationFor,
+  fileSelectionFor,
   SearchSelection,
   searchSelectionFor,
   taskSelectionFor,
@@ -62,6 +63,7 @@ export const WorkspaceRoute = Schema.Struct({
   scopedItem: Schema.NullOr(WorkspaceItemRef),
   searchSelection: Schema.NullOr(SearchSelection),
   taskSelection: Schema.NullOr(WorkspaceItemRef),
+  fileSelection: Schema.NullOr(WorkspaceItemRef),
   settingsSection: Schema.NullOr(SettingsSection),
   settingsWorkspaceId: Schema.NullOr(WorkspaceId),
   settingsUserId: Schema.NullOr(Schema.String),
@@ -85,6 +87,7 @@ export const searchRoute: WorkspaceRoute = {
   scopedItem: null,
   searchSelection: null,
   taskSelection: null,
+  fileSelection: null,
   settingsSection: null,
   settingsWorkspaceId: null,
   settingsUserId: null,
@@ -115,6 +118,8 @@ export const workspaceRouteFor = (
   // A scoped task stays on its native list. Direct task and project paths
   // already identify their own detail, and explicit collections use #item.
   const { taskRoute } = list;
+  if (list.fileRoute?.id === null && list.fileRoute.category !== "all")
+    return { ...list, fileSelection: fileSelectionFor(fragment) };
   if (
     taskRoute?.id === null &&
     !list.collectionLocation &&
@@ -228,15 +233,20 @@ export const sameSearchList = Schema.toEquivalence(
 export const sameTaskList = Schema.toEquivalence(
   WorkspaceRoute.mapFields(Struct.omit(["taskSelection"])),
 );
+export const sameFileList = Schema.toEquivalence(
+  WorkspaceRoute.mapFields(Struct.omit(["fileSelection"])),
+);
 
 // Native contact URLs identify an account directory record. Only explicit
 // workspace references can select the same ID from a Search collection.
 export const workspaceDetailSelection = ({
   scopedItem,
   taskSelection,
+  fileSelection,
   searchSelection,
-}: Pick<WorkspaceRoute, "scopedItem" | "taskSelection" | "searchSelection">) =>
-  scopedItem ?? taskSelection ?? searchSelection;
+}: Pick<WorkspaceRoute, "scopedItem" | "taskSelection" | "searchSelection"> &
+  Partial<Pick<WorkspaceRoute, "fileSelection">>) =>
+  scopedItem ?? taskSelection ?? fileSelection ?? searchSelection;
 
 export const searchCollectionFor = (
   route: WorkspaceRoute,

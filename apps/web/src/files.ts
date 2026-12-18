@@ -59,6 +59,8 @@ import {
 } from "./saved-views-contract.ts";
 import { compareItemTitles } from "./search-contract.ts";
 import { compareBinary } from "./replica-records.ts";
+import { fileSelectionHash } from "./collection-location.ts";
+import { WorkspaceItemRef } from "./item-reference-contract.ts";
 import * as Edits from "./file-document-edits.ts";
 import { imageUploadLimit, invalidImage } from "./image-upload.ts";
 import { InlineImagePaste } from "./markdown-editor-contract.ts";
@@ -179,7 +181,9 @@ export const Model = Schema.Struct({
   selectedId: Schema.NullOr(ItemId),
   category: FileCategory,
   tagFilter: Schema.NullOr(ItemId),
+  tagSource: Schema.NullOr(ItemSource),
   relatedTo: Schema.NullOr(ItemId),
+  relationSource: Schema.NullOr(ItemSource),
   relationMembers: Schema.NullOr(RelationMembers),
   actions: ItemActionMenu.Model,
   categorySheet: Dialog.Model,
@@ -222,7 +226,9 @@ export const initial: Model = {
   selectedId: null,
   category: "all",
   tagFilter: null,
+  tagSource: null,
   relatedTo: null,
+  relationSource: null,
   relationMembers: null,
   actions: closedActions,
   categorySheet: Dialog.init({ id: "file-categories" }),
@@ -299,9 +305,14 @@ export const Message = defineMessageUnion({
   GotCategorySheetMessage: { message: Dialog.Message },
   ChangedFilterMenu: { open: Schema.Boolean },
   GotCollectionView: { message: CollectionView.Message },
-  SelectedTagFilter: { value: Schema.NullOr(ItemId) },
-  UpdatedRelationMembers: { members: Schema.NullOr(RelationMembers) },
-  SelectedRelation: { id: Schema.NullOr(ItemId) },
+  SelectedTagFilter: {
+    value: Schema.NullOr(ItemId),
+    source: Schema.optionalKey(ItemSource),
+  },
+  SelectedRelation: {
+    id: Schema.NullOr(ItemId),
+    source: Schema.optionalKey(ItemSource),
+  },
   ClearedTagFilter: {},
   ChangedTagPicker: { id: ItemId, open: Schema.Boolean },
   QueriedTagPicker: { id: ItemId, query: Schema.String },
@@ -369,6 +380,21 @@ export const Message = defineMessageUnion({
   },
   Failed: { request: ItemId, error: Schema.String },
   SessionExpired: { request: ItemId },
+});
+
+export const FocusList = Command.define("FocusFileList", {
+  args: WorkspaceItemRef.fields,
+  messages: [Message.FocusUpdated],
+  execute: (selection) => {
+    const list = ".files-workspace .file-list:not([inert])";
+    return focus(`${list} a[href$="${fileSelectionHash(selection)}"]`, {
+      preventScroll: true,
+    }).pipe(
+      Effect.catch(() => focus(list, { preventScroll: true })),
+      Effect.ignore,
+      Effect.as(Message.FocusUpdated()),
+    );
+  },
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
@@ -856,8 +882,17 @@ export type FileListSource = {
   id: string;
   name: string;
   initial: boolean;
-  index: typeof FileIndex.Type | null;
+  source?: ItemSource;
+  index: Pick<typeof FileIndex.Type, "files" | "tags"> | null;
 };
+
+export const matchesFileSource = (
+  workspace: FileListSource,
+  source: ItemSource | null,
+) =>
+  source
+    ? !!workspace.source && sameItemSource(workspace.source, source)
+    : workspace.initial;
 
 export type FileListRow = StoredFile & {
   workspaceId?: string;
@@ -867,19 +902,18 @@ export type FileListRow = StoredFile & {
 
 export const categoryRows = (
   model: Model,
-  sources: readonly FileListSource[] | null,
+  sources: readonly FileListSource[],
   privateMembers?: ReadonlySet<string>,
 ): FileListRow[] => {
   const matches = (file: StoredFile) =>
     (!privateMembers || privateMembers.has(file.id)) &&
     matchesFileFilter(file, model);
-  if (!sources) return (model.index?.files ?? []).filter(matches);
   const rows: FileListRow[] = [];
   for (const source of sources) {
-    // Native tag and relation filters refer to personal IDs.
     if (
-      !source.initial &&
-      (model.tagFilter || model.relatedTo || privateMembers)
+      (model.tagFilter && !matchesFileSource(source, model.tagSource)) ||
+      (model.relatedTo && !matchesFileSource(source, model.relationSource)) ||
+      (privateMembers && !source.initial)
     )
       continue;
     const context = {
@@ -901,18 +935,28 @@ export const categoryRows = (
   }
   return sources.length > 1
     ? rows.sort(
-        (a, b) => b.createdAt - a.createdAt || compareBinary(b.id, a.id),
+        (a, b) =>
+          b.createdAt - a.createdAt ||
+          compareBinary(b.id, a.id) ||
+          compareFileWorkspaces(a, b),
       )
     : rows;
 };
 
+const compareFileWorkspaces = (a: FileListRow, b: FileListRow) =>
+  compareBinary(a.workspaceId ?? "", b.workspaceId ?? "");
+
 // The file index already arrives in descending date-added order.
 export const fileOrder = {
   default: undefined,
-  title: (a: StoredFile, b: StoredFile) =>
-    compareItemTitles(a.name, b.name) || compareBinary(a.id, b.id),
-  updated: (a: StoredFile, b: StoredFile) =>
-    b.updatedAt - a.updatedAt || compareBinary(b.id, a.id),
+  title: (a: FileListRow, b: FileListRow) =>
+    compareItemTitles(a.name, b.name) ||
+    compareBinary(a.id, b.id) ||
+    compareFileWorkspaces(a, b),
+  updated: (a: FileListRow, b: FileListRow) =>
+    b.updatedAt - a.updatedAt ||
+    compareBinary(b.id, a.id) ||
+    compareFileWorkspaces(a, b),
 };
 
 const openFile = (file: StoredFile, category: FileCategory) =>
@@ -949,6 +993,8 @@ const foldActionMenu = Update.foldChild({
       const file = model.index?.files.find(({ id }) => id === key);
       if (
         !file ||
+        model.tagSource?.initial === false ||
+        model.relationSource?.initial === false ||
         !matchesFileFilter(file, model) ||
         (file.authored && action === "download")
       )
@@ -1184,9 +1230,11 @@ const applyIndex = (model: Model, index: typeof FileIndex.Type): Model => {
         index.tags.some(({ id }) => id === tagId),
       ),
     },
-    tagFilter: index.tags.some(({ id }) => id === model.tagFilter)
-      ? model.tagFilter
-      : null,
+    tagFilter:
+      model.tagSource?.initial === false ||
+      index.tags.some(({ id }) => id === model.tagFilter)
+        ? model.tagFilter
+        : null,
   };
 };
 
@@ -1234,11 +1282,17 @@ type FileView = Extract<SavedViewDefinition, { source: "files" }>;
 export const definition = ({
   category,
   tagFilter,
+  tagSource,
   relatedTo,
+  relationSource,
   collectionView,
 }: Model): FileView => ({
   source: "files",
-  query: { category, tagFilter, ...(relatedTo ? { relatedTo } : {}) },
+  query: {
+    category,
+    tagFilter: tagSource?.initial === false ? null : tagFilter,
+    ...(relatedTo && relationSource?.initial !== false ? { relatedTo } : {}),
+  },
   layout: collectionView.layout,
   sort: collectionView.sort === "workspace" ? "default" : collectionView.sort,
   grouped: collectionView.grouped,
@@ -1249,6 +1303,9 @@ export const applyView = (model: Model, saved: FileView): Model => ({
   ...closeListMenus(model),
   category: saved.query.category,
   relatedTo: saved.query.relatedTo ?? null,
+  relationSource: null,
+  relationMembers: null,
+  tagSource: null,
   tagFilter:
     !model.index ||
     model.index.tags.some(({ id }) => id === saved.query.tagFilter)
@@ -1377,17 +1434,23 @@ const transition = (
           },
         };
       },
-      UpdatedRelationMembers: ({ members }) => ({
-        model: { ...model, relationMembers: members },
+      SelectedRelation: ({ id, source }) => ({
+        model: {
+          ...closeListMenus(model),
+          relatedTo: id,
+          relationSource: id ? (source ?? null) : null,
+          relationMembers: null,
+        },
       }),
-      SelectedRelation: ({ id }) => ({
-        model: { ...closeListMenus(model), relatedTo: id },
-      }),
-      SelectedTagFilter: ({ value }) => ({
-        model: { ...model, tagFilter: value },
+      SelectedTagFilter: ({ value, source }) => ({
+        model: {
+          ...model,
+          tagFilter: value,
+          tagSource: value ? (source ?? null) : null,
+        },
       }),
       ClearedTagFilter: () => ({
-        model: { ...model, filterMenu, tagFilter: null },
+        model: { ...model, filterMenu, tagFilter: null, tagSource: null },
         ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
       }),
       ChangedTagPicker: ({ id, open }) => changeTagPicker(model, id, open),
@@ -1538,6 +1601,7 @@ const transition = (
             creation: null,
             tagPicker: null,
             tagFilter: null,
+            tagSource: null,
           },
           commands: cacheConfirmedDocument(model, document),
           outMessage: openFile(file, model.category),
@@ -1776,6 +1840,7 @@ const transition = (
               ...model,
               request: null,
               tagFilter: null,
+              tagSource: null,
             },
             file,
           ),

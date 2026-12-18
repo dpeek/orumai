@@ -81,6 +81,11 @@ export const initialUnavailable = (model: Model) => {
 export const selectableSources = (model: Model) =>
   availableSources(model.sources ?? [], model.workspaceSync);
 
+export const selectedSources = (model: Model, ids: readonly string[] | null) =>
+  (model.sources ?? []).filter(({ workspaceId }) =>
+    includesWorkspace(ids, workspaceId),
+  );
+
 export const receive = (
   model: Model,
   change: Exclude<WorkspaceItemReplicaUpdate, "session-expired">,

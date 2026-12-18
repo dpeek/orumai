@@ -59,18 +59,28 @@ export const searchSelectionHref =
   (listHref: string) => (selection: SearchSelection) =>
     listHref + searchSelectionHash(selection);
 
-export const taskSelectionFor = (fragment: string): WorkspaceItemRef | null => {
-  const [kind, workspaceId, id, extra] = fragment.split("/");
+const nativeSelectionFor = (
+  kind: "task" | "file",
+  fragment: string,
+): WorkspaceItemRef | null => {
+  const [prefix, workspaceId, id, extra] = fragment.split("/");
   const selection = { workspaceId, id };
-  return kind === "task" &&
+  return prefix === kind &&
     extra === undefined &&
     Schema.is(WorkspaceItemRef)(selection)
     ? selection
     : null;
 };
 
+export const taskSelectionFor = (fragment: string) =>
+  nativeSelectionFor("task", fragment);
+export const fileSelectionFor = (fragment: string) =>
+  nativeSelectionFor("file", fragment);
+
 export const taskSelectionHash = (ref: WorkspaceItemRef) =>
   `#task/${workspaceItemKey(ref)}`;
+export const fileSelectionHash = (ref: WorkspaceItemRef) =>
+  `#file/${workspaceItemKey(ref)}`;
 
 const key = "collection";
 const decode = Schema.decodeUnknownOption(
