@@ -63,6 +63,7 @@ import { focus } from "foldkit/dom";
 import type { Document, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
+import * as AccountSecurity from "./account-security.ts";
 import * as AccountSettings from "./account-settings.ts";
 import {
   invitationSettings,
@@ -560,19 +561,6 @@ const toTaskFieldMessage = (
 ) => Message.GotTaskFieldMessage({ message });
 const isThemePreference = Schema.is(ThemePreference);
 const isVaultAutoLock = Schema.is(VaultAutoLock);
-const foldAccountDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.accountSettings.modal),
-  write: (model, modal) => ({
-    ...model,
-    accountSettings: { ...model.accountSettings, modal },
-  }),
-  toParentMessage: (message) =>
-    toAccountSettingsMessage(
-      AccountSettings.Message.GotDialogMessage({ message }),
-    ),
-  foldOutMessage: () => (model) => ({ model }),
-});
 const toSettingsSheetMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotSettingsSheetMessage({ message });
 const foldSettingsSheet = Update.foldChild({
@@ -3732,11 +3720,6 @@ const update = (
       const account = model.account;
       if (!account) return { model };
       const settings = model.accountSettings;
-      const focusAccountElement = (selector: string) =>
-        Command.mapMessage(
-          AccountSettings.FocusElement({ selector }),
-          toAccountSettingsMessage,
-        );
       const start = (
         pending: NonNullable<typeof settings.pending>,
         command: NonNullable<Update.Return<Model, Message>["commands"]>[number],
@@ -3768,15 +3751,8 @@ const update = (
         },
       });
       const signedOut = (notice: string | null) => {
-        const closing = foldAccountDialog(
-          model,
-          Dialog.Message.RequestedClose(),
-        );
-        const result = update(closing.model, Message.SessionDenied());
-        return {
-          model: { ...result.model, signInNotice: notice },
-          commands: [...(closing.commands ?? []), ...(result.commands ?? [])],
-        };
+        const result = update(model, Message.SessionDenied());
+        return { ...result, model: { ...result.model, signInNotice: notice } };
       };
       const result = AccountSettings.Message.match<
         Update.Return<Model, Message>
@@ -3823,7 +3799,6 @@ const update = (
                     verification,
                   },
                 },
-                commands: [focusAccountElement("#email-code")],
               }
             : verified(),
         EmailVerified: verified,
@@ -3836,23 +3811,22 @@ const update = (
             (dialog === "email" && !account.emailDeliveryEnabled)
           )
             return { model };
-          const next = {
-            ...model,
-            accountSettings: {
-              ...settings,
-              dialog: { kind: dialog, key: crypto.randomUUID() },
-              emailChange: null,
-              error: "",
+          return {
+            model: {
+              ...model,
+              accountSettings: {
+                ...settings,
+                dialog: { kind: dialog, key: crypto.randomUUID() },
+                emailChange: null,
+                error: "",
+              },
             },
           };
-          return settings.modal.isOpen
-            ? { model: next, commands: [focusAccountElement("#new-email")] }
-            : foldAccountDialog(next, Dialog.Message.RequestedOpen());
         },
         CloseDialog: () =>
-          settings.modal.isOpen && !model.pending && !settings.pending
-            ? foldAccountDialog(
-                {
+          settings.dialog && !model.pending && !settings.pending
+            ? {
+                model: {
                   ...model,
                   accountSettings: {
                     ...settings,
@@ -3861,17 +3835,8 @@ const update = (
                     error: "",
                   },
                 },
-                Dialog.Message.RequestedClose(),
-              )
+              }
             : { model },
-        GotDialogMessage: ({ message }) =>
-          message._tag === "RequestedClose"
-            ? update(
-                model,
-                toAccountSettingsMessage(AccountSettings.Message.CloseDialog()),
-              )
-            : foldAccountDialog(model, message),
-        DialogUpdated: () => ({ model }),
         SubmitEmailChange: () =>
           settings.dialog?.kind === "email" && !settings.emailChange
             ? start(
@@ -3904,7 +3869,6 @@ const update = (
               emailChange: change,
             },
           },
-          commands: [focusAccountElement("#email-change-code")],
         }),
         EmailChanged: ({ oldAddressNotified }) =>
           signedOut(
@@ -5196,7 +5160,7 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
               ),
             ]
           : []),
-        ...AccountSettings.view(
+        AccountSecurity.view(
           account,
           model.accountSettings,
           model.pending,
@@ -6956,6 +6920,7 @@ const showPageNotFound = () => {
 if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
+  AccountSecurity.register();
   registerAlertDialog();
   registerBrowserSignIn();
   registerModalDialog();

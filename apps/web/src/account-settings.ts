@@ -1,17 +1,7 @@
-import {
-  alert,
-  button,
-  checkbox,
-  Dialog,
-  field,
-  input,
-  nativeSelect,
-  outlineIcon,
-} from "@orumai/ui";
+import { alert, button, checkbox, nativeSelect } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command } from "foldkit";
-import { focus } from "foldkit/dom";
-import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
+import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
   ChangedEmail,
@@ -26,13 +16,9 @@ import {
   ThemePreference,
   themePreferencePath,
 } from "./account-contract.ts";
-import type { Account } from "./auth-contract.ts";
-import { allMailPath } from "./inbox-contract.ts";
-import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
 import { Notification } from "./notifications.ts";
 
 const DialogKind = Schema.Literals(["email", "password"]);
-const dialogId = "account-settings-dialog";
 
 export const Model = Schema.Struct({
   request: Schema.NullOr(Schema.String),
@@ -46,7 +32,6 @@ export const Model = Schema.Struct({
     ]),
   ),
   verification: Schema.NullOr(EmailVerification),
-  modal: Dialog.Model,
   dialog: Schema.NullOr(
     Schema.Struct({ kind: DialogKind, key: Schema.String }),
   ),
@@ -58,22 +43,22 @@ export const initial: Model = {
   request: null,
   pending: null,
   verification: null,
-  modal: Dialog.init({ id: dialogId }),
   dialog: null,
   emailChange: null,
   error: "",
 };
 
-export const Message = defineMessageUnion({
+export const actionFields = {
   SendCode: {},
   VerifyCode: {},
   ChangePassword: {},
   OpenDialog: { dialog: DialogKind },
   CloseDialog: {},
-  GotDialogMessage: { message: Dialog.Message },
-  DialogUpdated: {},
   SubmitEmailChange: {},
   ConfirmEmailChange: {},
+};
+export const Message = defineMessageUnion({
+  ...actionFields,
   EmailChangeStarted: { change: PendingEmailChange },
   EmailChanged: ChangedEmail.fields,
   CodeSent: { verification: Schema.NullOr(EmailVerification) },
@@ -182,13 +167,6 @@ export const feedback = (
     return OutMessage.DismissNotification({ key: notificationKey });
   return undefined;
 };
-
-export const FocusElement = Command.define("FocusAccountElement", {
-  args: { selector: Schema.String },
-  messages: [Message.DialogUpdated],
-  execute: ({ selector }) =>
-    focus(selector).pipe(Effect.ignore, Effect.as(Message.DialogUpdated())),
-});
 
 const request = <Success>(
   path: string,
@@ -520,337 +498,4 @@ export const taskFieldsView = <Parent>(
     ],
     h,
   );
-};
-
-export const view = <Parent>(
-  account: typeof Account.Type,
-  model: Model,
-  busy: boolean,
-  h: HtmlBuilder<Parent>,
-  emit: (message: Message) => Parent,
-) => {
-  const disabled = busy || model.pending !== null;
-  const action = (label: string, message: Message) =>
-    button(
-      {
-        variant: "outline",
-        size: "sm",
-        disabled,
-        onClick: emit(message),
-        children: [label],
-      },
-      h,
-    );
-  const submit = (label: string) =>
-    button(
-      {
-        type: "submit",
-        size: "sm",
-        disabled,
-        focusableWhenDisabled: true,
-        children: [label],
-      },
-      h,
-    );
-  const passwordField = (
-    name: string,
-    label: string,
-    autocomplete: "current-password" | "new-password",
-    initialFocus: ReadonlyArray<ChildAttribute> = [],
-  ) =>
-    field(
-      label,
-      input(
-        [
-          h.Id(name),
-          h.Name(name),
-          h.Type("password"),
-          h.Autocomplete(autocomplete),
-          h.Required(true),
-          h.Readonly(disabled),
-          ...initialFocus,
-        ],
-        h,
-      ),
-      h,
-    );
-  const codeField = (
-    id: string,
-    initialFocus: ReadonlyArray<ChildAttribute> = [],
-  ) =>
-    field(
-      "Verification code",
-      input(
-        [
-          h.Id(id),
-          h.Name("code"),
-          h.Type("text"),
-          h.InputMode("numeric"),
-          h.Autocomplete("one-time-code"),
-          h.Required(true),
-          h.Readonly(disabled),
-          ...initialFocus,
-        ],
-        h,
-      ),
-      h,
-    );
-  const username = h.input([
-    h.Type("hidden"),
-    h.Name("username"),
-    h.Autocomplete("username"),
-    h.Value(account.email),
-  ]);
-  const cancel = action("Cancel", Message.CloseDialog());
-  const canVerify = !account.emailVerified && account.emailDeliveryEnabled;
-  const emailForm = (initialFocus: ReadonlyArray<ChildAttribute>) =>
-    model.emailChange
-      ? h.form(
-          [
-            h.Class("account-form"),
-            h.Id("confirm-account-email"),
-            h.Key(`${model.dialog?.key}-confirm`),
-            h.Method("post"),
-            h.OnSubmit(emit(Message.ConfirmEmailChange())),
-          ],
-          [
-            h.p(
-              [h.Role("status")],
-              model.emailChange.deliveredToPersonal
-                ? [
-                    "Enter the code delivered to your ",
-                    h.a(
-                      [
-                        h.Href(mailboxUrl(allMailPath, defaultMailboxId)),
-                        h.Target("_blank"),
-                        h.Rel("noreferrer"),
-                      ],
-                      ["Personal mailbox"],
-                    ),
-                    ". It expires in 5 minutes.",
-                  ]
-                : [
-                    `Enter the code sent to ${model.emailChange.email}. It expires in 5 minutes.`,
-                  ],
-            ),
-            codeField("email-change-code", initialFocus),
-            Dialog.footer(
-              [
-                cancel,
-                action("Start over", Message.OpenDialog({ dialog: "email" })),
-                submit(
-                  model.pending === "confirm-email-change"
-                    ? "Confirming…"
-                    : "Confirm email change",
-                ),
-              ],
-              h,
-            ),
-          ],
-        )
-      : h.form(
-          [
-            h.Class("account-form"),
-            h.Id("change-account-email"),
-            h.Key(`${model.dialog?.key}-email`),
-            h.Method("post"),
-            h.OnSubmit(emit(Message.SubmitEmailChange())),
-          ],
-          [
-            h.p(
-              [h.Class("account-hint")],
-              [
-                "After you verify the new address, Orumai will sign out all browsers and notify your old address.",
-              ],
-            ),
-            username,
-            field(
-              "New email",
-              input(
-                [
-                  h.Id("new-email"),
-                  h.Name("new-email"),
-                  h.Type("email"),
-                  h.Autocomplete("email"),
-                  h.Required(true),
-                  h.Readonly(disabled),
-                  ...initialFocus,
-                ],
-                h,
-              ),
-              h,
-            ),
-            passwordField(
-              "email-current-password",
-              "Current password",
-              "current-password",
-            ),
-            Dialog.footer(
-              [
-                cancel,
-                submit(
-                  model.pending === "send-email-change"
-                    ? "Sending…"
-                    : "Send code to new email",
-                ),
-              ],
-              h,
-            ),
-          ],
-        );
-
-  const passwordForm = (initialFocus: ReadonlyArray<ChildAttribute>) =>
-    h.form(
-      [
-        h.Class("account-form"),
-        h.Id("change-account-password"),
-        h.Key(`${model.dialog?.key}-password`),
-        h.Method("post"),
-        h.OnSubmit(emit(Message.ChangePassword())),
-      ],
-      [
-        h.p(
-          [h.Class("account-hint")],
-          [
-            "Use at least 15 characters. Changing your password signs out all browsers.",
-          ],
-        ),
-        username,
-        passwordField(
-          "current-password",
-          "Current password",
-          "current-password",
-          initialFocus,
-        ),
-        passwordField("new-password", "New password", "new-password"),
-        passwordField(
-          "confirm-password",
-          "Confirm new password",
-          "new-password",
-        ),
-        Dialog.footer(
-          [
-            cancel,
-            submit(
-              model.pending === "password" ? "Changing…" : "Change password",
-            ),
-          ],
-          h,
-        ),
-      ],
-    );
-
-  return [
-    row(
-      h.span([], ["Email"]),
-      [
-        button(
-          {
-            variant: "outline",
-            size: "sm",
-            disabled: disabled || !account.emailDeliveryEnabled,
-            ...(account.emailDeliveryEnabled ? { dialogId } : {}),
-            attributes: [
-              h.AriaDescription(
-                account.emailVerified ? "Email verified" : "Email unverified",
-              ),
-            ],
-            onClick: emit(Message.OpenDialog({ dialog: "email" })),
-            children: [
-              h.span([h.Class("account-email-address")], [account.email]),
-              ...(account.emailVerified
-                ? [outlineIcon(h, ["M4 4h16v16H4z", "m8 12 3 3 5-6"])]
-                : []),
-            ],
-          },
-          h,
-        ),
-        ...(!account.emailDeliveryEnabled
-          ? [
-              h.p(
-                [h.Class("account-hint")],
-                ["Email sending is unavailable on this deployment."],
-              ),
-            ]
-          : []),
-        ...(canVerify
-          ? [
-              action(
-                model.pending === "send"
-                  ? "Sending…"
-                  : model.verification
-                    ? "Send a new code"
-                    : "Send verification code",
-                Message.SendCode(),
-              ),
-            ]
-          : []),
-        ...(canVerify && model.verification
-          ? [
-              h.form(
-                [
-                  h.Class("account-form account-verification"),
-                  h.Id("verify-account-email"),
-                  h.Method("post"),
-                  h.OnSubmit(emit(Message.VerifyCode())),
-                ],
-                [
-                  h.p(
-                    [h.Class("account-hint")],
-                    ["Check your inbox for a code that expires in 5 minutes."],
-                  ),
-                  codeField("email-code"),
-                  submit(
-                    model.pending === "verify" ? "Verifying…" : "Verify email",
-                  ),
-                ],
-              ),
-            ]
-          : []),
-        ...(!model.modal.isOpen && model.error
-          ? [h.p([h.Role("alert")], [model.error])]
-          : []),
-      ],
-      h,
-    ),
-    row(
-      h.span([], ["Password"]),
-      [
-        button(
-          {
-            variant: "outline",
-            size: "sm",
-            disabled,
-            dialogId,
-            onClick: emit(Message.OpenDialog({ dialog: "password" })),
-            children: ["Change password"],
-          },
-          h,
-        ),
-      ],
-      h,
-    ),
-    Dialog.view(
-      {
-        model: model.modal,
-        title:
-          model.dialog?.kind === "email" ? "Change email" : "Change password",
-        pending: disabled,
-        showCloseButton: false,
-        content: (initialFocus) =>
-          h.div(
-            [h.Class("account-dialog-content")],
-            [
-              model.dialog?.kind === "email"
-                ? emailForm(initialFocus)
-                : passwordForm(initialFocus),
-              ...(model.error ? [h.p([h.Role("alert")], [model.error])] : []),
-            ],
-          ),
-        toParentMessage: (message) =>
-          emit(Message.GotDialogMessage({ message })),
-      },
-      h,
-    ),
-  ];
 };

@@ -1,15 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import { Schema } from "effect";
-import { PendingEmailChange } from "./account-contract.ts";
 import { vi } from "vitest";
-vi.mock("@orumai/ui", async () => {
-  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  return {
-    Dialog,
-  };
-});
+import { PendingEmailChange } from "./account-contract.ts";
 import * as Account from "./account-settings.ts";
 import * as Notifications from "./notifications.ts";
+
+vi.mock("@orumai/ui", () => ({}));
 
 const pending: typeof Account.Model.Type = {
   ...Account.initial,
@@ -75,7 +71,6 @@ it("does not notify for idle, dialog, or submission messages", () => {
   for (const message of [
     Account.Message.SendCode(),
     Account.Message.CloseDialog(),
-    Account.Message.DialogUpdated(),
     Account.Message.OpenDialog({ dialog: "password" }),
   ])
     expect(Account.feedback(pending, message, false)).toBeUndefined();

@@ -2312,7 +2312,12 @@ button.inbox-profile-avatar:has(> [data-variant="square"]),
   padding-block: 0.875rem;
 }
 
-.account-row + .account-row {
+.account-security {
+  display: block;
+}
+
+.account-row + .account-row,
+.account-security {
   border-block-start: 1px solid var(--layout-border);
 }
 
