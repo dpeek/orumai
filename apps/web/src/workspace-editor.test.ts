@@ -139,7 +139,7 @@ it("keeps drafts and document caches separate for identical ids and revisions", 
   );
 });
 
-it("keeps both ends of a link and a reversed dependency in the selected workspace", async () => {
+it("keeps both ends of a link and a prerequisite in the selected workspace", async () => {
   const send = vi.fn(async () => new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", send);
   vi.stubGlobal("document", { activeElement: null });
@@ -157,15 +157,18 @@ it("keeps both ends of a link and a reversed dependency in the selected workspac
     Related.Message.Unlink({ id: target.id }),
   );
   const dependency = Dependencies.update(
-    Dependencies.init(session.accountId, id, source),
-    Dependencies.Message.Remove({ id, otherId: target.id, side: "blocks" }),
+    Dependencies.update(
+      Dependencies.init(session.accountId, id, source),
+      Dependencies.Message.Open({ id }),
+    ).model,
+    Dependencies.Message.Remove({ id, otherId: target.id }),
   );
   await Effect.runPromise(related.commands![0]!.effect);
   await Effect.runPromise(dependency.commands![0]!.effect);
   const ws = source.workspaceId;
   for (const path of [
     `/api/workspace-items/${ws}/${id}/related/${ws}/${target.id}`,
-    `/api/workspace-items/${ws}/${target.id}/dependency/${ws}/${id}`,
+    `/api/workspace-items/${ws}/${id}/dependency/${ws}/${target.id}`,
   ])
     expect(send).toHaveBeenCalledWith(
       path,

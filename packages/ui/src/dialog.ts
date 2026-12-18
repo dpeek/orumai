@@ -23,6 +23,7 @@ export const view = <ParentMessage>(
     size?: "wide" | "extra-wide" | undefined;
     padded?: boolean;
     showHeader?: boolean;
+    triggerId?: string;
     showCloseButton?: boolean;
     focusClose?: boolean;
     headerActions?: ReadonlyArray<Html>;

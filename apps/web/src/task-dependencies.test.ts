@@ -8,14 +8,14 @@ import { refreshItems } from "./item-replica.ts";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
 import { searchLimit } from "./search-contract.ts";
 import {
-  addButtonId,
+  pickerId,
+  primaryPrerequisite,
   choices,
   init,
   linkedTasks,
   Message,
   type Model,
   removeButtonId,
-  type Side,
   toDialog,
   update,
 } from "./task-dependencies.ts";
@@ -54,38 +54,33 @@ const current = task("Write specification");
 const { id } = current;
 const next = task("Design mockups");
 const initial = () => init("owner", id);
-const open = (side: Side) => update(initial(), Message.Add({ id, side })).model;
-const pick = ({ id, side }: Model, other: Task = next) =>
-  Message.Picked({ id, side, otherId: other.id });
-const change = ({ id, side }: Model, query: string) =>
-  Message.ChangedQuery({ id, side, query });
+const open = (model = initial()) => update(model, Message.Open({ id })).model;
+const pick = ({ id }: Model, other: Task = next) =>
+  Message.Picked({ id, otherId: other.id });
+const change = ({ id }: Model, query: string) =>
+  Message.ChangedQuery({ id, query });
 const complete = async (pending: ReturnType<typeof update>) =>
   update(pending.model, await Effect.runPromise(pending.commands![0]!.effect));
 
-it.each(["dependsOn", "blocks"] as const)(
-  "excludes self, direct links and transitive cycles before limiting %s choices",
-  (side) => {
-    const opposite = side === "dependsOn" ? "blocks" : "dependsOn";
-    const direct = task("Already linked");
-    const excluded = Array.from({ length: searchLimit + 1 }, (_, i) =>
-      task(`Step ${i}`),
-    );
-    const chain = excluded.map((row, i) =>
-      dependencyEdge(excluded[i - 1]?.id ?? id, row.id, opposite),
-    );
-    const allowed = task("Later work", 1);
-    const edges = [
-      ...chain,
-      dependencyEdge(id, direct.id, side),
-      dependencyEdge(direct.id, allowed.id, side),
-    ];
-    const tasks = [current, ...excluded, direct, next, allowed];
-    expect(choices(tasks, edges, id, side, "")).toEqual([next, allowed]);
-    expect(choices(tasks, edges, id, side, "WORK later")).toEqual([allowed]);
-    expect(linkedTasks(tasks, edges, id, side)).toEqual([direct]);
-    expect(linkedTasks(tasks, edges, id, opposite)).toEqual([excluded[0]]);
-  },
-);
+it("excludes self, direct links and transitive cycles before limiting prerequisite choices", () => {
+  const direct = task("Already linked");
+  const excluded = Array.from({ length: searchLimit + 1 }, (_, i) =>
+    task(`Step ${i}`),
+  );
+  const chain = excluded.map((row, i) =>
+    dependencyEdge(excluded[i - 1]?.id ?? id, row.id, "blocks"),
+  );
+  const allowed = task("Later work", 1);
+  const edges = [
+    ...chain,
+    dependencyEdge(id, direct.id, "dependsOn"),
+    dependencyEdge(direct.id, allowed.id, "dependsOn"),
+  ];
+  const tasks = [current, ...excluded, direct, next, allowed];
+  expect(choices(tasks, edges, id, "")).toEqual([next, allowed]);
+  expect(choices(tasks, edges, id, "WORK later")).toEqual([allowed]);
+  expect(linkedTasks(tasks, edges, id)).toEqual([direct]);
+});
 
 it("keeps canceled and completed tasks visible with their latest status and title", () => {
   const done = task("Released", 1, "completed");
@@ -93,70 +88,84 @@ it("keeps canceled and completed tasks visible with their latest status and titl
   const edges = [done, canceled].map((other) =>
     dependencyEdge(id, other.id, "dependsOn"),
   );
-  expect(linkedTasks([done, canceled], edges, id, "dependsOn")).toEqual([
-    canceled,
-    done,
-  ]);
+  expect(linkedTasks([done, canceled], edges, id)).toEqual([canceled, done]);
   const changed = { ...done, title: "Renamed", status: "in-progress" as const };
-  expect(linkedTasks([changed], edges, id, "dependsOn")).toEqual([changed]);
-  expect(linkedTasks([done, canceled], [], id, "dependsOn")).toEqual([]);
+  expect(linkedTasks([changed], edges, id)).toEqual([changed]);
+  expect(linkedTasks([done, canceled], [], id)).toEqual([]);
 });
 
-it.each(["dependsOn", "blocks"] as const)(
-  "writes %s in the correct direction and restores removal focus",
-  async (side) => {
-    const request = vi.fn(
-      async (_url: string, _init: RequestInit) =>
-        new Response(null, { status: 204 }),
-    );
-    vi.stubGlobal("fetch", request);
-    const url =
-      side === "dependsOn"
-        ? itemDependencyApi(id, next.id)
-        : itemDependencyApi(next.id, id);
-    const opened = open(side);
-    const pending = update(opened, pick(opened));
-    expect(update(pending.model, pick(opened)).model).toBe(pending.model);
-    expect(
-      update(pending.model, toDialog(Dialog.Message.RequestedClose())).model
-        .dialog.isOpen,
-    ).toBe(true);
-    const saved = await complete(pending);
-    expect(saved.model.dialog.isOpen).toBe(false);
-    expect(saved.model.write).toBeNull();
-    expect(request).toHaveBeenCalledWith(
-      url,
-      expect.objectContaining({
-        method: "PUT",
-        headers: { [itemsAccountHeader]: "owner", "x-effect-auth-csrf": "1" },
-      }),
-    );
-    const removed = await complete(
-      update(saved.model, Message.Remove({ id, side, otherId: next.id })),
-    );
-    expect(request).toHaveBeenCalledWith(
-      url,
-      expect.objectContaining({ method: "DELETE" }),
-    );
-    expect(refreshItems).toHaveBeenCalledTimes(2);
-    expect(refreshItems).toHaveBeenCalledWith("owner");
+it("writes prerequisites in the correct direction and keeps the picker open after removal", async () => {
+  const request = vi.fn(
+    async (_url: string, _init: RequestInit) =>
+      new Response(null, { status: 204 }),
+  );
+  vi.stubGlobal("fetch", request);
+  const url = itemDependencyApi(id, next.id);
+  const opened = open();
+  const pending = update(opened, pick(opened));
+  expect(update(pending.model, pick(opened)).model).toBe(pending.model);
+  expect(
+    update(pending.model, toDialog(Dialog.Message.RequestedClose(), id)).model
+      .dialog.isOpen,
+  ).toBe(true);
+  const saved = await complete(pending);
+  expect(saved.model.dialog.isOpen).toBe(false);
+  expect(saved.model.write).toBeNull();
+  expect(request).toHaveBeenCalledWith(
+    url,
+    expect.objectContaining({
+      method: "PUT",
+      headers: { [itemsAccountHeader]: "owner", "x-effect-auth-csrf": "1" },
+    }),
+  );
+  const removed = await complete(
+    update(open(saved.model), Message.Remove({ id, otherId: next.id })),
+  );
+  expect(removed.model.dialog.isOpen).toBe(true);
+  expect(request).toHaveBeenCalledWith(
+    url,
+    expect.objectContaining({ method: "DELETE" }),
+  );
+  expect(refreshItems).toHaveBeenCalledTimes(2);
+  expect(refreshItems).toHaveBeenCalledWith("owner");
 
-    const focus = vi.fn();
-    const getElementById = vi.fn(() => ({ focus }));
-    vi.stubGlobal("requestAnimationFrame", (frame: () => void) => frame());
-    vi.stubGlobal("document", {
-      activeElement: { id: removeButtonId(id, side, next.id) },
-      getElementById,
-    });
-    await Effect.runPromise(removed.commands![0]!.effect);
-    expect(getElementById).toHaveBeenCalledWith(addButtonId(id, side));
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  },
-);
+  const focus = vi.fn();
+  const getElementById = vi.fn(() => ({ focus }));
+  vi.stubGlobal("requestAnimationFrame", (frame: () => void) => frame());
+  vi.stubGlobal("document", {
+    activeElement: { id: removeButtonId(id, next.id) },
+    getElementById,
+  });
+  await Effect.runPromise(removed.commands![0]!.effect);
+  expect(getElementById).toHaveBeenCalledWith(`${pickerId(id)}-input`);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+});
+
+it("prefers the first unfinished prerequisite and falls back to a completed one", () => {
+  const done = task("A complete task", 1, "completed");
+  const canceled = task("B canceled task", 1, "canceled");
+  expect(primaryPrerequisite([done, canceled, next])).toBe(canceled);
+  expect(primaryPrerequisite([done])).toBe(done);
+  expect(primaryPrerequisite([])).toBeUndefined();
+});
+
+it("opens for read-only tasks and rejects changes", () => {
+  const readOnly = open(
+    init("owner", id, undefined, { canEdit: false, remote: true }),
+  );
+  expect(readOnly.dialog.isOpen).toBe(true);
+  for (const message of [
+    Message.Remove({ id, otherId: next.id }),
+    pick(readOnly),
+    change(readOnly, "Other"),
+    Message.CreatedPrerequisite({ id }),
+  ])
+    expect(update(readOnly, message).model).toBe(readOnly);
+});
 
 it("keeps the picker open after a concurrent cycle, lets the user change the query and retry", async () => {
   vi.stubGlobal("fetch", async () => new Response(null, { status: 409 }));
-  const opened = open("blocks");
+  const opened = open();
   const typed = update(opened, change(opened, "mockups")).model;
   const failed = await complete(update(typed, pick(typed)));
   expect(failed.model.dialog.isOpen).toBe(true);
@@ -169,7 +178,7 @@ it("keeps the picker open after a concurrent cycle, lets the user change the que
 });
 
 it("recovers from an unlink failure and refreshes when the other task disappeared", async () => {
-  const remove = Message.Remove({ id, side: "blocks", otherId: next.id });
+  const remove = Message.Remove({ id, otherId: next.id });
   vi.stubGlobal(
     "fetch",
     vi
@@ -177,7 +186,7 @@ it("recovers from an unlink failure and refreshes when the other task disappeare
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce(new Response(null, { status: 404 })),
   );
-  const offline = await complete(update(initial(), remove));
+  const offline = await complete(update(open(), remove));
   expect(offline.model.error).toMatch(/could not remove/i);
   expect(offline.model.write).toBeNull();
   const missing = await complete(update(offline.model, remove));
@@ -190,7 +199,7 @@ it.each([401, 403])(
   "propagates %i only for a matching request",
   async (status) => {
     vi.stubGlobal("fetch", async () => new Response(null, { status }));
-    const opened = open("dependsOn");
+    const opened = open();
     const pending = update(opened, pick(opened));
     const result = await Effect.runPromise(pending.commands![0]!.effect);
     expect(update(pending.model, result).outMessage).toBe("session-expired");
@@ -200,19 +209,19 @@ it.each([401, 403])(
 );
 
 it("ignores stale picker, dialog and network messages after navigation", () => {
-  const opened = open("dependsOn");
+  const opened = open();
   expect(update(opened, pick(opened, current)).model).toBe(opened);
   const pending = update(opened, pick(opened)).model;
   const switched = update(
     init("owner", next.id),
-    Message.Add({ id: next.id, side: "blocks" }),
+    Message.Open({ id: next.id }),
   ).model;
   for (const stale of [
     pick(opened),
     change(opened, "old query"),
     toDialog(Dialog.Message.RequestedClose(), id),
     Message.Saved({ request: pending.write!.request, error: "Old error" }),
-    Message.Remove({ id, side: "blocks", otherId: next.id }),
+    Message.Remove({ id, otherId: next.id }),
   ])
     expect(update(switched, stale).model).toBe(switched);
 });

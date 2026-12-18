@@ -1031,8 +1031,7 @@ type ViewInputs = {
   listSources: readonly FileListSource[] | null;
   privateMembers?: ReadonlySet<string>;
   savedViews: () => Html;
-  relationFilter: () => readonly Html[];
-  viewRelated: () => Html;
+  relationFilter: () => Html;
   viewId?: string;
 };
 const optionalColumns = (grouped: boolean) => [
@@ -1042,7 +1041,7 @@ const optionalColumns = (grouped: boolean) => [
 const fileList = (
   model: Model,
   tags: readonly Tag[],
-  { viewId, viewRelated, listSources, privateMembers }: ViewInputs,
+  { viewId, listSources, privateMembers }: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
   const files = categoryRows(model, listSources, privateMembers);
@@ -1182,9 +1181,6 @@ const fileList = (
       h.OnUnmount(Message.Unmounted()),
     ],
     [
-      !listSources || listSources.some((source) => source.initial)
-        ? viewRelated()
-        : h.empty,
       visuallyHiddenStatus(emptyTitle, h),
       h.div([h.Class("workspace-results")], [results]),
     ],
@@ -1351,7 +1347,7 @@ export const view = Submodel.defineView(function filesView(
           viewControls: listVisible
             ? [
                 ...(initialActive
-                  ? [fileFilters(model, tags, h), ...inputs.relationFilter()]
+                  ? [fileFilters(model, tags, h), inputs.relationFilter()]
                   : []),
                 CollectionView.control(
                   {

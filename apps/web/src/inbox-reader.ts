@@ -135,7 +135,6 @@ export const mailReader = <Message>(
     messages,
     active,
     before = [],
-    related,
     after = [],
     sender,
     onToggle,
@@ -147,7 +146,6 @@ export const mailReader = <Message>(
     messages: readonly ConversationMessage[];
     active: { id: string; content: readonly Html[]; actions?: Html } | null;
     before?: readonly Html[];
-    related?: Html;
     after?: readonly Html[];
     sender: (
       message: ConversationMessage,
@@ -163,9 +161,6 @@ export const mailReader = <Message>(
     [h.Class("inbox-reader-content")],
     [
       ...before,
-      ...(related
-        ? [h.div([h.Class("inbox-conversation-related")], [related])]
-        : []),
       ...(messages.length
         ? [
             h.ol(

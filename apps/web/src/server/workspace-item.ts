@@ -3,6 +3,8 @@ import { Schema } from "effect";
 import { WorkspaceItemReference } from "../item-reference-contract.ts";
 import {
   workspaceItemPath,
+  searchLimit,
+  searchWords,
   type WorkspaceItemSearchResult,
   type WorkspaceItemDetail,
 } from "../search-contract.ts";
@@ -53,6 +55,32 @@ export const resolveItemReference = async (
   ) =>
     candidate(`SELECT e.${other} FROM workspace_item_edges e JOIN source s ON e.${endpoint} = s.id
       WHERE e.workspace_id = w.id AND e.kind = 'dependency'`);
+  const prerequisites = db
+    .prepare(
+      `${withScope}, direct AS (
+      SELECT e.target_id AS id FROM workspace_item_edges e
+      JOIN selected w ON e.workspace_id = w.id JOIN source s ON e.source_id = s.id
+      WHERE e.kind = 'dependency'
+    ), chain(root, id) AS (
+      SELECT d.id, d.id FROM direct d CROSS JOIN selected w
+      JOIN workspace_tasks t ON t.workspace_id = w.id AND t.item_id = d.id
+      WHERE t.status = 'completed'
+      UNION
+      SELECT c.root, e.target_id FROM chain c CROSS JOIN selected w
+      JOIN workspace_item_edges e ON e.workspace_id = w.id AND e.source_id = c.id
+      WHERE e.kind = 'dependency'
+    )
+    SELECT ${fields}, t.status, EXISTS (
+      SELECT 1 FROM chain c LEFT JOIN workspace_tasks p
+        ON p.workspace_id = w.id AND p.item_id = c.id
+      WHERE c.root = i.id AND p.status IS NOT 'completed'
+    ) AS blocked
+    FROM direct d CROSS JOIN selected w
+    JOIN workspace_items i ON i.workspace_id = w.id AND i.id = d.id AND i.kind = 'task'
+    JOIN workspace_tasks t ON t.workspace_id = w.id AND t.item_id = i.id
+    WHERE ${visible} ORDER BY i.title COLLATE NOCASE, i.id`,
+    )
+    .bind(...bindings);
   type DetailRow = WorkspaceItemSearchResult & {
     initial: number;
     canEdit: number;
@@ -80,7 +108,7 @@ export const resolveItemReference = async (
       WHERE r.workspace_id = w.id
       UNION ALL SELECT r.first_id FROM workspace_item_relations r JOIN source s ON r.second_id = s.id
       WHERE r.workspace_id = w.id`),
-      edges("source_id", "target_id"),
+      prerequisites,
       edges("target_id", "source_id"),
       db
         .prepare(
@@ -110,8 +138,65 @@ export const resolveItemReference = async (
     description,
     url,
     related: related!.results as WorkspaceItemSearchResult[],
-    dependsOn: dependsOn!.results as WorkspaceItemSearchResult[],
+    dependsOn: dependsOn!.results.map((row) => {
+      const { blocked, ...task } = row as Omit<
+        WorkspaceItemDetail["dependsOn"][number],
+        "blocked"
+      > & {
+        blocked: number;
+      };
+      return { ...task, blocked: Boolean(blocked) };
+    }),
     blocks: blocks!.results as WorkspaceItemSearchResult[],
   };
   return { href: workspaceItemPath(workspaceId, id), detail: result };
+};
+
+export const workspacePrerequisiteChoices = async (
+  db: D1Database,
+  actor: WorkspaceActor,
+  workspaceId: string,
+  id: string,
+  query: string,
+  revision?: string,
+) => {
+  const scope = workspaceItemSourceAccess(
+    actor,
+    workspaceId,
+    "write",
+    revision,
+  );
+  const withScope = `WITH RECURSIVE selected AS (${scope.sql}), source AS (
+    SELECT w.id AS workspaceId, i.id FROM workspace_items i
+    JOIN selected w ON w.id = i.workspace_id
+    WHERE i.id = ? AND i.kind = 'task'
+  )`;
+  const bindings = [...scope.bindings, id];
+  const [source, choices] = await db.batch([
+    db.prepare(`${withScope} SELECT id FROM source`).bind(...bindings),
+    db
+      .prepare(
+        `${withScope}, cycle(id) AS (
+        SELECT id FROM source
+        UNION
+        SELECT e.source_id FROM cycle c CROSS JOIN source s
+        JOIN workspace_item_edges e ON e.workspace_id = s.workspaceId
+          AND e.target_id = c.id AND e.kind = 'dependency'
+      )
+      SELECT i.id, i.title, t.status FROM source s
+      JOIN workspace_items i ON i.workspace_id = s.workspaceId AND i.kind = 'task'
+      JOIN workspace_tasks t ON t.workspace_id = i.workspace_id AND t.item_id = i.id
+      WHERE ${validItemId("i.id")} AND i.id NOT IN (SELECT id FROM cycle)
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_item_edges e WHERE e.workspace_id = s.workspaceId
+            AND e.source_id = s.id AND e.target_id = i.id AND e.kind = 'dependency'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?) word WHERE instr(lower(i.title), lower(word.value)) = 0
+        )
+      ORDER BY i.updated_at DESC, i.id DESC LIMIT ?`,
+      )
+      .bind(...bindings, JSON.stringify(searchWords(query)), searchLimit),
+  ]);
+  return source!.results.length ? choices!.results : null;
 };

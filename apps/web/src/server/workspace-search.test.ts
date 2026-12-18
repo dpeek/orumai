@@ -26,6 +26,7 @@ import {
   searchApi,
   searchLimit,
   workspaceItemApi,
+  workspaceDependencyChoicesApi,
   workspaceSearchParams,
 } from "../search-contract.ts";
 import { writeTaskView, listTaskViews } from "./task-views-store.ts";
@@ -404,12 +405,42 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   const read = await call(itemPath, undefined, cookie);
   expect(await read.json()).toMatchObject({
     item: { id: duplicate, workspaceId: extra.id },
-    dependsOn: [{ id: middle, workspaceId: extra.id }],
+    dependsOn: [
+      { id: middle, workspaceId: extra.id, status: "completed", blocked: true },
+    ],
   });
   expect(
     (await call(workspaceItemApi(denied.id, duplicate), undefined, cookie))
       .status,
   ).toBe(404);
+  // Make the excluded tasks newer than the limit so filtering must happen first.
+  sqlite.run(
+    "UPDATE workspace_items SET updated_at = 11 WHERE workspace_id = ? AND id IN (?, ?, ?)",
+    [extra.id, duplicate, middle, end],
+  );
+  const fetchPrerequisites = (
+    workspaceId: string,
+    taskId: string,
+    q = "tied task",
+  ) =>
+    call(
+      `${workspaceDependencyChoicesApi(workspaceId, taskId)}?${new URLSearchParams({ q })}`,
+      undefined,
+      cookie,
+    );
+  const candidates = await fetchPrerequisites(extra.id, middle);
+  expect(candidates.status).toBe(200);
+  expect((await candidates.json()).map(({ id }: { id: string }) => id)).toEqual(
+    Array.from({ length: searchLimit }, (_, index) => id(53 - index)),
+  );
+  const cycleCandidates = await fetchPrerequisites(extra.id, end);
+  expect(
+    (await cycleCandidates.json()).map(({ id }: { id: string }) => id),
+  ).toEqual(Array.from({ length: searchLimit }, (_, index) => id(53 - index)));
+  expect((await fetchPrerequisites(denied.id, duplicate)).status).toBe(404);
+  expect(
+    await (await fetchPrerequisites(extra.id, end, "no match")).json(),
+  ).toEqual([]);
   const edit = (path: string, method = "PUT", access?: string) =>
     request(path, {
       method,
@@ -517,7 +548,22 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     0,
   );
   const memberPath = workspaceItemApi(denied.id, duplicate);
-  expect(await readDetail(memberPath)).toMatchObject({ canEdit: false });
+  sqlite.run(
+    "INSERT INTO workspace_item_edges VALUES (?, 'dependency', ?, ?)",
+    [denied.id, duplicate, middle],
+  );
+  expect(await readDetail(memberPath)).toMatchObject({
+    canEdit: false,
+    dependsOn: [{ id: middle, status: "completed", blocked: false }],
+  });
+  expect((await fetchPrerequisites(denied.id, duplicate)).status).toBe(404);
+  expect(
+    (
+      await request(workspaceDependencyChoicesApi(extra.id, end), {
+        headers: { cookie, [itemsAccessHeader]: previous },
+      })
+    ).status,
+  ).toBe(404);
   expect(
     (await edit(`${memberPath}/related/${denied.id}/${middle}`, "PUT", member))
       .status,
@@ -533,6 +579,17 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   expect(
     (await edit(`${memberPath}/tag/${denied.id}/${tag}`, "DELETE", member))
       .status,
+  ).toBe(404);
+  sqlite.run(
+    "DELETE FROM workspace_item_readers WHERE workspace_id = ? AND account_id = 'owner'",
+    [denied.id],
+  );
+  expect(
+    (
+      await request(memberPath, {
+        headers: { cookie, [itemsAccessHeader]: member },
+      })
+    ).status,
   ).toBe(404);
 });
 

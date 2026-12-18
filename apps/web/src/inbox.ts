@@ -4007,7 +4007,6 @@ const entryView = (
   model: Model,
   selected: NonNullable<Model["selected"]>,
   h: HtmlBuilder<Message>,
-  related?: Html,
 ) => {
   const { active } = model;
   const messages = readerMessages(model);
@@ -4030,7 +4029,6 @@ const entryView = (
     {
       key: selected,
       label: "Message",
-      related,
       attributes: [h.OnMount(FocusEntry())],
       messages,
       active: active && {
@@ -4242,7 +4240,6 @@ const folderNavigation = (
 type ViewInputs = ScreenSwitcherInputs & {
   mailboxes: readonly Mailbox[] | null;
   mailboxesError: string;
-  related?: () => Html | undefined;
 };
 
 const readerModel = (snapshot: Model): Model => {
@@ -4261,7 +4258,7 @@ const readerModel = (snapshot: Model): Model => {
 
 const inboxView = (
   snapshot: Model,
-  { mailboxes, mailboxesError, screenSwitcher, related }: ViewInputs,
+  { mailboxes, mailboxesError, screenSwitcher }: ViewInputs,
   h: HtmlBuilder<Message>,
 ) => {
   const model = readerModel(snapshot);
@@ -4414,7 +4411,7 @@ const inboxView = (
             )
           : listView(model, h),
       ...(model.selected
-        ? { detail: entryView(model, model.selected, h, related?.()) }
+        ? { detail: entryView(model, model.selected, h) }
         : {}),
       hasSelection: model.selected !== null,
       sheet: navigationDrawer(

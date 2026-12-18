@@ -15,6 +15,7 @@ import {
   Tag,
 } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
+import { TaskStatus } from "./tasks-contract.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const searchPath = workspacePath;
@@ -36,6 +37,13 @@ export const workspaceRelationApi = (
   kind: "dependency" | "related" | "tag",
   targetId: string,
 ) => `${workspaceItemApi(workspaceId, id)}/${kind}/${workspaceId}/${targetId}`;
+export const workspaceDependencyChoicesApi = <
+  W extends string,
+  I extends string,
+>(
+  workspaceId: W,
+  id: I,
+) => `${workspaceItemApi(workspaceId, id)}/prerequisite-choices` as const;
 export const workspaceFileContentApi = <W extends string, I extends string>(
   workspaceId: W,
   id: I,
@@ -200,7 +208,13 @@ export const WorkspaceItemDetail = Schema.Struct({
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   related: Schema.Array(WorkspaceItemSearchResult),
-  dependsOn: Schema.Array(WorkspaceItemSearchResult),
+  dependsOn: Schema.Array(
+    Schema.Struct({
+      ...WorkspaceItemSearchResult.fields,
+      status: Schema.optionalKey(TaskStatus),
+      blocked: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   blocks: Schema.Array(WorkspaceItemSearchResult),
 });
 export type WorkspaceItemDetail = typeof WorkspaceItemDetail.Type;

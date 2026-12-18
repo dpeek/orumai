@@ -48,13 +48,13 @@ const model = {
 };
 const send = vi.fn<(message: typeof Message.Type) => never>();
 
-it("keeps relationship navigation in the pane and opens the original task explicitly", () => {
+it("shows the dependency field beside the task details and retains tag navigation", () => {
   const { title, detail } = pane(
     model,
     true,
     send,
     inertHtml,
-    undefined,
+    inertHtml.span([], ["Dependency field"]),
     searchSelectionHash,
   );
   expect(title).toBe(item.title);
@@ -62,18 +62,27 @@ it("keeps relationship navigation in the pane and opens the original task explic
   expect(html).toContain("Task details");
   expect(html).toContain(model.detail.description);
   expect(html).toContain(taskPath(item.id));
-  for (const ref of [
-    related,
-    { workspaceId, id: tag.id },
-    prerequisite,
-    dependent,
-  ])
-    expect(html).toContain(searchSelectionHash(ref));
+  expect(html).toContain("Dependency field");
+  expect(html).toContain(searchSelectionHash({ workspaceId, id: tag.id }));
+  for (const ref of [related, prerequisite, dependent])
+    expect(html).not.toContain(searchSelectionHash(ref));
 });
 
-it("retains direct relationship links on the standalone screen", () => {
-  const html = JSON.stringify(view(model, null, true, send, inertHtml));
-  expect(html).toContain(workspaceItemPath(related.workspaceId, related.id));
+it("shows the same field in standalone fallback details", () => {
+  const html = JSON.stringify(
+    view(
+      model,
+      null,
+      true,
+      send,
+      inertHtml,
+      inertHtml.span([], ["Dependency field"]),
+    ),
+  );
+  expect(html).toContain("Dependency field");
+  expect(html).not.toContain(
+    workspaceItemPath(related.workspaceId, related.id),
+  );
   expect(html).toContain(taskPath(item.id));
 });
 

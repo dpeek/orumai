@@ -1089,7 +1089,8 @@ const taskDocument = (
   task: Pick<Task, "id" | TextField | Property> &
     Partial<Pick<Task, "revision">>,
   tags: readonly Tag[],
-  viewInputs: TaskDocumentInputs,
+  viewInputs: TaskDocumentInputs &
+    Partial<Pick<TaskDetailInputs, "dependencies">>,
   h: HtmlBuilder<Message>,
   creation?: CreationForm,
 ) => [
@@ -1099,33 +1100,38 @@ const taskDocument = (
       taskDocumentTitle(model, task, h, creation),
       h.div(
         [h.Class("task-property-strip")],
-        (
-          [
-            "tagIds",
-            "status",
-            "priority",
-            "assignee",
-            "projectId",
-            "dueOn",
-          ] as const
-        )
-          .filter(
-            (field) =>
-              (field !== "priority" && field !== "dueOn") ||
-              !viewInputs.hiddenTaskFields[field],
+        [
+          ...(
+            [
+              "tagIds",
+              "status",
+              "priority",
+              "assignee",
+              "projectId",
+              "dueOn",
+            ] as const
           )
-          .map((field) =>
-            taskProperty(
-              model,
-              task,
-              field,
-              creation ? "creation" : "detail",
-              tags,
-              viewInputs,
-              h,
-              creation?.scopedDraft,
+            .filter(
+              (field) =>
+                (field !== "priority" && field !== "dueOn") ||
+                !viewInputs.hiddenTaskFields[field],
+            )
+            .map((field) =>
+              taskProperty(
+                model,
+                task,
+                field,
+                creation ? "creation" : "detail",
+                tags,
+                viewInputs,
+                h,
+                creation?.scopedDraft,
+              ),
             ),
-          ),
+          ...(!creation && viewInputs.dependencies
+            ? [viewInputs.dependencies(task.id)]
+            : []),
+        ],
       ),
       ...(creation ? [creation.destination()] : []),
     ],
@@ -1254,7 +1260,6 @@ const taskDetail = (
                 : []),
               taskMailSources(task.description, h),
               ...(run ? [latestRunDetails(run, model.runActivityTime, h)] : []),
-              viewInputs.dependencies(id),
             ],
             related: viewInputs.related,
           }

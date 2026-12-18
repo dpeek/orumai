@@ -111,8 +111,16 @@ import {
   workspaceItemSourceAccess,
   type WorkspaceActor,
 } from "./workspace-access.ts";
-import { workspaceItemApi, WorkspaceItemRef } from "../search-contract.ts";
-import { resolveItemReference } from "./workspace-item.ts";
+import {
+  searchQueryLimit,
+  workspaceDependencyChoicesApi,
+  workspaceItemApi,
+  WorkspaceItemRef,
+} from "../search-contract.ts";
+import {
+  resolveItemReference,
+  workspacePrerequisiteChoices,
+} from "./workspace-item.ts";
 import {
   listItemRelations,
   setItemReferenceRelation,
@@ -713,6 +721,32 @@ export const tasksRoutes = (
     );
   };
 
+  const prerequisiteChoices = Effect.gen(function* () {
+    const actor = yield* requireWorkspaceActor;
+    const { workspaceId, id } = yield* HttpRouter.params;
+    const item = { workspaceId, id };
+    const scope = yield* requestedItemAccess;
+    if (
+      !Schema.is(WorkspaceItemRef)(item) ||
+      (scope !== undefined && scope?.workspaceId !== item.workspaceId)
+    )
+      return yield* jsonError(404, "Item not found.");
+    const { q = "" } = yield* HttpServerRequest.ParsedSearchParams;
+    if (typeof q !== "string" || q.length > searchQueryLimit)
+      return yield* jsonError(400, "Invalid task search.");
+    const choices = yield* Effect.tryPromise(() =>
+      workspacePrerequisiteChoices(
+        db,
+        actor,
+        item.workspaceId,
+        item.id,
+        q,
+        scope?.accessRevision,
+      ),
+    );
+    return yield* choices ? json(choices) : jsonError(404, "Item not found.");
+  });
+
   const readSources = Effect.gen(function* () {
     const actor = yield* requireWorkspaceActor;
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -799,6 +833,11 @@ export const tasksRoutes = (
 
   return Layer.mergeAll(
     scopedItemRoute("GET"),
+    HttpRouter.add(
+      "GET",
+      workspaceDependencyChoicesApi(":workspaceId", ":id"),
+      handle(prerequisiteChoices, "Task choices are unavailable. Try again."),
+    ),
     scopedItemRoute("PUT"),
     scopedItemRoute("DELETE"),
     HttpRouter.add(

@@ -8,253 +8,293 @@ import {
   Dialog,
   outlineIcon,
   plusIcon,
+  taskIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Submodel } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import type { ItemEdge } from "./item-relations-contract.ts";
-import { relationships } from "./item-relationships.ts";
 import { searchQueryLimit } from "./search-contract.ts";
 import {
-  addButtonId,
   choices,
   linkedTasks,
   Message,
   type Model,
+  pickerId,
+  type Prerequisite,
+  primaryPrerequisite,
   removeButtonId,
-  type Side,
   toDialog,
+  triggerId,
 } from "./task-dependencies.ts";
 import { statusOptions } from "./task-properties-view.ts";
 import { blockedTaskIds } from "./tasks-filters.ts";
 import { type Task, taskPath } from "./tasks-contract.ts";
 
-type Inputs = {
+export type Inputs = {
   href?: (id: string) => string;
-  tasks: readonly Task[];
-  edges: readonly ItemEdge[] | null;
-  failed: boolean;
+} & (
+  | {
+      tasks: readonly Task[];
+      edges: readonly ItemEdge[] | null;
+      failed: boolean;
+    }
+  | { rows: readonly Prerequisite[]; pending: boolean }
+);
+
+const statusFor = (status: Prerequisite["status"]) =>
+  statusOptions.find(({ value }) => value === status);
+
+const prerequisites = (id: string, inputs: Inputs): readonly Prerequisite[] => {
+  if ("rows" in inputs) return inputs.rows;
+  const { edges, tasks } = inputs;
+  if (!edges) return [];
+  const rows = linkedTasks(tasks, edges, id);
+  const blocked = rows.some(({ status }) => status === "completed")
+    ? blockedTaskIds(tasks, edges)
+    : null;
+  return rows.map((row) => ({
+    ...row,
+    blocked: blocked?.has(row.id) === true,
+  }));
 };
 
-const labels = {
-  dependsOn: {
-    title: relationships.dependency.forward,
-    add: "Add dependency",
-    list: "Tasks this task can depend on",
-  },
-  blocks: {
-    title: relationships.dependency.reverse,
-    add: "Add blocked task",
-    list: "Tasks this task can block",
-  },
-};
-const statusFor = (task: Task) =>
-  statusOptions.find(({ value }) => value === task.status)!;
-
-const pickerDialog = (
+const currentTasks = (
   model: Model,
-  { tasks, edges, failed }: Inputs,
+  rows: readonly Prerequisite[],
+  href: (id: string) => string,
+  pending: boolean,
   h: HtmlBuilder<Message>,
-) => {
-  const { id, side, query, dialog, write } = model;
-  return Dialog.view(
+) =>
+  detailSection(
     {
-      model: dialog,
-      title: labels[side].add,
-      pending: write !== null,
-      padded: false,
-      showHeader: false,
-      content: () =>
-        h.div(
-          [],
-          [
-            commandMenu(
-              {
-                id: `dependency-picker-${id}`,
-                query,
-                searchLabel: "Search tasks",
-                listLabel: labels[side].list,
-                maxLength: searchQueryLimit,
-                readOnly: write !== null,
-                emptyMessage: write
-                  ? "Adding dependency…"
-                  : !edges
-                    ? failed
-                      ? "Dependencies are unavailable."
-                      : "Loading dependencies…"
-                    : query.trim()
-                      ? "No matching tasks."
-                      : "No eligible tasks.",
-                items:
-                  !edges || write
-                    ? []
-                    : choices(tasks, edges, id, side, query).map((task) => {
-                        const status = statusFor(task);
-                        return {
-                          value: task.id,
-                          label: task.title,
-                          detail: status.label,
-                          iconPaths: status.iconPaths,
-                        };
-                      }),
-                onQuery: (query) => Message.ChangedQuery({ id, side, query }),
-                onPick: (otherId) => Message.Picked({ id, side, otherId }),
-              },
-              h,
-            ),
-            alert(
-              {
-                message: model.error,
-                severity: "error",
-                announcement: "alert",
-              },
-              h,
-            ),
-          ],
-        ),
-      toParentMessage: (message) => toDialog(message, id),
-    },
-    h,
-  );
-};
-
-const section = (
-  model: Model,
-  { tasks, edges, href }: Inputs,
-  side: Side,
-  h: HtmlBuilder<Message>,
-) => {
-  const { id, write } = model;
-  const rows = edges ? linkedTasks(tasks, edges, id, side) : [];
-  const prerequisites = side === "dependsOn";
-  const blocked =
-    prerequisites && edges && rows.some((row) => row.status === "completed")
-      ? blockedTaskIds(tasks, edges)
-      : null;
-  return detailSection(
-    {
-      title: labels[side].title,
-      count: edges ? rows.length : undefined,
-      actions: [
-        ...(prerequisites
-          ? [
-              button(
-                {
-                  variant: "ghost",
-                  size: "sm",
-                  onClick: Message.CreatedPrerequisite({ id }),
-                  children: [plusIcon(h, "16"), "New prerequisite"],
-                },
-                h,
-              ),
-            ]
-          : []),
-        button(
-          {
-            variant: "ghost",
-            size: "sm",
-            attributes: [h.Id(addButtonId(id, side))],
-            disabled: !edges || !!write,
-            focusableWhenDisabled: true,
-            dialogId: model.dialog.id,
-            onClick: Message.Add({ id, side }),
-            children: [plusIcon(h, "16"), labels[side].add],
-          },
-          h,
-        ),
-      ],
+      title: "Prerequisites",
+      count: rows.length,
       content: [
-        collection(
-          {
-            layout: "list",
-            rows,
-            key: (task) => task.id,
-            row: (task) => {
-              const status = statusFor(task);
-              const detail =
-                prerequisites && task.status === "canceled"
-                  ? " · Dependency still applies"
-                  : task.status === "completed" && blocked?.has(task.id)
-                    ? " · Has unfinished prerequisites"
-                    : "";
-              return {
-                href: href ? href(task.id) : taskPath(task.id),
-                title: task.title,
-                media: outlineIcon(h, status.iconPaths),
-                description: h.span([], [status.label + detail]),
-              };
-            },
-            action: (task) =>
-              button(
-                {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  ariaLabel:
-                    side === "dependsOn"
-                      ? `Remove dependency on ${task.title}`
-                      : `Stop blocking ${task.title}`,
-                  attributes: [
-                    h.Title("Remove dependency"),
-                    h.Id(removeButtonId(id, side, task.id)),
-                  ],
-                  disabled: !!write,
-                  focusableWhenDisabled: true,
-                  onClick: Message.Remove({ id, side, otherId: task.id }),
-                  children: [outlineIcon(h, circleXIconPaths)],
+        rows.length
+          ? collection(
+              {
+                layout: "list",
+                rows,
+                key: (task) => task.id,
+                row: (task) => {
+                  const status = statusFor(task.status);
+                  const explanation =
+                    task.status === "canceled"
+                      ? " · Dependency still applies"
+                      : task.status === "completed" && task.blocked
+                        ? " · Has unfinished prerequisites"
+                        : "";
+                  return {
+                    href: href(task.id),
+                    title: task.title,
+                    media: outlineIcon(h, status?.iconPaths ?? taskIconPaths),
+                    description: status
+                      ? h.span([], [status.label + explanation])
+                      : undefined,
+                  };
                 },
-                h,
-              ),
-          },
-          h,
-        ),
+                action: model.canEdit
+                  ? (task) =>
+                      button(
+                        {
+                          variant: "ghost",
+                          size: "icon-sm",
+                          ariaLabel: `Remove dependency on ${task.title}`,
+                          attributes: [
+                            h.Title("Remove dependency"),
+                            h.Id(removeButtonId(model.id, task.id)),
+                          ],
+                          disabled: pending,
+                          focusableWhenDisabled: true,
+                          onClick: Message.Remove({
+                            id: model.id,
+                            otherId: task.id,
+                          }),
+                          children: [outlineIcon(h, circleXIconPaths)],
+                        },
+                        h,
+                      )
+                  : undefined,
+              },
+              h,
+            )
+          : h.p([], ["No prerequisites."]),
       ],
     },
     h,
   );
-};
 
 export const view = Submodel.defineView<Model, Message, Inputs>(
-  (model, inputs, h) =>
-    h.div(
-      [h.Class("related-items task-dependencies")],
+  (model, inputs, h) => {
+    const { id, query, write, canEdit } = model;
+    const rows = prerequisites(id, inputs);
+    const primary = primaryPrerequisite(rows);
+    const status = statusFor(primary?.status);
+    const remaining = rows.length - 1;
+    const unavailable = "edges" in inputs && !inputs.edges;
+    const failed = "failed" in inputs && inputs.failed;
+    const pending = Boolean(write) || ("pending" in inputs && inputs.pending);
+    const remoteFailed = model.remote && !model.choiceRequest && !model.matches;
+    const label = primary
+      ? `Depends on: ${status ? `${status.label}, ` : ""}${primary.title}${remaining ? ` and ${remaining} more` : ""}`
+      : "Depends on";
+    return h.div(
+      [h.Class("task-dependency-field")],
       [
-        section(model, inputs, "dependsOn", h),
-        section(model, inputs, "blocks", h),
-        !inputs.edges && !inputs.failed
-          ? h.p([h.Role("status")], ["Loading dependencies…"])
-          : h.empty,
-        visuallyHiddenStatus(
-          model.write && !model.write.adding ? "Removing dependency…" : null,
-          h,
-        ),
-        alert(
+        button(
           {
-            message: model.dialog.isOpen ? null : model.error,
-            severity: "error",
-            announcement: "alert",
+            variant: "quiet",
+            size: "sm",
+            attributes: [
+              h.Id(triggerId(id)),
+              h.Title(label),
+              h.AriaExpanded(model.dialog.isOpen),
+              h.DataAttribute("task-dependency-trigger", ""),
+            ],
+            ariaLabel: label,
+            dialogId: model.dialog.id,
+            onClick: Message.Open({ id }),
+            children: primary
+              ? [
+                  h.span(status ? [h.Class(status.iconClassName)] : [], [
+                    outlineIcon(h, status?.iconPaths ?? taskIconPaths),
+                  ]),
+                  h.span([h.Class("task-property-label")], [primary.title]),
+                  remaining ? h.span([], [`+${remaining}`]) : h.empty,
+                ]
+              : [canEdit ? plusIcon(h, "16") : h.empty, "Depends on"],
           },
           h,
         ),
-        alert(
+        Dialog.view(
           {
-            message: inputs.failed ? "Could not refresh dependencies." : null,
-            severity: "error",
-            announcement: "status",
-            action: inputs.failed
-              ? button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    onClick: Message.Retry(),
-                    children: ["Try again"],
-                  },
-                  h,
-                )
-              : undefined,
+            model: model.dialog,
+            title: "Depends on",
+            triggerId: triggerId(id),
+            pending: write !== null,
+            content: () =>
+              h.div(
+                [h.Class("task-dependency-picker")],
+                [
+                  canEdit
+                    ? commandMenu(
+                        {
+                          id: pickerId(id),
+                          query,
+                          searchLabel: "Search tasks",
+                          listLabel: "Tasks this task can depend on",
+                          maxLength: searchQueryLimit,
+                          readOnly: pending,
+                          emptyMessage: write
+                            ? write.adding
+                              ? "Adding dependency…"
+                              : "Removing dependency…"
+                            : failed && unavailable
+                              ? "Dependencies are unavailable."
+                              : unavailable || model.choiceRequest
+                                ? "Loading dependencies…"
+                                : remoteFailed
+                                  ? ""
+                                  : query.trim()
+                                    ? "No matching tasks."
+                                    : "No eligible tasks.",
+                          items: (pending
+                            ? []
+                            : "rows" in inputs
+                              ? (model.matches ?? []).filter(
+                                  (match) =>
+                                    !rows.some(({ id }) => match.id === id),
+                                )
+                              : inputs.edges
+                                ? choices(inputs.tasks, inputs.edges, id, query)
+                                : []
+                          ).map((task) => {
+                            const status = statusFor(task.status)!;
+                            return {
+                              value: task.id,
+                              label: task.title,
+                              detail: status.label,
+                              iconPaths: status.iconPaths,
+                            };
+                          }),
+                          onQuery: (query) =>
+                            Message.ChangedQuery({ id, query }),
+                          onPick: (otherId) => Message.Picked({ id, otherId }),
+                        },
+                        h,
+                      )
+                    : h.empty,
+                  !unavailable
+                    ? currentTasks(
+                        model,
+                        rows,
+                        inputs.href ?? taskPath,
+                        pending,
+                        h,
+                      )
+                    : h.empty,
+                  canEdit
+                    ? button(
+                        {
+                          variant: "ghost",
+                          size: "sm",
+                          disabled: pending,
+                          onClick: Message.CreatedPrerequisite({ id }),
+                          children: [plusIcon(h, "16"), "New prerequisite"],
+                        },
+                        h,
+                      )
+                    : h.empty,
+                  visuallyHiddenStatus(
+                    write
+                      ? write.adding
+                        ? "Adding dependency…"
+                        : "Removing dependency…"
+                      : null,
+                    h,
+                  ),
+                  alert(
+                    {
+                      message: model.error,
+                      severity: "error",
+                      announcement: "alert",
+                    },
+                    h,
+                  ),
+                  alert(
+                    {
+                      message: failed
+                        ? "Could not refresh dependencies."
+                        : remoteFailed && canEdit
+                          ? "Could not search tasks."
+                          : null,
+                      severity: "error",
+                      announcement: "status",
+                      action:
+                        failed || (remoteFailed && canEdit)
+                          ? button(
+                              {
+                                variant: "outline",
+                                size: "sm",
+                                onClick: failed
+                                  ? Message.Retry()
+                                  : Message.RetryChoices({ id }),
+                                children: ["Try again"],
+                              },
+                              h,
+                            )
+                          : undefined,
+                    },
+                    h,
+                  ),
+                ],
+              ),
+            toParentMessage: (message) => toDialog(message, id),
           },
           h,
         ),
-        pickerDialog(model, inputs, h),
       ],
-    ),
+    );
+  },
 );

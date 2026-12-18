@@ -2442,7 +2442,6 @@ export const view = <ParentMessage>(
     sheet?: Html;
     dialog?: Html;
   },
-  viewRelated: Html,
   relationFilter: Html,
   privateRelationFilter: Html | null,
   options: ResultList & {
@@ -2625,7 +2624,7 @@ export const view = <ParentMessage>(
       detailHeader: detailHeader("detail"),
       list: h.div(
         [h.Key("search-list"), h.Class("workspace-list")],
-        [viewRelated, searchResults(model, catalog, options, toParent, h)],
+        [searchResults(model, catalog, options, toParent, h)],
       ),
       detail:
         editor ??

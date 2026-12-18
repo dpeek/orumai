@@ -169,7 +169,6 @@ import * as WorkspaceEditor from "./workspace-editor.ts";
 import {
   EmbeddedDetail,
   embeddedDetailFor,
-  privateRelatedSelection,
   editorIndex,
 } from "./item-selection.ts";
 import { tagLinkDetail, tagLinkDetailPane } from "./tag-link-detail.ts";
@@ -351,7 +350,6 @@ const Model = Schema.Struct({
   activeView: Schema.NullOr(SavedView),
   itemSyncFailed: Schema.Boolean,
   related: Schema.NullOr(Related.Model),
-  privateRelated: Schema.NullOr(Related.Model),
   dependencies: Schema.NullOr(Dependencies.Model),
   people: People.Model,
   calendar: Calendar.Model,
@@ -451,7 +449,6 @@ const Message = defineMessageUnion({
     ]),
   },
   GotRelatedMessage: { message: Related.Message },
-  GotPrivateRelatedMessage: { message: Related.Message },
   GotPrivateFilterMessage: { message: RelationFilter.PrivateMessage },
   PrivateMailRelationsRefreshed: {},
   RecheckedMailSearch: {},
@@ -495,10 +492,6 @@ const Message = defineMessageUnion({
   PickedCreationWorkspace: { id: Schema.String },
   PickedCreationTag: { id: Schema.String },
   ReviewedCreationDestination: {},
-  OpenedPrerequisiteCreation: {
-    id: Schema.String,
-    workspaceId: Schema.NullOr(Schema.String),
-  },
   SelectedCreationFile: { selected: Schema.Boolean },
   SubmittedCreationUpload: {},
   ClosedCreationUpload: {},
@@ -1123,7 +1116,7 @@ const toRelationFilterMessage = (message: RelationFilter.Message) =>
 // One picker searches both sources. Only ordinary workspace relationships
 // can enter saved filters and URLs.
 const combinedRelations = (model: Model) =>
-  model.page === "tasks" || model.page === "search";
+  model.page === "tasks" || model.page === "search" || model.page === "files";
 const relationPicker = (model: Model) =>
   combinedRelations(model) ? model.privateFilter.picker : model.relationFilter;
 
@@ -1146,10 +1139,7 @@ const selectRelation = (
 const foldRelationFilter = Update.foldChild({
   update: RelationFilter.update,
   read: (model: Model) =>
-    model.account &&
-    (model.page === "tasks" ||
-      model.page === "files" ||
-      model.page === "search")
+    model.account && combinedRelations(model)
       ? Option.some(relationPicker(model))
       : Option.none(),
   write: (model, picker) =>
@@ -1166,8 +1156,11 @@ const foldRelationFilter = Update.foldChild({
       workspaceId,
     }: RelationFilter.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (model.page === "files")
-        return foldFiles(model, Files.Message.SelectedRelation({ id }));
+      if (model.page === "files" && !showsSearchCollection(model))
+        return foldFiles(
+          clearPrivateFilter(model),
+          Files.Message.SelectedRelation({ id }),
+        );
       return selectRelation(clearPrivateFilter(model), id, workspaceId);
     },
 });
@@ -1180,17 +1173,6 @@ const foldRelated = Update.foldChild({
   toParentMessage: toRelatedMessage,
   foldOutMessage: () => (model) => expireReplicaSession(model),
 });
-const toPrivateRelatedMessage = (message: Related.Message) =>
-  Message.GotPrivateRelatedMessage({ message });
-const foldPrivateRelated = Update.foldChild({
-  update: Related.update,
-  read: (model: Model) => Option.fromNullishOr(model.privateRelated),
-  write: (model, privateRelated) => ({ ...model, privateRelated }),
-  toParentMessage: toPrivateRelatedMessage,
-  foldOutMessage: () => (model) => expireReplicaSession(model),
-});
-const refreshPrivateRelated = (model: Model) =>
-  foldPrivateRelated(model, Related.Message.Refresh());
 const toDependenciesMessage = (message: Dependencies.Message) =>
   Message.GotDependenciesMessage({ message });
 const foldDependencies = Update.foldChild({
@@ -2045,21 +2027,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
     dependenciesToStream: (args) =>
       Related.searchItems(args).pipe(Stream.map(toRelatedMessage)),
   }),
-  privateItemPicker: entry(Related.queryDependencies, {
-    modelToDependencies: ({ privateRelated: active }) => ({
-      accountId: active?.accountId ?? "",
-      search: active?.search ?? null,
-      query: active?.query ?? "",
-      sourceId: active?.id ?? "",
-      kind: active?.kind ?? null,
-      ...(active?.source ? { source: active.source } : {}),
-      ...(active?.privateOrigin ? { privateOrigin: active.privateOrigin } : {}),
-      excludeIds: [],
-      index: null,
-    }),
-    dependenciesToStream: (args) =>
-      Related.searchItems(args).pipe(Stream.map(toPrivateRelatedMessage)),
-  }),
   browserSession: entry(
     {},
     {
@@ -2532,6 +2499,18 @@ const loadFallbackDetail: Update.Step<Model, Message> = (model) => {
     model: { ...model, workspaceItem: opened.model },
     commands: Command.mapMessages(
       opened.commands ?? [],
+      toWorkspaceItemMessage,
+    ),
+  };
+};
+
+const refreshWorkspaceItem: Update.Step<Model, Message> = (model) => {
+  if (!model.workspaceItem) return { model };
+  const refreshed = WorkspaceItem.refresh(model.workspaceItem);
+  return {
+    model: { ...model, workspaceItem: refreshed.model },
+    commands: Command.mapMessages(
+      refreshed.commands ?? [],
       toWorkspaceItemMessage,
     ),
   };
@@ -3062,7 +3041,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     activeView: null,
     itemSyncFailed: false,
     related: null,
-    privateRelated: null,
     dependencies: null,
     people: People.initial,
     calendar: Calendar.initial(),
@@ -3509,7 +3487,6 @@ const update = (
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
         related: null,
-        privateRelated: null,
         dependencies: null,
         itemSyncFailed: false,
         search: {
@@ -4343,7 +4320,7 @@ const update = (
             change.snapshot !== previous?.snapshot)
         ) {
           const opened =
-            detail.detail?.contact &&
+            (detail.detail?.item.kind === "task" || detail.detail?.contact) &&
             sameItemSource(detail.source, change.source)
               ? WorkspaceItem.refresh(detail)
               : WorkspaceItem.open(accountId, detail.item, change.source);
@@ -4397,8 +4374,6 @@ const update = (
       ]);
     },
     GotRelatedMessage: ({ message }) => foldRelated(model, message),
-    GotPrivateRelatedMessage: ({ message }) =>
-      foldPrivateRelated(model, message),
     GotPrivateFilterMessage: ({ message }) => {
       if (!model.account) return { model };
       if (
@@ -4416,14 +4391,17 @@ const update = (
         ),
       )(model);
       if (
-        model.page === "tasks" &&
+        (model.page === "tasks" || model.page === "files") &&
         !showsSearchCollection(model) &&
         message._tag === "Picked" &&
         result.model.privateFilter.selection !== model.privateFilter.selection
       )
         return Update.combine(model, [
           () => result,
-          (next) => selectRelation(next, null),
+          (next) =>
+            next.page === "files"
+              ? foldFiles(next, Files.Message.SelectedRelation({ id: null }))
+              : selectRelation(next, null),
         ]);
       return result;
     },
@@ -4447,13 +4425,36 @@ const update = (
         history.back();
       return { model };
     },
-    GotDependenciesMessage: ({ message }) =>
-      message._tag === "CreatedPrerequisite"
-        ? startCreation(model, "task", {
-            id: message.id,
-            workspaceId: model.dependencies?.source?.workspaceId ?? null,
-          })
-        : foldDependencies(model, message),
+    GotDependenciesMessage: ({ message }) => {
+      const dependency = model.dependencies;
+      if (!dependency) return { model };
+      if (message._tag === "CreatedPrerequisite") {
+        if (!Dependencies.canChange(dependency, message.id)) return { model };
+        const created = startCreation(model, "task", {
+          id: message.id,
+          workspaceId: dependency.source?.workspaceId ?? null,
+        });
+        if (created.model === model) return created;
+        const closed = foldDependencies(created.model, message);
+        return {
+          model: closed.model,
+          commands: [...(created.commands ?? []), ...(closed.commands ?? [])],
+        };
+      }
+      if (
+        dependency.remote &&
+        model.workspaceItem &&
+        (message._tag === "Retry" ||
+          (message._tag === "Saved" &&
+            message.request === dependency.write?.request &&
+            message.error === null))
+      )
+        return Update.combine(model, [
+          (current) => foldDependencies(current, message),
+          refreshWorkspaceItem,
+        ]);
+      return foldDependencies(model, message);
+    },
     GotSearchMessage: ({ message }) => {
       if (!showsSearchCollection(model)) return { model };
       if (
@@ -4666,8 +4667,6 @@ const update = (
           }
         : { model };
     },
-    OpenedPrerequisiteCreation: ({ id, workspaceId }) =>
-      startCreation(model, "task", { id, workspaceId }),
     SelectedCreationFile: ({ selected }) => ({
       model:
         model.creationDraft?.kind === "upload"
@@ -5448,23 +5447,27 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       browseType && !model.collectionLocation
         ? collectionHref(currentList, Search.location(model.search))
         : currentList;
-    const pane = model.workspaceItem
+    const item = model.workspaceItem;
+    const pane = item
       ? WorkspaceItem.pane(
-          model.workspaceItem,
-          showWorkspaceName(model.search, model.workspaceItem.item.workspaceId),
+          item,
+          showWorkspaceName(model.search, item.item.workspaceId),
           toWorkspaceItemMessage,
           h,
-          Message.OpenedPrerequisiteCreation(model.workspaceItem.item),
+          fallbackDependencySlot(
+            model,
+            h,
+            (id) =>
+              listHref +
+              searchSelectionHash({
+                workspaceId: item.item.workspaceId,
+                id,
+              }),
+          ),
           (item) => listHref + searchSelectionHash(item),
-          privateRelatedSlot(model, model.workspaceItem.item.id, h, listHref),
         )
       : model.searchMail
-        ? SearchMail.pane(
-            model.searchMail,
-            toSearchMailMessage,
-            h,
-            privateRelatedSlot(model, model.searchMail.id, h, listHref),
-          )
+        ? SearchMail.pane(model.searchMail, toSearchMailMessage, h)
         : undefined;
     return Search.view(
       model.search,
@@ -5494,7 +5497,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
             h,
           )
         : { controls: [savedViewsControl(viewProps(), h)] },
-      viewRelated(model, h),
       relationFilter(model, h),
       combinedRelations(model) ? null : privateFilterControl(model, h),
       {
@@ -5611,8 +5613,6 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                           screenSwitcher,
                           mailboxes: model.sharedMailboxes,
                           mailboxesError: "",
-                          related: () =>
-                            privateRelatedSlot(model, model.inbox.selected, h),
                         },
                         toParentMessage: toInboxMessage,
                       }),
@@ -5716,11 +5716,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                   : {}),
                                 screenSwitcher,
                                 related: relatedSlot(model, h),
-                                viewRelated: () => viewRelated(model, h),
-                                relationFilter: () => [
-                                  relationFilter(model, h),
-                                  privateFilterControl(model, h),
-                                ],
+                                relationFilter: () => relationFilter(model, h),
                                 savedViews: () =>
                                   savedViewsControl(viewProps(), h),
                                 ...(model.savedRoute
@@ -5995,7 +5991,7 @@ const relationFilter = (
   const scoped = search.filters.workspaceRelated;
   const selected = nativeWorkspaces
     ? tasks.filters.relatedTo
-    : page === "files"
+    : page === "files" && !showsSearchCollection(model)
       ? model.files.relatedTo
       : (scoped?.id ?? search.filters.relatedTo);
   return relationFilterControl(
@@ -6005,7 +6001,11 @@ const relationFilter = (
       failed: model.itemSyncFailed,
       selected: selected ?? null,
       ...(combinedRelations(model) && {
-        workspaces: nativeWorkspaces ?? Search.relationWorkspaces(search),
+        ...(page !== "files" || showsSearchCollection(model)
+          ? {
+              workspaces: nativeWorkspaces ?? Search.relationWorkspaces(search),
+            }
+          : {}),
         loadingChoices:
           search.choicePicker === "related" && !!search.choiceRequest,
         taskRelation: nativeWorkspaces ? tasks.filters.relationType : undefined,
@@ -6040,93 +6040,22 @@ const privateFilterControl = (model: Model, h: HtmlBuilder<Message>) =>
     h,
   );
 
-const currentCollectionId = (model: Model) =>
-  model.page === "tasks" && !collectionType(model)
-    ? Tasks.selectedProject(model.tasks)?.id
-    : model.activeView &&
-        !model.activeView.workspaceId &&
-        !isPersonalSavedView(model.activeView)
-      ? model.activeView.id
-      : undefined;
-
-const viewRelated = (model: Model, h: HtmlBuilder<Message>) => {
-  if (!Search.initialActive(model.search)) return h.empty;
-  const id = currentCollectionId(model);
-  if (!id || model.related?.id !== id) return h.empty;
-  const count = model.related.items?.length;
-  const name = model.activeView?.name;
-  return h.details(
-    [h.Key(id), h.Class("view-related")],
-    [
-      h.summary(
-        [],
-        [
-          "Related to ",
-          ...(name
-            ? [
-                h.span([h.Class("view-related-label")], ["this view"]),
-                h.span([h.Class("view-related-name")], [name]),
-              ]
-            : ["this view"]),
-          ...(count ? [` (${count})`] : []),
-        ],
-      ),
-      relatedSlot(model, h)(id),
-    ],
-  );
-};
-
 const relatedSlot =
   (
     model: Model,
     h: HtmlBuilder<Message>,
     href?: (id: string) => string,
-    listHref?: string,
   ): ItemDetailInputs["related"] =>
   (id, collections) =>
-    model.related?.id === id
+    collections?.includes("file") && model.related?.id === id
       ? h.submodel({
           slotId: "related-items",
           view: relatedItemsView,
           model: model.related,
-          viewInputs: {
-            collections,
-            href,
-            additional: () => privateRelatedSlot(model, id, h, listHref),
-          },
+          viewInputs: { href },
           toParentMessage: toRelatedMessage,
         })
       : h.empty;
-
-const privateRelatedSlot = (
-  model: Model,
-  id: string | null,
-  h: HtmlBuilder<Message>,
-  listHref?: string,
-) =>
-  model.privateRelated?.id === id &&
-  model.privateRelated.endpoint &&
-  model.privateRelated.items !== null &&
-  (model.privateRelated.canWrite || model.privateRelated.items?.length)
-    ? h.submodel({
-        slotId: "private-related-items",
-        view: relatedItemsView,
-        model: model.privateRelated,
-        viewInputs: {
-          collections: undefined,
-          privateHref:
-            listHref && model.page === "search"
-              ? (row) => {
-                  const selection = privateRelatedSelection(row);
-                  return selection
-                    ? listHref + searchSelectionHash(selection)
-                    : row.href;
-                }
-              : undefined,
-        },
-        toParentMessage: toPrivateRelatedMessage,
-      })
-    : undefined;
 
 const noEdges = [] as const;
 const dependencySlot =
@@ -6148,6 +6077,31 @@ const dependencySlot =
       toParentMessage: toDependenciesMessage,
     });
   };
+
+const fallbackDependencySlot = (
+  model: Model,
+  h: HtmlBuilder<Message>,
+  href?: (id: string) => string,
+) => {
+  const item = model.workspaceItem;
+  if (
+    !item?.detail ||
+    !model.dependencies?.remote ||
+    model.dependencies.id !== item.item.id
+  )
+    return h.empty;
+  return h.submodel({
+    slotId: "fallback-task-dependencies",
+    view: dependencyView,
+    model: model.dependencies,
+    viewInputs: {
+      rows: item.detail.dependsOn,
+      pending: Boolean(item.request),
+      href: href ?? ((id) => workspaceItemPath(item.item.workspaceId, id)),
+    },
+    toParentMessage: toDependenciesMessage,
+  });
+};
 
 const taskViewInputs = (model: Model) => ({
   owner: model.people.self,
@@ -6271,6 +6225,7 @@ const nativeTaskInputs = (
           showWorkspaceName(model.search, workspaceId),
           toWorkspaceItemMessage,
           h,
+          fallbackDependencySlot(model, h),
         ).detail
       : h.section(
           [h.Class("workspace-detail"), h.Role("status")],
@@ -6312,7 +6267,7 @@ const embeddedDetailView = (
       : scope
         ? (id: string) => workspaceItemPath(scope.workspaceId, id)
         : undefined;
-  const related = relatedSlot(model, h, href, listHref);
+  const related = relatedSlot(model, h, href);
   const slotId = `detail-${kind}-${source?.workspaceId ?? "initial"}-${source?.accessRevision ?? ""}`;
   switch (kind) {
     case "contact": {
@@ -6409,8 +6364,7 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         showWorkspaceName(model.search, model.workspaceItem.item.workspaceId),
         toWorkspaceItemMessage,
         h,
-        Message.OpenedPrerequisiteCreation(model.scopedItem),
-        privateRelatedSlot(model, model.scopedItem.id, h),
+        fallbackDependencySlot(model, h),
       )
     : h.empty;
 };
@@ -6476,18 +6430,10 @@ const relatedIndex = (model: Model, source?: ItemSource) =>
     : model.search.initialIndex;
 
 const selectRelated: Update.Step<Model, Message> = (model) => {
-  const directory = model.page === "contacts" ? model.people.directory : null;
-  const contact = directory?.records?.find(
-    ({ id, self }) =>
-      id === directory.selected && !self && Schema.is(ItemId)(id),
-  );
   const id =
-    model.embeddedDetail?.id ??
-    model.taskRoute?.id ??
-    model.fileRoute?.id ??
-    model.itemRoute?.id ??
-    contact?.id ??
-    currentCollectionId(model);
+    model.embeddedDetail?.kind === "project"
+      ? model.embeddedDetail.id
+      : undefined;
   const source =
     model.embeddedDetail?.source ??
     model.search.sources?.find(({ initial }) => initial);
@@ -6500,7 +6446,7 @@ const selectRelated: Update.Step<Model, Message> = (model) => {
           sameItemSource(source, current),
         ) ||
         !readableSource(source, model.search.workspaceSync[source.workspaceId])
-      : contact || model.search.sources !== null)
+      : model.search.sources !== null)
   )
     return { model: model.related ? { ...model, related: null } : model };
   if (
@@ -6522,83 +6468,54 @@ const selectRelated: Update.Step<Model, Message> = (model) => {
     : { model: next };
 };
 
-const selectPrivateRelated: Update.Step<Model, Message> = (model) => {
-  const source = model.search.sources?.find(({ initial }) => initial);
-  const anchor =
-    model.page === "mail" && model.inbox.folder !== "trash"
-      ? model.inbox.thread?.messages.find(
-          ({ id }) => id === model.inbox.selected,
-        )
-      : undefined;
-  const searchMail = model.searchMail?.entry ? model.searchMail : null;
-  const mail = anchor
-    ? {
-        id: anchor.id,
-        mailboxId: anchor.mailboxId ?? selectedMailbox() ?? defaultMailboxId,
-      }
-    : searchMail && { id: searchMail.id, mailboxId: searchMail.mailboxId };
-  const id =
-    mail?.id ??
-    (model.workspaceItem?.detail?.initial
-      ? model.workspaceItem.item.id
-      : null) ??
-    (model.related?.source?.initial ? model.related.id : null);
-  if (
-    !model.account ||
-    navigator.onLine === false ||
-    !source ||
-    !id ||
-    !readableSource(source, model.search.workspaceSync[source.workspaceId])
-  )
-    return {
-      model: model.privateRelated ? { ...model, privateRelated: null } : model,
-    };
-  const origin: PrivateRelationOrigin = mail
-    ? { source: "mail", ...mail }
-    : workspaceItemReference({ workspaceId: source.workspaceId, id });
-  const current = model.privateRelated;
-  if (
-    current?.id === id &&
-    current.accountId === model.account.id &&
-    sameItemSource(current.source, source) &&
-    current.privateOrigin?.source === origin.source &&
-    (origin.source !== "mail" ||
-      (current.privateOrigin.source === "mail" &&
-        current.privateOrigin.mailboxId === origin.mailboxId))
-  )
-    return { model };
-  return refreshPrivateRelated({
-    ...model,
-    privateRelated: Related.init(model.account.id, id, source, origin),
-  });
-};
-
 const selectDependencies: Update.Step<Model, Message> = (model) => {
-  const source = sharedSource(model);
+  const fallback =
+    !model.embeddedDetail && model.workspaceItem?.detail?.item.kind === "task"
+      ? model.workspaceItem
+      : null;
+  const source = fallback?.source ?? sharedSource(model);
   const id =
-    model.embeddedDetail?.kind === "task"
+    fallback?.item.id ??
+    (model.embeddedDetail?.kind === "task"
       ? model.embeddedDetail.id
-      : model.taskRoute?.id;
+      : model.taskRoute?.id);
   if (
     !model.account ||
     !id ||
-    !selectedEditor(model)?.tasks.index?.tasks.some((task) => task.id === id)
+    (!fallback &&
+      !selectedEditor(model)?.tasks.index?.tasks.some(
+        (task) => task.id === id,
+      )) ||
+    (source &&
+      !model.search.sources?.some((current) =>
+        sameItemSource(source, current),
+      )) ||
+    (source &&
+      !readableSource(source, model.search.workspaceSync[source.workspaceId]))
   )
     return {
       model: model.dependencies ? { ...model, dependencies: null } : model,
     };
+  const canEdit = fallback
+    ? Boolean(source && source.writable !== false && fallback.detail?.canEdit)
+    : source?.writable !== false;
+  const remote = Boolean(fallback);
+  const current = model.dependencies;
   if (
-    id === model.dependencies?.id &&
-    model.account.id === model.dependencies.accountId &&
-    (source
-      ? sameItemSource(model.dependencies.source, source)
-      : !model.dependencies.source)
+    id === current?.id &&
+    model.account.id === current.accountId &&
+    current.canEdit === canEdit &&
+    current.remote === remote &&
+    (source ? sameItemSource(current.source, source) : !current.source)
   )
     return { model };
   return {
     model: {
       ...model,
-      dependencies: Dependencies.init(model.account.id, id, source),
+      dependencies: Dependencies.init(model.account.id, id, source, {
+        canEdit,
+        remote,
+      }),
     },
   };
 };
@@ -6821,22 +6738,6 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectProjects(model, message),
     selectContactDirectory(model),
     selectRelated,
-    selectPrivateRelated,
-    ...(message._tag === "PrivateMailRelationsRefreshed" ||
-    message._tag === "RecheckedMailSearch" ||
-    message._tag === "LoadedSharedMailboxes" ||
-    message._tag === "ItemViewsRefreshRequested" ||
-    message._tag === "GotItemReplicaMessage"
-      ? [
-          (current: Model) =>
-            current.privateRelated &&
-            current.privateRelated === model.privateRelated &&
-            (message._tag !== "GotItemReplicaMessage" ||
-              current.search.initialIndex !== model.search.initialIndex)
-              ? refreshPrivateRelated(current)
-              : { model: current },
-        ]
-      : []),
     selectPrivateFilter(model, message),
     selectRelationChoices,
     selectDependencies,
