@@ -521,6 +521,9 @@ it("searches scoped titles and the newest matching message per owned conversatio
     [],
   );
   expect((await search("q=roadmap&type=tasks")).results).toEqual([]);
+  const viewChoices = "workspace=all&type=relation-choices&q=roadmap";
+  expect(ids(await search(viewChoices))).toEqual([id]);
+  expect(ids(await search(viewChoices, pilot))).toEqual([]);
   const snapshot = await itemIndex(env.DB, "owner");
   expect(
     searchItemIndex(snapshot, { type: "views", query: "", tagIds: [] }),
@@ -535,6 +538,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
     completed,
   );
   await write({ _tag: "Delete", id, receipt }, 601);
+  expect(ids(await search(viewChoices))).toEqual([]);
   expect((await search("type=views")).results).toEqual([]);
   expect(ids(await search(`relatedTo=${id}`))).toEqual([]);
   expect(ids(await search(`relatedTo=${completed}&type=views`))).toEqual([]);
@@ -678,6 +682,8 @@ it("filters direct links in both directions before sorting and limiting results"
   expect(await ids(`${picker}&linkKind=project`)).toEqual([project.id]);
   for (const params of [
     "type=items&linkKind=file",
+    "type=relation-choices",
+    "type=relation-choices&workspace=all&itemType=mail",
     `${picker}&linkKind=mail`,
     `${picker}&linkKind=file&linkKind=task`,
     "relatedTo=",

@@ -17,7 +17,11 @@ import {
   type ItemIndex,
   type ItemSource,
 } from "./item-sync-contract.ts";
-import { matchesRelation, relationMembers } from "./item-membership.ts";
+import {
+  matchesRelation,
+  relationMembers,
+  taskRelationMembers,
+} from "./item-membership.ts";
 import {
   itemCatalog,
   type ItemKind,
@@ -51,6 +55,7 @@ export type ItemQuery = {
   kinds?: readonly ItemKind[];
   tagIds?: readonly string[];
   relatedTo?: string;
+  includeTaskRelationships?: boolean;
   excludeIds?: readonly string[];
   sort?: "recent" | "title";
   limit?: number;
@@ -66,6 +71,7 @@ export const queryItemIndex = (
     kinds,
     tagIds,
     relatedTo,
+    includeTaskRelationships,
     excludeIds,
     sort = "recent",
     limit,
@@ -76,7 +82,9 @@ export const queryItemIndex = (
   const words = searchWords(query).map(sqliteLower);
   const tags = new Set(tagIds);
   const excluded = new Set(excludeIds);
-  const related = relationMembers(index, relatedTo);
+  const related = includeTaskRelationships
+    ? taskRelationMembers(index, relatedTo)
+    : relationMembers(index, relatedTo);
   const blocked = ready
     ? blockedTaskIds(
         index.items.flatMap(({ id, task }) =>
@@ -271,6 +279,7 @@ export const searchWorkspaceIndex = (
     projectIds: projects,
     ready,
     relatedTo: workspaceRelated?.id ?? relatedTo,
+    includeTaskRelationships: !!workspaceRelated && kinds.includes("task"),
     kinds,
   }).map((row) => ({
     ...row,

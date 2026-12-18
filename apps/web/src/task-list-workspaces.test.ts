@@ -7,6 +7,7 @@ import type {
   WorkspaceItemSync,
 } from "./item-sync-contract.ts";
 import { tasksFromItems } from "./item-tasks.ts";
+import { relationMembers, taskRelationMembers } from "./item-membership.ts";
 import {
   taskListRows,
   taskListWorkspaces,
@@ -248,7 +249,78 @@ it("evaluates tag, relationship and dependency filters inside each workspace", (
   ).toEqual(["B1"]);
   const linked = { relatedWorkspaceId: team.workspaceId, relatedTo: second };
   expect(filtered(linked)).toEqual(["B1"]);
+  expect(filtered({ ...linked, relatedTo: tag })).toEqual(["B1"]);
   expect(filtered({ ...linked, relationType: "dependsOn" })).toEqual(["B1"]);
+  expect(filtered({ ...linked, relationType: "blocks" })).toEqual([]);
   // The prerequisite in Personal is complete. Its Team counterpart is still open.
   expect(filtered({ dependencyState: "blocked" })).toEqual(["B1"]);
+});
+
+it("combines links with direct prerequisites and dependents, without following the chain", () => {
+  const extra = (title: string) => ({
+    ...initialIndex.items[1]!,
+    id: crypto.randomUUID(),
+    title,
+  });
+  const dependent = extra("Dependent");
+  const indirect = extra("Indirect");
+  const linked = extra("Linked");
+  const index: ItemIndex = {
+    ...initialIndex,
+    items: [...initialIndex.items, dependent, indirect, linked],
+    relations: [{ firstId: linked.id, secondId: first }],
+    edges: [
+      ...initialIndex.edges!,
+      { kind: "dependency", sourceId: dependent.id, targetId: first },
+      { kind: "dependency", sourceId: indirect.id, targetId: dependent.id },
+    ],
+  };
+  const selected = taskRelationMembers(index, first);
+  expect(selected?.ids).toEqual({
+    [linked.id]: true,
+    [second]: true,
+    [dependent.id]: true,
+  });
+  expect(taskRelationMembers(index, first, selected)).toBe(selected);
+  expect(relationMembers(index, first, selected)?.ids).toEqual({
+    [linked.id]: true,
+  });
+  const removed = {
+    ...index,
+    items: index.items.filter(({ id }) => id !== first),
+  };
+  expect(taskRelationMembers(removed, first, selected)?.ids).toEqual({});
+});
+
+it("combines assigned tasks with explicit links to a project or tag only while the source exists", () => {
+  const project = crypto.randomUUID();
+  const index: ItemIndex = {
+    ...initialIndex,
+    items: [
+      ...initialIndex.items.map((item) =>
+        item.id === first
+          ? { ...item, task: { ...fields, projectId: project } }
+          : item,
+      ),
+      {
+        id: project,
+        kind: "project",
+        title: "Launch",
+        updatedAt: 1,
+        tagIds: [],
+      },
+    ],
+    relations: [project, tag].map((id) => ({ firstId: id, secondId: second })),
+  };
+  for (const source of [project, tag]) {
+    expect(taskRelationMembers(index, source)?.ids).toEqual({
+      [first]: true,
+      [second]: true,
+    });
+    const removed = {
+      ...index,
+      items: index.items.filter(({ id }) => id !== source),
+    };
+    expect(taskRelationMembers(removed, source)?.ids).toEqual({});
+  }
 });

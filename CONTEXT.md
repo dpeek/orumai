@@ -60,9 +60,10 @@ Opening it runs the query against the records the viewer can currently read.
   guide. Removing that link leaves the tag assignments intact.
 - A **Saved link** is an **Item** whose title is a website URL. Its
   **Detail view** shows the URL, save date and **Relationships**.
-- **Related to** filters a collection to direct **Related** links to one
-  **Item**. A saved Files view can show all documents linked to a project.
-  Assigning a task to the project leaves these explicit links unchanged.
+- **Related to** finds direct relationships to one **Item**. In Tasks this
+  includes explicit links, dependencies in either direction, project
+  assignments and tags. A saved Files view can show all documents explicitly
+  linked to a project.
 - Each **Kind** can have its own **Detail view** built from shared parts.
 - The **Related** list shows an **Item query** from the current **Item**.
   Its rows reflect the linked items' current titles.

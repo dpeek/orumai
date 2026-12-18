@@ -7,8 +7,8 @@ export const relationships = {
   dependency: { forward: "Depends on", reverse: "Blocks" },
 } as const;
 
-// The existing relatedTo field names the selected item. With no qualifier
-// it continues to mean an ordinary, symmetric link in older saved views.
+// Older saved views may qualify relatedTo with a direction or a chain.
+// New selections match all direct relationships to the selected item.
 export const TaskRelation = Schema.Literals([
   "dependsOn",
   "blocks",

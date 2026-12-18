@@ -4,16 +4,6 @@
   align-items: center;
 }
 
-.relation-filter-selector {
-  padding: 0.75rem 1rem;
-  border-block-end: 1px solid var(--border);
-}
-
-.relation-filter-selector [data-slot="field"] {
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-}
-
 .relation-filter-selection {
   display: grid;
   text-align: start;

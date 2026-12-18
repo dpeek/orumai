@@ -5,44 +5,36 @@ import {
   Dialog,
   linkIconPaths,
   mailIconPaths,
-  nativeSelect,
   outlineIcon,
 } from "@orumai/ui";
-import { Schema } from "effect";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemIcons, itemLabels, itemSearchLabel } from "./item-detail.ts";
 import {
   relationships,
-  TaskRelation,
+  type TaskRelation,
   taskRelations,
 } from "./item-relationships.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
-import { itemCatalog } from "./items-contract.ts";
+import type { ItemKind } from "./items-contract.ts";
 import {
   Message,
   type Model,
   type PrivateModel,
+  type PrivateKind,
   PrivateMessage,
   privateTriggerId,
   type RelationWorkspace,
   selectedTitle,
-  targetKind,
   toDialog,
   triggerId,
   workspaceChoices,
 } from "./relation-filter.ts";
 import { searchQueryLimit } from "./search-contract.ts";
 
-const relationshipOptions = [
-  { value: "related", label: relationships.related.forward },
-  ...TaskRelation.literals.map((value) => ({
-    value,
-    label: taskRelations[value].label,
-  })),
-];
-
-const relationshipLabel = (relation: TaskRelation | null) =>
-  relation ? taskRelations[relation].label : relationships.related.forward;
+const presentation = (kind: ItemKind | "mail-conversation") =>
+  kind === "mail-conversation"
+    ? { detail: "Conversation", iconPaths: mailIconPaths }
+    : { detail: itemLabels[kind], iconPaths: itemIcons[kind] };
 
 export const control = <ParentMessage>(
   {
@@ -53,6 +45,8 @@ export const control = <ParentMessage>(
     selected,
     selectedWorkspaceId,
     taskRelation,
+    privateFilter,
+    loadingChoices = false,
     toParentMessage,
   }: {
     model: Model;
@@ -61,38 +55,53 @@ export const control = <ParentMessage>(
     failed: boolean;
     selected: string | null;
     selectedWorkspaceId?: string | undefined;
-    taskRelation?: TaskRelation | null;
+    taskRelation?: TaskRelation | undefined;
+    loadingChoices?: boolean;
+    privateFilter?: {
+      target: PrivateKind;
+      model: PrivateModel;
+      onPick: (id: string) => ParentMessage;
+    };
     toParentMessage: (message: Message) => ParentMessage;
   },
   h: HtmlBuilder<ParentMessage>,
 ): Html => {
   const source = workspaces.find((workspace) =>
     selectedWorkspaceId
-      ? !workspace.initial && workspace.id === selectedWorkspaceId
+      ? workspace.id === selectedWorkspaceId
       : workspace.initial,
   );
-  const title = selected
-    ? selectedTitle(source?.index ?? null, !source || failed, selected)
-    : null;
-  const applied = relationshipLabel(taskRelation ?? null);
+  const privateSelection = privateFilter?.model.selection;
+  const reverse = privateFilter?.target === "workspace";
+  const title = privateSelection
+    ? privateFilter.model.members
+      ? privateSelection.title
+      : privateFilter.model.memberRequest
+        ? "Loading…"
+        : reverse
+          ? "Unavailable item"
+          : "Unavailable conversation"
+    : selected
+      ? selectedTitle(source?.index ?? null, !source || failed, selected)
+      : null;
+  // Existing saved task views can still carry a directional relationship.
+  const applied = taskRelation
+    ? taskRelations[taskRelation].label
+    : relationships.related.forward;
   const label = title === null ? applied : `${applied} ${title}`;
   const clearLabel = `Clear ${applied} filter`;
-  const { query, relationType } = model;
-  const target = targetKind(relationType);
-  const noun = target ? itemCatalog[target].plural.toLowerCase() : "items";
+  const { query } = model;
   return h.div(
     [h.Class("relation-filter")],
     [
       button(
         {
-          variant: selected ? "subtle" : "ghost",
-          size: selected ? "sm" : "icon-sm",
+          variant: title !== null ? "subtle" : "ghost",
+          size: title !== null ? "sm" : "icon-sm",
           attributes: [h.Id(triggerId), h.Title(label)],
           ariaLabel: label,
           dialogId: model.dialog.id,
-          onClick: toParentMessage(
-            Message.Open({ relationType: taskRelation ?? null }),
-          ),
+          onClick: toParentMessage(Message.Open()),
           children: [
             outlineIcon(h, linkIconPaths),
             title === null
@@ -110,7 +119,7 @@ export const control = <ParentMessage>(
         },
         h,
       ),
-      selected
+      title !== null
         ? button(
             {
               variant: "ghost",
@@ -126,89 +135,76 @@ export const control = <ParentMessage>(
       Dialog.view(
         {
           model: model.dialog,
-          title:
-            taskRelation === undefined
-              ? relationships.related.forward
-              : "Filter by relationship",
+          title: relationships.related.forward,
           padded: false,
           showHeader: false,
           content: () => {
             const { items, groups } = workspaceChoices(
               workspaces,
               query,
-              relationType,
+              privateFilter?.model,
+              privateFilter?.target,
             );
-            const picker = commandMenu(
+            const loading =
+              !reverse &&
+              workspaces.length > 0 &&
+              !workspaces.some(({ index, choices }) => index || choices);
+            const emptyMessage = () => {
+              if (loadingChoices || privateFilter?.model.choiceRequest)
+                return "Searching…";
+              if (
+                reverse &&
+                (!privateFilter.model.access ||
+                  privateFilter.model.choices === null)
+              )
+                return "Related items are unavailable.";
+              if (loading)
+                return failed
+                  ? "Items are unavailable. Reconnect to try again."
+                  : "Loading items…";
+              if (
+                privateFilter?.model.access &&
+                privateFilter.model.choices === null
+              )
+                return "No matching items. Mail is unavailable.";
+              return query.trim() ? "No matching items." : "No items yet.";
+            };
+            return commandMenu(
               {
-                id: `relation-filter-picker-${relationType ?? "related"}`,
+                id: "relation-filter-picker",
                 query,
-                searchLabel: target ? `Search ${noun}` : itemSearchLabel,
-                searchAtTop: taskRelation === undefined,
-                listLabel: relationshipLabel(relationType),
+                searchLabel:
+                  !reverse && privateFilter?.model.access
+                    ? "Search items and Mail"
+                    : itemSearchLabel,
+                searchAtTop: true,
+                listLabel: relationships.related.forward,
                 maxLength: searchQueryLimit,
-                emptyMessage:
-                  workspaces.length > 0 &&
-                  !workspaces.some(({ index }) => index)
-                    ? failed
-                      ? "Items are unavailable. Reconnect to try again."
-                      : "Loading items…"
-                    : query.trim()
-                      ? `No matching ${noun}.`
-                      : `No ${noun} yet.`,
+                emptyMessage: emptyMessage(),
                 groups,
                 items: items.map(({ value, group, kind, title }) => ({
                   value,
                   ...(group && { group }),
                   label: title,
-                  detail: itemLabels[kind],
-                  iconPaths: itemIcons[kind],
+                  ...presentation(kind),
                 })),
                 onQuery: (query) =>
-                  toParentMessage(
-                    Message.ChangedQuery({ query, relationType }),
-                  ),
+                  toParentMessage(Message.ChangedQuery({ query })),
                 onPick: (value) => {
                   const item = items.find((row) => row.value === value);
+                  if (privateFilter && item?.private)
+                    return privateFilter.onPick(item.id);
                   return toParentMessage(
                     Message.Picked({
                       id: item?.id ?? "",
                       ...(item?.workspaceId && {
                         workspaceId: item.workspaceId,
                       }),
-                      relationType,
                     }),
                   );
                 },
               },
               h,
-            );
-            if (taskRelation === undefined) return picker;
-            return h.div(
-              [],
-              [
-                h.div(
-                  [h.Class("relation-filter-selector")],
-                  [
-                    nativeSelect(
-                      {
-                        label: "Relationship",
-                        value: model.relationType ?? "related",
-                        options: relationshipOptions,
-                        onChange: (value) =>
-                          toParentMessage(
-                            Message.ChangedRelation({
-                              relationType: Schema.is(TaskRelation)(value)
-                                ? value
-                                : null,
-                            }),
-                          ),
-                      },
-                      h,
-                    ),
-                  ],
-                ),
-                picker,
-              ],
             );
           },
           toParentMessage: (message) => toParentMessage(toDialog(message)),
@@ -289,14 +285,7 @@ export const privateControl = <ParentMessage>(
                 items: (model.choices ?? []).map(({ id, kind, title }) => ({
                   value: id,
                   label: title,
-                  detail:
-                    kind === "mail-conversation"
-                      ? "Conversation"
-                      : itemLabels[kind],
-                  iconPaths:
-                    kind === "mail-conversation"
-                      ? mailIconPaths
-                      : itemIcons[kind],
+                  ...presentation(kind),
                 })),
                 onQuery: (query) =>
                   toParent(PrivateMessage.ChangedQuery({ query, kind })),

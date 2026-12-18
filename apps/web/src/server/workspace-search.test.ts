@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { Schema } from "effect";
 import { vi } from "vitest";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
-import { searchWorkspaceIndexes } from "../item-query.ts";
+import { searchWorkspaceIndex, searchWorkspaceIndexes } from "../item-query.ts";
 import {
   itemCursor,
   itemsAccessChangedStatus,
@@ -254,6 +254,22 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     total: 0,
     results: [],
   });
+  const choices = {
+    ...launch,
+    type: "relation-choices",
+    workspaceIds: [initial.id],
+  } as const;
+  const localChoices = searchWorkspaceIndex(
+    initial,
+    data.get(initial.id),
+    choices,
+  );
+  const remoteChoices = await fetchPage(choices);
+  expect(localChoices?.map((row) => row.kind)).toEqual(["project", "tag"]);
+  expect(remoteChoices.results).toEqual(localChoices);
+  expect(
+    await fetchPage({ ...choices, workspaceIds: [denied.id] }),
+  ).toMatchObject({ results: [], unavailable: true });
   expect(
     (await fetchPage({ ...base, workspaceIds: [initial.id, extra.id] })).total,
   ).toBe(107);
@@ -324,6 +340,43 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     results: expectedReady?.results,
   });
   expect(expectedReady?.results.some(({ id }) => id === duplicate)).toBe(false);
+  // Project task collections include direct dependencies in either direction,
+  // as well as membership. The same IDs exist in other workspaces.
+  for (const [source, total] of [
+    [duplicate, 1],
+    [middle, 2],
+    [project, 53],
+    [tag, 53],
+    [unique, 0],
+  ] as const) {
+    const filters = {
+      ...base,
+      workspaceProjects: [{ workspaceId: extra.id, id: project }],
+      workspaceRelated: { workspaceId: extra.id, id: source },
+    };
+    const local = searchWorkspaceIndexes(workspaces, data, filters);
+    const remote = await fetchPage(filters);
+    expect(local?.total).toBe(total);
+    expect(remote.total).toBe(total);
+    expect(remote.results).toEqual(local?.results);
+    if (source === middle)
+      expect(remote.results.map((row) => row.id)).toEqual([end, duplicate]);
+  }
+  for (const [source, total] of [
+    [middle, 2],
+    [project, 53],
+    [tag, 53],
+  ] as const) {
+    const mixedRelated = {
+      ...multiType,
+      workspaceRelated: { workspaceId: extra.id, id: source },
+    };
+    const local = searchWorkspaceIndexes(workspaces, data, mixedRelated);
+    const remote = await fetchPage(mixedRelated);
+    expect(remote.total).toBe(total);
+    expect(remote.results).toEqual(local?.results);
+    expect(remote.results.every((row) => row.kind === "task")).toBe(true);
+  }
   expect(
     searchWorkspaceIndexes(
       workspaces,

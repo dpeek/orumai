@@ -157,7 +157,7 @@ import {
   control as relationFilterControl,
   privateControl as privateRelationFilterControl,
 } from "./relation-filter-view.ts";
-import { relationMembers } from "./item-membership.ts";
+import { relationMembers, taskRelationMembers } from "./item-membership.ts";
 import * as Dependencies from "./task-dependencies.ts";
 import { view as dependencyView } from "./task-dependencies-view.ts";
 import * as Related from "./related-items.ts";
@@ -1177,6 +1177,29 @@ const foldSavedViews = Update.foldChild({
 });
 const toRelationFilterMessage = (message: RelationFilter.Message) =>
   Message.GotRelationFilterMessage({ message });
+// One picker searches both sources. Only ordinary workspace relationships
+// can enter saved filters and URLs.
+const combinedRelations = (model: Model) =>
+  model.page === "tasks" || model.page === "search";
+const relationPicker = (model: Model) =>
+  combinedRelations(model) ? model.privateFilter.picker : model.relationFilter;
+
+const clearPrivateFilter = (model: Model): Model => ({
+  ...model,
+  privateFilter: RelationFilter.clearPrivateSelection(model.privateFilter),
+});
+
+const selectRelation = (
+  model: Model,
+  id: string | null,
+  workspaceId?: string,
+): Update.Return<Model, Message> => {
+  const target = { id, ...(workspaceId && { workspaceId }) };
+  return showsSearchCollection(model)
+    ? update(model, toSearchMessage(Search.Message.SelectedRelation(target)))
+    : foldTasks(model, Tasks.Message.SelectedRelation(target));
+};
+
 const foldRelationFilter = Update.foldChild({
   update: RelationFilter.update,
   read: (model: Model) =>
@@ -1184,32 +1207,25 @@ const foldRelationFilter = Update.foldChild({
     (model.page === "tasks" ||
       model.page === "files" ||
       model.page === "search")
-      ? Option.some(model.relationFilter)
+      ? Option.some(relationPicker(model))
       : Option.none(),
-  write: (model, relationFilter) => ({ ...model, relationFilter }),
+  write: (model, picker) =>
+    combinedRelations(model)
+      ? {
+          ...model,
+          privateFilter: RelationFilter.withPicker(model.privateFilter, picker),
+        }
+      : { ...model, relationFilter: picker },
   toParentMessage: toRelationFilterMessage,
   foldOutMessage:
     ({
       id,
-      relationType,
       workspaceId,
     }: RelationFilter.OutMessage): Update.Step<Model, Message> =>
     (model) => {
-      if (model.page === "tasks")
-        return foldTasks(
-          model,
-          Tasks.Message.SelectedRelation({
-            id,
-            ...(workspaceId ? { workspaceId } : {}),
-            ...(relationType ? { relationType } : {}),
-          }),
-        );
       if (model.page === "files")
         return foldFiles(model, Files.Message.SelectedRelation({ id }));
-      return update(
-        model,
-        toSearchMessage(Search.Message.SelectedRelation({ id })),
-      );
+      return selectRelation(clearPrivateFilter(model), id, workspaceId);
     },
 });
 const toRelatedMessage = (message: Related.Message) =>
@@ -4004,6 +4020,14 @@ const update = (
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
     GotChatMessage: ({ message }) => foldChat(model, message),
     GotTasksMessage: ({ message }) => {
+      if (model.page === "tasks" && model.privateFilter.selection) {
+        if (message._tag === "SavedViewFilters") return { model };
+        if (
+          message._tag === "ClearedFilters" ||
+          message._tag === "CanceledViewFilters"
+        )
+          return foldTasks(clearPrivateFilter(model), message);
+      }
       if (
         message._tag === "ToggledSplitView" &&
         model.taskSelection &&
@@ -4464,7 +4488,7 @@ const update = (
           message.request === model.privateFilter.choiceRequest)
       )
         return expireReplicaSession(model);
-      return bindPrivateFilter(
+      const result = bindPrivateFilter(
         RelationFilter.updatePrivate(
           model.privateFilter,
           message,
@@ -4472,6 +4496,17 @@ const update = (
           privateFilterKind(model),
         ),
       )(model);
+      if (
+        model.page === "tasks" &&
+        !showsSearchCollection(model) &&
+        message._tag === "Picked" &&
+        result.model.privateFilter.selection !== model.privateFilter.selection
+      )
+        return Update.combine(model, [
+          () => result,
+          (next) => selectRelation(next, null),
+        ]);
+      return result;
     },
     PrivateMailRelationsRefreshed: () => ({ model }),
     RecheckedMailSearch: () =>
@@ -5555,7 +5590,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         : { controls: [savedViewsControl(viewProps(), h)] },
       viewRelated(model, h),
       relationFilter(model, h),
-      privateFilterControl(model, h),
+      combinedRelations(model) ? null : privateFilterControl(model, h),
       {
         title: model.activeView?.name ?? title,
         listHref,
@@ -5744,15 +5779,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                 related: relatedSlot(model, h),
                                 dependencies: dependencySlot(model, h),
                                 itemSyncFailed: model.itemSyncFailed,
-                                relationFilter: () => [
+                                relationFilter: () =>
                                   relationFilter(
                                     model,
                                     h,
                                     native.scope.workspaces,
                                   ),
-                                  privateFilterControl(model, h),
-                                ],
-                                viewRelated: () => viewRelated(model, h),
                                 ...taskViewInputs(model),
                                 ...native,
                               },
@@ -6051,32 +6083,43 @@ const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
 const relationFilter = (
   model: Model,
   h: HtmlBuilder<Message>,
-  workspaces?: NativeListInputs["scope"]["workspaces"],
-) =>
-  relationFilterControl(
+  nativeWorkspaces?: NativeListInputs["scope"]["workspaces"],
+) => {
+  const { page, search, tasks } = model;
+  const scoped = search.filters.workspaceRelated;
+  const selected = nativeWorkspaces
+    ? tasks.filters.relatedTo
+    : page === "files"
+      ? model.files.relatedTo
+      : (scoped?.id ?? search.filters.relatedTo);
+  return relationFilterControl(
     {
-      model: model.relationFilter,
-      ...(model.page === "tasks"
-        ? {
-            taskRelation: model.tasks.filters.relationType ?? null,
-            ...(workspaces ? { workspaces } : {}),
-            ...(model.tasks.filters.relatedWorkspaceId
-              ? { selectedWorkspaceId: model.tasks.filters.relatedWorkspaceId }
-              : {}),
-          }
-        : {}),
-      index: model.search.initialIndex,
+      model: relationPicker(model),
+      index: search.initialIndex,
       failed: model.itemSyncFailed,
-      selected:
-        model.page === "tasks"
-          ? (model.tasks.filters.relatedTo ?? null)
-          : model.page === "files"
-            ? model.files.relatedTo
-            : (model.search.filters.relatedTo ?? null),
+      selected: selected ?? null,
+      ...(combinedRelations(model) && {
+        workspaces: nativeWorkspaces ?? Search.relationWorkspaces(search),
+        loadingChoices:
+          search.choicePicker === "related" && !!search.choiceRequest,
+        taskRelation: nativeWorkspaces ? tasks.filters.relationType : undefined,
+        selectedWorkspaceId: nativeWorkspaces
+          ? tasks.filters.relatedWorkspaceId
+          : scoped?.workspaceId,
+        privateFilter: {
+          target: privateFilterKind(model),
+          model: model.privateFilter,
+          onPick: (id) =>
+            Message.GotPrivateFilterMessage({
+              message: RelationFilter.PrivateMessage.Picked({ id }),
+            }),
+        },
+      }),
       toParentMessage: toRelationFilterMessage,
     },
     h,
   );
+};
 
 const privateFilterKind = (model: Model) =>
   showsSearchCollection(model) && mailResultsOnly(model.search.filters)
@@ -6093,8 +6136,7 @@ const privateFilterControl = (model: Model, h: HtmlBuilder<Message>) =>
 
 const currentCollectionId = (model: Model) =>
   model.page === "tasks" && !collectionType(model)
-    ? (Tasks.selectedView(model.tasks)?.id ??
-      Tasks.selectedProject(model.tasks)?.id)
+    ? Tasks.selectedProject(model.tasks)?.id
     : model.activeView &&
         !model.activeView.workspaceId &&
         !isPersonalSavedView(model.activeView)
@@ -6102,8 +6144,7 @@ const currentCollectionId = (model: Model) =>
       : undefined;
 
 const viewRelated = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.page !== "tasks" && !Search.initialActive(model.search))
-    return h.empty;
+  if (!Search.initialActive(model.search)) return h.empty;
   const id = currentCollectionId(model);
   if (!id || model.related?.id !== id) return h.empty;
   const count = model.related.items?.length;
@@ -6657,7 +6698,7 @@ const selectMembers: Update.Step<Model, Message> = (model) => {
     const members =
       filters.relationType || filters.relatedWorkspaceId
         ? null
-        : relationMembers(index, filters.relatedTo, previous);
+        : taskRelationMembers(index, filters.relatedTo, previous);
     const edges = index ? (index.edges ?? noEdges) : null;
     if (members !== previous || edges !== model.tasks.dependencyEdges)
       return foldTasks(
@@ -6752,8 +6793,13 @@ const selectPrivateFilter =
       Search.initialActive(model.search)
         ? model.search.sources?.find(({ initial }) => initial)
         : undefined;
+    const scope =
+      searching && combinedRelations(model)
+        ? model.search.filters.workspaceIds
+        : undefined;
     const access =
       source &&
+      (!scope?.length || scope.includes(source.workspaceId)) &&
       readableSource(source, model.search.workspaceSync[source.workspaceId]) &&
       (!model.search.viewWorkspaceId ||
         model.search.viewWorkspaceId === source.workspaceId ||
@@ -6767,16 +6813,30 @@ const selectPrivateFilter =
       message._tag === "ItemViewsRefreshRequested" ||
       previous.search.initialIndex !== model.search.initialIndex ||
       previous.sharedMailboxes !== model.sharedMailboxes;
-    const filter = model.privateFilter;
+    const changedDirection = privateFilterKind(previous) !== kind;
+    const filter =
+      changedDirection && combinedRelations(model)
+        ? RelationFilter.clearPrivateSelection(model.privateFilter)
+        : model.privateFilter;
     const refresh =
       !RelationFilter.samePrivateAccess(filter.access, access) ||
-      privateFilterKind(previous) !== kind ||
+      changedDirection ||
       (invalidated && (filter.selection || filter.picker.dialog.isOpen));
+    const picker = filter.picker;
+    const queryChanged =
+      combinedRelations(model) &&
+      picker.dialog.isOpen &&
+      (!previous.privateFilter.picker.dialog.isOpen ||
+        previous.privateFilter.picker.query !== picker.query);
     const next = refresh
       ? bindPrivateFilter(
           RelationFilter.refreshPrivate(filter, model.account.id, access, kind),
         )(model)
-      : { model };
+      : queryChanged
+        ? bindPrivateFilter(
+            RelationFilter.requestChoices(filter, model.account.id, kind),
+          )(model)
+        : { model };
     if (!searching) return next;
     const { selection } = next.model.privateFilter;
     const relation = model.search.privateRelation;
@@ -6791,17 +6851,42 @@ const selectPrivateFilter =
       return next;
     return Update.combine(next.model, [
       (model) => ({ model, commands: next.commands }),
-      (model) =>
-        foldSearch(
-          model,
-          Search.Message.SelectedPrivateRelation({
-            relation: selection
-              ? { reference: selection.reference, access }
-              : null,
-          }),
-        ),
+      (model) => {
+        const replace = combinedRelations(model) && !!selection;
+        const selected = Search.Message.SelectedPrivateRelation({
+          relation: selection
+            ? { reference: selection.reference, access }
+            : null,
+          ...(replace && { replace }),
+        });
+        // Replacing a workspace target must also remove it from the URL.
+        return replace &&
+          (model.search.filters.relatedTo ||
+            model.search.filters.workspaceRelated)
+          ? update(model, toSearchMessage(selected))
+          : foldSearch(model, selected);
+      },
     ]);
   };
+
+const selectRelationChoices: Update.Step<Model, Message> = (model) => {
+  if (!combinedRelations(model) || !showsSearchCollection(model))
+    return { model };
+  const { search } = model;
+  const { dialog, query } = model.privateFilter.picker;
+  const open =
+    dialog.isOpen &&
+    search.filters.workspaceIds !== undefined &&
+    !mailResultsOnly(search.filters);
+  if (open !== (search.choicePicker === "related"))
+    return foldSearch(
+      model,
+      Search.Message.ChangedChoicePicker({ picker: "related", open }),
+    );
+  return open && query !== search.choiceQuery
+    ? foldSearch(model, Search.Message.QueriedChoicePicker({ query }))
+    : { model };
+};
 
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
@@ -6831,6 +6916,7 @@ const updateWithTheme = (model: Model, message: Message) => {
         ]
       : []),
     selectPrivateFilter(model, message),
+    selectRelationChoices,
     selectDependencies,
     selectMembers,
   ]);

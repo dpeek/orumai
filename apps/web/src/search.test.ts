@@ -131,6 +131,174 @@ const team = {
 };
 const sources = [personal, team];
 
+it("replaces and clears a related item on workspace task collection routes", () => {
+  const model = {
+    ...Search.init("owner"),
+    sources,
+    filters: {
+      type: "tasks" as const,
+      query: "",
+      tagIds: [],
+      workspaceIds: [],
+    },
+  };
+  const shared = Search.update(
+    model,
+    Search.Message.SelectedRelation({
+      id: task.id,
+      workspaceId: team.workspaceId,
+    }),
+  ).model;
+  expect(shared.filters.workspaceRelated).toEqual({
+    workspaceId: team.workspaceId,
+    id: task.id,
+  });
+  const mine = Search.update(
+    shared,
+    Search.Message.SelectedRelation({ id: task.id }),
+  ).model;
+  expect(mine.filters.workspaceRelated).toEqual({
+    workspaceId: personal.workspaceId,
+    id: task.id,
+  });
+  expect(mine.filters.relatedTo).toBeUndefined();
+  expect(
+    Search.update(mine, Search.Message.SelectedRelation({ id: null })).model
+      .filters,
+  ).toEqual(model.filters);
+});
+
+it("replaces a scoped relationship with Mail and back without saving private references", () => {
+  const start = Search.receiveWorkspaceSources(
+    Search.init("owner", undefined, true),
+    sources,
+    false,
+  ).model;
+  const pick = Search.Message.SelectedRelation({
+    id: task.id,
+    workspaceId: team.workspaceId,
+  });
+  const linked = Search.update(start, pick).model;
+  const reference = {
+    source: "mail" as const,
+    mailboxId: "personal",
+    conversationItemId: crypto.randomUUID(),
+  };
+  const conversation = Search.update(
+    linked,
+    Search.Message.SelectedPrivateRelation({
+      relation: { reference, access: personal },
+      replace: true,
+    }),
+  ).model;
+  expect(Search.location(conversation)).toEqual(Search.location(start));
+  expect(Search.definition(conversation)).toEqual(Search.definition(start));
+  expect(conversation.privateRelation?.reference).toEqual(reference);
+
+  const open = Search.update(
+    conversation,
+    Search.Message.ChangedChoicePicker({ picker: "related", open: true }),
+  );
+  expect(open.commands?.[0]?.args).toMatchObject({
+    filters: { type: "relation-choices" },
+  });
+  const row = {
+    kind: "view" as const,
+    id: task.id,
+    title: "Launch",
+    timestamp: 1,
+    workspaceId: team.workspaceId,
+  };
+  const ready = Search.update(
+    open.model,
+    Search.Message.LoadedChoices({
+      request: open.model.choiceRequest!,
+      choices: [row],
+    }),
+  ).model;
+  expect(
+    Search.relationWorkspaces(ready).find(({ id }) => id === team.workspaceId),
+  ).toMatchObject({ choices: [row] });
+  const replaced = Search.update(ready, pick).model;
+  expect(replaced.privateRelation).toBeNull();
+  expect(Search.location(replaced)).toEqual(Search.location(linked));
+  expect(Search.definition(replaced)).toEqual(Search.definition(linked));
+  expect(
+    Search.update(conversation, Search.Message.SelectedRelation({ id: null }))
+      .model.privateRelation,
+  ).toBeNull();
+});
+
+it("clears incompatible relationship targets when the Search sidebar switches to or from Mail only", () => {
+  const start = Search.receiveWorkspaceSources(
+    Search.init("owner", undefined, true),
+    sources,
+    false,
+  ).model;
+  const selectMail = Search.Message.ToggledSearchType({
+    type: "mail",
+    checked: true,
+  });
+  const linked = Search.update(
+    start,
+    Search.Message.SelectedRelation({ id: task.id }),
+  ).model;
+  const mailOnly = Search.update(linked, selectMail).model;
+  expect(mailOnly.filters.workspaceRelated).toBeUndefined();
+  expect(Search.relationWorkspaces(mailOnly)).toEqual([]);
+  const byTask = Search.update(
+    mailOnly,
+    Search.Message.SelectedPrivateRelation({
+      replace: true,
+      relation: {
+        reference: {
+          source: "workspace",
+          workspaceId: personal.workspaceId,
+          id: task.id,
+        },
+        access: personal,
+      },
+    }),
+  ).model;
+  expect(byTask.request).not.toBeNull();
+  expect(Search.definition(byTask)).toEqual(Search.definition(mailOnly));
+  const mixed = Search.update(
+    byTask,
+    Search.Message.ToggledSearchType({ type: "tasks", checked: true }),
+  ).model;
+  expect(mixed.privateRelation).toBeNull();
+  expect(mixed.filters.types).toEqual(
+    expect.arrayContaining(["mail", "tasks"]),
+  );
+  expect(
+    Search.update(
+      mixed,
+      Search.Message.Loaded({
+        request: byTask.request!,
+        response: { results: [mailResult], mailIncomplete: false },
+      }),
+    ).model,
+  ).toBe(mixed);
+
+  const byConversation = Search.update(
+    start,
+    Search.Message.SelectedPrivateRelation({
+      replace: true,
+      relation: {
+        reference: {
+          source: "mail",
+          mailboxId: "personal",
+          conversationItemId: task.id,
+        },
+        access: personal,
+      },
+    }),
+  ).model;
+  expect(
+    Search.update(byConversation, selectMail).model.privateRelation,
+  ).toBeNull();
+});
+
 it("keeps private Related selections out of URLs and saved views and never falls back to Soup", () => {
   const model = {
     ...Search.init("owner", undefined, true),
@@ -396,6 +564,16 @@ it("keeps workspace selection out of saved searches and URLs while intersecting 
   expect(warm.sources).toHaveLength(2);
   expect(warm.workspaceCatalog).toHaveLength(2);
   expect(Search.resultsFor(warm)).toHaveLength(2);
+  const tasks = Search.openCollection(warm, "tasks", null).model;
+  expect(Search.relationWorkspaces(tasks)).toMatchObject([
+    { id: team.workspaceId, index: { source: team } },
+  ]);
+  expect(
+    Search.relationWorkspaces({
+      ...tasks,
+      filters: { ...tasks.filters, workspaceIds: [personal.workspaceId] },
+    }),
+  ).toEqual([]);
   for (const type of ["files", "links"] as const) {
     const browse = Search.openCollection(warm, type, null).model;
     expect(Search.resultsFor(browse)).toMatchObject([

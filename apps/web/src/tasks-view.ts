@@ -370,14 +370,14 @@ const taskColumns = (
 
 const taskFilters = (
   { filters, filterMenu: menu, projectId }: Model,
-  scope: WorkspaceTaskList,
+  { scope, privateMembers }: NativeListInputs,
   h: HtmlBuilder<Message>,
 ) => {
   const groups = taskTagGroups(scope.workspaces);
   return filterMenu(
     {
       model: menu,
-      count: taskFilterCount(filters),
+      count: taskFilterCount(filters) + (privateMembers ? 1 : 0),
       clear: Message.ClearedFilters(),
       onOpenChange: (open) => Message.ChangedFilterMenu({ open }),
       categories: [
@@ -613,7 +613,7 @@ const taskList = (
   model: Model,
   viewInputs: ViewInputs &
     NativeListInputs &
-    ItemDetailInputs & { itemSyncFailed: boolean; viewRelated?: () => Html },
+    ItemDetailInputs & { itemSyncFailed: boolean },
   controls: readonly Html[],
   h: HtmlBuilder<Message>,
 ) => {
@@ -649,9 +649,9 @@ const taskList = (
         ? Projects.loading(model.projects)
         : loadingViews(model))) ||
     (hasInitial && !model.index && !model.error);
-  const canClear = project
-    ? taskFilterCount(model.filters) > 0
-    : hasTasks && taskFilterCount(model.filters) > 0;
+  const canClear =
+    !!viewInputs.privateMembers ||
+    ((!!project || hasTasks) && taskFilterCount(model.filters) > 0);
   const emptyTitle =
     waitingForView ||
     tasks.length ||
@@ -747,7 +747,6 @@ const taskList = (
           ]
         : []),
       visuallyHiddenStatus(emptyTitle, h),
-      view ? (viewInputs.viewRelated?.() ?? h.empty) : h.empty,
       usesRelationships &&
       hasInitial &&
       !model.filters.relatedWorkspaceId &&
@@ -1461,8 +1460,7 @@ export const view = Submodel.defineView(function tasksView(
     TaskDetailInputs &
     ScreenSwitcherInputs & {
       itemSyncFailed: boolean;
-      relationFilter: () => readonly Html[];
-      viewRelated?: () => Html;
+      relationFilter: () => Html;
     },
   h: HtmlBuilder<Message>,
 ) {
@@ -1509,10 +1507,10 @@ export const view = Submodel.defineView(function tasksView(
     (model.viewId === null || selectedView(model)) &&
     (model.projectId === null || project)
       ? [
-          taskFilters(model, scope, h),
-          ...viewInputs.relationFilter(),
+          taskFilters(model, viewInputs, h),
+          viewInputs.relationFilter(),
           taskSort(model, h),
-          ...taskViewSaveActions(model, h),
+          ...(viewInputs.privateMembers ? [] : taskViewSaveActions(model, h)),
         ]
       : undefined;
   const projectLabel = h.span(

@@ -11,38 +11,36 @@ import {
 } from "./item-query.ts";
 import { ItemReference } from "./item-reference-contract.ts";
 import { PrivateRelatedItem } from "./item-relations-contract.ts";
-import { TaskRelation, taskRelations } from "./item-relationships.ts";
 import {
   ItemSource,
   sameItemSource,
   type ItemIndex,
 } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
-import { searchLimit, type SearchWorkspace } from "./search-contract.ts";
+import {
+  searchLimit,
+  type SearchWorkspace,
+  type ItemSearchResult,
+} from "./search-contract.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Model = Schema.Struct({
   dialog: Dialog.Model,
   query: Schema.String,
-  relationType: Schema.NullOr(TaskRelation),
 });
 export type Model = typeof Model.Type;
 export const initial: Model = {
   dialog: Dialog.init({ id: "relation-filter-dialog" }),
   query: "",
-  relationType: null,
 };
-const relation = { relationType: Schema.NullOr(TaskRelation) };
 export const Message = defineMessageUnion({
-  Open: relation,
-  ChangedRelation: relation,
+  Open: {},
   Clear: {},
   Focused: {},
   GotDialog: { message: Dialog.Message },
-  ChangedQuery: { ...relation, query: Schema.String },
+  ChangedQuery: { query: Schema.String },
   Picked: {
-    ...relation,
     id: Schema.String,
     workspaceId: Schema.optionalKey(WorkspaceId),
   },
@@ -52,7 +50,6 @@ export const OutMessage = defineMessageUnion({
   Selected: {
     id: Schema.NullOr(ItemId),
     workspaceId: Schema.optionalKey(WorkspaceId),
-    relationType: Schema.optionalKey(TaskRelation),
   },
 });
 export type OutMessage = typeof OutMessage.Type;
@@ -79,43 +76,65 @@ export const selectedTitle = (
   );
 };
 
-export const targetKind = (relation: TaskRelation | null) =>
-  relation === null ? undefined : taskRelations[relation].target;
+export const choices = (index: ItemIndex | null, query: string) =>
+  index ? queryItemIndex(index, { query, limit: searchLimit }) : [];
 
-export const choices = (
-  index: ItemIndex | null,
-  query: string,
-  relation: TaskRelation | null = null,
-) =>
-  index
-    ? queryItemIndex(index, {
-        query,
-        kind: targetKind(relation),
-        limit: searchLimit,
-      })
-    : [];
+export type RelationWorkspace = SearchWorkspace & {
+  index: ItemIndex | null;
+  choices?: readonly ItemSearchResult[];
+};
 
-export type RelationWorkspace = SearchWorkspace & { index: ItemIndex | null };
+type Choice = {
+  id: string;
+  title: string;
+  kind: typeof PrivateRelatedItem.Type.kind;
+  value: string;
+  workspaceId?: string;
+  group?: string;
+  private?: true;
+};
 
 export const workspaceChoices = (
   workspaces: readonly RelationWorkspace[],
   query: string,
-  relation: TaskRelation | null,
+  privateFilter?: PrivateModel,
+  target: PrivateKind = "mail",
 ) => {
+  // In a Mail-only search, the other end of the link must be an eligible
+  // workspace item. Only the private endpoint knows which ones are allowed.
+  const privateItems: Choice[] = privateFilter?.access
+    ? (privateFilter.choices ?? []).flatMap(({ id, title, kind, reference }) =>
+        reference.source === target &&
+        (kind === "mail-conversation") === (target === "mail")
+          ? [
+              {
+                id,
+                title,
+                kind,
+                value: `${target}/${id}`,
+                private: true,
+                ...(target === "mail" && { group: "mail" }),
+              },
+            ]
+          : [],
+      )
+    : [];
+  if (target === "workspace") return { groups: [], items: privateItems };
+
   const matches = workspaces
     .map((workspace) => ({
       workspace,
-      rows: choices(workspace.index, query, relation),
+      rows: workspace.choices ?? choices(workspace.index, query),
     }))
     .filter(({ rows }) => rows.length);
   const groups =
-    matches.length > 1
+    matches.length > 1 || privateItems.length
       ? matches.map(({ workspace }) => ({
           id: workspace.id,
           label: workspaceSourceLabel(workspace, workspaces),
         }))
       : [];
-  const items = matches.flatMap(({ workspace, rows }) =>
+  const items: Choice[] = matches.flatMap(({ workspace, rows }) =>
     rows.map(({ id, title, kind }) => ({
       id,
       title,
@@ -125,7 +144,8 @@ export const workspaceChoices = (
       ...(groups.length > 0 && { group: workspace.id }),
     })),
   );
-  return { groups, items };
+  if (privateItems.length) groups.push({ id: "mail", label: "Mail" });
+  return { groups, items: [...items, ...privateItems] };
 };
 
 export const toDialog = (message: typeof Dialog.Message.Type) =>
@@ -141,17 +161,10 @@ const foldDialog = Update.foldChild({
 type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 export const update = (model: Model, message: Message): Result =>
   Message.match<Result>(message, {
-    Open: ({ relationType }) =>
+    Open: () =>
       model.dialog.isOpen
         ? { model }
-        : foldDialog(
-            { ...model, query: "", relationType },
-            Dialog.Message.RequestedOpen(),
-          ),
-    ChangedRelation: ({ relationType }) =>
-      !model.dialog.isOpen || relationType === model.relationType
-        ? { model }
-        : { model: { ...model, query: "", relationType } },
+        : foldDialog({ ...model, query: "" }, Dialog.Message.RequestedOpen()),
     Clear: () => ({
       model,
       commands: [FocusTrigger()],
@@ -159,29 +172,24 @@ export const update = (model: Model, message: Message): Result =>
     }),
     Focused: () => ({ model }),
     GotDialog: ({ message }) => foldDialog(model, message),
-    ChangedQuery: ({ query, relationType }) =>
-      !model.dialog.isOpen ||
-      model.relationType !== relationType ||
-      query === model.query
+    ChangedQuery: ({ query }) =>
+      !model.dialog.isOpen || query === model.query
         ? { model }
         : { model: { ...model, query } },
-    Picked: ({ id, relationType, workspaceId }) =>
-      !model.dialog.isOpen ||
-      model.relationType !== relationType ||
-      !Schema.is(ItemId)(id)
+    Picked: ({ id, workspaceId }) =>
+      !model.dialog.isOpen || !Schema.is(ItemId)(id)
         ? { model }
         : {
             ...foldDialog(model, Dialog.Message.RequestedClose()),
             outMessage: OutMessage.Selected({
               id,
               ...(workspaceId && { workspaceId }),
-              ...(relationType && { relationType }),
             }),
           },
   });
 
 const PrivateKind = Schema.Literals(["workspace", "mail"]);
-type PrivateKind = typeof PrivateKind.Type;
+export type PrivateKind = typeof PrivateKind.Type;
 const PrivateChoices = Schema.Array(PrivateRelatedItem);
 const PrivateSelection = Schema.Struct({
   reference: ItemReference,
@@ -209,6 +217,18 @@ export const initialPrivate: PrivateModel = {
   choiceRequest: null,
   memberRequest: null,
 };
+export const clearPrivateSelection = (model: PrivateModel): PrivateModel => ({
+  ...model,
+  selection: null,
+  members: null,
+  memberRequest: null,
+});
+
+export const withPicker = (model: PrivateModel, picker: Model): PrivateModel =>
+  picker.dialog.isOpen
+    ? { ...model, picker }
+    : { ...model, picker, choiceRequest: null, choices: null };
+
 export const privateTriggerId = "private-relation-filter-trigger";
 export const PrivateMessage = defineMessageUnion({
   Open: { kind: PrivateKind },
@@ -296,7 +316,7 @@ const LoadMembers = Command.define("LoadPrivateRelationFilterMembers", {
 });
 
 type PrivateResult = Update.Return<PrivateModel, PrivateMessage>;
-const requestChoices = (
+export const requestChoices = (
   model: PrivateModel,
   accountId: string,
   kind: PrivateKind,
@@ -385,14 +405,7 @@ export const updatePrivate = (
             accountId,
             kind,
           ),
-    GotDialog: ({ message }) => {
-      const picker = dialog(message);
-      return {
-        model: picker.dialog.isOpen
-          ? { ...model, picker }
-          : { ...model, picker, choiceRequest: null, choices: null },
-      };
-    },
+    GotDialog: ({ message }) => ({ model: withPicker(model, dialog(message)) }),
     ChangedQuery: (message) =>
       !model.picker.dialog.isOpen ||
       message.kind !== kind ||
@@ -424,7 +437,7 @@ export const updatePrivate = (
       );
     },
     Clear: () => ({
-      model: { ...model, selection: null, members: null, memberRequest: null },
+      model: clearPrivateSelection(model),
       commands: [PrivateFocus()],
     }),
     Focused: () => ({ model }),

@@ -8,7 +8,7 @@ import { includesWorkspace } from "./active-workspaces.ts";
 import { readableSource, sourceSnapshot } from "./workspace-search-sources.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 import { tasksFromItems } from "./item-tasks.ts";
-import { relationMembers } from "./item-membership.ts";
+import { taskRelationMembers } from "./item-membership.ts";
 import type { Tag } from "./items-contract.ts";
 import type { Task } from "./tasks-contract.ts";
 import { filtersForWorkspace } from "./tasks-filters.ts";
@@ -127,7 +127,7 @@ export const taskListRows = (
         ? model.relationMembers
         : filters.relationType
           ? null
-          : relationMembers(index, filters.relatedTo),
+          : taskRelationMembers(index, filters.relatedTo),
       dependencyEdges: initial ? model.dependencyEdges : (index?.edges ?? []),
     };
     for (const task of Tasks.matchingTasks(local))

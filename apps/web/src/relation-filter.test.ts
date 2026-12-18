@@ -1,23 +1,43 @@
 import { expect, it } from "@effect/vitest";
 import { Dialog } from "@orumai/ui";
+import type { HtmlBuilder } from "foldkit/html";
+import { Scene } from "foldkit/test";
 import { vi } from "vitest";
+import { control } from "./relation-filter-view.ts";
 import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
 import { searchLimit } from "./search-contract.ts";
 import {
   choices,
+  clearPrivateSelection,
   initial,
+  initialPrivate,
   Message,
   type Model,
+  type OutMessage,
+  PrivateMessage,
+  refreshPrivate,
+  requestChoices,
+  updatePrivate,
   selectedTitle,
   toDialog,
   update,
+  withPicker,
   workspaceChoices,
 } from "./relation-filter.ts";
 
-vi.mock("@orumai/ui", async () => {
-  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  return { Dialog };
-});
+vi.mock(
+  import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
+  () => ({
+    create: (styles: unknown) => styles,
+    defineVars: (tokens: unknown) => tokens,
+    createTheme: () => ({}),
+    defineMarker: () => ({}),
+    defaultMarker: () => ({}),
+    keyframes: () => "pulse",
+    props: () => ({ className: "test" }),
+    when: { ancestor: (selector: string) => selector },
+  }),
+);
 
 const item = (
   kind: IndexedItem["kind"],
@@ -39,12 +59,9 @@ const index: ItemIndex = {
   items: [task, file, view],
   relations: [],
 };
-const opened = () =>
-  update(initial, Message.Open({ relationType: null })).model;
-const input = (relationType: Model["relationType"] = null) =>
-  Message.ChangedQuery({ query: "BRIEF  launch", relationType });
-const pick = (item: IndexedItem, relationType: Model["relationType"] = null) =>
-  Message.Picked({ id: item.id, relationType });
+const opened = () => update(initial, Message.Open()).model;
+const input = () => Message.ChangedQuery({ query: "BRIEF  launch" });
+const pick = (item: IndexedItem) => Message.Picked({ id: item.id });
 
 it("offers recent tasks, files and views and filters by title from the current local index", () => {
   expect(choices(null, "")).toEqual([]);
@@ -72,10 +89,10 @@ it("groups matching targets across workspaces and sends the selected item's exac
     id: crypto.randomUUID(),
     name: "Team",
     initial: false,
-    index: { ...index, items: [{ ...task, title: "Team launch" }] },
+    index: { ...index, items: [{ ...task, title: "Send team launch" }] },
   };
   const sources = [personal, shared];
-  const { groups, items } = workspaceChoices(sources, "", "blocks");
+  const { groups, items } = workspaceChoices(sources, "send");
   expect(groups).toEqual([
     { id: personal.id, label: personal.name },
     { id: shared.id, label: shared.name },
@@ -89,94 +106,236 @@ it("groups matching targets across workspaces and sends the selected item's exac
       group: shared.id,
     },
   ]);
-  const filtered = workspaceChoices(sources, "team", "blocks");
+  const filtered = workspaceChoices(sources, "team");
   expect(filtered.groups).toEqual([]);
   expect(filtered.items[0]).not.toHaveProperty("group");
   const selection = {
     id: task.id,
     workspaceId: shared.id,
-    relationType: "blocks",
   } as const;
-  const model = update(initial, Message.Open({ relationType: "blocks" })).model;
+  const model = opened();
   expect(update(model, Message.Picked(selection)).outMessage).toEqual({
     _tag: "Selected",
     ...selection,
   });
 });
 
-it("limits the results after selecting the correct target kind for each relationship", () => {
-  const crowded = {
+const access = {
+  workspaceId: crypto.randomUUID(),
+  initial: true,
+  accessRevision: "a".repeat(32),
+};
+const mail = {
+  id: task.id,
+  kind: "mail-conversation",
+  title: "Launch brief",
+  href: "/app/mail",
+  reference: {
+    source: "mail",
+    mailboxId: "personal",
+    conversationItemId: task.id,
+  },
+  canUnlink: false,
+} as const;
+const workspace = {
+  id: access.workspaceId,
+  name: "Personal",
+  initial: true,
+  index: {
     ...index,
     items: [
-      ...Array.from({ length: searchLimit }, (_, i) =>
-        item("file", `Launch ${i}`, i + 5),
-      ),
       ...index.items,
       project,
+      item("tag", "Release", 1),
+      item("contact", "Sam", 1),
+      item("link", "Docs", 1),
     ],
+  },
+};
+const privateUpdate = (model: typeof initialPrivate, message: PrivateMessage) =>
+  updatePrivate(model, message, "owner", "mail").model;
+
+it("opens one Related to menu with workspace and Mail results and no relationship selector", () => {
+  const picker = {
+    update,
+    view: (model: Model, h: HtmlBuilder<Message>) =>
+      control(
+        {
+          model,
+          index,
+          workspaces: [workspace],
+          failed: false,
+          selected: null,
+          privateFilter: {
+            target: "mail",
+            model: {
+              ...initialPrivate,
+              picker: model,
+              access,
+              choices: [mail],
+            },
+            onPick: () => Message.Focused(),
+          },
+          toParentMessage: (message) => message,
+        },
+        h,
+      ),
   };
-  for (const relation of [
-    "dependsOn",
-    "blocks",
-    "downstreamOf",
-    "upstreamOf",
-  ] as const) {
-    expect(choices(crowded, "launch", relation).map((row) => row.id)).toEqual([
-      task.id,
-    ]);
-  }
-  expect(choices(crowded, "launch", "belongsTo").map((row) => row.id)).toEqual([
-    project.id,
-  ]);
-  expect(choices(crowded, "brief", "belongsTo")).toEqual([]);
+  Scene.scene(
+    picker,
+    Scene.given(initial),
+    Scene.click(Scene.role("button", { name: "Related to" })),
+    Scene.expect(Scene.selector("select")).toBeAbsent(),
+    (simulation: Scene.SceneSimulation<Model, Message, OutMessage>) => {
+      const menus = Scene.findAll(simulation.html, "orumai-command-menu");
+      expect(menus).toHaveLength(1);
+      expect(menus[0]?.data?.props?.config).toMatchObject({
+        listLabel: "Related to",
+        items: expect.arrayContaining([
+          expect.objectContaining({ label: task.title, detail: "Task" }),
+          expect.objectContaining({
+            label: mail.title,
+            detail: "Conversation",
+          }),
+        ]),
+      });
+      return simulation;
+    },
+  );
 });
 
-it("applies the selected relationship only when a target is picked, and resets a canceled draft", () => {
-  const openedTask = update(
-    initial,
-    Message.Open({ relationType: "dependsOn" }),
-  ).model;
-  expect(openedTask.relationType).toBe("dependsOn");
-  const changed = update(
-    update(openedTask, input("dependsOn")).model,
-    Message.ChangedRelation({ relationType: "belongsTo" }),
-  );
-  expect(changed.outMessage).toBeUndefined();
-  expect(changed.model.query).toBe("");
-  expect(update(changed.model, input("dependsOn")).model).toBe(changed.model);
+it("offers every workspace kind and Mail together without confusing identical IDs", () => {
+  const picker = {
+    ...initialPrivate,
+    access,
+    picker: opened(),
+    choices: [mail],
+  };
+  const { items, groups } = workspaceChoices([workspace], "", picker);
+  expect(groups.map(({ label }) => label)).toEqual(["Personal", "Mail"]);
+  expect(items.map(({ kind }) => kind).sort()).toEqual([
+    "contact",
+    "file",
+    "link",
+    "mail-conversation",
+    "project",
+    "tag",
+    "task",
+    "view",
+  ]);
   expect(
-    update(changed.model, pick(task, "dependsOn")).outMessage,
-  ).toBeUndefined();
-  expect(update(changed.model, pick(project, "belongsTo")).outMessage).toEqual({
-    _tag: "Selected",
-    id: project.id,
-    relationType: "belongsTo",
-  });
-  const canceled = update(
-    changed.model,
-    toDialog(Dialog.Message.RequestedClose()),
+    items.filter(({ id }) => id === task.id).map(({ value }) => value),
+  ).toEqual([task.id, `mail/${task.id}`]);
+  const selected = privateUpdate(
+    picker,
+    PrivateMessage.Picked({ id: mail.id }),
   );
-  const reopened = update(
-    canceled.model,
-    Message.Open({ relationType: "blocks" }),
-  ).model;
-  expect(update(reopened, pick(task, "blocks")).outMessage).toEqual({
-    _tag: "Selected",
+  expect(selected.picker.dialog.isOpen).toBe(false);
+  expect(selected.selection?.reference).toEqual(mail.reference);
+  const cleared = clearPrivateSelection(selected);
+  expect(cleared.selection).toBeNull();
+  expect(
+    privateUpdate(
+      cleared,
+      PrivateMessage.LoadedMembers({
+        request: selected.memberRequest!,
+        members: [task.id],
+      }),
+    ),
+  ).toBe(cleared);
+});
+
+it("offers only authorized workspace targets when filtering Mail conversations", () => {
+  const taskChoice = {
     id: task.id,
-    relationType: "blocks",
-  });
-  const related = update(
-    reopened,
-    Message.ChangedRelation({ relationType: null }),
+    title: task.title,
+    kind: "task" as const,
+    href: "/app/tasks",
+    canUnlink: false,
+    reference: {
+      source: "workspace" as const,
+      workspaceId: access.workspaceId,
+      id: task.id,
+    },
+  };
+  const picker = {
+    ...initialPrivate,
+    access,
+    picker: opened(),
+    choices: [taskChoice],
+  };
+  const targets = workspaceChoices([workspace], "", picker, "workspace");
+  expect(targets.items).toEqual([
+    expect.objectContaining({ id: task.id, private: true, kind: "task" }),
+  ]);
+  expect(
+    workspaceChoices([workspace], "", { ...picker, access: null }, "workspace")
+      .items,
+  ).toEqual([]);
+  expect(
+    workspaceChoices(
+      [workspace],
+      "",
+      { ...picker, choices: [mail] },
+      "workspace",
+    ).items,
+  ).toEqual([]);
+  const result = updatePrivate(
+    picker,
+    PrivateMessage.Picked({ id: task.id }),
+    "owner",
+    "workspace",
+  );
+  expect(result.model.selection?.reference).toEqual(taskChoice.reference);
+});
+
+it("keeps local results available and drops stale Mail choices on new queries, close or lost access", () => {
+  const first = requestChoices(
+    { ...initialPrivate, access, picker: opened() },
+    "owner",
+    "mail",
   ).model;
-  expect(update(related, pick(file)).outMessage).toStrictEqual({
-    _tag: "Selected",
-    id: file.id,
+  const late = PrivateMessage.LoadedChoices({
+    request: first.choiceRequest!,
+    items: [mail],
   });
-  expect(update(canceled.model, Message.Clear()).outMessage).toStrictEqual({
-    _tag: "Selected",
-    id: null,
-  });
+  const typed = update(first.picker, input()).model;
+  const next = requestChoices(withPicker(first, typed), "owner", "mail").model;
+  const closed = withPicker(
+    first,
+    update(first.picker, toDialog(Dialog.Message.RequestedClose())).model,
+  );
+  const revoked = refreshPrivate(first, "owner", null, "mail").model;
+  for (const current of [next, closed, revoked]) {
+    expect(privateUpdate(current, late)).toBe(current);
+    expect(
+      workspaceChoices([workspace], typed.query, current).items.map(
+        ({ id }) => id,
+      ),
+    ).toEqual([task.id, file.id]);
+    expect(
+      privateUpdate(current, PrivateMessage.Picked({ id: mail.id })).selection,
+    ).toBeNull();
+  }
+});
+
+it("limits workspace results without crowding out conversations", () => {
+  const crowded = {
+    ...workspace,
+    index: {
+      ...index,
+      items: Array.from({ length: searchLimit + 5 }, (_, i) =>
+        item("file", `Launch ${i}`, i + 5),
+      ),
+    },
+  };
+  const rows = workspaceChoices([crowded], "launch", {
+    ...initialPrivate,
+    access,
+    choices: [mail],
+  }).items;
+  expect(rows).toHaveLength(searchLimit + 1);
+  expect(rows.at(-1)?.kind).toBe("mail-conversation");
 });
 
 it("returns the ID, closes the dialog and starts fresh when choosing a different source", () => {
@@ -185,10 +344,7 @@ it("returns the ID, closes the dialog and starts fresh when choosing a different
   expect(selected.outMessage).toEqual({ _tag: "Selected", id: task.id });
   expect(selected.model.dialog.isOpen).toBe(false);
   expect(update(selected.model, pick(file)).outMessage).toBeUndefined();
-  const reopened = update(
-    selected.model,
-    Message.Open({ relationType: null }),
-  ).model;
+  const reopened = update(selected.model, Message.Open()).model;
   expect(reopened.query).toBe("");
   expect(update(reopened, pick(view)).outMessage).toEqual({
     _tag: "Selected",

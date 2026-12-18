@@ -82,7 +82,11 @@ export type SearchFilters = typeof SearchFilters.Type;
 
 export const SearchRequest = Schema.Struct({
   ...SearchFilters.fields,
-  type: Schema.Literals([...SearchType.literals, "tag-choices"]),
+  type: Schema.Literals([
+    ...SearchType.literals,
+    "tag-choices",
+    "relation-choices",
+  ]),
 });
 export type SearchRequest = typeof SearchRequest.Type;
 
@@ -110,6 +114,8 @@ export const searchKinds = (
   selection?: SearchFilters["types"],
 ): ItemKind[] => {
   if (type === "tag-choices") return ["tag"];
+  // Tags and saved views are valid filter targets even when omitted from results.
+  if (type === "relation-choices") return [...itemKinds];
   return itemKinds.filter((kind) => {
     const { search, searchChoice } = itemCatalog[kind];
     return (

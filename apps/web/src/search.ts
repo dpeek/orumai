@@ -89,6 +89,8 @@ import {
   SearchFallback,
   searchResultKey,
   SearchSessionExpired,
+  sourceSnapshot,
+  readableSource,
   workspaceQuery,
 } from "./workspace-search-sources.ts";
 import { clearTagChoice } from "./tag-picker.ts";
@@ -327,8 +329,14 @@ export const Message = defineMessageUnion({
     checked: Schema.Boolean,
   },
   ClearedFacet: { facet: ChoiceFacet },
-  SelectedRelation: { id: Schema.NullOr(ItemId) },
-  SelectedPrivateRelation: { relation: Schema.NullOr(PrivateRelation) },
+  SelectedRelation: {
+    id: Schema.NullOr(ItemId),
+    workspaceId: Schema.optionalKey(SearchWorkspace.fields.id),
+  },
+  SelectedPrivateRelation: {
+    relation: Schema.NullOr(PrivateRelation),
+    replace: Schema.optionalKey(Schema.Boolean),
+  },
   RefreshedResults: {},
   GotCollectionView: { message: CollectionView.Message },
   RetriedSearch: {},
@@ -920,6 +928,8 @@ const selectType = (
   type: SearchFilters["type"],
 ): Update.Return<Model, Message> => {
   if (type === model.filters.type) return { model };
+  if (mailResultsOnly(model.filters) !== (type === "mail"))
+    model = { ...model, privateRelation: null };
   if (model.filters.workspaceIds !== undefined) {
     const {
       query,
@@ -1001,16 +1011,18 @@ const requestChoices = (
         ? "tag-choices"
         : picker === "project"
           ? "projects"
-          : "items",
+          : "relation-choices",
     workspaceIds,
     query,
     tagIds: [],
     sort: "title",
   };
+  // Filter options use the active grants independently of the current result
+  // set, including when replacing a private Mail selection.
   const local =
     facet && model.filters.workspaceIds === undefined && !initialId
       ? null
-      : queryFor(model, filters, false);
+      : queryFor({ ...model, privateRelation: null }, filters, false);
   if (!local) return { model: store([], null) };
   const rows = local.local.flatMap(({ rows }) => rows);
   if (!local.fallbacks.length)
@@ -1387,19 +1399,51 @@ export const update = (
       const filters = { ...model.filters, type: "all" as const };
       if (types.length) filters.types = types;
       else delete filters.types;
-      return runSearch({ ...model, filters });
-    },
-    SelectedRelation: ({ id }) => {
-      const { relatedTo, ...filters } = model.filters;
-      if (filters.type === "mail" || (relatedTo ?? null) === id)
-        return { model };
+      const mailOnly = mailResultsOnly(filters);
+      if (mailOnly) {
+        delete filters.workspaceRelated;
+        delete filters.relatedTo;
+      }
       return runSearch({
         ...model,
-        filters: id === null ? filters : { ...filters, relatedTo: id },
+        filters,
+        ...(mailOnly !== mailResultsOnly(model.filters) && {
+          privateRelation: null,
+        }),
       });
     },
-    SelectedPrivateRelation: ({ relation }) => {
+    SelectedRelation: ({ id, workspaceId }) => {
+      const filters = { ...model.filters };
+      if (id && mailResultsOnly(filters)) return { model };
+      if (
+        !id &&
+        !filters.relatedTo &&
+        !filters.workspaceRelated &&
+        !model.privateRelation
+      )
+        return { model };
+      if (filters.workspaceIds !== undefined) {
+        const source = workspaceId ?? initialWorkspaceId(model);
+        if (id && !source) return { model };
+        delete filters.relatedTo;
+        if (id && source)
+          filters.workspaceRelated = { id, workspaceId: source };
+        else delete filters.workspaceRelated;
+      } else {
+        if (!model.privateRelation && (filters.relatedTo ?? null) === id)
+          return { model };
+        if (id) filters.relatedTo = id;
+        else delete filters.relatedTo;
+      }
+      return runSearch({ ...model, filters, privateRelation: null });
+    },
+    SelectedPrivateRelation: ({ relation, replace }) => {
       const current = model.privateRelation;
+      const filters = { ...model.filters };
+      if (replace && relation) {
+        delete filters.workspaceRelated;
+        delete filters.relatedTo;
+      }
       if (
         relation &&
         current &&
@@ -1407,11 +1451,13 @@ export const update = (
       )
         return requestResults({
           ...model,
+          filters,
           privateRelation: { ...relation, key: current.key },
           serverResponse: null,
         });
       return runSearch({
         ...model,
+        filters,
         privateRelation: relation && { ...relation, key: crypto.randomUUID() },
       });
     },
@@ -1924,6 +1970,47 @@ const visibleWorkspaces = (model: Model) => {
   );
 };
 
+export const relationWorkspaces = (model: Model) => {
+  if (mailResultsOnly(model.filters)) return [];
+  // Older personal views can open before the workspace inventory is ready.
+  if (
+    !model.sources &&
+    model.initialIndex &&
+    initialActive(model) &&
+    !model.filters.workspaceIds?.length &&
+    !model.viewWorkspaceId
+  )
+    return [
+      {
+        id: initialWorkspaceId(model) ?? "initial",
+        initial: true,
+        name: "Personal",
+        index: model.initialIndex,
+      },
+    ];
+  const choices =
+    model.choicePicker === "related" && model.choices
+      ? Map.groupBy(model.choices, (row) => row.workspaceId)
+      : null;
+  return visibleWorkspaces(model).map((workspace) => {
+    const source = model.sources?.find(
+      ({ workspaceId }) => workspaceId === workspace.id,
+    );
+    const sync = model.workspaceSync[workspace.id];
+    const readable = source && readableSource(source, sync);
+    const index = readable
+      ? workspace.initial
+        ? model.initialIndex
+        : sourceSnapshot(source, sync)
+      : null;
+    return {
+      ...workspace,
+      index,
+      ...(readable && choices && { choices: choices.get(workspace.id) ?? [] }),
+    };
+  });
+};
+
 const resultCollection = <ParentMessage>(
   rows: readonly SearchResult[],
   response: typeof SearchResponse.Type | null,
@@ -2137,7 +2224,9 @@ const searchResults = <ParentMessage>(
             (response || !remaining.length)
           ? !catalog.length && model.sources && model.filters.type !== "mail"
             ? "No results in the selected workspaces."
-            : model.filters.relatedTo || model.privateRelation
+            : model.filters.relatedTo ||
+                model.filters.workspaceRelated ||
+                model.privateRelation
               ? "No matching related items."
               : "No results found."
           : null;
@@ -2148,7 +2237,7 @@ const searchResults = <ParentMessage>(
         [h.Class("search-feedback")],
         [
           model.privateRelation
-            ? h.p([], ["Clear the private Related filter to save a view."])
+            ? h.p([], ["Clear “Related to” to save this view."])
             : h.empty,
           syncing.length && model.filters.type !== "mail"
             ? h.p(
@@ -2353,7 +2442,7 @@ export const view = <ParentMessage>(
   },
   viewRelated: Html,
   relationFilter: Html,
-  privateRelationFilter: Html,
+  privateRelationFilter: Html | null,
   options: ResultList & {
     type?: CollectionType;
     screenSwitcher: ScreenSwitcherSlot;
@@ -2420,6 +2509,19 @@ export const view = <ParentMessage>(
     ...navigation(),
     ...(!split ? [options.screenSwitcher("compact"), layoutButton] : []),
   ]);
+  const scoped =
+    model.filters.workspaceIds !== undefined && model.filters.type !== "mail";
+  const relationshipControls =
+    privateRelationFilter === null
+      ? [relationFilter]
+      : [
+          scoped
+            ? scopedChoiceFilter(model, catalog, "related", toParent, h)
+            : initialActive(model) && model.filters.type !== "mail"
+              ? relationFilter
+              : h.empty,
+          privateRelationFilter,
+        ];
   const listHeader = () =>
     screenHeader(
       {
@@ -2436,7 +2538,9 @@ export const view = <ParentMessage>(
               h.Placeholder(
                 model.filters.type !== "all"
                   ? `Search ${model.filters.type}`
-                  : model.filters.relatedTo
+                  : model.filters.relatedTo ||
+                      model.filters.workspaceRelated ||
+                      model.privateRelation
                     ? "Search related items"
                     : "Search workspace",
               ),
@@ -2456,27 +2560,19 @@ export const view = <ParentMessage>(
           ...(!savedViews.sidebar
             ? [typeFilter(model, options.type, canReadMail, toParent, h)]
             : []),
-          ...(model.filters.workspaceIds !== undefined &&
-          model.filters.type !== "mail"
-            ? [
-                ...(!savedViews.sidebar && showTags(model)
-                  ? [scopedChoiceFilter(model, catalog, "tag", toParent, h)]
-                  : []),
-                ...(!savedViews.sidebar &&
-                (model.filters.type === "all" || model.filters.type === "tasks")
-                  ? [scopedChoiceFilter(model, catalog, "project", toParent, h)]
-                  : []),
-                scopedChoiceFilter(model, catalog, "related", toParent, h),
-              ]
-            : initialActive(model)
-              ? [
-                  ...(!savedViews.sidebar && showTags(model)
-                    ? [tagsFilter(model, toParent, h)]
-                    : []),
-                  ...(model.filters.type === "mail" ? [] : [relationFilter]),
-                ]
-              : []),
-          privateRelationFilter,
+          ...(!savedViews.sidebar && showTags(model)
+            ? scoped
+              ? [scopedChoiceFilter(model, catalog, "tag", toParent, h)]
+              : initialActive(model)
+                ? [tagsFilter(model, toParent, h)]
+                : []
+            : []),
+          ...(!savedViews.sidebar &&
+          scoped &&
+          (model.filters.type === "all" || model.filters.type === "tasks")
+            ? [scopedChoiceFilter(model, catalog, "project", toParent, h)]
+            : []),
+          ...relationshipControls,
           CollectionView.control(
             {
               id: "search-view",

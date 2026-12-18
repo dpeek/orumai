@@ -308,12 +308,31 @@ const aggregateSearch = async (
       ? AS projects, ? AS relatedWorkspace, ? AS relatedId, ? AS linked, ? AS ready,
       ? AS referencesJson),
     relation_sources AS (
-      SELECT w.id FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
+      SELECT w.id, i.kind FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
       CROSS JOIN args a
       WHERE i.id = a.relatedId AND ${visible}
         AND (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
         AND (a.linked OR w.writable)
     )`;
+  // Task results use the same direct relationships in Tasks and mixed Search.
+  // The link picker still checks only explicitly linked items.
+  const taskRelationships =
+    workspaceRelated && kinds.includes("task")
+      ? `UNION ALL
+            SELECT 1 FROM workspace_item_edges e
+            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'task'
+              AND e.workspace_id = w.id AND e.kind = 'dependency'
+              AND ((e.source_id = i.id AND e.target_id = a.relatedId)
+                OR (e.target_id = i.id AND e.source_id = a.relatedId))
+            UNION ALL
+            SELECT 1 FROM workspace_tasks t
+            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'project'
+              AND t.workspace_id = w.id AND t.item_id = i.id AND t.project_id = a.relatedId
+            UNION ALL
+            SELECT 1 FROM workspace_item_tags tag
+            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'tag'
+              AND tag.workspace_id = w.id AND tag.item_id = i.id AND tag.tag_id = a.relatedId`
+      : "";
   const matching = `${withRelation},
     matched AS (
       ${
@@ -391,6 +410,7 @@ const aggregateSearch = async (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id
               AND r.first_id = min(i.id, a.relatedId)
               AND r.second_id = max(i.id, a.relatedId)
+            ${taskRelationships}
           )
         ))
       `
@@ -662,7 +682,10 @@ export const searchResponse = async (
       !Schema.is(SearchRequest)(filters) ||
       (filters.type === "tag-choices" &&
         (!aggregate || !allowed.includes("tag"))) ||
-      (!["all", "items", "mail", "tag-choices"].includes(filters.type) &&
+      (filters.type === "relation-choices" && !aggregate) ||
+      (!["all", "items", "mail", "tag-choices", "relation-choices"].includes(
+        filters.type,
+      ) &&
         !allowed.some((kind) => itemCatalog[kind].search === filters.type)) ||
       (filters.types &&
         ((filters.type !== "all" && filters.type !== "items") ||

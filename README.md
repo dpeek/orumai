@@ -63,7 +63,8 @@ and other explicit links appear under **Related**.
 
 Open a project, task, document, uploaded file, tag or saved link and choose
 **Link item**.
-On a saved view, expand **Related to this view** to find the same action.
+On a saved Files or Search view, expand **Related to this view** to find the
+same action.
 Pick a recent item or search by title.
 Each item appears under **Related** on the other.
 **Unlink** removes the connection from both sides and keeps both records.
@@ -93,12 +94,11 @@ prerequisite. From the prerequisite, choose **Add blocked task** under
 can remove from either end. The picker excludes the current task, existing
 links in that direction and choices that would create a cycle.
 
-In Tasks, open the link icon and pick a relationship. Read the label from
-each result toward the selected item. For example, **Blocks** Publish finds
-its immediate prerequisites. **Upstream of** Publish includes every earlier
-step. **Depends on** Review finds tasks that directly need Review, and
-**Downstream of** Review follows the whole chain. **Belongs to** selects a
-project's assigned tasks. **Related to** still finds explicit links.
+In Tasks, choose **Related to** (the link icon) and search for an item or a
+Mail conversation. Selecting a task shows its direct prerequisites, the tasks
+it blocks and any tasks explicitly linked to it. Selecting a project or tag
+shows both assigned and explicitly linked tasks. Older saved views that
+specify a relationship keep that restriction until you change the selection.
 
 Use **Filters → Dependencies** to narrow a task list or saved view.
 
@@ -124,16 +124,22 @@ Open the bookmark menu to return to a view, or choose **Views** in Search to
 browse saved views across Files, Tasks and Search. Opening a view shows live
 results and checks current access, including mailbox permissions.
 
-To see all files linked to a project, open Files, choose **Related to** (the
-link icon) and pick the project. Choose **Saved views → Save as new view…**
-to return to that list as links change. Search has the same filter. In Tasks,
-open or create a task view, choose **Related to** and select **Save**.
+In Search and Tasks, choose **Related to** (the link icon) to find workspace
+items and Mail conversations in one place. Pick a conversation to find the
+items linked to it. To look up the conversations linked to a task, select
+**Mail** as the only result type in Search, then choose the task under
+**Related to**. Switching into or out of Mail-only results clears the current
+relationship filter. Private Mail relationships stay out of saved views and URLs.
+
+To see all files linked to a project, open Files, choose **Related to** and
+pick the project. Choose **Saved views → Save as new view…** to return to
+that list as links change. In Tasks, open or create a task view, choose
+**Related to**, pick a workspace item and select **Save**.
 
 The filter matches direct links to one item in either direction, together
 with the other filters on the view. It follows the selected item through
 renames. If that item disappears, the filter shows **Unavailable item**
 and matches nothing until you clear or change it, or the item returns.
-Choosing **Mail** in Search clears the relationship filter.
 
 In Files and Search, **Save changes** updates the current definition. If
 another tab has changed it, you can save a copy with your edits. Renaming
