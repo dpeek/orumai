@@ -389,7 +389,7 @@ export async function deployProduction(options: {
           replicaProbeKey,
           signal,
         );
-        console.log("Production confirmed the shared item feed from D1.");
+        console.log("Production confirmed the signed D1 item feed checks.");
       } catch (error) {
         diagnostic = `Production is serving ${sha}. ${error instanceof Error ? error.message : "Item feed verification failed."}`;
         throw error;

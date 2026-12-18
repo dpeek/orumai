@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { FilePreviewType } from "../files-contract.ts";
 import { directoryContact } from "../item-contacts.ts";
 import { itemTagLimit } from "../items-contract.ts";
+import { replicaProbeIndependent } from "../replica-release-proof.ts";
 import {
   itemPageBytes,
   itemPageRecords,
@@ -45,7 +46,13 @@ import {
 } from "./items-store.ts";
 import { latestRunExpression } from "./tasks-store.ts";
 import { itemCursorCondition, legacyCursorCondition } from "./item-cursor.ts";
-import { initialSoup, initialWorkspace, scopedSoup } from "./soup-scope.ts";
+import {
+  accountSoup,
+  initialSoup,
+  initialWorkspace,
+  scopedSoup,
+  workspaceSoup,
+} from "./soup-scope.ts";
 import {
   activeWorkspaceActor,
   itemReadSources,
@@ -772,14 +779,26 @@ export const readWorkspaceItemPage = (
     format,
   );
 
+const probeActorSql = "SELECT id FROM accounts WHERE id = ? AND active = 1";
 const probeActor = (account: string) => ({
-  sql: "SELECT id FROM accounts WHERE id = ? AND active = 1",
+  sql: probeActorSql,
   bindings: [account],
 });
 
+const probeReadable = `active_actor AS (${probeActorSql}), readable AS (${itemReadSources})`;
+
+export type ProbeItemScope = {
+  workspaceId: string;
+  accessRevision: string;
+  initialAccount: string | null;
+  feedVersion: number;
+  sourceVersion: number;
+};
+
 // The signed release probe has no browser session. Explicit scopes still
-// use the selected account's item-read grant.
-export const probeItemScope = (
+// use the selected account's item-read grant. Only a successful search by
+// an active actor can report that no independent workspace is available.
+const selectProbeItemScope = (
   db: D1Database,
   account: string,
   workspaceId?: string,
@@ -787,18 +806,34 @@ export const probeItemScope = (
   const active = probeActor(account);
   return db
     .prepare(
-      `WITH active_actor AS (${active.sql}), readable AS (${itemReadSources})
-     SELECT workspaceId, accessRevision, initialAccount FROM readable
-     WHERE workspaceId = coalesce(?, (SELECT workspace_id FROM account_initial_workspaces
-       WHERE account_id = (SELECT id FROM active_actor)))`,
+      `WITH ${probeReadable}, selected AS MATERIALIZED (
+        SELECT * FROM readable
+        WHERE CASE WHEN ?2 = '${replicaProbeIndependent}' THEN initialAccount IS NULL
+          ELSE workspaceId = coalesce(?2, (SELECT workspace_id FROM account_initial_workspaces
+            WHERE account_id = (SELECT id FROM active_actor))) END
+        ORDER BY workspaceId LIMIT 1
+      )
+      SELECT workspaceId, accessRevision, initialAccount,
+        coalesce((SELECT max(version) FROM workspace_item_changes WHERE workspace_id = workspaceId), 0) AS feedVersion,
+        coalesce((SELECT max(version) FROM main.item_changes WHERE account_id = initialAccount), 0) AS sourceVersion
+      FROM active_actor LEFT JOIN selected ON 1
+      WHERE workspaceId IS NOT NULL OR ?2 = '${replicaProbeIndependent}'`,
     )
     .bind(...active.bindings, workspaceId ?? null)
-    .first<{
-      workspaceId: string;
-      accessRevision: string;
-      initialAccount: string | null;
-    }>();
+    .first<ProbeItemScope | { workspaceId: null }>();
 };
+
+export const probeItemScope = async (
+  db: D1Database,
+  account: string,
+  workspaceId?: string,
+) => {
+  const scope = await selectProbeItemScope(db, account, workspaceId);
+  return scope?.workspaceId ? scope : null;
+};
+
+export const probeIndependentItemScope = (db: D1Database, account: string) =>
+  selectProbeItemScope(db, account, replicaProbeIndependent);
 
 export const readProbeItemPage = (
   db: D1Database,
@@ -815,3 +850,63 @@ export const readProbeItemPage = (
     after,
     workspaceDirectoryItemsFormat,
   );
+
+type ProbeRelationship = { firstId: string; secondId: string; valid: number };
+
+// Initial workspaces still write account records and mirror them into Soup.
+// Independent workspaces write Soup directly. Compare with the write side
+// in both cases, independently of the change keys used to assemble the feed.
+export const readProbeRelationships = (
+  db: D1Database,
+  account: string,
+  scope: ProbeItemScope,
+  relationLimit: number,
+  dependencyLimit: number,
+) => {
+  const independent = scope.initialAccount === null;
+  const { prefix, column } = independent ? workspaceSoup : accountSoup;
+  const scopeKey = independent ? "g.workspaceId" : "g.initialAccount";
+  const workspace = "(SELECT workspaceId FROM granted)";
+  const format = workspaceDirectoryItemsFormat;
+  const statement = (dependency: boolean, limit: number) => {
+    const first = dependency ? "e.source_id" : "e.first_id";
+    const second = dependency ? "e.target_id" : "e.second_id";
+    const table = dependency ? "item_edges" : "item_relations";
+    // Compute visibility once for the relationship endpoints. Inlining the
+    // saved-view predicates inside the pair comparison exceeds D1's depth limit.
+    const visible = dependency
+      ? ""
+      : `${independent ? `, ${scopedSoup("items", "links")}` : ""},
+         visible AS MATERIALIZED (
+           SELECT i.id FROM items i
+           WHERE i.account_id = ${independent ? "?1" : "(SELECT initialAccount FROM granted)"}
+             AND ${readableItem(format, false, workspace)}
+         )`;
+    return db
+      .prepare(
+        `WITH ${probeReadable}, granted AS MATERIALIZED (
+           SELECT * FROM readable WHERE workspaceId = ?2 AND accessRevision = ?3
+         )${visible}
+         SELECT ${first} AS firstId, ${second} AS secondId,
+           ${dependency ? "a.kind IS 'task' AND b.kind IS 'task'" : "a.id IS NOT NULL AND b.id IS NOT NULL"} AS valid
+         FROM granted g JOIN main.${prefix}${table} e ON e.${column} = ${scopeKey}
+         LEFT JOIN main.${prefix}items a ON a.${column} = e.${column} AND a.id = ${first}
+         LEFT JOIN main.${prefix}items b ON b.${column} = e.${column} AND b.id = ${second}
+         WHERE a.kind IS NOT 'mail-conversation' AND b.kind IS NOT 'mail-conversation'
+           AND ${validItemId(first)} AND ${validItemId(second)}
+           ${
+             dependency
+               ? "AND e.kind = 'dependency'"
+               : `AND (a.id IS NULL OR b.id IS NULL OR (
+                 ${first} IN visible AND ${second} IN visible
+               ))`
+           }
+         LIMIT ?4`,
+      )
+      .bind(account, scope.workspaceId, scope.accessRevision, limit);
+  };
+  return db.batch<ProbeRelationship>([
+    statement(false, relationLimit),
+    statement(true, dependencyLimit),
+  ]);
+};

@@ -65,6 +65,8 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
     links: true,
     projects: true,
     contacts: true,
+    relationships: true,
+    dependencies: true,
   });
   expect(await probeItemFeed(db, fixture.teammate)).toMatchObject({
     items: true,
@@ -82,6 +84,8 @@ it("preserves populated Soup and publishes writes from the previous Worker in th
     items: true,
     tasks: true,
     links: true,
+    relationships: true,
+    dependencies: true,
   });
   sqlite.exec("PRAGMA query_only = OFF");
   const owned = await readItemPage(db, fixture.owner, 0);

@@ -4,6 +4,8 @@ import { WorkspaceId } from "./workspaces-contract.ts";
 export const replicaProbePath = "/api/health/replicas";
 export const replicaProbeHeader = "orumai-release-proof";
 export const replicaProbeWorkspace = "workspace";
+// The Worker resolves this signed selector without disclosing a workspace ID.
+export const replicaProbeIndependent = "independent";
 
 const isWorkspaceId = Schema.is(WorkspaceId);
 const encode = new TextEncoder();
@@ -54,7 +56,11 @@ export const verifyReplicaProbe = async (
     replicaProbeWorkspace,
   );
   const [workspaceId] = scopes;
-  if (scopes.length && (scopes.length !== 1 || !isWorkspaceId(workspaceId)))
+  if (
+    scopes.length &&
+    (scopes.length !== 1 ||
+      (workspaceId !== replicaProbeIndependent && !isWorkspaceId(workspaceId)))
+  )
     return false;
   const mac = Uint8Array.from(atob(match[2]!), (character) =>
     character.charCodeAt(0),

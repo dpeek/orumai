@@ -582,7 +582,12 @@ export default {
         return new Response(null, { status: 404, headers: privateHeaders });
       const workspaceId =
         url.searchParams.get(replicaProbeWorkspace) ?? undefined;
-      const health = await probeItemFeed(env.DB, ownerId, workspaceId);
+      const health = await probeItemFeed(
+        env.DB,
+        ownerId,
+        workspaceId,
+        request.signal,
+      );
       return Response.json(health, {
         status: Object.values(health).every(Boolean) ? 200 : 503,
         headers: privateHeaders,

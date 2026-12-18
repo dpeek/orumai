@@ -163,6 +163,8 @@ it.each([
           links: true,
           tags: true,
           contacts: true,
+          relationships: true,
+          dependencies: true,
           tasks: true,
           files: true,
           projects:
@@ -203,7 +205,7 @@ it.each([
     });
     if (scenario === "success" || scenario === "legacy success") {
       await expect(release).resolves.toBe("deployed");
-      expect(probes).toBe(scenario === "success" ? 1 : 0);
+      expect(probes).toBe(scenario === "success" ? 2 : 0);
       expect(await Bun.file(resultFile).json()).toEqual({
         status: "success",
         versionId: "deployed",
@@ -231,7 +233,9 @@ it.each([
         "Cloudflare authentication or authorization failed.",
       );
       expect(reads).toBe(2);
-      expect(probes).toBe(authLive ? 1 : 0);
+      expect(probes).toBe(
+        scenario === "auth target live" ? 2 : authLive ? 1 : 0,
+      );
       const result = await Bun.file(resultFile).json();
       expect(result).toMatchObject({
         status: "failure",

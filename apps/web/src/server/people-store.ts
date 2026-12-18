@@ -128,23 +128,31 @@ const directoryRows = (
   db: PeopleDb,
   accountId: string,
   ids?: readonly string[],
+  limit?: number,
 ) =>
   db
     .prepare(
       `SELECT ${fieldsWithAddresses} FROM people p
-     WHERE ${inDirectory("?")} ${ids ? "AND p.id IN (SELECT value FROM json_each(?))" : ""}`,
+     WHERE ${inDirectory("?")} ${ids ? "AND p.id IN (SELECT value FROM json_each(?))" : ""}
+     ${limit === undefined ? "" : "LIMIT ?"}`,
     )
-    .bind(accountId, ...(ids ? [JSON.stringify(ids)] : []));
+    .bind(
+      accountId,
+      ...(ids ? [JSON.stringify(ids)] : []),
+      ...(limit === undefined ? [] : [limit]),
+    );
 
 export const listPeople = async (
   db: PeopleDb,
   accountId: string,
   ids?: readonly string[],
+  limit?: number,
 ) => {
   const { results } = await directoryRows(
     db,
     accountId,
     ids,
+    limit,
   ).all<PersonWithEmails>();
   return results.map((row) => describe(row));
 };
