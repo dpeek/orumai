@@ -6,15 +6,16 @@ import {
   itemGroup,
   outlineIcon,
   spinner,
-} from "@orumai/ui";
+} from "@orumai/ui/effect";
 import { CliTokenList, cliTokensPath } from "@orumai/core/cli-auth";
 import {
   ExtensionAccessList,
   extensionAccessPath,
 } from "@orumai/core/extension-auth";
-import { Effect, Schema } from "effect";
-import { Command, Render, Submodel, type Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import { Effect, Exit, Schema, Scope } from "effect";
+import { Command, UiSchema } from "effect/ui";
+import { BrowserHost, Html } from "effect/ui/html";
+import { CustomElement } from "foldkit";
 import { Notification } from "./notifications.ts";
 import {
   BitwardenDeviceList,
@@ -29,9 +30,9 @@ import {
 
 const ClientType = Schema.Literals(["CLI", "Extension", "MCP", "Bitwarden"]);
 type ClientType = typeof ClientType.Type;
+const ConnectionKey = { type: ClientType, id: Schema.String };
 const Connection = Schema.Struct({
-  type: ClientType,
-  id: Schema.String,
+  ...ConnectionKey,
   name: Schema.String,
   createdAt: Schema.Int,
 });
@@ -39,52 +40,46 @@ type Connection = typeof Connection.Type;
 const Connections = Schema.Array(Connection);
 const ClientTypes = Schema.Array(ClientType);
 
-export const Model = Schema.Struct({
-  allowBitwarden: Schema.Boolean,
+const Model = Schema.Struct({
   connections: Schema.NullOr(Connections),
   unavailable: ClientTypes,
   request: Schema.NullOr(
     Schema.Union([
-      Schema.TaggedStruct("Load", { id: Schema.String }),
+      Schema.TaggedStruct("Load", {}),
       Schema.TaggedStruct("Revoke", {
-        id: Schema.String,
         connection: Connection,
       }),
     ]),
   ),
-  error: Schema.String,
+  error: Schema.NullOr(Schema.String),
 });
-type Model = typeof Model.Type;
 
-export const initial: Model = {
-  allowBitwarden: true,
-  connections: null,
-  unavailable: [],
-  request: null,
-  error: "",
-};
-
-const ConnectionKey = { type: ClientType, id: Schema.String };
-export const Message = defineMessageUnion({
+export const Message = UiSchema.TaggedEnum({
   Requested: {},
-  Loaded: {
-    request: Schema.String,
-    connections: Connections,
-    unavailable: ClientTypes,
-  },
+  Loaded: { connections: Connections, unavailable: ClientTypes },
   RequestedRevocation: ConnectionKey,
-  Revoked: { ...ConnectionKey, request: Schema.String },
-  Failed: { request: Schema.String, error: Schema.String },
-  SessionExpired: { request: Schema.String },
-  Focused: {},
+  Revoked: {},
+  RevokeFailed: {},
+  SessionExpired: {},
 });
-type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+const outcomeFields = {
+  Busy: { busy: Schema.Boolean },
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
   SessionExpired: {},
+};
+export const Outcome = UiSchema.TaggedEnum(outcomeFields);
+const Events = UiSchema.TaggedEnum({
+  ...outcomeFields,
+  RecoverFocus: { from: Schema.String, to: Schema.String },
 });
-export type OutMessage = typeof OutMessage.Type;
+const Props = Schema.Struct({
+  visible: Schema.Boolean,
+  allowBitwarden: Schema.Boolean,
+  disabled: Schema.Boolean,
+});
+type Props = typeof Props.Type;
+
 const notificationKey = (connection: Connection) =>
   `client-revoke:${connection.type}:${connection.id}`;
 const sectionId = "connected-clients-content";
@@ -149,10 +144,10 @@ const readConnections = async (
   }
 };
 
-const Load = Command.define("LoadConnectedClients", {
-  args: { request: Schema.String, allowBitwarden: Schema.Boolean },
-  messages: [Message.Loaded],
-  execute: ({ request, allowBitwarden }) =>
+export const Load = Command.make(
+  "LoadConnectedClients",
+  { args: { allowBitwarden: Schema.Boolean } },
+  ({ allowBitwarden }) =>
     Effect.promise(async (signal) => {
       const results = await Promise.all(
         ClientType.literals
@@ -170,184 +165,26 @@ const Load = Command.define("LoadConnectedClients", {
         if (result.connections) connections.push(...result.connections);
         else unavailable.push(result.type);
       }
-      return Message.Loaded({ request, connections, unavailable });
+      return Message.Loaded({ connections, unavailable });
     }),
-});
+);
 
-const Revoke = Command.define("RevokeConnectedClient", {
-  args: { ...ConnectionKey, request: Schema.String },
-  messages: [Message.Revoked, Message.Failed, Message.SessionExpired],
-  execute: ({ type, id, request }) =>
+export const Revoke = Command.make(
+  "RevokeConnectedClient",
+  { args: ConnectionKey },
+  ({ type, id }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(`${paths[type]}/${encodeURIComponent(id)}`, {
         method: "DELETE",
         headers: { "x-effect-auth-csrf": "1" },
         signal,
       });
-      if (response.status === 401) return Message.SessionExpired({ request });
-      if (response.status !== 204)
-        throw new Error(`Could not revoke ${type} access`);
-      return Message.Revoked({ type, id, request });
-    }).pipe(
-      Effect.catch(() =>
-        Effect.succeed(
-          Message.Failed({
-            request,
-            error: `Could not revoke ${type} access. Try again.`,
-          }),
-        ),
-      ),
-    ),
-});
-
-const RecoverFocus = Command.define("RecoverConnectedClientsFocus", {
-  args: { id: Schema.String },
-  messages: [Message.Focused],
-  execute: ({ id }) =>
-    Render.afterCommit.pipe(
-      Effect.andThen(
-        Effect.sync(() => {
-          if (document.activeElement === document.body)
-            document.getElementById(id)?.focus();
-          return Message.Focused();
-        }),
-      ),
-    ),
-});
-
-export const update = (model: Model, message: Message, visible = true) =>
-  Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      Requested: () => {
-        if (model.request) return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: {
-            ...model,
-            request: { _tag: "Load", id: request },
-            error: "",
-          },
-          commands: [Load({ request, allowBitwarden: model.allowBitwarden })],
-        };
-      },
-      Loaded: ({ request, connections, unavailable }) => {
-        if (model.request?._tag !== "Load" || model.request.id !== request)
-          return { model };
-        const sorted = [
-          ...connections,
-          ...(model.connections ?? []).filter(({ type }) =>
-            unavailable.includes(type),
-          ),
-        ].sort((a, b) => b.createdAt - a.createdAt);
-        return {
-          model: {
-            ...model,
-            connections: sorted,
-            unavailable,
-            request: null,
-          },
-          ...(visible &&
-          model.unavailable.length > 0 &&
-          unavailable.length === 0
-            ? {
-                commands: [
-                  RecoverFocus({
-                    id: sorted[0] ? revokeId(sorted[0]) : sectionId,
-                  }),
-                ],
-              }
-            : {}),
-        };
-      },
-      RequestedRevocation: ({ type, id }) => {
-        const connection = model.connections?.find(
-          (item) => item.type === type && item.id === id,
-        );
-        if (model.request || !connection) return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: {
-            ...model,
-            request: { _tag: "Revoke", id: request, connection },
-            error: "",
-          },
-          commands: [Revoke({ type, id, request })],
-        };
-      },
-      Revoked: ({ request, type, id }) => {
-        const pending = model.request;
-        if (
-          pending?._tag !== "Revoke" ||
-          pending.id !== request ||
-          pending.connection.type !== type ||
-          pending.connection.id !== id
-        )
-          return { model };
-        const connections = model.connections ?? [];
-        const index = connections.findIndex(
-          (item) => item.type === type && item.id === id,
-        );
-        const remaining = connections.filter(
-          (item) => item.type !== type || item.id !== id,
-        );
-        const neighbor = remaining[index] ?? remaining.at(-1);
-        return {
-          model: {
-            ...model,
-            connections: remaining,
-            request: null,
-            error: "",
-          },
-          ...(visible
-            ? {
-                commands: [
-                  RecoverFocus({
-                    id: neighbor
-                      ? revokeId(neighbor)
-                      : model.unavailable.length > 0
-                        ? retryId
-                        : sectionId,
-                  }),
-                ],
-              }
-            : {}),
-          outMessage: OutMessage.DismissNotification({
-            key: notificationKey(pending.connection),
-          }),
-        };
-      },
-      Failed: ({ request, error }) => {
-        const pending = model.request;
-        if (pending?._tag !== "Revoke" || pending.id !== request)
-          return { model };
-        return {
-          model: { ...model, request: null, error: visible ? error : "" },
-          ...(visible
-            ? {
-                outMessage: OutMessage.DismissNotification({
-                  key: notificationKey(pending.connection),
-                }),
-              }
-            : {
-                outMessage: OutMessage.Notify({
-                  notification: {
-                    key: notificationKey(pending.connection),
-                    variant: "Error",
-                    title: error,
-                    description: pending.connection.name,
-                  },
-                }),
-              }),
-        };
-      },
-      SessionExpired: ({ request }) =>
-        model.request?.id === request
-          ? { model, outMessage: OutMessage.SessionExpired() }
-          : { model },
-      Focused: () => ({ model }),
-    },
-  );
+      if (response.status === 401) return Message.SessionExpired();
+      return response.status === 204
+        ? Message.Revoked()
+        : Message.RevokeFailed();
+    }).pipe(Effect.catch(() => Effect.succeed(Message.RevokeFailed()))),
+);
 
 const clientIcons = {
   CLI: ["m5 7 5 5-5 5m8 0h6"],
@@ -356,100 +193,288 @@ const clientIcons = {
   Bitwarden: ["M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"],
 } satisfies Record<ClientType, readonly string[]>;
 
-export const view = Submodel.defineView<Model, Message>((model, h) => {
-  const { connections, unavailable, request, error } = model;
-  const loadError =
-    unavailable.length > 0
-      ? `Could not load connections for ${unavailable.join(", ")}.`
-      : null;
-  return h.section(
-    [
-      h.Class("settings-section"),
-      h.AriaLabel("Clients"),
-      h.Id(sectionId),
-      h.Tabindex(-1),
-    ],
-    [
-      alert(
-        {
-          message: loadError,
-          severity: "error",
-          announcement: "alert",
-          action: loadError
-            ? button(
-                {
+export const ConnectedClients = Html.component({
+  name: "ConnectedClients",
+  props: Props,
+  model: Model,
+  message: Message,
+  events: Events,
+}).make({
+  init: () => ({
+    connections: null,
+    unavailable: [],
+    request: null,
+    error: null,
+  }),
+  update: {
+    Requested: ($) =>
+      $.model.request
+        ? $.model
+        : $.evolve({ request: { _tag: "Load" }, error: null })
+            .emit(Events.Busy({ busy: true }))
+            .run(Load.make({ allowBitwarden: $.props.allowBitwarden })),
+    Loaded: ($, { connections, unavailable }) => {
+      const sorted = [
+        ...connections,
+        ...($.model.connections ?? []).filter(({ type }) =>
+          unavailable.includes(type),
+        ),
+      ].sort((a, b) => b.createdAt - a.createdAt);
+      const result = $.evolve({
+        connections: sorted,
+        unavailable,
+        request: null,
+      }).emit(Events.Busy({ busy: false }));
+      return $.props.visible &&
+        $.model.unavailable.length > 0 &&
+        unavailable.length === 0
+        ? result.emit(
+            Events.RecoverFocus({
+              from: retryId,
+              to: sorted[0] ? revokeId(sorted[0]) : sectionId,
+            }),
+          )
+        : result;
+    },
+    RequestedRevocation: ($, { type, id }) => {
+      if ($.model.request || $.props.disabled) return $.model;
+      const connection = $.model.connections?.find(
+        (item) => item.type === type && item.id === id,
+      );
+      return connection
+        ? $.evolve({ request: { _tag: "Revoke", connection }, error: null })
+            .emit(Events.Busy({ busy: true }))
+            .run(Revoke.make({ type, id }))
+        : $.model;
+    },
+    Revoked: ($) => {
+      const { connections, request, unavailable } = $.model;
+      if (request?._tag !== "Revoke" || !connections) return $.model;
+      const { connection } = request;
+      const index = connections.findIndex(
+        ({ type, id }) => type === connection.type && id === connection.id,
+      );
+      const remaining = connections.filter(
+        ({ type, id }) => type !== connection.type || id !== connection.id,
+      );
+      const neighbor = remaining[index] ?? remaining.at(-1);
+      const result = $.evolve({
+        connections: remaining,
+        request: null,
+        error: null,
+      })
+        .emit(Events.Busy({ busy: false }))
+        .emit(Events.DismissNotification({ key: notificationKey(connection) }));
+      return $.props.visible
+        ? result.emit(
+            Events.RecoverFocus({
+              from: revokeId(connection),
+              to: neighbor
+                ? revokeId(neighbor)
+                : unavailable.length > 0
+                  ? retryId
+                  : sectionId,
+            }),
+          )
+        : result;
+    },
+    RevokeFailed: ($) => {
+      const { request } = $.model;
+      if (request?._tag !== "Revoke") return $.model;
+      const { connection } = request;
+      const error = `Could not revoke ${connection.type} access. Try again.`;
+      const key = notificationKey(connection);
+      const { visible } = $.props;
+      return $.evolve({ request: null, error: visible ? error : null })
+        .emit(Events.Busy({ busy: false }))
+        .emit(
+          visible
+            ? Events.DismissNotification({ key })
+            : Events.Notify({
+                notification: {
+                  key,
+                  variant: "Error",
+                  title: error,
+                  description: connection.name,
+                },
+              }),
+        );
+    },
+    SessionExpired: ($) => $.emit(Events.SessionExpired()),
+  },
+  view: (h, { connections, unavailable, request, error }) => {
+    const loadError =
+      unavailable.length > 0
+        ? `Could not load connections for ${unavailable.join(", ")}.`
+        : null;
+    const disabled = request !== null || h.props.disabled;
+    return h.section
+      .class("settings-section")
+      .attrs({ id: sectionId, "aria-label": "Clients", tabindex: "-1" })
+      .children(
+        alert(
+          {
+            message: loadError,
+            severity: "error",
+            announcement: "alert",
+            action: loadError
+              ? button(h, {
                   size: "sm",
                   variant: "outline",
-                  disabled: request !== null,
-                  focusableWhenDisabled: request?._tag === "Load",
-                  attributes: [h.Id(retryId)],
-                  onClick: Message.Requested(),
-                  children: ["Retry"],
-                },
-                h,
-              )
-            : undefined,
-        },
-        h,
-      ),
-      connections === null
-        ? h.div(
-            [h.Class("settings-loading")],
-            [spinner("Loading connected clients…", h)],
-          )
-        : connections.length > 0
-          ? itemGroup(
-              connections.map((connection) => {
-                const { name, type, id } = connection;
-                return item(
-                  {
-                    key: `client-${type}:${id}`,
-                    title: name,
-                    description: h.span([], [type]),
-                    media: h.span(
-                      [h.Class("settings-client-icon")],
-                      [outlineIcon(h, clientIcons[type])],
-                    ),
-                    action: button(
-                      {
+                  props: {
+                    disabled,
+                    focusableWhenDisabled: request?._tag === "Load",
+                  },
+                  onPress: Message.Requested(),
+                })
+                  .id(retryId)
+                  .children("Retry")
+              : undefined,
+          },
+          h,
+        ),
+        connections === null
+          ? h.div
+              .class("settings-loading")
+              .children(spinner("Loading connected clients…", h))
+          : connections.length > 0
+            ? itemGroup(
+                connections.map((connection) => {
+                  const { type, id, name } = connection;
+                  return item(
+                    {
+                      key: `client-${type}:${id}`,
+                      title: name,
+                      description: type,
+                      media: h.span
+                        .class("settings-client-icon")
+                        .children(outlineIcon(h, clientIcons[type])),
+                      action: button(h, {
                         size: "sm",
                         variant: "ghost",
-                        disabled: request !== null,
-                        focusableWhenDisabled:
-                          request?._tag === "Revoke" &&
-                          request.connection.type === type &&
-                          request.connection.id === id,
-                        ariaLabel: `Revoke ${name} access`,
-                        attributes: [h.Id(revokeId(connection))],
-                        onClick: Message.RequestedRevocation({ type, id }),
-                        children: ["Revoke"],
-                      },
-                      h,
-                    ),
-                  },
-                  h,
-                );
-              }),
-              h,
-            )
-          : loadError
-            ? h.empty
-            : empty(
+                        props: {
+                          disabled,
+                          focusableWhenDisabled:
+                            request?._tag === "Revoke" &&
+                            request.connection.type === type &&
+                            request.connection.id === id,
+                        },
+                        onPress: Message.RequestedRevocation({ type, id }),
+                      })
+                        .attrs({
+                          id: revokeId(connection),
+                          "aria-label": `Revoke ${name} access`,
+                        })
+                        .children("Revoke"),
+                    },
+                    h,
+                  );
+                }),
+                h,
+              )
+            : !loadError &&
+              empty(
                 {
                   title: "No connected clients",
                   icon: outlineIcon(h, clientIcons.CLI),
                   description: h.span(
-                    [],
-                    [
-                      "Run ",
-                      h.code([], ["oru auth login"]),
-                      " to connect a CLI device.",
-                    ],
+                    "Run ",
+                    h.code("oru auth login"),
+                    " to connect a CLI device.",
                   ),
                 },
                 h,
               ),
-      alert({ message: error, severity: "error", announcement: "alert" }, h),
-    ],
-  );
+        alert({ message: error, severity: "error", announcement: "alert" }, h),
+      );
+  },
 });
+
+export const slotId = "connected-clients-slot";
+export const host = CustomElement.define({
+  tag: "orumai-connected-clients",
+  properties: { config: Props },
+  events: { outcome: Outcome },
+});
+
+const mount = (
+  container: HTMLElement,
+  props: Props,
+  onOutcome: (outcome: typeof Outcome.Type) => void,
+) => {
+  const scope = Scope.makeUnsafe();
+  const document = container.ownerDocument;
+  const root = BrowserHost.mountEffect(ConnectedClients, props, container, {
+    head: false,
+    onEmit: (event) => {
+      if (event._tag !== "RecoverFocus") {
+        onOutcome(event);
+        return;
+      }
+      const focused = document.activeElement;
+      const slot = container.parentElement;
+      if (!container.contains(focused) || focused?.id !== event.from) return;
+      requestAnimationFrame(() => {
+        if (
+          !container.isConnected ||
+          container.parentElement !== slot ||
+          focused.isConnected ||
+          document.activeElement !== document.body
+        )
+          return;
+        const target = document.getElementById(event.to);
+        if (container.contains(target)) target?.focus();
+      });
+    },
+  }).pipe(Scope.provide(scope), Effect.runSync);
+  return {
+    update: (props: Props) => root.setProps(props),
+    load: () => root.send(Message.Requested()),
+    dispose: () => Effect.runFork(Scope.close(scope, Exit.void)),
+  };
+};
+
+export const register = () => {
+  if (customElements.get(host.tag)) return;
+  customElements.define(
+    host.tag,
+    class extends HTMLElement {
+      #config: Props | undefined;
+      #content = document.createElement("div");
+      #mount: ReturnType<typeof mount> | undefined;
+
+      set config(config: Props) {
+        const entering = config.visible && !this.#config?.visible;
+        this.#config = config;
+        this.#mount?.update(config);
+        if (entering) queueMicrotask(() => this.#place());
+      }
+
+      connectedCallback() {
+        queueMicrotask(() => this.#place());
+      }
+
+      disconnectedCallback() {
+        this.#content.remove();
+        this.#mount?.dispose();
+        this.#mount = undefined;
+      }
+
+      #place() {
+        const config = this.#config;
+        if (!this.isConnected || !config?.visible || this.#content.isConnected)
+          return;
+        const slot = this.ownerDocument.getElementById(slotId);
+        if (!slot) return;
+
+        // The root lives for the signed-in session so a revoke can finish
+        // and report its outcome even when the route's slot is removed.
+        slot.append(this.#content);
+        this.#mount ??= mount(this.#content, config, (outcome) => {
+          this.dispatchEvent(new CustomEvent("outcome", { detail: outcome }));
+        });
+        this.#mount.load();
+      }
+    },
+  );
+};

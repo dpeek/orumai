@@ -1,5 +1,6 @@
 // Adapted from CreaseUI's StyleX Alert. See ../THIRD_PARTY_NOTICES.md.
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { outlineIcon } from "./icons.ts";
@@ -77,7 +78,15 @@ const iconClassName = stylex.props(styles.icon).className ?? "";
 const titleClassName = stylex.props(styles.title).className ?? "";
 
 export const effectAlert = <Message>(
-  { message, severity, announcement, messageId }: AlertContent,
+  {
+    message,
+    severity,
+    announcement,
+    messageId,
+    action,
+  }: AlertContent & {
+    action?: View.Input<NoInfer<Message>>;
+  },
   h: EffectHtml.H<Message>,
 ) =>
   h.div
@@ -114,6 +123,13 @@ export const effectAlert = <Message>(
           "aria-atomic": announcement === "static" ? undefined : "true",
         })
         .children(message ?? ""),
+      message &&
+        action &&
+        h.div
+          .key("action")
+          .attr("data-slot", "alert-action")
+          .class(stylex.props(styles.action).className ?? "")
+          .children(action),
     );
 
 export const alert = <Message>(

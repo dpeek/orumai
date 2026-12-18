@@ -1,4 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { controls, listRows } from "./tokens.stylex.ts";
 
@@ -134,6 +136,67 @@ export const itemClassNames = {
   description: stylex.props(styles.description).className ?? "",
   actions: stylex.props(styles.actions).className ?? "",
 };
+
+export const effectItemGroup = <Message>(
+  children: View.Children<NoInfer<Message>, never>,
+  h: EffectHtml.H<Message>,
+) =>
+  h.ul
+    .attrs({ role: "list", "data-slot": "item-group" })
+    .class(itemClassNames.group)
+    .children(...children);
+
+export const effectItem = <Message>(
+  {
+    key,
+    title,
+    description,
+    media,
+    action,
+  }: {
+    key: string;
+    title: string;
+    description?: View.Input<NoInfer<Message>>;
+    media?: View.Input<NoInfer<Message>>;
+    action?: View.Input<NoInfer<Message>>;
+  },
+  h: EffectHtml.H<Message>,
+) =>
+  h.li
+    .key(key)
+    .attrs({ "data-slot": "item", "data-variant": "default" })
+    .class(itemClassName())
+    .children(
+      h.div
+        .attr("data-slot", "item-body")
+        .class(stylex.props(styles.body).className ?? "")
+        .children(
+          media &&
+            h.div
+              .attr("data-slot", "item-media")
+              .class(itemClassNames.media)
+              .children(media),
+          h.div
+            .attr("data-slot", "item-content")
+            .class(itemClassNames.content)
+            .children(
+              h.div
+                .attr("data-slot", "item-title")
+                .class(itemClassNames.title)
+                .children(title),
+              description &&
+                h.div
+                  .attr("data-slot", "item-description")
+                  .class(itemClassNames.description)
+                  .children(description),
+            ),
+        ),
+      action &&
+        h.div
+          .attr("data-slot", "item-actions")
+          .class(itemClassNames.actions)
+          .children(action),
+    );
 
 export const itemGroup = <Message>(
   children: ReadonlyArray<Html>,

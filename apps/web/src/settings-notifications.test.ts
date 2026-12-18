@@ -21,7 +21,6 @@ vi.mock("@orumai/ui", async () => {
 });
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import * as People from "./people.ts";
-import * as Clients from "./connected-clients.ts";
 import * as Notifications from "./notifications.ts";
 
 const person = {
@@ -38,16 +37,6 @@ const other = {
   id: "00000000-0000-4000-8000-000000000002",
   name: "Sam",
 };
-const connection = {
-  type: "CLI" as const,
-  id: "device-one",
-  name: "Work laptop",
-  createdAt: 1,
-};
-const clients = () => ({
-  ...Clients.initial,
-  connections: [connection, { ...connection, type: "MCP" as const }],
-});
 const edit = () => {
   const opened = People.update(
     {
@@ -111,10 +100,8 @@ it("edits or deletes the contact whose row menu was opened while another contact
     mutation: { _tag: "Delete", id: person.id, revision: person.revision },
   });
 });
-const revoke = () =>
-  Clients.update(clients(), Clients.Message.RequestedRevocation(connection));
 const applyOutcome = (
-  out: People.OutMessage | Clients.OutMessage | undefined,
+  out: People.OutMessage | undefined,
   model = Notifications.init(),
 ) => {
   if (out?._tag === "Notify")
@@ -379,180 +366,4 @@ it("retries a cold fallback, keeps a newer HTTP snapshot, and fences denied or p
   expect(People.update(People.initial, response, true, "member").model).toBe(
     People.initial,
   );
-});
-
-it.each([true, false])(
-  "keeps revocation failure inline only while Clients is visible: %s",
-  (visible) => {
-    const pending = revoke();
-    const message = Clients.Message.Failed({
-      request: pending.model.request!.id,
-      error: "Could not revoke CLI access. Try again.",
-    });
-    const failed = Clients.update(pending.model, message, visible);
-    expect(failed.model.connections).toEqual(clients().connections);
-    expect(failed.model.error).toBe(visible ? message.error : "");
-    expect(failed.model.request).toBeNull();
-    const queue = applyOutcome(failed.outMessage);
-    if (visible) expect(queue.entries).toEqual([]);
-    else
-      expect(queue.entries[0]?.notification).toMatchObject({
-        variant: "Error",
-        description: "Work laptop",
-      });
-    expect(
-      Clients.update(failed.model, message, false).outMessage,
-    ).toBeUndefined();
-  },
-);
-
-it("silently clears revocation errors after success and only removes the matching client type/id", () => {
-  const pending = revoke();
-  const failed = Clients.update(
-    pending.model,
-    Clients.Message.Failed({
-      request: pending.model.request!.id,
-      error: "Could not revoke.",
-    }),
-    false,
-  );
-  const queue = applyOutcome(failed.outMessage);
-  const retry = Clients.update(
-    failed.model,
-    Clients.Message.RequestedRevocation(connection),
-  );
-  const request = retry.model.request!.id;
-  expect(
-    Clients.update(
-      retry.model,
-      Clients.Message.Revoked({ ...connection, type: "MCP", request }),
-    ).model,
-  ).toBe(retry.model);
-  const revoked = Clients.update(
-    retry.model,
-    Clients.Message.Revoked({ ...connection, request }),
-  );
-  expect(revoked.model.connections).toEqual([{ ...connection, type: "MCP" }]);
-  expect(applyOutcome(revoked.outMessage).entries).toEqual([]);
-  expect(applyOutcome(revoked.outMessage, queue).entries).toEqual([]);
-  const inline = Clients.update(
-    retry.model,
-    Clients.Message.Failed({ request, error: "Still failed." }),
-  );
-  expect(applyOutcome(inline.outMessage, queue).entries).toEqual([]);
-});
-
-it("ignores stale client completions and session expiry after reset or a newer request", () => {
-  const pending = revoke();
-  const request = pending.model.request!.id;
-  for (const state of [Clients.initial, revoke().model]) {
-    for (const message of [
-      Clients.Message.Revoked({ ...connection, request }),
-      Clients.Message.Failed({ request, error: "Old" }),
-      Clients.Message.SessionExpired({ request }),
-      Clients.Message.Loaded({ request, connections: [], unavailable: [] }),
-    ]) {
-      expect(Clients.update(state, message)).toEqual({ model: state });
-    }
-  }
-  expect(
-    Clients.update(pending.model, Clients.Message.SessionExpired({ request }))
-      .outMessage?._tag,
-  ).toBe("SessionExpired");
-  expect(
-    Clients.update(
-      pending.model,
-      Clients.Message.RequestedRevocation(connection),
-    ).model,
-  ).toBe(pending.model);
-  expect(
-    Clients.update(
-      clients(),
-      Clients.Message.RequestedRevocation({ ...connection, id: "missing" }),
-    ).commands,
-  ).toBeUndefined();
-});
-
-it("keeps partial client loading failures contextual, preserving unavailable client types", () => {
-  const codex = {
-    type: "MCP" as const,
-    id: "codex",
-    name: "Codex",
-    createdAt: 2,
-  };
-  const pending = Clients.update(clients(), Clients.Message.Requested());
-  const loaded = Clients.update(
-    pending.model,
-    Clients.Message.Loaded({
-      request: pending.model.request!.id,
-      connections: [codex],
-      unavailable: ["CLI"],
-    }),
-  );
-  expect(loaded.model.connections).toEqual([codex, connection]);
-  expect(loaded.model.unavailable).toEqual(["CLI"]);
-  expect(loaded.outMessage).toBeUndefined();
-
-  const retry = Clients.update(loaded.model, Clients.Message.Requested());
-  expect(retry.model.connections).toBe(loaded.model.connections);
-  expect(retry.model.unavailable).toBe(loaded.model.unavailable);
-  expect(retry.commands).toHaveLength(1);
-  expect(Clients.update(retry.model, Clients.Message.Requested()).model).toBe(
-    retry.model,
-  );
-  const recovered = Clients.update(
-    retry.model,
-    Clients.Message.Loaded({
-      request: retry.model.request!.id,
-      connections: [codex],
-      unavailable: [],
-    }),
-  );
-  expect(recovered.model.connections).toEqual([codex]);
-  expect(recovered.model.unavailable).toEqual([]);
-  expect(
-    Clients.update(
-      Clients.initial,
-      Clients.Message.Loaded({
-        request: pending.model.request!.id,
-        connections: [connection],
-        unavailable: [],
-      }),
-    ).model,
-  ).toBe(Clients.initial);
-});
-
-it("distinguishes a first load and a failed load from a confirmed empty list for invited accounts", () => {
-  const started = Clients.update(
-    { ...Clients.initial, allowBitwarden: false },
-    Clients.Message.Requested(),
-  );
-  expect(started.model.connections).toBeNull();
-  expect(started.commands?.[0]?.args).toMatchObject({ allowBitwarden: false });
-
-  const failed = Clients.update(
-    started.model,
-    Clients.Message.Loaded({
-      request: started.model.request!.id,
-      connections: [],
-      unavailable: ["CLI", "Extension", "MCP"],
-    }),
-  );
-  expect(failed.model.connections).toEqual([]);
-  expect(failed.model.unavailable).toEqual(["CLI", "Extension", "MCP"]);
-
-  const retry = Clients.update(failed.model, Clients.Message.Requested());
-  const recovered = Clients.update(
-    retry.model,
-    Clients.Message.Loaded({
-      request: retry.model.request!.id,
-      connections: [],
-      unavailable: [],
-    }),
-  );
-  expect(recovered.model).toMatchObject({
-    connections: [],
-    unavailable: [],
-    request: null,
-  });
 });

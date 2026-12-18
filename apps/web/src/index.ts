@@ -365,7 +365,7 @@ const Model = Schema.Struct({
   links: Links.Model,
   notifications: Notifications.Model,
   reloadDialogOpen: Schema.Boolean,
-  connectedClients: ConnectedClients.Model,
+  clientsBusy: Schema.Boolean,
   pending: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
 });
@@ -511,7 +511,10 @@ const Message = defineMessageUnion({
   },
   DismissedReloadDialog: {},
   ConfirmedReload: {},
-  GotConnectedClientsMessage: { message: ConnectedClients.Message },
+  ConnectedClientsOutcome: {
+    generation: Schema.Int,
+    outcome: ConnectedClients.Outcome,
+  },
   GotTagSettingsMessage: { message: TagSettings.Message },
   GotWorkspaceSettingsMessage: { message: WorkspaceSettings.Message },
   RequestFailed: { error: Schema.String },
@@ -697,34 +700,6 @@ const foldPeople = (parent: Model, message: typeof People.Message.Type) =>
           };
     },
   })(parent, message);
-const toConnectedClientsMessage = (
-  message: typeof ConnectedClients.Message.Type,
-) => Message.GotConnectedClientsMessage({ message });
-const foldConnectedClients = (
-  parent: Model,
-  message: typeof ConnectedClients.Message.Type,
-) =>
-  Update.foldChild({
-    update: (
-      model: typeof ConnectedClients.Model.Type,
-      message: typeof ConnectedClients.Message.Type,
-    ) =>
-      ConnectedClients.update(
-        model,
-        message,
-        parent.settingsSection === "clients",
-      ),
-    read: (model: Model) =>
-      model.account ? Option.some(model.connectedClients) : Option.none(),
-    write: (model, connectedClients) => ({ ...model, connectedClients }),
-    toParentMessage: toConnectedClientsMessage,
-    foldOutMessage:
-      (out: ConnectedClients.OutMessage): Update.Step<Model, Message> =>
-      (model) =>
-        out._tag === "SessionExpired"
-          ? update(model, Message.SessionDenied())
-          : applyNotification(model, out),
-  })(parent, message);
 const toTagSettingsMessage = (message: typeof TagSettings.Message.Type) =>
   Message.GotTagSettingsMessage({ message });
 const foldTagSettings = (
@@ -821,7 +796,7 @@ const signOutDisabled = (model: Model) =>
   model.pending ||
   model.accountSettings.pending !== null ||
   model.people.selfEditor.saving !== null ||
-  model.connectedClients.request !== null;
+  model.clientsBusy;
 
 // Back and Forward bypass RequestedUrl. Keep the editor mounted on cancel,
 // returning to its original history entry where the browser exposes it.
@@ -3010,7 +2985,7 @@ const loadPage = (
         (next) => foldPeople(next, People.Message.RequestedSelf()),
       ]);
     case "clients":
-      return foldConnectedClients(model, ConnectedClients.Message.Requested());
+      return { model };
     case "workspaces": {
       const { pathname, search, hash } = window.location;
       const redirect = legacyWorkspaceRedirect(pathname);
@@ -3117,7 +3092,7 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     links: Links.initial,
     notifications: Notifications.init(),
     reloadDialogOpen: false,
-    connectedClients: ConnectedClients.initial,
+    clientsBusy: false,
     pending: false,
     error: null,
   };
@@ -3596,10 +3571,7 @@ const update = (
         links: { ...Links.initial, accountId: account?.id ?? "" },
         notifications: Notifications.clear(model.notifications),
         reloadDialogOpen: false,
-        connectedClients: {
-          ...ConnectedClients.initial,
-          allowBitwarden: account?.id === instanceOwnerId,
-        },
+        clientsBusy: false,
         pending: false,
         error: null,
       };
@@ -5067,8 +5039,18 @@ const update = (
       }
       return result;
     },
-    GotConnectedClientsMessage: ({ message }) =>
-      foldConnectedClients(model, message),
+    ConnectedClientsOutcome: ({ generation, outcome }) => {
+      if (!model.account || model.notifications.generation !== generation)
+        return { model };
+      switch (outcome._tag) {
+        case "Busy":
+          return { model: { ...model, clientsBusy: outcome.busy } };
+        case "SessionExpired":
+          return update(model, Message.SessionDenied());
+        default:
+          return applyNotification(model, outcome);
+      }
+    },
     GotTagSettingsMessage: ({ message }) => foldTagSettings(model, message),
     GotWorkspaceSettingsMessage: ({ message }) =>
       foldWorkspaceSettings(model, message),
@@ -5170,14 +5152,7 @@ const settingsView = (
     account: () => accountSettingsView(model, h),
     notifications: () => [pushSettings(owner, h)],
     mail: () => [mailSettings(h)],
-    clients: () => [
-      h.submodel({
-        slotId: "connected-clients",
-        view: ConnectedClients.view,
-        model: model.connectedClients,
-        toParentMessage: toConnectedClientsMessage,
-      }),
-    ],
+    clients: () => [h.div([h.Id(ConnectedClients.slotId)], [])],
     workspaces: () => [
       h.submodel({
         slotId: "workspace-settings",
@@ -6471,6 +6446,8 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
 
 const view = (model: Model, h: HtmlBuilder<Message>): Document => {
   const page = pageView(model, h);
+  const clientsHost = ConnectedClients.host.withMessage(h);
+  const generation = model.notifications.generation;
   return {
     ...page,
     body: h.div(
@@ -6480,6 +6457,20 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
         notificationView(model.notifications, toNotificationMessage, h),
         ...(model.account
           ? [
+              clientsHost([
+                h.Key(String(generation)),
+                h.Hidden(true),
+                clientsHost.Config({
+                  visible:
+                    model.page === "settings" &&
+                    model.settingsSection === "clients",
+                  allowBitwarden: isOwner(model),
+                  disabled: model.pending,
+                }),
+                clientsHost.OnOutcome((outcome) =>
+                  Message.ConnectedClientsOutcome({ generation, outcome }),
+                ),
+              ]),
               alertDialog(
                 {
                   id: reloadDialogId,
@@ -6920,6 +6911,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCombobox();
   registerCommandMenu();
   registerComponentGallery();
+  ConnectedClients.register();
   registerMailSettings();
   registerPushSettings();
   DropdownMenu.register();
