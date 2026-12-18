@@ -347,9 +347,13 @@ it("keeps project messages private and fences concurrent, expired, and repeated 
   expect(await (await runner(projectChatEventsApi, batch)).json()).toBe(
     "continue",
   );
+  const sentAt = (await history()).messages[0].sentAt;
   expect(await history("?after=1")).toMatchObject({
     messages: [],
-    project: { revision, turn: { status: "active", reply: "src" } },
+    project: {
+      revision,
+      turn: { sequence: 1, sentAt, status: "active", reply: "src" },
+    },
   });
 
   db.run("UPDATE project_chat_turns SET lease_until = 0");

@@ -235,7 +235,7 @@ export const readProjectHistory = async (
       ),
     db
       .prepare(
-        `SELECT sequence, status, activity, reply FROM project_chat_turns
+        `SELECT sequence, sent_at AS sentAt, status, activity, reply FROM project_chat_turns
       WHERE project_id = ?1 AND EXISTS (${projectOwnership})
         AND session_id = (SELECT session_id FROM project_chat_sessions WHERE project_id = ?1)
       ORDER BY sequence DESC LIMIT 1`,

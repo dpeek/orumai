@@ -54,6 +54,7 @@ export const message = <Message>(
   props: {
     author: string;
     timestamp: Html;
+    status?: Html;
     content: Html;
     avatar?: Html;
     continuation?: boolean;
@@ -103,6 +104,7 @@ export const message = <Message>(
             [props.author],
           ),
           props.timestamp,
+          props.status ?? h.empty,
         ],
       ),
       props.content,

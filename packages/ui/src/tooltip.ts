@@ -443,11 +443,17 @@ export const register = () => {
 };
 
 export const iconTooltip = <Message>(
-  props: TooltipProps,
+  { onActivate, ...props }: TooltipProps & { onActivate?: NoInfer<Message> },
   h: HtmlBuilder<Message>,
 ): Html => {
   const element = tooltipElement.withMessage(h);
-  return element([element.Tooltip(props)]);
+  const { trigger } = props;
+  return onActivate !== undefined && trigger._tag === "Button"
+    ? element([
+        element.Tooltip({ ...props, trigger: { ...trigger, activates: true } }),
+        element.OnActivated(() => onActivate),
+      ])
+    : element([element.Tooltip(props)]);
 };
 
 export const iconTooltipGroup = <Message>(

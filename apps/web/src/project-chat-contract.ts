@@ -62,6 +62,7 @@ export const ProjectChatState = Schema.Struct({
   turn: Schema.NullOr(
     Schema.Struct({
       sequence: Schema.Int,
+      sentAt: Schema.Int,
       status: ProjectChatStatus,
       activity: Schema.NullOr(ProjectChatActivity),
       reply: Schema.String,

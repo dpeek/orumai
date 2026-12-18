@@ -79,6 +79,7 @@ it("fences completions by conversation and request and clears the current draft 
 it("can stop an active project reply without submitting or losing the draft", () => {
   const turn = {
     sequence: 5,
+    sentAt: 0,
     status: "active",
     activity: "Thinking",
     reply: "",

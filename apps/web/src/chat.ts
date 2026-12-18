@@ -1,4 +1,5 @@
 import {
+  Tooltip,
   alert,
   avatar,
   button,
@@ -211,6 +212,12 @@ const projectBusy = (model: Model) =>
   model.project?.turn?.status === "active" ||
   model.project?.turn?.status === "stopping" ||
   model.project?.turn?.status === "interrupted";
+
+const canRefreshRepository = (model: Model) =>
+  model.ready &&
+  !Composer.isSending(model.composer) &&
+  model.projectAction === null &&
+  (!projectBusy(model) || model.project?.turn?.status === "interrupted");
 
 export const canStop = (model: Model) =>
   model.ready &&
@@ -522,6 +529,7 @@ export const update = (
         !Schema.is(ProjectChatId)(model.id) ||
         model.projectAction ||
         Composer.isSending(model.composer) ||
+        (action === "refresh" && !canRefreshRepository(model)) ||
         (action === "stop" && !canStop(model))
       )
         return { model };
@@ -725,12 +733,27 @@ const chatMessages = (
   id: string,
   accountId: string,
   messages: Model["messages"],
+  liveTurn: (typeof ProjectChatState.Type)["turn"],
   h: HtmlBuilder<Message>,
 ) => {
   const today = new Date().toDateString();
+  const liveReply = liveTurn && {
+    sequence: liveTurn.sequence + 1,
+    sentAt: liveTurn.sentAt,
+    authorId: projectChatAssistantId,
+    authorName: "Oru",
+    authorEmail: null,
+    body: liveTurn.reply,
+    liveStatus:
+      liveTurn.status === "stopping"
+        ? "Stopping…"
+        : (liveTurn.activity ?? "Thinking"),
+  };
+  const rows: readonly (typeof ChatMessage.Type & { liveStatus?: string })[] =
+    liveReply ? [...messages, liveReply] : messages;
   return h.ol(
     [h.Class("chat-messages"), h.Role("list")],
-    messages.map(
+    rows.map(
       (
         {
           authorId,
@@ -739,14 +762,15 @@ const chatMessages = (
           authorPhoto,
           body,
           images,
-          revision,
+          liveStatus,
           sentAt,
           sequence,
         },
         index,
       ) => {
-        const previous = messages[index - 1];
+        const previous = rows[index - 1];
         const continuation =
+          !liveStatus &&
           previous?.authorId === authorId &&
           Math.abs(sentAt - previous.sentAt) <= messageGroupWindowMs;
         const date = new Date(sentAt);
@@ -792,14 +816,17 @@ const chatMessages = (
                   [h.Datetime(date.toISOString())],
                   [timestamp.format(date)],
                 ),
+                status: liveStatus
+                  ? h.span([h.Role("status")], [liveStatus])
+                  : h.empty,
                 content: h.div(
                   [],
                   [
-                    isAssistant
-                      ? assistantReply(body, h)
-                      : body
-                        ? plainMessage(body, h)
-                        : h.empty,
+                    body
+                      ? isAssistant
+                        ? assistantReply(body, h)
+                        : plainMessage(body, h)
+                      : h.empty,
                     images?.length
                       ? h.div(
                           [h.Class("chat-sent-images")],
@@ -828,7 +855,6 @@ const chatMessages = (
                           }),
                         )
                       : h.empty,
-                    revision ? revisionLabel(revision, h) : h.empty,
                   ],
                 ),
               },
@@ -841,22 +867,17 @@ const chatMessages = (
   );
 };
 
-const revisionLabel = (
-  { branch, commit }: NonNullable<Model["project"]>["revision"] & {},
-  h: HtmlBuilder<Message>,
-) =>
-  h.small(
-    [h.Class("chat-revision")],
-    [branch, " · ", h.code([h.Title(commit)], [commit.slice(0, 12)])],
-  );
-
-const projectTurn = (id: string, model: Model, h: HtmlBuilder<Message>) => {
+const projectTurnFeedback = (model: Model, h: HtmlBuilder<Message>) => {
   const turn = model.project?.turn;
-  if (!turn || turn.status === "completed") return h.empty;
+  if (
+    !turn ||
+    turn.status === "completed" ||
+    turn.status === "active" ||
+    turn.status === "stopping"
+  )
+    return h.empty;
   const labels = {
     queued: "Waiting for runner",
-    active: turn.activity ?? "Thinking",
-    stopping: "Stopping…",
     interrupted: "Interrupted",
     cancelled: "Cancelled",
     stopped: "Stopped",
@@ -876,28 +897,12 @@ const projectTurn = (id: string, model: Model, h: HtmlBuilder<Message>) => {
       h,
     );
   return h.div(
-    [h.Class("chat-project-turn")],
+    [h.Class("chat-project-status")],
     [
-      h.div(
-        [h.Class("chat-project-status")],
-        [
-          h.span([h.Role("status")], [labels[turn.status]]),
-          turn.status === "queued" ? action("Cancel", "cancel") : h.empty,
-          turn.status === "interrupted" ? action("Retry", "retry") : h.empty,
-          turn.status === "interrupted" ? action("Dismiss", "cancel") : h.empty,
-        ],
-      ),
-      turn.reply && (turn.status === "active" || turn.status === "stopping")
-        ? message(
-            {
-              author: "Oru",
-              avatar: oruAvatar(id, turn.sequence + 1, h),
-              timestamp: h.empty,
-              content: assistantReply(turn.reply, h),
-            },
-            h,
-          )
-        : h.empty,
+      h.span([h.Role("status")], [labels[turn.status]]),
+      turn.status === "queued" ? action("Cancel", "cancel") : h.empty,
+      turn.status === "interrupted" ? action("Retry", "retry") : h.empty,
+      turn.status === "interrupted" ? action("Dismiss", "cancel") : h.empty,
     ],
   );
 };
@@ -907,8 +912,11 @@ const chatHistory = (
   accountId: string,
   model: Model,
   h: HtmlBuilder<Message>,
-) =>
-  h.div(
+) => {
+  const turn = model.project?.turn;
+  const liveTurn =
+    turn?.status === "active" || turn?.status === "stopping" ? turn : null;
+  return h.div(
     [
       h.Id(`chat-history-${id}`),
       h.Class("chat-history"),
@@ -929,15 +937,16 @@ const chatHistory = (
             h,
           )
         : h.empty,
-      model.messages.length === 0
-        ? empty(
+      model.messages.length || liveTurn
+        ? chatMessages(id, accountId, model.messages, liveTurn, h)
+        : empty(
             { title: "No messages yet", icon: outlineIcon(h, chatIconPaths) },
             h,
-          )
-        : chatMessages(id, accountId, model.messages, h),
-      projectTurn(id, model, h),
+          ),
+      projectTurnFeedback(model, h),
     ],
   );
+};
 
 const threadContent = (
   model: Model,
@@ -1021,6 +1030,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
         : model.id === newChatDirectMessage
           ? "New direct message"
           : "Chat";
+    const revision = model.project?.revision;
     return h.div(
       [
         h.Class("workspace chat-workspace"),
@@ -1053,30 +1063,33 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>(
                       h,
                     ),
                   ]
-                : channel?.role === "project"
-                  ? [
-                      ...(model.project?.revision
-                        ? [revisionLabel(model.project.revision, h)]
-                        : []),
-                      button(
-                        {
-                          size: "sm",
-                          variant: "ghost",
-                          disabled:
-                            !model.ready ||
-                            Composer.isSending(model.composer) ||
-                            (projectBusy(model) &&
-                              model.project?.turn?.status !== "interrupted") ||
-                            model.projectAction !== null,
-                          onClick: Message.RequestedProjectAction({
-                            action: "refresh",
-                          }),
-                          children: ["Refresh repository"],
+                : [],
+            endControls:
+              channel?.role === "project"
+                ? [
+                    Tooltip.iconTooltip(
+                      {
+                        label: "Refresh repository",
+                        ...(revision
+                          ? {
+                              description: `${revision.branch} · ${revision.commit}`,
+                            }
+                          : {}),
+                        iconPaths: ["M20 7v5h-5m5 0a8 8 0 1 0-2.3 5.7"],
+                        side: "bottom",
+                        align: "end",
+                        trigger: {
+                          _tag: "Button",
+                          disabled: !canRefreshRepository(model),
                         },
-                        h,
-                      ),
-                    ]
-                  : [],
+                        onActivate: Message.RequestedProjectAction({
+                          action: "refresh",
+                        }),
+                      },
+                      h,
+                    ),
+                  ]
+                : [],
           },
           h,
         ),
