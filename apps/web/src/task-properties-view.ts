@@ -63,6 +63,12 @@ const priorityDisplay = {
 } satisfies Record<NonNullable<Task["priority"]> | "", TaskRowValue>;
 const assigneeLabels = { owner: "Me", oru: "Oru", "": "Unassigned" };
 
+export const taskAssigneeLabel = (
+  value: Task["assignee"] | "",
+  shared = false,
+) =>
+  shared && value === "owner" ? "Workspace owner" : assigneeLabels[value ?? ""];
+
 export const statusOptions = taskStatuses.map((value) => ({
   value,
   label: statusDisplay[value].label,
@@ -82,7 +88,7 @@ export const priorityOptions = (["", ...taskPriorities] as const).map(
 );
 export const assigneeOptions = (["owner", "oru", ""] as const).map((value) => ({
   value,
-  label: assigneeLabels[value],
+  label: taskAssigneeLabel(value),
 }));
 
 type PropertyOption = Pick<
@@ -105,7 +111,7 @@ const dropdownOptions = (
         sharedDestination && option.value === "owner"
           ? {
               value: option.value,
-              label: "Workspace owner",
+              label: taskAssigneeLabel(option.value, sharedDestination),
               iconPaths: userCheckIconPaths,
             }
           : {

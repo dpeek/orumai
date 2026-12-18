@@ -8,7 +8,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemIcons } from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
 import {
-  assigneeOptions,
+  taskAssigneeLabel,
   priorityOptions,
   statusOptions,
   taskProperty,
@@ -51,12 +51,7 @@ const readOnlyValue = (
       )!;
     case "assignee":
       return {
-        label:
-          task.assignee === "owner"
-            ? "Workspace owner"
-            : assigneeOptions.find(
-                ({ value }) => value === (task.assignee ?? ""),
-              )!.label,
+        label: taskAssigneeLabel(task.assignee, true),
         iconPaths: task.assignee ? userCheckIconPaths : circleDashedIconPaths,
       };
     case "tagIds": {

@@ -3,12 +3,9 @@ import {
   backIcon,
   button,
   checkbox,
-  collection,
-  collectionLink,
+  linkedCollection,
   combobox,
   input,
-  mailIconPaths,
-  outlineIcon,
   sidebarDisclosure,
   sidebarClassNames,
   spinnerIcon,
@@ -42,9 +39,11 @@ import {
   type CollectionLocation,
   SearchSelection,
   searchSelectionHash,
+  searchSelectionHref,
 } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
-import { itemLabels, itemLink } from "./item-detail.ts";
+import { itemLabel, itemLink } from "./item-detail.ts";
+import { itemHref } from "./item-paths.ts";
 import {
   itemCatalog,
   itemKinds,
@@ -96,6 +95,7 @@ import {
   observeListEnd,
   readWorkspaceLayout,
   SaveWorkspaceSplitView,
+  workspaceRetryButton,
   screenHeader,
   screenHeaderBack,
   type ScreenSwitcherSlot,
@@ -1838,7 +1838,7 @@ export const filterSections = <ParentMessage>(
                           [h.Role("status")],
                           [
                             `Could not load ${label.toLowerCase()}.`,
-                            retryButton(
+                            workspaceRetryButton(
                               toParent(Message.RetriedFacet({ facet })),
                               h,
                             ),
@@ -1914,7 +1914,6 @@ const typeFilter = <ParentMessage>(
   );
 };
 
-const labels = { ...itemLabels, mail: "Mail" };
 const resultKinds = new Intl.ListFormat("en");
 type ResultList = {
   title: string;
@@ -2029,22 +2028,18 @@ const resultCollection = <ParentMessage>(
 ) => {
   const view = model.collectionView;
   const initialId = initialWorkspaceId(model.soup);
-  const selected = selection && searchSelectionHash(selection);
+  const selectionHref = searchSelectionHref(listHref);
+  const selected = selection && selectionHref(selection);
   const link = (row: SearchResult) => {
     const ref = resultSelection(row, initialId);
-    const hash = ref && searchSelectionHash(ref);
-    const item =
-      row.kind === "mail"
-        ? {
-            title: row.title,
-            media: outlineIcon(h, mailIconPaths),
-            href: listHref,
-          }
-        : itemLink(row, h);
+    const href = ref
+      ? selectionHref(ref)
+      : row.kind === "mail"
+        ? listHref
+        : itemHref(row);
     return {
-      ...item,
-      href: hash ? listHref + hash : item.href,
-      attributes: hash && hash === selected ? [h.AriaCurrent("page")] : [],
+      ...itemLink(row, href, h),
+      attributes: ref && href === selected ? [h.AriaCurrent("page")] : [],
     };
   };
   const aggregate = catalog.length > 1;
@@ -2072,68 +2067,40 @@ const resultCollection = <ParentMessage>(
           : undefined,
   };
   const now = Date.now();
-  if (view.layout === "list")
-    return collection(
-      {
-        ...common,
-        layout: "list",
-        row: (row) => {
-          const { attributes, ...result } = link(row);
-          const description =
-            aggregate && !view.groupByWorkspace && row.kind !== "mail"
-              ? h.span([], [workspaceLabel(row, catalog)])
-              : view.grouped && !aggregate
-                ? resultDate(row, now, h)
-                : undefined;
-          return {
-            ...result,
-            linkAttributes: [
-              ...attributes,
-              h.AriaDescription(labels[row.kind]),
-            ],
-            ...(description ? { description } : {}),
-          };
-        },
-      },
-      h,
-    );
-  return collection(
+  return linkedCollection(
     {
       ...common,
-      layout: "table",
-      label: `${title} results`,
-      columns: [
-        {
-          key: "title",
-          label: "Title",
-          cell: (row) => collectionLink(link(row), h),
-        },
-        ...optionalColumns(view.grouped, aggregate)
+      layout: view.layout,
+      link,
+      list: {
+        linkAttributes: (row) => [h.AriaDescription(itemLabel(row.kind))],
+        description: (row) =>
+          aggregate && !view.groupByWorkspace && row.kind !== "mail"
+            ? h.span([], [workspaceLabel(row, catalog)])
+            : view.grouped && !aggregate
+              ? resultDate(row, now, h)
+              : undefined,
+      },
+      table: {
+        label: `${title} results`,
+        primary: { key: "title", label: "Title" },
+        columns: optionalColumns(view.grouped, aggregate)
           .filter(({ key }) => !view.hiddenColumns.includes(key))
           .map(({ key, label }) => ({
             key,
             label,
             cell: (row: SearchResult) =>
               key === "kind"
-                ? h.span([], [labels[row.kind]])
+                ? h.span([], [itemLabel(row.kind)])
                 : key === "workspace"
                   ? h.span([], [workspaceLabel(row, catalog)])
                   : (resultDate(row, now, h) ?? h.empty),
           })),
-      ],
+      },
     },
     h,
   );
 };
-
-const retryButton = <ParentMessage>(
-  onClick: ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) =>
-  button(
-    { variant: "outline", size: "sm", onClick, children: ["Try again"] },
-    h,
-  );
 
 const tagsFilter = <ParentMessage>(
   model: Context,
@@ -2217,7 +2184,7 @@ const searchResults = <ParentMessage>(
           : model.failed && !hasMore
             ? model.privateRelation
               ? "Related results are unavailable."
-              : `${resultKinds.format(remaining.map((kind) => labels[kind])) || "Search"} results are unavailable.`
+              : `${resultKinds.format(remaining.map(itemLabel)) || "Search"} results are unavailable.`
             : null;
   const status = restoringTags(model)
     ? "Loading tags…"
@@ -2287,7 +2254,7 @@ const searchResults = <ParentMessage>(
               severity: "error",
               announcement: "alert",
               action: failure
-                ? retryButton(toParent(Message.RetriedSearch()), h)
+                ? workspaceRetryButton(toParent(Message.RetriedSearch()), h)
                 : undefined,
             },
             h,
@@ -2312,7 +2279,7 @@ const searchResults = <ParentMessage>(
                       [h.Role("alert")],
                       [
                         "Could not load more results.",
-                        retryButton(
+                        workspaceRetryButton(
                           toParent(Message.RequestedMore({ query, offset })),
                           h,
                         ),

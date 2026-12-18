@@ -1,10 +1,10 @@
 import { MailboxId } from "@orumai/core/mail-import";
-import { button } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { readSessionChange } from "./browser-session-change.ts";
+import { workspaceRetryButton } from "./workspace.ts";
 import {
   MailEntry,
   MailMessageId,
@@ -119,20 +119,7 @@ const content = <ParentMessage>(
   if (request) return [h.p([h.Role("status")], ["Opening message…"])];
   return [
     h.p([h.Role("alert")], ["This message is unavailable."]),
-    h.div(
-      [],
-      [
-        button(
-          {
-            variant: "outline",
-            size: "sm",
-            children: ["Try again"],
-            onClick: toParent(Message.Retry()),
-          },
-          h,
-        ),
-      ],
-    ),
+    h.div([], [workspaceRetryButton(toParent(Message.Retry()), h)]),
   ];
 };
 

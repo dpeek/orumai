@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 import { fileListPath, filesPath } from "./files-contract.ts";
 import {
   MailMessageSelection,
+  workspaceItemKey,
   WorkspaceItemRef,
 } from "./item-reference-contract.ts";
 import { linksPage } from "./items-contract.ts";
@@ -51,8 +52,12 @@ export const searchSelectionFor = (
 
 export const searchSelectionHash = (selection: SearchSelection) =>
   "workspaceId" in selection
-    ? `#item/${selection.workspaceId}/${selection.id}`
+    ? `#item/${workspaceItemKey(selection)}`
     : `#mail/${selection.mailboxId}/${selection.id}`;
+
+export const searchSelectionHref =
+  (listHref: string) => (selection: SearchSelection) =>
+    listHref + searchSelectionHash(selection);
 
 export const taskSelectionFor = (fragment: string): WorkspaceItemRef | null => {
   const [kind, workspaceId, id, extra] = fragment.split("/");
@@ -64,8 +69,8 @@ export const taskSelectionFor = (fragment: string): WorkspaceItemRef | null => {
     : null;
 };
 
-export const taskSelectionHash = ({ workspaceId, id }: WorkspaceItemRef) =>
-  `#task/${workspaceId}/${id}`;
+export const taskSelectionHash = (ref: WorkspaceItemRef) =>
+  `#task/${workspaceItemKey(ref)}`;
 
 const key = "collection";
 const decode = Schema.decodeUnknownOption(

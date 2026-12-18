@@ -1,13 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import { vi } from "vitest";
 import { Effect } from "effect";
-import { inertHtml } from "foldkit/html";
 import * as CollectionView from "./collection-view.ts";
 import {
   collectionHref,
   collectionLocationFor,
 } from "./collection-location.ts";
-import { itemLink } from "./item-detail.ts";
+import { itemHref } from "./item-paths.ts";
 import {
   itemsAccountHeader,
   itemReadHeaders,
@@ -1306,7 +1305,7 @@ it("keeps a saved mail search scoped to Mail with no mailbox grant", () => {
 });
 
 it("opens project results on the project's task list", () => {
-  expect(itemLink(project, inertHtml).href).toBe(taskProjectPath(project.id));
+  expect(itemHref(project)).toBe(taskProjectPath(project.id));
 });
 
 it("keeps the type picker separate from the query and closes it on selection or navigation", () => {
@@ -1351,7 +1350,7 @@ it.each([
     const saved = { ...taskFixture(`Backlog ${kind}`), kind };
     expect(Search.definition(cold.model).query.type).toBe(type);
     if (kind === "link")
-      expect(itemLink(saved, inertHtml).href).toBe(`/app/${type}/${saved.id}`);
+      expect(itemHref(saved)).toBe(`/app/${type}/${saved.id}`);
     const loaded = Search.update(
       cold.model,
       Search.Message.Loaded({

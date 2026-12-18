@@ -1,6 +1,9 @@
 import {
+  collection,
+  detailSection,
   filesIconPaths,
   linkIconPaths,
+  mailIconPaths,
   outlineIcon,
   peopleIconPaths,
   squareChartGanttIconPaths,
@@ -13,7 +16,6 @@ import { defineMessageUnion } from "foldkit/message";
 import type { DetailCollections } from "./detail-collections.ts";
 import {
   itemCatalog,
-  itemKinds,
   type ItemKind,
   type ItemSummary,
 } from "./items-contract.ts";
@@ -30,29 +32,70 @@ export const itemIcons = {
   project: squareChartGanttIconPaths,
   task: taskIconPaths,
   view: ["M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4V4Z"],
-} satisfies Record<ItemKind, readonly string[]>;
-export const itemLabels = Object.fromEntries(
-  itemKinds.map((kind) => [kind, itemCatalog[kind].label]),
-) as Record<ItemKind, string>;
+  mail: mailIconPaths,
+} satisfies Record<ItemKind | "mail", readonly string[]>;
+export const itemLabel = (kind: ItemKind | "mail") =>
+  kind === "mail" ? "Mail" : itemCatalog[kind].label;
 export const itemSearchLabel = "Search items";
 export const itemKey = ({ kind, id }: ItemSummary) => `${kind}-${id}`;
 
 export const itemLink = <Message>(
-  { id, kind, title }: ItemSummary,
+  { kind, title }: { kind: ItemKind | "mail"; title: string },
+  href: string,
   h: HtmlBuilder<Message>,
 ) => ({
-  href: itemHref({ kind, id }),
+  href,
   title,
   media: outlineIcon(h, itemIcons[kind]),
 });
 
-export const itemRow = <Message>(
-  row: ItemSummary,
+export const itemListSection = <Row extends ItemSummary, Message>(
+  {
+    rows,
+    key,
+    href = itemHref,
+    action,
+    empty,
+    ...section
+  }: {
+    title: string;
+    count?: number;
+    actions?: readonly Html[];
+    rows: readonly Row[];
+    key: (row: Row) => string;
+    href?: (row: Row) => string;
+    action?: (row: Row) => Html;
+    empty?: Html;
+  },
   h: HtmlBuilder<Message>,
-) => ({
-  ...itemLink(row, h),
-  linkAttributes: [h.AriaDescription(itemLabels[row.kind])],
-});
+) =>
+  detailSection(
+    {
+      ...section,
+      content: [
+        collection(
+          {
+            layout: "list",
+            rows,
+            key,
+            row: (row) => ({
+              ...itemLink(row, href(row), h),
+              linkAttributes: [h.AriaDescription(itemLabel(row.kind))],
+            }),
+            action,
+            empty,
+          },
+          h,
+        ),
+      ],
+    },
+    h,
+  );
+
+export const itemPropertyStrip = <Message>(
+  children: readonly Html[],
+  h: HtmlBuilder<Message>,
+) => h.div([h.Class("task-property-strip")], [...children]);
 
 const DetailMessage = defineMessageUnion({ FocusUpdated: {} });
 export const FocusDetail = Mount.define("FocusItemDetail", {
@@ -68,6 +111,23 @@ export const FocusDetail = Mount.define("FocusItemDetail", {
 export type ItemDetailInputs = {
   related: (id: string, collections?: DetailCollections) => Html;
 };
+
+export const itemDetailContent = <Message>(
+  children: Html[],
+  h: HtmlBuilder<Message>,
+  { key, scrollable }: { key?: string; scrollable?: boolean } = {},
+) =>
+  h.div(
+    [
+      ...(key ? [h.Key(key)] : []),
+      h.Class(
+        scrollable
+          ? "workspace-results item-detail-content"
+          : "item-detail-content",
+      ),
+    ],
+    children,
+  );
 
 type DetailBody =
   | { status: Html }
@@ -95,19 +155,20 @@ export const itemDetail = <Message>(
       h.Class(
         `${props.embedded ? "embedded-detail" : "workspace-detail"} item-detail ${kind}-detail`,
       ),
-      h.AriaLabel(`${itemLabels[kind]} details`),
+      h.AriaLabel(`${itemLabel(kind)} details`),
       ...(props.embedded ? [] : [h.Tabindex(-1), h.OnMount(FocusDetail())]),
     ],
     [
       props.header ?? h.empty,
       "status" in body
         ? body.status
-        : h.div(
-            [h.Key(id), h.Class("item-detail-content")],
+        : itemDetailContent(
             [
               ...body.sections,
               ...(body.related ? [body.related(id, body.collections)] : []),
             ],
+            h,
+            { key: id },
           ),
       props.dialog ?? h.empty,
     ],

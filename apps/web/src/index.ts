@@ -94,7 +94,7 @@ import {
   collectionHref,
   collectionReturnFor,
   sameCollectionLocation,
-  searchSelectionHash,
+  searchSelectionHref,
   taskSelectionHash,
 } from "./collection-location.ts";
 import {
@@ -171,7 +171,7 @@ import {
   itemSourcesChanged,
   linksChanged,
 } from "./workspace-change-contract.ts";
-import { itemLabels, type ItemDetailInputs } from "./item-detail.ts";
+import { itemLabel, type ItemDetailInputs } from "./item-detail.ts";
 import { ItemId } from "./items-contract.ts";
 import {
   itemRelationsChanged,
@@ -5362,7 +5362,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   const displayPage =
     origin && origin.page !== "components" ? origin.page : model.page;
   const title = model.itemRoute
-    ? itemLabels[model.itemRoute.kind]
+    ? itemLabel(model.itemRoute.kind)
     : {
         search: "Search",
         links: "Links",
@@ -5433,23 +5433,20 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         ? collectionHref(currentList, Search.location(model.search))
         : currentList;
     const item = model.workspaceItem;
+    const selectionHref = searchSelectionHref(listHref);
     const pane = item
       ? WorkspaceItem.pane(
           item,
           showWorkspaceName(model, item.item.workspaceId),
           toWorkspaceItemMessage,
           h,
-          fallbackDependencySlot(
-            model,
-            h,
-            (id) =>
-              listHref +
-              searchSelectionHash({
-                workspaceId: item.item.workspaceId,
-                id,
-              }),
+          fallbackDependencySlot(model, h, (id) =>
+            selectionHref({
+              workspaceId: item.item.workspaceId,
+              id,
+            }),
           ),
-          (item) => listHref + searchSelectionHash(item),
+          selectionHref,
         )
       : model.searchMail
         ? SearchMail.pane(model.searchMail, toSearchMailMessage, h)
@@ -6263,8 +6260,10 @@ const embeddedDetailView = (
   const href =
     source && listHref
       ? (targetId: string) =>
-          listHref +
-          searchSelectionHash({ workspaceId: source.workspaceId, id: targetId })
+          searchSelectionHref(listHref)({
+            workspaceId: source.workspaceId,
+            id: targetId,
+          })
       : scope
         ? (id: string) => workspaceItemPath(scope.workspaceId, id)
         : undefined;

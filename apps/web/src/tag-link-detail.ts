@@ -3,10 +3,8 @@ import {
   alert,
   button,
   buttonClassName,
-  collection,
   detailHeader,
   detailProperties,
-  detailSection,
   outlineIcon,
 } from "@orumai/ui";
 import { Schema } from "effect";
@@ -16,8 +14,8 @@ import {
   type ItemDetailInputs,
   itemIcons,
   itemKey,
-  itemLabels,
-  itemRow,
+  itemLabel,
+  itemListSection,
 } from "./item-detail.ts";
 import { queryItemIndex } from "./item-query.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
@@ -60,26 +58,15 @@ const tagSections = <Message>(
       },
       h,
     ),
-    detailSection(
+    itemListSection(
       {
         title: "Tagged items",
         count: rows.length,
-        content: [
-          collection(
-            {
-              layout: "list",
-              rows,
-              // One item can also have a separate row in Related.
-              key: (row) => `tagged-${itemKey(row)}`,
-              row: (row) => ({
-                ...itemRow(row, h),
-                ...(href ? { href: href(row.id) } : {}),
-              }),
-              empty: h.p([h.Class("tag-empty")], ["No items have this tag."]),
-            },
-            h,
-          ),
-        ],
+        rows,
+        // One item can also have a separate row in Related.
+        key: (row) => `tagged-${itemKey(row)}`,
+        href: href && ((row) => href(row.id)),
+        empty: h.p([h.Class("tag-empty")], ["No items have this tag."]),
       },
       h,
     ),
@@ -161,7 +148,7 @@ const tagLinkParts = <ParentMessage>(
   const controls = [
     h.span(
       [h.Class("tag-link-label")],
-      [outlineIcon(h, itemIcons[kind]), itemLabels[kind]],
+      [outlineIcon(h, itemIcons[kind]), itemLabel(kind)],
     ),
   ];
   const feedback = [

@@ -61,6 +61,15 @@ export const observeListEnd = <Message>(
     Stream.take(1),
   );
 
+export const workspaceRetryButton = <Message>(
+  onClick: Message,
+  h: HtmlBuilder<Message>,
+) =>
+  button(
+    { variant: "outline", size: "sm", onClick, children: ["Try again"] },
+    h,
+  );
+
 export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
   h.ul(
     [h.Class("workspace-list-skeleton"), h.AriaHidden(true)],

@@ -98,15 +98,17 @@ const styles = stylex.create({
 const classNames = (base?: string, extra?: string) =>
   [base, extra].filter(Boolean).join(" ");
 
+type CollectionLinkProps<Message> = {
+  href: string;
+  title: string;
+  media?: Html;
+  attributes?: readonly Attribute<Message>[];
+  className?: string;
+};
+
 // The native link fills the row. Keep controls in their own cells above it.
 export const collectionLink = <Message>(
-  props: {
-    href: string;
-    title: string;
-    media?: Html;
-    attributes?: readonly Attribute<Message>[];
-    className?: string;
-  },
+  props: CollectionLinkProps<Message>,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.a(
@@ -168,11 +170,14 @@ export type CollectionColumn<Row> = {
   placeholder?: (index: number) => Html;
 };
 
-type CollectionProps<Row, Message> = Ordering<Row> & {
+type CollectionRows<Row> = Ordering<Row> & {
   key: (row: Row) => string;
   action?: (row: Row) => Html;
   empty?: Html;
-} & (
+};
+
+type CollectionProps<Row, Message> = CollectionRows<Row> &
+  (
     | {
         layout: "list";
         row: (row: Row) => Omit<ItemProps<Message>, "key" | "action">;
@@ -353,5 +358,64 @@ export const collection = <Row, Message>(
       loading ? h.AriaHidden(true) : h.AriaLabel(props.label),
     ],
     [h.thead([], [h.tr([], headings)]), ...bodies],
+  );
+};
+
+// Use the same primary destination and row actions in both presentations.
+export const linkedCollection = <Row, Message>(
+  props: CollectionRows<Row> & {
+    layout: "list" | "table";
+    link: (row: Row) => CollectionLinkProps<Message>;
+    rowAttributes?: (row: Row) => readonly Attribute<Message>[];
+    list?: {
+      description?: (row: Row) => Html | undefined;
+      linkAttributes?: (row: Row) => readonly Attribute<Message>[];
+      loading?: Html;
+    };
+    table: {
+      label: string;
+      primary: Omit<CollectionColumn<Row>, "cell">;
+      columns: readonly CollectionColumn<Row>[];
+      loading?: boolean;
+    };
+  },
+  h: HtmlBuilder<Message>,
+): Html => {
+  const { layout, link, rowAttributes, list, table } = props;
+  if (layout === "list")
+    return collection(
+      {
+        ...props,
+        layout,
+        loading: list?.loading,
+        row: (row) => {
+          const { href, title, media, attributes } = link(row);
+          return {
+            href,
+            title,
+            media,
+            description: list?.description?.(row),
+            attributes: rowAttributes?.(row),
+            linkAttributes: [
+              ...(attributes ?? []),
+              ...(list?.linkAttributes?.(row) ?? []),
+            ],
+          };
+        },
+      },
+      h,
+    );
+  return collection(
+    {
+      ...props,
+      layout,
+      label: table.label,
+      loading: table.loading,
+      columns: [
+        { ...table.primary, cell: (row) => collectionLink(link(row), h) },
+        ...table.columns,
+      ],
+    },
+    h,
   );
 };

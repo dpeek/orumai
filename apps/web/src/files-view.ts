@@ -4,8 +4,7 @@ import {
   alertDialog,
   button,
   buttonClassName,
-  collection,
-  collectionLink,
+  linkedCollection,
   detailHeader,
   detailProperties,
   Dialog,
@@ -77,11 +76,13 @@ import {
   toCategorySheetMessage,
   type Model,
 } from "./files.ts";
+import { workspaceItemKey } from "./item-reference-contract.ts";
 import { ItemId, type Tag } from "./items-contract.ts";
 import { editorMediaUrl } from "./item-sync-contract.ts";
 import {
   FocusDetail,
   itemDetail,
+  itemPropertyStrip,
   type ItemDetailInputs,
 } from "./item-detail.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
@@ -622,8 +623,7 @@ const fileTags = (
   h: HtmlBuilder<Message>,
 ) => {
   const picker = model.tagPicker?.id === id ? model.tagPicker : null;
-  return h.div(
-    [h.Class("task-property-strip")],
+  return itemPropertyStrip(
     [
       tagCombobox(
         {
@@ -643,6 +643,7 @@ const fileTags = (
         h,
       ),
     ],
+    h,
   );
 };
 
@@ -1072,7 +1073,9 @@ const fileList = (
   const props = {
     rows: files,
     key: (file: FileListRow) =>
-      file.workspaceId ? `${file.workspaceId}/${file.id}` : file.id,
+      file.workspaceId
+        ? workspaceItemKey({ workspaceId: file.workspaceId, id: file.id })
+        : file.id,
     compare: fileOrder[sort === "workspace" ? "default" : sort],
     groupBy: grouped ? fileGroup : undefined,
     action: (file: FileListRow) =>
@@ -1113,66 +1116,49 @@ const fileList = (
       : h.empty,
   };
   const now = Date.now();
-  const results =
-    layout === "list"
-      ? collection(
-          {
-            ...props,
-            layout,
-            row: (file) => {
-              const { attributes, ...link } = fileLink(file, model, h, viewId);
-              return {
-                ...link,
-                attributes: rowAttributes(file),
-                linkAttributes: attributes,
-                description: fileMetadata(file, tagMap, h),
-              };
-            },
-            loading: loading ? workspaceListSkeleton(h) : undefined,
-          },
-          h,
-        )
-      : collection(
-          {
-            ...props,
-            layout,
-            label: category.label,
-            loading,
-            rowAttributes,
-            columns: [
-              {
-                key: "name",
-                label: "Name",
-                cell: (file) =>
-                  collectionLink(fileLink(file, model, h, viewId), h),
-              },
-              ...(listSources && listSources.length > 1
-                ? [
-                    {
-                      key: "workspace",
-                      label: "Workspace",
-                      cell: (file: FileListRow) =>
-                        h.span([], [file.workspaceName ?? ""]),
-                    },
-                  ]
-                : []),
-              ...optionalColumns(grouped)
-                .filter(
-                  ({ key }) =>
-                    !model.collectionView.hiddenColumns.includes(key),
-                )
-                .map(({ key, label }) => ({
-                  key,
-                  label,
-                  cell: (file: StoredFile) =>
-                    key === "type"
-                      ? h.span([], [fileTypes[fileType(file)].label])
-                      : timestamp(file.updatedAt, now, h),
-                })),
-            ],
-          },
-          h,
-        );
+  const results = linkedCollection(
+    {
+      ...props,
+      layout,
+      link: (file) => fileLink(file, model, h, viewId),
+      rowAttributes,
+      list: {
+        description: (file) => fileMetadata(file, tagMap, h),
+        loading:
+          layout === "list" && loading ? workspaceListSkeleton(h) : undefined,
+      },
+      table: {
+        label: category.label,
+        primary: { key: "name", label: "Name" },
+        loading,
+        columns: [
+          ...(listSources && listSources.length > 1
+            ? [
+                {
+                  key: "workspace",
+                  label: "Workspace",
+                  cell: (file: FileListRow) =>
+                    h.span([], [file.workspaceName ?? ""]),
+                },
+              ]
+            : []),
+          ...optionalColumns(grouped)
+            .filter(
+              ({ key }) => !model.collectionView.hiddenColumns.includes(key),
+            )
+            .map(({ key, label }) => ({
+              key,
+              label,
+              cell: (file: StoredFile) =>
+                key === "type"
+                  ? h.span([], [fileTypes[fileType(file)].label])
+                  : timestamp(file.updatedAt, now, h),
+            })),
+        ],
+      },
+    },
+    h,
+  );
   return h.section(
     [
       h.Class("workspace-list file-list"),

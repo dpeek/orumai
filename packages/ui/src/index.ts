@@ -28,6 +28,7 @@ export {
   collection,
   collectionGroups,
   collectionLink,
+  linkedCollection,
   type CollectionColumn,
 } from "./collection.ts";
 export * as ColorPicker from "./color-picker.ts";

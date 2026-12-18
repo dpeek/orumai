@@ -1,22 +1,33 @@
 import { expect, it } from "@effect/vitest";
 import { inertHtml } from "foldkit/html";
 import { vi } from "vitest";
-import { searchSelectionHash } from "./collection-location.ts";
+import {
+  searchSelectionHash,
+  searchSelectionHref,
+} from "./collection-location.ts";
 import { workspaceItemPath } from "./search-contract.ts";
 import { taskPath } from "./tasks-contract.ts";
-import { Message, pane, view, waiting } from "./workspace-item-detail.ts";
+import {
+  Message,
+  pane,
+  update,
+  view,
+  waiting,
+} from "./workspace-item-detail.ts";
 
-vi.mock("@orumai/ui", () => ({
-  backIcon: vi.fn(),
-  buttonClassName: () => "button",
-  filesIconPaths: [],
-  peopleIconPaths: [],
-  linkIconPaths: [],
-  outlineIcon: vi.fn(),
-  squareChartGanttIconPaths: [],
-  taskIconPaths: [],
-  toolbar: vi.fn(),
-}));
+vi.mock(
+  import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
+  () => ({
+    create: (styles: unknown) => styles,
+    defineVars: (tokens: unknown) => tokens,
+    createTheme: () => ({}),
+    defineMarker: () => ({}),
+    defaultMarker: () => ({}),
+    keyframes: () => "pulse",
+    props: () => ({ className: "test" }),
+    when: { ancestor: (selector: string) => selector },
+  }),
+);
 
 const workspaceId = crypto.randomUUID();
 const task = (title: string) => ({
@@ -95,4 +106,74 @@ it("shows the item loading state before the detail arrives", () => {
   );
   expect(title).toBe("Workspace item");
   expect(JSON.stringify(detail)).toContain("Loading workspace item…");
+});
+
+it("keeps fallback project files scoped to their source and current results", () => {
+  const file = {
+    ...related,
+    id: crypto.randomUUID(),
+    kind: "file" as const,
+    title: "Guide",
+  };
+  const other = { ...file, workspaceId };
+  const project = {
+    ...model,
+    detail: {
+      ...model.detail,
+      initial: false,
+      item: { ...item, kind: "project" as const },
+      related: [file, other, related],
+    },
+  };
+  const href = searchSelectionHref("/app?collection=projects");
+  const html = JSON.stringify(
+    pane(project, true, send, inertHtml, undefined, href).detail,
+  );
+  expect(html).toContain('"aria-label":"Files"');
+  expect(html).toContain(href(file));
+  expect(html).toContain(href(other));
+  expect(html).not.toContain(href(related));
+  expect(html).not.toContain("Link file");
+  const empty = { ...project, detail: { ...project.detail, related: [] } };
+  expect(
+    JSON.stringify(pane(empty, true, send, inertHtml).detail),
+  ).not.toContain('"aria-label":"Files"');
+});
+
+it("shows fallback tags for read-only records and gates editing and retry messages", () => {
+  const source = {
+    workspaceId,
+    accessRevision: "a".repeat(32),
+    initial: false,
+  };
+  const shared = {
+    ...model,
+    source,
+    detail: { ...model.detail, initial: false, canEdit: false },
+  };
+  const remove = Message.Removed({
+    kind: "tag",
+    source: shared.item,
+    target: { workspaceId, id: tag.id },
+  });
+  const readOnly = JSON.stringify(pane(shared, true, send, inertHtml).detail);
+  expect(readOnly).toContain(workspaceItemPath(workspaceId, tag.id));
+  expect(readOnly).not.toContain("Remove Launch");
+  expect(update(shared, remove).commands).toBeUndefined();
+
+  const writable = { ...shared, detail: { ...shared.detail, canEdit: true } };
+  expect(
+    JSON.stringify(pane(writable, true, send, inertHtml).detail),
+  ).toContain("Remove Launch");
+  expect(update(writable, remove).commands).toHaveLength(1);
+
+  const error = {
+    ...initial,
+    source,
+    error: "This workspace item is unavailable.",
+  };
+  const failed = JSON.stringify(pane(error, true, send, inertHtml).detail);
+  expect(failed).toContain('"role":"alert"');
+  expect(failed).toContain("Try again");
+  expect(update(error, Message.Retry()).commands).toHaveLength(1);
 });

@@ -8,7 +8,7 @@ import {
   outlineIcon,
 } from "@orumai/ui";
 import type { Html, HtmlBuilder } from "foldkit/html";
-import { itemIcons, itemLabels, itemSearchLabel } from "./item-detail.ts";
+import { itemIcons, itemLabel, itemSearchLabel } from "./item-detail.ts";
 import {
   relationships,
   type TaskRelation,
@@ -34,7 +34,7 @@ import { searchQueryLimit } from "./search-contract.ts";
 const presentation = (kind: ItemKind | "mail-conversation") =>
   kind === "mail-conversation"
     ? { detail: "Conversation", iconPaths: mailIconPaths }
-    : { detail: itemLabels[kind], iconPaths: itemIcons[kind] };
+    : { detail: itemLabel(kind), iconPaths: itemIcons[kind] };
 
 export const control = <ParentMessage>(
   {

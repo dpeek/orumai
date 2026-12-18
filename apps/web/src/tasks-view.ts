@@ -1,4 +1,8 @@
 import { workspaceProjectTasks } from "./collection-view.ts";
+import {
+  sameWorkspaceItem,
+  workspaceItemKey,
+} from "./item-reference-contract.ts";
 import { taskSelectionHash } from "./collection-location.ts";
 import type { WorkspaceItemRef } from "./search-contract.ts";
 import {
@@ -47,7 +51,11 @@ import * as Attachments from "./task-attachments.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
 import { taskDescriptionView } from "./task-description-view.ts";
 import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
-import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
+import {
+  itemDetail,
+  itemPropertyStrip,
+  type ItemDetailInputs,
+} from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
 import { previewDetails } from "./task-run-preview.ts";
 import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
@@ -304,14 +312,14 @@ const taskColumns = (
       label: "Task",
       className: "task-title-cell",
       cell: ({ task: { id, title }, workspace }) => {
+        const ref = { workspaceId: workspace.id, id };
         const selected = workspace.initial
           ? !selection && model.selectedId === id
-          : selection?.workspaceId === workspace.id && selection.id === id;
+          : selection !== null && sameWorkspaceItem(selection, ref);
         const link = collectionLink(
           {
             href: !workspace.initial
-              ? currentListPath(model) +
-                taskSelectionHash({ workspaceId: workspace.id, id })
+              ? currentListPath(model) + taskSelectionHash(ref)
               : model.projectId
                 ? taskProjectPath(model.projectId, id)
                 : model.viewId
@@ -322,7 +330,7 @@ const taskColumns = (
             attributes: [
               h.DataAttribute(
                 "task-id",
-                workspace.initial ? id : `${workspace.id}/${id}`,
+                workspace.initial ? id : workspaceItemKey(ref),
               ),
               ...(selected ? [h.AriaCurrent("page")] : []),
             ],
@@ -703,7 +711,8 @@ const taskList = (
       className: "task-table",
       rowClassName: "task-row",
       rows: tasks,
-      key: ({ task, workspace }) => `${workspace.id}/${task.id}`,
+      key: ({ task, workspace }) =>
+        workspaceItemKey({ workspaceId: workspace.id, id: task.id }),
       columns: taskColumns(model, viewInputs, h),
       loading: Boolean(loading),
       empty: emptyState,
@@ -1098,8 +1107,7 @@ const taskDocument = (
     [h.Class("task-document-header")],
     [
       taskDocumentTitle(model, task, h, creation),
-      h.div(
-        [h.Class("task-property-strip")],
+      itemPropertyStrip(
         [
           ...(
             [
@@ -1132,6 +1140,7 @@ const taskDocument = (
             ? [viewInputs.dependencies(task.id)]
             : []),
         ],
+        h,
       ),
       ...(creation ? [creation.destination()] : []),
     ],

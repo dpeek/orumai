@@ -11,6 +11,11 @@ export const WorkspaceItemRef = Schema.Struct({
 });
 export type WorkspaceItemRef = typeof WorkspaceItemRef.Type;
 
+export const workspaceItemKey = ({ workspaceId, id }: WorkspaceItemRef) =>
+  `${workspaceId}/${id}`;
+
+export const sameWorkspaceItem = Schema.toEquivalence(WorkspaceItemRef);
+
 export const MailMessageSelection = Schema.Struct({
   mailboxId: MailboxId,
   id: MailMessageId,
@@ -42,9 +47,7 @@ export const workspaceItemReference = (
 
 export const sameItemReference = (a: ItemReference, b: ItemReference) =>
   a.source === "workspace"
-    ? b.source === "workspace" &&
-      a.workspaceId === b.workspaceId &&
-      a.id === b.id
+    ? b.source === "workspace" && sameWorkspaceItem(a, b)
     : b.source === "mail" &&
       a.mailboxId === b.mailboxId &&
       a.conversationItemId === b.conversationItemId;
