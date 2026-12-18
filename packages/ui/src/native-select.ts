@@ -1,11 +1,12 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type {
   Attribute,
   ChildAttribute,
   Html,
   HtmlBuilder,
 } from "foldkit/html";
-import { createField, field } from "./field.ts";
+import { createField, effectField, field } from "./field.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -90,6 +91,66 @@ const controlClassName = stylex.props(styles.control).className ?? "";
 const iconClassName = stylex.props(styles.icon).className ?? "";
 const optionClassName = stylex.props(styles.option).className ?? "";
 const chevronPath = "m6 9 6 6 6-6";
+
+export const effectNativeSelect = <Message>(
+  h: EffectHtml.H<Message>,
+  {
+    label,
+    options,
+    value,
+    disabled,
+    required,
+    onChange,
+  }: NativeSelectProps & {
+    disabled?: boolean;
+    required?: boolean;
+    onChange: (value: string) => NoInfer<Message>;
+  },
+) =>
+  effectField(
+    h,
+    label,
+    h.span
+      .class(wrapperClassName)
+      .attr("data-slot", "native-select-wrapper")
+      .children(
+        h.select
+          .class(controlClassName)
+          .attrs({
+            "data-slot": "native-select",
+            required: required ? "" : undefined,
+          })
+          .value(value)
+          .disabled(disabled ?? false)
+          .on("change", ({ value }) => onChange(value))
+          .children(
+            options.map(({ value, label }) =>
+              h.option
+                .key(value)
+                .class(optionClassName)
+                .attrs({ value, "data-slot": "native-select-option" })
+                .children(label),
+            ),
+          ),
+        h.svg
+          .class(iconClassName)
+          .attrs({
+            "data-slot": "native-select-icon",
+            viewBox: "0 0 24 24",
+            "aria-hidden": "true",
+          })
+          .children(
+            h.path.attrs({
+              d: chevronPath,
+              fill: "none",
+              stroke: "currentColor",
+              "stroke-width": "2",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            }),
+          ),
+      ),
+  );
 
 export const nativeSelect = <Message>(
   {

@@ -12,10 +12,15 @@ export { Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
 export { dialogFooterClassName } from "./dialog-surface.ts";
 export { ActionMenu as DropdownMenu } from "./dropdown-menu.ts";
-export { fieldClassNames, inputClassName } from "./field.ts";
+export {
+  effectField as field,
+  fieldClassNames,
+  inputClassName,
+} from "./field.ts";
 export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
 export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
+export { effectNativeSelect as nativeSelect } from "./native-select.ts";
 export { NavigationDrawer } from "./navigation-drawer.ts";
 export {
   effectNavigation as NavigationPopover,

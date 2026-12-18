@@ -4,7 +4,7 @@ import {
   CreationWorkspaces,
   creationProblems,
 } from "./creation-destination.ts";
-import * as MailSettings from "./mail-settings.ts";
+import { mailSettings, registerMailSettings } from "./mail-settings.ts";
 import { defaultMailboxId } from "./mail-settings-contract.ts";
 import {
   sameItemReference,
@@ -333,7 +333,6 @@ const Model = Schema.Struct({
     }),
   ),
   pushSettings: PushSettings.Model,
-  mailSettings: MailSettings.Model,
   sharedMailboxes: Schema.NullOr(ReadableMailboxes.fields.mailboxes),
   vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
@@ -420,7 +419,6 @@ const Message = defineMessageUnion({
   GotUserSettingsMessage: { message: UserSettings.Message },
   GotSettingsSheetMessage: { message: Dialog.Message },
   GotPushSettingsMessage: { message: PushSettings.Message },
-  GotMailSettingsMessage: { message: MailSettings.Message },
   LoadedSharedMailboxes: {
     generation: Schema.Int,
     ...ReadableMailboxes.fields,
@@ -616,16 +614,6 @@ const foldVaultSetup = Update.foldChild({
   write: (model, vaultSetup) => ({ ...model, vaultSetup }),
   toParentMessage: toVaultSetupMessage,
 });
-const toMailSettingsMessage = (message: typeof MailSettings.Message.Type) =>
-  Message.GotMailSettingsMessage({ message });
-const foldMailSettings = Update.foldChild({
-  update: MailSettings.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.mailSettings) : Option.none(),
-  write: (model, mailSettings) => ({ ...model, mailSettings }),
-  toParentMessage: toMailSettingsMessage,
-});
-
 const toWorkspaceSettingsMessage = (
   message: typeof WorkspaceSettings.Message.Type,
 ) => Message.GotWorkspaceSettingsMessage({ message });
@@ -3032,8 +3020,6 @@ const loadPage = (
           }),
         (next) => foldPeople(next, People.Message.RequestedSelf()),
       ]);
-    case "mail":
-      return foldMailSettings(model, MailSettings.Message.Requested());
     case "notifications":
       return foldPushSettings(model, PushSettings.Message.Requested());
     case "clients":
@@ -3087,6 +3073,7 @@ const loadPage = (
             UserSettings.Message.Opened({ id: next.settingsUserId }),
           ),
       ]);
+    case "mail":
     case null:
       return { model };
   }
@@ -3110,7 +3097,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     workspaceSettings: WorkspaceSettings.initial,
     pausedNames: null,
     pushSettings: PushSettings.initial,
-    mailSettings: MailSettings.initial,
     sharedMailboxes: null,
     vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
@@ -3577,7 +3563,6 @@ const update = (
         },
         pausedNames: null,
         pushSettings: PushSettings.initial,
-        mailSettings: MailSettings.initial,
         sharedMailboxes: null,
         vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
@@ -3807,7 +3792,6 @@ const update = (
             : { model: current },
       ]);
     },
-    GotMailSettingsMessage: ({ message }) => foldMailSettings(model, message),
     GotAccountSettingsMessage: ({ message }) => {
       const account = model.account;
       if (!account) return { model };
@@ -5202,14 +5186,7 @@ const settingsView = (
     notifications: () => [
       PushSettings.view(model.pushSettings, owner, toPushSettingsMessage, h),
     ],
-    mail: () => [
-      h.submodel({
-        slotId: "mail-settings",
-        view: MailSettings.view,
-        model: model.mailSettings,
-        toParentMessage: toMailSettingsMessage,
-      }),
-    ],
+    mail: () => [mailSettings(h)],
     clients: () => [
       h.submodel({
         slotId: "connected-clients",
@@ -6960,6 +6937,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCombobox();
   registerCommandMenu();
   registerComponentGallery();
+  registerMailSettings();
   DropdownMenu.register();
   registerPopover();
   registerSidebarDisclosure();

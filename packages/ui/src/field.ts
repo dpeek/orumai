@@ -1,4 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type {
   Attribute,
   ChildAttribute,
@@ -77,6 +79,22 @@ export const fieldClassNames = {
   root: stylex.props(styles.field).className ?? "",
   label: stylex.props(styles.label).className ?? "",
 };
+
+export const effectField = <Message>(
+  h: EffectHtml.H<Message>,
+  label: string,
+  control: View.Content<Message>,
+) =>
+  h.label
+    .class(fieldClassNames.root)
+    .attr("data-slot", "field")
+    .children(
+      h.span
+        .class(fieldClassNames.label)
+        .attr("data-slot", "field-label")
+        .children(label),
+      control,
+    );
 
 let nextFieldId = 0;
 
