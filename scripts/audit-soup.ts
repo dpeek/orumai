@@ -108,6 +108,9 @@ const viewsAudit = countAudit(
   ],
 );
 
+// Count incomplete owners directly in the aggregate. Nesting coverage in a
+// scalar count subquery exceeds D1's expression-depth limit when SQLite
+// compiles the combined audit.
 const contactsAudit = countAudit(
   `WITH owners AS (
     SELECT directory_owner_id AS account_id FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL
@@ -119,8 +122,7 @@ const contactsAudit = countAudit(
     (SELECT count(*) FROM people WHERE account_id IS NULL AND directory_owner_id IS NOT NULL) AS directoryRecords,
     (SELECT count(*) FROM workspace_contact_sources) AS eligible,
     (SELECT count(*) FROM workspace_items WHERE kind = 'contact') AS items,
-    (SELECT count(*) FROM owners LEFT JOIN account_initial_workspaces m USING (account_id)
-      WHERE NOT ${contactsCoverWorkspace("m.workspace_id", "owners.account_id")}) AS incompleteAccounts,
+    count(*) FILTER (WHERE NOT ${contactsCoverWorkspace("m.workspace_id", "owners.account_id")}) AS incompleteAccounts,
     (SELECT count(*) FROM workspace_items i WHERE i.kind = 'contact' AND NOT EXISTS (
       SELECT 1 FROM workspace_contact_sources s WHERE s.workspace_id = i.workspace_id AND s.id = i.id
     )) AS orphanItems,
@@ -128,7 +130,8 @@ const contactsAudit = countAudit(
       SELECT 1 FROM account_initial_workspaces m JOIN item_changes k ON k.account_id = m.account_id
        AND k.resource = 'kind' AND k.second_id = 'contact' AND k.id = w.id
       WHERE m.workspace_id = w.workspace_id
-    )) AS orphanMarkers;`,
+    )) AS orphanMarkers
+  FROM owners LEFT JOIN account_initial_workspaces m USING (account_id);`,
   ["directoryRecords", "eligible", "items"],
   ["incompleteAccounts", "orphanItems", "orphanMarkers"],
 );

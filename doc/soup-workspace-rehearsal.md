@@ -62,6 +62,26 @@ Expect nine verified fixture objects and a matching report. The fixture delibera
 
 Use the offline restore for parity checks. The development snapshot importer intentionally rewrites and omits some rows, so it cannot serve as the parity baseline. Keep restored databases, manifests, object bodies, and the audit key private.
 
+## Verify the combined Soup audit
+
+With `sqlite3` installed, run `bun run test scripts/audit-soup.test.ts` on a local
+checkout. The test runs the production statement against populated fixtures with
+SQLite's expression-depth limit set to 100 and compares it with offline counts
+for healthy and deliberately inconsistent records.
+
+From an authorized production checkout, run the read-only D1 check with the
+existing production environment. It returns one aggregate report from one
+database snapshot.
+
+```sh
+bun --no-env-file --env-file=.env.production scripts/audit-soup.ts --production
+```
+
+Record a live check's time, exit code and aggregate report separately from the
+local test result. Exit 0 means all counts passed, 1 reports integrity gaps, and
+2 means the audit could not obtain valid counts. Legacy Tasks and Files counter
+lag is informational unless you pass `--require-drained`.
+
 ## Rollout and rollback
 
 Shared item access requires an active account, an accepted membership and a separate item grant. Settings asks the owner to confirm before granting access to existing workspace content. Recipients review the warning when accepting an invitation that includes item access. Owners can cancel a pending invitation without affecting an accepted membership. Direct adds apply the owner’s grant immediately. Existing roster entries keep their access level until the owner confirms an add. When a member leaves or is removed, the grant is deleted with the roster entry. Rejoining with content access requires a new grant and a fresh replay.

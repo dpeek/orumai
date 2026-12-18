@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyFilters } from "../apps/web/src/tasks-filters.ts";
+import { auditContacts } from "./audit-contacts.ts";
 import { auditFiles } from "./audit-files.ts";
 import { auditLinks } from "./audit-links.ts";
 import {
@@ -211,6 +212,118 @@ it("opens snapshots read-only and prints the same fixed statement for D1", async
   }
 });
 
+it("reads the populated Soup snapshot at D1's expression-depth limit", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "soup-audit-depth-"));
+  const path = join(directory, "fixture.sqlite");
+  try {
+    using db = new Database(path);
+    const { view } = await fixture(db);
+    const contact = crypto.randomUUID();
+    const deleted = crypto.randomUUID();
+    db.exec(`
+      INSERT INTO people (id, directory_owner_id, name, revision) VALUES
+        ('${contact}', 'owner', 'Private contact', '${crypto.randomUUID()}'),
+        ('${deleted}', 'other', 'Private deleted contact', '${crypto.randomUUID()}');
+      INSERT INTO contact_deletions
+        (id, directory_owner_id, receipt, revision, name, kind, addresses, domains, expires_at)
+      SELECT id, directory_owner_id, '${crypto.randomUUID()}', revision, name, kind, '[]', '[]', 1
+      FROM people WHERE id = '${deleted}';
+      DELETE FROM people WHERE id = '${deleted}';
+    `);
+
+    const compareCounts = () => {
+      const query = Bun.spawnSync(
+        ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
+        {
+          stdin: new TextEncoder().encode(`.output /dev/null
+.limit expr_depth 100
+.output stdout
+.mode json
+${soupAuditSql}
+`),
+        },
+      );
+      expect(query.exitCode, query.stderr.toString()).toBe(0);
+      const report = auditSoup(db);
+      expect(JSON.parse(query.stdout.toString())).toEqual([
+        Object.fromEntries(
+          Object.entries(report).flatMap(([group, section]) =>
+            Object.entries(section).map(([field, value]) => [
+              `${group}_${field}`,
+              value,
+            ]),
+          ),
+        ),
+      ]);
+      expect(report.tasks).toEqual(auditTasks(db));
+      expect(report.files).toEqual(auditFiles(db));
+      expect(report.tags).toEqual(auditTags(db));
+      expect(report.links).toEqual(auditLinks(db));
+      const { projection } = auditContacts(db, new Uint8Array(32));
+      expect(projection).toMatchObject({
+        eligible: report.contacts.eligible,
+        workspaceItems: report.contacts.items,
+      });
+      return { report, projection };
+    };
+
+    const healthy = compareCounts();
+    expect(soupHasGaps(healthy.report)).toBe(false);
+    expect(healthy.report.contacts).toMatchObject({
+      directoryRecords: 1,
+      eligible: 1,
+      items: 1,
+    });
+    expect(healthy.projection).toMatchObject({
+      tombstones: 1,
+      summaryGaps: 0,
+      keyGaps: 0,
+    });
+
+    db.run(
+      "DELETE FROM workspace_item_changes WHERE resource = 'kind' AND second_id = 'contact' AND id = ?",
+      [contact],
+    );
+    const missing = compareCounts();
+    expect(soupHasGaps(missing.report)).toBe(true);
+    expect(missing.report.contacts).toMatchObject({
+      incompleteAccounts: 1,
+      orphanItems: 0,
+      orphanMarkers: 0,
+    });
+    expect(missing.projection).toMatchObject({
+      tombstones: 1,
+      summaryGaps: 0,
+      keyGaps: 1,
+    });
+
+    db.exec(`
+      DROP TRIGGER item_changes_workspace_delete;
+      DELETE FROM item_changes WHERE resource = 'kind' AND second_id = 'contact' AND id = '${deleted}';
+      DROP TRIGGER legacy_task_views_update;
+      UPDATE task_views SET deleted_receipt = NULL WHERE account_id = 'other' AND id = '${view}';
+    `);
+    const inconsistent = compareCounts();
+    expect(soupHasGaps(inconsistent.report)).toBe(true);
+    expect(inconsistent.report.views).toMatchObject({
+      hiddenViews: 1,
+      mismatchedMirrors: 1,
+    });
+    expect(inconsistent.report.contacts).toMatchObject({
+      incompleteAccounts: 2,
+      orphanItems: 0,
+      orphanMarkers: 1,
+    });
+    expect(inconsistent.projection).toMatchObject({
+      tombstones: 0,
+      summaryGaps: 0,
+      keyGaps: 3,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it("only sends the built-in aggregate query and suppresses raw D1 responses and credentials", async () => {
   using db = new Database(":memory:");
   await fixture(db);
@@ -278,6 +391,16 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
     expect(
       (await runSoupAudit(["--production", "--require-drained"])).code,
     ).toBe(1);
+    data = {
+      success: true,
+      result: [
+        {
+          success: true,
+          results: [{ ...row, contacts_incompleteAccounts: 1 }],
+        },
+      ],
+    };
+    expect((await runSoupAudit(["--production"])).code).toBe(1);
     for (const invalid of [
       { success: false, errors: ["private failure"] },
       {
@@ -286,6 +409,16 @@ it("only sends the built-in aggregate query and suppresses raw D1 responses and 
           { success: true, results: [{ ...row, tasks_tasks: "private data" }] },
         ],
       },
+      {
+        success: true,
+        result: [
+          {
+            success: true,
+            results: [{ ...row, contacts_orphanMarkers: undefined }],
+          },
+        ],
+      },
+      { success: true, result: [{ success: true, results: [] }] },
       { success: true, result: [{ success: false, results: [row] }] },
       { success: true, result: [{ success: true, results: [row, row] }] },
     ]) {

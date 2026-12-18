@@ -454,8 +454,9 @@ legacy subscriptions, seed fresh namespaces from D1 first. In particular,
 the old Links queue cannot replay edits made since retirement.
 
 Run the combined audit against a migrated SQLite snapshot or production D1.
-It checks Tasks, Files, Tags, Links, Projects and saved views in one read-only
-statement, including the task view mirrors and their deletion receipts.
+It checks Tasks, Files, Tags, Links, Projects, saved views and Contacts in one
+read-only statement so all counts share a snapshot. This includes hidden views,
+task-view mirror parity, deletion receipts and orphaned Contact change markers.
 The output contains counts only. Use `--sql` to inspect the query.
 
 ```sh
@@ -469,6 +470,9 @@ Files still advance their D1 versions. The old `projected_version` counters
 stay frozen, so `legacyLagAccounts` is informational. Add `--require-drained`
 when verifying a snapshot taken before retirement to require equal counters.
 Verify backups, attachments and object storage separately.
+
+The [Soup workspace rehearsal](doc/soup-workspace-rehearsal.md#verify-the-combined-soup-audit)
+describes the local depth-limit regression and how to record a live check.
 
 For ownership migration, use the read-only workspace audit against a local
 SQLite snapshot. It checks initial-workspace mappings, scoped references and
