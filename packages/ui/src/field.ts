@@ -8,7 +8,7 @@ import type {
   HtmlBuilder,
   TextareaAttribute,
 } from "foldkit/html";
-import { spinnerIcon } from "./spinner.ts";
+import { effectSpinnerIcon, spinnerIcon } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -217,6 +217,30 @@ export const asyncSaveInput = <Message>(
       ),
     ],
   );
+
+export const effectAsyncSaveInput = <Message>(
+  h: EffectHtml.H<Message>,
+  control: EffectHtml.H<Message>["input"],
+  saving: boolean,
+) =>
+  h.span
+    .class(stylex.props(styles.asyncSave).className ?? "")
+    .attr("data-slot", "async-save-input")
+    .children(
+      control
+        .class(
+          stylex.props(styles.control, styles.asyncSaveControl).className ?? "",
+        )
+        .attr("data-slot", "input"),
+      h.span
+        .class(stylex.props(styles.asyncSaveIndicator).className ?? "")
+        .attr("data-slot", "async-save-indicator")
+        .children(saving ? effectSpinnerIcon(h, 16) : undefined),
+      h.span
+        .class(stylex.props(styles.asyncSaveStatus).className ?? "")
+        .attr("role", "status")
+        .children(saving ? "Saving…" : ""),
+    );
 
 export const textarea = <Message>(
   attributes: ReadonlyArray<TextareaAttribute<Message>>,

@@ -15,6 +15,7 @@ export { dialogFooterClassName } from "./dialog-surface.ts";
 export { ActionMenu as DropdownMenu } from "./dropdown-menu.ts";
 export { effectEmpty as empty } from "./empty.ts";
 export {
+  effectAsyncSaveInput as asyncSaveInput,
   effectField as field,
   fieldClassNames,
   inputClassName,

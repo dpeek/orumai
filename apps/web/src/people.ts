@@ -3,14 +3,11 @@ import {
   button,
   buttonGroup,
   Dialog,
-  DropdownMenu,
   field,
   input,
   ItemActionMenu,
   nativeSelect,
   outlineIcon,
-  trashIconPaths,
-  uploadIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
@@ -48,13 +45,11 @@ import {
   SelfProfile,
   SelfProfileDraft,
   selfProfilePath,
-  selfProfilePhotoPath,
 } from "./people-contract.ts";
 
 import { contactImage } from "./contact-image.ts";
 import { Action, ContactUndo, Notification } from "./notifications.ts";
 import * as Name from "./settings-name.ts";
-import { view as nameView } from "./settings-name-view.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import {
@@ -82,18 +77,13 @@ export const contactActionMenu = ItemActionMenu.create<
 >();
 const closedActions = ItemActionMenu.init(contactActionsId);
 const splitViewKey = "orumai.contacts.splitView";
-const pictureMenuId = "account-picture";
-const pictureTriggerId = DropdownMenu.buttonId(pictureMenuId);
-const pictureInputId = "account-picture-file";
-export const displayNameInputId = "account-display-name";
-const pictureMenu = DropdownMenu.create<"upload" | "delete">();
+export const pictureInputId = "account-picture-file";
 const ProfileChange = Schema.Union([
   Schema.TaggedStruct("Upload", {}),
   Schema.TaggedStruct("Delete", {}),
 ]);
 const initialSelfEditor = {
   draft: null,
-  menu: DropdownMenu.init({ id: pictureMenuId }),
   saving: null,
   error: null,
 };
@@ -103,7 +93,6 @@ export const Model = Schema.Struct({
   selfRequest: Schema.NullOr(Schema.String),
   selfEditor: Schema.Struct({
     draft: Schema.NullOr(Name.Draft),
-    menu: DropdownMenu.Model,
     saving: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
   }),
@@ -218,9 +207,8 @@ export const Message = defineMessageUnion({
   RequestedSelf: {},
   LeftSelfEditor: {},
   GotNameMessage: { message: Name.Message },
-  RequestedSelfPicturePicker: {},
   SelectedSelfPicture: {},
-  GotSelfPictureMenu: { message: DropdownMenu.Message },
+  DeletedSelfPicture: {},
   LoadedSelf: { request: Schema.String, profile: SelfProfile },
   SavedSelf: { request: Schema.String, profile: SelfProfile },
   Opened: {
@@ -760,30 +748,6 @@ const saveDraft = async (
   });
 };
 
-const openPicturePicker = Command.define("OpenAccountPicturePicker", {
-  args: {},
-  messages: [Message.Mounted],
-  execute: () =>
-    Effect.sync(() => document.getElementById(pictureInputId)?.click()).pipe(
-      Effect.as(Message.Mounted()),
-    ),
-});
-
-const restoreSelfEditorFocus = Command.define("RestoreAccountProfileFocus", {
-  args: { id: Schema.String },
-  messages: [Message.Mounted],
-  execute: ({ id }) =>
-    Render.afterCommit.pipe(
-      Effect.andThen(() =>
-        document.activeElement === document.body
-          ? focus(`#${id}`)
-          : Effect.void,
-      ),
-      Effect.ignore,
-      Effect.as(Message.Mounted()),
-    ),
-});
-
 const saveSelf = Command.define("SaveAccountProfile", {
   args: { request: Schema.String, profile: SelfProfile, change: ProfileChange },
   messages: [Message.SavedSelf, Message.Failed, Message.SessionExpired],
@@ -1194,25 +1158,6 @@ const startSelfSave = (
   };
 };
 
-const toSelfPictureMenu = (message: typeof DropdownMenu.Message.Type) =>
-  Message.GotSelfPictureMenu({ message });
-
-const foldPictureMenu = Update.foldChild({
-  update: pictureMenu.update,
-  read: (model: Model) => Option.some(model.selfEditor.menu),
-  write: (model, menu) => ({
-    ...model,
-    selfEditor: { ...model.selfEditor, menu },
-  }),
-  toParentMessage: toSelfPictureMenu,
-  foldOutMessage:
-    ({ value }: { value: "upload" | "delete" }): Update.Step<Model, Message> =>
-    (model) =>
-      value === "delete"
-        ? startSelfSave(model, { _tag: "Delete" })
-        : { model, commands: [openPicturePicker({})] },
-});
-
 export const update = (
   model: Model,
   message: Message,
@@ -1254,18 +1199,13 @@ export const update = (
           ...model,
           selfEditor: {
             ...model.selfEditor,
-            menu: initialSelfEditor.menu,
             error: null,
           },
         },
       }),
       GotNameMessage: ({ message }) => editSelfName(model, message),
-      RequestedSelfPicturePicker: () => ({
-        model,
-        commands: [openPicturePicker({})],
-      }),
       SelectedSelfPicture: () => startSelfSave(model, { _tag: "Upload" }),
-      GotSelfPictureMenu: ({ message }) => foldPictureMenu(model, message),
+      DeletedSelfPicture: () => startSelfSave(model, { _tag: "Delete" }),
       LoadedSelf: ({ request, profile }) =>
         request === model.selfRequest
           ? { model: { ...model, selfRequest: null, self: profile } }
@@ -1291,10 +1231,7 @@ export const update = (
         });
         return {
           model: result.model,
-          commands: [
-            ...(result.commands ?? []),
-            restoreSelfEditorFocus({ id: pictureTriggerId }),
-          ],
+          commands: result.commands,
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(profile.id),
           }),
@@ -1973,141 +1910,6 @@ export const profileAvatar = <Parent>(
     },
     h,
   );
-};
-
-export const selfProfileAvatar = <Parent>(
-  h: HtmlBuilder<Parent>,
-  profile: SelfProfile | null,
-  address: string,
-  options: { imageMounted: Parent; size?: "sm" | "lg" },
-) =>
-  uiAvatar(
-    {
-      fallback: profileInitials(profile?.name ?? "", address),
-      src: profile?.photo ? selfProfilePhotoPath(profile.photo) : null,
-      variant: "round",
-      fit: "cover",
-      imageMounted: options.imageMounted,
-      size: options.size,
-    },
-    h,
-  );
-
-export const selfEditorView = <Parent>(
-  model: Model,
-  address: string,
-  h: HtmlBuilder<Parent>,
-  emit: (message: Message) => Parent,
-) => {
-  const {
-    self,
-    selfEditor: { draft, menu, saving, error },
-  } = model;
-  const busy = saving !== null || Boolean(draft?.flight);
-  const avatar = selfProfileAvatar(h, self, address, {
-    imageMounted: emit(Message.Mounted()),
-  });
-  return {
-    picture: [
-      h.div(
-        [h.Class("account-picture")],
-        [
-          ...(self?.photo
-            ? [
-                h.span([h.Class("account-picture-avatar")], [avatar]),
-                pictureMenu.view(
-                  {
-                    model: menu,
-                    label: "Profile picture",
-                    disabled: busy,
-                    triggerClassName: "account-picture-trigger",
-                    trigger: {
-                      iconPaths: ["m6 9 6 6 6-6"],
-                      iconClassName: "account-picture-chevron",
-                    },
-                    items: [
-                      {
-                        action: "upload",
-                        label: "Upload new picture",
-                        iconPaths: uploadIconPaths,
-                      },
-                      {
-                        action: "delete",
-                        label: "Delete picture",
-                        iconPaths: trashIconPaths,
-                        destructive: true,
-                      },
-                    ],
-                    toParentMessage: (message) =>
-                      emit(toSelfPictureMenu(message)),
-                  },
-                  h,
-                ),
-              ]
-            : [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon",
-                    ariaLabel: "Upload profile picture",
-                    attributes: [h.Id(pictureTriggerId)],
-                    disabled: !self || busy,
-                    focusableWhenDisabled: true,
-                    onClick: emit(Message.RequestedSelfPicturePicker()),
-                    children: [avatar],
-                  },
-                  h,
-                ),
-              ]),
-          h.input([
-            h.Id(pictureInputId),
-            h.Type("file"),
-            h.Accept(photoTypes.join(",")),
-            h.Hidden(true),
-            h.OnChange(() => emit(Message.SelectedSelfPicture())),
-          ]),
-        ],
-      ),
-      ...(saving
-        ? [
-            h.p(
-              [h.Class("account-hint"), h.Role("status")],
-              ["Saving picture…"],
-            ),
-          ]
-        : []),
-      ...(error
-        ? [h.p([h.Class("account-hint"), h.Role("alert")], [error])]
-        : []),
-    ],
-    name: [
-      nameView(
-        Name.account,
-        {
-          id: displayNameInputId,
-          draft,
-          name: self?.name ?? "",
-          disabled: !self,
-          blocked: saving !== null,
-        },
-        h,
-        (message) => emit(toNameMessage(message)),
-      ),
-      ...(!self && !model.selfRequest
-        ? [
-            button(
-              {
-                variant: "outline",
-                size: "sm",
-                onClick: emit(Message.RequestedSelf()),
-                children: ["Retry loading profile"],
-              },
-              h,
-            ),
-          ]
-        : []),
-    ],
-  };
 };
 
 export const profileHeader = (

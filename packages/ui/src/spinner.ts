@@ -36,24 +36,30 @@ export const spinnerRotationClassName =
 export const spinnerIconPath = "M21 12a9 9 0 1 1-9-9";
 const labelClassName = stylex.props(styles.label).className ?? "";
 
+export const effectSpinnerIcon = <Message>(
+  h: EffectHtml.H<Message>,
+  size = 24,
+) =>
+  h.svg
+    .class(spinnerIconClassName)
+    .attrs({
+      viewBox: "0 0 24 24",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+      "aria-hidden": "true",
+    })
+    .children(h.path.attr("d", spinnerIconPath));
+
 export const effectSpinner = <Message>(
   label: string,
   h: EffectHtml.H<Message>,
 ) =>
   h.span.attrs({ role: "status", "data-slot": "spinner" }).children(
-    h.svg
-      .class(spinnerIconClassName)
-      .attrs({
-        viewBox: "0 0 24 24",
-        width: "24",
-        height: "24",
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-width": "2",
-        "stroke-linecap": "round",
-        "aria-hidden": "true",
-      })
-      .children(h.path.attr("d", spinnerIconPath)),
+    effectSpinnerIcon(h),
     h.span.class(labelClassName).children(label),
   );
 

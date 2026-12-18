@@ -63,6 +63,7 @@ import type { Document, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountPreferences from "./account-preferences.ts";
+import * as AccountProfile from "./account-profile.ts";
 import * as AccountSecurity from "./account-security.ts";
 import * as AccountSettings from "./account-settings.ts";
 import {
@@ -5098,25 +5099,15 @@ const update = (
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const account = model.account;
   if (!account) return [];
-  const profile = People.selfEditorView(
-    model.people,
-    account.email,
-    h,
-    toPeopleMessage,
-  );
   return [
     h.div(
       [h.Class("account-rows")],
       [
-        AccountSettings.row(
-          h.span([], ["Profile picture"]),
-          profile.picture,
+        AccountProfile.view(
+          model.people,
+          account.email,
           h,
-        ),
-        AccountSettings.row(
-          h.label([h.For(People.displayNameInputId)], ["Display name"]),
-          profile.name,
-          h,
+          toPeopleMessage,
         ),
         AccountPreferences.view(
           {
@@ -6913,6 +6904,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   AccountPreferences.register();
+  AccountProfile.register();
   AccountSecurity.register();
   registerAlertDialog();
   registerBrowserSignIn();
