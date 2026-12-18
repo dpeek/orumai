@@ -19,7 +19,7 @@ import {
 } from "./item-sync-contract.ts";
 import * as Search from "./search.ts";
 import * as Soup from "./soup.ts";
-import { searchLimit } from "./search-contract.ts";
+import { searchLimit, searchResultKey } from "./search-contract.ts";
 import { scopeSearchView } from "./saved-views-contract.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 
@@ -119,6 +119,16 @@ it("selects results within their workspace or mailbox, including legacy search r
   expect(Search.resultSelection(mailResult, personal)).toEqual({
     mailboxId: mailResult.mailboxId,
     id: mailResult.id,
+  });
+  const previousMatch = { ...mailResult, threadId: "conversation" };
+  const nextMatch = { ...previousMatch, id: mailResult.id.replace(/1$/u, "2") };
+  expect(searchResultKey(nextMatch)).toBe(searchResultKey(previousMatch));
+  expect(searchResultKey({ ...nextMatch, mailboxId: "work" })).not.toBe(
+    searchResultKey(previousMatch),
+  );
+  expect(Search.resultSelection(nextMatch)).toEqual({
+    mailboxId: nextMatch.mailboxId,
+    id: nextMatch.id,
   });
 });
 
@@ -803,6 +813,7 @@ it("browses Mail alongside local items and only fetches another page on demand",
     timestamp: searchLimit + 2 - i,
   }));
   const offsets: number[] = [];
+  let mailFailed = false;
   vi.stubGlobal("fetch", async (url: string) => {
     const params = new URL(url, "https://example.test").searchParams;
     expect(params.get("type")).toBe("mail");
@@ -810,6 +821,7 @@ it("browses Mail alongside local items and only fetches another page on demand",
     expect(params.get("q")).toBe("");
     const offset = Number(params.get("offset"));
     offsets.push(offset);
+    if (mailFailed) return new Response(null, { status: 503 });
     return Response.json({
       workspaces: [],
       total: messages.length,
@@ -868,7 +880,7 @@ it("browses Mail alongside local items and only fetches another page on demand",
       expect(Search.resultsFor(mail)).toEqual(messages.slice(0, searchLimit));
     }
     expect(offsets).toEqual([0, searchLimit, 0, 0]);
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    mailFailed = true;
     const refresh = Search.update(first, Search.Message.Opened());
     const offline = Search.update(
       refresh.model,
@@ -879,6 +891,16 @@ it("browses Mail alongside local items and only fetches another page on demand",
       indexIncomplete: false,
     });
     expect(Search.resultsFor(offline)).toMatchObject([{ kind: "task" }]);
+    mailFailed = false;
+    const retry = Search.update(offline, Search.Message.RetriedSearch());
+    expect(Search.resultsFor(retry.model)).toEqual(Search.resultsFor(offline));
+    const recovered = Search.update(
+      retry.model,
+      await Effect.runPromise(retry.commands![0]!.effect),
+    ).model;
+    expect(recovered.serverResponse?.mailUnavailable).toBe(false);
+    expect(Search.resultsFor(recovered)).toEqual(Search.resultsFor(first));
+    expect(offsets).toEqual([0, searchLimit, 0, 0, 0, 0]);
     const noMail = Search.update(
       { ...first, mailAvailable: false },
       Search.Message.Opened(),

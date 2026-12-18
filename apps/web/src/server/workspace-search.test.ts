@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { Database } from "bun:sqlite";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { vi } from "vitest";
 import { redeemInvitationPath } from "../account-invitation-contract.ts";
 import { searchWorkspaceIndex, searchWorkspaceIndexes } from "../item-query.ts";
@@ -11,6 +11,7 @@ import {
   itemsAccountHeader,
   type ItemIndex,
   type IndexedItem,
+  type ItemSource,
 } from "../item-sync-contract.ts";
 import {
   personalViewsApi,
@@ -25,10 +26,18 @@ import {
   type SearchWorkspace,
   searchApi,
   searchLimit,
+  searchResultKey,
   workspaceItemApi,
   workspaceDependencyChoicesApi,
   workspaceSearchParams,
 } from "../search-contract.ts";
+import * as Soup from "../soup.ts";
+import {
+  appendWorkspaceResults,
+  loadSearchFallbacks,
+  mergeWorkspaceResults,
+  workspaceQuery,
+} from "../workspace-search-sources.ts";
 import { writeTaskView, listTaskViews } from "./task-views-store.ts";
 import {
   invitePilot,
@@ -170,7 +179,16 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
         "INSERT INTO workspace_item_edges VALUES (?, 'dependency', ?, ?)",
         [scope, edge.sourceId, edge.targetId],
       );
-    data.set(scope, { version: 1, items, relations: [], edges });
+    const relations = source.initial
+      ? [{ firstId: duplicate, secondId: project }]
+      : [];
+    for (const { firstId, secondId } of relations)
+      sqlite.run("INSERT INTO workspace_item_relations VALUES (?, ?, ?)", [
+        scope,
+        firstId,
+        secondId,
+      ]);
+    data.set(scope, { version: 1, items, relations, edges });
   }
 
   const workspaces = [initial, extra].toSorted(
@@ -191,31 +209,96 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     expect(response.status).toBe(200);
     return Schema.decodeUnknownSync(SearchResponse)(await response.json());
   };
-  for (const sort of ["recent", "title", "workspace"] as const) {
-    const pages = [];
-    for (const offset of [0, searchLimit, 2 * searchLimit]) {
-      const filters = { ...base, sort };
-      const remote = await fetchPage(filters, offset);
-      const local = searchWorkspaceIndexes(workspaces, data, filters, offset);
-      expect(remote).toMatchObject({
-        total: 107,
-        nextOffset: offset < 100 ? offset + 50 : null,
-      });
-      expect(remote.results).toEqual(local?.results);
-      expect(remote.groups).toEqual(
-        expect.arrayContaining([...local!.groups!]),
-      );
-      expect(remote.workspaces).toEqual(workspaces);
-      pages.push(...remote.results);
-    }
-    expect(pages.filter((row) => row.id === duplicate)).toHaveLength(2);
+  const sources = workspaces.map(
+    ({ id: workspaceId, name, initial }): ItemSource => ({
+      workspaceId,
+      name,
+      initial,
+      writable: true,
+      accessRevision: sqlite
+        .query<{ revision: string }, [string]>(
+          "SELECT revision FROM workspace_item_readers WHERE workspace_id = ? AND account_id = 'owner'",
+        )
+        .get(workspaceId)!.revision,
+    }),
+  );
+  const replicas = sources.reduce(
+    (soup, source) =>
+      Soup.receive(soup, {
+        source,
+        status: "ready",
+        progress: 1,
+        snapshot: { ...data.get(source.workspaceId)!, source },
+      }),
+    { ...Soup.initial, sources } as Soup.Model,
+  );
+  const extraSync = replicas.workspaceSync[extra.id]!;
+  const incomplete = Soup.receive(replicas, {
+    ...extraSync,
+    snapshot: { ...extraSync.snapshot!, tasksVersion: null },
+  });
+  const fallbackRequest = vi.fn((path: string, init: RequestInit) => {
     expect(
-      new Set(
-        pages.map((row) =>
-          row.kind === "mail" ? row.id : `${row.workspaceId}/${row.id}`,
-        ),
-      ).size,
-    ).toBe(107);
+      new URL(path, "https://oneapp.example").searchParams.getAll("workspace"),
+    ).toEqual([extra.id]);
+    return request(path, { ...init, headers: { ...init.headers, cookie } });
+  });
+  vi.stubGlobal("fetch", fallbackRequest);
+  try {
+    for (const sort of ["recent", "title", "workspace"] as const) {
+      const filters = { ...base, query: "  TASK\tTiEd ", sort };
+      const warmQuery = workspaceQuery(workspaces, replicas, filters, false);
+      expect(warmQuery.fallbacks).toEqual([]);
+      const mixedQuery = workspaceQuery(workspaces, incomplete, filters, false);
+      expect(
+        mixedQuery.fallbacks.map(({ workspaceId }) => workspaceId),
+      ).toEqual([extra.id]);
+      expect(mixedQuery.local.map(({ workspaceId }) => workspaceId)).toEqual([
+        initial.id,
+      ]);
+      fallbackRequest.mockClear();
+      const pages = [];
+      let fallback = await Effect.runPromise(
+        loadSearchFallbacks("owner", mixedQuery.fallbacks, 0),
+      );
+      for (const offset of [0, searchLimit, 2 * searchLimit]) {
+        const remote = await fetchPage(filters, offset);
+        const local = searchWorkspaceIndexes(workspaces, data, filters, offset);
+        expect(remote).toMatchObject({
+          total: 107,
+          nextOffset: offset < 100 ? offset + 50 : null,
+        });
+        expect(remote.results).toEqual(local?.results);
+        expect(remote.groups).toEqual(local?.groups);
+        expect(remote.workspaces).toEqual(workspaces);
+        if (offset === searchLimit)
+          fallback = appendWorkspaceResults(
+            fallback,
+            await Effect.runPromise(
+              loadSearchFallbacks("owner", mixedQuery.fallbacks, offset, {
+                append: true,
+              }),
+            ),
+          );
+        pages.push(...remote.results);
+        for (const page of [
+          mergeWorkspaceResults(warmQuery, null, offset, sort),
+          mergeWorkspaceResults(mixedQuery, fallback, offset, sort),
+        ]) {
+          expect(page.results.map(searchResultKey)).toEqual(
+            pages.map(searchResultKey),
+          );
+          expect(page.groups).toEqual(remote.groups);
+          expect(page.total).toBe(remote.total);
+          expect(page.nextOffset).toBe(remote.nextOffset);
+        }
+      }
+      expect(fallbackRequest).toHaveBeenCalledTimes(2);
+      expect(pages.filter((row) => row.id === duplicate)).toHaveLength(2);
+      expect(new Set(pages.map(searchResultKey)).size).toBe(107);
+    }
+  } finally {
+    vi.unstubAllGlobals();
   }
   expect((await fetchPage({ ...base, workspaceIds: [extra.id] })).total).toBe(
     53,
@@ -313,6 +396,20 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   expect(mixed.results).toEqual(
     searchWorkspaceIndexes(workspaces, data, multiType)?.results,
   );
+  const legacyRelation = {
+    ...base,
+    query: "",
+    type: "projects",
+    relatedTo: duplicate,
+  } as const;
+  for (const workspaceIds of [[], [extra.id]]) {
+    const filters = { ...legacyRelation, workspaceIds };
+    const server = await fetchPage(filters);
+    expect(server.results).toEqual(
+      searchWorkspaceIndexes(workspaces, data, filters)?.results,
+    );
+    expect(server.total).toBe(workspaceIds.length ? 0 : 1);
+  }
   const multiFacet = {
     ...multiType,
     workspaceTags: workspaces.map(({ id }) => ({ workspaceId: id, id: tag })),
@@ -576,6 +673,16 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
   expect(
     await (await call(`${searchApi}?${picker}`, undefined, cookie)).json(),
   ).toMatchObject({ results: [], total: 0, groups: [] });
+  const readOnlyFilter = {
+    ...base,
+    workspaceIds: [denied.id],
+    workspaceRelated: { workspaceId: denied.id, id: duplicate },
+  };
+  expect(await fetchPage(readOnlyFilter)).toMatchObject({
+    results: [{ id: middle, workspaceId: denied.id }],
+    total: 1,
+    groups: [{ workspaceId: denied.id, count: 1 }],
+  });
   expect(
     (await edit(`${memberPath}/tag/${denied.id}/${tag}`, "DELETE", member))
       .status,
@@ -584,6 +691,12 @@ it("paginates globally with scoped identities, filters, readiness, and access ch
     "DELETE FROM workspace_item_readers WHERE workspace_id = ? AND account_id = 'owner'",
     [denied.id],
   );
+  expect(await fetchPage(readOnlyFilter)).toMatchObject({
+    results: [],
+    groups: [],
+    total: 0,
+    nextOffset: null,
+  });
   expect(
     (
       await request(memberPath, {

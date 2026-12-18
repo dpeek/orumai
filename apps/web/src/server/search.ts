@@ -3,6 +3,10 @@ import { Schema } from "effect";
 import type { ItemReference } from "../item-reference-contract.ts";
 import { filesAccountHeader } from "../files-contract.ts";
 import {
+  readyTaskStatus,
+  releasedDependencyStatus,
+} from "../item-relationships.ts";
+import {
   catalogItemsFormat,
   itemsAccessChangedStatus,
   itemsAccessHeader,
@@ -14,13 +18,13 @@ import {
 } from "../item-sync-contract.ts";
 import {
   itemCatalog,
-  itemKinds,
   ItemId,
   type ItemKind,
   ItemSummary,
 } from "../items-contract.ts";
 import {
   type ItemSearchResult,
+  itemSearchRules,
   rankSearchResults,
   requested,
   searchExcludeFilesParam,
@@ -30,9 +34,9 @@ import {
   mailResultsOnly,
   type SearchFilters,
   searchLimit,
-  searchKinds,
+  searchPageTotals,
+  searchPageWindow,
   SearchRequest,
-  searchWords,
   type PrivateRelationSearch,
   type SearchResponse,
   type SearchWorkspace,
@@ -41,6 +45,7 @@ import { WorkspaceId } from "../workspaces-contract.ts";
 import { privateHeaders } from "./api-response.ts";
 import { readableItemReference, validItemId } from "./items-store.ts";
 import { privateMailMatches } from "./private-mail-relations.ts";
+import { titleWordsSql, searchOrderSql } from "./search-sql.ts";
 import { initialSoup } from "./soup-scope.ts";
 import {
   mailIndexCoverage,
@@ -86,10 +91,7 @@ const searchItems = async (
        SELECT i.id, i.title, i.kind, i.updated_at AS timestamp
        FROM items i
        WHERE i.account_id = ?1 AND i.kind IN (SELECT value FROM json_each(?2)) AND ${visible}
-         AND NOT EXISTS (
-           SELECT 1 FROM json_each(?3) word
-           WHERE instr(lower(i.title), lower(word.value)) = 0
-         )
+         AND ${titleWordsSql("i.title", "?3")}
          AND (?5 IS NULL OR EXISTS (
            SELECT 1 FROM item_tags tag
            WHERE tag.account_id = i.account_id AND tag.item_id = i.id
@@ -143,12 +145,13 @@ const searchMail = async (
       );
       return {
         incomplete: coverage === "incomplete",
-        results: rows.map(({ subject, id, timestamp }) => ({
+        results: rows.map(({ subject, id, timestamp, threadId }) => ({
           id,
           timestamp,
           kind: "mail" as const,
           title: subject,
           mailboxId,
+          threadId,
         })),
       };
     }),
@@ -175,28 +178,31 @@ const search = async (
 ): Promise<typeof SearchResponse.Type> => {
   if (!requested(filters)) return { results: [], mailIncomplete: false };
 
-  const { query, type, tagIds, sort, relatedTo } = filters;
-  const words = searchWords(query);
-  const source = relatedTo ?? linkFrom;
-  const relation =
-    source === null ? null : { id: source, linked: relatedTo !== undefined };
-  const mixedItems = type === "all" || type === "items";
-  const allowed = readableItemKinds(format);
-  const kinds = (
-    linkFrom ? itemKinds : searchKinds(type, filters.types)
-  ).filter(
-    (kind) =>
-      allowed.includes(kind) &&
-      (!linkFrom || kind !== "contact") &&
-      (!linkKind || linkKind === kind) &&
-      !(
-        mixedItems &&
-        ((kind === "file" && excludeFiles) || (kind === "task" && excludeTasks))
+  const { sort } = filters;
+  const { kinds, words, legacyTags, relation, relationship } = itemSearchRules(
+    filters,
+    {
+      allowed: readableItemKinds(format).filter(
+        (kind) => !linkFrom || kind !== "contact",
       ),
+      excludeFiles,
+      excludeTasks,
+      linkFrom,
+      linkKind,
+    },
   );
   const [items, mail] = await Promise.all([
     kinds.length
-      ? searchItems(db, account, kinds, words, tagIds, relation, sort, format)
+      ? searchItems(
+          db,
+          account,
+          kinds,
+          words,
+          legacyTags,
+          relation && { id: relation.id, linked: relationship !== "unlinked" },
+          sort,
+          format,
+        )
       : [],
     !relation && words.length && searchIncludesMail(filters)
       ? searchMail(db, account, words, sort === "title" ? sort : "recent")
@@ -226,17 +232,23 @@ const aggregateSearch = async (
   includePrevious = false,
 ): Promise<typeof SearchResponse.Type> => {
   const {
-    workspaceIds = [],
-    workspaceTags = [],
-    workspaceProjects = [],
-    workspaceRelated,
-    relatedTo,
-    tagIds,
+    workspaceIds,
+    requiredWorkspaces,
+    tags,
+    legacyTags,
+    projects,
+    relation,
+    relationship,
     ready,
-    sort,
-    type,
-    query,
-  } = filters;
+    kinds,
+    coverageKinds,
+    words,
+  } = itemSearchRules(filters, {
+    ...options,
+    allowed: readableItemKinds(options.format),
+    privateRelation: !!privateReference,
+  });
+  const { sort } = filters;
   const scope = readableWorkspaceIndexes(actor);
   const withScope = `WITH readable AS (${scope.sql})`;
   const metadata = db
@@ -245,51 +257,15 @@ const aggregateSearch = async (
     )
     .bind(...scope.bindings);
   const selected = workspaceIds.length ? JSON.stringify(workspaceIds) : null;
-  const references = [...workspaceTags, ...workspaceProjects];
-  const words = searchWords(query);
   const latestMail = newestMatchingMailSubject(
     words.length ? "a.words" : undefined,
   );
-  const allowed = readableItemKinds(options.format);
   const visible = readableItemReference(options.format, true);
   const searchMailAllowed =
     !privateReference &&
     !workspaceIds.length &&
     !options.linkFrom &&
     searchIncludesMail(filters);
-  const enabledKinds = privateReference
-    ? itemKinds.filter((kind) =>
-        filters.types
-          ? filters.types.includes(itemCatalog[kind].search)
-          : type === "all" ||
-            type === "items" ||
-            type === itemCatalog[kind].search,
-      )
-    : options.linkFrom
-      ? itemKinds
-      : searchKinds(type, filters.types);
-  const kinds =
-    requested(filters) || privateReference
-      ? enabledKinds.filter(
-          (kind) =>
-            allowed.includes(kind) &&
-            (!options.linkKind || options.linkKind === kind) &&
-            !(
-              (type === "all" || type === "items") &&
-              ((kind === "file" && options.excludeFiles) ||
-                (kind === "task" && options.excludeTasks))
-            ) &&
-            (!(ready || workspaceProjects.length) || kind === "task"),
-        )
-      : [];
-  const relation =
-    workspaceRelated ??
-    (relatedTo || options.linkFrom
-      ? {
-          id: (relatedTo ?? options.linkFrom)!,
-          workspaceId: workspaceIds[0] ?? null,
-        }
-      : null);
   const privateMatches =
     privateReference &&
     access &&
@@ -312,10 +288,14 @@ const aggregateSearch = async (
         AND (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
         AND (a.linked OR w.writable)
     )`;
+  const authorizedFilters = `NOT EXISTS (
+    SELECT 1 FROM json_each(a.referencesJson)
+    WHERE value NOT IN (SELECT id FROM readable)
+  )`;
   // Task results use the same direct relationships in Tasks and mixed Search.
   // The link picker still checks only explicitly linked items.
   const taskRelationships =
-    workspaceRelated && kinds.includes("task")
+    relationship === "tasks" && kinds.includes("task")
       ? `UNION ALL
             SELECT 1 FROM workspace_item_edges e
             WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'task'
@@ -337,24 +317,22 @@ const aggregateSearch = async (
         privateReference?.source === "workspace"
           ? `
       SELECT m.id, m.subject AS title, 'mail' AS kind,
-        m.timestamp, NULL AS workspaceId, NULL AS workspaceName, p.mailboxId
+        m.timestamp, NULL AS workspaceId, 'Mail' AS workspaceName, p.mailboxId, m.thread_id AS threadId
       FROM private_related p
       JOIN mail_index_messages m ON m.mailbox_id = p.mailboxId AND m.thread_id = p.threadId
       CROSS JOIN args a
       WHERE (a.selected IS NULL OR p.workspaceId IN (SELECT value FROM json_each(a.selected)))
+        AND ${authorizedFilters}
         AND m.deleted = 0 AND ${latestMail}
         AND ${searchIncludesMail({ ...filters, type: "mail" }) ? "1" : "0"}
       `
           : `
       SELECT i.id, i.title, i.kind, i.updated_at AS timestamp,
-        w.id AS workspaceId, w.name AS workspaceName
+        w.id AS workspaceId, w.name AS workspaceName, NULL AS mailboxId, NULL AS threadId
       FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
       CROSS JOIN args a
       WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(a.referencesJson)
-          WHERE value NOT IN (SELECT id FROM readable)
-        )
+        AND ${authorizedFilters}
         AND i.kind IN (SELECT value FROM json_each(a.kinds))
         AND ${
           privateReference
@@ -363,10 +341,7 @@ const aggregateSearch = async (
         )`
             : visible
         }
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(a.words) word
-          WHERE instr(lower(i.title), lower(word.value)) = 0
-        )
+        AND ${titleWordsSql("i.title", "a.words")}
         AND ((a.tags IS NULL AND a.legacyTags IS NULL) OR EXISTS (
           SELECT 1 FROM workspace_item_tags tag
           JOIN workspace_tags t ON t.workspace_id = tag.workspace_id AND t.id = tag.tag_id
@@ -387,7 +362,7 @@ const aggregateSearch = async (
                 AND json_extract(ref.value, '$.id') = p.id
             ))
             AND (NOT a.ready OR (
-              t.status = 'not-started' AND NOT EXISTS (
+              t.status = '${readyTaskStatus}' AND NOT EXISTS (
                 WITH RECURSIVE prerequisites(id) AS (
                   SELECT e.target_id FROM workspace_item_edges e
                   WHERE e.workspace_id = w.id AND e.source_id = i.id AND e.kind = 'dependency'
@@ -397,7 +372,7 @@ const aggregateSearch = async (
                 )
                 SELECT 1 FROM prerequisites p LEFT JOIN workspace_tasks required
                   ON required.workspace_id = w.id AND required.item_id = p.id
-                WHERE required.status IS NOT 'completed'
+                WHERE required.status IS NOT '${releasedDependencyStatus}'
               )
             ))
         ))
@@ -416,50 +391,34 @@ const aggregateSearch = async (
     )`;
   const json = (values: readonly unknown[]) =>
     values.length ? JSON.stringify(values) : null;
-  const needed = [...workspaceIds, ...references.map((ref) => ref.workspaceId)];
   const bindings = [
     ...scope.bindings,
     ...(privateMatches ? privateMatches.bindings : []),
     selected,
     json(kinds),
     JSON.stringify(words),
-    json(workspaceTags),
-    json(tagIds),
-    json(workspaceProjects),
+    json(tags),
+    json(legacyTags),
+    json(projects),
     relation?.workspaceId ?? null,
     relation?.id ?? null,
-    relatedTo || workspaceRelated ? 1 : 0,
+    relationship !== "unlinked" ? 1 : 0,
     ready ? 1 : 0,
-    json(needed),
+    json(requiredWorkspaces),
   ];
   // Page the combined sources in D1 so later pages never fetch the preceding
   // conversations from each mailbox into the Worker. The first scope binding
   // is the signed-in account ID.
   const pageRows = searchMailAllowed
-    ? `${kinds.length ? "SELECT *, NULL AS mailboxId FROM matched UNION ALL" : ""}
+    ? `${kinds.length ? "SELECT * FROM matched UNION ALL" : ""}
        SELECT m.id, m.subject AS title, 'mail' AS kind, m.timestamp,
-         NULL AS workspaceId, 'Mail' AS workspaceName, m.mailbox_id AS mailboxId
+         NULL AS workspaceId, 'Mail' AS workspaceName, m.mailbox_id AS mailboxId, m.thread_id AS threadId
        FROM mail_index_messages m CROSS JOIN args a
        WHERE m.mailbox_id IN (SELECT b.id FROM mailboxes b WHERE ${mailboxAccess("b.id", "?1")})
          AND m.deleted = 0 AND ${latestMail}`
     : "SELECT * FROM matched";
-  const tiebreaker =
-    searchMailAllowed || privateReference?.source === "workspace"
-      ? ", mailboxId"
-      : "";
-  const recent = `timestamp DESC, kind, id DESC, workspaceId${tiebreaker}`;
-  const order =
-    sort === "title"
-      ? `title COLLATE NOCASE, id, kind, workspaceId${tiebreaker}`
-      : sort === "workspace"
-        ? `workspaceName COLLATE NOCASE, workspaceId, ${recent}`
-        : recent;
-  const pageSize = includePrevious ? offset + searchLimit : searchLimit;
-  const coverageKinds = [...kinds];
-  if ((tagIds.length || workspaceTags.length) && !coverageKinds.includes("tag"))
-    coverageKinds.push("tag");
-  if (workspaceProjects.length && !coverageKinds.includes("project"))
-    coverageKinds.push("project");
+  const order = searchOrderSql(sort);
+  const window = searchPageWindow(offset, includePrevious);
   const sourceGaps = coverageKinds.flatMap((kind) => {
     const source = workspaceProjections[kind];
     if (!source) return [];
@@ -480,7 +439,7 @@ const aggregateSearch = async (
     metadata,
     db
       .prepare(`${matching} ${pageRows} ORDER BY ${order} LIMIT ? OFFSET ?`)
-      .bind(...bindings, pageSize, includePrevious ? 0 : offset),
+      .bind(...bindings, window.size, window.start),
     db
       .prepare(
         `${matching} SELECT workspaceId, count(*) AS count FROM matched GROUP BY workspaceId`,
@@ -494,9 +453,15 @@ const aggregateSearch = async (
        SELECT 1 FROM readable w CROSS JOIN args a
        WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
        AND (a.relatedId IS NULL OR w.id IN (SELECT id FROM relation_sources))
-       AND NOT EXISTS (
-         SELECT 1 FROM json_each(a.referencesJson) WHERE value NOT IN (SELECT id FROM readable)
+       AND ${authorizedFilters}
+       AND (
+         (a.tags IS NULL AND a.legacyTags IS NULL) OR
+         (w.initial AND a.legacyTags IS NOT NULL) OR
+         EXISTS (SELECT 1 FROM json_each(a.tags) ref WHERE json_extract(ref.value, '$.workspaceId') = w.id)
        )
+       AND (a.projects IS NULL OR EXISTS (
+         SELECT 1 FROM json_each(a.projects) ref WHERE json_extract(ref.value, '$.workspaceId') = w.id
+       ))
        AND (
          (w.initial AND EXISTS (
            SELECT 1 FROM main.items s WHERE s.account_id = ?1
@@ -531,7 +496,12 @@ const aggregateSearch = async (
     )
   )
     throw new SearchAccessChanged();
-  if (!relation && needed.some((id) => !authorized.has(id)))
+  // Keep inaccessible relationship targets indistinguishable from missing ones.
+  if (
+    !relation &&
+    !privateReference &&
+    requiredWorkspaces.some((id) => !authorized.has(id))
+  )
     return {
       results: [],
       mailIncomplete: false,
@@ -545,13 +515,19 @@ const aggregateSearch = async (
     count: number;
   }[];
   if (mailCount) groups.push({ workspaceId: null, count: mailCount });
-  const total = groups.reduce((sum, group) => sum + group.count, 0);
   const items = (
     page!.results as unknown as (typeof SearchResponse.Type)["results"]
   ).map((row) => {
     const { id, title, timestamp } = row;
     return row.kind === "mail"
-      ? { id, title, kind: row.kind, timestamp, mailboxId: row.mailboxId }
+      ? {
+          id,
+          title,
+          kind: row.kind,
+          timestamp,
+          mailboxId: row.mailboxId,
+          threadId: row.threadId,
+        }
       : {
           id,
           title,
@@ -566,9 +542,7 @@ const aggregateSearch = async (
     workspaces,
     mailIncomplete: mailboxes.some(({ ready }) => !ready),
     indexIncomplete: coverage!.results.length > 0,
-    total,
-    nextOffset: offset + searchLimit < total ? offset + searchLimit : null,
-    groups,
+    ...searchPageTotals(groups, offset),
   };
 };
 

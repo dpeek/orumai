@@ -71,6 +71,8 @@ import {
   SearchRequest,
   searchLimit,
   searchQueryLimit,
+  searchResultKey,
+  searchResultWorkspace,
   SearchResponse,
   SearchType,
   SearchWorkspace,
@@ -84,7 +86,6 @@ import {
   loadSearchFallbacks,
   mergeWorkspaceResults,
   SearchFallback,
-  searchResultKey,
   SearchSessionExpired,
   workspaceQuery,
 } from "./workspace-search-sources.ts";
@@ -2056,7 +2057,7 @@ const resultCollection = <ParentMessage>(
     groupBy:
       aggregate && view.groupByWorkspace
         ? (row: SearchResult) => {
-            const id = row.kind === "mail" ? null : (row.workspaceId ?? null);
+            const id = searchResultWorkspace(row);
             const count = groupCounts.get(id);
             return {
               key: id ?? "mail",

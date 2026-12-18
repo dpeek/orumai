@@ -18,6 +18,7 @@ import {
   type ItemSource,
 } from "./item-sync-contract.ts";
 import {
+  matchesItemTags,
   matchesRelation,
   relationMembers,
   taskRelationMembers,
@@ -27,27 +28,26 @@ import {
   type ItemKind,
   type ItemSummary,
 } from "./items-contract.ts";
-import { compareBinary } from "./replica-records.ts";
 import {
-  requested,
   decodeWorkspaceSearchPage,
-  compareTitles,
   compareSearchResults,
+  itemSearchRules,
+  matchesTitleWords,
+  pageSearchResults,
+  scopedItemIds,
   type ItemSearchResult,
   searchApi,
   type SearchFilters,
   searchIncludesMail,
   searchLinkKindParam,
   searchLimit,
-  searchKinds,
   type SearchRequest,
   SearchResponse,
   searchWords,
-  sqliteLower,
   type SearchWorkspace,
   workspaceSearchParams,
 } from "./search-contract.ts";
-import { blockedTaskIds } from "./tasks-filters.ts";
+import { blockedTaskIds, isReadyTask } from "./item-relationships.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 
 export type ItemQuery = {
@@ -80,7 +80,7 @@ export const queryItemIndex = (
     ready,
   }: ItemQuery = {},
 ): ItemSearchResult[] => {
-  const words = searchWords(query).map(sqliteLower);
+  const words = searchWords(query);
   const tags = new Set(tagIds);
   const excluded = new Set(excludeIds);
   const related = includeTaskRelationships
@@ -95,41 +95,31 @@ export const queryItemIndex = (
       )
     : null;
   const projects = new Set(projectIds);
-  const matches = index.items.filter((item) => {
-    if ((kind && item.kind !== kind) || (kinds && !kinds.includes(item.kind)))
-      return false;
-    if (excluded.has(item.id) || !matchesRelation(item.id, relatedTo, related))
-      return false;
-    if (tags.size && !item.tagIds.some((id) => tags.has(id))) return false;
-    if (
-      projects.size &&
-      (!item.task?.projectId || !projects.has(item.task.projectId))
-    )
-      return false;
-    if (
-      blocked &&
-      (item.task?.status !== "not-started" || blocked.has(item.id))
-    )
-      return false;
-    if (!words.length) return true;
-    const title = sqliteLower(item.title);
-    return words.every((word) => title.includes(word));
-  });
-  // Search breaks timestamp ties by kind (files first), then descending ID.
-  matches.sort(
-    sort === "title"
-      ? compareTitles
-      : (a, b) =>
-          b.updatedAt - a.updatedAt ||
-          compareBinary(a.kind, b.kind) ||
-          compareBinary(b.id, a.id),
-  );
-  return matches.slice(0, limit).map(({ kind, id, title, updatedAt }) => ({
-    kind,
-    id,
-    title,
-    timestamp: updatedAt,
-  }));
+  const matches = index.items
+    .filter((item) => {
+      if ((kind && item.kind !== kind) || (kinds && !kinds.includes(item.kind)))
+        return false;
+      if (
+        excluded.has(item.id) ||
+        !matchesRelation(item.id, relatedTo, related)
+      )
+        return false;
+      if (!matchesItemTags(item.tagIds, tags)) return false;
+      if (
+        projects.size &&
+        (!item.task?.projectId || !projects.has(item.task.projectId))
+      )
+        return false;
+      if (blocked && !isReadyTask(item.task, item.id, blocked)) return false;
+      return matchesTitleWords(item.title, words);
+    })
+    .map(({ kind, id, title, updatedAt }) => ({
+      kind,
+      id,
+      title,
+      timestamp: updatedAt,
+    }));
+  return matches.sort(compareSearchResults(sort)).slice(0, limit);
 };
 
 export const relatedItems = (index: ItemIndex, id: string): ItemSummary[] =>
@@ -138,8 +128,8 @@ export const relatedItems = (index: ItemIndex, id: string): ItemSummary[] =>
   );
 
 export const searchItemIndex = (index: ItemIndex, filters: SearchFilters) => {
-  const kinds = searchKinds(filters.type, filters.types);
-  if (!kinds.length || !requested(filters)) return [];
+  const { kinds } = itemSearchRules(filters);
+  if (!kinds.length) return [];
   return queryItemIndex(index, {
     ...filters,
     sort: filters.sort === "workspace" ? "recent" : filters.sort,
@@ -156,25 +146,9 @@ export const searchWorkspaceIndexes = (
   filters: SearchFilters,
   offset = 0,
 ): typeof SearchResponse.Type | null => {
-  const {
-    workspaceIds,
-    workspaceTags = [],
-    workspaceProjects = [],
-    workspaceRelated,
-    sort,
-  } = filters;
+  const rules = itemSearchRules(filters);
   const allowed = new Set(workspaces.map(({ id }) => id));
-  const referenced = [
-    ...workspaceTags,
-    ...workspaceProjects,
-    ...(workspaceRelated ? [workspaceRelated] : []),
-  ];
-  if (
-    [
-      ...(workspaceIds ?? []),
-      ...referenced.map(({ workspaceId }) => workspaceId),
-    ].some((id) => !allowed.has(id))
-  )
+  if (rules.requiredWorkspaces.some((id) => !allowed.has(id)))
     return {
       workspaces,
       results: [],
@@ -190,6 +164,7 @@ export const searchWorkspaceIndexes = (
       workspace,
       sources.get(workspace.id),
       filters,
+      rules,
     );
     if (!matches) return null;
     if (matches.length)
@@ -198,14 +173,8 @@ export const searchWorkspaceIndexes = (
   }
   return {
     workspaces,
-    groups: groups.sort((a, b) => compareBinary(a.workspaceId, b.workspaceId)),
     mailIncomplete: false,
-    total: rows.length,
-    results: rows
-      .sort(compareSearchResults(sort))
-      .slice(offset, offset + searchLimit),
-    nextOffset:
-      offset + searchLimit < rows.length ? offset + searchLimit : null,
+    ...pageSearchResults(rows, groups, filters.sort, offset),
   };
 };
 
@@ -219,43 +188,35 @@ export const searchWorkspaceIndex = (
   workspace: SearchWorkspace,
   index: ItemIndex | undefined,
   filters: SearchRequest,
+  rules = itemSearchRules(filters),
 ): ItemSearchResult[] | null => {
-  const { workspaceIds, workspaceRelated, relatedTo, ready, tagIds } = filters;
-  const workspaceTags = filters.workspaceTags ?? [];
-  const workspaceProjects = filters.workspaceProjects ?? [];
-  const kinds = requested(filters)
-    ? searchKinds(filters.type, filters.types).filter(
-        (kind) => !(ready || workspaceProjects.length) || kind === "task",
-      )
-    : [];
+  const { workspaceIds, relation, ready, legacyTags, kinds, coverageKinds } =
+    rules;
   if (
     !kinds.length ||
-    (workspaceIds?.length && !workspaceIds.includes(workspace.id)) ||
-    (workspaceRelated
-      ? workspaceRelated.workspaceId !== workspace.id
-      : relatedTo && !workspace.initial)
+    (workspaceIds.length && !workspaceIds.includes(workspace.id)) ||
+    (relation &&
+      (relation.workspaceId === null
+        ? !workspace.initial
+        : relation.workspaceId !== workspace.id))
   )
     return [];
   const tags = [
-    ...(workspace.initial ? tagIds : []),
-    ...workspaceTags
-      .filter((ref) => ref.workspaceId === workspace.id)
-      .map(({ id }) => id),
+    ...(workspace.initial ? legacyTags : []),
+    ...scopedItemIds(rules.tags, workspace.id),
   ];
-  const projects = workspaceProjects
-    .filter((ref) => ref.workspaceId === workspace.id)
-    .map(({ id }) => id);
+  const projects = scopedItemIds(rules.projects, workspace.id);
   if (
-    ((tagIds.length || workspaceTags.length) && !tags.length) ||
-    (workspaceProjects.length && !projects.length)
+    ((legacyTags.length || rules.tags.length) && !tags.length) ||
+    (rules.projects.length && !projects.length)
   )
     return [];
   if (
     !index ||
-    kinds.some((kind) => hasCoverageGap(index, kind)) ||
-    (tags.length && hasCoverageGap(index, "tag")) ||
-    (projects.length && hasCoverageGap(index, "project")) ||
-    (ready && !index.edges && !index.source)
+    coverageKinds.some((kind) => hasCoverageGap(index, kind)) ||
+    ((ready || (rules.relationship === "tasks" && kinds.includes("task"))) &&
+      !index.edges &&
+      !index.source)
   )
     return null;
   return queryItemIndex(index, {
@@ -263,8 +224,9 @@ export const searchWorkspaceIndex = (
     tagIds: tags,
     projectIds: projects,
     ready,
-    relatedTo: workspaceRelated?.id ?? relatedTo,
-    includeTaskRelationships: !!workspaceRelated && kinds.includes("task"),
+    relatedTo: relation?.id,
+    includeTaskRelationships:
+      rules.relationship === "tasks" && kinds.includes("task"),
     kinds,
   }).map((row) => ({
     ...row,
@@ -394,6 +356,7 @@ export const queryItems = async ({
   signal: AbortSignal;
 }): Promise<readonly ItemSearchResult[]> => {
   signal.throwIfAborted();
+  if (access?.writable === false) return [];
   const contacts = !access
     ? (index?.items.filter((item) => item.kind === "contact") ?? [])
     : [];
@@ -403,10 +366,20 @@ export const queryItems = async ({
   )
     return [];
   const excluded = [sourceId, ...excludeIds, ...contacts.map(({ id }) => id)];
-  if (index)
+  const filters = {
+    query,
+    type: "items",
+    tagIds: [],
+    ...(workspace ? { workspaceIds: [workspace.id] } : {}),
+  } as const;
+  const { kinds } = itemSearchRules(filters, {
+    linkFrom: sourceId,
+    linkKind: kind,
+  });
+  if (index && !kinds.some((kind) => hasCoverageGap(index, kind)))
     return queryItemIndex(index, {
       query,
-      kind: kind ?? undefined,
+      kinds,
       excludeIds: excluded,
       limit: searchLimit,
     }).map((row) =>
@@ -414,12 +387,7 @@ export const queryItems = async ({
         ? { ...row, workspaceId: workspace.id, workspaceName: workspace.name }
         : row,
     );
-  const params = workspaceSearchParams({
-    query,
-    type: "items",
-    tagIds: [],
-    ...(workspace ? { workspaceIds: [workspace.id] } : {}),
-  });
+  const params = workspaceSearchParams(filters);
   params.set("linkFrom", sourceId);
   if (kind) params.set(searchLinkKindParam, kind);
   const response = await fetch(`${searchApi}?${params}`, {

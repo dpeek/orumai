@@ -28,6 +28,7 @@ import {
   type MailConversationFields,
 } from "./mail-conversation-items.ts";
 import { mailboxAccess } from "./mailbox.ts";
+import { titleWordsSql } from "./search-sql.ts";
 import { itemReadSources, type WorkspaceActor } from "./workspace-access.ts";
 
 const privateScope = (
@@ -345,9 +346,7 @@ const privateMailTargetRows = (
              AND r.second_id = max(p.mail_id, p.workspace_item_id)
          )
      )
-     SELECT * FROM choices WHERE NOT EXISTS (
-       SELECT 1 FROM json_each(?) WHERE instr(lower(${fromMail ? "title" : "subject"}), lower(value)) = 0
-     )
+     SELECT * FROM choices WHERE ${titleWordsSql(fromMail ? "title" : "subject", "?")}
      ORDER BY ${fromMail ? "updated_at DESC, itemId" : "mail_updated_at DESC, conversationItemId"}
      LIMIT ${searchLimit}`,
     )

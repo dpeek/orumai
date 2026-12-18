@@ -200,6 +200,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
       kind: "mail",
       mailboxId: "personal",
       id: messageId(3),
+      threadId: "thread",
       title: "Unrelated subject",
       timestamp: 80,
     },
@@ -207,6 +208,7 @@ it("searches scoped titles and the newest matching message per owned conversatio
       kind: "mail",
       mailboxId: "work",
       id: messageId(2),
+      threadId: "thread",
       title: "Fwd: Atlas Project",
       timestamp: 30,
     },
@@ -600,6 +602,7 @@ it("pages an empty search across readable mailboxes in a stable conversation ord
       expected.push({
         kind: "mail",
         id,
+        threadId: id,
         mailboxId,
         title: "Planning",
         timestamp: i,

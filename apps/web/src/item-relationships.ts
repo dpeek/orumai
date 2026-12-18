@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { ItemEdge } from "./item-relations-contract.ts";
+import type { Task } from "./tasks-contract.ts";
 
 export const relationships = {
   related: { forward: "Related to", reverse: "Related to" },
@@ -97,4 +98,32 @@ export const dependencyNeighbors = (
   const result = dependencyClosure(edges, new Set([id]), side, transitive);
   result.delete(id);
   return result;
+};
+
+export const readyTaskStatus = "not-started";
+export const releasedDependencyStatus = "completed";
+
+export const isReadyTask = (
+  task: Pick<Task, "status"> | undefined,
+  id: string,
+  blocked: ReadonlySet<string>,
+) => task?.status === readyTaskStatus && !blocked.has(id);
+
+export const blockedTaskIds = (
+  tasks: readonly Pick<Task, "id" | "status">[],
+  edges: readonly ItemEdge[],
+): ReadonlySet<string> => {
+  // Missing prerequisites block just like unfinished ones, including
+  // prerequisites reached through a completed intermediate task.
+  const completed = new Set(
+    tasks
+      .filter((task) => task.status === releasedDependencyStatus)
+      .map((task) => task.id),
+  );
+  const unresolved = new Set(
+    edges
+      .filter((edge) => !completed.has(edge.targetId))
+      .map((edge) => edge.targetId),
+  );
+  return dependencyClosure(edges, unresolved, "blocks");
 };

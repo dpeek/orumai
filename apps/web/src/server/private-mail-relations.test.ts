@@ -17,6 +17,7 @@ import {
 import {
   searchApi,
   searchLimit,
+  searchResultKey,
   decodeWorkspaceSearchPage,
 } from "../search-contract.ts";
 import { taskViewDefinition } from "../saved-views-contract.ts";
@@ -757,7 +758,7 @@ it("filters and counts private pairs before paging and fails closed when access 
   await indexMail(f.box, mail);
   const conversation = await f.ref(mail.id);
   const source = f.task(itemId("low", 1));
-  const total = searchLimit + 4;
+  const total = 2 * searchLimit + 4;
   for (let n = 0; n < total; n++) {
     const task = f.task(itemId("high", n + 1));
     expect(await f.write(conversation, task)).toBe(true);
@@ -767,16 +768,22 @@ it("filters and counts private pairs before paging and fails closed when access 
   }
   for (const reference of [conversation, source]) {
     const first = await f.search(reference);
-    const last = await f.search(reference, { offset: searchLimit });
+    const middle = await f.search(reference, { offset: searchLimit });
+    const last = await f.search(reference, { offset: 2 * searchLimit });
     const full = await f.search(reference, {
-      offset: searchLimit,
+      offset: 2 * searchLimit,
       includePrevious: true,
     });
     expect(first).toMatchObject({ total, nextOffset: searchLimit });
+    expect(middle).toMatchObject({ total, nextOffset: 2 * searchLimit });
     expect(last).toMatchObject({ total, nextOffset: null });
     expect(first.results).toHaveLength(searchLimit);
     expect(last.results).toHaveLength(4);
-    expect(full.results).toEqual([...first.results, ...last.results]);
+    expect(full.results).toEqual([
+      ...first.results,
+      ...middle.results,
+      ...last.results,
+    ]);
     expect(new Set(full.results.map(({ id }) => id)).size).toBe(total);
     expect((await f.search(reference, { query: "unmatched" })).total).toBe(0);
   }
@@ -980,21 +987,25 @@ it("opens the newest matching message in mixed and private Search with a stable 
   expect(second).toMatchObject({ total: searchLimit + 2, nextOffset: null });
   const results = [...first.results, ...second.results];
   expect(new Set(results.map(({ id }) => id)).size).toBe(searchLimit + 2);
-  expect(results.filter(({ kind }) => kind === "mail")).toEqual([
+  const mixedMail = results.filter(({ kind }) => kind === "mail");
+  expect(mixedMail).toMatchObject([
     {
       kind: "mail",
       mailboxId: conversation.mailboxId,
       id: match.id,
       title: match.subject,
       timestamp: match.timestamp,
+      threadId: expect.any(String),
     },
   ]);
   expect((await f.search(linked, { query: "Task" })).results).toEqual(
-    results.filter(({ kind }) => kind === "mail"),
+    mixedMail,
   );
-  expect(
-    (await f.search(linked, { query: "Unrelated" })).results,
-  ).toMatchObject([{ kind: "mail", id: latest.id }]);
+  const latestMail = (await f.search(linked, { query: "Unrelated" })).results;
+  expect(latestMail).toMatchObject([{ kind: "mail", id: latest.id }]);
+  expect(latestMail.map(searchResultKey)).toEqual(
+    mixedMail.map(searchResultKey),
+  );
   const openSelected = () =>
     f.privateRequest(privateMailRelationsApi, {
       origin: {

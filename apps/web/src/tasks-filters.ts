@@ -1,15 +1,23 @@
 import { Schema } from "effect";
-import { matchesRelation, type RelationMembers } from "./item-membership.ts";
+import {
+  inTaskProject,
+  matchesItemTags,
+  matchesRelation,
+  type RelationMembers,
+} from "./item-membership.ts";
 import type { ItemEdge } from "./item-relations-contract.ts";
 import {
+  blockedTaskIds,
   dependencyClosure,
   dependencyNeighbors,
+  isReadyTask,
+  releasedDependencyStatus,
   TaskRelation,
   taskRelations,
 } from "./item-relationships.ts";
 import { ItemId } from "./items-contract.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
-import { WorkspaceItemRef } from "./search-contract.ts";
+import { scopedItemIds, WorkspaceItemRef } from "./search-contract.ts";
 import {
   activeTaskStatuses,
   TaskPriority,
@@ -63,10 +71,7 @@ export const filtersForWorkspace = (
   const { workspaceTags = [], relatedWorkspaceId, ...local } = filters;
   if (local.relatedTo && relatedWorkspaceId !== workspaceId) return null;
   if (local.tagIds.length || workspaceTags.length) {
-    if (workspaceId)
-      local.tagIds = workspaceTags
-        .filter((tag) => tag.workspaceId === workspaceId)
-        .map((tag) => tag.id);
+    if (workspaceId) local.tagIds = scopedItemIds(workspaceTags, workspaceId);
     if (!local.tagIds.length) return null;
   }
   // "Me" is stored as the workspace owner's role. A reader cannot
@@ -107,23 +112,6 @@ export const taskFilterCount = ({
 const active = (task: Task) =>
   activeTaskStatuses.some((status) => status === task.status);
 
-export const blockedTaskIds = (
-  tasks: readonly Pick<Task, "id" | "status">[],
-  edges: readonly ItemEdge[],
-): ReadonlySet<string> => {
-  // Only completed work releases a dependency. A task missing while the
-  // two replicas converge must never make a dependent task look ready.
-  const completed = new Set(
-    tasks.filter((task) => task.status === "completed").map((task) => task.id),
-  );
-  const unresolved = new Set(
-    edges
-      .filter((edge) => !completed.has(edge.targetId))
-      .map((edge) => edge.targetId),
-  );
-  return dependencyClosure(edges, unresolved, "blocks");
-};
-
 const stateIds = (
   state: typeof DependencyState.Type,
   tasks: readonly Task[],
@@ -137,7 +125,10 @@ const stateIds = (
     );
     return new Set(
       tasks
-        .filter((task) => task.status !== "completed" && needed.has(task.id))
+        .filter(
+          (task) =>
+            task.status !== releasedDependencyStatus && needed.has(task.id),
+        )
         .map((task) => task.id),
     );
   }
@@ -146,7 +137,7 @@ const stateIds = (
     tasks
       .filter((task) =>
         state === "ready"
-          ? task.status === "not-started" && !blocked.has(task.id)
+          ? isReadyTask(task, task.id, blocked)
           : active(task) && blocked.has(task.id),
       )
       .map((task) => task.id),
@@ -162,7 +153,9 @@ const relationIds = (
   const query = taskRelations[relation];
   if (query.target === "project")
     return new Set(
-      tasks.filter((task) => task.projectId === target).map((task) => task.id),
+      tasks
+        .filter((task) => inTaskProject(task, target))
+        .map((task) => task.id),
     );
   if (!tasks.some((task) => task.id === target)) return new Set<string>();
   return dependencyNeighbors(edges, target, query.fromTarget, query.transitive);
@@ -184,8 +177,9 @@ export const taskPredicate = (
     dependencyState && edges
       ? stateIds(dependencyState, tasks, edges)
       : undefined;
+  const tags = new Set(filters.tagIds);
   return (task: Task) =>
-    matchesTaskFilters(task, filters, members, related, state);
+    matchesTaskFilters(task, filters, members, related, state, tags);
 };
 
 export const matchesTaskFilters = (
@@ -194,6 +188,7 @@ export const matchesTaskFilters = (
   members?: RelationMembers | null,
   related?: ReadonlySet<string>,
   state?: ReadonlySet<string>,
+  tags = new Set(filters.tagIds),
 ) =>
   (filters.relationType
     ? related?.has(task.id) === true
@@ -202,5 +197,4 @@ export const matchesTaskFilters = (
   (!filters.statuses.length || filters.statuses.includes(task.status)) &&
   (!filters.priorities.length || filters.priorities.includes(task.priority)) &&
   (!filters.assignees.length || filters.assignees.includes(task.assignee)) &&
-  (!filters.tagIds.length ||
-    task.tagIds.some((id) => filters.tagIds.includes(id)));
+  matchesItemTags(task.tagIds, tags);

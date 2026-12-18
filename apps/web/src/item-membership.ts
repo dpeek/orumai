@@ -1,6 +1,17 @@
 import { Schema } from "effect";
 import { ItemId } from "./items-contract.ts";
 import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
+import { dependencyNeighbors } from "./item-relationships.ts";
+
+export const matchesItemTags = (
+  itemTags: readonly string[],
+  selected: ReadonlySet<string>,
+) => !selected.size || itemTags.some((id) => selected.has(id));
+
+export const inTaskProject = (
+  task: { projectId?: string | null } | undefined,
+  project: string,
+) => task?.projectId === project;
 
 // Detail editors and row actions need the full set of neighbors, including
 // rows past Search's result limit. Only the source ID belongs in a saved view.
@@ -17,16 +28,16 @@ const addTaskRelationships = (
   ids: Record<string, true>,
 ) => {
   if (source.kind === "task") {
-    for (const { sourceId, targetId } of index.edges ?? []) {
-      if (sourceId === source.id) ids[targetId] = true;
-      if (targetId === source.id) ids[sourceId] = true;
-    }
+    const edges = index.edges ?? [];
+    for (const side of ["dependsOn", "blocks"] as const)
+      for (const id of dependencyNeighbors(edges, source.id, side))
+        ids[id] = true;
   } else if (source.kind === "project" || source.kind === "tag") {
     for (const item of index.items) {
       if (item.kind !== "task") continue;
       const assigned =
         source.kind === "project"
-          ? item.task?.projectId === source.id
+          ? inTaskProject(item.task, source.id)
           : item.tagIds.includes(source.id);
       if (assigned) ids[item.id] = true;
     }

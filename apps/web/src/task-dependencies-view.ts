@@ -28,7 +28,7 @@ import {
   triggerId,
 } from "./task-dependencies.ts";
 import { statusOptions } from "./task-properties-view.ts";
-import { blockedTaskIds } from "./tasks-filters.ts";
+import { blockedTaskIds } from "./item-relationships.ts";
 import { type Task, taskPath } from "./tasks-contract.ts";
 
 export type Inputs = {

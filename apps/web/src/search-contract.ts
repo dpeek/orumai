@@ -120,6 +120,7 @@ export const mailResultsOnly = ({ type, types }: SearchFilters) =>
 export const searchKinds = (
   type: SearchRequest["type"],
   selection?: SearchFilters["types"],
+  includeHidden = false,
 ): ItemKind[] => {
   if (type === "tag-choices") return ["tag"];
   // Tags and saved views are valid filter targets even when omitted from results.
@@ -127,7 +128,7 @@ export const searchKinds = (
   return itemKinds.filter((kind) => {
     const { search, searchChoice } = itemCatalog[kind];
     return (
-      searchChoice &&
+      (searchChoice || includeHidden) &&
       (selection
         ? selection.includes(search)
         : type === "all" || type === "items" || search === type)
@@ -185,6 +186,82 @@ export const requested = ({
     ),
   );
 
+export const itemSearchRules = (
+  filters: SearchRequest,
+  {
+    allowed = itemKinds,
+    excludeFiles = false,
+    excludeTasks = false,
+    linkFrom = null,
+    linkKind = null,
+    privateRelation = false,
+  }: {
+    allowed?: readonly ItemKind[];
+    excludeFiles?: boolean;
+    excludeTasks?: boolean;
+    linkFrom?: string | null;
+    linkKind?: ItemKind | null;
+    privateRelation?: boolean;
+  } = {},
+) => {
+  const { type, types, relatedTo, workspaceRelated, ready } = filters;
+  const workspaceIds = filters.workspaceIds ?? [];
+  const tags = filters.workspaceTags ?? [];
+  const projects = filters.workspaceProjects ?? [];
+  const legacyTags = filters.tagIds;
+  const relation =
+    workspaceRelated ??
+    (relatedTo
+      ? { id: relatedTo, workspaceId: null }
+      : linkFrom
+        ? { id: linkFrom, workspaceId: workspaceIds[0] ?? null }
+        : null);
+  const mixed = type === "all" || type === "items";
+  const kinds =
+    requested(filters) || privateRelation
+      ? (linkFrom
+          ? itemKinds
+          : searchKinds(type, types, privateRelation)
+        ).filter(
+          (kind) =>
+            allowed.includes(kind) &&
+            (!linkKind || kind === linkKind) &&
+            (!mixed ||
+              ((!excludeFiles || kind !== "file") &&
+                (!excludeTasks || kind !== "task"))) &&
+            (!(ready || projects.length) || kind === "task"),
+        )
+      : [];
+  const requiredWorkspaces = [
+    ...workspaceIds,
+    ...tags.map(({ workspaceId }) => workspaceId),
+    ...projects.map(({ workspaceId }) => workspaceId),
+    ...(workspaceRelated ? [workspaceRelated.workspaceId] : []),
+  ];
+  const coverageKinds = new Set(kinds);
+  if (kinds.length && (legacyTags.length || tags.length))
+    coverageKinds.add("tag");
+  if (kinds.length && projects.length) coverageKinds.add("project");
+  return {
+    kinds,
+    coverageKinds: [...coverageKinds],
+    words: searchWords(filters.query),
+    workspaceIds,
+    requiredWorkspaces,
+    tags,
+    legacyTags,
+    projects,
+    relation,
+    relationship: linkFrom ? "unlinked" : workspaceRelated ? "tasks" : "links",
+    ready: !!ready,
+  } as const;
+};
+
+export const scopedItemIds = (
+  refs: readonly (typeof WorkspaceItemRef.Type)[],
+  workspaceId: string,
+) => refs.filter((ref) => ref.workspaceId === workspaceId).map(({ id }) => id);
+
 export const ItemSearchResult = Schema.Struct({
   ...ItemSummary.fields,
   timestamp: Schema.Number,
@@ -225,6 +302,7 @@ export const SearchResult = Schema.Union([
     timestamp: Schema.Number,
     kind: Schema.Literal("mail"),
     ...MailMessageSelection.fields,
+    threadId: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type SearchResult = typeof SearchResult.Type;
@@ -274,34 +352,99 @@ export const compareTitles = (
   b: Pick<SearchResult, "title" | "id">,
 ) => compareItemTitles(a.title, b.title) || compareBinary(a.id, b.id);
 
-const sourceId = (row: SearchResult) =>
-  row.kind === "mail" ? row.mailboxId : (row.workspaceId ?? "");
+export const searchResultWorkspace = (row: SearchResult) =>
+  row.kind === "mail" ? null : (row.workspaceId ?? null);
 
-export const compareSearchResults =
-  (sort: SearchFilters["sort"] = "recent") =>
-  (a: SearchResult, b: SearchResult) => {
-    const recent = () =>
-      b.timestamp - a.timestamp ||
-      compareBinary(a.kind, b.kind) ||
-      compareBinary(b.id, a.id);
-    const workspace =
-      sort === "workspace"
-        ? compareItemTitles(
-            a.kind === "mail" ? "Mail" : (a.workspaceName ?? ""),
-            b.kind === "mail" ? "Mail" : (b.workspaceName ?? ""),
-          ) ||
-          compareBinary(
-            a.kind === "mail" ? "" : (a.workspaceId ?? ""),
-            b.kind === "mail" ? "" : (b.workspaceId ?? ""),
-          )
-        : 0;
-    return (
-      workspace ||
-      (sort === "title" ? compareTitles(a, b) : recent()) ||
-      compareBinary(a.kind, b.kind) ||
-      compareBinary(sourceId(a), sourceId(b))
-    );
+export const searchResultKey = (row: SearchResult) =>
+  JSON.stringify(
+    row.kind === "mail"
+      ? ["mail", row.mailboxId, row.threadId ?? row.id]
+      : [row.kind, row.workspaceId ?? null, row.id],
+  );
+
+// Read the same ordering in memory and in SQL, including ties across sources.
+export const searchOrder = (sort: SearchFilters["sort"]) =>
+  [
+    ...(sort === "workspace"
+      ? (["workspaceName", "workspaceId"] as const)
+      : []),
+    ...(sort === "title"
+      ? (["title", "id", "kind"] as const)
+      : (["timestamp DESC", "kind", "id DESC"] as const)),
+    "workspaceId",
+    "mailboxId",
+  ] as const;
+
+export const compareSearchResults = (sort: SearchFilters["sort"]) => {
+  const order = searchOrder(sort);
+  const value = (row: SearchResult, field: (typeof order)[number]) => {
+    switch (field) {
+      case "workspaceName":
+        return row.kind === "mail" ? "Mail" : (row.workspaceName ?? "");
+      case "workspaceId":
+        return searchResultWorkspace(row) ?? "";
+      case "mailboxId":
+        return row.kind === "mail" ? row.mailboxId : "";
+      case "timestamp DESC":
+        return row.timestamp;
+      case "id DESC":
+        return row.id;
+      default:
+        return row[field];
+    }
   };
+  return (a: SearchResult, b: SearchResult) => {
+    for (const field of order) {
+      const left = value(a, field);
+      const right = value(b, field);
+      const difference =
+        typeof left === "number" && typeof right === "number"
+          ? right - left
+          : field === "title" || field === "workspaceName"
+            ? compareItemTitles(String(left), String(right))
+            : field === "id DESC"
+              ? compareBinary(String(right), String(left))
+              : compareBinary(String(left), String(right));
+      if (difference) return difference;
+    }
+    return 0;
+  };
+};
+
+type SearchGroups = NonNullable<typeof SearchResponse.Type.groups>;
+export const searchPageWindow = (offset: number, includePrevious = false) => ({
+  start: includePrevious ? 0 : offset,
+  end: offset + searchLimit,
+  size: includePrevious ? offset + searchLimit : searchLimit,
+});
+
+export const searchPageTotals = (groups: SearchGroups, offset: number) => {
+  const total = groups.reduce((sum, { count }) => sum + count, 0);
+  const { end } = searchPageWindow(offset);
+  return {
+    groups: groups
+      .filter(({ count }) => count > 0)
+      .toSorted((a, b) =>
+        compareBinary(a.workspaceId ?? "", b.workspaceId ?? ""),
+      ),
+    total,
+    nextOffset: end < total ? end : null,
+  };
+};
+
+export const pageSearchResults = <Result extends SearchResult>(
+  rows: readonly Result[],
+  groups: SearchGroups,
+  sort: SearchFilters["sort"],
+  offset: number,
+  includePrevious = false,
+) => {
+  const { start, end } = searchPageWindow(offset, includePrevious);
+  return {
+    ...searchPageTotals(groups, offset),
+    results: rows.toSorted(compareSearchResults(sort)).slice(start, end),
+  };
+};
 
 export const workspaceSearchParams = (filters: SearchRequest, offset = 0) => {
   const params = new URLSearchParams({ q: filters.query, type: filters.type });
@@ -341,4 +484,9 @@ export const rankSearchResults = <Result extends SearchResult>(
     .slice(0, searchLimit);
 
 export const searchWords = (query: string) =>
-  query.trim().split(/\s+/u).filter(Boolean);
+  sqliteLower(query).trim().split(/\s+/u).filter(Boolean);
+
+export const matchesTitleWords = (title: string, words: readonly string[]) => {
+  const folded = sqliteLower(title);
+  return words.every((word) => folded.includes(word));
+};

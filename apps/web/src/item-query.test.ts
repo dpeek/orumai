@@ -186,6 +186,29 @@ it("applies picker kind before limiting, retaining only unlinked files locally a
   });
 });
 
+it("offers writable relationship targets only when the workspace grant permits writes", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const access = {
+    workspaceId: crypto.randomUUID(),
+    accessRevision: "a".repeat(32),
+    initial: false,
+    writable: false,
+  };
+  const target = item("Launch", 1);
+  const warm = index(target);
+  expect(await queryItems({ ...input, access, index: warm })).toEqual([]);
+  expect(await queryItems({ ...input, access })).toEqual([]);
+  expect(
+    await queryItems({
+      ...input,
+      access: { ...access, writable: true },
+      index: warm,
+    }),
+  ).toMatchObject([{ id: target.id }]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("scopes cold picker searches, including projects and excluding mail", async () => {
   const project = {
     kind: "project",

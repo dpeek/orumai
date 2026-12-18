@@ -12,15 +12,17 @@ import {
   itemsAccountHeader,
 } from "./item-sync-contract.ts";
 import {
-  compareSearchResults,
   decodeWorkspaceSearchPage,
+  itemSearchRules,
+  pageSearchResults,
   searchApi,
   searchIncludesMail,
   searchLimit,
+  searchResultKey,
+  searchResultWorkspace,
   type SearchFilters,
   SearchRequest,
   type SearchResponse,
-  type SearchResult,
   type SearchWorkspace,
   workspaceSearchParams,
 } from "./search-contract.ts";
@@ -42,12 +44,10 @@ export const workspaceQuery = (
     Soup.readable(soup, source),
   );
   const authorized = new Set(available.map(({ workspaceId }) => workspaceId));
-  const unavailable = [
-    ...(filters.workspaceIds ?? []),
-    ...(filters.workspaceTags ?? []).map(({ workspaceId }) => workspaceId),
-    ...(filters.workspaceProjects ?? []).map(({ workspaceId }) => workspaceId),
-    ...(filters.workspaceRelated ? [filters.workspaceRelated.workspaceId] : []),
-  ].some((id) => !authorized.has(id));
+  const rules = itemSearchRules(filters);
+  const unavailable = rules.requiredWorkspaces.some(
+    (id) => !authorized.has(id),
+  );
   if (unavailable) return { local: [], fallbacks: [], unavailable };
   const local = [];
   const fallbacks: (typeof SearchFallback.Type)[] = [];
@@ -65,6 +65,7 @@ export const workspaceQuery = (
       workspace,
       Soup.snapshot(soup, source) ?? undefined,
       filters,
+      rules,
     );
     if (rows) {
       if (rows.length) local.push({ workspaceId: id, rows });
@@ -201,11 +202,6 @@ export const loadSearchFallbacks = (
     })),
   );
 
-export const searchResultKey = (row: SearchResult) =>
-  row.kind === "mail"
-    ? `mail-${row.mailboxId}-${row.id}`
-    : `${row.workspaceId ?? ""}/${row.kind}-${row.id}`;
-
 export const appendWorkspaceResults = (
   previous: typeof SearchResponse.Type,
   page: typeof SearchResponse.Type,
@@ -223,8 +219,7 @@ export const appendWorkspaceResults = (
     ...page,
     groups: [...groups.values()],
     results: [...rows.values()].filter(
-      (row) =>
-        groups.get(row.kind === "mail" ? null : (row.workspaceId ?? ""))?.count,
+      (row) => groups.get(searchResultWorkspace(row))?.count,
     ),
     mailIncomplete: previous.mailIncomplete || page.mailIncomplete,
     mailUnavailable: !!(previous.mailUnavailable || page.mailUnavailable),
@@ -250,20 +245,16 @@ export const mergeWorkspaceResults = (
       fallbackIds.has(workspaceId),
     ),
   ];
-  const total = groups.reduce((sum, { count }) => sum + count, 0);
-  const results = [
+  const rows = [
     ...query.local.flatMap(({ rows }) => rows),
-    ...(remote?.results ?? []).filter((row) =>
-      fallbackIds.has(row.kind === "mail" ? null : (row.workspaceId ?? "")),
+    ...(remote?.results ?? []).filter(
+      (row) =>
+        fallbackIds.has(searchResultWorkspace(row)) &&
+        (row.kind === "mail" || row.workspaceId !== undefined),
     ),
-  ]
-    .sort(compareSearchResults(sort))
-    .slice(0, offset + searchLimit);
+  ];
   return {
-    groups,
-    results,
-    total,
-    nextOffset: offset + searchLimit < total ? offset + searchLimit : null,
+    ...pageSearchResults(rows, groups, sort, offset, true),
     mailIncomplete: fallbackIds.has(null) && !!remote?.mailIncomplete,
     mailUnavailable: fallbackIds.has(null) && !!remote?.mailUnavailable,
     indexIncomplete: fallbackIds.size > 0 && (remote?.indexIncomplete ?? false),

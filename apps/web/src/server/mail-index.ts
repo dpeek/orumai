@@ -37,6 +37,7 @@ import {
 } from "./mail-conversation-filters.ts";
 import { mailPeople } from "./mail-people.ts";
 import { indexMailBodyStatements, mailBodyExcerpt } from "./mail-body-index.ts";
+import { titleWordsSql } from "./search-sql.ts";
 import { enqueueMailPush, pushLifetimeMs } from "./push-store.ts";
 import {
   indexConversationItem,
@@ -572,10 +573,8 @@ export const mailIndexCoverage = async (db: MailDatabase) => {
   return row?.ready ? "complete" : "incomplete";
 };
 
-const matchesSubject = (alias: "m" | "newer", words = "?1") => `NOT EXISTS (
-  SELECT 1 FROM json_each(${words}) word
-  WHERE instr(lower(${alias}.subject), lower(word.value)) = 0
-)`;
+const matchesSubject = (alias: "m" | "newer", words = "?1") =>
+  titleWordsSql(`${alias}.subject`, words);
 
 // The candidate m is already scoped to a readable mailbox and is visible.
 export const newestMatchingMailSubject = (words?: string) =>
@@ -616,7 +615,7 @@ export const searchIndexedMailSubjects = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.subject, m.timestamp
+      `SELECT m.id, m.subject, m.timestamp, m.thread_id AS threadId
        FROM mail_index_messages m
        WHERE m.mailbox_id = ${mailboxSql(db)} AND m.deleted = 0
          AND ${scopedMailboxAccess(db, "m.mailbox_id")}
@@ -624,7 +623,12 @@ export const searchIndexedMailSubjects = async (
        ORDER BY ${sort === "title" ? "m.subject COLLATE NOCASE, m.id" : "m.timestamp DESC, m.id DESC"} LIMIT ?2`,
     )
     .bind(JSON.stringify(words), limit)
-    .all<{ id: string; subject: string; timestamp: number }>();
+    .all<{
+      id: string;
+      subject: string;
+      timestamp: number;
+      threadId: string;
+    }>();
   return results;
 };
 

@@ -11,6 +11,7 @@ import {
 import type { Tag } from "../items-contract.ts";
 import { readableItemReference, validItemId } from "./items-store.ts";
 import { scopedContactFrom, scopedContactStatement } from "./people-store.ts";
+import { titleWordsSql } from "./search-sql.ts";
 import {
   workspaceItemSourceAccess,
   type WorkspaceActor,
@@ -191,9 +192,7 @@ export const workspacePrerequisiteChoices = async (
           SELECT 1 FROM workspace_item_edges e WHERE e.workspace_id = s.workspaceId
             AND e.source_id = s.id AND e.target_id = i.id AND e.kind = 'dependency'
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM json_each(?) word WHERE instr(lower(i.title), lower(word.value)) = 0
-        )
+        AND ${titleWordsSql("i.title", "?")}
       ORDER BY i.updated_at DESC, i.id DESC LIMIT ?`,
       )
       .bind(...bindings, JSON.stringify(searchWords(query)), searchLimit),

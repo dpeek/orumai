@@ -3,7 +3,10 @@ import { Effect, Schema } from "effect";
 import { Command, Render, type Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { itemDependencyApi, type ItemEdge } from "./item-relations-contract.ts";
-import { dependencyNeighbors } from "./item-relationships.ts";
+import {
+  dependencyNeighbors,
+  releasedDependencyStatus,
+} from "./item-relationships.ts";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { recheckItemAccess, refreshItems } from "./item-replica.ts";
 import {
@@ -16,9 +19,9 @@ import { ItemId } from "./items-contract.ts";
 import { compareBinary } from "./replica-records.ts";
 import {
   compareTitles,
+  matchesTitleWords,
   searchLimit,
   searchWords,
-  sqliteLower,
   workspaceDependencyChoicesApi,
   workspaceRelationApi,
 } from "./search-contract.ts";
@@ -102,7 +105,7 @@ export const linkedTasks = (
 };
 
 export const primaryPrerequisite = (rows: readonly Prerequisite[]) =>
-  rows.find(({ status }) => status !== "completed") ?? rows[0];
+  rows.find(({ status }) => status !== releasedDependencyStatus) ?? rows[0];
 
 export const choices = <T extends Choice & { updatedAt: number }>(
   tasks: readonly T[],
@@ -112,13 +115,12 @@ export const choices = <T extends Choice & { updatedAt: number }>(
 ) => {
   const direct = dependencyNeighbors(edges, id, "dependsOn");
   const cycles = dependencyNeighbors(edges, id, "blocks", true);
-  const words = searchWords(query).map(sqliteLower);
+  const words = searchWords(query);
   return tasks
     .filter((task) => {
       if (task.id === id || direct.has(task.id) || cycles.has(task.id))
         return false;
-      const title = sqliteLower(task.title);
-      return words.every((word) => title.includes(word));
+      return matchesTitleWords(task.title, words);
     })
     .sort((a, b) => b.updatedAt - a.updatedAt || compareBinary(b.id, a.id))
     .slice(0, searchLimit);
