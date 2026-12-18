@@ -251,7 +251,7 @@ import {
   projectDetailView,
   view as tasksView,
 } from "./tasks-view.ts";
-import * as VaultSetup from "./vault-setup.ts";
+import { registerVaultSetup, vaultSetup } from "./vault-setup.ts";
 import {
   forgetVaultKey,
   readVaultAutoLock,
@@ -329,7 +329,6 @@ const Model = Schema.Struct({
     }),
   ),
   sharedMailboxes: Schema.NullOr(ReadableMailboxes.fields.mailboxes),
-  vaultSetup: VaultSetup.Model,
   vaultAutoLock: VaultAutoLock,
   inbox: Inbox.Model,
   search: Search.Model,
@@ -419,7 +418,6 @@ const Message = defineMessageUnion({
     request: Schema.String,
     message: AccountSettings.Message,
   },
-  GotVaultSetupMessage: { message: VaultSetup.Message },
   SelectedVaultAutoLock: { value: Schema.String },
   GotInboxMessage: { message: Inbox.Message },
   GotSearchMessage: { message: Search.Message },
@@ -575,15 +573,6 @@ const foldSettingsSheet = Update.foldChild({
   write: (model, settingsSheet) => ({ ...model, settingsSheet }),
   toParentMessage: toSettingsSheetMessage,
   foldOutMessage: () => (model) => ({ model }),
-});
-const toVaultSetupMessage = (message: typeof VaultSetup.Message.Type) =>
-  Message.GotVaultSetupMessage({ message });
-const foldVaultSetup = Update.foldChild({
-  update: VaultSetup.update,
-  read: (model: Model) =>
-    model.account ? Option.some(model.vaultSetup) : Option.none(),
-  write: (model, vaultSetup) => ({ ...model, vaultSetup }),
-  toParentMessage: toVaultSetupMessage,
 });
 const toWorkspaceSettingsMessage = (
   message: typeof WorkspaceSettings.Message.Type,
@@ -2917,8 +2906,6 @@ const loadPage = (
         refresh: previousPage !== "files",
       }),
     );
-  if (model.page === "vault")
-    return foldVaultSetup(model, VaultSetup.Message.Requested());
   const mail = model.mailRoute;
   if (mail)
     return Update.combine(model, [
@@ -3020,7 +3007,6 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     workspaceSettings: WorkspaceSettings.initial,
     pausedNames: null,
     sharedMailboxes: null,
-    vaultSetup: VaultSetup.initial,
     vaultAutoLock: "navigation",
     inbox: Inbox.initial,
     search: Search.init(),
@@ -3478,7 +3464,6 @@ const update = (
         },
         pausedNames: null,
         sharedMailboxes: null,
-        vaultSetup: VaultSetup.initial,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
         inbox: Inbox.init(account !== null && account.id !== instanceOwnerId),
         related: null,
@@ -4710,7 +4695,6 @@ const update = (
     RequestFailed: ({ error }) => ({
       model: { ...model, pending: false, error },
     }),
-    GotVaultSetupMessage: ({ message }) => foldVaultSetup(model, message),
     SelectedVaultAutoLock: ({ value }) => {
       if (!model.account || !isOwner(model) || !isVaultAutoLock(value))
         return { model };
@@ -5724,16 +5708,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                               toParentMessage: toFilesMessage,
                             }),
                     vault: () =>
-                      h.submodel({
-                        slotId: "vault-setup",
-                        view: VaultSetup.view,
-                        model: model.vaultSetup,
-                        viewInputs: {
-                          autoLock: model.vaultAutoLock,
-                          screenSwitcher,
-                        },
-                        toParentMessage: toVaultSetupMessage,
-                      }),
+                      isOwner(model)
+                        ? vaultSetup(accountId, model.vaultAutoLock, h)
+                        : h.empty,
                     contacts: () =>
                       h.submodel({
                         slotId: "people-directory",
@@ -6783,6 +6760,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   ConnectedClients.register();
   registerMailSettings();
   registerPushSettings();
+  registerVaultSetup();
   registerInvitationSettings();
   DropdownMenu.register();
   registerPopover();

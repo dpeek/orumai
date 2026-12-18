@@ -1,22 +1,23 @@
-import { alert, button, field, input } from "@orumai/ui";
-import { Effect, Schema } from "effect";
-import { Command, Submodel, type Update } from "foldkit";
+import { alert, button, field, inputClassName } from "@orumai/ui/effect";
+import { Effect, Layer, Schema } from "effect";
+import { Command, UiSchema } from "effect/ui";
+import { BrowserHost, Html, HtmlSubscription } from "effect/ui/html";
+import { CustomElement } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { createVaultSetup } from "./vault-crypto.ts";
 import { vaultReader } from "./vault-reader.ts";
+import { VaultAutoLock } from "./vault-session.ts";
 import {
   vaultPasswordMaximum,
   vaultPasswordMinimum,
   vaultSetupPath,
   VaultSetupStatus,
 } from "./vault-setup-contract.ts";
-import { createVaultSetup } from "./vault-crypto.ts";
-import type { VaultAutoLock } from "./vault-session.ts";
 import {
-  type ScreenSwitcherInputs,
-  screenHeader,
-  workspace,
-} from "./workspace.ts";
+  initialVaultHeader,
+  VaultWorkspaceHeader,
+} from "./vault-workspace-header.ts";
+import { workspaceDrawerMedia } from "./workspace.ts";
 
 const formId = "vault-setup";
 const passwordId = "vault-master-password";
@@ -24,7 +25,7 @@ const confirmationId = "vault-confirm-master-password";
 const helpId = "vault-password-help";
 const PasswordField = Schema.Literals(["password", "confirmation"]);
 
-export const Model = Schema.Struct({
+const Model = Schema.Struct({
   status: Schema.NullOr(VaultSetupStatus),
   pending: Schema.Boolean,
   error: Schema.NullOr(
@@ -33,11 +34,11 @@ export const Model = Schema.Struct({
       field: Schema.optionalKey(PasswordField),
     }),
   ),
+  drawer: Schema.Boolean,
 });
 type Model = typeof Model.Type;
-export const initial: Model = { status: null, pending: false, error: null };
 
-export const Message = defineMessageUnion({
+const Message = UiSchema.TaggedEnum({
   Requested: {},
   Submitted: {},
   Loaded: { status: VaultSetupStatus },
@@ -47,41 +48,37 @@ export const Message = defineMessageUnion({
     reload: Schema.Boolean,
     field: Schema.optionalKey(PasswordField),
   },
+  ChangedViewport: { drawer: Schema.Boolean },
 });
 type Message = typeof Message.Type;
 
-const Load = Command.define("LoadVaultSetup", {
-  args: {},
-  messages: [Message.Loaded, Message.Failed],
-  execute: () =>
-    Effect.tryPromise(async () => {
-      const response = await fetch(vaultSetupPath, { cache: "no-store" });
-      if (!response.ok) throw new Error("Vault status unavailable");
-      return Message.Loaded({
-        status: Schema.decodeUnknownSync(VaultSetupStatus)(
-          await response.json(),
-        ),
-      });
-    }).pipe(
-      Effect.catch(() =>
-        Effect.succeed(
-          Message.Failed({
-            error: "Could not load your vault status.",
-            reload: true,
-          }),
-        ),
+const Load = Command.make("LoadVaultSetup", {}, () =>
+  Effect.tryPromise(async (signal) => {
+    const response = await fetch(vaultSetupPath, { cache: "no-store", signal });
+    if (!response.ok) throw new Error("Vault status unavailable");
+    return Message.Loaded({
+      status: Schema.decodeUnknownSync(VaultSetupStatus)(await response.json()),
+    });
+  }).pipe(
+    Effect.catch(() =>
+      Effect.succeed(
+        Message.Failed({
+          error: "Could not load your vault status.",
+          reload: true,
+        }),
       ),
     ),
-});
+  ),
+);
 
-const Create = Command.define("CreateVault", {
-  args: { kdfSalt: Schema.String },
-  messages: [Message.Loaded, Message.AlreadyInitialized, Message.Failed],
-  execute: ({ kdfSalt }) =>
-    Effect.tryPromise(async () => {
+const Create = Command.make(
+  "CreateVault",
+  { args: { kdfSalt: Schema.String } },
+  ({ kdfSalt }) =>
+    Effect.tryPromise(async (signal) => {
       const form = document.getElementById(formId);
-      const passwordInput = document.getElementById(passwordId);
-      const confirmationInput = document.getElementById(confirmationId);
+      const passwordInput = form?.querySelector(`#${passwordId}`);
+      const confirmationInput = form?.querySelector(`#${confirmationId}`);
       if (
         !(form instanceof HTMLFormElement) ||
         !(passwordInput instanceof HTMLInputElement) ||
@@ -92,7 +89,7 @@ const Create = Command.define("CreateVault", {
           reload: false,
         });
 
-      // Unnamed inputs keep secrets out of native form submissions as well as Foldkit state.
+      // Keep passwords out of UI state, messages, and native form submissions.
       const password = passwordInput.value;
       const confirmation = confirmationInput.value;
       if (
@@ -121,6 +118,7 @@ const Create = Command.define("CreateVault", {
           "x-effect-auth-csrf": "1",
         },
         body: JSON.stringify(keys),
+        signal,
       });
       if (response.status === 409) return Message.AlreadyInitialized();
       if (!response.ok) throw new Error("Vault setup failed");
@@ -136,53 +134,12 @@ const Create = Command.define("CreateVault", {
         ),
       ),
     ),
-});
-
-export const update = (
-  model: Model,
-  message: Message,
-): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Requested: () =>
-      model.pending || model.status
-        ? { model }
-        : {
-            model: { ...model, pending: true, error: null },
-            commands: [Load({})],
-          },
-    Submitted: () =>
-      model.pending || !model.status || model.status.initialized
-        ? { model }
-        : {
-            model: { ...model, pending: true, error: null },
-            commands: [Create({ kdfSalt: model.status.kdfSalt })],
-          },
-    Loaded: ({ status }) => ({
-      model: { status, pending: false, error: null },
-    }),
-    AlreadyInitialized: () => ({
-      model: {
-        status: { initialized: true },
-        pending: false,
-        error: {
-          message:
-            "A vault already exists. Use the master password chosen when it was created.",
-        },
-      },
-    }),
-    Failed: ({ error, reload, field }) => ({
-      model: {
-        status: reload ? null : model.status,
-        pending: false,
-        error: { message: error, ...(field ? { field } : {}) },
-      },
-    }),
-  });
+);
 
 const passwordField = (
+  h: Html.H<Message>,
   kind: typeof PasswordField.Type,
   model: Model,
-  h: HtmlBuilder<Message>,
 ) => {
   const first = kind === "password";
   const id = first ? passwordId : confirmationId;
@@ -194,128 +151,180 @@ const passwordField = (
   const description = [first ? helpId : null, error ? errorId : null]
     .filter(Boolean)
     .join(" ");
-  return h.div(
-    [h.Class("vault-setup-field")],
-    [
-      field(
-        label,
-        input(
-          [
-            h.Id(id),
-            h.Type("password"),
-            h.Autocomplete("new-password"),
-            h.Minlength(vaultPasswordMinimum),
-            h.Maxlength(vaultPasswordMaximum),
-            ...(description ? [h.AriaDescribedBy(description)] : []),
-            ...(error ? [h.AriaInvalid(true)] : []),
-            h.Required(true),
-            h.Readonly(model.pending),
-          ],
-          h,
-        ),
-        h,
-      ),
-      alert(
-        {
-          message: error,
-          messageId: errorId,
-          severity: "error",
-          announcement: "alert",
-        },
-        h,
-      ),
-    ],
+  return h.div.class("vault-setup-field").children(
+    field(
+      h,
+      label,
+      h.input.class(inputClassName).attrs({
+        id,
+        type: "password",
+        autocomplete: "new-password",
+        minlength: String(vaultPasswordMinimum),
+        maxlength: String(vaultPasswordMaximum),
+        "aria-describedby": description || undefined,
+        "aria-invalid": error ? "true" : undefined,
+        required: "",
+        readonly: model.pending ? "" : undefined,
+        "data-slot": "input",
+      }),
+    ),
+    alert(
+      {
+        message: error,
+        messageId: errorId,
+        severity: "error",
+        announcement: "alert",
+      },
+      h,
+    ),
   );
 };
 
-export const view = Submodel.defineView<
-  Model,
-  Message,
-  ScreenSwitcherInputs & { autoLock: VaultAutoLock }
->((model, { autoLock, screenSwitcher }, h) => {
-  const error = model.error && !model.error.field ? model.error.message : null;
-  if (model.status?.initialized)
-    return vaultReader.withMessage(h)([
-      h.DataAttribute("auto-lock", autoLock),
-      ...(error ? [h.DataAttribute("setup-notice", error)] : []),
-    ]);
-
-  const content = model.status
-    ? [
-        h.h2([], ["Set up your vault"]),
-        h.p(
-          [h.Id(helpId)],
-          [
-            `Choose a separate master password with at least ${vaultPasswordMinimum} characters. You’ll need it to unlock your vault.`,
-          ],
-        ),
-        h.form(
-          [
-            h.Id(formId),
-            h.Class("vault-setup-form"),
-            h.Method("post"),
-            h.OnSubmit(Message.Submitted()),
-          ],
-          [
-            passwordField("password", model, h),
-            passwordField("confirmation", model, h),
-            button(
-              {
-                type: "submit",
-                disabled: model.pending,
-                focusableWhenDisabled: true,
-                children: [model.pending ? "Creating vault…" : "Create vault"],
-              },
-              h,
-            ),
-          ],
-        ),
-      ]
-    : model.pending || !model.error
-      ? [h.p([h.Role("status")], ["Checking vault status…"])]
-      : [];
-  const feedback = alert(
-    {
-      message: error,
-      severity: "error",
-      announcement: "alert",
-      action:
-        model.status === null && !model.pending
-          ? button(
-              {
-                variant: "outline",
-                size: "sm",
-                onClick: Message.Requested(),
-                children: ["Check vault status"],
-              },
-              h,
-            )
-          : undefined,
+const VaultSetup = Html.component({
+  name: "VaultSetup",
+  props: Schema.Struct({ autoLock: VaultAutoLock }),
+  model: Model,
+  message: Message,
+}).make({
+  init: ($) =>
+    $.set({
+      status: null,
+      pending: true,
+      error: null,
+      drawer: matchMedia(workspaceDrawerMedia).matches,
+    }).run(Load.make()),
+  update: {
+    Requested: ($) =>
+      $.model.pending || $.model.status
+        ? $.model
+        : $.evolve({ pending: true, error: null }).run(Load.make()),
+    Submitted: ($) => {
+      const { pending, status } = $.model;
+      return pending || !status || status.initialized
+        ? $.model
+        : $.evolve({ pending: true, error: null }).run(
+            Create.make({ kdfSalt: status.kdfSalt }),
+          );
     },
-    h,
-  );
-
-  return workspace(
-    {
-      className: "vault-workspace",
-      layout: "stacked",
-      attributes: [h.AriaBusy(model.pending)],
-      header: screenHeader(
-        { title: "Vault", titleIsScreenName: true, screenSwitcher },
-        h,
-      ),
-      sidebar: { switcher: screenSwitcher, content: h.empty },
-      list: h.div(
-        [h.Class("workspace-list")],
-        [
-          h.div(
-            [h.Class("workspace-results")],
-            [h.div([h.Class("vault-access-content")], [...content, feedback])],
+    Loaded: ($, { status }) => $.evolve({ status, pending: false, error: null }),
+    AlreadyInitialized: ($) =>
+      $.evolve({
+        status: { initialized: true },
+        pending: false,
+        error: {
+          message:
+            "A vault already exists. Use the master password chosen when it was created.",
+        },
+      }),
+    Failed: ($, { error, reload, field }) =>
+      $.evolve({
+        status: reload ? null : $.model.status,
+        pending: false,
+        error: { message: error, ...(field ? { field } : {}) },
+      }),
+    ChangedViewport: ($, { drawer }) => $.evolve({ drawer }),
+  },
+  subscriptions: ({ model }) =>
+    model.status?.initialized
+      ? []
+      : [
+          HtmlSubscription.onMediaQuery(workspaceDrawerMedia, (drawer) =>
+            Message.ChangedViewport({ drawer }),
           ),
         ],
-      ),
-      hasSelection: false,
-    },
-    h,
-  );
+  view: (h, model) => {
+    const error = model.error && !model.error.field ? model.error.message : null;
+    if (model.status?.initialized)
+      return vaultReader(h).attrs({
+        "data-auto-lock": h.props.autoLock,
+        "data-setup-notice": error ?? undefined,
+      });
+
+    return h.div
+      .class("workspace vault-workspace workspace-stacked")
+      .attr("aria-busy", model.pending ? "true" : "false")
+      .children(
+        VaultWorkspaceHeader(h, {
+          key: "header",
+          props: { ...initialVaultHeader, drawer: model.drawer },
+        }),
+        h.div.class("workspace-sidebar"),
+        h.div.class("workspace-list").children(
+          h.div.class("workspace-results").children(
+            h.div.class("vault-access-content").children(
+              model.status
+                ? [
+                    h.h2("Set up your vault"),
+                    h.p
+                      .attr("id", helpId)
+                      .children(
+                        `Choose a separate master password with at least ${vaultPasswordMinimum} characters. You’ll need it to unlock your vault.`,
+                      ),
+                    h.form
+                      .attrs({ id: formId, method: "post" })
+                      .class("vault-setup-form")
+                      .on("submit", Message.Submitted(), {
+                        preventDefault: "always",
+                      })
+                      .children(
+                        passwordField(h, "password", model),
+                        passwordField(h, "confirmation", model),
+                        button(h, {
+                          props: {
+                            type: model.pending ? "button" : "submit",
+                            disabled: model.pending,
+                            focusableWhenDisabled: true,
+                          },
+                        }).children(
+                          model.pending ? "Creating vault…" : "Create vault",
+                        ),
+                      ),
+                  ]
+                : model.pending &&
+                    h.p
+                      .attr("role", "status")
+                      .children("Checking vault status…"),
+              alert(
+                {
+                  message: error,
+                  severity: "error",
+                  announcement: "alert",
+                  action:
+                    !model.status && !model.pending
+                      ? button(h, {
+                          variant: "outline",
+                          size: "sm",
+                          onPress: Message.Requested(),
+                        }).children("Check vault status")
+                      : undefined,
+                },
+                h,
+              ),
+            ),
+          ),
+        ),
+      );
+  },
 });
+
+const element = CustomElement.define({
+  tag: "orumai-vault-setup",
+  properties: { autoLock: VaultAutoLock },
+  events: {},
+});
+
+export const registerVaultSetup = () => {
+  if (customElements.get(element.tag)) return;
+  BrowserHost.defineElement(element.tag, VaultSetup, {
+    props: { autoLock: "navigation" },
+  }).pipe(Layer.launch, Effect.runFork);
+};
+
+export const vaultSetup = <Message>(
+  accountId: string,
+  autoLock: VaultAutoLock,
+  h: HtmlBuilder<Message>,
+) => {
+  const view = element.withMessage(h);
+  return view([h.Key(accountId), view.AutoLock(autoLock)]);
+};

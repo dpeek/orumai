@@ -14,8 +14,7 @@ import {
   sidebarItemClassName,
 } from "@orumai/ui";
 import { Effect, Layer, Schema } from "effect";
-import { BrowserHost } from "effect/ui/html";
-import { CustomElement } from "foldkit";
+import { BrowserHost, Html } from "effect/ui/html";
 import {
   decryptItemDetails,
   decryptVaultText,
@@ -98,11 +97,7 @@ import {
 } from "./vault-session.ts";
 import { readWorkspaceLayout } from "./workspace.ts";
 
-export const vaultReader = CustomElement.define({
-  tag: "orumai-vault-reader",
-  properties: {},
-  events: {},
-});
+export const vaultReader = Html.customElement({ tag: "orumai-vault-reader" });
 
 type Snapshot = typeof VaultSnapshot.Type;
 type Item = Snapshot["items"][number];

@@ -108,7 +108,17 @@ const screenHeader = <Message>(
       ),
     );
 
-const VaultWorkspaceHeader = Html.component({
+export const initialVaultHeader: HeaderState = {
+  title: "Vault",
+  layout: null,
+  canToggleLayout: false,
+  showNew: false,
+  showFilters: false,
+  showBack: false,
+  busy: false,
+};
+
+export const VaultWorkspaceHeader = Html.component({
   name: "VaultWorkspaceHeader",
   props: Schema.Struct({ ...HeaderState.fields, drawer: Schema.Boolean }),
   model: Schema.Struct({
@@ -296,15 +306,7 @@ export const mountVaultWorkspaceHeader = (
   const media = matchMedia(workspaceDrawerMedia);
   const splitMedia = matchMedia(workspaceSplitMedia);
   const scope = Scope.makeUnsafe();
-  let state: HeaderState = {
-    title: "Vault",
-    layout: null,
-    canToggleLayout: false,
-    showNew: false,
-    showFilters: false,
-    showBack: false,
-    busy: false,
-  };
+  let state = initialVaultHeader;
   let afterFiltersClose: (() => void) | undefined;
   let sidebarFocus: HTMLElement | null = null;
   let disposed = false;

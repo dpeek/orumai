@@ -272,6 +272,7 @@ body:has(.app-shell, .session-check-loading) {
   border: 0;
 }
 
+orumai-vault-setup,
 orumai-vault-reader {
   display: block;
 }
