@@ -16,6 +16,9 @@ const Health = Schema.Struct({
 });
 const startupRejection =
   /^ERROR: \[Web\] fail — ScriptStartupError: Error: Script startup exceeded CPU time limit\.(?: \([^()]*\))?$/m;
+// Don't mistake asset counts or timings in the apply log for HTTP statuses.
+const authenticationFailure =
+  /\b(?:unauthori[sz]ed|forbidden|max auth failures reached|no valid cf login)\b|\b(?:http|status(?: code)?)[:= ]+40[13]\b|\b(?:at|code)[:= ]+9109\b/i;
 const unchangedDurableObjects = Schema.fromJsonString(
   Schema.Struct({
     oldDoClassNameByLogicalId: Schema.Record(Schema.String, Schema.String),
@@ -105,6 +108,34 @@ async function waitForHealth(sha: string, signal: AbortSignal) {
   throw new Error(`Production did not confirm SHA ${sha} at /api/health.`);
 }
 
+// The Worker may already be live when a later Cloudflare request fails.
+// Even a signed feed response cannot confirm the rest of the Alchemy apply.
+async function inspectUnconfirmedRelease(
+  sha: string,
+  baseline: typeof Health.Type | undefined,
+  replicaProbeKey: string | undefined,
+  signal: AbortSignal,
+) {
+  const live = await readProductionHealth(signal, 2_000).catch(() => undefined);
+  signal.throwIfAborted();
+  if (!live?.sha) return "The live SHA could not be confirmed.";
+  if (live.sha !== sha)
+    return `Production reports ${live.sha} instead of ${sha}.`;
+  const serving = `Production is serving ${sha}.`;
+  if (!live.versionId)
+    return `${serving} The Worker version could not be confirmed.`;
+  if (live.versionId === baseline?.versionId)
+    return `${serving} The Worker version is unchanged.`;
+  if (!replicaProbeKey) return serving;
+  try {
+    await verifyLiveItemFeed(defaultServerUrl, sha, replicaProbeKey, signal);
+    return `${serving} The signed item feed check passed.`;
+  } catch {
+    signal.throwIfAborted();
+    return `${serving} The signed item feed check failed.`;
+  }
+}
+
 export const productionEnvFile = (source: string) =>
   resolve(
     process.env.ORUMAI_DEPLOY_ENV_FILE ?? join(source, ".env.production"),
@@ -188,6 +219,7 @@ export async function deployProduction(options: {
   };
   let applying = false;
   let applied = false;
+  let authFailed = false;
   let diagnostic: string | undefined;
   try {
     await requireProductionEnv(envFile);
@@ -301,17 +333,26 @@ export async function deployProduction(options: {
       }
       signal.throwIfAborted();
       if (status === 0) return;
+      if (authenticationFailure.test(report)) {
+        authFailed = true;
+        const observed = await inspectUnconfirmedRelease(
+          sha,
+          baseline,
+          replicaProbeKey,
+          signal,
+        );
+        diagnostic = `Cloudflare authentication or authorization failed. ${observed} Alchemy did not confirm completion. Reconcile the release before retrying.`;
+        throw new Error(diagnostic);
+      }
       diagnostic = startupRejection.test(report)
         ? "Cloudflare rejected the Worker script upload because startup exceeded its CPU time limit."
         : /rate.limit|too many requests|\b429\b/i.test(report)
           ? "Cloudflare rate limiting was reported."
-          : /unauthori[sz]ed|forbidden|\b40[13]\b/i.test(report)
-            ? "Cloudflare authentication or authorization failed."
-            : /migrat/i.test(report)
-              ? "Alchemy output mentions a migration."
-              : /asset|bundle/i.test(report)
-                ? "Alchemy output mentions assets or bundling."
-                : "Review the Alchemy release configuration and code.";
+          : /migrat/i.test(report)
+            ? "Alchemy output mentions a migration."
+            : /asset|bundle/i.test(report)
+              ? "Alchemy output mentions assets or bundling."
+              : "Review the Alchemy release configuration and code.";
       return { status, rejected: complete && rejectedWorkerUpload(report) };
     };
 
@@ -371,7 +412,8 @@ export async function deployProduction(options: {
             ? `${applied ? "Alchemy finished but the health check did not confirm the release." : "Alchemy did not return a confirmed result."} ${health?.sha ? `Production reports ${health.sha}.` : "The live SHA could not be confirmed."}`
             : `Orumai release preparation failed before deployment for ${sha}.`),
         retrySafe: !applying,
-        repairAllowed: !applying || applied || diagnostic !== undefined,
+        repairAllowed:
+          !authFailed && (!applying || applied || diagnostic !== undefined),
       });
     }
     throw error;

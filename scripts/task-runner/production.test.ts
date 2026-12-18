@@ -28,6 +28,7 @@ const report = [
   "INFO: [Web] update",
   "INFO: [Web/RELEASE_SHA] update",
   "INFO: [Web] updating",
+  "INFO: [Web] Uploaded 401 of 403 assets...",
   "INFO: [Web] Cloudflare Worker update: uploading script for orumai",
   "INFO: [Web] Cloudflare Worker put: durable object reconciliation " +
     JSON.stringify(reconciliation),
@@ -74,7 +75,24 @@ it.each([
   "main advanced",
   "live version changed",
   "runner interrupted",
-] as const)("handles a rejected Worker release when %s", async (scenario) => {
+  "auth target live",
+  "auth feed failed",
+  "auth previous release",
+  "auth same SHA unchanged",
+  "auth health unavailable",
+  "auth interrupted",
+] as const)("handles a Worker release when %s", async (scenario) => {
+  const auth = scenario.startsWith("auth ");
+  const authLive =
+    scenario === "auth target live" || scenario === "auth feed failed";
+  const applyReport = !auth
+    ? report
+    : report.replace(
+        /ScriptStartupError:.*/,
+        scenario === "auth previous release"
+          ? "HTTP 403"
+          : "Unauthorized: Max auth failures reached, please check your Authorization header.",
+      );
   const root = await mkdtemp(join(tmpdir(), "orumai-release-test-"));
   const source = join(root, "source");
   const run = join(root, "run");
@@ -114,7 +132,7 @@ it.each([
         if (process.env.ORUMAI_REPLICA_PROBE_KEY)
           await Bun.write(${JSON.stringify(key)}, process.env.ORUMAI_REPLICA_PROBE_KEY);
         if (!retry || ${scenario === "second rejection"}) {
-          console.log(${JSON.stringify(report)});
+          console.log(${JSON.stringify(applyReport)});
           console.log("sensitive-fixture-value");
           process.exitCode = 1;
         }
@@ -135,7 +153,7 @@ it.each([
     vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
       if (url.pathname === replicaProbePath) {
         probes++;
-        expect(reads).toBe(3);
+        expect(reads).toBe(auth ? 2 : 3);
         const secret = await readFile(key, "utf8");
         expect(
           await verifyReplicaProbe(new Request(url, init), secret, sha),
@@ -147,22 +165,29 @@ it.each([
           contacts: true,
           tasks: true,
           files: true,
-          projects: scenario !== "item feed failed",
+          projects:
+            scenario !== "item feed failed" && scenario !== "auth feed failed",
         });
       }
       reads++;
       if (reads === 2 && scenario === "main advanced")
         command(["git", "commit", "--allow-empty", "--quiet", "-m", "Next"]);
-      if (reads === 2 && scenario === "runner interrupted") stop.abort();
+      if (
+        reads === 2 &&
+        (scenario === "runner interrupted" || scenario === "auth interrupted")
+      )
+        stop.abort();
+      if (reads === 2 && scenario === "auth health unavailable")
+        throw new Error("sensitive-fixture-value");
+      const deployed = reads >= 3 || (reads === 2 && authLive);
       return Response.json({
         ok: true,
-        sha: reads >= 3 ? sha : oldSha,
-        versionId:
-          reads >= 3
-            ? "deployed"
-            : reads === 2 && scenario === "live version changed"
-              ? "other"
-              : "baseline",
+        sha: deployed || scenario === "auth same SHA unchanged" ? sha : oldSha,
+        versionId: deployed
+          ? "deployed"
+          : reads === 2 && scenario === "live version changed"
+            ? "other"
+            : "baseline",
       });
     });
     const resultFile = join(run, "release.json");
@@ -195,9 +220,42 @@ it.each([
           "item feed check failed for projects",
         ),
       });
-    } else if (scenario === "runner interrupted") {
+    } else if (
+      scenario === "runner interrupted" ||
+      scenario === "auth interrupted"
+    ) {
       await expect(release).rejects.toThrow();
       expect(await Bun.file(resultFile).exists()).toBe(false);
+    } else if (auth) {
+      await expect(release).rejects.toThrow(
+        "Cloudflare authentication or authorization failed.",
+      );
+      expect(reads).toBe(2);
+      expect(probes).toBe(authLive ? 1 : 0);
+      const result = await Bun.file(resultFile).json();
+      expect(result).toMatchObject({
+        status: "failure",
+        retrySafe: false,
+        repairAllowed: false,
+        diagnostic: expect.stringContaining(
+          "Cloudflare authentication or authorization failed.",
+        ),
+      });
+      expect(result.diagnostic).not.toContain("sensitive-fixture-value");
+      if (authLive) {
+        expect(result.diagnostic).toContain(`Production is serving ${sha}`);
+        expect(result.diagnostic).toContain(
+          scenario === "auth target live"
+            ? "signed item feed check passed"
+            : "signed item feed check failed",
+        );
+      } else if (scenario === "auth previous release") {
+        expect(result.diagnostic).toContain(`Production reports ${oldSha}`);
+      } else if (scenario === "auth same SHA unchanged") {
+        expect(result.diagnostic).toContain("Worker version is unchanged");
+      } else {
+        expect(result.diagnostic).toContain("live SHA could not be confirmed");
+      }
     } else {
       await expect(release).rejects.toThrow("Alchemy exited with code 1.");
       const result = await Bun.file(resultFile).json();

@@ -742,11 +742,24 @@ oru runner --deploy-main
 
 Use this command for manually published changes or to retry the current `origin/main`. The managed runner handles this request through its publication and release queues. If it is stopped, the command takes the same runner lock for one foreground deployment. Both paths verify a fresh checkout of the remote commit and invoke `orumai:deploy`. Orumai’s deploy script uses the named `cf` profile locally. For token authentication, supply `CLOUDFLARE_API_TOKEN` in the production environment file and omit `CLOUDFLARE_AUTH_PROFILE`. A fresh stage gets its own Worker and database. `OWNER_EMAIL` and `OWNER_PASSWORD` are required only for the first provisioning of a database. Subsequent deploys use the existing owner in D1, including any email or password changes made in Settings. Use separate credentials for separate stages. Local `alchemy dev` sessions keep their emulator state in `.alchemy/state`. Cloud deployments share encrypted state in the account’s Cloudflare `alchemy-state-store` Worker. The store uses a Durable Object and Cloudflare Secrets Store. Run deploys to the same stage one at a time; this version’s Cloudflare store does not provide a deployment-wide lock. Keep `.alchemy/` private: it caches state-store credentials. A fresh checkout uses the same remote state after authenticating to the same Cloudflare account.
 
+For a named `cf` profile, deployment refreshes the OAuth token if it would
+expire within the 30-minute release window. If the profile cannot supply a
+token that lasts through that window, deployment stops before Alchemy runs.
+An explicit API token without a profile is used as supplied.
+
 After confirming the new SHA, the release script signs a request to
 `/api/health/replicas` with a per-release key. The Worker reads the owner's
 item feed from D1 starting at zero, validates each page and checks the
-project, task, file, link and tag lists. It returns only health flags.
+project, task, file, link, tag and contact lists. It returns only health flags.
 The release fails if the feed is unreadable or a list is incomplete.
+
+If Cloudflare rejects authentication during deployment, check `deploy.log`
+for the live SHA and Worker version comparison. When a new Worker version
+is serving the target SHA, the script also checks the signed item feed.
+Alchemy may still have unfinished configuration work, so the runner keeps
+the release open for investigation and blocks automatic retry and repair
+publication. After checking the profile and live state, use
+`oru runner --deploy-main` to reconcile the current remote commit.
 
 Use the same authentication wrapper for Alchemy maintenance commands:
 
