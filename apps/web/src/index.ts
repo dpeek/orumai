@@ -72,7 +72,7 @@ import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { checkBrowserSession, signIn, signOut } from "./browser-session.ts";
-import { signInView } from "./browser-sign-in-view.ts";
+import { browserSignIn, registerBrowserSignIn } from "./browser-sign-in.ts";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,
@@ -5343,7 +5343,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           ...(model.signInNotice
             ? [h.p([h.Role("status")], [model.signInNotice])]
             : []),
-          signInView(model, Message.SubmittedSignIn(), h),
+          browserSignIn(model, Message.SubmittedSignIn(), h),
         ],
       ),
     };
@@ -6772,6 +6772,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
   registerAlertDialog();
+  registerBrowserSignIn();
   registerModalDialog();
   registerNavigationDrawer();
   registerCalendarPicker();

@@ -5,8 +5,6 @@ import {
   alert,
   button,
   buttonClassName,
-  fieldClassNames,
-  inputClassName,
   spinner,
 } from "@orumai/ui/effect";
 import { Effect, Layer, Schema } from "effect";
@@ -17,12 +15,7 @@ import {
   authorizationFromFragment,
   bitwardenSignInPath,
 } from "./bitwarden-connection.ts";
-import {
-  checkBrowserSession,
-  signIn,
-  signInFormId,
-  signOut,
-} from "./browser-session.ts";
+import { checkBrowserSession, signIn, signOut } from "./browser-session.ts";
 import { CliLogin, requestId } from "./cli-login.ts";
 import {
   ExtensionAccess,
@@ -33,7 +26,7 @@ import {
   mcpLoginPath,
   mcpSwitchAccountQuery,
 } from "./mcp-access-contract.ts";
-import { forgotPasswordPage } from "./password-recovery-contract.ts";
+import { signInForm } from "./sign-in-form.ts";
 
 const url = new URL(window.location.href);
 const cli = url.pathname === cliConnectionPage ? requestId(url) : null;
@@ -115,50 +108,6 @@ const title = (model: Model) => {
   return `Connect ${client}`;
 };
 
-const signInField = (
-  h: Html.H<Message>,
-  name: "email" | "password",
-  label: string,
-) =>
-  h.label
-    .class(fieldClassNames.root)
-    .attr("data-slot", "field")
-    .children(
-      h.span
-        .class(fieldClassNames.label)
-        .attr("data-slot", "field-label")
-        .children(label),
-      h.input.class(inputClassName).attrs({
-        id: name,
-        name,
-        type: name,
-        autocomplete: name === "email" ? "username" : "current-password",
-        required: "",
-        "data-slot": "input",
-      }),
-    );
-
-const signInView = (h: Html.H<Message>, model: Model) =>
-  h.form
-    .attrs({ id: signInFormId, method: "post" })
-    .on("submit", Message.SubmittedSignIn(), { preventDefault: "always" })
-    .children(
-      signInField(h, "email", "Email"),
-      signInField(h, "password", "Password"),
-      alert(
-        { message: model.error, severity: "error", announcement: "alert" },
-        h,
-      ),
-      button(h, {
-        props: {
-          type: model.pending ? "button" : "submit",
-          disabled: model.pending,
-          focusableWhenDisabled: true,
-        },
-      }).children(model.pending ? "Signing in…" : "Sign in"),
-      h.a.attr("href", forgotPasswordPage).children("Forgot password?"),
-    );
-
 const pageBody = (h: Html.H<Message>, model: Model) => {
   const back = h.a.attr("href", workspacePath).children("Back to Orumai");
   if (missingRequest)
@@ -174,7 +123,7 @@ const pageBody = (h: Html.H<Message>, model: Model) => {
     ];
 
   const { account } = model;
-  if (!account) return signInView(h, model);
+  if (!account) return signInForm(h, model, Message.SubmittedSignIn());
   const owner = account.id === instanceOwnerId;
   if (cli) return CliLogin(h, { key: cli, props: { id: cli } });
   if (extension) {
