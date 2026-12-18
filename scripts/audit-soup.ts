@@ -69,11 +69,21 @@ const viewsAudit = countAudit(
     count(*) FILTER (WHERE v.source = 'tasks') AS taskViews,
     (SELECT count(*) FROM task_views) AS mirrors,
     count(*) FILTER (WHERE v.deleted_receipt IS NOT NULL) AS hiddenViews,
+    count(*) FILTER (WHERE v.source = 'tasks' AND v.deleted_receipt IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM item_changes k WHERE k.account_id = v.account_id AND k.id = v.item_id
+          AND k.resource = 'item' AND k.second_id = ''
+      )) AS hiddenTaskViewsWithoutItemKey,
     count(*) FILTER (WHERE i.id IS NULL) AS missingItems,
     (SELECT count(*) FROM items x WHERE x.kind = 'view' AND NOT EXISTS (
       SELECT 1 FROM saved_views s WHERE s.account_id = x.account_id AND s.item_id = x.id
     )) AS orphanItems,
     count(*) FILTER (WHERE v.deleted_receipt IS NULL AND c.id IS NULL) AS missingItemKeys,
+    count(*) FILTER (WHERE EXISTS (
+      SELECT 1 FROM item_changes k WHERE k.account_id = v.account_id AND k.id = v.item_id
+        AND k.resource = 'item' AND (k.second_id <> '' OR typeof(k.version) <> 'integer'
+          OR k.version NOT BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER})
+    )) AS invalidItemKeys,
     count(*) FILTER (WHERE NOT ${validItemId("v.item_id")}) AS legacyIds,
     count(*) FILTER (WHERE v.source IS NULL OR v.source NOT IN ('tasks','files','search')
       OR (v.source <> 'tasks' AND v.deleted_receipt IS NOT NULL)
@@ -83,10 +93,13 @@ const viewsAudit = countAudit(
     (SELECT count(*) FROM task_views m WHERE NOT EXISTS (
       SELECT 1 FROM views s WHERE s.account_id = m.account_id AND s.item_id = m.id AND s.source = 'tasks'
     )) AS orphanMirrors,
+    count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NOT NULL
+      AND (t.deleted_receipt IS NULL) <> (v.deleted_receipt IS NULL)) AS mismatchedVisibility,
     count(*) FILTER (WHERE v.source = 'tasks' AND t.id IS NOT NULL AND (
       t.name IS NOT i.title OR t.created_at IS NOT i.created_at
       OR t.deleted_receipt IS NOT v.deleted_receipt
       OR t.sort IS NOT json_extract(v.doc, '$.sort')
+      OR json_type(v.doc, '$.query.filters') IS NOT 'object'
       OR CASE WHEN json_valid(t.filters) THEN json(t.filters) IS NOT json_extract(v.doc,'$.query.filters') ELSE 1 END
     )) AS mismatchedMirrors
   FROM views v
@@ -95,15 +108,24 @@ const viewsAudit = countAudit(
     AND c.resource = 'item' AND c.second_id = ''
     AND typeof(c.version) = 'integer' AND c.version BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
   LEFT JOIN task_views t ON t.account_id = v.account_id AND t.id = v.item_id;`,
-  ["views", "items", "taskViews", "mirrors", "hiddenViews"],
+  [
+    "views",
+    "items",
+    "taskViews",
+    "mirrors",
+    "hiddenViews",
+    "hiddenTaskViewsWithoutItemKey",
+  ],
   [
     "missingItems",
     "orphanItems",
     "missingItemKeys",
+    "invalidItemKeys",
     "legacyIds",
     "invalidMetadata",
     "missingMirrors",
     "orphanMirrors",
+    "mismatchedVisibility",
     "mismatchedMirrors",
   ],
 );
@@ -350,7 +372,7 @@ export const auditWorkspaceSnapshot = (db: Database, key: Uint8Array) =>
     report.issues.invalidSavedViews = audits.views.gaps
       .filter((field) => field !== "legacyIds")
       .reduce((total, field) => total + views[field]!, 0);
-    return report;
+    return { ...report, savedViews: views };
   })();
 
 export const runSoupAudit = async (args: readonly string[]) => {

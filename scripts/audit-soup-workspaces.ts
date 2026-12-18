@@ -427,7 +427,8 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     `SELECT count(*) FROM sqlite_schema t
       JOIN pragma_foreign_key_list(t.name) f
       WHERE t.type='table' AND f."table" IN (
-        'items','tasks','files','task_projects','tags','file_objects','workspace_items','workspace_tags','workspace_tasks','workspace_task_projects'
+        'items','tasks','files','task_projects','tags','file_objects','task_views','saved_views',
+        'workspace_items','workspace_tags','workspace_tasks','workspace_task_projects'
       ) AND t.name NOT IN (${tableNames})`,
   );
   issues.missingMappingsForRows = 0;
@@ -529,7 +530,7 @@ export function auditSoupWorkspaces(db: Database, key: Uint8Array) {
     schema.update(encode(row));
 
   return {
-    version: 1,
+    version: 2,
     keyId: mac(key, "audit key").digest("hex"),
     schemaDigest: schema.digest("hex"),
     linkOutboxSequenceDigest: mac(key, "link outbox sequence")

@@ -100,9 +100,14 @@ function seedContacts(db: Database) {
   `);
 }
 
+type FixtureOptions = {
+  contacts?: boolean;
+  provisionOwner?: (db: Database) => Promise<unknown>;
+};
+
 export async function seedSoupWorkspaceFixture(
   db: Database,
-  { contacts = false } = {},
+  { contacts = false, provisionOwner }: FixtureOptions = {},
 ) {
   const root = new URL("../../apps/web/drizzle/", import.meta.url).pathname;
   const migrations = Array.from(
@@ -118,9 +123,12 @@ export async function seedSoupWorkspaceFixture(
   await migrate(migrations.slice(0, workspace));
 
   db.exec("PRAGMA foreign_keys=ON");
+  await provisionOwner?.(db);
   db.exec(`
+    INSERT INTO accounts (id, active, security_revision) VALUES ('${f.owner}', 1, 'fixture-r')
+      ON CONFLICT (id) DO NOTHING;
     INSERT INTO accounts (id, active, security_revision) VALUES
-      ('${f.owner}', 1, 'fixture-r'), ('${f.teammate}', 1, 'fixture-r'), ('${f.invitee}', 0, 'fixture-r');
+      ('${f.teammate}', 1, 'fixture-r'), ('${f.invitee}', 0, 'fixture-r');
     INSERT INTO teams (id, name, owner_id) VALUES
       ('${f.converted}', 'Fixture delivery', '${f.teammate}'),
       ('${f.emptyTeam}', 'Fixture empty team', '${f.teammate}');
@@ -263,13 +271,14 @@ const writeFixtureObjects = async (
 
 export async function writeSoupWorkspaceFixture(
   directory: string,
-  { contacts = false } = {},
+  options: FixtureOptions = {},
 ) {
   await mkdir(directory, { mode: 0o700 });
   const database = join(directory, "database.sqlite");
   using db = new Database(database, { create: true });
   await chmod(database, 0o600);
-  await seedSoupWorkspaceFixture(db, { contacts });
+  await seedSoupWorkspaceFixture(db, options);
+  const { contacts = false } = options;
   if (contacts) await upgradeSoupWorkspaceFixture(db, { beforeContacts: true });
   const keyPath = join(directory, "audit.key");
   await Bun.write(keyPath, randomBytes(32));
@@ -299,7 +308,7 @@ export async function writeSoupWorkspaceFixture(
   } satisfies Manifest["objects"];
 }
 
-async function archiveFixture(
+export async function archiveSoupWorkspaceFixture(
   directory: string,
   objects: Manifest["objects"],
   recipient: string,
@@ -381,6 +390,7 @@ if (import.meta.main) {
       "Pass [--contacts] <new-local-fixture-directory> [age-public-recipient].",
     );
   const objects = await writeSoupWorkspaceFixture(directory, { contacts });
-  if (recipient) await archiveFixture(directory, objects, recipient);
+  if (recipient)
+    await archiveSoupWorkspaceFixture(directory, objects, recipient);
   console.log("Created local Soup rehearsal fixture.");
 }

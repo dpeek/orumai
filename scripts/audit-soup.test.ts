@@ -57,6 +57,7 @@ it("reads all six projections and distinguishes retired replica lag from queued 
     taskViews: 2,
     mirrors: 2,
     hiddenViews: 1,
+    hiddenTaskViewsWithoutItemKey: 1,
   });
   expect(soupHasGaps(clean)).toBe(false);
   expect(JSON.stringify(clean)).not.toContain("Private");
@@ -134,6 +135,48 @@ it("compares project and mirror records within the same account even when global
     missingMirrors: 1,
     orphanMirrors: 1,
     mismatchedMirrors: 1,
+    mismatchedVisibility: 1,
+  });
+  expect(soupHasGaps(report)).toBe(true);
+});
+
+it("checks every mirrored field on a hidden view, including one with no published key", async () => {
+  using db = new Database(":memory:");
+  const { view } = await fixture(db);
+  db.exec("DROP TRIGGER legacy_task_views_update");
+  for (const edit of [
+    "name = 'Private stale name'",
+    "created_at = created_at + 1",
+    "filters = json_set(filters, '$.statuses', json('[\"completed\"]'))",
+    "sort = 'updated'",
+    "deleted_receipt = 'Private stale receipt'",
+  ]) {
+    db.exec("SAVEPOINT drift");
+    db.run(
+      `UPDATE task_views SET ${edit} WHERE account_id = 'other' AND id = ?`,
+      [view],
+    );
+    const report = auditSoup(db);
+    expect(report.views).toMatchObject({
+      mirrors: 2,
+      mismatchedMirrors: 1,
+      mismatchedVisibility: 0,
+      hiddenTaskViewsWithoutItemKey: 1,
+    });
+    expect(soupHasGaps(report)).toBe(true);
+    expect(JSON.stringify(report)).not.toContain("Private");
+    db.exec("ROLLBACK TO drift; RELEASE drift");
+  }
+
+  db.run(
+    "INSERT INTO item_changes (account_id, resource, id, version) VALUES ('other', 'item', ?, 0)",
+    [view],
+  );
+  const report = auditSoup(db);
+  expect(report.views).toMatchObject({
+    hiddenTaskViewsWithoutItemKey: 0,
+    missingItemKeys: 0,
+    invalidItemKeys: 1,
   });
   expect(soupHasGaps(report)).toBe(true);
 });

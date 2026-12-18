@@ -27,29 +27,31 @@ export const workspaceActorFixture = (sqlite: Database, accountId: string) => {
   return actor;
 };
 
+type FixtureBindings = Partial<
+  Pick<
+    WorkerEnv,
+    | "APP_ORIGIN"
+    | "EMAIL_FROM"
+    | "INBOX_MESSAGES"
+    | "INBOX_UPDATES"
+    | "INBOX_EMAIL_FROM"
+    | "SENT_MESSAGES"
+    | "PROFILE_PHOTOS"
+    | "FILE_UPLOADS"
+    | "PUSH_PUBLIC_KEY"
+    | "PUSH_PRIVATE_KEY"
+    | "PUSH_SUBJECT"
+  >
+> & {
+  INBOX_SEND?: SendEmail;
+  INBOX_SENDING_DOMAINS?: readonly string[];
+  INBOX_SEND_LIMIT?: RateLimit;
+  receivingAddresses?: readonly string[];
+};
+
 export const setupWorker = async (
   sqlite: Database,
-  inbox?: Partial<
-    Pick<
-      WorkerEnv,
-      | "APP_ORIGIN"
-      | "EMAIL_FROM"
-      | "INBOX_MESSAGES"
-      | "INBOX_UPDATES"
-      | "INBOX_EMAIL_FROM"
-      | "SENT_MESSAGES"
-      | "PROFILE_PHOTOS"
-      | "FILE_UPLOADS"
-      | "PUSH_PUBLIC_KEY"
-      | "PUSH_PRIVATE_KEY"
-      | "PUSH_SUBJECT"
-    >
-  > & {
-    INBOX_SEND?: SendEmail;
-    INBOX_SENDING_DOMAINS?: readonly string[];
-    INBOX_SEND_LIMIT?: RateLimit;
-    receivingAddresses?: readonly string[];
-  },
+  inbox?: FixtureBindings,
   stopBefore?:
     | "mailbox_assignments"
     | "workspaces"
@@ -73,7 +75,16 @@ export const setupWorker = async (
       sqlite.exec(await Bun.file(migrationRoot + entry).text());
   };
   await migrate(migrations.slice(0, upgrade));
+  return {
+    ...(await connectWorkerFixture(sqlite, inbox)),
+    applyRemainingMigrations: () => migrate(migrations.slice(upgrade)),
+  };
+};
 
+export const connectWorkerFixture = async (
+  sqlite: Database,
+  inbox?: FixtureBindings,
+) => {
   sqlite.exec("PRAGMA foreign_keys = ON");
   let emailAvailable = true;
   const messages: { from: string; to: string; text: string }[] = [];
@@ -218,7 +229,6 @@ export const setupWorker = async (
     messages,
     from: env.EMAIL_FROM,
     provision,
-    applyRemainingMigrations: () => migrate(migrations.slice(upgrade)),
     awaitDeliveries: () => Promise.all(deliveries.splice(0)),
     setEmailAvailable: (available: boolean) => {
       emailAvailable = available;
