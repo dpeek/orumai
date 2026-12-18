@@ -98,59 +98,63 @@ export const effectNativeSelect = <Message>(
     label,
     options,
     value,
+    id,
+    showLabel = true,
     disabled,
     required,
     onChange,
   }: NativeSelectProps & {
+    id?: string;
+    showLabel?: boolean;
     disabled?: boolean;
     required?: boolean;
     onChange: (value: string) => NoInfer<Message>;
   },
-) =>
-  effectField(
-    h,
-    label,
-    h.span
-      .class(wrapperClassName)
-      .attr("data-slot", "native-select-wrapper")
-      .children(
-        h.select
-          .class(controlClassName)
-          .attrs({
-            "data-slot": "native-select",
-            required: required ? "" : undefined,
-          })
-          .value(value)
-          .disabled(disabled ?? false)
-          .on("change", ({ value }) => onChange(value))
-          .children(
-            options.map(({ value, label }) =>
-              h.option
-                .key(value)
-                .class(optionClassName)
-                .attrs({ value, "data-slot": "native-select-option" })
-                .children(label),
-            ),
+) => {
+  const control = h.span
+    .class(wrapperClassName)
+    .attr("data-slot", "native-select-wrapper")
+    .children(
+      h.select
+        .class(controlClassName)
+        .attrs({
+          id,
+          "data-slot": "native-select",
+          "aria-label": showLabel ? undefined : label,
+          required: required ? "" : undefined,
+        })
+        .value(value)
+        .disabled(disabled ?? false)
+        .on("change", ({ value }) => onChange(value))
+        .children(
+          options.map(({ value, label }) =>
+            h.option
+              .key(value)
+              .class(optionClassName)
+              .attrs({ value, "data-slot": "native-select-option" })
+              .children(label),
           ),
-        h.svg
-          .class(iconClassName)
-          .attrs({
-            "data-slot": "native-select-icon",
-            viewBox: "0 0 24 24",
-            "aria-hidden": "true",
-          })
-          .children(
-            h.path.attrs({
-              d: chevronPath,
-              fill: "none",
-              stroke: "currentColor",
-              "stroke-width": "2",
-              "stroke-linecap": "round",
-              "stroke-linejoin": "round",
-            }),
-          ),
-      ),
-  );
+        ),
+      h.svg
+        .class(iconClassName)
+        .attrs({
+          "data-slot": "native-select-icon",
+          viewBox: "0 0 24 24",
+          "aria-hidden": "true",
+        })
+        .children(
+          h.path.attrs({
+            d: chevronPath,
+            fill: "none",
+            stroke: "currentColor",
+            "stroke-width": "2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          }),
+        ),
+    );
+  return showLabel ? effectField(h, label, control) : control;
+};
 
 export const nativeSelect = <Message>(
   {

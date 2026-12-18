@@ -1,4 +1,3 @@
-import { alert, button, checkbox, nativeSelect } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
@@ -9,7 +8,6 @@ import {
   emailChangePath,
   EmailVerification,
   emailVerificationPath,
-  type HiddenTaskFields,
   passwordChangePath,
   PendingEmailChange,
   taskFieldPreferencePath,
@@ -362,12 +360,6 @@ export const ChangePassword = Command.define("ChangeAccountPassword", {
     }),
 });
 
-const themeLabels = {
-  system: "System",
-  light: "Light",
-  dark: "Dark",
-} satisfies Record<ThemePreference, string>;
-
 export const row = <Parent>(
   label: Html,
   editor: Html[],
@@ -380,122 +372,3 @@ export const row = <Parent>(
       h.div([h.Class("account-editor")], editor),
     ],
   );
-
-export const appearanceView = <Parent>(
-  saved: ThemePreference,
-  appearance: Appearance,
-  busy: boolean,
-  h: HtmlBuilder<Parent>,
-  emit: (message: AppearanceMessage) => Parent,
-) => {
-  const saving = appearance._tag === "Saving";
-  return row(
-    h.label([h.For("account-theme")], ["Theme"]),
-    [
-      nativeSelect(
-        {
-          label: "Theme",
-          showLabel: false,
-          attributes: [h.Id("account-theme")],
-          value: displayedTheme(saved, appearance),
-          options: ThemePreference.literals.map((value) => ({
-            value,
-            label: themeLabels[value],
-          })),
-          disabled: busy || saving,
-          onChange: (value) => emit(AppearanceMessage.SelectedTheme({ value })),
-        },
-        h,
-      ),
-      ...(saving ? [h.p([h.Role("status")], ["Saving theme…"])] : []),
-      alert(
-        {
-          message:
-            appearance._tag === "Failed"
-              ? "Could not save your theme. Your previous theme has been restored."
-              : null,
-          severity: "error",
-          announcement: "alert",
-          action:
-            appearance._tag === "Failed"
-              ? button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    disabled: busy,
-                    onClick: emit(AppearanceMessage.RetriedTheme()),
-                    children: ["Retry"],
-                  },
-                  h,
-                )
-              : undefined,
-        },
-        h,
-      ),
-    ],
-    h,
-  );
-};
-
-const taskFieldLabels = {
-  priority: "Hide priority",
-  dueOn: "Hide due date",
-} satisfies Record<keyof HiddenTaskFields, string>;
-
-export const taskFieldsView = <Parent>(
-  saved: HiddenTaskFields,
-  settings: TaskFieldSettings,
-  busy: boolean,
-  h: HtmlBuilder<Parent>,
-  emit: (message: TaskFieldMessage) => Parent,
-) => {
-  const saving = settings._tag === "Saving";
-  return row(
-    h.span([h.Id("account-task-fields")], ["Task fields"]),
-    [
-      h.div(
-        [
-          h.Class("account-editor"),
-          h.Role("group"),
-          h.AriaLabelledBy("account-task-fields"),
-          h.AriaDescribedBy("account-task-fields-description"),
-        ],
-        [
-          h.p(
-            [h.Id("account-task-fields-description")],
-            ["Applies to task details and creation."],
-          ),
-          ...ChangeTaskField.fields.field.literals.map((field) =>
-            checkbox(
-              {
-                id: `account-task-field-${field}`,
-                label: taskFieldLabels[field],
-                checked:
-                  saving && settings.change.field === field
-                    ? settings.change.hidden
-                    : saved[field],
-                disabled: busy || saving,
-                onToggle: (hidden) =>
-                  emit(TaskFieldMessage.Changed({ field, hidden })),
-              },
-              h,
-            ),
-          ),
-        ],
-      ),
-      ...(saving ? [h.p([h.Role("status")], ["Saving task settings…"])] : []),
-      alert(
-        {
-          message:
-            settings._tag === "Failed"
-              ? "Could not save task field settings. Try again."
-              : null,
-          severity: "error",
-          announcement: "alert",
-        },
-        h,
-      ),
-    ],
-    h,
-  );
-};

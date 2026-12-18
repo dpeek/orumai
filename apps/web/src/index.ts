@@ -29,7 +29,6 @@ import {
   DropdownMenu,
   linkIconPaths,
   mailIconPaths,
-  nativeSelect,
   navigationDrawer,
   outlineIcon,
   peopleIconPaths,
@@ -63,6 +62,7 @@ import { focus } from "foldkit/dom";
 import type { Document, Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
+import * as AccountPreferences from "./account-preferences.ts";
 import * as AccountSecurity from "./account-security.ts";
 import * as AccountSettings from "./account-settings.ts";
 import {
@@ -5118,48 +5118,40 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
           profile.name,
           h,
         ),
-        AccountSettings.appearanceView(
-          account.theme,
-          model.appearance,
-          model.pending,
+        AccountPreferences.view(
+          {
+            theme: account.theme,
+            appearance: model.appearance,
+            hiddenTaskFields: account.hiddenTaskFields,
+            taskFieldSettings: model.taskFieldSettings,
+            vaultAutoLock: isOwner(model) ? model.vaultAutoLock : null,
+            busy: model.pending,
+          },
           h,
-          toAppearanceMessage,
+          (action) => {
+            switch (action._tag) {
+              case "SelectedTheme":
+                return toAppearanceMessage(
+                  AccountSettings.AppearanceMessage.SelectedTheme({
+                    value: action.value,
+                  }),
+                );
+              case "RetriedTheme":
+                return toAppearanceMessage(
+                  AccountSettings.AppearanceMessage.RetriedTheme(),
+                );
+              case "ChangedTaskField":
+                return toTaskFieldMessage(
+                  AccountSettings.TaskFieldMessage.Changed({
+                    field: action.field,
+                    hidden: action.hidden,
+                  }),
+                );
+              case "SelectedVaultAutoLock":
+                return Message.SelectedVaultAutoLock({ value: action.value });
+            }
+          },
         ),
-        AccountSettings.taskFieldsView(
-          account.hiddenTaskFields,
-          model.taskFieldSettings,
-          model.pending,
-          h,
-          toTaskFieldMessage,
-        ),
-        ...(isOwner(model)
-          ? [
-              AccountSettings.row(
-                h.label(
-                  [h.For("account-vault-auto-lock")],
-                  ["Vault auto-lock"],
-                ),
-                [
-                  nativeSelect(
-                    {
-                      label: "Vault auto-lock",
-                      showLabel: false,
-                      attributes: [h.Id("account-vault-auto-lock")],
-                      value: model.vaultAutoLock,
-                      options: [
-                        { value: "navigation", label: "Lock on navigation" },
-                        { value: "sign-out", label: "Lock on sign out" },
-                      ],
-                      onChange: (value) =>
-                        Message.SelectedVaultAutoLock({ value }),
-                    },
-                    h,
-                  ),
-                ],
-                h,
-              ),
-            ]
-          : []),
         AccountSecurity.view(
           account,
           model.accountSettings,
@@ -6920,6 +6912,7 @@ const showPageNotFound = () => {
 if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
+  AccountPreferences.register();
   AccountSecurity.register();
   registerAlertDialog();
   registerBrowserSignIn();
