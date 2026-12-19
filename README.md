@@ -389,6 +389,11 @@ up. When `searchCollectionFor` resolves the Links list to a workspace collection
 the shell renders the existing Search view and keeps its scope, filters and
 selected item in that flow.
 
+[Calendar](apps/web/src/calendar-view.ts) uses the same host boundary for date
+navigation, the schedule, the calendar sidebar and management forms. The shell
+owns Calendar replica data, permissions and mutations. The Effect UI view sends
+typed selection and editor interactions to the existing Calendar reducer.
+
 ## Files in the shared item index
 
 Files, the document creation dialog and Home’s recent documents share

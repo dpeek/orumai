@@ -1,5 +1,6 @@
 import { workspacePath } from "@orumai/core";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { Route } from "effect/ui";
 
 export const calendarPath = `${workspacePath}/calendar`;
 export const calendarApi = "/api/calendar";
@@ -36,6 +37,17 @@ export const CalendarRoute = Schema.Struct({
   eventId: Schema.optionalKey(CalendarEventId),
   occurrence: Schema.optionalKey(CalendarOccurrenceKey),
 });
+const calendarRoutes = Route.union({
+  Schedule: Route.make(calendarPath),
+  Event: Route.make(`${calendarPath}/event/:eventId`, {
+    params: { eventId: CalendarEventId },
+  }),
+  Occurrence: Route.make(`${calendarPath}/event/:eventId/:occurrence`, {
+    params: { eventId: CalendarEventId, occurrence: CalendarOccurrenceKey },
+  }),
+});
+
+// The push worker validates the literal occurrence key in these paths.
 export const calendarEventPath = (id: string, occurrence?: string) =>
   `${calendarPath}/event/${id}${occurrence ? `/${occurrence}` : ""}`;
 export const isLegacyCalendarPath = (pathname: string) => {
@@ -49,17 +61,9 @@ export const isLegacyCalendarPath = (pathname: string) => {
 export const calendarRouteFor = (
   pathname: string,
 ): typeof CalendarRoute.Type | null => {
-  const path = pathname.replace(/\/$/u, "");
-  if (path === calendarPath) return {};
-  const prefix = `${calendarPath}/event/`;
-  if (!path.startsWith(prefix)) return null;
-  const [eventId, occurrence, ...rest] = path.slice(prefix.length).split("/");
-  if (rest.length) return null;
-  const target = {
-    eventId,
-    ...(occurrence !== undefined ? { occurrence } : {}),
-  };
-  return Schema.is(CalendarEventTarget)(target) ? target : null;
+  if (pathname.includes("//")) return null;
+  const route = Option.getOrNull(calendarRoutes.parse(pathname));
+  return route?.params ?? null;
 };
 
 export const CalendarColor = Schema.String.check(

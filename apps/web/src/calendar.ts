@@ -1,27 +1,15 @@
 import { Temporal } from "@js-temporal/polyfill";
 import {
   alert,
-  alertDialog,
   button,
-  buttonGroup,
-  calendarPicker,
   calendarPickerView,
   CalendarPickerView,
   checkbox,
-  colorPicker,
   Dialog,
   DropdownMenu,
-  ellipsisIconPaths,
   field,
   input,
-  insetFocusRingClassName,
   nativeSelect,
-  navigationDrawer,
-  outlineIcon,
-  plusIconPaths,
-  Popover,
-  sidebarClassNames,
-  sidebarGroup,
   textarea,
 } from "@orumai/ui";
 import { Clock, Effect, Option, Schema, Stream } from "effect";
@@ -38,8 +26,6 @@ import {
   CalendarEventId,
   CalendarEventTarget,
   CalendarOccurrenceKey,
-  calendarFeedUrlLimit,
-  calendarNameLimit,
   CalendarSummary,
   defaultCalendarId,
   defaultCalendarName,
@@ -58,42 +44,21 @@ import {
   calendarDays,
   calendarWeekStart,
 } from "./calendar-time.ts";
-import {
-  calendarSlotTimes,
-  calendarTimelineDay,
-  calendarTimelinePoint,
-  minutesInDay,
-  slotMinutes,
-} from "./calendar-timeline.ts";
+import { calendarSlotTimes } from "./calendar-timeline.ts";
 import { Notification } from "./notifications.ts";
 import { settingsSectionPath } from "./settings-route.ts";
-import {
-  type ScreenSwitcherInputs,
-  screenHeader,
-  workspace,
-  workspaceDrawerMedia,
-} from "./workspace.ts";
+import { workspaceDrawerMedia } from "./workspace.ts";
 
 const Surface = Schema.Literals(["sidebar", "sheet"]);
-const MenuTarget = Schema.Struct({
+export const MenuTarget = Schema.Struct({
   calendarId: Schema.NullOr(CalendarId),
   surface: Surface,
 });
 type MenuTarget = typeof MenuTarget.Type;
-const menuId = ({ calendarId, surface }: MenuTarget) =>
+export const menuId = ({ calendarId, surface }: MenuTarget) =>
   `calendar-actions-${surface}-${calendarId ?? "add"}`;
 type CalendarAction =
   "create" | "subscribe" | "edit" | "import" | "export" | "unsubscribe";
-const addCalendarActions = [
-  { action: "create", label: "Create calendar", iconPaths: plusIconPaths },
-  {
-    action: "subscribe",
-    label: "Subscribe by URL",
-    iconPaths: [
-      "m10 13 4-4M8 16l-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l4-4a3 3 0 0 0-4-4l-1 1",
-    ],
-  },
-] as const;
 const menu = DropdownMenu.create<CalendarAction>();
 
 const ImportState = Schema.Struct({
@@ -110,13 +75,13 @@ const Editor = Schema.Struct({
   occurrence: Schema.NullOr(Schema.String),
   fromCreateMenu: Schema.Boolean,
 });
-const CalendarEditor = Schema.Struct({
+export const CalendarEditor = Schema.Struct({
   id: CalendarId,
   create: Schema.Boolean,
   name: Schema.String,
   color: CalendarColor,
 });
-const SubscriptionForm = Schema.Union([
+export const SubscriptionForm = Schema.Union([
   Schema.TaggedStruct("Subscribe", {
     id: CalendarId,
     name: Schema.String,
@@ -138,10 +103,15 @@ const RequestState = Schema.Struct({
 });
 
 const ScheduleView = Schema.Literals(["day", "week"]);
-const isScheduleView = Schema.is(ScheduleView);
+export const isScheduleView = Schema.is(ScheduleView);
 const stackedToolbarMedia = "(max-width: 52rem)";
-const Slot = Schema.Struct({ day: Schema.String, minute: Schema.Number });
-const SelectedEvent = Schema.Struct({
+export const Slot = Schema.Struct({
+  day: Schema.String,
+  minute: Schema.Number,
+});
+export const slotId = ({ day, minute }: typeof Slot.Type) =>
+  `calendar-slot-${day}-${minute}`;
+export const SelectedEvent = Schema.Struct({
   anchorId: Schema.String,
   event: CalendarOccurrence,
   returnFocus: Schema.optionalKey(Schema.String),
@@ -197,26 +167,27 @@ export const Model = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   notice: Schema.NullOr(Schema.String),
 });
-type Model = typeof Model.Type;
+export type Model = typeof Model.Type;
 export const hasGlobalEventEditor = (model: Model) =>
   model.editor?.fromCreateMenu === true;
 export const creationTitleId = "event-create-title-input";
 const eventSubmitId = "calendar-event-submit";
-const calendarSubmitId = "calendar-editor-submit";
-const importPreviewId = "calendar-import-preview-submit";
-const importSubmitId = "calendar-import-submit";
-const importChooseId = "calendar-import-choose";
-const formDialogId = "calendar-form-dialog";
-const deleteDialogId = "calendar-delete-event";
-const calendarTodayId = "calendar-today";
-const calendarDrawerId = "calendar-drawer";
-const editEventId = (series: boolean) =>
+export const calendarSubmitId = "calendar-editor-submit";
+export const importPreviewId = "calendar-import-preview-submit";
+export const importSubmitId = "calendar-import-submit";
+export const importChooseId = "calendar-import-choose";
+export const formDialogId = "calendar-form-dialog";
+export const deleteDialogId = "calendar-delete-event";
+export const calendarTodayId = "calendar-today";
+export const calendarDrawerId = "calendar-drawer";
+export const editEventId = (series: boolean) =>
   series ? "calendar-edit-series" : "calendar-edit-occurrence";
-const deleteEventId = (series: boolean) =>
+export const deleteEventId = (series: boolean) =>
   `calendar-delete-event-${series ? "series" : "occurrence"}`;
 
 const today = () => Temporal.Now.plainDateISO();
-const weekStart = (date: string) => calendarWeekStart(calendarDate(date));
+export const weekStart = (date: string) =>
+  calendarWeekStart(calendarDate(date));
 export const initial = (accountId: string | null = null): Model => {
   const now = Temporal.Now.instant();
   const zone = Temporal.Now.timeZoneId();
@@ -513,7 +484,7 @@ const DeleteEvent = Command.define("DeleteCalendarEvent", {
     }),
 });
 
-const fileInput = "calendar-import-file";
+export const fileInput = "calendar-import-file";
 const ImportFile = Command.define("ImportCalendarFile", {
   args: {
     id: Schema.String,
@@ -632,7 +603,7 @@ const nextCalendarMinute = Effect.gen(function* () {
   return yield* Clock.currentTimeMillis;
 });
 
-const WatchCalendar = Mount.defineStream("WatchCalendar", {
+export const WatchCalendar = Mount.defineStream("WatchCalendar", {
   messages: [Message.UpdatedCurrentTime, Message.ChangedToolbarLayout],
   execute: () => {
     const clock = Stream.fromEffect(Clock.currentTimeMillis).pipe(
@@ -662,7 +633,7 @@ const FocusEvent = Command.define("FocusCalendarEvent", {
     ),
 });
 
-const FocusFormControl = Command.define("FocusCalendarFormControl", {
+const FocusControl = Command.define("FocusCalendarControl", {
   args: { id: Schema.String },
   messages: [Message.Focused],
   execute: ({ id }) =>
@@ -698,20 +669,6 @@ const FocusAfterDelete = Command.define("FocusCalendarAfterDelete", {
   ),
 });
 
-const ScrollTimeline = Mount.define("ScrollCalendarTimeline", {
-  args: { minute: Schema.Number },
-  messages: [Message.Focused],
-  execute: ({ element, minute }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLElement) {
-        const hours = element.querySelector<HTMLElement>(".calendar-hours");
-        if (hours)
-          element.scrollTop = (hours.offsetHeight * minute) / minutesInDay;
-      }
-      return Message.Focused();
-    }),
-});
-
 const closedForms = {
   editor: null,
   importing: null,
@@ -728,7 +685,7 @@ const closedPanel = {
   eventUnavailable: false,
 } as const;
 
-const toFormDialogMessage = (message: typeof Dialog.Message.Type) =>
+export const toFormDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotFormDialogMessage({ message });
 const foldFormDialog = Update.foldChild({
   update: Dialog.update,
@@ -739,7 +696,9 @@ const foldFormDialog = Update.foldChild({
 });
 const showFormDialog = foldFormDialog(Dialog.Message.RequestedOpen());
 const hideFormDialog = foldFormDialog(Dialog.Message.RequestedClose());
-const requestFormClose = toFormDialogMessage(Dialog.Message.RequestedClose());
+export const requestFormClose = toFormDialogMessage(
+  Dialog.Message.RequestedClose(),
+);
 
 const load = (
   model: Model,
@@ -765,7 +724,7 @@ const focusDatePickers = (model: Model, date: string) => ({
   sidebarSelectionRevision: model.sidebarSelectionRevision + 1,
 });
 
-const eventAnchorId = (event: CalendarOccurrence, day: string) =>
+export const eventAnchorId = (event: CalendarOccurrence, day: string) =>
   `calendar-event-${day}-${event.id}-${event.occurrence}`;
 
 const navigateDate = (model: Model, date: string) => {
@@ -787,10 +746,10 @@ const navigateDate = (model: Model, date: string) => {
   ]);
 };
 
-const busy = (model: Model) =>
+export const busy = (model: Model) =>
   model.request !== null && model.request.kind !== "load";
 // Global Create isolates the workspace while preserving its return focus target.
-const workspaceBusy = (model: Model) =>
+export const workspaceBusy = (model: Model) =>
   busy(model) && !hasGlobalEventEditor(model);
 const openPanel = (model: Model, panel: Partial<Model>) => ({
   model: { ...model, ...closedPanel, error: null, notice: null, ...panel },
@@ -862,10 +821,10 @@ const finishDelete = (model: Model) => {
   };
 };
 
-const canDeleteEvent = (event: CalendarOccurrence) =>
+export const canDeleteEvent = (event: CalendarOccurrence) =>
   event.recurring ? Boolean(event.series) : event.draft !== null;
 
-const toFolderSheet = (message: typeof Dialog.Message.Type) =>
+export const toFolderSheet = (message: typeof Dialog.Message.Type) =>
   Message.GotFolderSheetMessage({ message });
 export const closeFolderSheet = () =>
   toFolderSheet(Dialog.Message.RequestedClose());
@@ -1015,7 +974,7 @@ const beginImport = (model: Model, ics: string | null) => {
       },
     },
     commands: [
-      FocusFormControl({ id: ics === null ? importPreviewId : importSubmitId }),
+      FocusControl({ id: ics === null ? importPreviewId : importSubmitId }),
       ImportFile({ id, calendarId: model.importing, ics }),
     ],
   };
@@ -1160,7 +1119,7 @@ export const update = (
         return {
           model: { ...model, error: null, request: { id, kind: "calendar" } },
           commands: [
-            FocusFormControl({ id: calendarSubmitId }),
+            FocusControl({ id: calendarSubmitId }),
             SaveSubscription({ request: id, form: model.subscriptionForm }),
           ],
         };
@@ -1191,7 +1150,7 @@ export const update = (
         return {
           model: { ...model, error: null, request: { id, kind: "calendar" } },
           commands: [
-            FocusFormControl({ id: calendarSubmitId }),
+            FocusControl({ id: calendarSubmitId }),
             SaveCalendar({
               request: id,
               calendarId: editor.id,
@@ -1251,7 +1210,10 @@ export const update = (
         });
         return !model.week && !model.request ? load(result.model) : result;
       },
-      FocusedSlot: ({ slot }) => ({ model: { ...model, slotFocus: slot } }),
+      FocusedSlot: ({ slot }) => ({
+        model: { ...model, slotFocus: slot },
+        commands: [FocusControl({ id: slotId(slot) })],
+      }),
       EditEvent: ({ series }) => {
         const selected = model.selected;
         const event = selected?.event;
@@ -1362,7 +1324,7 @@ export const update = (
         return {
           model: { ...model, error: null, request: { id, kind: "save" } },
           commands: [
-            FocusFormControl({ id: eventSubmitId }),
+            FocusControl({ id: eventSubmitId }),
             SaveEvent({ id, editor: model.editor }),
           ],
         };
@@ -1433,7 +1395,7 @@ export const update = (
           ? { model }
           : {
               model: { ...model, preview: null, error: null },
-              commands: [FocusFormControl({ id: fileInput })],
+              commands: [FocusControl({ id: fileInput })],
             },
       PreviewedFile: () => (busy(model) ? { model } : beginImport(model, null)),
       CommittedImport: () =>
@@ -1497,7 +1459,7 @@ export const update = (
           : {
               model: { ...model, preview, request: null },
               commands: [
-                FocusFormControl({
+                FocusControl({
                   id: preview.report.available
                     ? importSubmitId
                     : importChooseId,
@@ -1591,18 +1553,6 @@ export const update = (
     },
   );
 
-const plain = (date: string, options: Intl.DateTimeFormatOptions) =>
-  calendarDate(date).toLocaleString(undefined, options);
-const clock = (iso: string, timeZone: string) =>
-  new Intl.DateTimeFormat(undefined, { timeStyle: "short", timeZone }).format(
-    Temporal.Instant.from(iso).epochMilliseconds,
-  );
-const localDate = (iso: string, timeZone: string) =>
-  Temporal.Instant.from(iso)
-    .toZonedDateTimeISO(timeZone)
-    .toPlainDate()
-    .toString();
-
 type H = HtmlBuilder<Message>;
 
 const blankCalendar: typeof CalendarSummary.Type = {
@@ -1610,11 +1560,11 @@ const blankCalendar: typeof CalendarSummary.Type = {
   name: defaultCalendarName,
   color: defaultCalendarColor,
 };
-const calendarChoices = (model: Model) =>
+export const calendarChoices = (model: Model) =>
   model.calendars.length ? model.calendars : [blankCalendar];
 const calendarFor = (model: Model, id: string) =>
   calendarChoices(model).find((calendar) => calendar.id === id);
-const calendarIsVisible = (model: Model, id: string) =>
+export const calendarIsVisible = (model: Model, id: string) =>
   !model.uncheckedCalendarIds.includes(id);
 const newEventCalendar = (model: Model) => {
   const writable = calendarChoices(model).filter(
@@ -1625,7 +1575,7 @@ const newEventCalendar = (model: Model) => {
   );
 };
 
-const calendarName = (model: Model, id: string) =>
+export const calendarName = (model: Model, id: string) =>
   calendarFor(model, id)?.name ?? "Calendar";
 
 const calendarOptions = (model: Model) =>
@@ -1636,371 +1586,8 @@ const calendarOptions = (model: Model) =>
       label: calendar.name,
     }));
 
-const addCalendarButton = (
-  model: Model,
-  surface: typeof Surface.Type,
-  h: H,
-) => {
-  if (model.offlineAccount) return h.empty;
-  const target = { calendarId: null, surface };
-  return menu.view(
-    {
-      model: menuModel(model, target),
-      label: "Add calendar",
-      trigger: { iconPaths: plusIconPaths },
-      triggerSize: "icon-xs",
-      placement: "bottom-end",
-      disabled: workspaceBusy(model),
-      toParentMessage: (message) => Message.GotMenuMessage({ target, message }),
-      items: addCalendarActions,
-    },
-    h,
-  );
-};
-
-const checkboxAccent = (color: string) => {
-  const linear = (offset: number) => {
-    const channel = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
-    return channel <= 0.04045
-      ? channel / 12.92
-      : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance =
-    0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
-  return {
-    background: color,
-    foreground: luminance <= 0.179 ? "#fff" : "#000",
-  };
-};
-
-const subscriptionStatus = (
-  subscription: typeof CalendarSummary.Type.subscription,
-) => {
-  if (!subscription) return null;
-  if (subscription.refreshFailed)
-    return subscription.lastUpdatedAt === null
-      ? "Refresh failed · Awaiting first update"
-      : "Refresh failed";
-  return subscription.lastUpdatedAt === null ? "Waiting for feed" : null;
-};
-
-const calendarNavigation = (
-  model: Model,
-  surface: MenuTarget["surface"],
-  h: H,
-) => {
-  const inSheet = surface === "sheet";
-  const visibleWeekStart = model.view === "week" ? weekStart(model.date) : null;
-  const calendars = h.ul(
-    [h.Class(sidebarClassNames.list), h.Role("list")],
-    calendarChoices(model).map((calendar) => {
-      const target = { calendarId: calendar.id, surface };
-      const status = subscriptionStatus(calendar.subscription);
-      return h.li(
-        [h.Key(calendar.id)],
-        [
-          h.div(
-            [h.Class("calendar-nav-row")],
-            [
-              checkbox(
-                {
-                  id: `calendar-visible-${surface}-${calendar.id}`,
-                  label: calendar.name,
-                  checked: calendarIsVisible(model, calendar.id),
-                  accent: checkboxAccent(calendar.color),
-                  onToggle: (checked) =>
-                    Message.ToggledCalendar({ id: calendar.id, checked }),
-                },
-                h,
-              ),
-              model.offlineAccount
-                ? h.empty
-                : menu.view(
-                    {
-                      model: menuModel(model, target),
-                      label: `Actions for ${calendar.name}`,
-                      trigger: { iconPaths: ellipsisIconPaths },
-                      triggerSize: "icon-xs",
-                      triggerClassName: "calendar-nav-trigger",
-                      placement: "bottom-end",
-                      disabled: workspaceBusy(model),
-                      toParentMessage: (message) =>
-                        Message.GotMenuMessage({ target, message }),
-                      items: [
-                        {
-                          action: "edit",
-                          label: "Edit",
-                          iconPaths: [
-                            "m15 5 4 4M4 20l4-.8L20 7a2.1 2.1 0 0 0-3-3L4.8 16z",
-                          ],
-                        },
-                        ...(calendar.subscription
-                          ? []
-                          : [
-                              {
-                                action: "import" as const,
-                                label: "Import",
-                                iconPaths: [
-                                  "M12 15V3m-4 4 4-4 4 4M4 15v5h16v-5",
-                                ],
-                              },
-                            ]),
-                        {
-                          action: "export",
-                          label: "Export",
-                          iconPaths: ["M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"],
-                        },
-                        ...(calendar.subscription
-                          ? [
-                              {
-                                action: "unsubscribe" as const,
-                                label: "Unsubscribe",
-                                iconPaths: ["M5 12h14"],
-                              },
-                            ]
-                          : []),
-                      ],
-                    },
-                    h,
-                  ),
-            ],
-          ),
-          ...(status
-            ? [h.p([h.Class("calendar-muted calendar-nav-status")], [status])]
-            : []),
-        ],
-      );
-    }),
-  );
-  return h.nav(
-    [h.AriaLabel("Calendar navigation"), h.Class("workspace-sidebar-groups")],
-    [
-      calendarPicker(
-        {
-          id: `calendar-date-${surface}`,
-          selectedDate: model.date,
-          today: calendarTimelinePoint(model.now, model.zone).day,
-          visibleWeekStart,
-          disabled: busy(model),
-          selectionRevision: inSheet
-            ? undefined
-            : model.sidebarSelectionRevision,
-          navigation: inSheet
-            ? {
-                view: model.sheetPickerView,
-                onBrowse: (view) => Message.BrowsedSheetPicker({ view }),
-              }
-            : undefined,
-          onPick: (date) =>
-            inSheet
-              ? Message.SelectedSheetDate({ date })
-              : Message.SelectedDate({ date }),
-        },
-        h,
-      ),
-      surface === "sidebar"
-        ? sidebarGroup(
-            {
-              label: "Calendars",
-              content: calendars,
-              action: addCalendarButton(model, surface, h),
-            },
-            h,
-          )
-        : calendars,
-    ],
-  );
-};
-
 const formError = (model: Model, h: H) =>
   alert({ message: model.error, severity: "error", announcement: "alert" }, h);
-
-const subscriptionContent = (
-  model: Model,
-  form: typeof SubscriptionForm.Type,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: H,
-) => {
-  const subscribing = form._tag === "Subscribe";
-  const disabled = busy(model);
-  return h.div(
-    [h.Class("calendar-form-content")],
-    [
-      formError(model, h),
-      h.form(
-        [h.OnSubmit(Message.SavedSubscription())],
-        [
-          ...(subscribing
-            ? [
-                field(
-                  "Calendar name",
-                  input(
-                    [
-                      ...initialFocus,
-                      h.Type("text"),
-                      h.Value(form.name),
-                      h.Required(true),
-                      h.Maxlength(calendarNameLimit),
-                      h.Disabled(disabled),
-                      h.OnInput((value) =>
-                        Message.ChangedSubscription({ field: "name", value }),
-                      ),
-                    ],
-                    h,
-                  ),
-                  h,
-                ),
-                field(
-                  "Feed URL",
-                  input(
-                    [
-                      h.Type("url"),
-                      h.Value(form.url),
-                      h.Required(true),
-                      h.Maxlength(calendarFeedUrlLimit),
-                      h.Disabled(disabled),
-                      h.OnInput((value) =>
-                        Message.ChangedSubscription({ field: "url", value }),
-                      ),
-                    ],
-                    h,
-                  ),
-                  h,
-                ),
-                h.p(
-                  [h.Class("calendar-muted")],
-                  ["Use a public HTTPS or webcal:// iCalendar URL."],
-                ),
-              ]
-            : [
-                h.p(
-                  [],
-                  [
-                    `Remove ${calendarName(model, form.id)} and its events from your calendars?`,
-                  ],
-                ),
-              ]),
-          Dialog.footer(
-            [
-              button(
-                {
-                  variant: "outline",
-                  disabled,
-                  attributes: subscribing ? [] : initialFocus,
-                  onClick: requestFormClose,
-                  children: ["Cancel"],
-                },
-                h,
-              ),
-              button(
-                {
-                  type: "submit",
-                  variant: subscribing ? "primary" : "destructive",
-                  disabled,
-                  focusableWhenDisabled: true,
-                  attributes: [h.Id(calendarSubmitId), h.AriaBusy(disabled)],
-                  children: [
-                    subscribing
-                      ? disabled
-                        ? "Subscribing…"
-                        : "Subscribe"
-                      : disabled
-                        ? "Unsubscribing…"
-                        : "Unsubscribe",
-                  ],
-                },
-                h,
-              ),
-            ],
-            h,
-          ),
-        ],
-      ),
-    ],
-  );
-};
-
-const calendarEditorContent = (
-  model: Model,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: H,
-) => {
-  const editor = model.calendarEditor!;
-  const disabled = busy(model);
-  return h.div(
-    [h.Class("calendar-form-content")],
-    [
-      formError(model, h),
-      h.form(
-        [h.OnSubmit(Message.SavedCalendar())],
-        [
-          field(
-            "Calendar name",
-            input(
-              [
-                ...initialFocus,
-                h.Type("text"),
-                h.Value(editor.name),
-                h.Required(true),
-                h.Maxlength(calendarNameLimit),
-                h.Disabled(disabled),
-                h.OnInput((name) => Message.ChangedName({ name })),
-              ],
-              h,
-            ),
-            h,
-          ),
-          h.div(
-            [h.Class("calendar-colour-field")],
-            [
-              h.span([], ["Colour"]),
-              colorPicker(
-                {
-                  id: "calendar-color-picker",
-                  defaultValue: editor.color,
-                  label: "Calendar colour",
-                  disabled,
-                  onChange: (color) => Message.ChangedColor({ color }),
-                },
-                h,
-              ),
-            ],
-          ),
-          Dialog.footer(
-            [
-              button(
-                {
-                  variant: "outline",
-                  disabled,
-                  onClick: requestFormClose,
-                  children: ["Cancel"],
-                },
-                h,
-              ),
-              button(
-                {
-                  type: "submit",
-                  disabled,
-                  focusableWhenDisabled: true,
-                  attributes: [h.Id(calendarSubmitId), h.AriaBusy(disabled)],
-                  children: [
-                    disabled
-                      ? "Saving…"
-                      : editor.create
-                        ? "Create calendar"
-                        : "Save changes",
-                  ],
-                },
-                h,
-              ),
-            ],
-            h,
-          ),
-        ],
-      ),
-    ],
-  );
-};
 
 const isFrequency = Schema.is(CalendarFrequency);
 const repeatOptions = [
@@ -2221,7 +1808,7 @@ export const createView = Submodel.defineView(
       : h.empty,
 );
 
-const eventEditorTitle = (editor: typeof Editor.Type) =>
+export const eventEditorTitle = (editor: typeof Editor.Type) =>
   editor.scope === "series"
     ? "Edit series"
     : editor.scope === "occurrence"
@@ -2230,887 +1817,12 @@ const eventEditorTitle = (editor: typeof Editor.Type) =>
         ? "Edit event"
         : "New event";
 
-const eventDetails = "calendar-event-details";
-const eventDetailsId = Popover.panelId(eventDetails);
-const eventDetailsTitleId = `${eventDetailsId}-title`;
-
-const refreshCalendarButton = (h: H) =>
-  button(
-    {
-      variant: "outline",
-      onClick: Message.Retried(),
-      children: ["Refresh calendar"],
-    },
-    h,
-  );
-
-const detailsView = (
-  { anchorId, event, returnFocus }: typeof SelectedEvent.Type,
-  model: Model,
-  h: H,
-) => {
-  const date = (value: string) =>
-    plain(value, { weekday: "short", month: "short", day: "numeric" });
-  const time = (value: string) =>
-    `${date(localDate(value, model.zone))}, ${clock(value, model.zone)}`;
-  const last = event.allDay ? calendarDays(event.end, -1) : event.end;
-  const when = event.allDay
-    ? (event.start === last
-        ? date(event.start)
-        : `${date(event.start)} – ${date(last)}`) + " · All day"
-    : event.start === event.end
-      ? time(event.start)
-      : `${time(event.start)} – ${time(event.end)}`;
-  const disabled = busy(model);
-  const deleteError = model.deleteDialogOpen ? null : model.deleteError;
-  return Popover.anchored(
-    {
-      id: eventDetails,
-      anchorId,
-      labelledBy: eventDetailsTitleId,
-      // The event details and its edit/delete dialogs each handle Escape.
-      open:
-        !model.formDialog.isOpen &&
-        !model.deleteDialogOpen &&
-        model.request?.kind !== "delete-succeeded",
-      ...(returnFocus ? { focusSelector: `#${CSS.escape(returnFocus)}` } : {}),
-      panelClassName: "calendar-event-popover",
-      onClose: (focusLeft) =>
-        focusLeft
-          ? Message.Focused()
-          : Message.ClosedEventDetails({ anchorId }),
-      content: h.div(
-        [h.Class("calendar-event-popover-content")],
-        [
-          h.h2([h.Id(eventDetailsTitleId)], [event.title]),
-          h.p([h.Class("calendar-muted")], [when]),
-          h.p(
-            [h.Class("calendar-muted")],
-            [
-              calendarName(model, event.calendarId),
-              ...(calendarFor(model, event.calendarId)?.subscription
-                ? [" · Read-only"]
-                : []),
-            ],
-          ),
-          ...(event.recurring
-            ? [h.p([h.Class("calendar-muted")], ["Recurring event"])]
-            : []),
-          ...(event.location ? [h.p([], [event.location])] : []),
-          ...(event.description
-            ? [h.p([h.Class("calendar-notes")], [event.description])]
-            : []),
-          ...(event.draft?.reminder
-            ? [h.p([], [`Reminder ${calendarReminderMinutes} minutes before`])]
-            : []),
-          ...(deleteError ? [h.p([], [deleteError])] : []),
-          h.div(
-            [h.Class("calendar-actions")],
-            [
-              ...(!model.offlineAccount && event.draft
-                ? [
-                    button(
-                      {
-                        variant: "outline",
-                        disabled,
-                        dialogId: formDialogId,
-                        attributes: [h.Id(editEventId(false))],
-                        onClick: Message.EditEvent({ series: false }),
-                        children: [
-                          event.recurring ? "Edit occurrence" : "Edit",
-                        ],
-                      },
-                      h,
-                    ),
-                  ]
-                : []),
-              ...(!model.offlineAccount && event.series
-                ? [
-                    button(
-                      {
-                        variant: "ghost",
-                        disabled,
-                        dialogId: formDialogId,
-                        attributes: [h.Id(editEventId(true))],
-                        onClick: Message.EditEvent({ series: true }),
-                        children: ["Edit series"],
-                      },
-                      h,
-                    ),
-                  ]
-                : []),
-              ...(!model.offlineAccount && canDeleteEvent(event)
-                ? [
-                    button(
-                      {
-                        variant: "ghost",
-                        disabled,
-                        dialogId: deleteDialogId,
-                        attributes: [h.Id(deleteEventId(false))],
-                        onClick: Message.RequestedDelete({ series: false }),
-                        children: [
-                          event.recurring ? "Delete occurrence" : "Delete",
-                        ],
-                      },
-                      h,
-                    ),
-                    ...(!model.offlineAccount && event.series
-                      ? [
-                          button(
-                            {
-                              variant: "ghost",
-                              disabled,
-                              dialogId: deleteDialogId,
-                              attributes: [h.Id(deleteEventId(true))],
-                              onClick: Message.RequestedDelete({
-                                series: true,
-                              }),
-                              children: ["Delete series"],
-                            },
-                            h,
-                          ),
-                        ]
-                      : []),
-                  ]
-                : []),
-              ...(deleteError ? [refreshCalendarButton(h)] : []),
-              button(
-                {
-                  variant: "ghost",
-                  disabled,
-                  onClick: Message.ClosedEventDetails({ anchorId }),
-                  children: ["Close"],
-                },
-                h,
-              ),
-            ],
-          ),
-        ],
-      ),
-    },
-    h,
-  );
-};
-
-const deleteDialogView = (model: Model, h: H) => {
-  const pending =
-    model.request?.kind === "delete" ||
-    model.request?.kind === "delete-succeeded";
-  const target = model.deleteSeries
-    ? "series"
-    : model.selected?.event.recurring
-      ? "occurrence"
-      : "event";
-  return alertDialog(
-    {
-      id: deleteDialogId,
-      triggerId: deleteEventId(model.deleteSeries),
-      open: model.deleteDialogOpen,
-      title: `Delete ${target}?`,
-      description: `“${model.selected?.event.title ?? ""}” will be removed from your calendar. This action cannot be undone.`,
-      confirmLabel: `Delete ${target}`,
-      pendingLabel: "Deleting…",
-      pending,
-      disabled: false,
-      error: model.deleteError,
-      onDismiss: Message.DismissedDeleteDialog,
-      onClosed: Message.ClosedDeleteDialog,
-      onConfirm: Message.ConfirmedDelete,
-    },
-    h,
-  );
-};
-
-const importContent = (
-  model: Model,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: H,
-) => {
-  const report = model.preview?.report;
-  const disabled = busy(model);
-  return h.div(
-    [h.Class("calendar-form-content")],
-    [
-      formError(model, h),
-      report
-        ? h.div(
-            [h.Class("calendar-import-preview")],
-            [
-              alert(
-                {
-                  message: `${report.available} ready to import · ${report.existing} already imported · ${report.total - report.available - report.existing} skipped`,
-                  severity: report.warnings.length ? "warning" : "info",
-                  announcement: "status",
-                },
-                h,
-              ),
-              ...(report.warnings.length
-                ? [
-                    h.ul(
-                      [h.Class("calendar-import-warnings")],
-                      report.warnings.map((warning) => h.li([], [warning])),
-                    ),
-                  ]
-                : []),
-              Dialog.footer(
-                [
-                  button(
-                    {
-                      variant: "ghost",
-                      disabled,
-                      onClick: requestFormClose,
-                      children: ["Done"],
-                    },
-                    h,
-                  ),
-                  button(
-                    {
-                      variant: "outline",
-                      disabled,
-                      attributes: [
-                        h.Id(importChooseId),
-                        ...(!report.available ? initialFocus : []),
-                      ],
-                      onClick: Message.ChangedImportFile(),
-                      children: ["Choose another file"],
-                    },
-                    h,
-                  ),
-                  button(
-                    {
-                      disabled: disabled || !report.available,
-                      focusableWhenDisabled: disabled,
-                      attributes: [
-                        h.Id(importSubmitId),
-                        h.AriaBusy(disabled),
-                        ...(report.available ? initialFocus : []),
-                      ],
-                      onClick: Message.CommittedImport(),
-                      children: [disabled ? "Importing…" : "Import events"],
-                    },
-                    h,
-                  ),
-                ],
-                h,
-              ),
-            ],
-          )
-        : h.form(
-            [h.OnSubmit(Message.PreviewedFile())],
-            [
-              field(
-                `Calendar file (.ics, up to ${calendarImportLimitLabel})`,
-                input(
-                  [
-                    ...initialFocus,
-                    h.Type("file"),
-                    h.Id(fileInput),
-                    h.Required(true),
-                    h.Accept(".ics,text/calendar"),
-                    h.Disabled(disabled),
-                  ],
-                  h,
-                ),
-                h,
-              ),
-              Dialog.footer(
-                [
-                  button(
-                    {
-                      variant: "outline",
-                      disabled,
-                      onClick: requestFormClose,
-                      children: ["Cancel"],
-                    },
-                    h,
-                  ),
-                  button(
-                    {
-                      type: "submit",
-                      disabled,
-                      focusableWhenDisabled: true,
-                      attributes: [h.Id(importPreviewId), h.AriaBusy(disabled)],
-                      children: [disabled ? "Reading…" : "Preview import"],
-                    },
-                    h,
-                  ),
-                ],
-                h,
-              ),
-            ],
-          ),
-    ],
-  );
-};
-
-const formDialogView = (model: Model, h: H) => {
-  const { calendarEditor, editor, importing, subscriptionForm } = model;
-  const title = subscriptionForm
-    ? subscriptionForm._tag === "Subscribe"
-      ? "Subscribe by URL"
-      : "Unsubscribe from calendar"
-    : calendarEditor
-      ? calendarEditor.create
-        ? "New calendar"
-        : "Edit calendar"
-      : importing
-        ? `Import into ${calendarName(model, importing)}`
-        : editor
-          ? eventEditorTitle(editor)
-          : "Calendar";
-  return Dialog.view(
-    {
-      model: model.formDialog,
-      title,
-      pending: busy(model),
-      showCloseButton: !busy(model),
-      toParentMessage: toFormDialogMessage,
-      content: (initialFocus) =>
-        subscriptionForm
-          ? subscriptionContent(model, subscriptionForm, initialFocus, h)
-          : calendarEditor
-            ? calendarEditorContent(model, initialFocus, h)
-            : importing
-              ? importContent(model, initialFocus, h)
-              : editor
-                ? h.div(
-                    [h.Class("calendar-form-content")],
-                    eventEditorContent(model, h, initialFocus),
-                  )
-                : h.empty,
-    },
-    h,
-  );
-};
-
-const viewChoices = [
-  { value: "day", label: "Day" },
-  { value: "week", label: "Week" },
-] as const;
-
-const scheduleTitle = (view: Model["view"], start: string) =>
-  plain(start, {
-    month: "long",
-    year: "numeric",
-    ...(view === "day" ? { weekday: "long", day: "numeric" } : {}),
-  });
-
-const dateNavigation = (view: Model["view"], disabled: boolean, h: H) => {
-  const shift = (direction: -1 | 1) =>
-    button(
-      {
-        variant: "outline",
-        size: "icon-sm",
-        disabled,
-        ariaLabel: `${direction === -1 ? "Previous" : "Next"} ${view}`,
-        onClick: Message.ShiftedPeriod({ direction }),
-        children: [
-          outlineIcon(h, [
-            direction === -1 ? "m15 18-6-6 6-6" : "m9 18 6-6-6-6",
-          ]),
-        ],
-      },
-      h,
-    );
-  return buttonGroup(
-    [
-      shift(-1),
-      button(
-        {
-          variant: "outline",
-          size: "sm",
-          disabled,
-          attributes: [h.Id(calendarTodayId)],
-          onClick: Message.JumpedToToday(),
-          children: ["Today"],
-        },
-        h,
-      ),
-      shift(1),
-    ],
-    h,
-    "Calendar date navigation",
-  );
-};
-
-const hours = Array.from({ length: 24 }, (_, hour) => hour * 60);
-const timeAt = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
-const timeLabel = (minute: number) =>
-  timeAt.format(Date.UTC(2000, 0, 1, 0, minute));
-const slotId = ({ day, minute }: typeof Slot.Type) =>
-  `calendar-slot-${day}-${minute}`;
-const percent = (minute: number) => `${(minute * 100) / minutesInDay}%`;
-
-const schedule = (
-  model: Model,
-  days: readonly string[],
-  events: readonly CalendarOccurrence[],
-  current: typeof Slot.Type,
-  h: H,
-) => {
-  const timeline = days.map((day) => ({
-    day,
-    ...calendarTimelineDay(events, day, model.zone),
-  }));
-  const focusedDay = timeline.find(({ day }) => day === model.date)!;
-  const focus = model.slotFocus ?? {
-    day: model.date,
-    minute:
-      focusedDay.slots.find((minute) => minute >= 9 * 60) ??
-      focusedDay.slots[0],
-  };
-  const start = Math.min(
-    8 * 60,
-    ...timeline.flatMap(({ timed }) =>
-      timed.slice(0, 1).map((item) => item.start),
-    ),
-  );
-  const disabled = workspaceBusy(model);
-  const canCreate = !model.offlineAccount;
-
-  const eventButton = (
-    day: string,
-    event: CalendarOccurrence,
-    time: string,
-    accessibleTime: string,
-    placement?: { start: number; end: number; lane: number; lanes: number },
-  ) => {
-    const name = calendarName(model, event.calendarId);
-    const label = [event.title, accessibleTime, name].join(", ");
-    const anchorId = eventAnchorId(event, day);
-    const expanded = model.selected?.anchorId === anchorId;
-    return h.button(
-      [
-        h.Key(`${event.id}:${event.occurrence}`),
-        h.Id(anchorId),
-        h.Type("button"),
-        h.Class(`calendar-event ${insetFocusRingClassName}`),
-        h.DataAttribute("slot", "calendar-event"),
-        h.AriaLabel(label),
-        h.AriaHasPopup("dialog"),
-        h.AriaExpanded(expanded),
-        ...(expanded ? [h.AriaControls(eventDetailsId)] : []),
-        h.Title(label),
-        h.Style({
-          "--calendar-event-color":
-            calendarFor(model, event.calendarId)?.color ?? defaultCalendarColor,
-          ...(placement
-            ? {
-                "--event-top": percent(placement.start),
-                "--event-height": percent(placement.end - placement.start),
-                "--event-offset": `${(placement.lane * 100) / placement.lanes}%`,
-                "--event-width": `${100 / placement.lanes}%`,
-              }
-            : {}),
-        }),
-        h.Disabled(disabled),
-        h.OnClick(Message.OpenedEvent({ anchorId, event })),
-      ],
-      [
-        h.span([h.Class("calendar-event-title")], [event.title]),
-        ...(time ? [h.span([h.Class("calendar-event-time")], [time])] : []),
-      ],
-    );
-  };
-
-  return h.div(
-    [
-      h.Key("calendar-timeline"),
-      h.Class("calendar-timeline-scroll"),
-      h.OnMount(
-        ScrollTimeline({
-          minute: Math.max(6 * 60, Math.floor(start / 60) * 60),
-        }),
-      ),
-      h.AriaLabel(model.view === "week" ? "Week schedule" : "Day schedule"),
-      h.Role("region"),
-    ],
-    [
-      h.div(
-        [
-          h.Class("calendar-timeline"),
-          h.DataAttribute("view", model.view),
-          h.Style({ "--calendar-days": String(days.length) }),
-        ],
-        [
-          h.div(
-            [h.Class("calendar-timeline-header")],
-            [
-              ...(model.view === "week"
-                ? [
-                    h.div(
-                      [h.Class("calendar-timeline-row calendar-dates")],
-                      [
-                        h.span(
-                          [h.Class("calendar-time-gutter"), h.AriaHidden(true)],
-                          [],
-                        ),
-                        ...days.map((day) => {
-                          const date = calendarDate(day);
-                          return h.button(
-                            [
-                              h.Key(day),
-                              h.Type("button"),
-                              h.DataAttribute("slot", "calendar-date"),
-                              h.DataAttribute(
-                                "selected",
-                                String(day === model.date),
-                              ),
-                              ...(day === current.day
-                                ? [h.AriaCurrent("date")]
-                                : []),
-                              h.AriaPressed(String(day === model.date)),
-                              h.AriaLabel(plain(day, { dateStyle: "full" })),
-                              h.Disabled(disabled),
-                              h.OnClick(Message.SelectedDate({ date: day })),
-                            ],
-                            [
-                              h.span([], [plain(day, { weekday: "short" })]),
-                              h.span(
-                                [h.Class("calendar-date-number")],
-                                [date.day.toString()],
-                              ),
-                            ],
-                          );
-                        }),
-                      ],
-                    ),
-                  ]
-                : []),
-              h.div(
-                [h.Class("calendar-timeline-row calendar-all-day")],
-                [
-                  h.span([h.Class("calendar-time-gutter")], ["All day"]),
-                  ...timeline.map(({ day, allDay }) =>
-                    h.div(
-                      [h.Key(day), h.Class("calendar-all-day-events")],
-                      allDay.map((event) =>
-                        eventButton(
-                          day,
-                          event,
-                          "",
-                          `All day, ${plain(day, { dateStyle: "full" })}`,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          h.div(
-            [h.Class("calendar-timeline-row calendar-hours")],
-            [
-              h.div(
-                [
-                  h.Class("calendar-time-gutter calendar-axis"),
-                  h.AriaHidden(true),
-                ],
-                hours.map((minute) =>
-                  h.span(
-                    [h.Style({ top: percent(minute) })],
-                    [timeLabel(minute)],
-                  ),
-                ),
-              ),
-              ...timeline.map(({ day, timed, slots }, dayIndex) => {
-                const dateLabel = plain(day, { dateStyle: "full" });
-                return h.div(
-                  [
-                    h.Key(day),
-                    h.Class("calendar-time-column"),
-                    h.AriaLabel(dateLabel),
-                    h.Role("group"),
-                  ],
-                  [
-                    ...(canCreate ? slots : []).map((minute, index) => {
-                      const slot = { day, minute };
-                      return h.button(
-                        [
-                          h.Key(String(minute)),
-                          h.Id(slotId(slot)),
-                          h.Type("button"),
-                          h.DataAttribute("slot", "calendar-time-slot"),
-                          h.AriaHasPopup("dialog"),
-                          h.AriaControls(formDialogId),
-                          h.AriaLabel(
-                            `New event, ${dateLabel}, ${timeLabel(minute)}`,
-                          ),
-                          h.Style({
-                            top: percent(minute),
-                            height: percent(slotMinutes),
-                          }),
-                          h.Tabindex(
-                            focus.day === day && focus.minute === minute
-                              ? 0
-                              : -1,
-                          ),
-                          h.Disabled(disabled),
-                          h.OnClick(Message.NewEvent(slot)),
-                          h.OnKeyDownFocus((key) => {
-                            const column =
-                              timeline[
-                                dayIndex + (key === "ArrowLeft" ? -1 : 1)
-                              ];
-                            const target =
-                              key === "ArrowUp"
-                                ? slots[index - 1]
-                                : key === "ArrowDown"
-                                  ? slots[index + 1]
-                                  : key === "Home"
-                                    ? slots[0]
-                                    : key === "End"
-                                      ? slots.at(-1)
-                                      : undefined;
-                            const otherDay =
-                              (key === "ArrowLeft" || key === "ArrowRight") &&
-                              column;
-                            const adjacent = otherDay
-                              ? (column.slots.find(
-                                  (value) => value >= minute,
-                                ) ?? column.slots.at(-1))
-                              : undefined;
-                            const next =
-                              adjacent !== undefined && column
-                                ? { day: column.day, minute: adjacent }
-                                : target !== undefined
-                                  ? { day, minute: target }
-                                  : null;
-                            return next
-                              ? Option.some({
-                                  focusSelector: `#${slotId(next)}`,
-                                  message: Message.FocusedSlot({ slot: next }),
-                                })
-                              : Option.none();
-                          }),
-                        ],
-                        [],
-                      );
-                    }),
-                    ...timed.map((item) => {
-                      const event = item.event;
-                      const start = clock(event.start, model.zone);
-                      const end = clock(event.end, model.zone);
-                      return eventButton(
-                        day,
-                        event,
-                        item.continues ? "Continues" : start,
-                        `${dateLabel}, ${item.continues ? "continues until " + end : start + " – " + end}`,
-                        item,
-                      );
-                    }),
-                    ...(day === current.day
-                      ? [
-                          h.span(
-                            [
-                              h.Key("current-time"),
-                              h.Class("calendar-current-time"),
-                              h.Role("img"),
-                              h.AriaLabel(
-                                `Current time, ${timeLabel(current.minute)}`,
-                              ),
-                              h.Style({ top: percent(current.minute) }),
-                            ],
-                            [],
-                          ),
-                        ]
-                      : []),
-                  ],
-                );
-              }),
-            ],
-          ),
-        ],
-      ),
-    ],
-  );
-};
-
-export const view = Submodel.defineView(function calendarView(
-  model: Model,
-  { screenSwitcher }: ScreenSwitcherInputs,
-  h: H,
-) {
-  const current = calendarTimelinePoint(model.now, model.zone);
-  const start = model.view === "day" ? model.date : weekStart(model.date);
-  const days =
-    model.view === "day"
-      ? [start]
-      : Array.from({ length: 7 }, (_, offset) => calendarDays(start, offset));
-  const disabled = workspaceBusy(model);
-  const events =
-    model.week?.events.filter((event) =>
-      calendarIsVisible(model, event.calendarId),
-    ) ?? [];
-  const hasForm =
-    model.importing ||
-    model.calendarEditor ||
-    model.editor ||
-    model.subscriptionForm;
-  const error = hasForm ? null : model.error;
-  const deleteError = !hasForm && !model.selected ? model.deleteError : null;
-  const period = h.span(
-    [h.Class("calendar-date-range"), h.AriaLive("polite")],
-    [scheduleTitle(model.view, start)],
-  );
-  const viewControl = nativeSelect(
-    {
-      label: "Calendar view",
-      showLabel: false,
-      variant: "ghost",
-      options: viewChoices,
-      value: model.view,
-      disabled,
-      onChange: (view) =>
-        Message.ChangedView({
-          view: isScheduleView(view) ? view : model.view,
-        }),
-    },
-    h,
-  );
-  const list = h.div(
-    [h.Class("workspace-list calendar")],
-    [
-      alert(
-        {
-          message: error,
-          severity: "error",
-          announcement: "alert",
-          action: error ? refreshCalendarButton(h) : undefined,
-        },
-        h,
-      ),
-      ...(!error && deleteError
-        ? [
-            alert(
-              {
-                message: deleteError,
-                severity: "error",
-                announcement: "static",
-                action: refreshCalendarButton(h),
-              },
-              h,
-            ),
-          ]
-        : []),
-      alert(
-        {
-          message: model.notice,
-          severity: "success",
-          announcement: "status",
-        },
-        h,
-      ),
-      alert(
-        {
-          message: model.eventUnavailable ? "Event unavailable." : null,
-          severity: "info",
-          announcement: "status",
-        },
-        h,
-      ),
-      ...(model.offlineAccount
-        ? [h.p([h.Role("status")], ["Offline · Read-only"])]
-        : []),
-      ...(model.coverage && model.coverage !== "complete"
-        ? [
-            h.p(
-              [h.Role("status")],
-              [
-                model.offlineAccount
-                  ? model.coverage === "history"
-                    ? "Calendar history download paused"
-                    : "Calendar download paused"
-                  : model.coverage === "history"
-                    ? "Downloading Calendar history…"
-                    : "Downloading upcoming events…",
-              ],
-            ),
-          ]
-        : []),
-      ...(!model.week && model.request?.kind === "load"
-        ? [h.p([h.Role("status")], ["Loading calendar…"])]
-        : []),
-      ...(model.week?.incomplete
-        ? [
-            h.p(
-              [h.Role("status")],
-              ["Some events could not be displayed in this week."],
-            ),
-          ]
-        : []),
-      ...(model.week ? [schedule(model, days, events, current, h)] : []),
-      ...(model.selected ? [detailsView(model.selected, model, h)] : []),
-      formDialogView(model, h),
-      deleteDialogView(model, h),
-    ],
-  );
-  return workspace(
-    {
-      className: "workspace-stacked calendar-workspace",
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title: "Calendar",
-          attributes: [
-            h.DataAttribute(
-              "calendar-toolbar",
-              model.stackedToolbar ? "stacked" : "inline",
-            ),
-            h.OnMount(WatchCalendar()),
-          ],
-          navigation: [
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: "Calendars",
-                    attributes: [
-                      h.Id(calendarDrawerId),
-                      h.AriaExpanded(model.folderSheet.isOpen),
-                    ],
-                    dialogId: model.folderSheet.id,
-                    disabled,
-                    onClick: toFolderSheet(Dialog.Message.RequestedOpen()),
-                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                  },
-                  h,
-                ),
-              ],
-            ),
-          ],
-          controls: [dateNavigation(model.view, disabled, h)],
-          viewControls: [period],
-          endControls: [viewControl],
-          viewControlsBelow: model.stackedToolbar,
-        },
-        h,
-      ),
-      sidebar: {
-        switcher: screenSwitcher,
-        content: calendarNavigation(model, "sidebar", h),
-      },
-      list,
-      hasSelection: false,
-      sheet: navigationDrawer(
-        {
-          model: model.folderSheet,
-          triggerId: calendarDrawerId,
-          title: "Calendars",
-          headerActions: [addCalendarButton(model, "sheet", h)],
-          content: calendarNavigation(model, "sheet", h),
-          toParentMessage: toFolderSheet,
-        },
-        h,
-      ),
-    },
-    h,
-  );
-});
+export const editorView = Submodel.defineView(
+  (model: Model, initialFocus: ReadonlyArray<ChildAttribute>, h: H) =>
+    model.editor
+      ? h.div(
+          [h.Class("calendar-form-content")],
+          eventEditorContent(model, h, initialFocus),
+        )
+      : h.empty,
+);

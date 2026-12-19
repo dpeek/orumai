@@ -82,6 +82,7 @@ import {
   sessionChangeKey,
 } from "./browser-session-change.ts";
 import * as Calendar from "./calendar.ts";
+import * as CalendarView from "./calendar-view.ts";
 import {
   calendarAccessDuration,
   readCalendarAccess,
@@ -5351,13 +5352,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           h.main(
             [h.Class("page"), h.AriaLabel("Calendar")],
             [
-              h.submodel({
-                slotId: "offline-calendar",
-                view: Calendar.view,
-                model: model.calendar,
-                viewInputs: { screenSwitcher: () => h.empty },
-                toParentMessage: toCalendarMessage,
-              }),
+              CalendarView.view(
+                model.calendar,
+                { screenSwitcher: () => h.empty },
+                h,
+                toCalendarMessage,
+              ),
             ],
           ),
         ],
@@ -5663,13 +5663,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         toParentMessage: toInboxMessage,
                       }),
                     calendar: () =>
-                      h.submodel({
-                        slotId: "calendar",
-                        view: Calendar.view,
-                        model: model.calendar,
-                        viewInputs: { screenSwitcher },
-                        toParentMessage: toCalendarMessage,
-                      }),
+                      CalendarView.view(
+                        model.calendar,
+                        { screenSwitcher },
+                        h,
+                        toCalendarMessage,
+                      ),
                     chat: () =>
                       h.submodel({
                         slotId: "chat",
@@ -6965,6 +6964,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerModalDialog();
   registerNavigationDrawer();
   registerCalendarPicker();
+  CalendarView.register();
   registerCheckbox();
   registerColorPicker();
   registerCombobox();

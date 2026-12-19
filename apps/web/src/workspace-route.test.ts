@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { calendarEventPath } from "./calendar-contract.ts";
 import {
   collectionHref,
   collectionReturnFor,
@@ -153,6 +154,21 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
       false,
     );
   }
+});
+
+it("resolves saved Calendar event and occurrence URLs through the workspace route", () => {
+  const occurrence = "2026-12-19T09:00:00Z";
+  expect(route(calendarEventPath(item)).calendarRoute).toEqual({
+    eventId: item,
+  });
+  expect(
+    route(`${calendarEventPath(item, occurrence)}/`).calendarRoute,
+  ).toEqual({
+    eventId: item,
+    occurrence,
+  });
+  expect(routeFor(`${calendarEventPath(item)}/invalid`)).toBeNull();
+  expect(routeFor(`${calendarEventPath(item)}//${occurrence}`)).toBeNull();
 });
 
 it("leaves recovery, connection, and retired root links outside workspace routing", () => {
