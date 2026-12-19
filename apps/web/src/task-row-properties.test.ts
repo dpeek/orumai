@@ -1,12 +1,13 @@
-import { expect, it } from "@effect/vitest";
-import { Schema } from "effect";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import { it } from "@effect/vitest";
+import { DropdownMenu, Combobox } from "@orumai/ui/effect";
+import { Effect } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { vi } from "vitest";
 import type { ItemSource } from "./item-sync-contract.ts";
-import { initPicker } from "./task-properties.ts";
-import { sharedRowProperty } from "./task-row-properties.ts";
+import { listScreen, TaskBrowse } from "./task-browse-view.ts";
+import type { TaskListWorkspace } from "./task-list-workspaces.ts";
+import { initPicker, pickerId } from "./task-properties.ts";
 import type { Task } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 
@@ -46,97 +47,98 @@ const task: Task = {
   updatedAt: 0,
   latestRun: null,
 };
-const fields = ["status", "priority", "assignee", "tagIds"] as const;
-type Action = { workspaceId: string; message: Tasks.Message };
-type RowModel = Tasks.Model & { source: ItemSource };
-const rowModel = (source: ItemSource): RowModel => ({
-  ...Tasks.initial,
+
+const workspace = (
+  source: ItemSource,
+  tasks: Tasks.Model = Tasks.initial,
+): TaskListWorkspace => ({
+  id: source.workspaceId,
+  initial: false,
+  name: source.workspaceId,
   source,
+  tasks: { ...tasks, source },
+  tags: [tag],
+  index: null,
 });
-const rows = {
-  update: (model: RowModel[], outMessage: Action) => ({ model, outMessage }),
-  view: (models: RowModel[], h: HtmlBuilder<Action>) =>
-    h.div(
-      [],
-      models.flatMap((model) =>
-        fields.map((field) =>
-          sharedRowProperty(
-            model,
-            task,
-            field,
-            [tag],
-            { owner: null, ownerEmail: "me@example.test" },
-            h,
-            (message) => ({ workspaceId: model.source.workspaceId, message }),
-          ),
-        ),
-      ),
-    ),
-};
-
-it("shows static task properties and identifies the owner in a read-only workspace", () => {
-  Scene.scene(
-    rows,
-    Scene.given([rowModel({ ...source, writable: false })]),
-    Scene.expect(Scene.text("In review")).toExist(),
-    Scene.expect(Scene.text("Urgent")).toExist(),
-    Scene.expect(Scene.text("Workspace owner")).toExist(),
-    Scene.expect(Scene.text("Release")).toExist(),
-    Scene.expect(Scene.selector("orumai-action-menu")).toBeAbsent(),
-    Scene.expect(Scene.selector("orumai-combobox")).toBeAbsent(),
-  );
-});
-
-it("keeps identical task IDs in different workspaces independently editable", () => {
-  const other = { ...source, workspaceId: crypto.randomUUID() };
-  const menu = CustomElement.define({
-    tag: "orumai-action-menu",
-    properties: {},
-    events: {
-      picked: Schema.TaggedStruct("Picked", { action: Schema.String }),
-    },
+const scene = (workspaces: readonly TaskListWorkspace[]) =>
+  HtmlScene.make(TaskBrowse, {
+    screen: listScreen(Tasks.initial, {
+      label: "All tasks",
+      rows: workspaces.map((workspace) => ({ workspace, task })),
+      scope: { workspaces: [...workspaces], loading: false, unavailable: [] },
+      selection:
+        workspaces.length > 1
+          ? { workspaceId: workspaces[1]!.id, id: task.id }
+          : null,
+      owner: null,
+      ownerEmail: "me@example.test",
+      loading: false,
+      embedded: false,
+      emptyTitle: null,
+      canClear: false,
+      staleRelationships: false,
+    }),
   });
-  const menus = Scene.all.selector(menu.tag);
-  const secondStatus = Scene.nth(menus, 3);
-  const status = (workspaceId: string) =>
-    `task-row-status-${task.id}-${workspaceId}`;
-  Scene.scene(
-    rows,
-    Scene.given([rowModel(source), rowModel(other)]),
-    Scene.expect(Scene.first(menus)).toHaveAttr(
-      "menuId",
-      status(source.workspaceId),
-    ),
-    Scene.expect(secondStatus).toHaveAttr("menuId", status(other.workspaceId)),
-    Scene.CustomElement.emit(menu, secondStatus, "picked", {
-      _tag: "Picked",
-      action: "completed",
-    }),
-    Scene.expectOutMessage({
-      workspaceId: other.workspaceId,
-      message: Tasks.Message.PickedPropertyOption({
-        target: { id: task.id, field: "status", surface: "row" },
-        value: "completed",
-      }),
-    }),
-  );
-});
+const childKey = (field: "status" | "tagIds", source: ItemSource) =>
+  `${pickerId({ field, id: task.id, surface: "row" })}-${source.workspaceId}/${source.accessRevision}`;
 
-it("opens the tag picker only for the matching workspace", () => {
-  const other = { ...source, workspaceId: crypto.randomUUID() };
-  const picker = initPicker({ id: task.id, field: "tagIds", surface: "row" });
-  Scene.scene(
-    rows,
-    Scene.given([rowModel(source), { ...rowModel(other), picker }]),
-    (simulation: Scene.SceneSimulation<RowModel[], Action, Action>) => {
-      const configs = Scene.findAll(simulation.html, "orumai-combobox").map(
-        (node) => node.data?.props?.config,
-      );
-      expect(configs).toMatchObject([
-        { id: `task-row-tagIds-${task.id}-${source.workspaceId}`, open: false },
-        { id: `task-row-tagIds-${task.id}-${other.workspaceId}`, open: true },
-      ]);
-      return simulation;
-    },
-  );
-});
+it.effect(
+  "shows static task properties and identifies the owner in a read-only workspace",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* scene([workspace({ ...source, writable: false })]);
+      for (const value of ["In review", "Urgent", "Workspace owner", "Release"])
+        s.expect(Locator.text(value)).toExist();
+      s.expect(HtmlLocator.role("button")).toBeAbsent();
+    }),
+);
+
+it.effect(
+  "binds identical task IDs to their own selection and access revision",
+  () =>
+    Effect.gen(function* () {
+      const other = {
+        ...source,
+        workspaceId: crypto.randomUUID(),
+        accessRevision: "b".repeat(32),
+      };
+      const s = yield* scene([workspace(source), workspace(other)]);
+      const target = { id: task.id, field: "status", surface: "row" } as const;
+      s.expect(Locator.attr("data-task-id", `${other.workspaceId}/${task.id}`))
+        .toHaveAttributes({ "aria-current": "page" })
+        .childEmit(DropdownMenu, childKey("status", other), {
+          _tag: "Picked",
+          action: "completed",
+        })
+        .emitted({
+          _tag: "Interacted",
+          source: other,
+          message: Tasks.Message.PickedPropertyOption({
+            target,
+            value: "completed",
+          }),
+        });
+    }),
+);
+
+it.effect(
+  "projects the open tag picker and emits queries for the matching workspace",
+  () =>
+    Effect.gen(function* () {
+      const other = { ...source, workspaceId: crypto.randomUUID() };
+      const target = { id: task.id, field: "tagIds", surface: "row" } as const;
+      const workspaces = [
+        workspace(source),
+        workspace(other, { ...Tasks.initial, picker: initPicker(target) }),
+      ];
+      const s = yield* scene(workspaces);
+      s.childEmit(Combobox, childKey("tagIds", other), {
+        _tag: "Queried",
+        query: "Release",
+      }).emitted({
+        _tag: "Interacted",
+        source: other,
+        message: Tasks.Message.QueriedTagPicker({ target, query: "Release" }),
+      });
+    }),
+);

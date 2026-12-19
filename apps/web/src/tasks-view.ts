@@ -1,14 +1,8 @@
 import { workspaceProjectTasks } from "./collection-view.ts";
-import {
-  sameWorkspaceItem,
-  workspaceItemKey,
-} from "./item-reference-contract.ts";
-import { taskSelectionHash } from "./collection-location.ts";
 import type { WorkspaceItemRef } from "./search-contract.ts";
 import {
   sortedTags,
   taskListRows,
-  taskTagGroups,
   type TaskList as WorkspaceTaskList,
   type TaskRow,
 } from "./task-list-workspaces.ts";
@@ -18,28 +12,18 @@ import {
   alertDialog,
   button,
   buttonClassName,
-  circleXIconPaths,
-  cloudIconPaths,
   collection,
-  collectionLink,
-  type CollectionColumn,
   detailSection,
   squareChartGanttIconPaths,
   Dialog,
   DropdownMenu,
   empty,
-  linkIconPaths,
   navigationDrawer,
-  navigationLinks,
-  sidebarGroup,
-  userCheckIconPaths,
   outlineIcon,
-  skeleton,
   spinnerIcon,
   taskIconPaths,
   timestamp,
   trashIconPaths,
-  Tooltip,
   visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Option } from "effect";
@@ -58,32 +42,22 @@ import {
 } from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
 import { previewDetails } from "./task-run-preview.ts";
-import { isTaskRunInterrupted, type TaskRun } from "./task-run-contract.ts";
+import type { TaskRun } from "./task-run-contract.ts";
+import { runDisplay, runReason } from "./task-run-display.ts";
+import * as TaskBrowse from "./task-browse-view.ts";
+import { taskListLabels } from "./task-browse-view.ts";
 import {
   type Task,
-  TaskList,
-  activeTaskStatuses,
   defaultTaskStatus,
   taskDescriptionLimit,
-  taskListPath,
   taskPath,
   taskProjectPath,
-  taskViewPath,
   taskTitleLimit,
 } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
 import * as Views from "./task-views.ts";
-import { savedViewActions } from "./view-navigation.ts";
-import {
-  createProjectButton,
-  projectDialog,
-  projectNavigation,
-} from "./task-projects-view.ts";
-import {
-  createTaskViewButton,
-  renameTaskViewDialog,
-  savedTaskViewItems,
-} from "./task-views-view.ts";
+import { projectDialog } from "./task-projects-view.ts";
+import { renameTaskViewDialog } from "./task-views-view.ts";
 import {
   creationFieldsLocked,
   creationSubmitId,
@@ -97,21 +71,17 @@ import {
   selectedTask,
   selectedProject,
   recentProjectRuns,
+  taskRunActivity,
   toProjectMessage,
   selectedView,
-  viewChanged,
-  taskRunActivity,
-  taskSortMenu,
   toAttachmentsMessage,
   toDraftScreenshotMessage,
   toFolderSheetMessage,
-  toSortMenuMessage,
   writingCreation,
   type Model,
 } from "./tasks.ts";
 import { projectDetail } from "./project-detail.ts";
 import * as Projects from "./task-projects.ts";
-import { filterMenu } from "./filter-menu.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
@@ -125,90 +95,22 @@ import {
 
 import { type TextField, saving } from "./task-edits.ts";
 import { propertyLabels, type Property } from "./task-properties.ts";
-import {
-  assigneeOptions,
-  priorityOptions,
-  statusOptions,
-  taskProperty,
-  type ViewInputs,
-} from "./task-properties-view.ts";
+import { taskProperty, type ViewInputs } from "./task-properties-view.ts";
 
-const runPhaseLabels = {
-  setup: "Setting up",
-  implementation: "Agent working",
-  "waiting-to-publish": "Waiting to publish",
-  checks: "Running checks",
-  deployment: "Waiting for deploy",
-} satisfies Record<Exclude<TaskRun["phase"], "finished">, string>;
-const runOutcomeLabels = {
-  deployed: "Deployed",
-  "project-deployed": "Deployed",
-  published: "Published for review",
-  "setup-failed": "Setup failed",
-  "implementation-failed": "Implementation failed",
-  "publish-failed": "Publish failed",
-  "checks-failed": "Checks failed",
-  "deployment-failed": "Deployment failed",
-  interrupted: "Run interrupted",
-} satisfies Record<NonNullable<TaskRun["outcome"]> | "interrupted", string>;
-
-const runReason = (run: TaskRun, now: number) =>
-  run.reason ??
-  (isTaskRunInterrupted(run, now)
-    ? "The runner stopped reporting activity."
-    : null);
-
-const runActivity = (
-  run: TaskRun,
-  now: number,
-  h: HtmlBuilder<Message>,
-  showTooltip = false,
-) => {
-  const outcome = isTaskRunInterrupted(run, now) ? "interrupted" : run.outcome;
-  const { phase } = run;
-  const label = outcome
-    ? runOutcomeLabels[outcome]
-    : phase === "finished"
-      ? null
-      : runPhaseLabels[phase];
-  if (!label) return h.empty;
-
-  const iconPaths =
-    outcome === "published"
-      ? linkIconPaths
-      : outcome === "deployed" || outcome === "project-deployed"
-        ? cloudIconPaths
-        : circleXIconPaths;
-  if (showTooltip) {
-    const description = [runReason(run, now), previewDetails(run).summary]
-      .filter(Boolean)
-      .join(" · ");
-    return Tooltip.iconTooltip(
-      {
-        label,
-        ...(description ? { description } : {}),
-        iconPaths,
-        spinning: !outcome,
-        side: "bottom",
-        align: "start",
-        trigger: {
-          _tag: "Button",
-          className: "task-row-value task-activity-indicator",
-          dataAttributes: outcome
-            ? { "data-outcome": outcome }
-            : { "data-activity": phase },
-        },
-      },
-      h,
-    );
-  }
-  const activity = outcome
-    ? h.DataAttribute("outcome", outcome)
-    : h.DataAttribute("activity", phase);
-  const icon = outcome ? outlineIcon(h, iconPaths) : spinnerIcon(h, 16);
+const runActivity = (run: TaskRun, now: number, h: HtmlBuilder<Message>) => {
+  const display = runDisplay(run, now);
+  if (!display) return h.empty;
+  const icon = display.spinning
+    ? spinnerIcon(h, 16)
+    : outlineIcon(h, display.iconPaths);
   return h.span(
-    [h.Class("task-row-value"), activity],
-    [icon, h.span([], [label])],
+    [
+      h.Class("task-row-value"),
+      ...Object.entries(display.dataAttributes).map(([name, value]) =>
+        h.DataAttribute(name.slice(5), value),
+      ),
+    ],
+    [icon, h.span([], [display.label])],
   );
 };
 
@@ -261,236 +163,16 @@ const latestRunDetails = (
     h,
   );
 };
-const taskListLabels = {
-  mine: "My tasks",
-  all: "All tasks",
-} satisfies Record<TaskList, string>;
-const rowPropertyFields = [
-  "status",
-  "priority",
-  "assignee",
-  "tagIds",
-] as const satisfies readonly Property[];
-
 export type NativeListInputs = {
   scope: WorkspaceTaskList;
   privateMembers?: ReadonlySet<string>;
-  selection: WorkspaceItemRef | null;
-  scopedDetail?: () => Html;
+  scopedSelection?: WorkspaceItemRef;
+  scopedBody?: () => Html;
   scopedAction?: () => Html;
-  scopedLabel?: string;
+  workspaceLabel?: string;
   scopedFeedback: () => readonly Html[];
-  rowProperty: (
-    row: TaskRow,
-    field: (typeof rowPropertyFields)[number],
-  ) => Html;
+  results: (model: Model, props: TaskBrowse.ListInputs) => Html;
 };
-
-const taskColumns = (
-  model: Model,
-  viewInputs: ViewInputs & NativeListInputs,
-  h: HtmlBuilder<Message>,
-): readonly CollectionColumn<TaskRow>[] => {
-  const now = Date.now();
-  const {
-    selection,
-    scope: { workspaces },
-  } = viewInputs;
-  return [
-    {
-      key: "activity",
-      label: "Activity",
-      hideLabel: true,
-      className: "task-activity-cell",
-      cell: ({ task, workspace }) => {
-        const run = taskRunActivity(workspace.tasks, task);
-        return run ? runActivity(run, model.runActivityTime, h, true) : h.empty;
-      },
-      placeholder: () => h.empty,
-    },
-    {
-      key: "title",
-      label: "Task",
-      className: "task-title-cell",
-      cell: ({ task: { id, title }, workspace }) => {
-        const ref = { workspaceId: workspace.id, id };
-        const selected = workspace.initial
-          ? !selection && model.selectedId === id
-          : selection !== null && sameWorkspaceItem(selection, ref);
-        const link = collectionLink(
-          {
-            href: !workspace.initial
-              ? currentListPath(model) + taskSelectionHash(ref)
-              : model.projectId
-                ? taskProjectPath(model.projectId, id)
-                : model.viewId
-                  ? taskViewPath(model.viewId, id)
-                  : taskPath(id),
-            title,
-            className: "task-row-link",
-            attributes: [
-              h.DataAttribute(
-                "task-id",
-                workspace.initial ? id : workspaceItemKey(ref),
-              ),
-              ...(selected ? [h.AriaCurrent("page")] : []),
-            ],
-          },
-          h,
-        );
-        if (workspaces.length < 2) return link;
-        const name = workspaceSourceLabel(workspace, workspaces);
-        return h.div(
-          [h.Class("task-row-title")],
-          [
-            link,
-            h.span([h.Class("task-row-workspace"), h.Title(name)], [name]),
-          ],
-        );
-      },
-      placeholder: (index) => skeleton(index % 2 ? "md" : "lg", h),
-    },
-    ...rowPropertyFields.map((field): CollectionColumn<TaskRow> => ({
-      key: field,
-      label: propertyLabels[field],
-      className: `task-property-cell task-cell-${field}`,
-      cell: (row) =>
-        row.workspace.initial
-          ? taskProperty(
-              model,
-              row.task,
-              field,
-              "row",
-              row.workspace.tags,
-              viewInputs,
-              h,
-            )
-          : viewInputs.rowProperty(row, field),
-      placeholder: () => skeleton("sm", h),
-    })),
-    {
-      key: "updated",
-      label: "Updated",
-      className: "task-updated-cell",
-      cell: ({ task }) => timestamp(task.updatedAt, now, h),
-    },
-  ];
-};
-
-const taskFilters = (
-  { filters, filterMenu: menu, projectId }: Model,
-  { scope, privateMembers }: NativeListInputs,
-  h: HtmlBuilder<Message>,
-) => {
-  const groups = taskTagGroups(scope.workspaces);
-  return filterMenu(
-    {
-      model: menu,
-      count: taskFilterCount(filters) + (privateMembers ? 1 : 0),
-      clear: Message.ClearedFilters(),
-      onOpenChange: (open) => Message.ChangedFilterMenu({ open }),
-      categories: [
-        {
-          id: "status",
-          label: "Status",
-          items: statusOptions
-            .filter(
-              ({ value }) =>
-                !projectId ||
-                activeTaskStatuses.some((status) => status === value),
-            )
-            .map(({ value, label }) => ({
-              id: value,
-              label,
-              checked: filters.statuses.includes(value),
-              message: Message.ToggledStatusFilter({ value }),
-            })),
-        },
-        {
-          id: "priority",
-          label: "Priority",
-          items: priorityOptions.map(({ value, label }) => ({
-            id: value || "none",
-            label,
-            checked: filters.priorities.includes(value || null),
-            message: Message.ToggledPriorityFilter({ value: value || null }),
-          })),
-        },
-        {
-          id: "assignee",
-          label: "Assignee",
-          items: assigneeOptions.map(({ value, label }) => ({
-            id: value || "none",
-            label,
-            checked: filters.assignees.includes(value || null),
-            message: Message.ToggledAssigneeFilter({ value: value || null }),
-          })),
-        },
-        {
-          id: "dependencies",
-          label: "Dependencies",
-          radio: true,
-          items: (
-            [
-              [null, "Any"],
-              ["ready", "Ready to start"],
-              ["blocked", "Blocked"],
-              ["blocking", "Blocking active work"],
-            ] as const
-          ).map(([value, label]) => ({
-            id: value ?? "any",
-            label,
-            checked: (filters.dependencyState ?? null) === value,
-            message: Message.SelectedDependencyState({ value }),
-          })),
-        },
-        {
-          id: "tags",
-          label: "Tags",
-          searchLabel: "Search tags",
-          emptyMessage: groups.length ? "No matching tags." : "No tags yet.",
-          groups: groups.flatMap(({ id, label }) =>
-            label ? [{ id, label }] : [],
-          ),
-          items: groups.flatMap(({ tags, initial, id: workspaceId, label }) =>
-            tags.map(({ id, name }) => ({
-              id: initial ? id : `${workspaceId}/${id}`,
-              ...(label ? { group: workspaceId } : {}),
-              label: name,
-              checked: initial
-                ? filters.tagIds.includes(id)
-                : (filters.workspaceTags?.some(
-                    (tag) => tag.workspaceId === workspaceId && tag.id === id,
-                  ) ?? false),
-              message: Message.ToggledTagFilter({
-                value: id,
-                ...(initial ? {} : { workspaceId }),
-              }),
-            })),
-          ),
-        },
-      ],
-    },
-    h,
-  );
-};
-
-const taskSort = (model: Model, h: HtmlBuilder<Message>) =>
-  taskSortMenu.view(
-    {
-      model: model.sortMenu,
-      label: "Sort by",
-      trigger: { iconPaths: ["M11 5h9m-9 7h7m-7 7h5M5 5v14m-3-3 3 3 3-3"] },
-      selected: model.sort,
-      options: [
-        { value: "updated", label: "Updated" },
-        { value: "priority", label: "Priority" },
-        { value: "due", label: "Due date" },
-      ],
-      toParentMessage: toSortMenuMessage,
-    },
-    h,
-  );
 
 const loadingViews = ({ savedViews }: Model) =>
   !!savedViews.load || (!savedViews.catalog && !savedViews.loadError);
@@ -678,59 +360,21 @@ const taskList = (
             : project
               ? "No active tasks"
               : "No tasks yet";
-  let emptyState: Html = h.empty;
-  if (emptyTitle) {
-    const action = canClear
-      ? button(
-          {
-            variant: "outline",
-            size: "sm",
-            onClick: Message.ClearedFilters(),
-            children: ["Clear filters"],
-          },
-          h,
-        )
-      : undefined;
-    emptyState = embedded
-      ? h.div(
-          [h.Class("project-task-empty")],
-          [emptyTitle, ...(action ? [action] : [])],
-        )
-      : empty(
-          {
-            title: emptyTitle,
-            icon: outlineIcon(h, taskIconPaths),
-            ...(action ? { action } : {}),
-          },
-          h,
-        );
-  }
-  const results = collection<TaskRow, Message>(
-    {
-      layout: "table",
-      label,
-      className: "task-table",
-      rowClassName: "task-row",
-      rows: tasks,
-      key: ({ task, workspace }) =>
-        workspaceItemKey({ workspaceId: workspace.id, id: task.id }),
-      columns: taskColumns(model, viewInputs, h),
-      loading: Boolean(loading),
-      empty: emptyState,
-    },
-    h,
-  );
-  const table = h.div(
-    [
-      h.Class(
-        embedded ? "task-table-scroll" : "workspace-results task-table-scroll",
-      ),
-      ...(tasks.length && !embedded
-        ? [h.Role("group"), h.AriaLabel("Scrollable task table"), h.Tabindex(0)]
-        : []),
-    ],
-    [results],
-  );
+  const table = viewInputs.results(model, {
+    rows: tasks,
+    selection: viewInputs.scopedSelection ?? null,
+    label,
+    loading: Boolean(loading),
+    embedded: Boolean(embedded),
+    emptyTitle,
+    canClear,
+    staleRelationships:
+      usesRelationships &&
+      hasInitial &&
+      !model.filters.relatedWorkspaceId &&
+      viewInputs.itemSyncFailed &&
+      !waitingForRelationships,
+  });
   const unavailable =
     model.projectId && !project && !Projects.loading(model.projects);
   return h.section(
@@ -739,39 +383,11 @@ const taskList = (
       h.AriaLabel(embedded ? "Project" : "Task list"),
       h.Inert(
         !isWorkspaceSplit(model.layout) &&
-          !!(model.selectedId || viewInputs.selection),
+          !!(model.selectedId || viewInputs.scopedSelection),
       ),
       h.Tabindex(-1),
     ],
     [
-      ...(missing.length
-        ? [
-            alert(
-              {
-                message: `Task sync unavailable for ${missing.join(", ")}.`,
-                severity: "error",
-                announcement: "status",
-              },
-              h,
-            ),
-          ]
-        : []),
-      visuallyHiddenStatus(emptyTitle, h),
-      usesRelationships &&
-      hasInitial &&
-      !model.filters.relatedWorkspaceId &&
-      viewInputs.itemSyncFailed &&
-      !waitingForRelationships
-        ? alert(
-            {
-              message:
-                "Showing saved relationships. Changes will appear when sync resumes.",
-              severity: "error",
-              announcement: "status",
-            },
-            h,
-          )
-        : h.empty,
       unavailable
         ? projectUnavailable(h)
         : embedded
@@ -1389,85 +1005,6 @@ export const detailView = Submodel.defineView<
     : h.empty,
 );
 
-const taskNavigation = (
-  model: Model,
-  surface: Views.Surface,
-  showProjects: boolean,
-  h: HtmlBuilder<Message>,
-) =>
-  navigationLinks(
-    {
-      label: "Task navigation",
-      variant: "sidebar",
-      destinations: TaskList.literals.map((list) => ({
-        href: taskListPath(list),
-        label: taskListLabels[list],
-        icon: outlineIcon(
-          h,
-          list === "mine" ? userCheckIconPaths : taskIconPaths,
-        ),
-        current:
-          model.viewId === null &&
-          model.projectId === null &&
-          list === model.list,
-      })),
-      additionalContent: h.div(
-        [h.Class("workspace-sidebar-groups")],
-        [
-          sidebarGroup(
-            {
-              label: "Views",
-              action: createTaskViewButton(model.savedViews, surface, h),
-              content: savedTaskViewItems(
-                model.savedViews,
-                model.viewId,
-                surface,
-                h,
-              ),
-            },
-            h,
-          ),
-          showProjects
-            ? sidebarGroup(
-                {
-                  label: "Projects",
-                  action: createProjectButton(
-                    model.projects,
-                    toProjectMessage,
-                    h,
-                  ),
-                  content: projectNavigation(
-                    model.projects,
-                    model.projectId,
-                    surface,
-                    toProjectMessage,
-                    h,
-                  ),
-                },
-                h,
-              )
-            : h.empty,
-        ],
-      ),
-    },
-    h,
-  );
-
-const taskViewSaveActions = (model: Model, h: HtmlBuilder<Message>) => {
-  const view = selectedView(model);
-  if (!view || !viewChanged(model)) return [];
-  const write = model.savedViews.writes[view.id];
-  return savedViewActions(
-    {
-      disabled: write !== undefined,
-      saving: write?.input._tag === "Save",
-      save: Message.SavedViewFilters(),
-      cancel: Message.CanceledViewFilters(),
-    },
-    h,
-  );
-};
-
 export const view = Submodel.defineView(function tasksView(
   model: Model,
   viewInputs: TaskDocumentInputs &
@@ -1479,11 +1016,12 @@ export const view = Submodel.defineView(function tasksView(
     },
   h: HtmlBuilder<Message>,
 ) {
-  const { screenSwitcher, scope, scopedDetail, scopedLabel } = viewInputs;
+  const { screenSwitcher, scope, scopedSelection, scopedBody, scopedAction } =
+    viewInputs;
   const { selectedId, folderSheet, list, savedViews } = model;
   const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(model.layout);
-  const hasSelection = selectedId !== null || !!viewInputs.selection;
+  const hasSelection = selectedId !== null || !!scopedSelection;
   const listVisible = !hasSelection || split;
   const hasInitial = scope.workspaces.some(({ initial }) => initial);
   const project = selectedProject(model);
@@ -1505,16 +1043,15 @@ export const view = Submodel.defineView(function tasksView(
   // The load error stays visible after Add task closes, without announcing again.
   const loadErrorInDialog =
     (!model.index && model.creation) || model.error?.announcedInCreation;
-  const deleteAction =
-    viewInputs.scopedAction?.() ?? taskDeleteAction(model, h);
+  const deleteAction = scopedAction?.() ?? taskDeleteAction(model, h);
   const editStatus = [
     ...(showInitialStatus ? taskEditStatus(model, h) : []),
     ...viewInputs.scopedFeedback(),
   ];
-  const workspaceLabel = scopedLabel
+  const workspaceLabel = viewInputs.workspaceLabel
     ? h.span(
-        [h.Class("detail-workspace-name"), h.Title(scopedLabel)],
-        [scopedLabel],
+        [h.Class("detail-workspace-name"), h.Title(viewInputs.workspaceLabel)],
+        [viewInputs.workspaceLabel],
       )
     : h.empty;
   const controls =
@@ -1522,16 +1059,39 @@ export const view = Submodel.defineView(function tasksView(
     (model.viewId === null || selectedView(model)) &&
     (model.projectId === null || project)
       ? [
-          taskFilters(model, viewInputs, h),
+          TaskBrowse.filterControl(
+            model,
+            scope,
+            !!viewInputs.privateMembers,
+            h,
+            (message) => message,
+          ),
           viewInputs.relationFilter(),
-          taskSort(model, h),
-          ...(viewInputs.privateMembers ? [] : taskViewSaveActions(model, h)),
+          TaskBrowse.sortControl(model, h, (message) => message),
+          viewInputs.privateMembers
+            ? h.empty
+            : TaskBrowse.saveViewControl(model, h, (message) => message),
         ]
       : undefined;
   const projectLabel = h.span(
     [h.Class("project-label")],
     [outlineIcon(h, squareChartGanttIconPaths), "Project"],
   );
+  const detail = scopedBody
+    ? scopedBody()
+    : selectedId
+      ? taskDetail(selectedId, model, sortedTags(model), viewInputs, h)
+      : project && split
+        ? projectDetail(
+            model,
+            project,
+            {
+              activity: projectActivity(model, h),
+              related: viewInputs.related,
+            },
+            h,
+          )
+        : undefined;
   return workspace(
     {
       className: "tasks-workspace",
@@ -1640,41 +1200,29 @@ export const view = Submodel.defineView(function tasksView(
         : h.empty,
       sidebar: {
         switcher: screenSwitcher,
-        content: taskNavigation(model, "sidebar", hasInitial, h),
+        content: TaskBrowse.navigationView(
+          model,
+          "sidebar",
+          hasInitial,
+          h,
+          (message) => message,
+        ),
       },
       list: taskList(model, viewInputs, controls ?? [], h),
       hasSelection,
-      ...(scopedDetail
-        ? { detail: scopedDetail() }
-        : selectedId
-          ? {
-              detail: taskDetail(
-                selectedId,
-                model,
-                sortedTags(model),
-                viewInputs,
-                h,
-              ),
-            }
-          : project && split
-            ? {
-                detail: projectDetail(
-                  model,
-                  project,
-                  {
-                    activity: projectActivity(model, h),
-                    related: viewInputs.related,
-                  },
-                  h,
-                ),
-              }
-            : {}),
+      detail,
       sheet: navigationDrawer(
         {
           model: folderSheet,
           triggerId: drawerTriggerId,
           title: "Task navigation",
-          content: taskNavigation(model, "sheet", hasInitial, h),
+          content: TaskBrowse.navigationView(
+            model,
+            "sheet",
+            hasInitial,
+            h,
+            (message) => message,
+          ),
           toParentMessage: toFolderSheetMessage,
         },
         h,

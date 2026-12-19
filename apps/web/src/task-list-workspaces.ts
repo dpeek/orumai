@@ -1,5 +1,6 @@
 import type { ItemIndex, ItemSource } from "./item-sync-contract.ts";
 import { sameItemSource } from "./item-sync-contract.ts";
+import { routeItems } from "./signed-in-route.ts";
 import * as Soup from "./soup.ts";
 import { workspaceTagGroups } from "./workspace.ts";
 import { tasksFromItems } from "./item-tasks.ts";
@@ -41,9 +42,9 @@ export const taskListWorkspaces = (
   let loading = false;
   const unavailable: string[] = [];
   if (tasks.projectId || (!sources && activeWorkspaceIds === null)) {
-    const index = Soup.snapshot(soup);
     const source = Soup.initialSource(soup);
-    if (source && !Soup.readable(soup, source))
+    const { index, readable } = routeItems(soup, source);
+    if (source && !readable)
       return {
         workspaces,
         loading: Soup.syncFor(soup, source)?.status === "checking-access",
@@ -65,12 +66,12 @@ export const taskListWorkspaces = (
     for (const source of Soup.selectedSources(soup, activeWorkspaceIds)) {
       const { workspaceId: id, initial } = source;
       const sync = Soup.syncFor(soup, source);
-      if (!Soup.readable(soup, source)) {
+      const { index, readable } = routeItems(soup, source);
+      if (!readable) {
         loading ||= sync?.status === "checking-access";
         continue;
       }
       const name = source.name ?? (initial ? "Personal" : id);
-      const index = Soup.snapshot(soup, source);
       let model = tasks;
       if (!initial) {
         const snapshot = tasksFromItems(index);

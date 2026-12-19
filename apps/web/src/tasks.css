@@ -1,3 +1,9 @@
+orumai-task-browse,
+.task-browse-list,
+.task-view-actions {
+  display: contents;
+}
+
 .task-property-strip {
   display: flex;
   flex-wrap: wrap;

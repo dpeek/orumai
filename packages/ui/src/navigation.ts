@@ -661,3 +661,92 @@ export const effectPillLinks = <Message>(
         ),
       ),
   );
+
+export const effectSidebarRow = <Message>(
+  props: {
+    href: string;
+    label: string;
+    iconPaths: readonly string[];
+    current: boolean;
+    id?: string;
+    action?: View.Input<NoInfer<Message>>;
+    keepActionVisible?: boolean;
+  },
+  h: EffectHtml.H<Message>,
+) => {
+  const link = h.a
+    .attrs({
+      id: props.id,
+      href: props.href,
+      "aria-current": props.current ? "true" : undefined,
+      "data-slot": "navigation-link",
+    })
+    .class(
+      props.action
+        ? (stylex.props(
+            styles.link,
+            focusRingStyles.inset,
+            styles.sidebarLink,
+            styles.rowActionLink,
+          ).className ?? "")
+        : sidebarItemClassName(props.current),
+    )
+    .children(
+      h.span
+        .class(sidebarClassNames.label)
+        .children(
+          h.span
+            .class(sidebarClassNames.icon)
+            .attr("aria-hidden", "true")
+            .children(effectOutlineIcon(h, props.iconPaths)),
+          h.span
+            .class(sidebarClassNames.text)
+            .attr("title", props.label)
+            .children(props.label),
+        ),
+    );
+  return props.action
+    ? h.div
+        .class(
+          stylex.props(
+            sidebarRowMarker,
+            styles.rowWithAction,
+            styles.rowHover,
+            props.current && styles.sidebarSelected,
+          ).className ?? "",
+        )
+        .attr("data-slot", "sidebar-row")
+        .children(
+          link,
+          h.div
+            .class(
+              stylex.props(
+                styles.rowAction,
+                !props.keepActionVisible && styles.revealRowAction,
+              ).className ?? "",
+            )
+            .children(props.action),
+        )
+    : link;
+};
+
+export const effectSidebarGroup = <Message>(
+  props: {
+    label: string;
+    content: View.Input<NoInfer<Message>> | undefined;
+    action: View.Input<NoInfer<Message>>;
+  },
+  h: EffectHtml.H<Message>,
+) =>
+  h.section
+    .attrs({ "aria-label": props.label, "data-slot": "sidebar-group" })
+    .children(
+      h.div
+        .class(sidebarClassNames.groupHeader)
+        .attr("data-slot", "sidebar-group-header")
+        .children(
+          h.h2.class(sidebarClassNames.groupLabel).children(props.label),
+          props.action,
+        ),
+      props.content,
+    );

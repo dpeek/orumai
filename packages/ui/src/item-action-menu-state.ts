@@ -17,15 +17,16 @@ export const Message = defineMessageUnion({
 });
 export type Message = typeof Message.Type;
 
-const menuId = (id: string, key: string) => `${id}-${encodeURIComponent(key)}`;
+export const rowMenuId = (id: string, key: string) =>
+  `${id}-${encodeURIComponent(key)}`;
 export const triggerId = (id: string, key: string) =>
-  DropdownMenu.buttonId(menuId(id, key));
+  DropdownMenu.buttonId(rowMenuId(id, key));
 export const rowLinkId = (id: string, key: string) =>
-  `${menuId(id, key)}-row-link`;
+  `${rowMenuId(id, key)}-row-link`;
 
 export const initRow = (id: string, key: string) => ({
   key,
-  menu: DropdownMenu.init({ id: menuId(id, key) }),
+  menu: DropdownMenu.init({ id: rowMenuId(id, key) }),
 });
 
 export const createUpdate = <Action extends string>() => {

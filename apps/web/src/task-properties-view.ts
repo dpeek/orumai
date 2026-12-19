@@ -96,7 +96,7 @@ type PropertyOption = Pick<
   "label" | "iconPaths" | "iconClassName" | "avatar"
 > & { value: string };
 
-const dropdownOptions = (
+export const dropdownOptions = (
   field: DropdownTarget["field"],
   projects: Model["projects"]["projects"],
   { owner, ownerEmail, sharedDestination }: ViewInputs,
@@ -143,7 +143,7 @@ const dropdownOptions = (
   }
 };
 
-const dropdownPlurals = {
+export const dropdownPlurals = {
   status: "statuses",
   priority: "priorities",
   assignee: "assignees",

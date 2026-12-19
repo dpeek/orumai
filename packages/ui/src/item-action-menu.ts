@@ -14,6 +14,7 @@ export {
   Message,
   Model,
   rowLinkId,
+  rowMenuId,
   triggerId,
 } from "./item-action-menu-state.ts";
 

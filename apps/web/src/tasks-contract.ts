@@ -1,59 +1,24 @@
-import { workspacePath } from "@orumai/core";
 import { Schema } from "effect";
 import { ItemId, ItemTagIds, itemTagLimit, Tag } from "./items-contract.ts";
 import { TaskRun } from "./task-run-contract.ts";
 
-export const tasksPath = `${workspacePath}/tasks`;
+export {
+  defaultTaskList,
+  TaskList,
+  taskListPath,
+  taskPath,
+  taskProjectPath,
+  TaskRoute,
+  taskRouteFor,
+  tasksPath,
+  taskViewPath,
+} from "./tasks-route.ts";
+
 export const tasksApi = "/api/tasks";
 export const tasksVersionHeader = "x-orumai-tasks-version";
 export const tasksAccountHeader = "x-orumai-tasks-account";
 export const tasksChanged = "tasks.changed";
-export const taskPath = (id: string) => `${tasksPath}/${id}`;
 export const taskApi = (id: string) => `${tasksApi}/${id}` as const;
-
-export const TaskList = Schema.Literals(["mine", "all"]);
-export type TaskList = typeof TaskList.Type;
-export const defaultTaskList = "mine";
-export const taskListPath = (list: TaskList) =>
-  list === defaultTaskList ? tasksPath : `${tasksPath}/${list}`;
-
-export const taskViewPath = (viewId: string, taskId?: string) =>
-  `${tasksPath}/views/${viewId}${taskId ? `/${taskId}` : ""}`;
-export const taskProjectPath = (projectId: string, taskId?: string) =>
-  `${tasksPath}/projects/${projectId}${taskId ? `/${taskId}` : ""}`;
-
-export const TaskRoute = Schema.Struct({
-  id: Schema.NullOr(ItemId),
-  list: Schema.NullOr(TaskList),
-  viewId: Schema.optionalKey(ItemId),
-  projectId: Schema.optionalKey(ItemId),
-});
-export const taskRouteFor = (
-  pathname: string,
-): typeof TaskRoute.Type | null => {
-  const path = pathname.replace(/\/$/u, "");
-  const list = TaskList.literals.find((list) => taskListPath(list) === path);
-  if (list) return { id: null, list };
-  if (!path.startsWith(`${tasksPath}/`)) return null;
-  const id = path.slice(tasksPath.length + 1);
-  if (id === "in-review" || id === "complete") return { id: null, list: "all" };
-  const isId = Schema.is(ItemId);
-  const [section, collectionId, taskId, ...extra] = id.split("/");
-  if (
-    (section === "views" || section === "projects") &&
-    isId(collectionId) &&
-    (taskId === undefined || isId(taskId)) &&
-    extra.length === 0
-  )
-    return {
-      id: taskId ?? null,
-      list: null,
-      ...(section === "views"
-        ? { viewId: collectionId }
-        : { projectId: collectionId }),
-    };
-  return isId(id) ? { id, list: null } : null;
-};
 
 export const defaultTaskStatus = "not-started";
 export const activeTaskStatuses = [

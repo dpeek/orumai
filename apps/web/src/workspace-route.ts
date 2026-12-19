@@ -32,7 +32,7 @@ import {
   WorkspaceSettingsRoute,
   workspaceSettingsRouteFor,
 } from "./settings-route.ts";
-import { taskListPath, TaskRoute, taskRouteFor } from "./tasks-contract.ts";
+import { taskListPath, TaskRoute, taskRouteFor } from "./tasks-route.ts";
 import { WorkspaceId } from "./workspaces-contract.ts";
 
 export const Page = Schema.Literals([

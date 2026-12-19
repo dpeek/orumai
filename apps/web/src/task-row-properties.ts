@@ -1,39 +1,23 @@
-import {
-  circleDashedIconPaths,
-  outlineIcon,
-  userCheckIconPaths,
-} from "@orumai/ui";
-import { Submodel } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import { circleDashedIconPaths, userCheckIconPaths } from "@orumai/ui";
 import { itemIcons } from "./item-detail.ts";
 import type { Tag } from "./items-contract.ts";
 import {
   taskAssigneeLabel,
   priorityOptions,
   statusOptions,
-  taskProperty,
-  type ViewInputs,
 } from "./task-properties-view.ts";
 import type { Task } from "./tasks-contract.ts";
-import type { Message, Model } from "./tasks.ts";
 
-export type SharedRowField = "status" | "priority" | "assignee" | "tagIds";
+export const rowPropertyFields = [
+  "status",
+  "priority",
+  "assignee",
+  "tagIds",
+] as const;
+export type SharedRowField = (typeof rowPropertyFields)[number];
 
-const editableProperty = Submodel.defineView<
-  Model,
-  Message,
-  {
-    task: Task;
-    field: SharedRowField;
-    tags: readonly Tag[];
-    inputs: ViewInputs;
-  }
->((model, { task, field, tags, inputs }, h) =>
-  taskProperty(model, task, field, "row", tags, inputs, h),
-);
-
-const readOnlyValue = (
-  task: Task,
+export const readOnlyValue = (
+  task: Pick<Task, SharedRowField>,
   field: SharedRowField,
   tags: readonly Tag[],
 ): {
@@ -66,44 +50,4 @@ const readOnlyValue = (
       };
     }
   }
-};
-
-export const sharedRowProperty = <ParentMessage>(
-  model: Model,
-  task: Task,
-  field: SharedRowField,
-  tags: readonly Tag[],
-  inputs: ViewInputs,
-  h: HtmlBuilder<ParentMessage>,
-  toParentMessage: (message: Message) => ParentMessage,
-): Html => {
-  const source = model.source;
-  if (source?.writable !== true) {
-    const value = readOnlyValue(task, field, tags);
-    return h.div(
-      [
-        h.Class(`task-row-value task-property-${field}`),
-        h.Title(value.title ?? value.label),
-      ],
-      [
-        h.span(
-          [h.Class(value.iconClassName ?? "task-property-icon")],
-          [outlineIcon(h, value.iconPaths)],
-        ),
-        h.span([h.Class("task-property-label")], [value.label]),
-      ],
-    );
-  }
-  return h.submodel({
-    slotId: `task-row-${source.workspaceId}-${source.accessRevision}-${task.id}-${field}`,
-    model,
-    view: editableProperty,
-    viewInputs: {
-      task,
-      field,
-      tags,
-      inputs: { owner: inputs.owner, ownerEmail: inputs.ownerEmail },
-    },
-    toParentMessage,
-  });
 };

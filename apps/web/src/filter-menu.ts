@@ -34,7 +34,9 @@ type FilterMenuProps<Message> = {
   onOpenChange: (open: boolean) => Message;
 };
 
-const filterMenuContent = <Message>(props: FilterMenuProps<Message>) => {
+export const filterMenuContent = <Message>(
+  props: Pick<FilterMenuProps<Message>, "categories" | "count" | "clear">,
+) => {
   const messages = new Map<string, Message>([["clear", props.clear]]);
   const content = {
     triggers: [

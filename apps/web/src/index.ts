@@ -273,7 +273,7 @@ import {
   TaskSnapshot,
 } from "./tasks-contract.ts";
 import { taskListWorkspaces } from "./task-list-workspaces.ts";
-import { sharedRowProperty } from "./task-row-properties.ts";
+import * as TaskBrowse from "./task-browse-view.ts";
 import {
   type NativeListInputs,
   nativeTaskBody,
@@ -5758,9 +5758,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                 screenSwitcher,
                                 related: relatedSlot(model, h),
                                 dependencies: dependencySlot(model, h),
-                                itemSyncFailed: Soup.initialUnavailable(
-                                  model.soup,
-                                ),
+                                itemSyncFailed: routeItems(model.soup).failed,
                                 relationFilter: () =>
                                   relationFilter(
                                     model,
@@ -6265,21 +6263,18 @@ const nativeTaskInputs = (
     ...(model.privateFilter.selection
       ? { privateMembers: new Set(model.privateFilter.members ?? []) }
       : {}),
-    selection,
-    ...(label ? { scopedLabel: label } : {}),
+    ...(label ? { workspaceLabel: label } : {}),
     scopedFeedback: () => scopedFeedback,
-    rowProperty: ({ workspace, task }, field) =>
-      workspace.source
-        ? sharedRowProperty(
-            workspace.tasks,
-            task,
-            field,
-            workspace.tags,
-            inputs,
-            h,
-            scopedTaskMessage(workspace.source),
-          )
-        : h.empty,
+    results: (tasks, props) =>
+      TaskBrowse.listView(
+        tasks,
+        { ...props, ...inputs, scope },
+        h,
+        (message, source) =>
+          source?.initial === false
+            ? scopedTaskMessage(source)(message)
+            : toTasksMessage(message),
+      ),
   };
   if (!selection) return list;
   const { workspaceId } = selection;
@@ -6298,7 +6293,8 @@ const nativeTaskInputs = (
         : workspaceItemPath(workspaceId, id);
     return {
       ...list,
-      scopedDetail: () =>
+      scopedSelection: selection,
+      scopedBody: () =>
         h.submodel({
           ...binding,
           slotId: slot,
@@ -6331,7 +6327,12 @@ const nativeTaskInputs = (
           [h.Class("workspace-detail"), h.Role("status")],
           [fallback ? "This task is unavailable." : "Loading task…"],
         );
-  return { ...list, scopedDetail: () => body, scopedAction: () => h.empty };
+  return {
+    ...list,
+    scopedSelection: selection,
+    scopedBody: () => body,
+    scopedAction: () => h.empty,
+  };
 };
 
 // The host supplies navigation. The editor owns its actions, drafts, feedback
@@ -7031,6 +7032,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   ConnectedClients.register();
   FilesBrowse.register();
   LinksView.register();
+  TaskBrowse.register();
   ChatHost.register();
   PeopleView.register();
   registerMailSettings();

@@ -138,8 +138,7 @@ const closedTaskMenus = {
   filterMenu,
   sortMenu,
 };
-export const taskSortMenu =
-  DropdownMenu.SingleSelect.create<typeof TaskSort.Type>();
+const taskSortMenu = DropdownMenu.SingleSelect.create<typeof TaskSort.Type>();
 const WriteVersions = Schema.Record(ItemId, TaskSnapshot.fields.version);
 const emptyWriteVersions = { tasks: {}, tags: {} };
 const loadError = "Could not load tasks. Try again.";
