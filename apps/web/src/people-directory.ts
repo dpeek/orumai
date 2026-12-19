@@ -1,45 +1,39 @@
 import {
-  alert,
   buildingIconPaths,
   button,
-  collection,
   Dialog,
-  editIconPaths,
-  empty,
-  ItemActionMenu,
   navigationDrawer,
   navigationLinks,
   outlineIcon,
   peopleIconPaths,
-  spinner,
-  trashIconPaths,
 } from "@orumai/ui";
-import { Submodel } from "foldkit";
+import { Mount } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import {
   contactsListPath,
-  contactPath,
   type ContactKind,
   type Person,
 } from "./people-contract.ts";
 import {
   canDeleteContact,
   canEditContact,
-  contactActionMenu,
-  contactActionsId,
-  detailEditButtonId,
+  canLinkAddress,
   directoryContacts,
   displayName,
-  editForm,
   isDirectoryListVisible,
   Message,
   type Model,
-  primaryEmail,
-  profileAvatar,
-  profileHeader,
-  toContactActionMessage,
 } from "./people.ts";
+import {
+  Detail,
+  DetailActions,
+  Editor,
+  Feedback,
+  hosted,
+  List,
+  sectionLabels,
+} from "./people-view.ts";
 import {
   type ScreenSwitcherInputs,
   screenHeader,
@@ -52,12 +46,11 @@ import {
 
 type DirectoryMessage = typeof Message.Type;
 type Directory = (typeof Model.Type)["directory"];
+type DirectoryFeedback = typeof Feedback.Type;
 
-const sectionLabels = { person: "People", company: "Companies" };
-
-const directoryNavigation = (
+const directoryNavigation = <Parent>(
   section: ContactKind,
-  h: HtmlBuilder<DirectoryMessage>,
+  h: HtmlBuilder<Parent>,
 ) =>
   navigationLinks(
     {
@@ -76,265 +69,89 @@ const directoryNavigation = (
     h,
   );
 
+const noFeedback: DirectoryFeedback = {
+  error: null,
+  loading: null,
+  retry: false,
+};
+
 const loadFeedback = (
   directory: Directory,
   label: string,
-  h: HtmlBuilder<DirectoryMessage>,
-): readonly Html[] => [
-  alert(
-    {
-      message:
-        directory.source === "denied"
-          ? "Contacts are unavailable for this account."
-          : directory.listFailed
-            ? `Could not load ${label}.`
-            : null,
-      severity: "error",
-      announcement: "alert",
-      action:
-        directory.listFailed && directory.source === "fallback"
-          ? button(
-              {
-                variant: "outline",
-                size: "sm",
-                onClick: Message.RetriedDirectory(),
-                children: ["Retry"],
-              },
-              h,
-            )
-          : undefined,
-    },
-    h,
-  ),
-  ...(!directory.records &&
-  !directory.listFailed &&
-  directory.source !== "denied"
-    ? [h.div([h.Class("people-loading")], [spinner(`Loading ${label}…`, h)])]
-    : []),
-];
+): DirectoryFeedback => ({
+  error:
+    directory.source === "denied"
+      ? "Contacts are unavailable for this account."
+      : directory.listFailed
+        ? `Could not load ${label}.`
+        : null,
+  loading:
+    !directory.records && !directory.listFailed && directory.source !== "denied"
+      ? `Loading ${label}…`
+      : null,
+  retry: directory.listFailed && directory.source === "fallback",
+});
 
-const personRow = (
-  person: Person,
-  directory: Directory,
-  h: HtmlBuilder<DirectoryMessage>,
-) => {
-  const name = displayName(person);
-  const email = primaryEmail(person);
-  const subtitle =
-    person.kind === "company" ? (person.domains?.[0] ?? email) : email;
-  return {
-    href: contactPath(person.id),
-    title: name,
-    description:
-      subtitle && subtitle !== name ? h.span([], [subtitle]) : undefined,
-    media: profileAvatar(h, person, email, {
-      imageMounted: Message.Mounted(),
-    }),
-    attributes: ItemActionMenu.rowAttributes(h),
-    linkAttributes: [
-      ...ItemActionMenu.rowLinkAttributes(contactActionsId, person.id, h),
-      ...(directory.selected === person.id ? [h.AriaCurrent("page")] : []),
-    ],
-  };
-};
+const contactActions = (directory: Directory, person: Person) => ({
+  canEdit: canEditContact(directory, person),
+  canDelete: canDeleteContact(directory, person),
+});
 
-const personActions = (
-  person: Person,
-  directory: Directory,
-  h: HtmlBuilder<DirectoryMessage>,
-) => {
-  const items = [
-    {
-      action: "open",
-      label: "Open",
-      iconPaths: ["M5 12h14m-6-6 6 6-6 6"],
-      disabled: false,
-    },
-    {
-      action: "edit",
-      label: "Edit",
-      iconPaths: editIconPaths,
-      disabled: !canEditContact(directory, person),
-    },
-    ...(person.self
-      ? []
-      : ([
-          {
-            action: "delete",
-            label: "Delete",
-            iconPaths: trashIconPaths,
-            disabled: !canDeleteContact(directory, person),
-            destructive: true,
-          },
-        ] as const)),
-  ] as const;
-  return contactActionMenu.view(
-    {
-      model: directory.actions,
-      rowKey: person.id,
-      label: `Actions for ${displayName(person)}`,
-      items,
-      toParentMessage: toContactActionMessage,
-    },
-    h,
-  );
-};
-
-const listView = (
+const listView = <Parent>(
   directory: Directory,
   section: ContactKind,
-  feedback: readonly Html[],
-  h: HtmlBuilder<DirectoryMessage>,
-) => {
-  const label = sectionLabels[section];
-  const labelLower = label.toLowerCase();
-  const records = directoryContacts(directory, section);
-  return h.section(
+  feedback: DirectoryFeedback,
+  h: HtmlBuilder<Parent>,
+  emit: (message: DirectoryMessage) => NoInfer<Parent>,
+) =>
+  h.section(
     [
       h.Class("workspace-list people-list"),
-      h.AriaLabel(label),
+      h.AriaLabel(sectionLabels[section]),
       h.Inert(!isDirectoryListVisible(directory) || directory.edit !== null),
       h.Tabindex(-1),
-      h.OnUnmount(Message.UnmountedDirectory()),
+      h.OnUnmount(emit(Message.UnmountedDirectory())),
     ],
     [
       h.div(
         [h.Class("workspace-results")],
         [
-          ...feedback,
-          collection(
-            {
-              layout: "list",
-              rows: records,
-              key: ({ id }) => id,
-              row: (person) => personRow(person, directory, h),
-              action: (person) => personActions(person, directory, h),
-              empty:
-                directory.records && !directory.listFailed
-                  ? empty(
-                      {
-                        title: `No ${labelLower} yet.`,
-                        icon: outlineIcon(h, peopleIconPaths),
-                      },
-                      h,
-                    )
-                  : undefined,
-            },
+          hosted(
+            List({
+              contacts: directoryContacts(directory, section).map((person) => ({
+                person,
+                ...contactActions(directory, person),
+              })),
+              section,
+              selected: directory.selected,
+              activeMenu: directory.actions.row?.menu.isOpen
+                ? directory.actions.row.key
+                : null,
+              feedback,
+              empty: directory.records !== null && !directory.listFailed,
+            }),
             h,
+            emit,
           ),
         ],
       ),
     ],
   );
-};
 
-const addressList = (
-  h: HtmlBuilder<DirectoryMessage>,
-  heading: string,
-  addresses: readonly string[],
-) =>
-  addresses.length
-    ? [
-        h.section(
-          [h.Class("people-addresses")],
-          [
-            h.h3([], [heading]),
-            h.ul(
-              [],
-              addresses.map((address) => h.li([h.Key(address)], [address])),
-            ),
-          ],
-        ),
-      ]
-    : [];
-
-const contactActions = (
-  person: Person,
-  directory: Directory,
-  h: HtmlBuilder<DirectoryMessage>,
-) => [
-  button(
-    {
-      variant: "ghost",
-      size: "icon-sm",
-      ariaLabel: "Edit contact",
-      attributes: [h.Id(detailEditButtonId), h.Title("Edit contact")],
-      disabled: !canEditContact(directory, person),
-      onClick: Message.EditedRecord(),
-      children: [outlineIcon(h, editIconPaths)],
-    },
-    h,
-  ),
-  ...(person.self
-    ? []
-    : [
-        button(
-          {
-            variant: "ghost",
-            size: "icon-sm",
-            ariaLabel: "Delete contact",
-            attributes: [h.Title("Delete contact")],
-            disabled: !canDeleteContact(directory, person),
-            onClick: Message.RequestedDelete(),
-            children: [outlineIcon(h, trashIconPaths)],
-          },
-          h,
-        ),
-      ]),
-];
-
-const detailView = (
+const detailView = <Parent>(
   selected: string,
   person: Person | undefined,
   directory: Directory,
-  feedback: readonly Html[],
+  feedback: DirectoryFeedback,
   isOwner: boolean,
   split: boolean,
-  h: HtmlBuilder<DirectoryMessage>,
+  h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
+  emit: (message: DirectoryMessage) => NoInfer<Parent>,
   navigation?: () => readonly Html[],
   related?: ItemDetailInputs["related"],
+  scopeKey?: string,
 ) => {
-  const { records, editRequest, editError } = directory;
   const edit = directory.edit?.id === selected ? directory.edit : null;
-  const content = person
-    ? [
-        ...(editError ? [h.p([h.Role("alert")], [editError])] : []),
-        edit
-          ? editForm(
-              h,
-              edit,
-              editRequest !== null,
-              displayName(person),
-              isOwner,
-            )
-          : profileHeader(
-              h,
-              displayName(person),
-              profileAvatar(h, person, primaryEmail(person), {
-                size: "lg",
-                imageMounted: Message.Mounted(),
-              }),
-              split
-                ? h.empty
-                : h.div(
-                    [h.Class("people-detail-actions")],
-                    contactActions(person, directory, h),
-                  ),
-              person.self && person.name
-                ? "Your profile"
-                : person.kind === "company"
-                  ? "Company"
-                  : undefined,
-            ),
-        ...addressList(h, "Account addresses", person.managedAddresses),
-        ...(edit ? [] : addressList(h, "Email addresses", person.addresses)),
-        ...(edit || person.kind !== "company"
-          ? []
-          : addressList(h, "Website domains", person.domains ?? [])),
-      ]
-    : records && !directory.listRequest && !directory.listFailed
-      ? [h.p([], ["Contact not found."])]
-      : [];
   return itemDetail(
     {
       id: selected,
@@ -344,7 +161,28 @@ const detailView = (
         screenHeader({ pane: "detail", navigation: navigation() }, h),
       body: {
         sections: [
-          h.div([h.Class("people-detail-content")], [...feedback, ...content]),
+          hosted(
+            Detail({
+              person: person ?? null,
+              edit,
+              editError: directory.editError,
+              pending: directory.editRequest !== null,
+              isOwner,
+              split,
+              ...(person
+                ? contactActions(directory, person)
+                : { canEdit: false, canDelete: false }),
+              feedback,
+              missing: Boolean(
+                directory.records &&
+                !directory.listRequest &&
+                !directory.listFailed,
+              ),
+            }),
+            h,
+            emit,
+            scopeKey,
+          ),
         ],
         related: person && !person.self && !edit ? (related ?? null) : null,
       },
@@ -353,38 +191,53 @@ const detailView = (
   );
 };
 
-export const scopedDetail = Submodel.defineView<
-  Directory,
-  DirectoryMessage,
+export const scopedDetail = <Parent>(
+  directory: Directory,
   {
+    person,
+    isOwner,
+    navigation,
+    related,
+    scopeKey,
+  }: {
     person: Person;
     isOwner: boolean;
     navigation?: () => readonly Html[];
     related: ItemDetailInputs["related"];
-  }
->((directory, { person, isOwner, navigation, related }, h) =>
+    scopeKey: string;
+  },
+  h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
+  emit: (message: DirectoryMessage) => NoInfer<Parent>,
+) =>
   detailView(
     person.id,
     person,
     directory,
-    [],
+    noFeedback,
     isOwner,
     false,
     h,
+    emit,
     navigation,
     related,
-  ),
-);
+    scopeKey,
+  );
 
-export const view = Submodel.defineView<
-  Directory,
-  DirectoryMessage,
-  ScreenSwitcherInputs & {
+export const view = <Parent>(
+  directory: Directory,
+  {
+    section,
+    screenSwitcher,
+    isOwner,
+    related,
+  }: ScreenSwitcherInputs & {
     section: ContactKind;
     isOwner: boolean;
     related: ItemDetailInputs["related"];
-  }
->((directory, { section, screenSwitcher, isOwner, related }, h) => {
+  },
+  h: HtmlBuilder<Parent | { readonly _tag: "FocusUpdated" }>,
+  emit: (message: DirectoryMessage) => NoInfer<Parent>,
+) => {
   const { selected, folderSheet, layout } = directory;
   const drawerTriggerId = `${folderSheet.id}-button`;
   const split = isWorkspaceSplit(directory.layout);
@@ -395,15 +248,17 @@ export const view = Submodel.defineView<
   const feedback = loadFeedback(
     directory,
     listVisible ? sectionLabels[currentSection].toLowerCase() : "the profile",
-    h,
   );
   const toFolderSheetMessage = (message: typeof Dialog.Message.Type) =>
-    Message.GotFolderSheetMessage({ message });
+    emit(Message.GotFolderSheetMessage({ message }));
   return workspace(
     {
       className: "people-workspace",
       layout: split ? "split" : "stacked",
-      attributes: [h.Key("people-workspace"), h.OnMount(WatchWorkspaceWidth())],
+      attributes: [
+        h.Key("people-workspace"),
+        h.OnMount(Mount.mapMessage(WatchWorkspaceWidth(), emit)),
+      ],
       header: screenHeader(
         {
           screenSwitcher,
@@ -449,7 +304,7 @@ export const view = Submodel.defineView<
           endControls: [
             workspaceLayoutButton(
               layout,
-              Message.ToggledDirectorySplitView(),
+              emit(Message.ToggledDirectorySplitView()),
               h,
               directory.edit !== null,
             ),
@@ -461,10 +316,20 @@ export const view = Submodel.defineView<
         ? screenHeader(
             {
               pane: "detail",
-              endControls:
-                person && directory.edit?.id !== selected
-                  ? contactActions(person, directory, h)
-                  : [],
+              endControls: person
+                ? [
+                    hosted(
+                      DetailActions({
+                        ...contactActions(directory, person),
+                        self: person.self,
+                        editing: directory.edit?.id === selected,
+                      }),
+                      h,
+                      emit,
+                      person.id,
+                    ),
+                  ]
+                : [],
             },
             h,
           )
@@ -473,17 +338,24 @@ export const view = Submodel.defineView<
         switcher: screenSwitcher,
         content: directoryNavigation(currentSection, h),
       },
-      list: listView(directory, currentSection, listVisible ? feedback : [], h),
+      list: listView(
+        directory,
+        currentSection,
+        listVisible ? feedback : noFeedback,
+        h,
+        emit,
+      ),
       ...(selected
         ? {
             detail: detailView(
               selected,
               person,
               directory,
-              listVisible ? [] : feedback,
+              listVisible ? noFeedback : feedback,
               isOwner,
               split,
               h,
+              emit,
               undefined,
               related,
             ),
@@ -503,4 +375,56 @@ export const view = Submodel.defineView<
     },
     h,
   );
-});
+};
+
+export const editorDialog = <Parent>(
+  model: typeof Model.Type,
+  isOwner: boolean,
+  h: HtmlBuilder<Parent>,
+  emit: (message: DirectoryMessage) => NoInfer<Parent>,
+) => {
+  const { person, address } = model;
+  const title = model.linkSender
+    ? "Link sender to a person"
+    : model.creating
+      ? model.kind === "company"
+        ? "New company"
+        : "New person"
+      : person?.self || !address
+        ? "Your profile"
+        : model.kind === "company"
+          ? "Company profile"
+          : "Contact profile";
+  const pending = model.saveRequest !== null;
+  return Dialog.view(
+    {
+      model: model.dialog,
+      title,
+      pending,
+      showCloseButton: false,
+      content: () =>
+        hosted(
+          Editor({
+            ready: model.ready,
+            loading: model.loadRequest !== null,
+            pending,
+            error: model.error || null,
+            person,
+            address,
+            kind: model.kind,
+            suggestedName: model.suggestedName,
+            suggestedDomains: model.suggestedDomains,
+            editorKey: model.editorKey,
+            linkSender: model.linkSender,
+            linkPeople: model.linkPeople,
+            canLink: canLinkAddress(model),
+            isOwner,
+          }),
+          h,
+          emit,
+        ),
+      toParentMessage: (message) => emit(Message.GotDialogMessage({ message })),
+    },
+    h,
+  );
+};

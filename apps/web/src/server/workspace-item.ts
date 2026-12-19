@@ -33,10 +33,12 @@ export const resolveItemReference = async (
     accessRevision,
   );
   const visible = readableItemReference(format, true);
+  // The response requires a visible detail row. Apply that predicate there
+  // so the relationship queries only evaluate it for their own endpoints.
   const withScope = `WITH selected AS (${scope.sql}),
     source AS (
       SELECT i.id, i.kind FROM workspace_items i JOIN selected w ON w.id = i.workspace_id
-      WHERE i.id = ? AND ${visible}
+      WHERE i.id = ?
     )`;
   const fields =
     "i.id, i.kind, i.title, i.updated_at AS timestamp, w.id AS workspaceId, w.name AS workspaceName";
@@ -102,7 +104,8 @@ export const resolveItemReference = async (
        LEFT JOIN workspace_tasks t ON t.workspace_id = w.id AND t.item_id = i.id
        LEFT JOIN workspace_task_projects p ON p.workspace_id = w.id AND p.id = i.id
        LEFT JOIN workspace_files f ON f.workspace_id = w.id AND f.item_id = i.id
-       LEFT JOIN workspace_links l ON l.workspace_id = w.id AND l.id = i.id`,
+       LEFT JOIN workspace_links l ON l.workspace_id = w.id AND l.id = i.id
+       WHERE ${visible}`,
         )
         .bind(...bindings),
       candidate(`SELECT r.second_id FROM workspace_item_relations r JOIN source s ON r.first_id = s.id

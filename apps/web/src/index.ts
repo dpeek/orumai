@@ -216,6 +216,7 @@ import * as Soup from "./soup.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
+import * as PeopleView from "./people-view.ts";
 import {
   canAccessSettings,
   settingsNavigation,
@@ -5835,30 +5836,28 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         ? vaultSetup(accountId, model.vaultAutoLock, h)
                         : h.empty,
                     contacts: () =>
-                      h.submodel({
-                        slotId: "people-directory",
-                        view: PeopleDirectory.view,
-                        model: model.people.directory,
-                        viewInputs: {
+                      PeopleDirectory.view(
+                        model.people.directory,
+                        {
                           screenSwitcher,
                           section: model.peopleRoute?.section ?? "person",
                           isOwner: isOwner(model),
                           related: relatedSlot(model, h),
                         },
-                        toParentMessage: toPeopleMessage,
-                      }),
+                        h,
+                        toPeopleMessage,
+                      ),
                     settings: () => settingsView(model, screenSwitcher, h),
                   }[model.page](),
             error,
           ],
         ),
-        h.submodel({
-          slotId: "person-editor",
-          view: People.view,
-          model: model.people,
-          viewInputs: { isOwner: isOwner(model) },
-          toParentMessage: toPeopleMessage,
-        }),
+        PeopleDirectory.editorDialog(
+          model.people,
+          isOwner(model),
+          h,
+          toPeopleMessage,
+        ),
         h.submodel({
           slotId: "mail-composer",
           view: Inbox.composeView,
@@ -6375,18 +6374,18 @@ const embeddedDetailView = (
     case "contact": {
       const scoped = scopedContact(model);
       return scoped
-        ? h.submodel({
-            slotId,
-            view: PeopleDirectory.scopedDetail,
-            model: model.people.directory,
-            viewInputs: {
+        ? PeopleDirectory.scopedDetail(
+            model.people.directory,
+            {
               person: scoped.person,
               isOwner: isOwner(model),
               navigation,
               related,
+              scopeKey: slotId,
             },
-            toParentMessage: toPeopleMessage,
-          })
+            h,
+            toPeopleMessage,
+          )
         : h.empty;
     }
     case "task":
@@ -7031,6 +7030,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   FilesBrowse.register();
   LinksView.register();
   ChatHost.register();
+  PeopleView.register();
   registerMailSettings();
   registerPushSettings();
   registerVaultSetup();

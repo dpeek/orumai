@@ -1,6 +1,9 @@
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   searchSelectionFor,
   searchSelectionHash,
@@ -11,6 +14,7 @@ import {
   workspaceItemReference,
   type MailConversationReference,
 } from "../item-reference-contract.ts";
+import { catalogItemsFormat } from "../item-sync-contract.ts";
 import {
   searchApi,
   searchLimit,
@@ -33,6 +37,44 @@ const mail: MailConversationReference = {
   conversationItemId: crypto.randomUUID(),
   messageId: `0-1234567890123-${crypto.randomUUID()}.eml`,
 };
+
+it("prepares scoped item detail and relationship reads at D1's expression-depth limit", async () => {
+  using sqlite = new Database(":memory:");
+  const { env, cookies, signIn } = await setupWorker(sqlite);
+  cookies(await signIn(password));
+  const actor = workspaceActorFixture(sqlite, "owner");
+  const prepare = vi.spyOn(env.DB, "prepare");
+  await resolveItemReference(
+    env.DB,
+    actor,
+    workspaceItemReference({
+      workspaceId: crypto.randomUUID(),
+      id: crypto.randomUUID(),
+    }),
+    "a".repeat(32),
+    catalogItemsFormat,
+  );
+
+  const directory = await mkdtemp(join(tmpdir(), "workspace-item-depth-"));
+  try {
+    const path = join(directory, "fixture.sqlite");
+    await Bun.write(path, sqlite.serialize());
+    const statements = prepare.mock.calls.map(([sql]: [string]) => sql);
+    expect(statements.length).toBeGreaterThan(0);
+    const result = Bun.spawnSync(
+      ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
+      {
+        // SQLite applies expression limits when it prepares each statement.
+        stdin: new TextEncoder().encode(
+          `.limit expr_depth 100\n${statements.join(";\n")};\n`,
+        ),
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it("keeps Mail conversation identity independent of the selected message and supports existing links", () => {
   const other = {

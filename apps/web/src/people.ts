@@ -1,27 +1,10 @@
-import {
-  avatar as uiAvatar,
-  button,
-  buttonGroup,
-  Dialog,
-  field,
-  input,
-  ItemActionMenu,
-  nativeSelect,
-  outlineIcon,
-} from "@orumai/ui";
+import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Submodel, Update } from "foldkit";
+import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import * as Mount from "foldkit/mount";
 import type { CompanyAvatarStyle } from "./company-avatar-contract.ts";
-import {
-  isProfilePhoto,
-  mountCompanyAvatar,
-  photoTypes,
-} from "./company-avatar-editor.ts";
-import { mountContactValues } from "./contact-values.ts";
+import { isProfilePhoto } from "./company-avatar-editor.ts";
 import {
   peopleApiPath,
   mailPeopleApiPath,
@@ -39,7 +22,6 @@ import {
   normalizePersonEmail,
   PersonLookup,
   personNameLimit,
-  type PersonSummary,
   profilePhotoSize,
   restoreContactPath,
   SelfProfile,
@@ -47,7 +29,6 @@ import {
   selfProfilePath,
 } from "./people-contract.ts";
 
-import { contactImage } from "./contact-image.ts";
 import { Action, ContactUndo, Notification } from "./notifications.ts";
 import * as Name from "./settings-name.ts";
 import { normalizeCompanyDomain } from "./company-domains.ts";
@@ -69,12 +50,10 @@ import {
 } from "./workspace.ts";
 
 export const dialogId = "person-profile-dialog";
-const formId = "person-profile-form";
+export const formId = "person-profile-form";
 const profileNameSelector = `#${formId} input[name="name"]`;
 export const contactActionsId = "contact-actions";
-export const contactActionMenu = ItemActionMenu.create<
-  "open" | "edit" | "delete"
->();
+const contactActionMenu = ItemActionMenu.create<"open" | "edit" | "delete">();
 const closedActions = ItemActionMenu.init(contactActionsId);
 const splitViewKey = "orumai.contacts.splitView";
 export const pictureInputId = "account-picture-file";
@@ -224,7 +203,6 @@ export const Message = defineMessageUnion({
   SelectedLinkPerson: { id: Schema.String },
   Closed: {},
   Mounted: {},
-  FocusUpdated: {},
   Retried: {},
   Loaded: {
     request: Schema.String,
@@ -413,7 +391,7 @@ export const canEditContact = (directory: Directory, person: Person) =>
 export const canDeleteContact = (directory: Directory, person: Person) =>
   !person.self && !directory.deletion && canEditContact(directory, person);
 
-const editFormId = "person-directory-edit";
+export const editFormId = "person-directory-edit";
 export const detailEditButtonId = "edit-contact";
 const decodeError = Schema.decodeUnknownOption(
   Schema.Struct({ error: Schema.String }),
@@ -653,15 +631,6 @@ const FocusDirectory = Command.define("FocusPeopleDirectory", {
         }),
       ),
     ),
-});
-
-const FocusDirectoryEdit = Command.define("FocusPeopleDirectoryEdit", {
-  args: { editing: Schema.Boolean },
-  messages: [Message.Mounted],
-  execute: ({ editing }) =>
-    focus(
-      editing ? `#${editFormId} input[name="name"]` : `#${detailEditButtonId}`,
-    ).pipe(Effect.ignore, Effect.as(Message.Mounted())),
 });
 
 const photoFor = async (file: File, preserveAspect: boolean) => {
@@ -940,7 +909,7 @@ const resetEditor = (model: Model): Model => ({
   directory: model.directory,
 });
 
-const canLinkAddress = ({ canLinkSender, person }: Model) =>
+export const canLinkAddress = ({ canLinkSender, person }: Model) =>
   canLinkSender && (!person || person.kind === "company");
 
 const loadDirectory = (
@@ -1010,9 +979,9 @@ const editContact = (
         editError: null,
       },
     },
-    ...(scoped || model.directory.selected === person.id
-      ? { commands: [FocusDirectoryEdit({ editing: true })] }
-      : { outMessage: OutMessage.OpenContact({ id: person.id }) }),
+    ...(!scoped && model.directory.selected !== person.id
+      ? { outMessage: OutMessage.OpenContact({ id: person.id }) }
+      : {}),
   };
 };
 
@@ -1327,7 +1296,6 @@ export const update = (
           ? update(model, Message.Closed(), directoryVisible)
           : foldDialog(model, message),
       Mounted: () => ({ model }),
-      FocusUpdated: () => ({ model }),
       Retried: () =>
         model.dialog.isOpen && !model.loadRequest
           ? loadDialog(model)
@@ -1402,15 +1370,7 @@ export const update = (
           : foldDialog(synced.model, Dialog.Message.RequestedClose());
         return {
           model: closed.model,
-          commands: [
-            ...(synced.commands ?? []),
-            ...(closed.commands ?? []),
-            ...(editing &&
-            selected === person.id &&
-            directory.edit?.id === person.id
-              ? [FocusDirectoryEdit({ editing: false })]
-              : []),
-          ],
+          commands: [...(synced.commands ?? []), ...(closed.commands ?? [])],
           outMessage: OutMessage.DismissNotification({
             key: notificationKey(person.id),
           }),
@@ -1519,9 +1479,8 @@ export const update = (
           refresh || (directory.records === null && !directory.listRequest)
             ? loadDirectory(next, accountId)
             : { model: next };
-        const focusTarget = edit
-          ? FocusDirectoryEdit({ editing: true })
-          : id === null && directory.selected && !refresh
+        const focusTarget =
+          id === null && directory.selected && !refresh
             ? FocusDirectory({ id: directory.selected, recover: false })
             : null;
         return focusTarget
@@ -1617,7 +1576,6 @@ export const update = (
                 ...model,
                 directory: { ...directory, edit: null, editError: null },
               },
-              commands: [FocusDirectoryEdit({ editing: false })],
             },
       SubmittedEdit: () => {
         if (
@@ -1797,90 +1755,6 @@ export const update = (
   );
 };
 
-const CompanyAvatarEditor = Mount.define("CompanyAvatarEditor", {
-  args: { person: Schema.NullOr(Person), fallback: Schema.String },
-  messages: [Message.Mounted],
-  execute: ({ element, person, fallback }) =>
-    Effect.acquireRelease(
-      Effect.sync(() =>
-        element instanceof HTMLFieldSetElement
-          ? mountCompanyAvatar(element, person, fallback)
-          : undefined,
-      ),
-      (cleanup) => Effect.sync(() => cleanup?.()),
-    ).pipe(Effect.as(Message.Mounted())),
-});
-
-const PrepareForm = Mount.define("PrefillPersonProfileForm", {
-  args: { name: Schema.String },
-  messages: [Message.Mounted],
-  execute: ({ element, name }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLFormElement) {
-        const nameField = element.elements.namedItem("name");
-        if (nameField instanceof HTMLInputElement) nameField.value = name;
-      }
-      return Message.Mounted();
-    }),
-});
-
-const MountContactValues = Mount.define("MountContactValues", {
-  args: {
-    name: Schema.Literals(["addresses", "domains"]),
-    values: Schema.Array(Schema.String),
-    canSetNoise: Schema.optionalKey(Schema.Boolean),
-  },
-  messages: [Message.Mounted],
-  execute: ({ element, name, values, canSetNoise = false }) =>
-    Effect.promise(async (signal) => {
-      if (element instanceof HTMLFieldSetElement)
-        await mountContactValues(element, name, values, canSetNoise, signal);
-      return Message.Mounted();
-    }),
-});
-
-const PreviewPhoto = Mount.define("PreviewPersonProfilePhoto", {
-  messages: [Message.Mounted],
-  execute: ({ element }) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        const input = element.querySelector('input[type="file"]');
-        const preview = element.querySelector("img[data-photo-preview]");
-        if (
-          !(input instanceof HTMLInputElement) ||
-          !(preview instanceof HTMLImageElement)
-        )
-          return;
-        let previewUrl: string | null = null;
-        const clear = () => {
-          preview.hidden = true;
-          preview.removeAttribute("src");
-          if (previewUrl) URL.revokeObjectURL(previewUrl);
-          previewUrl = null;
-        };
-        const select = () => {
-          clear();
-          const file = input.files?.[0];
-          if (file && isProfilePhoto(file)) {
-            previewUrl = URL.createObjectURL(file);
-            preview.src = previewUrl;
-          }
-        };
-        const reveal = () => {
-          preview.hidden = false;
-        };
-        input.addEventListener("change", select);
-        preview.addEventListener("load", reveal);
-        return () => {
-          input.removeEventListener("change", select);
-          preview.removeEventListener("load", reveal);
-          clear();
-        };
-      }),
-      (cleanup) => Effect.sync(() => cleanup?.()),
-    ).pipe(Effect.as(Message.Mounted())),
-});
-
 export const profileInitials = (name: string, address: string) => {
   const words = (name || address.split("@", 1)[0] || "").match(
     /[\p{L}\p{N}]+/gu,
@@ -1893,487 +1767,3 @@ export const profileInitials = (name: string, address: string) => {
       .toLocaleUpperCase() || "?"
   );
 };
-
-export const profileAvatar = <Parent>(
-  h: HtmlBuilder<Parent>,
-  person: PersonSummary | null,
-  address: string,
-  options: {
-    name?: string;
-    size?: "sm" | "lg";
-    imageMounted: Parent;
-    kind?: typeof ContactKind.Type;
-  },
-) => {
-  const { src, fit } = contactImage(person);
-  return uiAvatar(
-    {
-      fallback: profileInitials(options.name ?? person?.name ?? "", address),
-      src,
-      variant:
-        (options.kind ?? person?.kind) === "company" ? "square" : "round",
-      imageMounted: options.imageMounted,
-      size: options.size,
-      fit: options.kind === "person" ? "cover" : fit,
-    },
-    h,
-  );
-};
-
-export const profileHeader = (
-  h: HtmlBuilder<Message>,
-  name: string,
-  media: Html | null,
-  actions: Html,
-  subtitle?: string,
-) =>
-  h.header(
-    [h.Class("people-detail-header")],
-    [
-      h.div(media ? [h.Class("people-profile-identity")] : [], [
-        ...(media ? [media] : []),
-        h.div(
-          [],
-          [
-            h.h2([], [name]),
-            ...(subtitle ? [h.p([h.Class("people-self")], [subtitle])] : []),
-          ],
-        ),
-      ]),
-      actions,
-    ],
-  );
-
-const photoPicker = (
-  h: HtmlBuilder<Message>,
-  person: Person | null,
-  name: string,
-  address: string,
-  pending: boolean,
-) => {
-  const label = `${person?.photo ? "Change" : "Upload"} profile photo`;
-  return h.label(
-    [
-      h.Class("person-photo-picker"),
-      h.Title(label),
-      h.Inert(pending),
-      h.OnMount(PreviewPhoto()),
-    ],
-    [
-      profileAvatar(h, person, address, {
-        name,
-        kind: "person",
-        size: "lg",
-        imageMounted: Message.Mounted(),
-      }),
-      h.img([h.DataAttribute("photo-preview", ""), h.Hidden(true), h.Alt("")]),
-      h.span(
-        [h.Class("person-photo-picker-icon"), h.AriaHidden(true)],
-        [
-          h.svg(
-            [
-              h.ViewBox("0 0 24 24"),
-              h.Width("14"),
-              h.Height("14"),
-              h.Fill("none"),
-              h.Stroke("currentColor"),
-              h.StrokeWidth("2"),
-              h.StrokeLinejoin("round"),
-            ],
-            [
-              h.path([h.D("M4 6h4l2-2h4l2 2h4v14H4z")], []),
-              h.circle([h.Cx("12"), h.Cy("13"), h.R("3")], []),
-            ],
-          ),
-        ],
-      ),
-      h.input([
-        h.Name("photo"),
-        h.Type("file"),
-        h.AriaLabel(label),
-        h.Accept(photoTypes.join(",")),
-      ]),
-    ],
-  );
-};
-
-const profileForm = (
-  h: HtmlBuilder<Message>,
-  person: typeof Person.Type | null,
-  address: string | null,
-  pending: boolean,
-  options: {
-    formId: string;
-    submit: Message;
-    cancel: Message;
-    link?: Message;
-    suggestedName?: string;
-    heading?: string;
-    kind?: typeof ContactKind.Type;
-    domains?: readonly string[];
-    key?: string;
-    isOwner: boolean;
-    focusName?: boolean;
-  },
-) => {
-  const kind = options.kind ?? person?.kind ?? "person";
-  const domains = person?.domains ?? options.domains ?? [];
-  const emails = person?.addresses ?? (address ? [address] : []);
-  const name = person?.name || options.suggestedName || "";
-  const profileAddress =
-    address ?? emails[0] ?? person?.managedAddresses[0] ?? "";
-  const photo =
-    kind === "person"
-      ? photoPicker(h, person, name, profileAddress, pending)
-      : null;
-  const actions = [
-    ...(options.link
-      ? [
-          button(
-            {
-              variant: "ghost",
-              size: "sm",
-              disabled: pending,
-              onClick: options.link,
-              children: ["Link to a person"],
-            },
-            h,
-          ),
-        ]
-      : []),
-    button(
-      {
-        variant: "outline",
-        size: "sm",
-        disabled: pending,
-        onClick: options.cancel,
-        children: ["Cancel"],
-      },
-      h,
-    ),
-    button(
-      {
-        type: "submit",
-        size: "sm",
-        disabled: pending,
-        focusableWhenDisabled: true,
-        children: [pending ? "Saving…" : "Save"],
-      },
-      h,
-    ),
-  ];
-  return h.form(
-    [
-      h.Id(options.formId),
-      h.Key(`${options.formId}-${options.key ?? person?.id ?? "new"}`),
-      h.Class("person-fields"),
-      h.OnSubmit(options.submit),
-      h.OnMount(PrepareForm({ name })),
-    ],
-    [
-      ...(options.formId === editFormId && person
-        ? [
-            h.input([
-              h.Type("hidden"),
-              h.Name("revision"),
-              h.Value(person.revision),
-            ]),
-          ]
-        : []),
-      ...(options.heading
-        ? [profileHeader(h, options.heading, photo, buttonGroup(actions, h))]
-        : photo
-          ? [photo]
-          : []),
-      ...(options.isOwner
-        ? [
-            nativeSelect(
-              {
-                label: "Contact type",
-                options: [
-                  { value: "person", label: "Person" },
-                  { value: "company", label: "Company" },
-                ],
-                value: kind,
-                disabled: pending || Boolean(person?.self),
-                onChange: (value) =>
-                  Message.ChangedKind({
-                    kind: value === "company" ? "company" : "person",
-                  }),
-              },
-              h,
-            ),
-          ]
-        : []),
-      // Disabled controls are excluded from FormData while a save is pending.
-      h.input([h.Type("hidden"), h.Name("kind"), h.Value(kind)]),
-      field(
-        "Display name",
-        input(
-          [
-            h.Name("name"),
-            h.Type("text"),
-            ...(options.focusName ? [h.Autofocus(true)] : []),
-            h.Maxlength(personNameLimit),
-            h.Readonly(pending),
-          ],
-          h,
-        ),
-        h,
-      ),
-      ...(kind === "person"
-        ? [
-            h.fieldset(
-              [
-                h.Key("addresses"),
-                h.Id(`${options.formId}-addresses`),
-                h.Class("person-value-fields"),
-                h.Inert(pending),
-                h.OnMount(
-                  MountContactValues({
-                    name: "addresses",
-                    values: emails,
-                    canSetNoise: options.isOwner,
-                  }),
-                ),
-              ],
-              [],
-            ),
-          ]
-        : []),
-      h.fieldset(
-        [
-          h.Key("domains"),
-          h.Id(`${options.formId}-domains`),
-          h.Class("person-value-fields"),
-          h.Hidden(kind !== "company"),
-          h.Disabled(kind !== "company"),
-          h.Inert(pending),
-          h.OnMount(MountContactValues({ name: "domains", values: domains })),
-        ],
-        [],
-      ),
-      ...(kind === "company"
-        ? [
-            h.fieldset(
-              [
-                h.Key("company-avatar"),
-                h.Class("company-avatar-editor"),
-                h.Inert(pending),
-                h.OnMount(
-                  CompanyAvatarEditor({
-                    person,
-                    fallback: profileInitials(name, profileAddress),
-                  }),
-                ),
-              ],
-              [],
-            ),
-          ]
-        : person?.photo
-          ? [
-              h.label(
-                [h.Class("person-photo-remove"), h.Inert(pending)],
-                [
-                  h.input([h.Type("checkbox"), h.Name("removePhoto")]),
-                  "Remove photo",
-                ],
-              ),
-            ]
-          : []),
-      ...(options.heading ? [] : [Dialog.footer(actions, h)]),
-    ],
-  );
-};
-
-export const editForm = (
-  h: HtmlBuilder<Message>,
-  person: typeof Person.Type,
-  pending: boolean,
-  heading: string,
-  isOwner: boolean,
-) =>
-  profileForm(h, person, null, pending, {
-    formId: editFormId,
-    submit: Message.SubmittedEdit(),
-    cancel: Message.CanceledEdit(),
-    heading,
-    isOwner,
-  });
-
-const linkSenderForm = (
-  model: Model,
-  pending: boolean,
-  h: HtmlBuilder<Message>,
-) =>
-  h.form(
-    [h.Id(formId), h.Class("person-fields"), h.OnSubmit(Message.Submitted())],
-    [
-      h.p([], [model.address ?? ""]),
-      nativeSelect(
-        {
-          label: "Link to",
-          showLabel: true,
-          value: model.person?.id ?? "",
-          options: [
-            { value: "", label: "New person" },
-            ...model.linkPeople.map((person) => ({
-              value: person.id,
-              label:
-                person.name && primaryEmail(person)
-                  ? `${person.name} · ${primaryEmail(person)}`
-                  : displayName(person),
-            })),
-          ],
-          disabled: pending,
-          onChange: (id) => Message.SelectedLinkPerson({ id }),
-        },
-        h,
-      ),
-      ...(model.person
-        ? []
-        : [
-            field(
-              "Display name",
-              input(
-                [
-                  h.Name("name"),
-                  h.Type("text"),
-                  h.Value(model.suggestedName),
-                  h.Maxlength(personNameLimit),
-                  h.Readonly(pending),
-                ],
-                h,
-              ),
-              h,
-            ),
-          ]),
-      Dialog.footer(
-        [
-          button(
-            {
-              variant: "outline",
-              size: "sm",
-              disabled: pending,
-              onClick: Message.Closed(),
-              children: ["Cancel"],
-            },
-            h,
-          ),
-          button(
-            {
-              type: "submit",
-              size: "sm",
-              disabled: pending,
-              focusableWhenDisabled: true,
-              children: [pending ? "Linking…" : "Link sender"],
-            },
-            h,
-          ),
-        ],
-        h,
-      ),
-    ],
-  );
-
-const personEditorView = (
-  model: Model,
-  { isOwner }: { isOwner: boolean },
-  h: HtmlBuilder<Message>,
-) => {
-  const { person, address } = model;
-  const heading = model.linkSender
-    ? "Link sender to a person"
-    : model.creating
-      ? model.kind === "company"
-        ? "New company"
-        : "New person"
-      : person?.self || !address
-        ? "Your profile"
-        : model.kind === "company"
-          ? "Company profile"
-          : "Contact profile";
-  const pending = model.saveRequest !== null;
-  return Dialog.view(
-    {
-      model: model.dialog,
-      title: heading,
-      pending,
-      showCloseButton: false,
-      content: () =>
-        h.div(
-          [h.Class("person-dialog-content")],
-          [
-            ...(model.error ? [h.p([h.Role("alert")], [model.error])] : []),
-            ...(model.loadRequest
-              ? [h.p([h.Role("status")], ["Loading profile…"])]
-              : []),
-            ...(model.ready && model.linkSender
-              ? [linkSenderForm(model, pending, h)]
-              : model.ready
-                ? [
-                    ...(person?.managedAddresses.length
-                      ? [
-                          h.div(
-                            [h.Class("person-managed-emails")],
-                            [
-                              h.strong([], ["Account addresses"]),
-                              h.p([], [person.managedAddresses.join(", ")]),
-                            ],
-                          ),
-                        ]
-                      : []),
-                    profileForm(h, person, address, pending, {
-                      formId,
-                      key: model.editorKey,
-                      focusName: true,
-                      submit: Message.Submitted(),
-                      cancel: Message.Closed(),
-                      ...(canLinkAddress(model)
-                        ? { link: Message.RequestedSenderLink() }
-                        : {}),
-                      suggestedName: model.suggestedName,
-                      kind: model.kind,
-                      domains: model.suggestedDomains,
-                      isOwner,
-                    }),
-                  ]
-                : [
-                    Dialog.footer(
-                      [
-                        button(
-                          {
-                            variant: "outline",
-                            size: "sm",
-                            onClick: Message.Closed(),
-                            children: ["Close"],
-                          },
-                          h,
-                        ),
-                        ...(!model.loadRequest
-                          ? [
-                              button(
-                                {
-                                  size: "sm",
-                                  onClick: Message.Retried(),
-                                  children: ["Retry"],
-                                },
-                                h,
-                              ),
-                            ]
-                          : []),
-                      ],
-                      h,
-                    ),
-                  ]),
-          ],
-        ),
-      toParentMessage: toDialogMessage,
-    },
-    h,
-  );
-};
-
-export const view = Submodel.defineView<Model, Message, { isOwner: boolean }>(
-  personEditorView,
-);

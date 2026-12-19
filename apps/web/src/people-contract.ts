@@ -1,6 +1,7 @@
 import { workspacePath } from "@orumai/core";
 import { Schema as AuthSchema } from "@yielded/auth";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { Route } from "effect/ui";
 import { CompanyAvatarStyle } from "./company-avatar-contract.ts";
 import { isCompanyDomain } from "./company-domains.ts";
 
@@ -8,9 +9,6 @@ export const peopleApiPath = "/api/people";
 export const mailPeopleApiPath = "/api/mail/people";
 export const contactsPath = `${workspacePath}/contacts`;
 const companiesPath = `${contactsPath}/companies`;
-export const contactPath = (id: string) => `${contactsPath}/${id}`;
-export const contactsListPath = (kind: ContactKind) =>
-  kind === "company" ? companiesPath : contactsPath;
 export const selfProfilePath = `${peopleApiPath}/me`;
 export const selfProfilePhotoPath = (key: string) =>
   `${selfProfilePath}/photo/${key}` as const;
@@ -40,16 +38,29 @@ export const ContactsRoute = Schema.Struct({
   id: Schema.NullOr(PersonId),
   section: ContactKind,
 });
-const isPersonId = Schema.is(PersonId);
+const ContactRoute = Route.union({
+  People: Route.make(contactsPath),
+  Companies: Route.make(companiesPath),
+  Detail: Route.make(`${contactsPath}/:id`, { params: { id: PersonId } }),
+});
+export const contactPath = (id: string) =>
+  ContactRoute.Detail.href({ params: { id } });
+export const contactsListPath = (kind: ContactKind) =>
+  kind === "company"
+    ? ContactRoute.Companies.href()
+    : ContactRoute.People.href();
+
 export const contactsRouteFor = (
   pathname: string,
 ): typeof ContactsRoute.Type | null => {
-  const path = pathname.replace(/\/$/u, "");
-  if (path === contactsPath) return { id: null, section: "person" };
-  if (path === companiesPath) return { id: null, section: "company" };
-  if (!path.startsWith(`${contactsPath}/`)) return null;
-  const id = path.slice(contactsPath.length + 1);
-  return isPersonId(id) ? { id, section: "person" } : null;
+  const route = ContactRoute.parse(pathname.replace(/\/$/u, ""));
+  return Option.isNone(route)
+    ? null
+    : ContactRoute.match(route.value, {
+        People: () => ({ id: null, section: "person" }) as const,
+        Companies: () => ({ id: null, section: "company" }) as const,
+        Detail: ({ params: { id } }) => ({ id, section: "person" }) as const,
+      });
 };
 
 export const normalizePersonEmail = (email: string) =>
