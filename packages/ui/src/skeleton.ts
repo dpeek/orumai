@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
 
@@ -24,15 +25,21 @@ const styles = stylex.create({
   lg: { inlineSize: "12rem" },
 });
 
-export const skeleton = <Message>(
-  size: "sm" | "md" | "lg",
-  h: HtmlBuilder<Message>,
-): Html =>
+type Size = "sm" | "md" | "lg";
+const skeletonClassName = (size: Size) =>
+  stylex.props(styles.root, styles[size]).className ?? "";
+
+export const effectSkeleton = <Message>(size: Size, h: EffectHtml.H<Message>) =>
+  h.div
+    .attrs({ "data-slot": "skeleton", "aria-hidden": "true" })
+    .class(skeletonClassName(size));
+
+export const skeleton = <Message>(size: Size, h: HtmlBuilder<Message>): Html =>
   h.div(
     [
       h.DataAttribute("slot", "skeleton"),
       h.AriaHidden(true),
-      h.Class(stylex.props(styles.root, styles[size]).className ?? ""),
+      h.Class(skeletonClassName(size)),
     ],
     [],
   );

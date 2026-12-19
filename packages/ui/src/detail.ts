@@ -1,4 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
 
@@ -167,3 +169,45 @@ export const detailSection = <Message>(
       ...props.content,
     ],
   );
+
+export const effectDetailHeader = <Message>(
+  title: string,
+  actions: View.Children<NoInfer<Message>, never>,
+  h: EffectHtml.H<Message>,
+) =>
+  h.header
+    .attr("data-slot", "detail-header")
+    .class(stylex.props(styles.header).className ?? "")
+    .children(
+      h.h1
+        .attr("data-slot", "detail-title")
+        .class(stylex.props(styles.name).className ?? "")
+        .children(title),
+      h.div
+        .attr("data-slot", "detail-actions")
+        .class(stylex.props(styles.actions).className ?? "")
+        .children(...actions),
+    );
+
+export const effectDetailProperties = <Message>(
+  fields: readonly { label: string; value: View.Input<NoInfer<Message>> }[],
+  h: EffectHtml.H<Message>,
+) =>
+  h.dl
+    .attr("data-slot", "detail-properties")
+    .class(stylex.props(styles.properties).className ?? "")
+    .children(
+      fields.map(({ label, value }) =>
+        h.div
+          .key(label)
+          .class(stylex.props(styles.property).className ?? "")
+          .children(
+            h.dt
+              .class(stylex.props(styles.term).className ?? "")
+              .children(label),
+            h.dd
+              .class(stylex.props(styles.value).className ?? "")
+              .children(value),
+          ),
+      ),
+    );

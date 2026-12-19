@@ -1,5 +1,5 @@
 import { vaultPath, workspacePath } from "@orumai/core";
-import { Schema, Struct } from "effect";
+import { Option, Schema, Struct } from "effect";
 import {
   CollectionLocation,
   collectionLocationFor,
@@ -13,7 +13,8 @@ import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
-import { ItemId, linksPage, tagsPage } from "./items-contract.ts";
+import { ItemId, tagsPage } from "./items-contract.ts";
+import { LinksRoute } from "./links-route.ts";
 import {
   personalViewsPath,
   savedViewsPath,
@@ -173,14 +174,20 @@ const baseRouteFor = (
       ? { ...searchRoute, scopedItem }
       : null;
   }
-  for (const [base, page, kind] of [
-    [tagsPage, "search", "tag"],
-    [linksPage, "links", "link"],
-  ] as const) {
-    if (!path.startsWith(`${base}/`)) continue;
-    const id = path.slice(base.length + 1);
+  const link = LinksRoute.parse(path);
+  if (Option.isSome(link))
+    return {
+      ...searchRoute,
+      page: "links",
+      itemRoute:
+        link.value._tag === "Detail"
+          ? { kind: "link", id: link.value.params.id }
+          : null,
+    };
+  if (path.startsWith(`${tagsPage}/`)) {
+    const id = path.slice(tagsPage.length + 1);
     return Schema.is(ItemId)(id)
-      ? { ...searchRoute, page, itemRoute: { id, kind } }
+      ? { ...searchRoute, itemRoute: { id, kind: "tag" } }
       : null;
   }
   if (path.startsWith(`${workspaceViewsPath}/`)) {
@@ -222,7 +229,6 @@ const baseRouteFor = (
   }
   if (path === searchPath) return searchRoute;
   if (path === vaultPath) return { ...searchRoute, page: "vault" };
-  if (path === linksPage) return { ...searchRoute, page: "links" };
   if (path === componentsPath) return { ...searchRoute, page: "components" };
   return null;
 };

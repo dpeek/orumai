@@ -53,10 +53,12 @@ export const effectEmpty = <Message>(
     title,
     icon,
     description,
+    action,
   }: {
     title: string;
     icon: View.Input<NoInfer<Message>>;
     description?: View.Input<NoInfer<Message>>;
+    action?: View.Input<NoInfer<Message>>;
   },
   h: EffectHtml.H<Message>,
 ) =>
@@ -82,6 +84,11 @@ export const effectEmpty = <Message>(
               .class(stylex.props(styles.description).className ?? "")
               .children(description),
         ),
+      action &&
+        h.div
+          .attr("data-slot", "empty-content")
+          .class(stylex.props(styles.content).className ?? "")
+          .children(action),
     );
 
 export const empty = <Message>(

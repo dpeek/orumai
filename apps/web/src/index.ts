@@ -113,6 +113,7 @@ import {
   mailPath,
   ReadableMailboxes,
 } from "./inbox-contract.ts";
+import * as LinksView from "./links-view.ts";
 import * as Links from "./links.ts";
 import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesFromItems } from "./item-files.ts";
@@ -199,6 +200,7 @@ import {
 import { workspaceItemReplica } from "./workspace-item-replica.ts";
 import { refreshItems } from "./item-replica.ts";
 import { contactDirectorySource } from "./item-contacts.ts";
+import { routeItems } from "./signed-in-route.ts";
 import * as Soup from "./soup.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
@@ -788,7 +790,7 @@ const hasUnsavedChanges = (model: Model) => {
     Files.hasUnsavedSelectedFile(model.files) ||
     hasUnsavedEditor(model) ||
     hasUnsavedNames(model) ||
-    Boolean(model.links.creation?.url) ||
+    Links.hasPendingEdits(model.links) ||
     Boolean(quickReply.text || quickReply.html || quickReply.request) ||
     (compose.dialog.isOpen &&
       Boolean(
@@ -874,6 +876,9 @@ const collectionType = (model: Model) =>
     model.soup.sources,
     model.search.activeWorkspaceIds,
   );
+
+const showsNativeLinks = (model: Model) =>
+  model.page === "links" && !model.itemRoute && collectionType(model) === null;
 
 const showsSearchCollection = (model: Model) =>
   !model.itemRoute &&
@@ -1162,12 +1167,10 @@ const foldLinksFeature = (index: ItemIndex | null) =>
     foldOutMessage:
       (out: Links.OutMessage): Update.Step<Model, Message> =>
       (model) => {
-        if (out._tag === "SessionExpired")
-          return update(model, Message.SessionDenied());
+        if (out._tag === "SessionExpired") return expireReplicaSession(model);
         if (out._tag === "Created")
-          return model.page === "links" &&
-            !model.itemRoute &&
-            Links.linksFor(model.links, Soup.snapshot(model.soup)) !== null
+          return showsNativeLinks(model) &&
+            Links.linksFor(model.links, routeItems(model.soup).index) !== null
             ? { model }
             : applyNotification(model, {
                 _tag: "Notify",
@@ -1380,16 +1383,16 @@ const foldCalendar = (model: Model, message: typeof Calendar.Message.Type) =>
 
 const foldLinks = (model: Model, message: Links.Message) =>
   foldCreationEditor(model, (next) =>
-    foldLinksFeature(Soup.snapshot(next.soup))(next, message),
+    foldLinksFeature(routeItems(next.soup).index)(next, message),
   );
 
-const receiveLinks: Update.Step<Model, Message> = (model) =>
-  model.page === "links" && !model.itemRoute && mayUseInitialFallback(model)
-    ? foldLinks(
-        model,
-        Links.Message.Source({ failed: Soup.initialUnavailable(model.soup) }),
-      )
+const receiveLinks: Update.Step<Model, Message> = (model) => {
+  if (!showsNativeLinks(model)) return { model };
+  const { readable, failed } = routeItems(model.soup);
+  return readable
+    ? foldLinks(model, Links.Message.Source({ failed }))
     : { model };
+};
 
 const toFilesMessage = (message: Files.Message) =>
   Message.GotFilesMessage({ message });
@@ -5624,19 +5627,30 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           [h.Class("page"), h.AriaLabel(title)],
           [
             model.scopedItem || model.itemRoute
-              ? model.itemRoute
-                ? tagLinkDetail(
+              ? model.itemRoute?.kind === "link"
+                ? LinksView.detailView(
                     {
-                      ...model.itemRoute,
-                      index: Soup.snapshot(model.soup),
-                      failed: Soup.initialUnavailable(model.soup),
+                      id: model.itemRoute.id,
+                      ...routeItems(model.soup),
                       related: relatedSlot(model, h),
                       screenSwitcher,
-                      toLinksMessage,
                     },
                     h,
+                    toLinksMessage,
                   )
-                : standaloneDetail(model, h)
+                : model.itemRoute
+                  ? tagLinkDetail(
+                      {
+                        ...model.itemRoute,
+                        index: Soup.snapshot(model.soup),
+                        failed: Soup.initialUnavailable(model.soup),
+                        related: relatedSlot(model, h),
+                        screenSwitcher,
+                        toLinksMessage,
+                      },
+                      h,
+                    )
+                  : standaloneDetail(model, h)
               : model.savedRoute && !model.activeView
                 ? savedViewStatus(model, h)
                 : {
@@ -5644,20 +5658,19 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     links:
                       browseType === "links"
                         ? browse
-                        : () =>
-                            h.submodel({
-                              slotId: "links",
-                              view: Links.view,
-                              model: initialReadable
-                                ? model.links
-                                : Links.initial,
-                              viewInputs: {
-                                index: Soup.snapshot(model.soup),
+                        : () => {
+                            const { index, readable } = routeItems(model.soup);
+                            return LinksView.listView(
+                              readable ? model.links : Links.initial,
+                              {
+                                index,
                                 disabled: model.pending,
                                 screenSwitcher,
                               },
-                              toParentMessage: toLinksMessage,
-                            }),
+                              h,
+                              toLinksMessage,
+                            );
+                          },
                     mail: () =>
                       h.submodel({
                         slotId: "inbox",
@@ -5941,17 +5954,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   );
                 case "link":
                   return withDestination(
-                    h.submodel({
-                      slotId: "link-creation",
-                      view: Links.createView,
-                      model: model.links,
-                      viewInputs: {
-                        initialFocus,
-                        disabled: model.pending,
-                        blocked,
-                      },
-                      toParentMessage: toLinksMessage,
-                    }),
+                    LinksView.createView(
+                      model.links,
+                      { disabled: model.pending, blocked },
+                      h,
+                      toLinksMessage,
+                    ),
                   );
                 case "upload":
                   return withDestination(
@@ -6414,7 +6422,7 @@ const embeddedDetailView = (
           navigation,
           related,
           href,
-          index: Soup.snapshot(model.soup, scope),
+          index: routeItems(model.soup, scope).index,
           failed: !scope && Soup.initialUnavailable(model.soup),
           toLinksMessage,
         },
@@ -6965,6 +6973,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCommandMenu();
   registerComponentGallery();
   ConnectedClients.register();
+  LinksView.register();
   registerMailSettings();
   registerPushSettings();
   registerVaultSetup();

@@ -371,6 +371,24 @@ Writes still use the original `links` table. The Worker no longer writes
 and look for any historical queue entries, run
 `bun --no-env-file scripts/audit-links.ts /path/to/database.sqlite`.
 
+### Signed-in Effect UI routes
+
+Links uses a typed [route definition](apps/web/src/links-route.ts) to parse list
+and detail URLs in `workspaceRouteFor` and print the corresponding anchors.
+The signed-in shell handles those anchors, direct loads, and browser history
+through its existing navigation flow. A route that needs workspace items can
+call [`routeItems`](apps/web/src/signed-in-route.ts) with the shell's Soup model
+and an optional source. The source includes the access revision so a retired
+grant cannot serve a route's data.
+
+The [Links view](apps/web/src/links-view.ts) shows how to pass a schema-backed
+projection into Effect UI and emit typed interactions to the shell. The shell
+reuses its Create dialog, draft reload check, notifications, and session-expiry
+handling. The Links reducer retains confirmed writes while the Soup feed catches
+up. When `searchCollectionFor` resolves the Links list to a workspace collection,
+the shell renders the existing Search view and keeps its scope, filters and
+selected item in that flow.
+
 ## Files in the shared item index
 
 Files, the document creation dialog and Home’s recent documents share

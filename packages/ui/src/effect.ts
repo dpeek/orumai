@@ -7,6 +7,10 @@ export {
   effectButton as button,
 } from "./button.ts";
 export { CalendarPicker } from "./calendar-picker.ts";
+export {
+  effectDetailHeader as detailHeader,
+  effectDetailProperties as detailProperties,
+} from "./detail.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
 export { ColorPicker } from "./color-picker.ts";
 export { Select as Combobox } from "./combobox.ts";
@@ -37,6 +41,7 @@ export {
   spinnerIconPath,
   spinnerRotationClassName,
 } from "./spinner.ts";
+export { effectSkeleton as skeleton } from "./skeleton.ts";
 export { Stack as ToastStack } from "./toast.ts";
 export { IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
 export { effectToolbar as toolbar } from "./toolbar.ts";

@@ -1,31 +1,14 @@
 import { CreationBinding } from "./creation-destination.ts";
 import { Link, LinkList } from "@orumai/core/links";
-import {
-  alert,
-  avatar,
-  button,
-  buttonClassName,
-  collection,
-  Dialog,
-  empty,
-  field,
-  input,
-  ItemActionMenu,
-  linkIconPaths,
-  navigationLinks,
-  outlineIcon,
-  trashIconPaths,
-  visuallyHiddenStatus,
-} from "@orumai/ui";
+import { ItemActionMenu, trashIconPaths } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Dom, Render, Submodel, Update } from "foldkit";
-import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
+import { Command, Dom, Render, Update } from "foldkit";
+import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { refreshItems } from "./item-replica.ts";
-import { ItemId, savedLinkPath } from "./items-contract.ts";
+import { ItemId } from "./items-contract.ts";
 import {
   deleteLink,
-  linksPage,
   parseLinkInput,
   readLinks,
   saveLink,
@@ -33,25 +16,15 @@ import {
 import { orderSavedLinks } from "./links-contract.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import { Notification } from "./notifications.ts";
-import { websiteIconHostname, websiteIconPath } from "./website-icon-host.ts";
-import {
-  type ScreenSwitcherInputs,
-  screenHeader,
-  workspace,
-  workspaceListSkeleton,
-} from "./workspace.ts";
-
 export const creationUrlId = "create-link-url";
-const creationErrorId = `${creationUrlId}-error`;
-const actionsId = "saved-link-actions";
-const filterId = "saved-links-filter";
-const allLinksLabel = "All links";
+export const actionsId = "saved-link-actions";
+export const filterId = "saved-links-filter";
 const invalidUrl = "Enter a valid HTTP or HTTPS URL without credentials.";
 export const openLinkIconPaths = [
   "M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
 ];
 export const copyUrlIconPaths = ["M9 9h10v10H9zM15 9V5H5v10h4"];
-const actions = [
+export const actions = [
   { action: "open", label: "Open", iconPaths: openLinkIconPaths },
   { action: "copy", label: "Copy URL", iconPaths: copyUrlIconPaths },
   {
@@ -140,7 +113,6 @@ export const Message = defineMessageUnion({
   },
   Failed: { request: Schema.String, error: Schema.String },
   SessionExpired: { request: Schema.String },
-  CompletedLinkAvatarImageMount: {},
 });
 export type Message = typeof Message.Type;
 export const OutMessage = defineMessageUnion({
@@ -248,6 +220,13 @@ const RecoverDeletedLinkFocus = Command.define("RecoverDeletedLinkFocus", {
   messages: [Message.RecoveredDeletedLinkFocus],
   execute: ({ neighborId }) =>
     Render.afterCommit.pipe(
+      // The list host applies its new props on its own render.
+      Effect.andThen(
+        Effect.callback<void>((resume) => {
+          const frame = requestAnimationFrame(() => resume(Effect.void));
+          return Effect.sync(() => cancelAnimationFrame(frame));
+        }),
+      ),
       Effect.andThen(
         Effect.sync(() => {
           // A pending delete may finish after the user has moved focus elsewhere.
@@ -279,6 +258,8 @@ const savedAtFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
+export const formatSavedAt = (savedAt: number) => savedAtFormat.format(savedAt);
+
 export const savedLinkTime = <Message>(
   savedAt: number,
   h: HtmlBuilder<Message>,
@@ -286,7 +267,7 @@ export const savedLinkTime = <Message>(
   Number.isFinite(new Date(savedAt).getTime())
     ? h.time(
         [h.Datetime(new Date(savedAt).toISOString())],
-        [savedAtFormat.format(savedAt)],
+        [formatSavedAt(savedAt)],
       )
     : h.empty;
 
@@ -329,7 +310,10 @@ export const linksFor = (model: Model, index: ItemIndex | null) => {
   return orderSavedLinks(rows.values());
 };
 
-const visibleLinks = (filter: string, records: readonly SavedLink[] | null) => {
+export const visibleLinks = (
+  filter: string,
+  records: readonly SavedLink[] | null,
+) => {
   const search = filter.trim().toLowerCase();
   return records?.filter(({ url }) => url.toLowerCase().includes(search)) ?? [];
 };
@@ -419,7 +403,10 @@ const notification = (
   title: string,
 ) => OutMessage.Notify({ notification: { key, variant, title } });
 
-const writingCreation = (model: Model) => model.request?.kind === "create";
+export const writingCreation = (model: Model) =>
+  model.request?.kind === "create";
+
+export const hasPendingEdits = (model: Model) => Boolean(model.creation?.url);
 
 const submitCreation = (
   model: Model,
@@ -643,348 +630,6 @@ export const update = (
         model: initial,
         outMessage: OutMessage.SessionExpired(),
       }),
-      CompletedLinkAvatarImageMount: () => ({ model }),
     },
   );
 };
-
-export const createView = Submodel.defineView<
-  Model,
-  Message,
-  {
-    initialFocus: ReadonlyArray<ChildAttribute>;
-    disabled: boolean;
-    blocked: boolean;
-  }
->((model, { initialFocus, disabled, blocked }, h) => {
-  const draft = model.creation;
-  if (!draft) return h.empty;
-  const saving = writingCreation(model);
-  return h.form(
-    [h.Class("link-create-form"), h.OnSubmit(Message.SubmittedCreate())],
-    [
-      field(
-        "Link URL",
-        input(
-          [
-            ...initialFocus,
-            h.Id(creationUrlId),
-            h.Type("text"),
-            h.InputMode("url"),
-            h.Autocapitalize("off"),
-            h.Spellcheck(false),
-            h.AriaInvalid(draft.validationError !== null),
-            ...(draft.validationError
-              ? [h.AriaDescribedBy(creationErrorId)]
-              : []),
-            h.Placeholder("Paste a URL"),
-            h.EnterKeyHint("done"),
-            h.Required(true),
-            h.Value(draft.url),
-            h.Readonly(disabled || saving),
-            h.OnInput((url) => Message.EditedCreateUrl({ url })),
-          ],
-          h,
-        ),
-        h,
-      ),
-      ...(draft.validationError
-        ? [
-            h.p(
-              [h.Id(creationErrorId), h.Role("alert")],
-              [draft.validationError],
-            ),
-          ]
-        : []),
-      alert(
-        { message: draft.saveError, severity: "error", announcement: "alert" },
-        h,
-      ),
-      Dialog.footer(
-        [
-          button(
-            {
-              variant: "outline",
-              disabled: saving,
-              onClick: Message.ClosedCreate(),
-              children: ["Cancel"],
-            },
-            h,
-          ),
-          button(
-            {
-              type: "submit",
-              focusableWhenDisabled: saving,
-              disabled:
-                disabled ||
-                blocked ||
-                model.request !== null ||
-                !draft.url.trim(),
-              children: [saving ? "Saving…" : "Save link"],
-            },
-            h,
-          ),
-        ],
-        h,
-      ),
-    ],
-  );
-});
-
-const savedLinkAvatar = (url: string, h: HtmlBuilder<Message>) => {
-  const hostname = websiteIconHostname(url);
-  return avatar(
-    {
-      variant: "square",
-      src: hostname ? websiteIconPath(hostname) : null,
-      imageMounted: Message.CompletedLinkAvatarImageMount(),
-      fallback: h.svg(
-        [
-          h.ViewBox("0 0 24 24"),
-          h.Width("18"),
-          h.Height("18"),
-          h.Fill("none"),
-          h.Stroke("currentColor"),
-          h.StrokeWidth("1.75"),
-          h.StrokeLinecap("round"),
-        ],
-        [
-          h.path([h.D("M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7L12 6")], []),
-          h.path(
-            [h.D("M14 11a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7L12 18")],
-            [],
-          ),
-        ],
-      ),
-    },
-    h,
-  );
-};
-
-const savedLinkActions = (
-  link: SavedLink,
-  model: Model,
-  deleteDisabled: boolean,
-  hasDetails: boolean,
-  h: HtmlBuilder<Message>,
-) => {
-  const items = actions.map((action) => ({
-    ...action,
-    disabled: action.action === "delete" && deleteDisabled,
-  }));
-  return h.div(
-    [h.Class("saved-link-actions")],
-    [
-      hasDetails
-        ? h.a(
-            [
-              h.Href(savedLinkPath(link.id)),
-              h.AriaLabel(`Details for ${link.url}`),
-              h.DataAttribute("slot", "button"),
-              h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
-            ],
-            ["Details"],
-          )
-        : h.empty,
-      actionMenu.view(
-        {
-          model: model.actions,
-          rowKey: link.id,
-          label: `Actions for ${link.url}`,
-          items,
-          toParentMessage: toActionMenuMessage,
-        },
-        h,
-      ),
-    ],
-  );
-};
-
-const savedLinksList = (
-  model: Model,
-  index: ItemIndex | null,
-  disabled: boolean,
-  h: HtmlBuilder<Message>,
-) => {
-  const records = linksFor(model, index);
-  const details = new Map(
-    index?.items
-      .filter((item) => item.kind === "link")
-      .map((item) => [item.id, item]),
-  );
-  const visible = visibleLinks(model.filter, records);
-  const hasLinks = !!records?.length;
-  const loadError = model.loadError;
-  const loading = records === null && loadError === null;
-  const emptyTitle =
-    records === null || visible.length
-      ? null
-      : hasLinks
-        ? "No links match your filter"
-        : "No saved links yet";
-  return h.section(
-    [h.Class("workspace-list"), h.AriaLabel("Saved links")],
-    [
-      h.div(
-        [h.Class("workspace-results")],
-        [
-          h.div(
-            [h.Class("links-list-content")],
-            [
-              visuallyHiddenStatus(loading ? "Loading links…" : emptyTitle, h),
-              alert(
-                {
-                  message: loadError,
-                  severity: "error",
-                  announcement: "status",
-                  action: loadError
-                    ? button(
-                        {
-                          variant: "outline",
-                          size: "sm",
-                          onClick: Message.Retried(),
-                          children: ["Retry"],
-                        },
-                        h,
-                      )
-                    : undefined,
-                },
-                h,
-              ),
-              ...(hasLinks
-                ? [
-                    h.div(
-                      [h.Class("links-filter")],
-                      [
-                        input(
-                          [
-                            h.Id(filterId),
-                            h.Type("search"),
-                            h.AriaLabel("Filter saved links"),
-                            h.Placeholder("Filter saved links"),
-                            h.Value(model.filter),
-                            h.OnInput((value) => Message.Filtered({ value })),
-                          ],
-                          h,
-                        ),
-                      ],
-                    ),
-                  ]
-                : []),
-              visible.length
-                ? collection(
-                    {
-                      layout: "list",
-                      rows: visible,
-                      key: (link) => link.id,
-                      row: (link) => ({
-                        href: link.url,
-                        target: "_blank",
-                        media: savedLinkAvatar(link.url, h),
-                        title: link.url.replace(/^https?:\/\//i, ""),
-                        description: savedLinkTime(link.savedAt, h),
-                        attributes: ItemActionMenu.rowAttributes(h),
-                        linkAttributes: ItemActionMenu.rowLinkAttributes(
-                          actionsId,
-                          link.id,
-                          h,
-                        ),
-                      }),
-                      action: (link) =>
-                        savedLinkActions(
-                          link,
-                          model,
-                          disabled || model.request !== null,
-                          details.get(link.id)?.title === link.url &&
-                            details.get(link.id)?.savedAt === link.savedAt,
-                          h,
-                        ),
-                    },
-                    h,
-                  )
-                : emptyTitle
-                  ? empty(
-                      {
-                        title: emptyTitle,
-                        icon: outlineIcon(h, linkIconPaths),
-                        ...(hasLinks
-                          ? {
-                              action: button(
-                                {
-                                  variant: "outline",
-                                  size: "sm",
-                                  onClick: Message.Filtered({
-                                    value: "",
-                                    restoreFocus: true,
-                                  }),
-                                  children: ["Clear filter"],
-                                },
-                                h,
-                              ),
-                            }
-                          : {
-                              description: "Choose Link from the Create menu.",
-                            }),
-                      },
-                      h,
-                    )
-                  : loading
-                    ? workspaceListSkeleton(h)
-                    : h.empty,
-            ],
-          ),
-        ],
-      ),
-    ],
-  );
-};
-
-type ViewInputs = ScreenSwitcherInputs & {
-  disabled: boolean;
-  index: ItemIndex | null;
-};
-
-export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (model, { disabled, index, screenSwitcher }, h) =>
-    workspace(
-      {
-        className: "links-workspace",
-        layout: "stacked",
-        attributes: [h.OnUnmount(Message.UnmountedLinks())],
-        header: screenHeader(
-          {
-            screenSwitcher,
-            title: allLinksLabel,
-            feedback: [
-              h.p(
-                [h.Class("workspace-header-progress"), h.Role("status")],
-                [model.request?.kind === "delete" ? "Deleting link…" : ""],
-              ),
-            ],
-          },
-          h,
-        ),
-        sidebar: {
-          switcher: screenSwitcher,
-          content: navigationLinks(
-            {
-              label: "Links navigation",
-              variant: "sidebar",
-              destinations: [
-                {
-                  href: linksPage,
-                  label: allLinksLabel,
-                  icon: outlineIcon(h, linkIconPaths),
-                  current: true,
-                },
-              ],
-            },
-            h,
-          ),
-        },
-        list: savedLinksList(model, index, disabled, h),
-        hasSelection: false,
-      },
-      h,
-    ),
-);

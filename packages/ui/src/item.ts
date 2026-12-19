@@ -154,6 +154,7 @@ export const effectItem = <Message>(
     media,
     action,
     href,
+    attributes,
     linkAttributes,
     variant = "default",
   }: {
@@ -163,11 +164,13 @@ export const effectItem = <Message>(
     media?: View.Input<NoInfer<Message>>;
     action?: View.Input<NoInfer<Message>>;
     href?: string;
+    attributes?: Readonly<Record<string, string | undefined>>;
     linkAttributes?: Readonly<Record<string, string | undefined>>;
     variant?: ItemVariant;
   },
   h: EffectHtml.H<Message>,
 ) => {
+  const descriptionId = `item-description-${key}`;
   const body = [
     media &&
       h.div
@@ -184,7 +187,7 @@ export const effectItem = <Message>(
           .children(title),
         description &&
           h.div
-            .attr("data-slot", "item-description")
+            .attrs({ id: descriptionId, "data-slot": "item-description" })
             .class(itemClassNames.description)
             .children(description),
       ),
@@ -192,11 +195,17 @@ export const effectItem = <Message>(
   return h.li
     .key(key)
     .attrs({ "data-slot": "item", "data-variant": variant })
+    .attrs(attributes ?? {})
     .class(itemClassName(variant))
     .children(
       href
         ? h.a
-            .attrs({ href, "data-slot": "item-link", "aria-label": title })
+            .attrs({
+              href,
+              "data-slot": "item-link",
+              "aria-label": title,
+              "aria-describedby": description ? descriptionId : undefined,
+            })
             .attrs(linkAttributes ?? {})
             .class(stylex.props(styles.link).className ?? "")
             .children(...body)
