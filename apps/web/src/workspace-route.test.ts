@@ -67,10 +67,15 @@ it("parses canonical workspace direct links with feature selections", () => {
     section: "person",
   });
   expect(route("/app/mail").mailRoute).toEqual({ folder: "inbox", id: null });
+  expect(route("/app/settings/workspaces/")).toMatchObject({
+    page: "settings",
+    settingsSection: "workspaces",
+    workspaceSettingsRoute: { kind: "overview" },
+  });
   expect(route(`/app/settings/workspaces/${item}/`)).toMatchObject({
     page: "settings",
     settingsSection: "workspaces",
-    settingsWorkspaceId: item,
+    workspaceSettingsRoute: { kind: "detail", id: item },
   });
   expect(route("/app/settings/clients")).toMatchObject({
     page: "settings",

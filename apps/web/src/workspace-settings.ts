@@ -14,50 +14,47 @@ import { Command, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { itemsAccountHeader } from "./item-sync-contract.ts";
 import { recheckItemAccess } from "./item-replica.ts";
 import * as Name from "./settings-name.ts";
 import { view as nameView } from "./settings-name-view.ts";
 import {
   settingsSectionPath,
+  workspaceSettingsOverviewPath,
   workspaceSettingsPath,
 } from "./settings-route.ts";
 import {
-  acceptWorkspaceInvitationApi,
+  changeWorkspaceSettings,
+  loadWorkspaceDetail,
+} from "./workspace-settings-client.ts";
+import {
   AddWorkspaceMember,
-  CreateWorkspace,
   InitialWorkspaceSharingConsent,
   initialWorkspaceSharingApi,
   leaveWorkspaceApi,
   TransferWorkspace,
   transferWorkspaceApi,
-  workspaceApi,
+  Workspace,
   WorkspaceDetail,
   WorkspaceId,
   workspaceInvitationsApi,
   workspaceInvitationApi,
   workspaceInviteRecipientUnavailable,
-  WorkspaceList,
   workspaceMemberApi,
   workspaceMembersApi,
   workspaceNameLimit,
-  workspacesApi,
 } from "./workspaces-contract.ts";
 
 const Action = defineMessageUnion({
-  Create: { name: Schema.String },
   EnableSharing: { workspaceId: WorkspaceId, name: Schema.String },
   Invite: { workspaceId: WorkspaceId, email: Schema.String },
   Add: { workspaceId: WorkspaceId, email: Schema.String },
   CancelInvite: { workspaceId: WorkspaceId, invitationId: WorkspaceId },
-  Accept: { invitationId: WorkspaceId, sharesContent: Schema.Boolean },
   Remove: { workspaceId: WorkspaceId, accountId: Schema.String },
   Leave: { workspaceId: WorkspaceId },
   Transfer: { workspaceId: WorkspaceId, ...TransferWorkspace.fields },
 });
 type Action = typeof Action.Type;
 
-const ViewData = Schema.Union([WorkspaceList, WorkspaceDetail]);
 const Resource = Schema.NullOr(WorkspaceId);
 const Member = WorkspaceDetail.fields.members.value;
 const Confirmation = defineMessageUnion({
@@ -73,7 +70,7 @@ const MemberEmailError = Schema.Struct({
 export const Model = Schema.Struct({
   accountId: Schema.NullOr(Schema.String),
   workspaceId: Resource,
-  data: Schema.NullOr(ViewData),
+  data: Schema.NullOr(WorkspaceDetail),
   request: Schema.NullOr(WorkspaceId),
   value: Schema.String,
   confirmSharedContent: Schema.Boolean,
@@ -86,13 +83,6 @@ export const Model = Schema.Struct({
   membershipDialogOpen: Schema.Boolean,
 });
 type Model = typeof Model.Type;
-
-export function invitationLabel({ data }: Model) {
-  const count = data && "workspaces" in data ? data.invitations.length : 0;
-  return count
-    ? `${count} workspace invitation${count === 1 ? "" : "s"}`
-    : undefined;
-}
 
 export const initial: Model = {
   accountId: null,
@@ -111,7 +101,7 @@ export const initial: Model = {
 };
 
 export const Message = defineMessageUnion({
-  Requested: { workspaceId: Resource },
+  Requested: { workspaceId: WorkspaceId },
   Refreshed: {},
   Left: {},
   Changed: { value: Schema.String },
@@ -120,14 +110,13 @@ export const Message = defineMessageUnion({
   SubmittedAdd: {},
   GotNameMessage: { workspaceId: WorkspaceId, message: Name.Message },
   CanceledInvite: { invitationId: WorkspaceId },
-  Accepted: { invitationId: WorkspaceId },
   RequestedRemove: { accountId: Schema.String },
   RequestedLeave: {},
   RequestedTransfer: { accountId: Schema.String },
   ConfirmedMembershipAction: {},
   DismissedMembershipDialog: {},
   ClosedMembershipDialog: {},
-  Loaded: { request: WorkspaceId, data: ViewData },
+  Loaded: { request: WorkspaceId, data: WorkspaceDetail },
   Saved: { request: WorkspaceId, action: Action },
   Failed: {
     request: WorkspaceId,
@@ -144,7 +133,7 @@ export const Message = defineMessageUnion({
   Focused: {},
 });
 type Message = typeof Message.Type;
-export type OutMessage = { _tag: "SignedOut" };
+export type OutMessage = { _tag: "SignedOut" } | { _tag: "ListChanged" };
 type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 
 export const hasUnsavedChanges = (model: Model) =>
@@ -155,44 +144,27 @@ export const hasUnsavedChanges = (model: Model) =>
 const toNameMessage = (workspaceId: string) => (message: Name.Message) =>
   Message.GotNameMessage({ workspaceId, message });
 
-const responseError = Schema.Struct({
-  error: Schema.String,
-  code: Schema.optionalKey(Schema.String),
-});
-const failed = "Could not connect to Workspaces. Try again.";
-const load = Command.define("LoadWorkspaces", {
+const load = Command.define("LoadWorkspaceDetail", {
   args: {
     request: WorkspaceId,
-    workspaceId: Resource,
+    workspaceId: WorkspaceId,
     accountId: Schema.String,
   },
   messages: [Message.Loaded, Message.Failed, Message.SignedOut],
   execute: ({ request, workspaceId, accountId }) =>
-    Effect.tryPromise(async (signal) => {
-      const response = await fetch(
-        workspaceId ? workspaceApi(workspaceId) : workspacesApi,
-        {
-          headers: { [itemsAccountHeader]: accountId },
-          signal,
-        },
-      );
-      if (response.status === 401) return Message.SignedOut({ request });
-      const body: unknown = await response.json();
-      if (!response.ok)
-        return Message.Failed({
-          request,
-          loading: true,
-          accessRemoved: response.status === 403 || response.status === 404,
-          error: Schema.decodeUnknownSync(responseError)(body).error,
-        });
-      const data = workspaceId
-        ? Schema.decodeUnknownSync(WorkspaceDetail)(body)
-        : Schema.decodeUnknownSync(WorkspaceList)(body);
-      return Message.Loaded({ request, data });
-    }).pipe(
-      Effect.orElseSucceed(() =>
-        Message.Failed({ request, error: failed, loading: true }),
-      ),
+    loadWorkspaceDetail(accountId, workspaceId).pipe(
+      Effect.match({
+        onSuccess: (data) => Message.Loaded({ request, data }),
+        onFailure: ({ status, error }) =>
+          status === 401
+            ? Message.SignedOut({ request })
+            : Message.Failed({
+                request,
+                error,
+                loading: true,
+                accessRemoved: status === 403 || status === 404,
+              }),
+      }),
     ),
 });
 
@@ -205,80 +177,62 @@ const save = Command.define("SaveWorkspaceSettings", {
     Message.MemberEmailFailed,
   ],
   execute: ({ request, action, accountId }) => {
-    const failure = (error: string) =>
-      Message.Failed({ request, loading: false, error });
-    return Effect.tryPromise(async (signal) => {
-      const [url, method, body] = Action.match<
-        readonly [string, string, object?]
-      >(action, {
-        Create: ({ name }) => [workspacesApi, "POST", { name }],
-        EnableSharing: ({ workspaceId, name }) => [
-          initialWorkspaceSharingApi(workspaceId),
-          "POST",
-          { name, confirmPrivateCapture: true },
-        ],
-        Invite: ({ workspaceId, email }) => [
-          workspaceInvitationsApi(workspaceId),
-          "POST",
-          { email, confirmSharedContent: true },
-        ],
-        Add: ({ workspaceId, email }) => [
-          workspaceMembersApi(workspaceId),
-          "POST",
-          { email, confirmSharedContent: true },
-        ],
-        CancelInvite: ({ workspaceId, invitationId }) => [
-          workspaceInvitationApi(workspaceId, invitationId),
-          "DELETE",
-        ],
-        Accept: ({ invitationId, sharesContent }) => [
-          acceptWorkspaceInvitationApi(invitationId),
-          "POST",
-          sharesContent ? { confirmSharedContent: true } : {},
-        ],
-        Remove: ({ workspaceId, accountId }) => [
-          workspaceMemberApi(workspaceId, accountId),
-          "DELETE",
-        ],
-        Leave: ({ workspaceId }) => [leaveWorkspaceApi(workspaceId), "DELETE"],
-        Transfer: ({ workspaceId, accountId, email, revision }) => [
-          transferWorkspaceApi(workspaceId),
-          "POST",
-          { accountId, email, revision, confirmSharedContent: true },
-        ],
-      });
-      const response = await fetch(url, {
-        method,
-        headers: {
-          [itemsAccountHeader]: accountId,
-          "x-effect-auth-csrf": "1",
-          ...(body ? { "content-type": "application/json" } : {}),
+    const [url, method, body] = Action.match<
+      readonly [string, "POST" | "DELETE", object?]
+    >(action, {
+      EnableSharing: ({ workspaceId, name }) => [
+        initialWorkspaceSharingApi(workspaceId),
+        "POST",
+        { name, confirmPrivateCapture: true },
+      ],
+      Invite: ({ workspaceId, email }) => [
+        workspaceInvitationsApi(workspaceId),
+        "POST",
+        { email, confirmSharedContent: true },
+      ],
+      Add: ({ workspaceId, email }) => [
+        workspaceMembersApi(workspaceId),
+        "POST",
+        { email, confirmSharedContent: true },
+      ],
+      CancelInvite: ({ workspaceId, invitationId }) => [
+        workspaceInvitationApi(workspaceId, invitationId),
+        "DELETE",
+      ],
+      Remove: ({ workspaceId, accountId }) => [
+        workspaceMemberApi(workspaceId, accountId),
+        "DELETE",
+      ],
+      Leave: ({ workspaceId }) => [leaveWorkspaceApi(workspaceId), "DELETE"],
+      Transfer: ({ workspaceId, accountId, email, revision }) => [
+        transferWorkspaceApi(workspaceId),
+        "POST",
+        { accountId, email, revision, confirmSharedContent: true },
+      ],
+    });
+    return changeWorkspaceSettings(accountId, url, method, body).pipe(
+      Effect.match({
+        onSuccess: () => {
+          if (action._tag === "Transfer" || action._tag === "Leave")
+            recheckItemAccess(accountId, action.workspaceId);
+          return Message.Saved({ request, action });
         },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal,
-      });
-      if (response.ok) {
-        if (action._tag === "Transfer" || action._tag === "Leave")
-          recheckItemAccess(accountId, action.workspaceId);
-        return Message.Saved({ request, action });
-      }
-      if (response.status === 401) return Message.SignedOut({ request });
-      const { error, code } = Schema.decodeUnknownSync(responseError)(
-        await response.json(),
-      );
-      const suggestAccountInvitation =
-        action._tag === "Invite" &&
-        response.status === 404 &&
-        code === workspaceInviteRecipientUnavailable;
-      if (action._tag === "Add" || action._tag === "Invite")
-        return Message.MemberEmailFailed({
-          request,
-          email: action.email,
-          error,
-          suggestAccountInvitation,
-        });
-      return failure(error);
-    }).pipe(Effect.orElseSucceed(() => failure(failed)));
+        onFailure: ({ status, error, code }) => {
+          if (status === 401) return Message.SignedOut({ request });
+          if (action._tag === "Add" || action._tag === "Invite")
+            return Message.MemberEmailFailed({
+              request,
+              email: action.email,
+              error,
+              suggestAccountInvitation:
+                action._tag === "Invite" &&
+                status === 404 &&
+                code === workspaceInviteRecipientUnavailable,
+            });
+          return Message.Failed({ request, loading: false, error });
+        },
+      }),
+    );
   },
 });
 
@@ -302,7 +256,7 @@ const reload = (
   model: Model,
   workspaceId = model.workspaceId,
 ): Update.Return<Model, Message> => {
-  if (model.accountId === null) return { model };
+  if (model.accountId === null || workspaceId === null) return { model };
   const request = crypto.randomUUID();
   return {
     model: {
@@ -338,12 +292,10 @@ const submit = (
 };
 
 const statusFor = {
-  Create: "Workspace created.",
   EnableSharing: "Shared area created. You can now invite or add members.",
   Invite: "Invitation sent.",
   Add: "Member added.",
   CancelInvite: "Invitation canceled.",
-  Accept: "Invitation accepted.",
   Remove: "Member removed.",
   Leave: "You left the workspace.",
   Transfer: "Ownership transferred. You’re now a member.",
@@ -362,9 +314,7 @@ const editName = (
   workspaceId: string,
   message: Name.Message,
 ): Result => {
-  const { data } = model;
-  const detail =
-    data && "members" in data && data.id === workspaceId ? data : null;
+  const detail = model.data?.id === workspaceId ? model.data : null;
   if (
     (message._tag === "Edited" || message._tag === "Blurred") &&
     detail?.role !== "owner"
@@ -384,7 +334,8 @@ const editName = (
   else delete names[workspaceId];
 
   let next = { ...model, names };
-  if (snapshot && typeof snapshot.revision === "number") {
+  const renamed = snapshot && typeof snapshot.revision === "number";
+  if (renamed) {
     next = { ...next, refreshPending: model.request !== null };
     if (detail)
       next.data = {
@@ -392,50 +343,26 @@ const editName = (
         name: snapshot.name,
         revision: snapshot.revision,
       };
-    else if (
-      data &&
-      "workspaces" in data &&
-      (data.initialWorkspace?.id === workspaceId ||
-        data.workspaces.some((workspace) => workspace.id === workspaceId))
-    ) {
-      next.data = {
-        ...data,
-        initialWorkspace:
-          data.initialWorkspace?.id === workspaceId
-            ? { ...data.initialWorkspace, name: snapshot.name }
-            : data.initialWorkspace,
-        workspaces: data.workspaces.map((workspace) =>
-          workspace.id === workspaceId
-            ? { ...workspace, name: snapshot.name }
-            : workspace,
-        ),
-      };
-      if (!next.request) {
-        const refreshing = reload(next);
-        return {
-          model: refreshing.model,
-          commands: [
-            ...Command.mapMessages(commands ?? [], toNameMessage(workspaceId)),
-            ...(refreshing.commands ?? []),
-          ],
-        };
-      }
-    }
   }
   return {
     model: next,
     commands: Command.mapMessages(commands ?? [], toNameMessage(workspaceId)),
-    ...(signedOut ? { outMessage: { _tag: "SignedOut" } as const } : {}),
+    ...(signedOut
+      ? { outMessage: { _tag: "SignedOut" } as const }
+      : renamed
+        ? { outMessage: { _tag: "ListChanged" } as const }
+        : {}),
   };
 };
 
 export const update = (model: Model, message: Message): Result => {
   if ("request" in message && message.request !== model.request)
     return { model };
-  const detail = model.data && "members" in model.data ? model.data : null;
+  const detail = model.data;
   return Message.match<Result>(message, {
-    Left: () =>
-      reload({ ...initial, accountId: model.accountId, names: model.names }),
+    Left: () => ({
+      model: { ...initial, accountId: model.accountId, names: model.names },
+    }),
     Requested: ({ workspaceId }) =>
       workspaceId !== model.workspaceId
         ? reload(
@@ -473,13 +400,16 @@ export const update = (model: Model, message: Message): Result => {
         !detail.sharedArea
       ) {
         if (!model.confirmSharedContent) return { model };
-        const consent = Schema.decodeUnknownOption(InitialWorkspaceSharingConsent)(
-          { name: model.value, confirmPrivateCapture: true },
-        );
+        const consent = Schema.decodeUnknownOption(
+          InitialWorkspaceSharingConsent,
+        )({ name: model.value, confirmPrivateCapture: true });
         return Option.isSome(consent)
           ? submit(
               model,
-              Action.EnableSharing({ workspaceId: detail.id, name: consent.value.name }),
+              Action.EnableSharing({
+                workspaceId: detail.id,
+                name: consent.value.name,
+              }),
             )
           : { model: { ...model, error: "Enter a name for the shared area." } };
       }
@@ -492,13 +422,7 @@ export const update = (model: Model, message: Message): Result => {
           model,
           Action.Invite({ workspaceId: detail.id, email: model.value }),
         );
-      if (detail) return { model };
-      const value = Schema.decodeUnknownOption(CreateWorkspace)({
-        name: model.value,
-      });
-      if (Option.isNone(value))
-        return { model: { ...model, error: "Enter a workspace name." } };
-      return submit(model, Action.Create(value.value));
+      return { model };
     },
     SubmittedAdd: () => {
       if (
@@ -544,22 +468,6 @@ export const update = (model: Model, message: Message): Result => {
             model,
             Action.CancelInvite({ workspaceId: detail.id, invitationId }),
           ),
-    Accepted: ({ invitationId }) => {
-      if (model.request || !model.data || !("workspaces" in model.data))
-        return { model };
-      const invitation = model.data.invitations.find(
-        ({ id }) => id === invitationId,
-      );
-      return invitation
-        ? submit(
-            model,
-            Action.Accept({
-              invitationId,
-              sharesContent: invitation.sharesContent === true,
-            }),
-          )
-        : { model };
-    },
     RequestedRemove: ({ accountId }) => {
       if (
         model.request ||
@@ -677,15 +585,12 @@ export const update = (model: Model, message: Message): Result => {
               request: null,
               ...(model.membershipDialogOpen &&
               model.confirmation &&
-              "role" in data &&
               data.role !==
                 (model.confirmation._tag === "Leave" ? "member" : "owner")
                 ? { confirmation: null, membershipDialogOpen: false }
                 : {}),
               names:
-                "role" in data && data.role === "member"
-                  ? markAccessRemoved(model)
-                  : model.names,
+                data.role === "member" ? markAccessRemoved(model) : model.names,
             },
           },
     SignedOut: () => ({ model, outMessage: { _tag: "SignedOut" } }),
@@ -712,7 +617,6 @@ export const update = (model: Model, message: Message): Result => {
         ...model,
         request: null,
         value:
-          action._tag === "Create" ||
           action._tag === "EnableSharing" ||
           action._tag === "Invite" ||
           action._tag === "Add"
@@ -745,7 +649,7 @@ const memberEmailErrorId = "workspace-member-email-error";
 const form = (
   model: Model,
   h: HtmlBuilder<Message>,
-  purpose?: "sharing" | { canInviteAccounts: boolean },
+  purpose: "sharing" | { canInviteAccounts: boolean },
 ) => {
   const sharing = purpose === "sharing";
   const membership = sharing ? undefined : purpose;
@@ -753,12 +657,9 @@ const form = (
   const submitButton = button(
     {
       type: "submit",
-      disabled:
-        model.request !== null || (!!purpose && !model.confirmSharedContent),
+      disabled: model.request !== null || !model.confirmSharedContent,
       focusableWhenDisabled: true,
-      children: [
-        membership ? "Send invitation" : sharing ? "Create shared area" : "Create workspace",
-      ],
+      children: [sharing ? "Create shared area" : "Send invitation"],
     },
     h,
   );
@@ -773,15 +674,11 @@ const form = (
     ],
     [
       field(
-        membership ? "Sign-in email" : sharing ? "Shared area name" : "Workspace name",
+        sharing ? "Shared area name" : "Sign-in email",
         input(
           [
             h.Id(
-              membership
-                ? "workspace-invite-email"
-                : sharing
-                  ? "workspace-shared-area-name"
-                  : "workspace-name",
+              sharing ? "workspace-shared-area-name" : "workspace-invite-email",
             ),
             h.Type(membership ? "email" : "text"),
             h.Autocomplete("off"),
@@ -798,21 +695,19 @@ const form = (
         ),
         h,
       ),
-      purpose
-        ? checkbox(
-            {
-              id: "workspace-content-consent",
-              label: sharing
-                ? "I understand that members can view and edit content created in the shared area. My existing items and default captures stay private."
-                : "Allow this person to view and edit existing and future workspace content",
-              checked: model.confirmSharedContent,
-              disabled: model.request !== null,
-              onToggle: (confirmed) =>
-                Message.ConfirmedContentSharing({ confirmed }),
-            },
-            h,
-          )
-        : h.empty,
+      checkbox(
+        {
+          id: "workspace-content-consent",
+          label: sharing
+            ? "I understand that members can view and edit content created in the shared area. My existing items and default captures stay private."
+            : "Allow this person to view and edit existing and future workspace content",
+          checked: model.confirmSharedContent,
+          disabled: model.request !== null,
+          onToggle: (confirmed) =>
+            Message.ConfirmedContentSharing({ confirmed }),
+        },
+        h,
+      ),
       membership
         ? h.div(
             [h.Class("settings-workspace-actions")],
@@ -860,7 +755,7 @@ const form = (
 };
 
 const workspaceLink = (
-  { id, name }: (typeof WorkspaceList.Type.workspaces)[number],
+  { id, name }: typeof Workspace.Type,
   h: HtmlBuilder<Message>,
 ) =>
   item(
@@ -872,104 +767,6 @@ const workspaceLink = (
     },
     h,
   );
-
-const workspaceListView = (
-  data: typeof WorkspaceList.Type,
-  model: Model,
-  h: HtmlBuilder<Message>,
-) => {
-  const owned = data.workspaces.filter(({ role }) => role === "owner");
-  const joined = data.workspaces.filter(({ role }) => role === "member");
-  return [
-    h.p([], ["Create an empty workspace to start a new collaboration."]),
-    ...(data.initialWorkspace
-      ? [
-          h.section(
-            [h.Class("settings-section")],
-            [
-              h.h2([], ["Initial workspace"]),
-              itemGroup([workspaceLink(data.initialWorkspace, h)], h),
-              h.p(
-                [],
-                [
-                  "Your initial workspace is private. Open it to set up a shared area.",
-                ],
-              ),
-            ],
-          ),
-        ]
-      : []),
-    h.section(
-      [h.Class("settings-section")],
-      [
-        h.h2([], ["Owned workspaces"]),
-        owned.length
-          ? itemGroup(
-              owned.map((entry) => workspaceLink(entry, h)),
-              h,
-            )
-          : h.p([], ["You haven’t created any other workspaces."]),
-        form(model, h),
-      ],
-    ),
-    h.section(
-      [h.Class("settings-section")],
-      [
-        h.h2([], ["Joined workspaces"]),
-        joined.length
-          ? itemGroup(
-              joined.map((entry) => workspaceLink(entry, h)),
-              h,
-            )
-          : h.p([], ["You haven’t joined any other workspaces."]),
-      ],
-    ),
-    h.section(
-      [h.Class("settings-section")],
-      [
-        h.h2([], ["Pending invitations"]),
-        data.invitations.length
-          ? h.div(
-              [],
-              [
-                itemGroup(
-                  data.invitations.map(({ id, name, sharesContent }) =>
-                    item(
-                      {
-                        key: id,
-                        title: name,
-                        description: h.span(
-                          [],
-                          [
-                            sharesContent
-                              ? "Joining lets you view and edit existing and future workspace content."
-                              : "This invitation is for membership only. It does not grant access to workspace items.",
-                          ],
-                        ),
-                        variant: "outline",
-                        action: button(
-                          {
-                            size: "sm",
-                            ariaLabel: `Accept invitation to ${name}`,
-                            disabled: model.request !== null,
-                            onClick: Message.Accepted({ invitationId: id }),
-                            children: ["Accept"],
-                          },
-                          h,
-                        ),
-                      },
-                      h,
-                    ),
-                  ),
-                  h,
-                ),
-              ],
-            )
-          : h.p([], ["You have no pending workspace invitations."]),
-      ],
-    ),
-  ];
-};
 
 const membershipDialogId = "workspace-membership-confirmation";
 const leaveButtonId = "leave-workspace";
@@ -1267,7 +1064,7 @@ export const view = Submodel.defineView<
                 h.a(
                   [
                     h.Id("all-workspaces"),
-                    h.Href(settingsSectionPath("workspaces")),
+                    h.Href(workspaceSettingsOverviewPath),
                   ],
                   ["All workspaces"],
                 ),
@@ -1284,26 +1081,25 @@ export const view = Submodel.defineView<
           message: model.membershipDialogOpen ? null : model.error,
           severity: "error",
           announcement: "alert",
-          action: !model.data
-            ? button(
-                {
-                  variant: "outline",
-                  onClick: Message.Requested({
-                    workspaceId: model.workspaceId,
-                  }),
-                  children: ["Try again"],
-                },
-                h,
-              )
-            : undefined,
+          action:
+            !model.data && model.workspaceId
+              ? button(
+                  {
+                    variant: "outline",
+                    onClick: Message.Requested({
+                      workspaceId: model.workspaceId,
+                    }),
+                    children: ["Try again"],
+                  },
+                  h,
+                )
+              : undefined,
         },
         h,
       ),
       ...membershipDialog(model, h),
       ...(model.data
-        ? "workspaces" in model.data
-          ? workspaceListView(model.data, model, h)
-          : workspaceDetailView(model.data, model, canInviteAccounts, h)
+        ? workspaceDetailView(model.data, model, canInviteAccounts, h)
         : model.request
           ? [
               h.div(

@@ -217,6 +217,7 @@ import {
 import * as TagSettingsHost from "./tag-settings-host.ts";
 import { catalogFrom } from "./tag-settings.ts";
 import * as Name from "./settings-name.ts";
+import * as WorkspaceOverviewHost from "./workspace-overview-host.ts";
 import * as WorkspaceSettings from "./workspace-settings.ts";
 import * as Files from "./files.ts";
 import { fileListScope, reconcileFileFilters } from "./file-list-workspaces.ts";
@@ -332,6 +333,8 @@ const Model = Schema.Struct({
   userSettings: UserSettings.Model,
   settingsSheet: Dialog.Model,
   workspaceSettings: WorkspaceSettings.Model,
+  workspaceSettingsRevision: Schema.Natural,
+  workspaceInvitationCount: Schema.Natural,
   pausedNames: Schema.NullOr(
     Schema.Struct({
       accountId: Account.fields.id,
@@ -517,6 +520,11 @@ const Message = defineMessageUnion({
     outcome: ConnectedClients.Outcome,
   },
   GotWorkspaceSettingsMessage: { message: WorkspaceSettings.Message },
+  WorkspaceSettingsRefreshed: {},
+  WorkspaceInvitationCountChanged: {
+    generation: Schema.Int,
+    count: Schema.Natural,
+  },
   RequestFailed: { error: Schema.String },
 });
 type Message = typeof Message.Type;
@@ -577,13 +585,20 @@ const foldSettingsSheet = Update.foldChild({
 const toWorkspaceSettingsMessage = (
   message: typeof WorkspaceSettings.Message.Type,
 ) => Message.GotWorkspaceSettingsMessage({ message });
+const refreshWorkspaceOverview = (model: Model): Model => ({
+  ...model,
+  workspaceSettingsRevision: model.workspaceSettingsRevision + 1,
+});
 const foldWorkspaceSettings = Update.foldChild({
   update: WorkspaceSettings.update,
   read: (model: Model) =>
     model.account ? Option.some(model.workspaceSettings) : Option.none(),
   write: (model, workspaceSettings) => ({ ...model, workspaceSettings }),
   toParentMessage: toWorkspaceSettingsMessage,
-  foldOutMessage: () => (model) => update(model, Message.SessionDenied()),
+  foldOutMessage: (message) => (model) =>
+    message._tag === "SignedOut"
+      ? update(model, Message.SessionDenied())
+      : { model: refreshWorkspaceOverview(model) },
 });
 
 const toChatMessage = (message: typeof Chat.Message.Type) =>
@@ -2234,9 +2249,7 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                   case privateMailRelationsChanged:
                     return Message.PrivateMailRelationsRefreshed();
                   case itemSourcesChanged:
-                    return toWorkspaceSettingsMessage(
-                      WorkspaceSettings.Message.Refreshed(),
-                    );
+                    return Message.WorkspaceSettingsRefreshed();
                   case tasksChanged:
                     return Message.ItemViewsRefreshRequested({
                       source: "tasks",
@@ -2959,6 +2972,7 @@ const loadPage = (
     case "workspaces": {
       const { pathname, search, hash } = window.location;
       const redirect = legacyWorkspaceRedirect(pathname);
+      const route = model.workspaceSettingsRoute;
       return Update.combine<Model, Message>(model, [
         (next) =>
           redirect
@@ -2970,12 +2984,12 @@ const loadPage = (
               }
             : { model: next },
         (next) =>
-          foldWorkspaceSettings(
-            next,
-            WorkspaceSettings.Message.Requested({
-              workspaceId: next.settingsWorkspaceId,
-            }),
-          ),
+          route?.kind === "detail"
+            ? foldWorkspaceSettings(
+                next,
+                WorkspaceSettings.Message.Requested({ workspaceId: route.id }),
+              )
+            : { model: next },
       ]);
     }
     case "users":
@@ -3020,6 +3034,8 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     userSettings: UserSettings.initial,
     settingsSheet: Dialog.init({ id: settingsSheetId }),
     workspaceSettings: WorkspaceSettings.initial,
+    workspaceSettingsRevision: 0,
+    workspaceInvitationCount: 0,
     pausedNames: null,
     sharedMailboxes: null,
     vaultAutoLock: "navigation",
@@ -3286,7 +3302,7 @@ const update = (
             ? foldPeople(next, People.Message.LeftSelfEditor())
             : { model: next },
         (next) =>
-          next.settingsSection === "workspaces"
+          next.workspaceSettingsRoute?.kind === "detail"
             ? foldWorkspaceSettings(next, WorkspaceSettings.Message.Left())
             : { model: next },
         (next) =>
@@ -3490,7 +3506,7 @@ const update = (
             ? UserSettings.init()
             : UserSettings.initial,
         settingsSection: model.settingsSection,
-        settingsWorkspaceId: model.settingsWorkspaceId,
+        workspaceSettingsRoute: model.workspaceSettingsRoute,
         settingsUserId: model.settingsUserId,
         settingsSheet: Dialog.init({ id: settingsSheetId }),
         workspaceSettings: {
@@ -3498,6 +3514,8 @@ const update = (
           accountId: account?.id ?? null,
           names: restored?.workspaces ?? {},
         },
+        workspaceSettingsRevision: 0,
+        workspaceInvitationCount: 0,
         pausedNames: null,
         sharedMailboxes: null,
         vaultAutoLock: account ? readVaultAutoLock(account.id) : "navigation",
@@ -3550,13 +3568,6 @@ const update = (
       };
       return Update.combine(next, [
         (current) => loadPage(current),
-        (current) =>
-          account && current.settingsSection !== "workspaces"
-            ? foldWorkspaceSettings(
-                current,
-                WorkspaceSettings.Message.Refreshed(),
-              )
-            : { model: current },
         (current) =>
           account
             ? foldPeople(current, People.Message.RequestedSelf())
@@ -5097,6 +5108,18 @@ const update = (
     },
     GotWorkspaceSettingsMessage: ({ message }) =>
       foldWorkspaceSettings(model, message),
+    WorkspaceSettingsRefreshed: () => {
+      if (!model.account) return { model };
+      const next = refreshWorkspaceOverview(model);
+      return model.workspaceSettingsRoute?.kind === "detail"
+        ? foldWorkspaceSettings(next, WorkspaceSettings.Message.Refreshed())
+        : { model: next };
+    },
+    WorkspaceInvitationCountChanged: ({ generation, count }) =>
+      generation === model.notifications.generation &&
+      count !== model.workspaceInvitationCount
+        ? { model: { ...model, workspaceInvitationCount: count } }
+        : { model },
   });
 
 const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
@@ -5179,17 +5202,20 @@ const settingsView = (
     notifications: () => [pushSettings(owner, h)],
     mail: () => [mailSettings(h)],
     clients: () => [h.div([h.Id(ConnectedClients.slotId)], [])],
-    workspaces: () => [
-      h.submodel({
-        slotId: "workspace-settings",
-        view: WorkspaceSettings.view,
-        model: model.workspaceSettings,
-        viewInputs: {
-          canInviteAccounts: canAccessSettings("invitations", owner),
-        },
-        toParentMessage: toWorkspaceSettingsMessage,
-      }),
-    ],
+    workspaces: () =>
+      model.workspaceSettingsRoute?.kind === "detail"
+        ? [
+            h.submodel({
+              slotId: "workspace-settings",
+              view: WorkspaceSettings.view,
+              model: model.workspaceSettings,
+              viewInputs: {
+                canInviteAccounts: canAccessSettings("invitations", owner),
+              },
+              toParentMessage: toWorkspaceSettingsMessage,
+            }),
+          ]
+        : [h.div([h.Id(WorkspaceOverviewHost.slotId)], [])],
     tags: () => [h.div([h.Id(TagSettingsHost.slotId)], [])],
     invitations: () => [invitationSettings(h)],
     users: () => [],
@@ -5575,9 +5601,9 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
             email: model.account.email,
             name: model.people.self?.name ?? "",
             photo: model.people.self?.photo ?? null,
-            invitationLabel: WorkspaceSettings.invitationLabel(
-              model.workspaceSettings,
-            ),
+            invitationLabel: model.workspaceInvitationCount
+              ? `${model.workspaceInvitationCount} workspace invitation${model.workspaceInvitationCount === 1 ? "" : "s"}`
+              : undefined,
             workspaces: Soup.selectableSources(model.soup).map(
               ({ workspaceId, name, initial, writable }) => ({
                 id: workspaceId,
@@ -6491,6 +6517,20 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
                 Message.SessionDenied,
                 h,
               ),
+              WorkspaceOverviewHost.host(
+                {
+                  accountId: model.account.id,
+                  visible:
+                    model.page === "settings" &&
+                    model.workspaceSettingsRoute?.kind === "overview",
+                  revision: model.workspaceSettingsRevision,
+                },
+                generation,
+                (count) =>
+                  Message.WorkspaceInvitationCountChanged({ generation, count }),
+                Message.SessionDenied,
+                h,
+              ),
               alertDialog(
                 {
                   id: reloadDialogId,
@@ -6930,6 +6970,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerVaultSetup();
   TagSettingsHost.register();
   UserDirectory.register();
+  WorkspaceOverviewHost.register();
   registerInvitationSettings();
   DropdownMenu.register();
   registerPopover();

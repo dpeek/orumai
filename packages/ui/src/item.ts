@@ -155,6 +155,7 @@ export const effectItem = <Message>(
     action,
     href,
     linkAttributes,
+    variant = "default",
   }: {
     key: string;
     title: string;
@@ -163,6 +164,7 @@ export const effectItem = <Message>(
     action?: View.Input<NoInfer<Message>>;
     href?: string;
     linkAttributes?: Readonly<Record<string, string | undefined>>;
+    variant?: ItemVariant;
   },
   h: EffectHtml.H<Message>,
 ) => {
@@ -189,8 +191,8 @@ export const effectItem = <Message>(
   ];
   return h.li
     .key(key)
-    .attrs({ "data-slot": "item", "data-variant": "default" })
-    .class(itemClassName())
+    .attrs({ "data-slot": "item", "data-variant": variant })
+    .class(itemClassName(variant))
     .children(
       href
         ? h.a
