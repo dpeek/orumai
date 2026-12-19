@@ -10,7 +10,7 @@ import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 
-const Config = Schema.Struct({
+export const alertDialogConfig = Schema.Struct({
   id: Schema.String,
   triggerId: Schema.optionalKey(Schema.String),
   open: Schema.Boolean,
@@ -33,7 +33,7 @@ const Events = UiSchema.TaggedEnum({
 });
 const element = CustomElement.define({
   tag: "orumai-alert-dialog",
-  properties: { config: Config },
+  properties: { config: alertDialogConfig },
   events: {
     dismissed: Events.cases.Dismissed,
     confirmed: Events.cases.Confirmed,
@@ -200,7 +200,7 @@ export const registerAlertDialog = () => {
 };
 
 export const alertDialog = <Message>(
-  props: typeof Config.Type & {
+  props: typeof alertDialogConfig.Type & {
     onDismiss: () => Message;
     onConfirm: () => Message;
     onClosed?: () => Message;

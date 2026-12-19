@@ -48,7 +48,7 @@ const Field = Schema.Literals([
 export type Field = typeof Field.Type;
 const Fields = Schema.Record(Field, Schema.String);
 const Errors = Schema.Record(Field, Schema.NullOr(Schema.String));
-const Form = Schema.Struct({
+export const Form = Schema.Struct({
   id: ItemId,
   editing: Schema.Boolean,
   fields: Fields,

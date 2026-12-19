@@ -20,7 +20,11 @@ import {
 import { view } from "./creation-draft-view.ts";
 import { clearTagChoice } from "./tag-picker.ts";
 import * as Tasks from "./tasks.ts";
-import { createView } from "./tasks-view.ts";
+import { creationScreen, TaskEditor } from "./task-editor-view.ts";
+import { Effect } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator, Scene as EffectScene } from "effect/ui/testing";
+import { Combobox, DropdownMenu } from "@orumai/ui/effect";
 
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
@@ -100,147 +104,165 @@ it("shows a workspace selector for multiple destinations and keeps the shared no
   );
 });
 
-const taskForm = (hiddenTaskFields = { priority: false, dueOn: false }) => ({
-  update: (
-    model: { task: Tasks.Model; draft: Draft },
-    message: Tasks.Message,
-  ) => ({ model: { ...model, task: Tasks.update(model.task, message).model } }),
-  view: (
-    { task, draft }: { task: Tasks.Model; draft: Draft },
-    h: HtmlBuilder<Tasks.Message>,
-  ) =>
-    h.submodel({
-      slotId: "task-form",
-      view: createView,
-      model: task,
-      viewInputs: {
-        initialFocus: [],
-        blocked: !binding(draft),
-        scopedDraft: draft,
-        destination: () =>
-          view(
-            draft,
-            h,
-            {
-              workspace: () => Tasks.Message.Created(),
-              tag: () => Tasks.Message.Created(),
-              reload: Tasks.Message.Created(),
-            },
-            false,
-          ),
-        owner: null,
-        ownerEmail: "owner@example.test",
-        hiddenTaskFields,
-      },
-      toParentMessage: (message) => message,
+const taskModel = Tasks.update(
+  Tasks.initial,
+  Tasks.Message.OpenedCreate({}),
+).model;
+const screenFor = (
+  draft: Draft,
+  title?: string,
+  hiddenTaskFields = { priority: false, dueOn: false },
+) => {
+  const id = taskModel.creation!.draft.id;
+  const model =
+    title === undefined
+      ? taskModel
+      : Tasks.update(
+          taskModel,
+          Tasks.Message.EditedText({ id, field: "title", value: title }),
+        ).model;
+  return creationScreen(model, {
+    blocked: !binding(draft),
+    scopedDraft: draft,
+    owner: null,
+    ownerEmail: "owner@example.test",
+    hiddenTaskFields,
+  });
+};
+
+const taskTitle = HtmlLocator.role("textbox", { name: "Task title" });
+const submit = HtmlLocator.role("button", { name: "Add task" });
+
+it.effect(
+  "opens the task form with an inline property strip and no private destination copy",
+  () =>
+    Effect.gen(function* () {
+      const draft = loaded(opened("task", null, null, null), [personal]);
+      const scene = yield* HtmlScene.make(TaskEditor, {
+        screen: screenFor(draft),
+      });
+      scene.expect(taskTitle).toHaveAttributes({
+        placeholder: "New task",
+        "aria-required": "true",
+        required: false,
+      });
+      expect(EffectScene.children(scene.view, Combobox)).toHaveLength(1);
+      const menuIds = EffectScene.children(scene.view, DropdownMenu).map(
+        (child) => child.key,
+      );
+      for (const field of ["projectId", "priority", "dueOn"])
+        expect(menuIds).toContain(
+          `task-creation-${field}-${taskModel.creation!.draft.id}`,
+        );
+      scene.expect(Locator.attr("class", "creation-destination")).toBeAbsent();
+      scene.expect(submit).toHaveAttribute("disabled");
+      scene.type(taskTitle, "Ready to save").emitted({
+        _tag: "Interacted",
+        action: {
+          _tag: "Task",
+          message: Tasks.Message.EditedText({
+            id: taskModel.creation!.draft.id,
+            field: "title",
+            value: "Ready to save",
+          }),
+        },
+      });
+      const blank = yield* HtmlScene.make(TaskEditor, {
+        screen: screenFor(draft, "   "),
+      });
+      blank.expect(submit).toHaveAttribute("disabled");
+      const saved = yield* HtmlScene.make(TaskEditor, {
+        screen: screenFor(draft, "Ready to save", {
+          priority: true,
+          dueOn: true,
+        }),
+      });
+      saved.expect(submit).toHaveAttribute("disabled", false);
+      expect(EffectScene.children(saved.view, DropdownMenu)).toHaveLength(3);
+      saved
+        .click(submit)
+        .emitted({
+          _tag: "Interacted",
+          action: { _tag: "Task", message: Tasks.Message.Created() },
+        });
     }),
-});
+);
 
-const openTask = (draft: Draft) => ({
-  draft,
-  task: Tasks.update(Tasks.initial, Tasks.Message.OpenedCreate({})).model,
-});
-const taskTitle = Scene.role("textbox", { name: "Task title" });
-const submit = Scene.role("button", { name: "Add task" });
-const workspaceSelector = Scene.selector(".creation-destination select");
-const property = (field: string) =>
-  Scene.selector(`orumai-action-menu[menuId^="task-creation-${field}-"]`);
-
-it("opens the task form with an inline property strip and no private destination copy", () => {
-  const draft = loaded(opened("task", null, null, null), [personal]);
-  Scene.scene(
-    taskForm(),
-    Scene.given(openTask(draft)),
-    Scene.expect(taskTitle).toHaveAttr("placeholder", "New task"),
-    Scene.expect(taskTitle).toHaveAttr("aria-required", "true"),
-    Scene.expect(Scene.selector("textarea[required]")).toBeAbsent(),
-    Scene.expect(
-      Scene.selector(".task-property-strip orumai-combobox"),
-    ).toExist(),
-    Scene.expect(property("projectId")).toExist(),
-    Scene.expect(property("priority")).toExist(),
-    Scene.expect(property("dueOn")).toExist(),
-    Scene.expect(Scene.selector(".creation-destination")).toBeAbsent(),
-    Scene.expect(submit).toBeDisabled(),
-    Scene.type(taskTitle, "   "),
-    Scene.expect(submit).toBeDisabled(),
-    Scene.type(taskTitle, "Ready to save"),
-    Scene.expect(submit).toBeEnabled(),
-  );
-  Scene.scene(
-    taskForm({ priority: true, dueOn: true }),
-    Scene.given(openTask(draft)),
-    Scene.expect(property("priority")).toBeAbsent(),
-    Scene.expect(property("dueOn")).toBeAbsent(),
-  );
-});
-
-it("shows the task workspace selector only for a choice and warns for shared destinations", () => {
-  for (const draft of [
-    loaded(opened("task", [studio.id], null, null), [personal, studio]),
-    loaded(
-      opened("task", [personal.id], null, {
-        id: "parent",
-        workspaceId: studio.id,
-      }),
-      [personal, studio],
-    ),
-    pickProject(
-      loaded(opened("task", null, null, null), [personal, studio]),
-      "studio/project",
-    ),
-  ])
-    Scene.scene(
-      taskForm(),
-      Scene.given(openTask(draft)),
-      Scene.expect(workspaceSelector).toBeAbsent(),
-      Scene.expect(Scene.text(/Studio is shared/u)).toExist(),
-      Scene.type(taskTitle, "Shared task"),
-      Scene.expect(submit).toBeEnabled(),
-    );
-  Scene.scene(
-    taskForm(),
-    Scene.given(
-      openTask(loaded(opened("task", null, null, null), [personal, studio])),
-    ),
-    Scene.expect(workspaceSelector).toExist(),
-    Scene.type(taskTitle, "Choose where to save"),
-    Scene.expect(submit).toBeDisabled(),
-  );
-});
-
-it("retains task text and selections when access is lost and blocks submission", () => {
-  const draft = pickTaskTag(
-    pickProject(
-      loaded(opened("task", null, null, null), [personal, studio]),
-      "studio/project",
-    ),
-    "studio-tag",
-  );
-  const task = openTask(draft).task;
-  const edited = Tasks.update(
-    task,
-    Tasks.Message.EditedText({
-      id: task.creation!.draft.id,
-      field: "title",
-      value: "Keep this draft",
+it.effect(
+  "shows the task workspace selector only for a choice and warns for shared destinations",
+  () =>
+    Effect.gen(function* () {
+      const choose = yield* HtmlScene.make(TaskEditor, {
+        screen: screenFor(
+          loaded(opened("task", null, null, null), [personal, studio]),
+        ),
+      });
+      const workspace = HtmlLocator.role("combobox", { name: "Workspace" });
+      choose.expect(workspace).toExist();
+      const unbound = yield* HtmlScene.make(TaskEditor, {
+        screen: screenFor(
+          loaded(opened("task", null, null, null), [personal, studio]),
+          "Choose where to save",
+        ),
+      });
+      unbound.expect(submit).toHaveAttribute("disabled");
+      choose
+        .change(workspace, studio.id)
+        .emitted({
+          _tag: "Interacted",
+          action: { _tag: "PickedWorkspace", id: studio.id },
+        });
+      for (const draft of [
+        loaded(opened("task", [studio.id], null, null), [personal, studio]),
+        loaded(
+          opened("task", [personal.id], null, {
+            id: "parent",
+            workspaceId: studio.id,
+          }),
+          [personal, studio],
+        ),
+        pickProject(
+          loaded(opened("task", null, null, null), [personal, studio]),
+          "studio/project",
+        ),
+      ]) {
+        const scene = yield* HtmlScene.make(TaskEditor, {
+          screen: screenFor(draft, "Shared task"),
+        });
+        scene.expect(workspace).toBeAbsent();
+        scene.expect(Locator.text("Studio is shared")).toExist();
+        scene.expect(submit).toHaveAttribute("disabled", false);
+      }
     }),
-  ).model;
-  const revoked = withoutWorkspace(draft, studio.id);
-  expect(revoked.tagIds).toEqual(["studio-tag"]);
-  expect(revoked.projectId).toBe("project");
-  Scene.scene(
-    taskForm(),
-    Scene.given({ task: edited, draft: revoked }),
-    Scene.expect(taskTitle).toHaveValue("Keep this draft"),
-    Scene.expect(Scene.role("alert")).toHaveText(creationProblems.unavailable),
-    Scene.expect(
-      Scene.role("button", { name: "Review destination" }),
-    ).toExist(),
-    Scene.expect(workspaceSelector).toBeAbsent(),
-    Scene.expect(submit).toBeDisabled(),
-  );
-});
+);
+
+it.effect(
+  "retains task text and selections when access is lost and blocks submission",
+  () =>
+    Effect.gen(function* () {
+      const draft = pickTaskTag(
+        pickProject(
+          loaded(opened("task", null, null, null), [personal, studio]),
+          "studio/project",
+        ),
+        "studio-tag",
+      );
+      const revoked = withoutWorkspace(draft, studio.id);
+      expect(revoked.tagIds).toEqual(["studio-tag"]);
+      expect(revoked.projectId).toBe("project");
+      const screen = screenFor(revoked, "Keep this draft");
+      expect(screen?.task.title).toBe("Keep this draft");
+      const scene = yield* HtmlScene.make(TaskEditor, { screen });
+      scene.expect(Locator.text(creationProblems.unavailable)).toExist();
+      scene
+        .expect(HtmlLocator.role("button", { name: "Review destination" }))
+        .toExist();
+      scene
+        .expect(HtmlLocator.role("combobox", { name: "Workspace" }))
+        .toBeAbsent();
+      scene.expect(submit).toHaveAttribute("disabled");
+    }),
+);
 
 it("gives parents priority, requires compatible explicit intent and never falls through from a missing parent", () => {
   const available = [personal, studio];

@@ -214,3 +214,43 @@ export const effectDetailProperties = <Message>(
           ),
       ),
     );
+
+export const effectDetailSection = <Message>(
+  {
+    title,
+    count,
+    actions,
+    content,
+  }: {
+    title: string;
+    count?: number;
+    actions?: View.Input<NoInfer<Message>>;
+    content: View.Input<NoInfer<Message>>;
+  },
+  h: EffectHtml.H<Message>,
+) =>
+  h.section
+    .attrs({ "aria-label": title, "data-slot": "detail-section" })
+    .class(stylex.props(styles.section).className ?? "")
+    .children(
+      h.div
+        .attr("data-slot", "detail-heading")
+        .class(stylex.props(styles.header).className ?? "")
+        .children(
+          h.h2
+            .class(stylex.props(styles.label).className ?? "")
+            .children(
+              title,
+              count !== undefined &&
+                h.span
+                  .class(stylex.props(styles.count).className ?? "")
+                  .children(String(count)),
+            ),
+          actions &&
+            h.div
+              .attr("data-slot", "detail-actions")
+              .class(stylex.props(styles.actions).className ?? "")
+              .children(actions),
+        ),
+      content,
+    );

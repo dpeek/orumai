@@ -1,83 +1,39 @@
 import { workspaceProjectTasks } from "./collection-view.ts";
 import type { WorkspaceItemRef } from "./search-contract.ts";
 import {
-  sortedTags,
   taskListRows,
   type TaskList as WorkspaceTaskList,
   type TaskRow,
 } from "./task-list-workspaces.ts";
-import { taskAttachmentsApi } from "./task-attachment-contract.ts";
 import {
   alert,
-  alertDialog,
   button,
   buttonClassName,
-  collection,
   detailSection,
   squareChartGanttIconPaths,
   Dialog,
-  DropdownMenu,
-  empty,
   navigationDrawer,
   outlineIcon,
-  spinnerIcon,
-  taskIconPaths,
-  timestamp,
-  trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Option } from "effect";
 import { Submodel } from "foldkit";
-import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
-import type { HiddenTaskFields } from "./account-contract.ts";
-import { type Draft, selected as selectedWorkspace } from "./creation-draft.ts";
-import * as Attachments from "./task-attachments.ts";
-import { markdownEditor } from "./markdown-editor-contract.ts";
-import { taskDescriptionView } from "./task-description-view.ts";
-import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
-import {
-  itemDetail,
-  itemPropertyStrip,
-  type ItemDetailInputs,
-} from "./item-detail.ts";
-import type { Tag } from "./items-contract.ts";
-import { previewDetails } from "./task-run-preview.ts";
-import type { TaskRun } from "./task-run-contract.ts";
-import { runDisplay, runReason } from "./task-run-display.ts";
+import type { Html, HtmlBuilder } from "foldkit/html";
+import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import * as TaskBrowse from "./task-browse-view.ts";
 import { taskListLabels } from "./task-browse-view.ts";
-import {
-  type Task,
-  defaultTaskStatus,
-  taskDescriptionLimit,
-  taskPath,
-  taskProjectPath,
-  taskTitleLimit,
-} from "./tasks-contract.ts";
+import { taskProjectPath } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
 import * as Views from "./task-views.ts";
 import { projectDialog } from "./task-projects-view.ts";
 import { renameTaskViewDialog } from "./task-views-view.ts";
 import {
-  creationFieldsLocked,
-  creationSubmitId,
-  creationTitleId,
   currentListPath,
-  deleteConflictMessage,
-  deleteDialogId,
-  deleteTaskButtonId,
-  editedTask,
   Message,
   selectedTask,
   selectedProject,
-  recentProjectRuns,
-  taskRunActivity,
   toProjectMessage,
   selectedView,
-  toAttachmentsMessage,
-  toDraftScreenshotMessage,
   toFolderSheetMessage,
-  writingCreation,
   type Model,
 } from "./tasks.ts";
 import { projectDetail } from "./project-detail.ts";
@@ -93,76 +49,15 @@ import {
   workspaceSourceLabel,
 } from "./workspace.ts";
 
-import { type TextField, saving } from "./task-edits.ts";
-import { propertyLabels, type Property } from "./task-properties.ts";
-import { taskProperty, type ViewInputs } from "./task-properties-view.ts";
+import type { ViewInputs } from "./task-properties-view.ts";
+import {
+  deleteTaskDialog,
+  detailDocument,
+  taskDeleteAction,
+  taskEditStatus,
+  type TaskDocumentInputs,
+} from "./task-editor-view.ts";
 
-const runActivity = (run: TaskRun, now: number, h: HtmlBuilder<Message>) => {
-  const display = runDisplay(run, now);
-  if (!display) return h.empty;
-  const icon = display.spinning
-    ? spinnerIcon(h, 16)
-    : outlineIcon(h, display.iconPaths);
-  return h.span(
-    [
-      h.Class("task-row-value"),
-      ...Object.entries(display.dataAttributes).map(([name, value]) =>
-        h.DataAttribute(name.slice(5), value),
-      ),
-    ],
-    [icon, h.span([], [display.label])],
-  );
-};
-
-const latestRunDetails = (
-  run: TaskRun,
-  now: number,
-  h: HtmlBuilder<Message>,
-) => {
-  const reason = runReason(run, now);
-  const { summary, previewUrl } = previewDetails(run);
-  const resultUrl = run.reviewUrl ?? run.deploymentUrl;
-  return detailSection(
-    {
-      title: "Latest run",
-      content: [
-        h.div(
-          [h.Class("task-latest-run")],
-          [
-            h.div([h.Role("status")], [runActivity(run, now, h)]),
-            ...(summary ? [h.p([], [summary])] : []),
-            ...(reason ? [h.p([], [reason])] : []),
-            ...(previewUrl
-              ? [
-                  h.a(
-                    [
-                      h.Href(previewUrl),
-                      h.Target("_blank"),
-                      h.Rel("noreferrer"),
-                    ],
-                    ["Preview"],
-                  ),
-                ]
-              : []),
-            ...(resultUrl
-              ? [
-                  h.a(
-                    [
-                      h.Href(resultUrl),
-                      h.Target("_blank"),
-                      h.Rel("noreferrer"),
-                    ],
-                    [run.reviewUrl ? "View review branch" : "View deployment"],
-                  ),
-                ]
-              : []),
-          ],
-        ),
-      ],
-    },
-    h,
-  );
-};
 export type NativeListInputs = {
   scope: WorkspaceTaskList;
   privateMembers?: ReadonlySet<string>;
@@ -176,40 +71,6 @@ export type NativeListInputs = {
 
 const loadingViews = ({ savedViews }: Model) =>
   !!savedViews.load || (!savedViews.catalog && !savedViews.loadError);
-
-const projectActivity = (
-  model: Model,
-  h: HtmlBuilder<Message>,
-  href?: (id: string) => string,
-) => {
-  const projectId = model.projectId;
-  if (!projectId) return h.empty;
-  const rows = recentProjectRuns(model);
-  if (!rows.length) return h.empty;
-  const now = Date.now();
-  return detailSection(
-    {
-      title: "Recent task runs",
-      content: [
-        collection(
-          {
-            layout: "list",
-            rows,
-            key: ({ run }) => `run-${run.id}`,
-            row: ({ task, run }) => ({
-              title: task.title,
-              href: href?.(task.id) ?? taskProjectPath(projectId, task.id),
-              description: runActivity(run, model.runActivityTime, h),
-            }),
-            action: ({ run }) => timestamp(run.updatedAt, now, h),
-          },
-          h,
-        ),
-      ],
-    },
-    h,
-  );
-};
 
 const projectUnavailable = (h: HtmlBuilder<Message>) =>
   alert(
@@ -285,7 +146,7 @@ export const projectDetailView = Submodel.defineView<
     project,
     {
       related,
-      activity: projectActivity({ ...model, projectId: id }, h, href),
+      href,
       pane: {
         header,
         dialog: projectDialog(
@@ -404,7 +265,6 @@ const taskList = (
                   },
                   h,
                 ),
-                activity: projectActivity(model, h),
                 related: viewInputs.related,
               },
               h,
@@ -425,430 +285,6 @@ const retryTasksButton = (h: HtmlBuilder<Message>) =>
     h,
   );
 
-type TaskDocumentInputs = ViewInputs & { hiddenTaskFields: HiddenTaskFields };
-
-export const createView = Submodel.defineView(
-  (
-    model: Model,
-    {
-      initialFocus,
-      blocked,
-      scopedDraft,
-      destination,
-      ...viewInputs
-    }: TaskDocumentInputs & {
-      initialFocus: ReadonlyArray<ChildAttribute>;
-      blocked: boolean;
-      scopedDraft: Draft | null;
-      destination: () => Html;
-    },
-    h: HtmlBuilder<Message>,
-  ) => {
-    const creation = model.creation;
-    if (!creation) return h.empty;
-    const { draft, saved, upload, validatingScreenshots } = creation;
-    const locked = creationFieldsLocked(model);
-    const submitting = model.request?.operation._tag === "Create";
-    return h.form(
-      [
-        h.Class("task-create-form"),
-        h.OnSubmit(
-          saved ? Message.RetriedDraftScreenshots() : Message.Created(),
-        ),
-      ],
-      [
-        h.div(
-          [h.Class("task-editor task-create-body")],
-          [
-            ...taskDocument(
-              model,
-              draft,
-              scopedDraft
-                ? (selectedWorkspace(scopedDraft)?.tags ?? [])
-                : sortedTags(model),
-              viewInputs,
-              h,
-              {
-                initialFocus,
-                locked,
-                titleEdited: creation.titleEdited,
-                scopedDraft,
-                destination,
-              },
-            ),
-            alert(
-              {
-                message: saved
-                  ? upload
-                    ? null
-                    : (creation.screenshots.find(({ error }) => error)?.error ??
-                      "Task created. Retry the image uploads or finish without the remaining images.")
-                  : creation.error !== scopedDraft?.error
-                    ? creation.error
-                    : null,
-                severity: "error",
-                announcement: "status",
-              },
-              h,
-            ),
-          ],
-        ),
-        h.div(
-          [h.Class("task-create-footer")],
-          [
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    disabled: writingCreation(model),
-                    onClick: saved
-                      ? Message.FinishedDraftScreenshots()
-                      : Message.ClosedCreate(),
-                    children: [
-                      saved ? "Finish without remaining files" : "Cancel",
-                    ],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    type: "submit",
-                    size: "sm",
-                    attributes: [h.Id(creationSubmitId)],
-                    loading: submitting || upload !== null,
-                    disabled: saved
-                      ? upload !== null || blocked
-                      : model.request !== null ||
-                        blocked ||
-                        !draft.title.trim() ||
-                        draft.description.length > taskDescriptionLimit ||
-                        validatingScreenshots > 0,
-                    children: [
-                      saved
-                        ? upload
-                          ? "Uploading…"
-                          : "Retry image uploads"
-                        : submitting
-                          ? "Adding…"
-                          : "Add task",
-                    ],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
-      ],
-    );
-  },
-);
-
-const deleteTaskDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const { deletion } = model;
-  const pending =
-    model.request?.operation._tag === "Delete" || deletion?.completed === true;
-  const savingTask = !!deletion && saving(model.edits[deletion.id]);
-  const task = selectedTask(model);
-  const changed = !!deletion && task?.revision !== deletion.revision;
-  return alertDialog(
-    {
-      id: deleteDialogId,
-      triggerId: deleteTaskButtonId,
-      open: model.deleteDialogOpen,
-      title: "Delete task?",
-      description: `“${deletion?.title ?? ""}” and its screenshots will be permanently deleted.`,
-      confirmLabel: "Delete task",
-      pendingLabel: "Deleting…",
-      pending,
-      disabled: changed || savingTask,
-      error: deletion?.completed
-        ? null
-        : (deletion?.error ??
-          (changed
-            ? task
-              ? deleteConflictMessage
-              : "This task has been deleted."
-            : null)),
-      onConfirm: Message.ConfirmedDelete,
-      onDismiss: Message.DismissedDeleteDialog,
-      onClosed: Message.ClosedDeleteDialog,
-    },
-    h,
-  );
-};
-
-type CreationForm = {
-  initialFocus: ReadonlyArray<ChildAttribute>;
-  locked: boolean;
-  titleEdited: boolean;
-  scopedDraft: Draft | null;
-  destination: () => Html;
-};
-
-const taskDocumentTitle = (
-  model: Model,
-  task: Pick<Task, "id" | "title">,
-  h: HtmlBuilder<Message>,
-  creation?: CreationForm,
-) => {
-  const draft = creation ? undefined : model.edits[task.id]?.text.title;
-  const value = draft?.value ?? task.title;
-  const invalid =
-    (creation?.titleEdited ?? draft !== undefined) && !value.trim();
-  const errorId = creation ? "task-create-title-error" : "task-title-error";
-  const commitTitle = Message.BlurredText({ id: task.id, field: "title" });
-  const editor = h.span(
-    [h.Class("task-document-input"), h.DataAttribute("value", value)],
-    [
-      h.textarea([
-        h.Rows(1),
-        h.AriaLabel("Task title"),
-        h.Value(value),
-        h.Maxlength(taskTitleLimit),
-        h.Placeholder(creation ? "New task" : "Task title"),
-        ...(creation
-          ? [
-              h.Readonly(creation.locked),
-              h.Id(creationTitleId),
-              h.AriaRequired(true),
-              ...creation.initialFocus,
-            ]
-          : [h.OnBlur(commitTitle)]),
-        ...(invalid ? [h.AriaInvalid(true), h.AriaDescribedBy(errorId)] : []),
-        h.OnInput((value) =>
-          Message.EditedText({
-            id: task.id,
-            field: "title",
-            value: value.replace(/[\r\n]+/gu, " "),
-          }),
-        ),
-        h.OnKeyDownPreventDefault((key) =>
-          key === "Enter" ? Option.some(commitTitle) : Option.none(),
-        ),
-      ]),
-    ],
-  );
-  const titleStyle = [h.Class("task-document-title-text")];
-  return h.div(
-    [h.Class("task-document-title")],
-    [
-      creation ? h.div(titleStyle, [editor]) : h.h1(titleStyle, [editor]),
-      ...(invalid
-        ? [
-            h.p(
-              [h.Id(errorId), h.Role("status"), h.Class("task-title-error")],
-              ["Enter a task title."],
-            ),
-          ]
-        : []),
-    ],
-  );
-};
-
-const taskDocumentDescription = (
-  model: Model,
-  task: Pick<Task, "id" | "description" | "status"> &
-    Partial<Pick<Task, "revision">>,
-  h: HtmlBuilder<Message>,
-  creation?: CreationForm,
-) => {
-  if (!creation && task.status !== defaultTaskStatus) {
-    const confirmed = selectedTask(model);
-    return taskDescriptionView(
-      task,
-      confirmed && model.accountId && model.index
-        ? {
-            accountId: model.accountId,
-            ...(model.source ? { source: model.source } : {}),
-            description: confirmed.description,
-            version: model.writeVersions.tasks[task.id] ?? model.index.version,
-          }
-        : null,
-      h,
-    );
-  }
-  const draft = creation ? undefined : model.edits[task.id]?.text.description;
-  const editor = markdownEditor.withMessage(h);
-  return editor([
-    h.Key(
-      model.source
-        ? `${model.source.workspaceId}:${model.source.accessRevision}:${task.id}`
-        : task.id,
-    ),
-    editor.Value(draft?.value ?? task.description),
-    editor.ReadOnly(creation?.locked ?? false),
-    editor.ImageCollection(taskAttachmentsApi(task.id)),
-    editor.ImageSource(model.source ?? null),
-    editor.Label("Description"),
-    editor.Placeholder("Add a description…"),
-    editor.Limit(taskDescriptionLimit),
-    editor.Revision(task.revision ?? null),
-    editor.InlineImageUploads(
-      (creation && model.creation?.inlineImageUploads) ||
-        model.attachments.inlineImageUploads,
-    ),
-    editor.OnDescriptionImagePasted((image) => {
-      const picked = Attachments.Message.Picked({ taskId: task.id, ...image });
-      return creation
-        ? toDraftScreenshotMessage(picked)
-        : toAttachmentsMessage(picked);
-    }),
-    editor.OnDescriptionEdited((value) =>
-      Message.EditedText({ id: task.id, field: "description", value }),
-    ),
-    ...(creation
-      ? []
-      : [
-          editor.OnDescriptionBlurred(() =>
-            Message.BlurredText({ id: task.id, field: "description" }),
-          ),
-        ]),
-  ]);
-};
-
-const taskDocument = (
-  model: Model,
-  task: Pick<Task, "id" | TextField | Property> &
-    Partial<Pick<Task, "revision">>,
-  tags: readonly Tag[],
-  viewInputs: TaskDocumentInputs &
-    Partial<Pick<TaskDetailInputs, "dependencies">>,
-  h: HtmlBuilder<Message>,
-  creation?: CreationForm,
-) => [
-  h.div(
-    [h.Class("task-document-header")],
-    [
-      taskDocumentTitle(model, task, h, creation),
-      itemPropertyStrip(
-        [
-          ...(
-            [
-              "tagIds",
-              "status",
-              "priority",
-              "assignee",
-              "projectId",
-              "dueOn",
-            ] as const
-          )
-            .filter(
-              (field) =>
-                (field !== "priority" && field !== "dueOn") ||
-                !viewInputs.hiddenTaskFields[field],
-            )
-            .map((field) =>
-              taskProperty(
-                model,
-                task,
-                field,
-                creation ? "creation" : "detail",
-                tags,
-                viewInputs,
-                h,
-                creation?.scopedDraft,
-              ),
-            ),
-          ...(!creation && viewInputs.dependencies
-            ? [viewInputs.dependencies(task.id)]
-            : []),
-        ],
-        h,
-      ),
-      ...(creation ? [creation.destination()] : []),
-    ],
-  ),
-  taskDocumentDescription(model, task, h, creation),
-];
-
-const taskMailSources = (description: string, h: HtmlBuilder<Message>) => {
-  const origin = window.location.origin;
-  const sources = new Map<string, string>();
-  for (const [, label = "", href = ""] of description.matchAll(
-    /(?<![!\\])\[([^\[\]\r\n]{1,200})\]\(([^()\s]{1,512})\)/gu,
-  )) {
-    const url = URL.parse(href, origin);
-    if (url?.origin !== origin) continue;
-    const route = mailRouteFor(url.pathname, url.hash.slice(1));
-    if (route?.focusMessage && route.id && label.trim())
-      sources.set(mailMessageLink(route.id), label);
-  }
-  return sources.size
-    ? h.ul(
-        [h.Class("task-mail-sources"), h.AriaLabel("Mail sources")],
-        [...sources].map(([href, label]) =>
-          h.li([h.Key(href)], [h.a([h.Href(href)], [label])]),
-        ),
-      )
-    : h.empty;
-};
-
-const editFeedback = (model: Model, h: HtmlBuilder<Message>) =>
-  Object.entries(model.edits).flatMap(([id, draft]) => {
-    if (!draft.error) return [];
-    const task = model.index?.tasks.find((task) => task.id === id);
-    const conflict = draft.error === "conflict";
-    const name =
-      !model.selectedId || model.selectedId !== id
-        ? ` for “${task?.title ?? "a task"}”`
-        : "";
-    const action = h.div(
-      [h.Class("task-edit-recovery")],
-      [
-        ...(task
-          ? [
-              button(
-                {
-                  variant: "outline",
-                  size: "sm",
-                  onClick: Message.RetriedEdit({ id }),
-                  children: [conflict ? "Apply my edits" : "Retry save"],
-                },
-                h,
-              ),
-            ]
-          : []),
-        ...(conflict || !task
-          ? [
-              button(
-                {
-                  variant: "ghost",
-                  size: "sm",
-                  onClick: Message.DiscardedEdit({ id }),
-                  children: [task ? "Use saved values" : "Discard draft"],
-                },
-                h,
-              ),
-            ]
-          : []),
-      ],
-    );
-    return [
-      h.div(
-        [h.Key(id)],
-        [
-          alert(
-            {
-              message: !task
-                ? "The task is no longer available. Your draft is still in this session."
-                : conflict
-                  ? `The saved task changed${name}. Apply your edits to the latest version or use the saved values.`
-                  : `Could not save changes${name}.`,
-              severity: "error",
-              announcement: "status",
-              action,
-            },
-            h,
-          ),
-        ],
-      ),
-    ];
-  });
-
 type TaskDetailInputs = ItemDetailInputs & {
   dependencies: (id: string) => Html;
 };
@@ -856,15 +292,13 @@ type TaskDetailInputs = ItemDetailInputs & {
 const taskDetail = (
   id: string,
   model: Model,
-  tags: readonly Tag[],
   viewInputs: TaskDocumentInputs & TaskDetailInputs,
   h: HtmlBuilder<Message>,
   header?: Html,
 ) => {
-  const saved = selectedTask(model);
-  const task = saved && editedTask(model, saved);
-  const run = task && taskRunActivity(model, task);
+  const task = selectedTask(model);
   const busy = !model.index && !model.error;
+  const dependencySlot = `task-dependencies-slot-${model.source?.workspaceId ?? "initial"}-${id}`;
   return itemDetail(
     {
       id,
@@ -873,19 +307,16 @@ const taskDetail = (
       body: task
         ? {
             sections: [
-              ...taskDocument(model, task, tags, viewInputs, h),
-              ...(model.source?.initial === false && task.author
-                ? [
-                    h.p(
-                      [],
-                      [
-                        `Created by ${task.authorName ?? (task.author === "owner" ? "the workspace owner" : "a workspace member")}`,
-                      ],
-                    ),
-                  ]
-                : []),
-              taskMailSources(task.description, h),
-              ...(run ? [latestRunDetails(run, model.runActivityTime, h)] : []),
+              h.div(
+                [h.Attribute("hidden", "")],
+                [
+                  h.div(
+                    [h.Id(dependencySlot), h.Class("task-dependency-content")],
+                    [viewInputs.dependencies(task.id)],
+                  ),
+                ],
+              ),
+              detailDocument(model, task, viewInputs, dependencySlot, h),
             ],
             related: viewInputs.related,
           }
@@ -904,36 +335,6 @@ const taskDetail = (
   );
 };
 
-const taskDeleteAction = (model: Model, h: HtmlBuilder<Message>) =>
-  model.selectedId
-    ? button(
-        {
-          variant: "ghost",
-          size: "icon-sm",
-          ariaLabel: "Delete task",
-          dialogId: deleteDialogId,
-          attributes: [
-            h.Key(deleteDialogId),
-            h.Id(deleteTaskButtonId),
-            h.Title("Delete task"),
-            h.AriaExpanded(model.deleteDialogOpen),
-          ],
-          disabled: !selectedTask(model) || model.request !== null,
-          onClick: Message.RequestedDelete(),
-          children: [outlineIcon(h, trashIconPaths)],
-        },
-        h,
-      )
-    : h.empty;
-
-const taskEditStatus = (model: Model, h: HtmlBuilder<Message>) => [
-  h.div(
-    [h.Class("task-save-state"), h.Role("status")],
-    [Object.values(model.edits).some(saving) ? "Saving…" : ""],
-  ),
-  ...editFeedback(model, h),
-];
-
 // The native host owns the split/stacked header. Mount the same task editor
 // and controls into its slots, routing their events to the selected workspace.
 export const nativeTaskBody = Submodel.defineView<
@@ -941,29 +342,13 @@ export const nativeTaskBody = Submodel.defineView<
   Message,
   TaskDocumentInputs & TaskDetailInputs
 >((model, inputs, h) =>
-  model.selectedId
-    ? taskDetail(model.selectedId, model, sortedTags(model), inputs, h)
-    : h.empty,
+  model.selectedId ? taskDetail(model.selectedId, model, inputs, h) : h.empty,
 );
 export const nativeTaskAction = Submodel.defineView<Model, Message>(
   (model, h) => taskDeleteAction(model, h),
 );
 export const nativeTaskFeedback = Submodel.defineView<Model, Message>(
-  (model, h) =>
-    h.div(
-      [],
-      [
-        ...taskEditStatus(model, h),
-        alert(
-          {
-            message: model.error?.message ?? null,
-            severity: "error",
-            announcement: "status",
-          },
-          h,
-        ),
-      ],
-    ),
+  (model, h) => taskEditStatus(model, h, { showLoadError: true }),
 );
 
 export const detailView = Submodel.defineView<
@@ -975,7 +360,6 @@ export const detailView = Submodel.defineView<
     ? taskDetail(
         model.selectedId,
         model,
-        sortedTags(model),
         viewInputs,
         h,
         screenHeader(
@@ -984,19 +368,10 @@ export const detailView = Submodel.defineView<
             navigation: viewInputs.navigation?.(),
             endControls: [taskDeleteAction(model, h)],
             feedback: [
-              ...taskEditStatus(model, h),
-              alert(
-                {
-                  message: model.error?.message ?? null,
-                  severity: "error",
-                  announcement: "status",
-                  action:
-                    model.error && !model.index
-                      ? retryTasksButton(h)
-                      : undefined,
-                },
-                h,
-              ),
+              taskEditStatus(model, h, {
+                showLoadError: true,
+                retryLoad: true,
+              }),
             ],
           },
           h,
@@ -1045,7 +420,7 @@ export const view = Submodel.defineView(function tasksView(
     (!model.index && model.creation) || model.error?.announcedInCreation;
   const deleteAction = scopedAction?.() ?? taskDeleteAction(model, h);
   const editStatus = [
-    ...(showInitialStatus ? taskEditStatus(model, h) : []),
+    ...(showInitialStatus ? [taskEditStatus(model, h)] : []),
     ...viewInputs.scopedFeedback(),
   ];
   const workspaceLabel = viewInputs.workspaceLabel
@@ -1080,13 +455,12 @@ export const view = Submodel.defineView(function tasksView(
   const detail = scopedBody
     ? scopedBody()
     : selectedId
-      ? taskDetail(selectedId, model, sortedTags(model), viewInputs, h)
+      ? taskDetail(selectedId, model, viewInputs, h)
       : project && split
         ? projectDetail(
             model,
             project,
             {
-              activity: projectActivity(model, h),
               related: viewInputs.related,
             },
             h,

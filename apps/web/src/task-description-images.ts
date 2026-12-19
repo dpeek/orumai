@@ -1,6 +1,8 @@
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Effect, Queue, Schema, Stream } from "effect";
-import { Mount } from "foldkit";
+import { Mount } from "effect/ui";
+import { markdownTemplate } from "./markdown-view.ts";
+import { taskImageId, taskImageIds } from "./task-image-markdown.ts";
 import {
   readSessionChange,
   sessionChangeKey,
@@ -62,16 +64,43 @@ const requestImage = async (
   }
 };
 
-export const RenderTaskImages = Mount.defineStream("RenderTaskImages", {
-  args: {
-    accountId: Schema.String,
-    source: Schema.optionalKey(ItemSource),
-    taskId: ItemId,
-    version: TaskSnapshot.fields.version,
+export const ConfirmedDescription = Schema.Struct({
+  accountId: Schema.String,
+  source: Schema.optionalKey(ItemSource),
+  description: Schema.String,
+  version: TaskSnapshot.fields.version,
+});
+
+export const RenderTaskDescription = Mount.makeStream(
+  "RenderTaskDescription",
+  {
+    args: {
+      description: Schema.String,
+      taskId: ItemId,
+      confirmed: Schema.NullOr(ConfirmedDescription),
+    },
+    beforeCommit: true,
   },
-  messages: [Message.ImageAccessDenied],
-  execute: ({ element, accountId, taskId, version, source }) =>
-    Stream.callback<typeof Message.ImageAccessDenied.Type>((queue) =>
+  (element: HTMLDivElement, { description, taskId, confirmed }) => {
+    const template = markdownTemplate(description);
+    const confirmedImages = taskImageIds(confirmed?.description ?? "", taskId);
+    for (const image of template.content.querySelectorAll("img")) {
+      const id = taskImageId(taskId, image.getAttribute("src") ?? "");
+      if (!id || !confirmedImages.has(id)) {
+        image.replaceWith(image.alt);
+        continue;
+      }
+      image.removeAttribute("src");
+      image.dataset.taskImage = id;
+      image.loading = "lazy";
+    }
+    for (const block of template.content.querySelectorAll("pre"))
+      block.classList.add("task-description-code");
+    element.replaceChildren(template.content);
+    if (!confirmed || !element.querySelector("img[data-task-image]"))
+      return Stream.empty;
+    const { accountId, version, source } = confirmed;
+    return Stream.callback<typeof Message.ImageAccessDenied.Type>((queue) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           const session = readSessionChange();
@@ -161,5 +190,6 @@ export const RenderTaskImages = Mount.defineStream("RenderTaskImages", {
         }),
         (dispose) => Effect.sync(dispose),
       ).pipe(Effect.andThen(Effect.never)),
-    ),
-});
+    );
+  },
+);

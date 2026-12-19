@@ -1,8 +1,17 @@
 import { it } from "@effect/vitest";
 import { vi } from "vitest";
+import { Effect } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import type { HtmlBuilder } from "foldkit/html";
 import { Scene } from "foldkit/test";
 import { workspaceProjectTasks } from "./collection-view.ts";
+import {
+  ProjectDetail,
+  projectFormScreen,
+  projectScreen,
+} from "./project-detail.ts";
+import * as Projects from "./task-projects.ts";
 import { FocusDetail } from "./item-detail.ts";
 import { projectDetailView } from "./tasks-view.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
@@ -74,11 +83,8 @@ it("embeds the selected project's editable details independently of the Tasks li
       "href",
       taskProjectPath(project.id),
     ),
-    Scene.expect(Scene.text(project.description)).toExist(),
     Scene.expect(Scene.label("Related")).toContainText(project.id),
     Scene.expect(Scene.label("Related")).toContainText("file"),
-    Scene.click(Scene.role("button", { name: "Edit project" })),
-    Scene.expect(Scene.label("Project name")).toHaveValue(project.name),
   );
 });
 
@@ -100,7 +106,7 @@ it("keeps navigation available while project data loads or needs a retry", () =>
     );
 });
 
-it("keeps a shared project's tasks in its workspace and hides private project chat", () => {
+it("keeps a shared project's tasks in its workspace", () => {
   const source = {
     workspaceId: crypto.randomUUID(),
     accessRevision: "a".repeat(32),
@@ -127,8 +133,55 @@ it("keeps a shared project's tasks in its workspace and hides private project ch
         id: project.id,
       }),
     ),
-    Scene.expect(Scene.role("link", { name: "Project chat" })).toBeAbsent(),
-    Scene.click(Scene.role("button", { name: "Edit project" })),
-    Scene.expect(Scene.label("Project name")).toHaveValue(shared.name),
   );
 });
+
+it.effect(
+  "renders a shared project's details and routes edit actions to its project form",
+  () =>
+    Effect.gen(function* () {
+      const shared = {
+        ...project,
+        repositoryUrl: "https://github.com/example/release.git",
+      };
+      const model: Tasks.Model = {
+        ...Tasks.initial,
+        accountId: "owner",
+        source: {
+          workspaceId: crypto.randomUUID(),
+          accessRevision: "a".repeat(32),
+          initial: false,
+          writable: true,
+        },
+        projects: { ...Tasks.initial.projects, projects: [shared] },
+      };
+      const scene = yield* HtmlScene.make(ProjectDetail, {
+        screen: projectScreen(model, shared),
+      });
+      scene.expect(Locator.text(project.description)).toExist();
+      scene
+        .expect(HtmlLocator.role("link", { name: "Project chat" }))
+        .toBeAbsent();
+      const message = Projects.Message.OpenedEdit({ id: project.id });
+      scene
+        .click(HtmlLocator.role("button", { name: "Edit project" }))
+        .emitted({ _tag: "Project", message });
+      const opened = Tasks.update(model, Tasks.toProjectMessage(message)).model
+        .projects;
+      const form = yield* HtmlScene.make(ProjectDetail, {
+        screen: projectFormScreen(opened, false),
+      });
+      const name = HtmlLocator.role("textbox", { name: "Project name" });
+      form.expect(name).toExist();
+      form
+        .expect(HtmlLocator.role("textbox", { name: "Git repository URL" }))
+        .toBeAbsent();
+      form.type(name, "New project name").emitted({
+        _tag: "Project",
+        message: Projects.Message.ChangedField({
+          field: "name",
+          value: "New project name",
+        }),
+      });
+    }),
+);

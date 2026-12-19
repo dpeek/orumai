@@ -1,5 +1,8 @@
 export { effectAlert as alert } from "./alert.ts";
-export { Confirmation as AlertDialog } from "./alert-dialog.ts";
+export {
+  alertDialogConfig,
+  Confirmation as AlertDialog,
+} from "./alert-dialog.ts";
 export { effectAvatar as avatar } from "./avatar.ts";
 export { effectAvatarGroup as avatarGroup } from "./avatar-group.ts";
 export {
@@ -11,6 +14,7 @@ export { CalendarPicker } from "./calendar-picker.ts";
 export {
   effectDetailHeader as detailHeader,
   effectDetailProperties as detailProperties,
+  effectDetailSection as detailSection,
 } from "./detail.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
 export { ColorPicker } from "./color-picker.ts";

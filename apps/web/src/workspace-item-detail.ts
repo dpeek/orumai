@@ -21,6 +21,7 @@ import {
   itemListSection,
   itemPropertyStrip,
 } from "./item-detail.ts";
+import { readOnlyTaskDescription } from "./task-editor-view.ts";
 import { itemHref } from "./item-paths.ts";
 import {
   sameWorkspaceItem,
@@ -516,7 +517,9 @@ const itemContent = <ParentMessage>(
               ? [itemPropertyStrip([dependencies], h)]
               : []),
             detail.item.kind !== "file" && detail.description
-              ? h.p([], [detail.description])
+              ? detail.item.kind === "task"
+                ? readOnlyTaskDescription(detail.item.id, detail.description, h)
+                : h.p([], [detail.description])
               : h.empty,
             detail.item.kind === "project"
               ? h.p([], [h.a([h.Href(projectTasks)], ["View project tasks"])])

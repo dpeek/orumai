@@ -3,26 +3,19 @@ import {
   button,
   Dialog,
   editIconPaths,
-  field,
   hashIconPaths,
-  input,
   ItemActionMenu,
   outlineIcon,
   plusIcon,
   sidebarClassNames,
   squareChartGanttIconPaths,
-  textarea,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
 import { chatConversationPath } from "./chat-route.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
-import {
-  baseBranchLimit,
-  projectDescriptionLimit,
-  repositoryUrlLimit,
-} from "./task-projects-contract.ts";
+import { projectForm } from "./project-detail.ts";
 import * as Projects from "./task-projects.ts";
-import { taskProjectPath, taskTitleLimit } from "./tasks-contract.ts";
+import { taskProjectPath } from "./tasks-contract.ts";
 import { viewNavigationRow } from "./view-navigation.ts";
 
 export const createProjectButton = <Message>(
@@ -109,21 +102,6 @@ export const projectNavigation = <Message>(
   );
 };
 
-const fields = [
-  { key: "name", label: "Project name", limit: taskTitleLimit },
-  {
-    key: "description",
-    label: "Description (optional)",
-    limit: projectDescriptionLimit,
-  },
-  {
-    key: "repositoryUrl",
-    label: "Git repository URL",
-    limit: repositoryUrlLimit,
-  },
-  { key: "baseBranch", label: "Base branch", limit: baseBranchLimit },
-] as const;
-
 export const projectDialog = <Message>(
   model: Projects.Model,
   toProjectMessage: (message: Projects.Message) => Message,
@@ -132,9 +110,6 @@ export const projectDialog = <Message>(
 ) => {
   const { form } = model;
   const pending = model.save !== null;
-  const close = toProjectMessage(
-    Projects.Message.GotDialog({ message: Dialog.Message.RequestedClose() }),
-  );
   return Dialog.view(
     {
       model: model.dialog,
@@ -143,103 +118,8 @@ export const projectDialog = <Message>(
       showCloseButton: !pending,
       toParentMessage: (message) =>
         toProjectMessage(Projects.Message.GotDialog({ message })),
-      content: (initialFocus) =>
-        form
-          ? h.form(
-              [
-                h.Class("task-project-form"),
-                h.OnSubmit(toProjectMessage(Projects.Message.Submitted())),
-              ],
-              [
-                ...fields
-                  .filter(
-                    ({ key }) =>
-                      configureRepository ||
-                      key === "name" ||
-                      key === "description",
-                  )
-                  .map(({ key, label, limit }) => {
-                    const id = `task-project-${key}`;
-                    const error = form.errors[key];
-                    const attributes = [
-                      h.Id(id),
-                      h.Maxlength(limit),
-                      h.Readonly(pending),
-                      h.Value(form.fields[key]),
-                      h.AriaInvalid(error !== null),
-                      ...(error ? [h.AriaDescribedBy(`${id}-error`)] : []),
-                      h.OnInput((value) =>
-                        toProjectMessage(
-                          Projects.Message.ChangedField({ field: key, value }),
-                        ),
-                      ),
-                    ];
-                    return h.div(
-                      [h.Key(key)],
-                      [
-                        field(
-                          label,
-                          key === "description"
-                            ? textarea<Message>([...attributes, h.Rows(3)], h)
-                            : input<Message>(
-                                [
-                                  ...(key === "name" ? initialFocus : []),
-                                  h.Type("text"),
-                                  ...attributes,
-                                ],
-                                h,
-                              ),
-                          h,
-                        ),
-                        ...(error
-                          ? [
-                              h.p(
-                                [
-                                  h.Id(`${id}-error`),
-                                  h.Class("task-project-field-error"),
-                                  h.Role("alert"),
-                                ],
-                                [error],
-                              ),
-                            ]
-                          : []),
-                      ],
-                    );
-                  }),
-                alert(
-                  {
-                    message: form.error,
-                    severity: "error",
-                    announcement: "status",
-                  },
-                  h,
-                ),
-                Dialog.footer(
-                  [
-                    button(
-                      {
-                        variant: "ghost",
-                        onClick: close,
-                        disabled: pending,
-                        children: ["Cancel"],
-                      },
-                      h,
-                    ),
-                    button(
-                      {
-                        type: "submit",
-                        disabled: pending,
-                        focusableWhenDisabled: true,
-                        children: [pending ? "Saving…" : "Save"],
-                      },
-                      h,
-                    ),
-                  ],
-                  h,
-                ),
-              ],
-            )
-          : h.empty,
+      content: () =>
+        projectForm(model, configureRepository, h, toProjectMessage),
     },
     h,
   );

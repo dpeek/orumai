@@ -1,4 +1,8 @@
 orumai-task-browse,
+orumai-task-editor,
+orumai-project-detail,
+.task-dependency-slot,
+.task-dependency-content,
 .task-browse-list,
 .task-view-actions {
   display: contents;
@@ -895,7 +899,7 @@ orumai-task-browse,
   }
 }
 
-.task-property-strip > .task-dependency-field {
+.task-property-strip .task-dependency-field {
   max-inline-size: min(100%, 18rem);
   min-inline-size: 0;
 }

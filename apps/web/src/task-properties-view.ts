@@ -1,7 +1,6 @@
 import { Temporal } from "@js-temporal/polyfill";
 import {
   calendarIconPaths,
-  calendarPicker,
   circleCheckIconPaths,
   circleDashedIconPaths,
   circleDotDashedIconPaths,
@@ -10,13 +9,18 @@ import {
   DropdownMenu,
   filesIconPaths,
   flameIconPaths,
-  Popover,
   signalHighIconPaths,
   signalLowIconPaths,
   signalMediumIconPaths,
   userCheckIconPaths,
 } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
+import {
+  CalendarPicker,
+  Combobox,
+  DropdownMenu as PropertyMenu,
+  PopoverPanel,
+} from "@orumai/ui/effect";
+import type { Html } from "effect/ui/html";
 import {
   canPickTaskProperties,
   type Draft,
@@ -24,7 +28,7 @@ import {
   selected as selectedWorkspace,
 } from "./creation-draft.ts";
 import type { Tag } from "./items-contract.ts";
-import { tagCombobox } from "./tag-picker-view.ts";
+import { tagComboboxConfig } from "./tag-picker-view.ts";
 import { profileInitials } from "./people.ts";
 import { selfProfilePhotoPath, type SelfProfile } from "./people-contract.ts";
 import {
@@ -37,7 +41,7 @@ import {
   propertyLabels,
 } from "./task-properties.ts";
 import { type Task, taskPriorities, taskStatuses } from "./tasks-contract.ts";
-import { creationFieldsLocked, Message, type Model } from "./tasks.ts";
+import { Message, type Model } from "./tasks.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 
 export type ViewInputs = {
@@ -177,58 +181,97 @@ const creationProjects = (draft: Draft): readonly PropertyOption[] => {
   ];
 };
 
-export const taskProperty = (
-  model: Model,
-  task: Pick<Task, "id" | PickerTarget["field"]>,
+export type PropertyInputs = ViewInputs & {
+  task: Pick<Task, "id" | PickerTarget["field"]>;
+  tags: readonly Tag[];
+  projects: Model["projects"]["projects"];
+  picker: Model["picker"];
+  tagPickerError: string | null;
+  writing: boolean;
+  locked: boolean;
+  hasIndex: boolean;
+  draft: Draft | null;
+  surface: "creation" | "detail";
+};
+
+export const taskProperty = <Event>(
   field: PickerTarget["field"],
-  surface: PickerTarget["surface"],
-  tags: readonly Tag[],
-  inputs: ViewInputs,
-  h: HtmlBuilder<Message>,
-  creationDraft?: Draft | null,
+  {
+    task,
+    surface,
+    tags,
+    projects,
+    picker: activePicker,
+    tagPickerError,
+    writing,
+    locked,
+    hasIndex,
+    draft,
+    ...inputs
+  }: PropertyInputs,
+  h: Html.H<Event>,
+  emit: (message: Message) => Event,
 ) => {
-  const key = pickerId({ id: task.id, field, surface });
-  const id =
-    surface === "row" && model.source?.initial === false
-      ? `${key}-${model.source.workspaceId}`
-      : key;
-  if (field !== "tagIds" && field !== "dueOn") {
-    const scopedProject = field === "projectId" && creationDraft;
-    const value = scopedProject
-      ? scopedProject.projectId
-        ? `${scopedProject.projectWorkspace}/${scopedProject.projectId}`
-        : ""
-      : (task[field] ?? "");
-    const choices = scopedProject
-      ? creationProjects(scopedProject)
-      : dropdownOptions(
-          field,
-          model.projects.projects,
-          model.source?.initial === false
-            ? { ...inputs, sharedDestination: true }
-            : inputs,
-        );
-    const selected =
-      choices.find((choice) => choice.value === value) ??
-      (scopedProject && value
-        ? { value, label: "Unavailable project" }
-        : choices[0]!);
-    const label = propertyLabels[field];
-    const plural = dropdownPlurals[field];
+  const target = { id: task.id, field, surface };
+  const id = pickerId(target);
+  const picker =
+    activePicker && pickerId(activePicker) === id ? activePicker : null;
+  const label = propertyLabels[field];
+  if (field === "tagIds") {
+    const tagTarget = { ...target, field };
+    return Combobox(h, {
+      key: id,
+      props: {
+        config: {
+          ...tagComboboxConfig({
+            id,
+            open: picker?.open ?? false,
+            query: picker?.query ?? "",
+            tags,
+            tagIds: draft?.tagIds ?? task.tagIds,
+            disabled:
+              locked ||
+              (surface === "creation" &&
+                (draft
+                  ? !canPickTaskProperties(draft) || !selectedWorkspace(draft)
+                  : !hasIndex)),
+            allowCreate: !draft,
+            creatingDisabled: writing,
+            error: tagPickerError,
+            triggerClassName: "task-property-trigger task-property-tagIds",
+          }),
+          filter: "none",
+        },
+      },
+      onEmit: {
+        Opened: () =>
+          emit(
+            Message.ChangedPropertyPicker({ target: tagTarget, open: true }),
+          ),
+        Closed: () =>
+          emit(
+            Message.ChangedPropertyPicker({ target: tagTarget, open: false }),
+          ),
+        Queried: ({ query }) =>
+          emit(Message.QueriedTagPicker({ target: tagTarget, query })),
+        Picked: ({ value }) =>
+          emit(Message.PickedTagOption({ target: tagTarget, value })),
+      },
+    });
+  }
+  const menu = (
+    selected: Omit<PropertyOption, "value">,
+    content: typeof PropertyMenu.props.Type.content,
+    disabled: boolean,
+    onEmit: Parameters<typeof PropertyMenu<Event>>[1]["onEmit"],
+    open: boolean | null = null,
+  ) => {
     const triggerLabel = `${label}: ${selected.label}`;
-    return DropdownMenu.actionMenu(
-      {
-        id,
+    return PropertyMenu(h, {
+      key: id,
+      props: {
+        menuId: id,
         label,
-        searchLabel: `Search ${plural}`,
-        emptyMessage: `No matching ${plural}.`,
-        disabled:
-          (surface === "creation" && creationFieldsLocked(model)) ||
-          (scopedProject
-            ? !canPickTaskProperties(scopedProject) ||
-              projectRequired(scopedProject)
-            : field === "projectId" && model.projects.projects === null),
-        options: { modal: false, autoHighlight: true },
         triggers: [
           {
             label: triggerLabel,
@@ -236,99 +279,42 @@ export const taskProperty = (
             text: selected.label,
             textClassName: "task-property-label",
             avatar: selected.avatar,
-            iconPaths:
-              field === "projectId" ? filesIconPaths : selected.iconPaths,
+            iconPaths: selected.iconPaths,
             iconClassName: selected.iconClassName,
-            chevron: surface !== "row",
-            variant: surface === "row" ? "quiet" : "ghost",
+            chevron: true,
+            variant: "ghost",
+            disabled,
             className: `task-property-trigger task-property-${field}`,
           },
         ],
-        groups: [{ id: field, radio: true }],
-        items: choices
-          .filter(
-            ({ value }) =>
-              field !== "assignee" ||
-              (model.source?.initial !== false && !inputs.sharedDestination) ||
-              value !== "oru",
-          )
-          .map(({ value: action, ...option }) => ({
-            ...option,
-            action,
-            group: field,
-            selection: "radio",
-            checked: action === value,
-            closeOnClick: true,
-          })),
-        onPick: (value) =>
-          Message.PickedPropertyOption({
-            target: { id: task.id, field, surface },
-            value,
-          }),
+        content,
+        triggerSize: "icon-sm",
+        contextLabel: null,
+        rowLinkId: null,
+        hideRowTrigger: false,
+        open,
       },
-      h,
-    );
-  }
-  const target = { id: task.id, field, surface };
-  const picker =
-    model.picker && pickerId(model.picker) === key ? model.picker : null;
-  if (field === "tagIds")
-    return tagCombobox(
-      {
-        id,
-        open: picker?.open ?? false,
-        query: picker?.query ?? "",
-        tags,
-        tagIds: creationDraft?.tagIds ?? task.tagIds,
-        compact: surface === "row",
-        disabled:
-          surface === "creation" &&
-          (creationFieldsLocked(model) ||
-            (creationDraft
-              ? !canPickTaskProperties(creationDraft) ||
-                !selectedWorkspace(creationDraft)
-              : !model.index)),
-        allowCreate: !creationDraft,
-        creatingDisabled: model.request !== null,
-        error: model.tagPickerError,
-        triggerClassName: "task-property-trigger task-property-tagIds",
-        onOpenChange: (open) => Message.ChangedPropertyPicker({ target, open }),
-        onQuery: (query) => Message.QueriedTagPicker({ target, query }),
-        onPick: (value) => Message.PickedTagOption({ target, value }),
-      },
-      h,
-    );
-  const label = propertyLabels.dueOn;
-  const displayed = task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date";
-  const today = picker?.open
-    ? picker.today
-    : Temporal.Now.plainDateISO().toString();
-  const triggerLabel = `${label}: ${displayed}`;
-  const anchorId = DropdownMenu.buttonId(id);
-  const dates = dueChoices(today);
-  const selected = dates.find(({ date }) => date === task.dueOn)?.id;
-  return h.div(
-    [],
-    [
-      DropdownMenu.actionMenu(
+      onEmit,
+    });
+  };
+  if (field === "dueOn") {
+    const dateTarget = { ...target, field };
+    const today = picker?.open
+      ? picker.today
+      : Temporal.Now.plainDateISO().toString();
+    const dates = dueChoices(today);
+    const selected = dates.find(({ date }) => date === task.dueOn)?.id;
+    const anchorId = DropdownMenu.buttonId(id);
+    const changeOpen = (open: boolean) =>
+      emit(Message.ChangedPropertyPicker({ target: dateTarget, open }));
+    return h.div.children(
+      menu(
         {
-          id,
-          label,
-          open: picker?.open === true && !picker.calendarOpen,
+          label: task.dueOn ? taskDueDateLabel(task.dueOn) : "Set due date",
+          iconPaths: calendarIconPaths,
+        },
+        {
           options: { modal: false },
-          disabled: surface === "creation" && creationFieldsLocked(model),
-          triggers: [
-            {
-              label: triggerLabel,
-              title: triggerLabel,
-              text: displayed,
-              textClassName: "task-property-label",
-              iconPaths: calendarIconPaths,
-              chevron: surface !== "row",
-              variant: surface === "row" ? "quiet" : "ghost",
-              className: "task-property-trigger task-property-dueOn",
-            },
-          ],
           groups: [{ id: "dates", radio: true }],
           items: [
             ...dates.map(({ id, name, date }) => ({
@@ -339,51 +325,134 @@ export const taskProperty = (
               checked: id === selected,
               closeOnClick: true,
             })),
-            { action: calendarChoice, label: "Pick from calendar…" },
+            {
+              action: calendarChoice,
+              label: "Pick from calendar…",
+              closeOnClick: true,
+            },
             ...(task.dueOn
-              ? [{ action: clearChoice, label: "Clear date" }]
+              ? [
+                  {
+                    action: clearChoice,
+                    label: "Clear date",
+                    closeOnClick: true,
+                  },
+                ]
               : []),
           ],
-          onOpenChange: (event) =>
-            Message.ChangedPropertyPicker({
-              target,
-              open: event._tag === "Opened",
-            }),
-          onPick: (action) =>
-            Message.PickedDatePreset({
-              target,
-              value: dates.find(({ id }) => id === action)?.date ?? action,
-            }),
         },
-        h,
+        locked,
+        {
+          Submenu: () => undefined,
+          Opened: () => changeOpen(true),
+          Closed: () => changeOpen(false),
+          Picked: ({ action }) =>
+            emit(
+              Message.PickedDatePreset({
+                target: dateTarget,
+                value: dates.find(({ id }) => id === action)?.date ?? action,
+              }),
+            ),
+        },
+        picker?.open === true && !picker.calendarOpen,
       ),
-      picker?.calendarOpen
-        ? Popover.anchored(
-            {
-              id: `${id}-calendar-panel`,
-              anchorId,
-              labelledBy: anchorId,
-              open: picker.open,
-              focusSelector:
-                '[data-slot="calendar"] [role="grid"] button[tabindex="0"]',
-              panelClassName: "task-property-panel",
-              onClose: () =>
-                Message.ChangedPropertyPicker({ target, open: false }),
-              content: calendarPicker(
-                {
-                  id: `${id}-calendar`,
-                  selectedDate: task.dueOn,
-                  today: picker.today,
-                  visibleWeekStart: null,
-                  onPick: (date) =>
-                    Message.PickedPropertyDate({ target, date }),
-                },
-                h,
-              ),
-            },
-            h,
+      picker?.calendarOpen &&
+        PopoverPanel(h, {
+          props: {
+            panelId: `${id}-calendar-panel`,
+            anchorId,
+            labelledBy: anchorId,
+            open: picker.open,
+            topLayer: true,
+            placement: "bottom-start",
+            sideOffset: 4,
+            backdrop: false,
+            compact: false,
+            panelClassName: "task-property-panel",
+            contentId: "",
+            label: "",
+            focusSelector: "",
+            focusPanel: false,
+          },
+          onEmit: { CloseRequested: () => changeOpen(false) },
+          slots: {
+            content: CalendarPicker(h, {
+              props: {
+                pickerId: `${id}-calendar`,
+                selectedDate: task.dueOn,
+                today: picker.today,
+                selectionRevision: 0,
+                visibleWeekStart: null,
+                disabled: locked,
+                sharedView: null,
+                focusOnMount: true,
+              },
+              onEmit: {
+                Picked: ({ date }) =>
+                  emit(
+                    Message.PickedPropertyDate({ target: dateTarget, date }),
+                  ),
+                Browsed: () => undefined,
+                Focused: () => undefined,
+              },
+            }),
+          },
+        }),
+    );
+  }
+  const scopedProject = field === "projectId" && draft;
+  const value = scopedProject
+    ? scopedProject.projectId
+      ? `${scopedProject.projectWorkspace}/${scopedProject.projectId}`
+      : ""
+    : (task[field] ?? "");
+  const choices = scopedProject
+    ? creationProjects(scopedProject)
+    : dropdownOptions(field, projects, inputs);
+  const selected =
+    choices.find((choice) => choice.value === value) ??
+    (scopedProject && value
+      ? { value, label: "Unavailable project" }
+      : choices[0]!);
+  const plural = dropdownPlurals[field];
+  return menu(
+    field === "projectId"
+      ? { ...selected, iconPaths: filesIconPaths }
+      : selected,
+    {
+      searchLabel: `Search ${plural}`,
+      emptyMessage: `No matching ${plural}.`,
+      options: { modal: false, autoHighlight: true },
+      groups: [{ id: field, radio: true }],
+      items: choices
+        .filter(
+          ({ value }) =>
+            field !== "assignee" ||
+            !inputs.sharedDestination ||
+            value !== "oru",
+        )
+        .map(({ value: action, ...option }) => ({
+          ...option,
+          action,
+          group: field,
+          selection: "radio",
+          checked: action === value,
+          closeOnClick: true,
+        })),
+    },
+    locked ||
+      (scopedProject
+        ? !canPickTaskProperties(scopedProject) ||
+          projectRequired(scopedProject)
+        : field === "projectId" && projects === null),
+    (event) =>
+      event._tag === "Picked"
+        ? emit(
+            Message.PickedPropertyOption({
+              target: { ...target, field },
+              value: event.action,
+            }),
           )
-        : h.empty,
-    ],
+        : undefined,
   );
 };

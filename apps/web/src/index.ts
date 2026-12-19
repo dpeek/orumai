@@ -278,12 +278,13 @@ import {
 } from "./tasks-contract.ts";
 import { taskListWorkspaces } from "./task-list-workspaces.ts";
 import * as TaskBrowse from "./task-browse-view.ts";
+import { register as registerProjectDetail } from "./project-detail.ts";
+import * as TaskEditor from "./task-editor-view.ts";
 import {
   type NativeListInputs,
   nativeTaskBody,
   nativeTaskAction,
   nativeTaskFeedback,
-  createView as taskCreateView,
   detailView as taskDetailView,
   projectDetailView,
   view as tasksView,
@@ -5930,20 +5931,24 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                     toCalendarMessage,
                   );
                 case "task":
-                  return h.submodel({
-                    slotId: "task-creation",
-                    view: taskCreateView,
-                    model: model.tasks,
-                    viewInputs: {
-                      initialFocus,
+                  return TaskEditor.createView(
+                    model.tasks,
+                    {
                       blocked,
                       scopedDraft: draft,
-                      destination: destinationView,
+                      destinationBusy: busy,
                       sharedDestination: destination?.initial === false,
                       ...taskViewInputs(model),
                     },
-                    toParentMessage: toTasksMessage,
-                  });
+                    h,
+                    {
+                      task: toTasksMessage,
+                      workspace: (id) =>
+                        Message.PickedCreationWorkspace({ id }),
+                      reviewDestination: () =>
+                        Message.ReviewedCreationDestination(),
+                    },
+                  );
                 case "document":
                   return withDestination(
                     h.submodel({
@@ -7009,6 +7014,8 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerFileView();
   LinksView.register();
   TaskBrowse.register();
+  TaskEditor.register();
+  registerProjectDetail();
   SearchView.register();
   SearchNavigationView.register();
   ChatHost.register();
