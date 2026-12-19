@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect";
-import { Command } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
 import {
@@ -86,82 +85,87 @@ export type Message = typeof Message.Type;
 const failure = "Could not save the name. Try again.";
 const removed = "You no longer have access to change this name.";
 
-const persist = Command.define("PersistSettingsName", {
-  args: {
-    request: Schema.String,
-    target: Target,
-    name: Schema.String,
-    revision: NameVersion.fields.revision,
-    checking: Schema.Boolean,
-  },
-  messages: [Message.Finished],
-  execute: ({ request, target, name, revision, checking }) =>
-    Effect.promise(async (cancelled) => {
-      const signal = AbortSignal.any([cancelled, AbortSignal.timeout(15_000)]);
-      const finish = (outcome: typeof Outcome.Type) =>
-        Message.Finished({ request, outcome });
-      const rejected = (response: Response) =>
-        finish(
-          response.status === 401
-            ? { _tag: "SignedOut" }
-            : {
-                _tag: "Failed",
-                error: [403, 404].includes(response.status) ? removed : failure,
-              },
-        );
-      const url =
-        target._tag === "Workspace" ? workspaceApi(target.id) : selfProfilePath;
-      const headers = new Headers();
-      if (target._tag === "Workspace" && target.accountId !== undefined)
-        headers.set(itemsAccountHeader, target.accountId);
-      try {
-        if (!checking) {
-          const writeHeaders = new Headers(headers);
-          writeHeaders.set("content-type", "application/json");
-          writeHeaders.set("x-effect-auth-csrf", "1");
-          const response = await fetch(url, {
-            method: target._tag === "Workspace" ? "PATCH" : "PUT",
-            headers: writeHeaders,
-            body: JSON.stringify({ name, revision }),
-            signal,
-          });
-          if (response.ok) {
-            const snapshot =
-              target._tag === "Workspace"
-                ? Schema.decodeUnknownSync(WorkspaceName)(await response.json())
-                : Schema.decodeUnknownSync(SelfProfile)(await response.json());
-            return finish({ _tag: "Saved", snapshot });
-          }
-          if (response.status !== 409) return rejected(response);
-        }
+export const SaveArgs = Schema.Struct({
+  request: Schema.String,
+  target: Target,
+  name: Schema.String,
+  revision: NameVersion.fields.revision,
+  checking: Schema.Boolean,
+});
+type SaveArgs = typeof SaveArgs.Type;
 
+export const saveName = ({
+  request,
+  target,
+  name,
+  revision,
+  checking,
+}: SaveArgs) =>
+  Effect.promise(async (cancelled) => {
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(15_000)]);
+    const finish = (outcome: typeof Outcome.Type) =>
+      Message.Finished({ request, outcome });
+    const rejected = (response: Response) =>
+      finish(
+        response.status === 401
+          ? { _tag: "SignedOut" }
+          : {
+              _tag: "Failed",
+              error: [403, 404].includes(response.status) ? removed : failure,
+            },
+      );
+    const url =
+      target._tag === "Workspace" ? workspaceApi(target.id) : selfProfilePath;
+    const headers = new Headers();
+    if (target._tag === "Workspace" && target.accountId !== undefined)
+      headers.set(itemsAccountHeader, target.accountId);
+    try {
+      if (!checking) {
+        const writeHeaders = new Headers(headers);
+        writeHeaders.set("content-type", "application/json");
+        writeHeaders.set("x-effect-auth-csrf", "1");
         const response = await fetch(url, {
-          cache: "no-store",
-          headers,
+          method: target._tag === "Workspace" ? "PATCH" : "PUT",
+          headers: writeHeaders,
+          body: JSON.stringify({ name, revision }),
           signal,
         });
-        if (!response.ok) return rejected(response);
-        if (target._tag === "Account")
-          return finish({
-            _tag: "Checked",
-            snapshot: Schema.decodeUnknownSync(SelfProfile)(
-              await response.json(),
-            ),
-          });
-        const detail = Schema.decodeUnknownSync(WorkspaceDetail)(
-          await response.json(),
-        );
-        if (detail.role !== "owner")
-          return finish({ _tag: "Failed", error: removed });
+        if (response.ok) {
+          const snapshot =
+            target._tag === "Workspace"
+              ? Schema.decodeUnknownSync(WorkspaceName)(await response.json())
+              : Schema.decodeUnknownSync(SelfProfile)(await response.json());
+          return finish({ _tag: "Saved", snapshot });
+        }
+        if (response.status !== 409) return rejected(response);
+      }
+
+      const response = await fetch(url, {
+        cache: "no-store",
+        headers,
+        signal,
+      });
+      if (!response.ok) return rejected(response);
+      if (target._tag === "Account")
         return finish({
           _tag: "Checked",
-          snapshot: { name: detail.name, revision: detail.revision },
+          snapshot: Schema.decodeUnknownSync(SelfProfile)(
+            await response.json(),
+          ),
         });
-      } catch {
-        return finish({ _tag: "Failed", error: failure });
-      }
-    }),
-});
+      const detail = Schema.decodeUnknownSync(WorkspaceDetail)(
+        await response.json(),
+      );
+      if (detail.role !== "owner")
+        return finish({ _tag: "Failed", error: removed });
+      return finish({
+        _tag: "Checked",
+        snapshot: { name: detail.name, revision: detail.revision },
+      });
+    } catch {
+      return finish({ _tag: "Failed", error: failure });
+    }
+  });
 
 const validated = (target: Target, value: string) =>
   Schema.decodeUnknownOption(
@@ -216,7 +220,7 @@ export const hasUnsavedChanges = (draft: Draft | null, target: Target) => {
 
 type Result = {
   draft: Draft | null;
-  commands?: ReadonlyArray<Command.Command<Message>>;
+  save?: SaveArgs;
   snapshot?: Snapshot;
   signedOut?: boolean;
 };
@@ -230,15 +234,7 @@ const start = (
   const request = crypto.randomUUID();
   return {
     draft: { ...draft, flight: { request, name, checking } },
-    commands: [
-      persist({
-        request,
-        target,
-        name,
-        revision: draft.base.revision,
-        checking,
-      }),
-    ],
+    save: { request, target, name, revision: draft.base.revision, checking },
   };
 };
 

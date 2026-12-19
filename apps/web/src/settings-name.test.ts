@@ -17,7 +17,7 @@ const finish = (
 
 it("only starts saving a valid changed edit on blur", () => {
   const edited = send(null, Message.Edited({ value: " Changed " }));
-  expect(edited.commands).toBeUndefined();
+  expect(edited.save).toBeUndefined();
   expect(send(edited.draft, Message.Resumed())).toEqual({
     draft: edited.draft,
   });
@@ -36,7 +36,7 @@ it("queues the latest blurred value and preserves later typing until its own blu
   const first = send(edit(null, "First"), Message.Blurred()).draft;
   const second = send(edit(first, "Second"), Message.Blurred()).draft;
   const queued = send(edit(second, "Latest"), Message.Blurred());
-  expect(queued.commands).toBeUndefined();
+  expect(queued.save).toBeUndefined();
   expect(queued.draft?.flight).toEqual(first?.flight);
 
   const savedFirst = { name: "First", revision: 1 };
@@ -62,7 +62,7 @@ it("queues the latest blurred value and preserves later typing until its own blu
     _tag: "Saved",
     snapshot: { name: "Latest", revision: 2 },
   });
-  expect(settled.commands).toBeUndefined();
+  expect(settled.save).toBeUndefined();
   expect(settled.draft).toMatchObject({ value: "Still typing", flight: null });
   expect(send(settled.draft, Message.Blurred()).draft?.flight?.name).toBe(
     "Still typing",
@@ -72,7 +72,7 @@ it("queues the latest blurred value and preserves later typing until its own blu
 it("starts a name save after another profile write only if the edit was blurred", () => {
   const editing = edit(null, "First");
   const delayed = update(editing, Message.Blurred(), target, initial, true);
-  expect(delayed.commands).toBeUndefined();
+  expect(delayed.save).toBeUndefined();
   expect(
     send(edit(delayed.draft, "Still typing"), Message.Resumed()).draft,
   ).toMatchObject({ value: "Still typing", flight: { name: "First" } });
@@ -118,7 +118,7 @@ it("requires an explicit choice before applying an edit over a newer saved value
     flight: null,
     recovery: { _tag: "Conflict" },
   });
-  expect(send(conflict, Message.Blurred()).commands).toBeUndefined();
+  expect(send(conflict, Message.Blurred()).save).toBeUndefined();
   expect(send(conflict, Message.UseSavedValue()).draft).toBeNull();
   expect(send(conflict, Message.ApplyEdit()).draft).toMatchObject({
     base: current,

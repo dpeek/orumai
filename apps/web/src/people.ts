@@ -1113,12 +1113,18 @@ const withSelfProfile = (model: Model, profile: SelfProfile): Model => ({
   selfRequest: null,
 });
 
+const persistName = Command.define("PersistSettingsName", {
+  args: Name.SaveArgs.fields,
+  messages: [Name.Message.Finished],
+  execute: Name.saveName,
+});
+
 const editSelfName = (
   model: Model,
   message: Name.Message,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   const { selfEditor } = model;
-  const { draft, snapshot, commands, signedOut } = Name.update(
+  const { draft, snapshot, save, signedOut } = Name.update(
     selfEditor.draft,
     message,
     Name.account,
@@ -1133,7 +1139,9 @@ const editSelfName = (
       selfRequest: draft?.flight ? null : next.selfRequest,
       selfEditor: { ...selfEditor, draft },
     },
-    commands: Command.mapMessages(commands ?? [], toNameMessage),
+    commands: save
+      ? [Command.mapMessage(persistName(save), toNameMessage)]
+      : [],
     ...(signedOut ? { outMessage: OutMessage.SelfSessionExpired() } : {}),
   };
 };

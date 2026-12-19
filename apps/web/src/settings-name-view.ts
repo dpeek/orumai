@@ -1,7 +1,5 @@
-import { alert, asyncSaveInput, button, field } from "@orumai/ui";
 import * as Ui from "@orumai/ui/effect";
 import type { Html } from "effect/ui/html";
-import type { HtmlBuilder } from "foldkit/html";
 import {
   type Draft,
   Message,
@@ -51,108 +49,9 @@ const editorState = (target: Target, options: Options) => {
   } as const;
 };
 
-export const view = <Parent>(
-  target: Target,
-  options: Options,
-  h: HtmlBuilder<Parent>,
-  emit: (message: Message) => Parent,
-) => {
-  const { id } = options;
-  const {
-    value,
-    validation,
-    recovery,
-    saving,
-    validationId,
-    recoveryId,
-    describedBy,
-    autocomplete,
-    blocked,
-    conflict,
-  } = editorState(target, options);
-  const action = (label: string, message: Message, disabled = false) =>
-    button(
-      {
-        variant: "outline",
-        size: "sm",
-        disabled: saving || disabled,
-        onClick: emit(message),
-        children: [label],
-      },
-      h,
-    );
-
-  const control = asyncSaveInput(
-    {
-      saving,
-      attributes: [
-        h.Id(id),
-        h.Autocomplete(autocomplete),
-        h.Value(value),
-        h.Disabled(Boolean(options.disabled)),
-        h.Readonly(Boolean(options.readOnly)),
-        h.OnInput((value) => emit(Message.Edited({ value }))),
-        h.OnBlur(emit(Message.Blurred())),
-        ...(validation ? [h.AriaInvalid(true)] : []),
-        ...(describedBy ? [h.AriaDescribedBy(describedBy)] : []),
-      ],
-    },
-    h,
-  );
-
-  return h.div(
-    [h.Class("settings-name-editor")],
-    [
-      options.label ? field(options.label, control, h, id) : control,
-      alert(
-        {
-          message: validation,
-          messageId: validationId,
-          severity: "error",
-          announcement: "alert",
-        },
-        h,
-      ),
-      ...(conflict
-        ? [
-            alert(
-              {
-                message: conflict,
-                messageId: recoveryId,
-                severity: "warning",
-                announcement: "alert",
-              },
-              h,
-            ),
-            h.div(
-              [h.Class("settings-name-actions")],
-              [
-                action("Apply my edit", Message.ApplyEdit(), blocked),
-                action("Use saved value", Message.UseSavedValue()),
-              ],
-            ),
-          ]
-        : []),
-      alert(
-        {
-          message: recovery?._tag === "Failed" ? recovery.error : null,
-          ...(recovery?._tag === "Failed" ? { messageId: recoveryId } : {}),
-          severity: "error",
-          announcement: "alert",
-          action:
-            recovery?._tag === "Failed"
-              ? action("Retry save", Message.Retry(), blocked)
-              : undefined,
-        },
-        h,
-      ),
-    ],
-  );
-};
-
 export const effectView = <Parent>(
   target: Target,
-  options: Omit<Options, "label">,
+  options: Options,
   h: Html.H<Parent>,
   emit: (message: Message) => Parent,
 ) => {
@@ -175,23 +74,35 @@ export const effectView = <Parent>(
       props: { disabled: saving || disabled },
       onPress: emit(message),
     }).children(label);
+  const control = Ui.asyncSaveInput(
+    h,
+    h.input
+      .attrs({
+        id: options.id,
+        autocomplete,
+        readonly: options.readOnly ? "" : undefined,
+        "aria-invalid": validation ? "true" : undefined,
+        "aria-describedby": describedBy,
+      })
+      .value(value)
+      .disabled(Boolean(options.disabled))
+      .on("input", ({ value }) => emit(Message.Edited({ value })))
+      .on("blur", emit(Message.Blurred())),
+    saving,
+  );
   return h.div.class("settings-name-editor").children(
-    Ui.asyncSaveInput(
-      h,
-      h.input
-        .attrs({
-          id: options.id,
-          autocomplete,
-          readonly: options.readOnly ? "" : undefined,
-          "aria-invalid": validation ? "true" : undefined,
-          "aria-describedby": describedBy,
-        })
-        .value(value)
-        .disabled(Boolean(options.disabled))
-        .on("input", ({ value }) => emit(Message.Edited({ value })))
-        .on("blur", emit(Message.Blurred())),
-      saving,
-    ),
+    options.label
+      ? h.div
+          .class(Ui.fieldClassNames.root)
+          .attr("data-slot", "field")
+          .children(
+            h.label
+              .class(Ui.fieldClassNames.label)
+              .attrs({ for: options.id, "data-slot": "field-label" })
+              .children(options.label),
+            control,
+          )
+      : control,
     Ui.alert(
       {
         message: validation,
