@@ -11,7 +11,8 @@ import {
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
 import { ChatSelection } from "./chat-contract.ts";
 import { chatRouteFor } from "./chat-route.ts";
-import { FileRoute, fileRouteFor } from "./files-contract.ts";
+import { FileRoute } from "./files-contract.ts";
+import { fileRouteFor } from "./files-route.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
 import { ItemId, tagsPage } from "./items-contract.ts";

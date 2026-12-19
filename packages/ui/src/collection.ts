@@ -1,7 +1,15 @@
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { item, itemGroup, type ItemProps } from "./item.ts";
-import { skeleton } from "./skeleton.ts";
+import {
+  effectItem,
+  effectItemGroup,
+  item,
+  itemGroup,
+  type ItemProps,
+} from "./item.ts";
+import { effectSkeleton, skeleton } from "./skeleton.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 
 const styles = stylex.create({
@@ -418,4 +426,213 @@ export const linkedCollection = <Row, Message>(
     },
     h,
   );
+};
+
+type EffectColumn<Row, Message> = {
+  key: string;
+  label: string;
+  cell: (row: Row) => View.Input<NoInfer<Message>>;
+};
+
+export const effectLinkedCollection = <Row, Message>(
+  {
+    layout,
+    key,
+    rows,
+    groupBy,
+    link,
+    rowAttributes,
+    action,
+    description,
+    empty,
+    loading,
+    listSkeleton,
+    label,
+    primary,
+    columns,
+  }: {
+    layout: "list" | "table";
+    key: (row: Row) => string;
+    rows: readonly Row[];
+    groupBy?: Ordering<Row>["groupBy"];
+    link: (row: Row) => {
+      href: string;
+      title: string;
+      media: View.Input<NoInfer<Message>>;
+      attributes: Readonly<Record<string, string | undefined>>;
+    };
+    rowAttributes: (row: Row) => Readonly<Record<string, string | undefined>>;
+    action: (row: Row) => View.Input<NoInfer<Message>>;
+    description: (row: Row) => View.Input<NoInfer<Message>>;
+    empty: View.Input<NoInfer<Message>>;
+    loading: boolean;
+    listSkeleton: View.Input<NoInfer<Message>>;
+    label: string;
+    primary: { key: string; label: string };
+    columns: readonly EffectColumn<Row, Message>[];
+  },
+  h: EffectHtml.H<Message>,
+) => {
+  if (!rows.length && !loading) return empty;
+  const groups = collectionGroups({ rows, groupBy });
+  const heading = (label: string, count: number) => [
+    label,
+    h.span
+      .class(stylex.props(styles.groupCount).className ?? "")
+      .children(String(count)),
+  ];
+  const headingAttrs = (label: string, count: number) => ({
+    "aria-label": `${label}, ${count}`,
+  });
+  const list = (rows: readonly Row[]) =>
+    effectItemGroup(
+      rows.map((row) => {
+        const { attributes, ...destination } = link(row);
+        return effectItem(
+          {
+            ...destination,
+            key: key(row),
+            attributes: rowAttributes(row),
+            linkAttributes: attributes,
+            action: action(row),
+            description: description(row),
+          },
+          h,
+        );
+      }),
+      h,
+    );
+  if (layout === "list") {
+    if (!rows.length) return listSkeleton;
+    return groupBy
+      ? h.div
+          .attr("data-slot", "collection-groups")
+          .class(stylex.props(styles.groups).className ?? "")
+          .children(
+            ...groups.map(({ key, label, rows }) =>
+              h.section
+                .key(key)
+                .attr("aria-label", label ?? undefined)
+                .children(
+                  label &&
+                    h.h2
+                      .attrs(headingAttrs(label, rows.length))
+                      .class(stylex.props(styles.groupHeading).className ?? "")
+                      .children(...heading(label, rows.length)),
+                  list(rows),
+                ),
+            ),
+          )
+      : list(rows);
+  }
+
+  const fields: readonly EffectColumn<Row, Message>[] = [
+    {
+      ...primary,
+      cell: (row) => {
+        const { href, title, media, attributes } = link(row);
+        return h.a
+          .attrs({ href, title, "data-slot": "collection-link", ...attributes })
+          .class(stylex.props(styles.link).className ?? "")
+          .children(
+            h.span
+              .class(stylex.props(styles.media).className ?? "")
+              .attr("aria-hidden", "true")
+              .children(media),
+            h.span
+              .class(stylex.props(styles.title).className ?? "")
+              .children(title),
+          );
+      },
+    },
+    ...columns,
+    {
+      key: "actions",
+      label: "Actions",
+      cell: (row) =>
+        h.div
+          .class(stylex.props(styles.action).className ?? "")
+          .children(action(row)),
+    },
+  ];
+  const cellClass = (key: string, header: boolean) =>
+    stylex.props(
+      styles.cell,
+      header ? styles.columnHeading : styles.dataCell,
+      key === "actions" && styles.actions,
+    ).className ?? "";
+  return h.table
+    .attrs({
+      "data-slot": "collection-table",
+      "aria-hidden": rows.length ? undefined : "true",
+      "aria-label": rows.length ? label : undefined,
+    })
+    .class(stylex.props(styles.table).className ?? "")
+    .children(
+      h.thead.children(
+        h.tr.children(
+          ...fields.map(({ key, label }) =>
+            h.th
+              .key(key)
+              .attrs({
+                scope: "col",
+                "data-column": key,
+                "aria-label": key === "actions" ? label : undefined,
+              })
+              .class(cellClass(key, true))
+              .children(key === "actions" ? undefined : label),
+          ),
+        ),
+      ),
+      ...(rows.length
+        ? groups.map((group) =>
+            h.tbody.key(group.key).children(
+              group.label &&
+                h.tr.children(
+                  h.th
+                    .attrs({
+                      scope: "rowgroup",
+                      ...headingAttrs(group.label, group.rows.length),
+                    })
+                    .class(stylex.props(styles.groupHeading).className ?? "")
+                    .children(...heading(group.label, group.rows.length)),
+                ),
+              ...group.rows.map((row) =>
+                h.tr
+                  .key(key(row))
+                  .attrs(rowAttributes(row))
+                  .class(
+                    stylex.props(stylex.defaultMarker(), styles.row)
+                      .className ?? "",
+                  )
+                  .children(
+                    ...fields.map(({ key, cell }) =>
+                      h.td
+                        .key(key)
+                        .attr("data-column", key)
+                        .class(cellClass(key, false))
+                        .children(cell(row)),
+                    ),
+                  ),
+              ),
+            ),
+          )
+        : [
+            h.tbody.children(
+              ...Array.from({ length: 4 }, (_, index) =>
+                h.tr.key(String(index)).children(
+                  ...fields.map(({ key }) =>
+                    h.td
+                      .key(key)
+                      .attr("data-column", key)
+                      .class(cellClass(key, false))
+                      .children(
+                        key === "actions" ? undefined : effectSkeleton("md", h),
+                      ),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+    );
 };

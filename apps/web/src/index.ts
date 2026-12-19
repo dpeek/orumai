@@ -9,6 +9,7 @@ import { defaultMailboxId } from "./mail-settings-contract.ts";
 import {
   sameItemReference,
   workspaceItemReference,
+  type WorkspaceItemRef,
 } from "./item-reference-contract.ts";
 import {
   mailboxFromSearch,
@@ -237,6 +238,7 @@ import {
   NameDrafts,
 } from "./workspace-settings.ts";
 import * as Files from "./files.ts";
+import * as FilesBrowse from "./files-browse.ts";
 import { fileListScope, reconcileFileFilters } from "./file-list-workspaces.ts";
 import {
   FileIndex,
@@ -244,10 +246,10 @@ import {
   fileListPath,
   filePath,
 } from "./files-contract.ts";
+import { FileSelection } from "./files-route.ts";
 import {
   createView as documentCreateView,
   detailView as fileDetailView,
-  view as filesView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
 import { projectsChanged } from "./task-projects-contract.ts";
@@ -5774,9 +5776,10 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         ? browse
                         : () => {
                             const scope = fileListSources(model);
+                            const savedRoute = model.savedRoute;
                             return h.submodel({
                               slotId: "files",
-                              view: filesView,
+                              view: FilesBrowse.view,
                               model: initialReadable
                                 ? model.files
                                 : {
@@ -5795,11 +5798,15 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                   },
                               viewInputs: {
                                 scope,
-                                selection: model.fileSelection,
-                                ...(model.fileSelection && {
-                                  scopedDetail: () =>
-                                    nativeFileDetail(model, h),
-                                }),
+                                selection: model.fileSelection
+                                  ? FileSelection.Workspace(model.fileSelection)
+                                  : initialReadable && model.files.selectedId
+                                    ? FileSelection.Personal({
+                                        id: model.files.selectedId,
+                                      })
+                                    : null,
+                                scopedDetail: (selection) =>
+                                  nativeFileDetail(model, selection, h),
                                 ...(model.privateFilter.selection
                                   ? {
                                       privateMembers: new Set(
@@ -5813,8 +5820,11 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                                   relationFilter(model, h, undefined, scope),
                                 savedViews: () =>
                                   savedViewsControl(viewProps(), h),
-                                ...(model.savedRoute
-                                  ? { viewId: model.savedRoute.id }
+                                ...(savedRoute
+                                  ? {
+                                      savedViewHref: (id?: string) =>
+                                        selectedSavedViewHref(savedRoute, id),
+                                    }
                                   : {}),
                               },
                               toParentMessage: toFilesMessage,
@@ -6461,11 +6471,20 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
     : h.empty;
 };
 
-const nativeFileDetail = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.embeddedDetail?.kind === "file")
+const nativeFileDetail = (
+  model: Model,
+  { workspaceId, id }: WorkspaceItemRef,
+  h: HtmlBuilder<Message>,
+) => {
+  if (
+    model.embeddedDetail?.kind === "file" &&
+    model.embeddedDetail.source?.workspaceId === workspaceId &&
+    model.embeddedDetail.id === id
+  )
     return embeddedDetailView(model, h);
   const item = model.workspaceItem;
-  if (!item) return h.empty;
+  if (item?.item.workspaceId !== workspaceId || item.item.id !== id)
+    return h.empty;
   return WorkspaceItem.pane(
     item.detail && item.detail.item.kind !== "file"
       ? WorkspaceItem.unavailable(item)
@@ -7009,6 +7028,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerCommandMenu();
   registerComponentGallery();
   ConnectedClients.register();
+  FilesBrowse.register();
   LinksView.register();
   ChatHost.register();
   registerMailSettings();

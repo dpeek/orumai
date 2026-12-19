@@ -4,26 +4,18 @@ import {
   alertDialog,
   button,
   buttonClassName,
-  linkedCollection,
   detailHeader,
   detailProperties,
   Dialog,
   empty,
-  filesIconPaths,
   input,
-  ItemActionMenu,
-  navigationDrawer,
-  navigationLinks,
   outlineIcon,
   textarea,
-  timestamp,
   trashIconPaths,
-  visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Option, Schema, Stream } from "effect";
 import { Mount, Submodel } from "foldkit";
 import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
-import * as CollectionView from "./collection-view.ts";
 import { fileSize, renderPdf } from "./file-display.ts";
 import {
   imagePreviewLimit,
@@ -32,39 +24,25 @@ import {
 } from "./file-image-preview-cache.ts";
 import { onScopeRevoked } from "./replica-scope.ts";
 import { cacheConfirmedImagePreview } from "./file-item-caches.ts";
-import { filterMenu } from "./filter-menu.ts";
-import { fileSelectionHash } from "./collection-location.ts";
-import { fileTagGroups, type FileListScope } from "./file-list-workspaces.ts";
 import {
   documentMarkdownLimit,
   documentTitleLimit,
   fileContentApi,
-  FileCategory,
   fileImagesApi,
-  fileListPath,
   fileNameLimit,
   filePreviewRevisionHeader,
   FileIndex,
   ImagePreviewType,
-  filePath,
   FileRename,
   fileUploadLimit,
   StoredFile,
 } from "./files-contract.ts";
 import {
-  categoryRows,
-  type FileListRow,
   creationTitleId,
   documentLoadFailed,
-  fileActionMenu,
-  fileActionsId,
   fileDeleteButtonId,
   fileDeleteDialogId,
-  fileOrder,
   fileType,
-  isListVisible,
-  matchesFileCategory,
-  matchesFileSource,
   Message,
   Session,
   sessionSignal,
@@ -74,14 +52,8 @@ import {
   selectedFile,
   tagPickerId,
   writingCreation,
-  toActionMenuMessage,
-  toCategorySheetMessage,
   type Model,
 } from "./files.ts";
-import {
-  workspaceItemKey,
-  type WorkspaceItemRef,
-} from "./item-reference-contract.ts";
 import { ItemId, type Tag } from "./items-contract.ts";
 import { editorMediaUrl } from "./item-sync-contract.ts";
 import {
@@ -91,19 +63,9 @@ import {
   type ItemDetailInputs,
 } from "./item-detail.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
-import { savedViewPath } from "./saved-views-contract.ts";
 import { changed, uploading } from "./file-document-edits.ts";
 import { tagCombobox } from "./tag-picker-view.ts";
-import {
-  type ScreenSwitcherInputs,
-  screenHeader,
-  screenHeaderBack,
-  isWorkspaceSplit,
-  WatchWorkspaceWidth,
-  workspace,
-  workspaceLayoutButton,
-  workspaceListSkeleton,
-} from "./workspace.ts";
+import { screenHeader } from "./workspace.ts";
 
 const RenderPdf = Mount.define("RenderFilePdf", {
   args: { id: ItemId, session: Session },
@@ -224,55 +186,9 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
   },
 });
 
-const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
+export const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
 const downloadIcon = (h: HtmlBuilder<Message>) =>
   outlineIcon(h, downloadIconPaths);
-
-const fileIconPaths = ["M6 3h8l4 4v14H6zM14 3v5h4"];
-const fileTypes = {
-  image: {
-    label: "Image",
-    paths: ["M3 4h18v16H3z", "M3 16l5-5 4 4 3-3 6 6M15 8h.01"],
-  },
-  pdf: { label: "PDF", paths: [...fileIconPaths, "M9 17l2-5 4 5H9"] },
-  text: { label: "Text file", paths: [...fileIconPaths, "M9 12h6m-6 4h6"] },
-  document: { label: "Document", paths: fileIconPaths },
-  audio: {
-    label: "Audio",
-    paths: [
-      "M9 18V6l11-2v12M9 18a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0Zm11-2a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0Z",
-    ],
-  },
-  video: { label: "Video", paths: ["M3 4h18v16H3z", "m10 8 6 4-6 4z"] },
-  archive: { label: "Archive", paths: ["M3 4h18v5H3zM5 9v11h14V9m-9 4h4"] },
-  other: { label: "File", paths: fileIconPaths },
-};
-
-const fileCategories = {
-  all: { label: "All files", paths: filesIconPaths, empty: "No files yet" },
-  image: { ...fileTypes.image, label: "Images", empty: "No images yet" },
-  document: {
-    ...fileTypes.document,
-    label: "Documents",
-    empty: "No documents yet",
-  },
-};
-
-const fileNavigationLabel = "Files navigation";
-const fileNavigation = (category: FileCategory, h: HtmlBuilder<Message>) =>
-  navigationLinks(
-    {
-      label: fileNavigationLabel,
-      variant: "sidebar",
-      destinations: FileCategory.literals.map((id) => ({
-        href: fileListPath(id),
-        label: fileCategories[id].label,
-        icon: outlineIcon(h, fileCategories[id].paths),
-        current: category === id,
-      })),
-    },
-    h,
-  );
 
 const downloadLink = (
   file: StoredFile,
@@ -293,7 +209,7 @@ const downloadLink = (
     [downloadIcon(h)],
   );
 
-const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
+export const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
   const { deletion } = model;
   const pending =
     model.request?.operation._tag === "Delete" || deletion?.completed === true;
@@ -651,7 +567,7 @@ const fileTags = (
   );
 };
 
-const sortedTags = (model: Model) =>
+export const sortedTags = (model: Model) =>
   [...(model.index?.tags ?? [])].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -774,7 +690,7 @@ export const createView = Submodel.defineView(
   },
 );
 
-const fileDetail = (
+export const fileDetail = (
   model: Model,
   tags: readonly Tag[],
   { related }: ItemDetailInputs,
@@ -898,342 +814,7 @@ const fileDetail = (
   );
 };
 
-const fileFilters = (
-  model: Model,
-  scope: FileListScope,
-  h: HtmlBuilder<Message>,
-) => {
-  const tags = fileTagGroups(scope);
-  return filterMenu(
-    {
-      model: model.filterMenu,
-      categories: [
-        {
-          id: "tags",
-          label: "Tags",
-          radio: true,
-          items: [
-            {
-              id: "all",
-              label: "All tags",
-              checked: model.tagFilter === null,
-              message: Message.SelectedTagFilter({ value: null }),
-            },
-            ...tags.flatMap((workspace) =>
-              workspace.tags.map(({ id, name }) => ({
-                id: workspaceItemKey({ workspaceId: workspace.id, id }),
-                label: workspace.label ? `${name} · ${workspace.label}` : name,
-                checked:
-                  model.tagFilter === id &&
-                  matchesFileSource(workspace, model.tagSource),
-                message: Message.SelectedTagFilter({
-                  value: id,
-                  ...(workspace.source && { source: workspace.source }),
-                }),
-              })),
-            ),
-          ],
-        },
-      ],
-      count: model.tagFilter === null ? 0 : 1,
-      clear: Message.ClearedTagFilter(),
-      onOpenChange: (open) => Message.ChangedFilterMenu({ open }),
-    },
-    h,
-  );
-};
-
-const fileMetadata = (
-  file: FileListRow,
-  tagMap: ReadonlyMap<string, string>,
-  h: HtmlBuilder<Message>,
-) => {
-  const metadata = [
-    ...(file.workspaceName ? [h.span([], [file.workspaceName])] : []),
-    ...(file.authored || fileType(file) === "image"
-      ? []
-      : [h.span([], [fileSize(file.size)])]),
-    ...file.tagIds.flatMap((id) => {
-      const name = (file.workspaceTags ?? tagMap).get(id);
-      return name ? [h.span([h.Key(id), h.Class("task-tag")], [name])] : [];
-    }),
-  ];
-  return metadata.length
-    ? h.div([h.Class("file-row-metadata")], metadata)
-    : undefined;
-};
-
-const fileLink = (
-  file: FileListRow,
-  model: Model,
-  h: HtmlBuilder<Message>,
-  viewId?: string,
-  selection?: WorkspaceItemRef | null,
-) => {
-  const { label, paths } = fileTypes[fileType(file)];
-  return {
-    href: file.workspaceId
-      ? fileListPath(model.category) +
-        fileSelectionHash({ workspaceId: file.workspaceId, id: file.id })
-      : viewId
-        ? savedViewPath(viewId, file.id)
-        : filePath(file.id, model.category),
-    title: file.name,
-    media: h.span(
-      [
-        h.Class("file-type-icon"),
-        h.Role("img"),
-        h.AriaLabel(label),
-        h.Title(label),
-      ],
-      [outlineIcon(h, paths)],
-    ),
-    attributes: file.workspaceId
-      ? selection?.workspaceId === file.workspaceId && selection.id === file.id
-        ? [h.AriaCurrent("page")]
-        : []
-      : [
-          ...ItemActionMenu.rowLinkAttributes(fileActionsId, file.id, h),
-          ...(model.selectedId === file.id ? [h.AriaCurrent("page")] : []),
-        ],
-  };
-};
-
-const groupLabels = {
-  image: "Images",
-  pdf: "PDFs",
-  text: "Text files",
-  document: "Documents",
-  audio: "Audio",
-  video: "Videos",
-  archive: "Archives",
-  other: "Other files",
-};
-
-const fileGroup = (file: StoredFile) => {
-  const key = fileType(file);
-  return { key, label: groupLabels[key] };
-};
-
-const fileActions = (
-  file: StoredFile,
-  model: Model,
-  h: HtmlBuilder<Message>,
-) => {
-  const items = [
-    {
-      action: "open",
-      label: "Open",
-      iconPaths: filesIconPaths,
-      disabled: false,
-    },
-    ...(file.authored
-      ? []
-      : [
-          {
-            action: "download" as const,
-            label: "Download",
-            iconPaths: downloadIconPaths,
-            disabled: false,
-          },
-        ]),
-  ] as const;
-  return fileActionMenu.view(
-    {
-      model: model.actions,
-      rowKey: file.id,
-      label: `Actions for ${file.name}`,
-      items,
-      alwaysShowTrigger: model.collectionView.layout === "table",
-      toParentMessage: toActionMenuMessage,
-    },
-    h,
-  );
-};
-
-type ViewInputs = {
-  scope: FileListScope;
-  selection?: WorkspaceItemRef | null;
-  scopedDetail?: () => Html;
-  privateMembers?: ReadonlySet<string>;
-  savedViews: () => Html;
-  relationFilter: () => Html;
-  viewId?: string;
-};
-const optionalColumns = (grouped: boolean) => [
-  ...(grouped ? [] : [{ key: "type", label: "Type" }]),
-  { key: "updated", label: "Updated" },
-];
-const fileList = (
-  model: Model,
-  tags: readonly Tag[],
-  { viewId, scope, privateMembers, selection }: ViewInputs,
-  h: HtmlBuilder<Message>,
-) => {
-  const { workspaces, loading, unavailable } = scope;
-  const files = categoryRows(model, workspaces, privateMembers);
-  const showUnavailable =
-    unavailable.length > 0 &&
-    !(
-      workspaces.length === 1 &&
-      workspaces[0]?.initial &&
-      !model.index &&
-      model.error
-    );
-  const tagMap = new Map(tags.map((tag) => [tag.id, tag.name]));
-  const tagHidesCategory =
-    model.tagFilter !== null &&
-    files.length === 0 &&
-    workspaces.some(({ index }) =>
-      index?.files.some((file) => matchesFileCategory(file, model.category)),
-    );
-  const category = fileCategories[model.category];
-  const emptyTitle =
-    loading || unavailable.length || files.length
-      ? null
-      : model.relatedTo || privateMembers
-        ? "No matching related files"
-        : tagHidesCategory
-          ? "No files match this tag"
-          : category.empty;
-  const { layout, grouped, sort } = model.collectionView;
-  const rowAttributes = (file: FileListRow) =>
-    file.workspaceId ? [] : ItemActionMenu.rowAttributes(h);
-  const props = {
-    rows: files,
-    key: (file: FileListRow) =>
-      file.workspaceId
-        ? workspaceItemKey({ workspaceId: file.workspaceId, id: file.id })
-        : file.id,
-    compare: fileOrder[sort === "workspace" ? "default" : sort],
-    groupBy: grouped ? fileGroup : undefined,
-    action: (file: FileListRow) =>
-      file.workspaceId ? h.empty : fileActions(file, model, h),
-    empty: emptyTitle
-      ? empty(
-          {
-            title: emptyTitle,
-            icon: outlineIcon(h, category.paths),
-            ...(model.category === "all" &&
-            !tagHidesCategory &&
-            !model.relatedTo
-              ? {
-                  description: `Files can be up to ${fileUploadLimit / 1024 ** 2} MiB each.`,
-                }
-              : {}),
-            action:
-              model.relatedTo || tagHidesCategory
-                ? button(
-                    {
-                      variant: "outline",
-                      size: "sm",
-                      onClick: model.relatedTo
-                        ? Message.SelectedRelation({ id: null })
-                        : Message.ClearedTagFilter(),
-                      children: [
-                        model.relatedTo
-                          ? "Clear relationship filter"
-                          : "Clear filter",
-                      ],
-                    },
-                    h,
-                  )
-                : undefined,
-          },
-          h,
-        )
-      : h.empty,
-  };
-  const now = Date.now();
-  const results = linkedCollection(
-    {
-      ...props,
-      layout,
-      link: (file) => fileLink(file, model, h, viewId, selection),
-      rowAttributes,
-      list: {
-        description: (file) => fileMetadata(file, tagMap, h),
-        loading:
-          layout === "list" && loading && !files.length
-            ? workspaceListSkeleton(h)
-            : undefined,
-      },
-      table: {
-        label: category.label,
-        primary: { key: "name", label: "Name" },
-        loading,
-        columns: [
-          ...(workspaces.length > 1
-            ? [
-                {
-                  key: "workspace",
-                  label: "Workspace",
-                  cell: (file: FileListRow) =>
-                    h.span([], [file.workspaceName ?? ""]),
-                },
-              ]
-            : []),
-          ...optionalColumns(grouped)
-            .filter(
-              ({ key }) => !model.collectionView.hiddenColumns.includes(key),
-            )
-            .map(({ key, label }) => ({
-              key,
-              label,
-              cell: (file: StoredFile) =>
-                key === "type"
-                  ? h.span([], [fileTypes[fileType(file)].label])
-                  : timestamp(file.updatedAt, now, h),
-            })),
-        ],
-      },
-    },
-    h,
-  );
-  return h.section(
-    [
-      h.Class("workspace-list file-list"),
-      h.AriaLabel("File list"),
-      h.Inert(
-        !isListVisible(model) ||
-          (!!selection && !isWorkspaceSplit(model.layout)),
-      ),
-      h.Tabindex(-1),
-      h.OnUnmount(Message.Unmounted()),
-    ],
-    [
-      visuallyHiddenStatus(emptyTitle, h),
-      loading && files.length
-        ? h.p(
-            [h.Role("status"), h.Class("workspace-header-progress")],
-            ["Loading files…"],
-          )
-        : h.empty,
-      showUnavailable
-        ? alert(
-            {
-              message: `File sync unavailable for ${unavailable.join(", ")}.`,
-              severity: "error",
-              announcement: "status",
-              action: button(
-                {
-                  variant: "outline",
-                  size: "sm",
-                  onClick: Message.Retried(),
-                  children: ["Retry"],
-                },
-                h,
-              ),
-            },
-            h,
-          )
-        : h.empty,
-      h.div([h.Class("workspace-results")], [results]),
-    ],
-  );
-};
-
-const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
+export const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
   const file = selectedFile(model);
   const id = model.selectedId;
   const draft = id ? model.documents[id] : undefined;
@@ -1280,7 +861,7 @@ const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
     : [markdownToggle];
 };
 
-const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
+export const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
   alert(
     {
       message: model.error,
@@ -1324,140 +905,3 @@ export const detailView = Submodel.defineView<
     deleteFileDialog(model, h),
   ),
 );
-
-export const view = Submodel.defineView(function filesView(
-  model: Model,
-  inputs: ScreenSwitcherInputs & ItemDetailInputs & ViewInputs,
-  h: HtmlBuilder<Message>,
-) {
-  const { screenSwitcher } = inputs;
-  const tags = sortedTags(model);
-  const split = isWorkspaceSplit(model.layout);
-  const listVisible = isListVisible(model) && (split || !inputs.selection);
-  const { category, categorySheet } = model;
-  const drawerTriggerId = `${categorySheet.id}-button`;
-  const { label } = fileCategories[category];
-  const operation = model.request?.operation._tag;
-  const loadStatus = inputs.scope.loading ? "Loading files…" : null;
-  const detailActions = fileDetailActions(model, h);
-  return workspace(
-    {
-      className: "tasks-workspace files-workspace",
-      attributes: [h.Key("files-workspace"), h.OnMount(WatchWorkspaceWidth())],
-      layout: split ? "split" : "stacked",
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title: listVisible ? label : undefined,
-          navigation: [
-            ...(!listVisible
-              ? [
-                  screenHeaderBack(
-                    {
-                      href: inputs.viewId
-                        ? savedViewPath(inputs.viewId)
-                        : fileListPath(category),
-                      label: inputs.viewId
-                        ? "Back to saved view"
-                        : `Back to ${category === "all" ? "all files" : label}`,
-                    },
-                    h,
-                  ),
-                ]
-              : []),
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: fileNavigationLabel,
-                    attributes: [
-                      h.Id(drawerTriggerId),
-                      h.AriaExpanded(categorySheet.isOpen),
-                    ],
-                    dialogId: categorySheet.id,
-                    onClick: toCategorySheetMessage(
-                      Dialog.Message.RequestedOpen(),
-                    ),
-                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                  },
-                  h,
-                ),
-              ],
-            ),
-          ],
-          viewControls: listVisible
-            ? [
-                ...((category !== "all" && !inputs.viewId) ||
-                inputs.scope.workspaces.some(({ initial }) => initial)
-                  ? [
-                      fileFilters(model, inputs.scope, h),
-                      inputs.relationFilter(),
-                    ]
-                  : []),
-                CollectionView.control(
-                  {
-                    id: "file-collection-view",
-                    model: model.collectionView,
-                    toParent: (message) =>
-                      Message.GotCollectionView({ message }),
-                    sorts: [
-                      { value: "default", label: "Date added" },
-                      { value: "updated", label: "Updated" },
-                      { value: "title", label: "Name" },
-                    ],
-                    groupLabel: "Group by file type",
-                    columns: optionalColumns(model.collectionView.grouped),
-                  },
-                  h,
-                ),
-                inputs.savedViews(),
-              ]
-            : undefined,
-          endControls: [
-            workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
-            ...(split ? [] : detailActions),
-          ],
-          feedback: [
-            visuallyHiddenStatus(loadStatus, h),
-            h.p(
-              [h.Role("status"), h.Class("workspace-header-progress")],
-              operation === "Upload" ? ["Uploading file…"] : [],
-            ),
-            fileLoadError(model, h),
-          ],
-        },
-        h,
-      ),
-      detailHeader:
-        split && !inputs.selection
-          ? screenHeader({ pane: "detail", endControls: detailActions }, h)
-          : h.empty,
-      sidebar: {
-        switcher: screenSwitcher,
-        content: fileNavigation(category, h),
-      },
-      hasSelection: model.selectedId !== null || !!inputs.selection,
-      sheet: navigationDrawer(
-        {
-          model: categorySheet,
-          triggerId: drawerTriggerId,
-          title: fileNavigationLabel,
-          content: fileNavigation(category, h),
-          toParentMessage: toCategorySheetMessage,
-        },
-        h,
-      ),
-      dialog: inputs.selection ? h.empty : deleteFileDialog(model, h),
-      list: fileList(model, tags, inputs, h),
-      ...(inputs.scopedDetail
-        ? { detail: inputs.scopedDetail() }
-        : model.selectedId
-          ? { detail: fileDetail(model, tags, inputs, h) }
-          : {}),
-    },
-    h,
-  );
-});

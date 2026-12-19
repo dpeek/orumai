@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
 
@@ -29,6 +30,23 @@ const relativeTimestamp = (date: Date, now: number) => {
   if (magnitude < 86400) return relative.format(count(3600), "hour");
   if (magnitude <= 604800) return relative.format(count(86400), "day");
   return absolute.format(date);
+};
+
+export const effectTimestamp = <Message>(
+  value: number,
+  now: number,
+  h: EffectHtml.H<Message>,
+) => {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return undefined;
+  return h.time
+    .attrs({
+      "data-slot": "timestamp",
+      datetime: date.toISOString(),
+      title: exact.format(date),
+    })
+    .class(stylex.props(styles.time).className ?? "")
+    .children(relativeTimestamp(date, now));
 };
 
 export const timestamp = <Message>(

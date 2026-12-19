@@ -13,6 +13,7 @@ export {
 } from "./detail.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
 export { ColorPicker } from "./color-picker.ts";
+export { effectLinkedCollection as linkedCollection } from "./collection.ts";
 export { Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
 export { dialogFormClassName } from "./modal-dialog.ts";
@@ -31,6 +32,7 @@ export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
 export { effectItem as item, effectItemGroup as itemGroup } from "./item.ts";
 export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
+export { effectSidebarLinks as sidebarLinks } from "./navigation.ts";
 export { effectNativeSelect as nativeSelect } from "./native-select.ts";
 export { NavigationDrawer } from "./navigation-drawer.ts";
 export {
@@ -50,3 +52,4 @@ export { effectToolbar as toolbar } from "./toolbar.ts";
 export { effectVisuallyHiddenStatus as visuallyHiddenStatus } from "./status.ts";
 export { message } from "./message.ts";
 export { orumaiMark } from "./orumai-logo.ts";
+export { effectTimestamp as timestamp } from "./timestamp.ts";

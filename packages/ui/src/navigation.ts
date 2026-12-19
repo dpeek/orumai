@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import type { View } from "effect/ui";
 import { Effect, Layer, Schema } from "effect";
 import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Collapsible, CollapsibleEvents } from "effect/ui/kit";
@@ -197,6 +198,49 @@ export const sidebarClassNames = {
   groupHeader: stylex.props(styles.groupHeader).className ?? "",
   groupLabel: stylex.props(styles.groupLabel).className ?? "",
 };
+
+export const effectSidebarLinks = <Message>(
+  label: string,
+  destinations: readonly {
+    href: string;
+    label: string;
+    icon: View.Input<NoInfer<Message>>;
+    current: boolean;
+  }[],
+  h: EffectHtml.H<Message>,
+) =>
+  h.nav.attr("aria-label", label).children(
+    h.ul
+      .class(sidebarClassNames.list)
+      .attr("role", "list")
+      .children(
+        ...destinations.map(({ href, label, icon, current }) =>
+          h.li.key(href).children(
+            h.a
+              .attrs({
+                href,
+                "data-slot": "navigation-link",
+                "aria-current": current ? "true" : undefined,
+              })
+              .class(sidebarItemClassName(current))
+              .children(
+                h.span
+                  .class(sidebarClassNames.label)
+                  .children(
+                    h.span
+                      .class(sidebarClassNames.icon)
+                      .attr("aria-hidden", "true")
+                      .children(icon),
+                    h.span
+                      .class(sidebarClassNames.text)
+                      .attr("title", label)
+                      .children(label),
+                  ),
+              ),
+          ),
+        ),
+      ),
+  );
 
 export const sidebarLabel = <Message>(
   props: { label: string; icon?: Html; subtitle?: string },

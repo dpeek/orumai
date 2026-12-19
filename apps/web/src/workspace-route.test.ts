@@ -9,7 +9,12 @@ import {
   searchSelectionHash,
   taskSelectionHash,
 } from "./collection-location.ts";
-import { workspaceViewPath } from "./saved-views-contract.ts";
+import {
+  FileSelection,
+  fileCategoryHref,
+  fileSelectionHref,
+} from "./files-route.ts";
+import { savedViewPath, workspaceViewPath } from "./saved-views-contract.ts";
 import { mailMessageLink } from "./inbox-contract.ts";
 import { legacyWorkspaceRedirect, userSettingsPath } from "./settings-route.ts";
 import {
@@ -326,6 +331,27 @@ it("keeps a shared file on its category route and preserves direct file and All 
   expect(route(`/app/workspace-items/${item}/${otherItem}`).scopedItem).toEqual(
     selection,
   );
+});
+
+it("hands native file rows to the right detail with the same ID in two workspaces", () => {
+  const personal = FileSelection.Personal({ id: otherItem });
+  const shared = FileSelection.Workspace(selection);
+  const category = "document";
+  const list = route(fileCategoryHref(category));
+  const personalRoute = route(fileSelectionHref(category, personal));
+  expect(personalRoute.fileRoute).toEqual({ category, id: otherItem });
+  expect(personalRoute.fileSelection).toBeNull();
+
+  const sharedRoute = route(fileSelectionHref(category, shared));
+  expect(sharedRoute.fileRoute).toEqual(list.fileRoute);
+  expect(sharedRoute.fileSelection).toEqual(selection);
+  expect(sameFileList(list, sharedRoute)).toBe(true);
+
+  const saved = route(
+    fileSelectionHref(category, personal, (id) => savedViewPath(item, id)),
+  );
+  expect(saved.savedRoute).toEqual({ id: item, fileId: otherItem });
+  expect(routeFor(`${fileCategoryHref(category)}/not-a-file`)).toBeNull();
 });
 
 it("keeps scoped task selections on their native list and distinguishes identical IDs across workspaces", () => {

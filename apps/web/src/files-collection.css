@@ -1,3 +1,14 @@
+.file-browse-host {
+  display: contents;
+}
+
+.file-browse-results {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
 .file-list .workspace-results {
   container: file-results / inline-size;
 }

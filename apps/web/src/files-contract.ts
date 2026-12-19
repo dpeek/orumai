@@ -10,7 +10,7 @@ export const filesChanged = "files.changed";
 export const FileCategory = Schema.Literals(["all", "image", "document"]);
 export type FileCategory = typeof FileCategory.Type;
 export const fileListPath = (category: FileCategory) =>
-  category === "all" ? filesPath : `${filesPath}/${category}s`;
+  category === "all" ? filesPath : (`${filesPath}/${category}s` as const);
 export const filePath = (id: string, category: FileCategory = "all") =>
   `${fileListPath(category)}/${id}`;
 export const fileApi = (id: string) => `${filesApi}/${id}` as const;
@@ -29,19 +29,6 @@ export const FileRoute = Schema.Struct({
   id: Schema.NullOr(ItemId),
   category: FileCategory,
 });
-export const fileRouteFor = (
-  pathname: string,
-): typeof FileRoute.Type | null => {
-  const path = pathname.replace(/\/$/u, "");
-  for (const category of FileCategory.literals) {
-    const list = fileListPath(category);
-    if (path === list) return { id: null, category };
-    const id = path.slice(list.length + 1);
-    if (path.startsWith(`${list}/`) && Schema.is(ItemId)(id))
-      return { id, category };
-  }
-  return null;
-};
 
 export const fileUploadLimit = 16 * 1024 * 1024;
 export const fileNameHeader = "x-oneapp-filename";
