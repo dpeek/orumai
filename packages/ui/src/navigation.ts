@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
-import type { View } from "effect/ui";
 import { Effect, Layer, Schema } from "effect";
+import type { View } from "effect/ui";
 import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Collapsible, CollapsibleEvents } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
@@ -206,6 +206,7 @@ export const effectSidebarLinks = <Message>(
     label: string;
     icon: View.Input<NoInfer<Message>>;
     current: boolean;
+    unread?: number;
   }[],
   h: EffectHtml.H<Message>,
 ) =>
@@ -214,13 +215,14 @@ export const effectSidebarLinks = <Message>(
       .class(sidebarClassNames.list)
       .attr("role", "list")
       .children(
-        ...destinations.map(({ href, label, icon, current }) =>
+        ...destinations.map(({ href, label, icon, current, unread }) =>
           h.li.key(href).children(
             h.a
               .attrs({
                 href,
                 "data-slot": "navigation-link",
                 "aria-current": current ? "true" : undefined,
+                "aria-label": unread ? `${label}, ${unread} unread` : undefined,
               })
               .class(sidebarItemClassName(current))
               .children(
@@ -236,6 +238,7 @@ export const effectSidebarLinks = <Message>(
                       .attr("title", label)
                       .children(label),
                   ),
+                effectUnreadBadge(h, unread),
               ),
           ),
         ),
@@ -617,3 +620,44 @@ export const navigationLinks = <Message>(
     ],
   );
 };
+
+const effectUnreadBadge = <Message>(
+  h: EffectHtml.H<Message>,
+  unread?: number,
+) =>
+  unread
+    ? h.span
+        .class(unreadBadgeClassName)
+        .attrs({ "aria-hidden": "true", "data-slot": "navigation-badge" })
+        .children(unreadBadgeText(unread))
+    : undefined;
+
+export const effectPillLinks = <Message>(
+  label: string,
+  destinations: readonly Omit<Destination, "icon">[],
+  h: EffectHtml.H<Message>,
+) =>
+  h.nav.attr("aria-label", label).children(
+    h.ul
+      .attr("role", "list")
+      .class(
+        `${stylex.props(styles.menuReset).className ?? ""} ${viewSwitchGroupClassName}`,
+      )
+      .children(
+        destinations.map(({ href, label, current, unread }) =>
+          h.li.key(href).children(
+            h.a
+              .attrs({
+                href,
+                "data-slot": "navigation-link",
+                "aria-current": current ? "page" : undefined,
+                "aria-label": unread ? `${label}, ${unread} unread` : undefined,
+              })
+              .class(
+                `${buttonClassName(viewSwitchButton)} ${stylex.props(Boolean(unread) && styles.pillBadgeGap).className ?? ""}`,
+              )
+              .children(label, effectUnreadBadge(h, unread)),
+          ),
+        ),
+      ),
+  );

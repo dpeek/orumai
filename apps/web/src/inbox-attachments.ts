@@ -1,5 +1,5 @@
 import { mailFetch, selectedMailboxUrl } from "./mailbox-client.ts";
-import { button, buttonClassName, Dialog, outlineIcon } from "@orumai/ui";
+import { buttonClassName, Dialog, outlineIcon } from "@orumai/ui";
 import { fileSize, renderPdf } from "./file-display.ts";
 import { Effect, Option, Schema } from "effect";
 import { Submodel, Update } from "foldkit";
@@ -219,63 +219,6 @@ const previewContent = (
     ],
   );
 };
-
-export const listView = Submodel.defineView<
-  {
-    id: string;
-    attachments: readonly InboxAttachment[];
-    trash?: boolean;
-  },
-  Message
->(({ id, attachments, trash = false }, h) => {
-  return h.section(
-    [h.Class("inbox-attachments"), h.AriaLabel("Attachments")],
-    [
-      h.ul(
-        [],
-        attachments.map((attachment) =>
-          h.li(
-            [h.Key(String(attachment.part))],
-            [
-              h.div(
-                [h.Class("inbox-attachment-details")],
-                [
-                  h.strong([], [attachment.name]),
-                  h.span([], [fileSize(attachment.size)]),
-                ],
-              ),
-              button(
-                {
-                  variant: "ghost",
-                  size: "icon-sm",
-                  ariaLabel: `Preview ${attachment.name}`,
-                  dialogId,
-                  attributes: [
-                    h.Title(
-                      attachment.preview
-                        ? `Preview ${attachment.name}`
-                        : "Preview unavailable for this file type",
-                    ),
-                  ],
-                  disabled: !attachment.preview,
-                  onClick: Message.Opened({ id, part: attachment.part }),
-                  children: [
-                    outlineIcon(h, [
-                      "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z",
-                      "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
-                    ]),
-                  ],
-                },
-                h,
-              ),
-              downloadLink(h, id, attachment, trash),
-            ],
-          ),
-        ),
-      ),
-    ],
-  );
-});
 
 export const previewView = Submodel.defineView<
   {

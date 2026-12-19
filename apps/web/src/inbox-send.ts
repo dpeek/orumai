@@ -1,4 +1,5 @@
-import { mailFetch } from "./mailbox-client.ts";
+import { selectedMailbox } from "./mailbox-client.ts";
+import { mailboxUrl } from "./mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Schema } from "effect";
 import {
@@ -72,9 +73,10 @@ export const sendInboxRequest = async (
   path: string,
   message: object,
   signal: AbortSignal,
+  mailboxId = selectedMailbox(),
 ): Promise<SendResult> => {
   try {
-    const response = await mailFetch(path, {
+    const response = await fetch(mailboxUrl(path, mailboxId), {
       method: "POST",
       headers: {
         "content-type": "application/json",

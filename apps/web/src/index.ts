@@ -117,6 +117,7 @@ import {
   registerComponentGallery,
 } from "./component-gallery-host.ts";
 import * as ConnectedClients from "./connected-clients.ts";
+import * as InboxView from "./inbox-view.ts";
 import * as Inbox from "./inbox.ts";
 import {
   folderPath,
@@ -2823,7 +2824,7 @@ const loadPage = (
     );
   }
   if (!model.account) return { model };
-  const mailboxId = selectedMailbox();
+  const mailboxId = model.mailRoute?.mailboxId ?? null;
   if (
     model.page === "mail" &&
     model.sharedMailboxes &&
@@ -4619,7 +4620,12 @@ const update = (
         const next = { ...model, pendingCreateAction: null };
         return model.pendingCreateAction === "contact"
           ? foldPeople(next, People.Message.Created({ kind: "person" }))
-          : foldInbox(next, Inbox.Message.OpenedCompose());
+          : foldInbox(
+              next,
+              Inbox.Message.OpenedCompose({
+                mailboxId: model.mailRoute?.mailboxId,
+              }),
+            );
       }
       if (message._tag === "RequestedClose") {
         switch (creationEditor(model)) {
@@ -5658,17 +5664,12 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                             );
                           },
                     mail: () =>
-                      h.submodel({
-                        slotId: "inbox",
-                        view: Inbox.view,
-                        model: model.inbox,
-                        viewInputs: {
-                          screenSwitcher,
-                          mailboxes: model.sharedMailboxes,
-                          mailboxesError: "",
-                        },
-                        toParentMessage: toInboxMessage,
-                      }),
+                      InboxView.view(
+                        model.inbox,
+                        { screenSwitcher, mailboxes: model.sharedMailboxes },
+                        h,
+                        toInboxMessage,
+                      ),
                     calendar: () =>
                       CalendarView.view(
                         model.calendar,
@@ -7021,6 +7022,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerNavigationDrawer();
   registerCalendarPicker();
   CalendarView.register();
+  InboxView.register();
   registerCheckbox();
   registerColorPicker();
   registerCombobox();

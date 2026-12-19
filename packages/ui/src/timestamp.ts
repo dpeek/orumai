@@ -36,6 +36,7 @@ export const effectTimestamp = <Message>(
   value: number,
   now: number,
   h: EffectHtml.H<Message>,
+  format = relativeTimestamp,
 ) => {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return undefined;
@@ -46,7 +47,7 @@ export const effectTimestamp = <Message>(
       title: exact.format(date),
     })
     .class(stylex.props(styles.time).className ?? "")
-    .children(relativeTimestamp(date, now));
+    .children(format(date, now));
 };
 
 export const timestamp = <Message>(

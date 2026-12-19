@@ -219,6 +219,7 @@ export const TrashedConversation = Schema.Struct({
 const isInboxMessageId = Schema.is(InboxMessageId);
 const isSentMessageId = Schema.is(SentMessageId);
 export const MailRoute = Schema.Struct({
+  mailboxId: Schema.optionalKey(Schema.String),
   folder: MailboxView,
   id: Schema.NullOr(MailMessageId),
   focusMessage: Schema.optionalKey(Schema.Literal(true)),

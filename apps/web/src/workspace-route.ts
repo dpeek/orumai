@@ -14,6 +14,7 @@ import { chatRouteFor } from "./chat-route.ts";
 import { FileRoute } from "./files-contract.ts";
 import { fileRouteFor } from "./files-route.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
+import { mailboxFromSearch } from "./mailbox-client.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
 import { ItemId, tagsPage } from "./items-contract.ts";
 import { LinksRoute } from "./links-route.ts";
@@ -110,6 +111,9 @@ export const workspaceRouteFor = (
 ): WorkspaceRoute | null => {
   const route = baseRouteFor(pathname, fragment);
   if (!route) return null;
+  const mailboxId = route.mailRoute && mailboxFromSearch(search);
+  if (mailboxId !== null && route.mailRoute)
+    return { ...route, mailRoute: { ...route.mailRoute, mailboxId } };
   if (!["search", "tasks", "files", "links"].includes(route.page)) return route;
   const list = { ...route, collectionLocation: collectionLocationFor(search) };
   if (

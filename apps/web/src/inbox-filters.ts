@@ -1,18 +1,14 @@
 import { DropdownMenu } from "@orumai/ui";
 import { Effect, Schema } from "effect";
-import { Command, Submodel, type Update } from "foldkit";
+import { Command, type Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { type FilterCategory, filterMenu } from "./filter-menu.ts";
 import {
   emptyMailFilters,
-  mailFilterCount,
   MailFilters,
   MailReadFilter,
 } from "./inbox-contract.ts";
 import { PeopleList, mailPeopleApiPath, PersonId } from "./people-contract.ts";
-import { displayName, primaryEmail } from "./people.ts";
 
 const ContactCategory = Schema.Literals(["people", "companies"]);
 const menu = DropdownMenu.init({ id: "mail-filters" });
@@ -30,7 +26,7 @@ export const Model = Schema.Struct({
   contactsRequest: Schema.NullOr(Schema.String),
   contactsFailed: Schema.Boolean,
 });
-type Model = typeof Model.Type;
+export type Model = typeof Model.Type;
 
 export const initial: Model = { ...closedMenu, selection: emptyMailFilters };
 export const resetMenu = (model: Model): Model => ({ ...model, ...closedMenu });
@@ -142,90 +138,3 @@ export const update = (
     SessionExpired: () => ({ model }),
     FocusUpdated: () => ({ model }),
   });
-
-const statusLabels = { all: "All", read: "Read", unread: "Unread" };
-const names = new Intl.Collator(undefined, { sensitivity: "base" });
-
-const contactCategory = (
-  model: Model,
-  category: typeof ContactCategory.Type,
-): FilterCategory<Message> => {
-  const label = category === "people" ? "People" : "Companies";
-  const kind = category === "people" ? "person" : "company";
-  const items = (model.contacts ?? [])
-    .filter((person) => (person.kind ?? "person") === kind)
-    .sort(
-      (a, b) =>
-        names.compare(displayName(a), displayName(b)) ||
-        names.compare(primaryEmail(a), primaryEmail(b)),
-    )
-    .map((person) => ({
-      id: person.id,
-      label: displayName(person),
-      keywords: [
-        ...person.addresses,
-        ...person.managedAddresses,
-        ...(person.domains ?? []),
-      ],
-      checked: model.selection[category].includes(person.id),
-      message: Message.ToggledContact({ category, id: person.id }),
-    }));
-  return {
-    id: category,
-    label,
-    searchLabel: `Search ${category}`,
-    searchFilter: model.contactsFailed ? null : undefined,
-    emptyMessage:
-      model.contacts === null
-        ? `Loading ${category}…`
-        : items.length
-          ? `No matching ${category}.`
-          : `No ${category} yet.`,
-    items: model.contactsFailed
-      ? [
-          {
-            id: "retry",
-            label: `Could not load ${category}. Retry`,
-            message: Message.RetriedContacts(),
-          },
-        ]
-      : items,
-  };
-};
-
-type ViewInputs = { readOnly: boolean };
-
-const filtersView = (
-  model: Model,
-  { readOnly }: ViewInputs,
-  h: HtmlBuilder<Message>,
-) =>
-  filterMenu(
-    {
-      model: model.menu,
-      count: mailFilterCount(model.selection),
-      categories: [
-        {
-          id: "status",
-          label: "Status",
-          radio: true,
-          items: MailReadFilter.literals.map((status) => ({
-            id: status,
-            label: statusLabels[status],
-            checked: model.selection.status === status,
-            message: Message.SelectedStatus({ status }),
-          })),
-        },
-        contactCategory(model, "people"),
-        ...(readOnly ? [] : [contactCategory(model, "companies")]),
-      ],
-      clear: Message.Cleared(),
-      onOpenChange: (open) => Message.ChangedMenu({ open }),
-      onSubmenuOpen: (category) => Message.OpenedCategory({ category }),
-    },
-    h,
-  );
-
-export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  filtersView,
-);

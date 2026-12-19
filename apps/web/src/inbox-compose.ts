@@ -1,4 +1,4 @@
-import { mailFetch } from "./mailbox-client.ts";
+import { mailboxUrl } from "./mail-settings-contract.ts";
 import {
   alert,
   button,
@@ -55,6 +55,7 @@ const Header = Schema.Literals(["to", "cc", "subject"]);
 
 export const Model = Schema.Struct({
   dialog: Dialog.Model,
+  mailboxId: Schema.NullOr(Schema.String),
   from: Schema.NullOr(Schema.String),
   senders: Schema.NullOr(InboxSenders.fields.senders),
   loadingSenders: Schema.NullOr(Schema.String),
@@ -71,6 +72,7 @@ type Model = typeof Model.Type;
 
 export const initial: Model = {
   dialog: Dialog.init({ id: dialogId }),
+  mailboxId: null,
   from: null,
   senders: null,
   loadingSenders: null,
@@ -85,8 +87,12 @@ export const initial: Model = {
 };
 
 export const Message = defineMessageUnion({
-  Opened: {},
-  OpenedReply: { from: Schema.NullOr(Schema.String), reply: ReplyDraft },
+  Opened: { mailboxId: Schema.optionalKey(Schema.NullOr(Schema.String)) },
+  OpenedReply: {
+    from: Schema.NullOr(Schema.String),
+    reply: ReplyDraft,
+    scope: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  },
   ChangedSender: { from: Schema.String },
   RequestedSenders: {},
   RefreshedSenders: InboxSenders.fields,
@@ -124,16 +130,18 @@ const foldDialog = Update.foldChild({
 });
 
 const loadSenders = Command.define("LoadComposeSenders", {
-  args: { request: Schema.String },
+  args: { request: Schema.String, mailboxId: Schema.NullOr(Schema.String) },
   messages: [
     Message.LoadedSenders,
     Message.FailedSenders,
     Message.SessionExpired,
   ],
-  execute: ({ request }) =>
+  execute: ({ request, mailboxId }) =>
     Effect.promise(async (signal) => {
       try {
-        const response = await mailFetch(inboxSendersPath, { signal });
+        const response = await fetch(mailboxUrl(inboxSendersPath, mailboxId), {
+          signal,
+        });
         if (response.status === 401) return Message.SessionExpired({ request });
         if (response.ok)
           return Message.LoadedSenders({
@@ -151,7 +159,7 @@ const requestSenders = (model: Model): Update.Return<Model, Message> => {
   const request = crypto.randomUUID();
   return {
     model: { ...model, loadingSenders: request },
-    commands: [loadSenders({ request })],
+    commands: [loadSenders({ request, mailboxId: model.mailboxId })],
   };
 };
 
@@ -185,11 +193,13 @@ const openDraft = (
   model: Model,
   from: string | null = null,
   reply: Model["reply"] = null,
+  mailboxId: string | null = null,
 ) => {
   if (model.dialog.isOpen) return { model };
   const opened = foldDialog(
     {
       ...initial,
+      mailboxId,
       from,
       reply,
       headers: {
@@ -269,6 +279,7 @@ const ReadFiles = Command.define("ReadMailFiles", {
 const Send = Command.define("SendInboxEmail", {
   args: {
     request: Schema.String,
+    mailboxId: Schema.NullOr(Schema.String),
     from: Schema.String,
     reply: Schema.NullOr(ReplyDraft),
     attachments: OutgoingAttachments,
@@ -280,7 +291,7 @@ const Send = Command.define("SendInboxEmail", {
     Message.SenderUnavailable,
     Message.SessionExpired,
   ],
-  execute: ({ request, from, reply, attachments }) =>
+  execute: ({ request, mailboxId, from, reply, attachments }) =>
     Effect.promise(async (signal) => {
       const form = document.getElementById(formId);
       const input =
@@ -295,8 +306,11 @@ const Send = Command.define("SendInboxEmail", {
         });
       try {
         for (const file of reply?.forwarded ?? []) {
-          const response = await mailFetch(
-            inboxAttachmentApi(reply!.originalId, file.part),
+          const response = await fetch(
+            mailboxUrl(
+              inboxAttachmentApi(reply!.originalId, file.part),
+              mailboxId,
+            ),
             { signal },
           );
           if (response.status === 401)
@@ -343,6 +357,7 @@ const Send = Command.define("SendInboxEmail", {
             : {}),
         },
         signal,
+        mailboxId,
       );
       switch (result._tag) {
         case "SessionExpired":
@@ -374,8 +389,9 @@ export const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
-    Opened: () => openDraft(model),
-    OpenedReply: ({ from, reply }) => openDraft(model, from, reply),
+    Opened: ({ mailboxId }) => openDraft(model, null, null, mailboxId),
+    OpenedReply: ({ from, reply, scope }) =>
+      openDraft(model, from, reply, scope),
     ChangedSender: ({ from }) => ({
       model:
         !model.request && (!from || model.senders?.includes(from))
@@ -480,6 +496,7 @@ export const update = (
         commands: [
           Send({
             request,
+            mailboxId: model.mailboxId,
             from,
             reply: model.reply,
             attachments: model.attachments,

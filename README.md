@@ -394,6 +394,12 @@ navigation, the schedule, the calendar sidebar and management forms. The shell
 owns Calendar replica data, permissions and mutations. The Effect UI view sends
 typed selection and editor interactions to the existing Calendar reducer.
 
+[Mail](apps/web/src/inbox-view.ts) passes mailbox and folder navigation, list
+results, and the conversation reader through the same boundary. The inbox
+reducer owns pagination, read state, and message actions. The route carries
+mailbox scope into compose and reply, and the reducer keeps the list mounted
+with its filters and pages when a conversation opens.
+
 ## Files in the shared item index
 
 Files, the document creation dialog and Home’s recent documents share

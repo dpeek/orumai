@@ -1,8 +1,6 @@
 import { Effect, Schema } from "effect";
-import { nativeSelect } from "@orumai/ui";
-import { Command, Submodel, Update } from "foldkit";
+import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
-import { mailEditor } from "./mail-editor-contract.ts";
 import {
   InboxMessageId,
   inboxReplyApi,
@@ -10,11 +8,7 @@ import {
   MailMessageId,
   SenderUnavailable,
 } from "./inbox-contract.ts";
-import {
-  senderOptions,
-  sendInboxRequest,
-  SentConfirmation,
-} from "./inbox-send.ts";
+import { sendInboxRequest, SentConfirmation } from "./inbox-send.ts";
 
 export const Model = Schema.Struct({
   anchor: Schema.NullOr(MailMessageId),
@@ -45,7 +39,10 @@ export const Message = defineMessageUnion({
     text: Schema.String,
     html: Schema.optionalKey(Schema.String),
   },
-  Submitted: { anchor: MailMessageId },
+  Submitted: {
+    anchor: MailMessageId,
+    mailboxId: Schema.optionalKey(Schema.String),
+  },
   ChangedSender: { from: Schema.String },
   Sent: { request: Schema.String, ...SentConfirmation },
   Failed: { request: Schema.String, error: Schema.String },
@@ -55,19 +52,25 @@ export const Message = defineMessageUnion({
 type Message = typeof Message.Type;
 
 const Send = Command.define("SendInlineReply", {
-  args: { request: Schema.String, target: MailMessageId, reply: InlineReply },
+  args: {
+    request: Schema.String,
+    target: MailMessageId,
+    reply: InlineReply,
+    mailboxId: Schema.NullOr(Schema.String),
+  },
   messages: [
     Message.Sent,
     Message.Failed,
     Message.SenderUnavailable,
     Message.SessionExpired,
   ],
-  execute: ({ request, target, reply }) =>
+  execute: ({ request, target, reply, mailboxId }) =>
     Effect.promise(async (signal) => {
       const result = await sendInboxRequest(
         inboxReplyApi(target),
         reply,
         signal,
+        mailboxId,
       );
       switch (result._tag) {
         case "SessionExpired":
@@ -129,7 +132,7 @@ export const update = (
     ChangedSender: ({ from }) => ({
       model: model.request ? model : { ...model, from: from || null },
     }),
-    Submitted: ({ anchor }) => {
+    Submitted: ({ anchor, mailboxId }) => {
       if (model.anchor !== anchor || model.request || !model.target)
         return { model };
       const reply = Schema.decodeUnknownOption(InlineReply)({
@@ -144,7 +147,14 @@ export const update = (
       const request = crypto.randomUUID();
       return {
         model: { ...model, request },
-        commands: [Send({ request, target: model.target, reply: reply.value })],
+        commands: [
+          Send({
+            request,
+            target: model.target,
+            reply: reply.value,
+            mailboxId: mailboxId ?? null,
+          }),
+        ],
       };
     },
     Sent: ({ request }) => ({
@@ -158,91 +168,3 @@ export const update = (
     }),
     SessionExpired: () => ({ model }),
   });
-
-export const view = Submodel.defineView<
-  {
-    state: Model;
-    anchor: string;
-    latest: string;
-    latestIncoming: string | null;
-    preferredSender: string | null;
-    senders: readonly string[];
-  },
-  Message
->(({ state, anchor, latest, latestIncoming, preferredSender, senders }, h) => {
-  const draft = state.anchor === anchor ? state : initial;
-  const sending = draft.request !== null;
-  const senderReady = draft.from !== null && senders.includes(draft.from);
-  const editor = mailEditor.withMessage(h);
-  return h.form(
-    [
-      h.AriaLabel("Quick reply"),
-      h.Class("inbox-inline-reply"),
-      h.OnSubmit(Message.Submitted({ anchor })),
-    ],
-    [
-      ...(draft.target
-        ? [
-            nativeSelect(
-              {
-                label: "From",
-                value: senderReady ? draft.from! : "",
-                options: senderOptions(senders, draft.from),
-                disabled: sending || senders.length === 0,
-                onChange: (from) => Message.ChangedSender({ from }),
-              },
-              h,
-            ),
-            ...(!senderReady
-              ? [
-                  h.p(
-                    [],
-                    [
-                      senders.length
-                        ? "Choose another From address."
-                        : "No From addresses are available.",
-                    ],
-                  ),
-                ]
-              : []),
-          ]
-        : []),
-      h.div(
-        [h.Class("inbox-inline-reply-row")],
-        [
-          editor([
-            h.Name("body"),
-            h.Key(anchor),
-            editor.Label("Reply"),
-            editor.Compact(true),
-            editor.ReadOnly(sending),
-            editor.Value({
-              text: draft.text,
-              ...(draft.html !== undefined ? { html: draft.html } : {}),
-            }),
-            editor.OnBodyEdited((body) =>
-              Message.Edited({
-                anchor,
-                latest,
-                latestIncoming,
-                preferredSender,
-                ...body,
-              }),
-            ),
-          ]),
-          ...(draft.text.trim()
-            ? [
-                h.button(
-                  [h.Type("submit"), h.Disabled(sending || !senderReady)],
-                  [sending ? "Sending…" : "Send"],
-                ),
-              ]
-            : []),
-        ],
-      ),
-      ...(draft.target && draft.target !== latest
-        ? [h.p([], ["Replying to the message you started with."])]
-        : []),
-    ],
-  );
-});

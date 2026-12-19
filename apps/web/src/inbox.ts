@@ -1,8 +1,4 @@
-import {
-  mailSettingsPath,
-  mailboxUrl,
-  type Mailbox,
-} from "./mail-settings-contract.ts";
+import { mailboxUrl } from "./mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
 import {
   mailFetch,
@@ -10,70 +6,40 @@ import {
   selectedMailboxUrl,
 } from "./mailbox-client.ts";
 import {
-  alert,
-  alertDialog,
-  avatarGroup,
-  backIcon,
-  button,
   Dialog,
   DropdownMenu,
-  ellipsisIconPaths,
-  empty,
-  item,
   ItemActionMenu,
-  itemGroup,
-  mailIconPaths,
-  nativeSelect,
-  navigationDrawer,
-  navigationLinks,
   noiseIconPath,
-  outlineIcon,
   Popover,
-  spinner,
-  timestamp,
   trashIconPaths,
-  visuallyHiddenStatus,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import {
-  calendarEventPath,
   CalendarEventId,
   CalendarId,
   defaultCalendarId,
 } from "./calendar-contract.ts";
-import { calendarDays } from "./calendar-time.ts";
-import * as Mount from "foldkit/mount";
 import * as Attachments from "./inbox-attachments.ts";
 import * as Filters from "./inbox-filters.ts";
-import { mailReader, messageBody, messageFromEntry } from "./inbox-reader.ts";
 import * as Recovery from "./inbox-recovery.ts";
 import * as Compose from "./inbox-compose.ts";
 import * as QuickReply from "./inbox-inline-reply.ts";
-import { dialogId as personDialogId } from "./people.ts";
 import { Action, Notification } from "./notifications.ts";
 import { sentNotice } from "./inbox-send.ts";
-import {
-  collapsibleMiddleCount,
-  conversationPeople,
-  conversationSubject,
-  formatMailTimestamp,
-} from "./inbox-display.ts";
+import { conversationSubject } from "./inbox-display.ts";
 import {
   allMailApiPath,
   archiveApiPath,
   CalendarInvitationWrite,
   Conversation,
-  type ConversationMessage,
   conversationApi,
   conversationArchiveApi,
   ConversationPage,
   type ConversationSummary,
   conversationsApiPath,
-  folderPath,
   inboxComposeLimits,
   inboxInvitationApi,
   InboxEntry,
@@ -87,7 +53,6 @@ import {
   InboxUnreadSummary,
   inboxUnreadPath,
   isInboxView,
-  type InvitationEventDetails,
   InvitationStatus,
   mailFilterCount,
   MailEntry,
@@ -98,10 +63,7 @@ import {
   MailMessageId,
   MailPage,
   MailRoute,
-  type MailPerson,
   mailMessageApi,
-  mailMessagePage,
-  mailPath,
   noiseApiPath,
   trashApiPath,
   TrashedConversation,
@@ -115,26 +77,14 @@ import {
   senderRuleApiPath,
   supportsMailFilters,
 } from "./inbox-contract.ts";
+import { normalizePersonEmail } from "./people-contract.ts";
 import {
-  normalizePersonEmail,
-  PersonEmail,
-  type PersonMatch,
-  type PersonSummary,
-} from "./people-contract.ts";
-import { mailAvatar } from "./mail-avatar.ts";
-import {
-  type ScreenSwitcherInputs,
   isWorkspaceSplit,
-  observeListEnd,
   readWorkspaceLayout,
   SaveWorkspaceSplitView,
-  screenHeader,
-  WatchWorkspaceWidth,
-  workspace,
   workspaceDrawerMedia,
   WorkspaceLayout,
   workspaceLayoutMessages,
-  workspaceLayoutButton,
 } from "./workspace.ts";
 
 const MessageLocation = Schema.Struct({
@@ -143,8 +93,7 @@ const MessageLocation = Schema.Struct({
 });
 
 const isSentMessageId = Schema.is(SentMessageId);
-const isPersonEmail = Schema.is(PersonEmail);
-const mailboxLabels = {
+export const mailboxLabels = {
   inbox: "Inbox",
   noise: "Inbox",
   sent: "Sent",
@@ -152,7 +101,7 @@ const mailboxLabels = {
   archive: "Archive",
   trash: "Trash",
 } satisfies Record<MailboxView, string>;
-const emptyFolderTitles = {
+export const emptyFolderTitles = {
   inbox: "No inbox conversations",
   noise: "No noise conversations",
   sent: "No sent messages",
@@ -204,8 +153,8 @@ const conversationMenu = DropdownMenu.create<ConversationAction>();
 const messageMenu = DropdownMenu.create<MessageAction>();
 const rowMenu = ItemActionMenu.create<RowAction>();
 const rowActions = ItemActionMenu.init("mail-row-actions");
-const emptyTrashDialogId = "mail-empty-trash";
-const emptyTrashButtonId = "mail-empty-trash-button";
+export const emptyTrashDialogId = "mail-empty-trash";
+export const emptyTrashButtonId = "mail-empty-trash-button";
 const splitViewKey = "orumai.mail.splitView";
 
 const LiveChange = Schema.Struct({
@@ -214,6 +163,7 @@ const LiveChange = Schema.Struct({
 });
 
 export const Model = Schema.Struct({
+  mailboxId: Schema.NullOr(Schema.String),
   readOnly: Schema.Boolean,
   manageableMailboxIds: Schema.Array(MailboxId),
   folder: MailboxView,
@@ -300,9 +250,10 @@ export const Model = Schema.Struct({
   recovery: Recovery.Model,
   quickReply: QuickReply.Model,
 });
-type Model = typeof Model.Type;
+export type Model = typeof Model.Type;
 
 export const initial: Model = {
+  mailboxId: null,
   readOnly: false,
   manageableMailboxIds: [],
   folder: "inbox",
@@ -360,7 +311,7 @@ export const init = (readOnly = false): Model => ({
   layout: readWorkspaceLayout(splitViewKey),
 });
 
-const isListVisible = (model: Model) =>
+export const isListVisible = (model: Model) =>
   model.selected === null || isWorkspaceSplit(model.layout);
 
 export const Message = defineMessageUnion({
@@ -376,7 +327,7 @@ export const Message = defineMessageUnion({
   RefreshedUnread: {},
   RefreshedComposeSenders: InboxSenders.fields,
   GotRecoveryMessage: { message: Recovery.Message },
-  OpenedCompose: {},
+  OpenedCompose: { mailboxId: Schema.optionalKey(Schema.String) },
   GotComposeMessage: { message: Compose.Message },
   GotQuickReplyMessage: { message: QuickReply.Message },
   GotAttachmentMessage: { message: Attachments.Message },
@@ -420,7 +371,6 @@ export const Message = defineMessageUnion({
   ActivatedNotification: { action: Action },
   ArchiveChanged: { request: Schema.String },
   ArchiveFailed: { request: Schema.String, error: Schema.String },
-  AvatarMounted: {},
   SenderRuleSaved: { request: Schema.String },
   SenderRuleFailed: { request: Schema.String },
   LoadedList: {
@@ -464,8 +414,8 @@ export const Message = defineMessageUnion({
   SessionExpired: { request: Schema.String },
   FocusUpdated: {},
 });
-type Message = typeof Message.Type;
-const toFiltersMessage = (message: typeof Filters.Message.Type) =>
+export type Message = typeof Message.Type;
+export const toFiltersMessage = (message: typeof Filters.Message.Type) =>
   message._tag === "SessionExpired"
     ? Message.SessionExpired({ request: message.request })
     : Message.GotFiltersMessage({ message });
@@ -481,7 +431,7 @@ const foldFilters = Update.foldChild({
   foldOutMessage: () => (model) => ({ model }),
 });
 
-const canEmptyTrash = (model: Model) =>
+export const canEmptyTrash = (model: Model) =>
   model.folder === "trash" &&
   model.selected === null &&
   Boolean(model.list?.messages.length || model.emptyTrashError);
@@ -529,7 +479,9 @@ const sent = (
     title: sentNotice(message.saved, message.completion),
   });
 
-const toAttachmentMessage = (message: typeof Attachments.Message.Type) =>
+export const toAttachmentMessage = (
+  message: typeof Attachments.Message.Type,
+) =>
   message._tag === "SessionExpired"
     ? Message.SessionExpired({ request: message.request })
     : Message.GotAttachmentMessage({ message });
@@ -541,8 +493,9 @@ const foldAttachments = Update.foldChild({
   toParentMessage: toAttachmentMessage,
 });
 
-const toAttachmentPopoverMessage = (message: typeof Popover.Message.Type) =>
-  Message.GotAttachmentPopoverMessage({ message });
+export const toAttachmentPopoverMessage = (
+  message: typeof Popover.Message.Type,
+) => Message.GotAttachmentPopoverMessage({ message });
 const foldAttachmentPopover = Update.foldChild({
   update: Popover.update,
   read: (model: Model) => Option.some(model.attachmentPopover),
@@ -577,10 +530,10 @@ const foldCompose = Update.foldChild({
 export const composeSender = (model: Model) =>
   model.readOnly ? model.senders[0] : (model.sender ?? model.list?.sender);
 
-const ownerComposeSender = (model: Model) =>
+export const ownerComposeSender = (model: Model) =>
   !model.readOnly && composeSender(model);
 
-const replyTarget = (model: Model) => {
+export const replyTarget = (model: Model) => {
   const { active, entry } = model;
   if (
     model.folder === "trash" ||
@@ -617,7 +570,7 @@ export const composeView = Submodel.defineView<Model, Message>((model, h) =>
   }),
 );
 
-const toQuickReplyMessage = (message: typeof QuickReply.Message.Type) =>
+export const toQuickReplyMessage = (message: typeof QuickReply.Message.Type) =>
   message._tag === "SessionExpired"
     ? Message.SessionExpired({ request: message.request })
     : Message.GotQuickReplyMessage({ message });
@@ -638,16 +591,6 @@ const foldFolderSheet = Update.foldChild({
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: (message) => Message.GotFolderSheetMessage({ message }),
   foldOutMessage: () => (model) => ({ model }),
-});
-
-const FocusEntry = Mount.define("FocusInboxEntry", {
-  messages: [Message.FocusUpdated],
-  execute: ({ element }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLElement)
-        element.focus({ preventScroll: true });
-      return Message.FocusUpdated();
-    }),
 });
 
 const FocusAttachmentButton = Command.define("FocusMailAttachments", {
@@ -680,9 +623,13 @@ const RecoverRowFocus = Command.define("RecoverMailRowFocus", {
       Effect.andThen(
         Effect.sync(() => {
           const list = document.querySelector<HTMLElement>(
-            `.inbox-list[data-folder="${folder}"]:not([inert])`,
+            `.inbox-list[data-folder="${folder}"]`,
           );
-          if (list && document.activeElement === document.body) {
+          if (
+            list &&
+            !list.closest("[inert]") &&
+            document.activeElement === document.body
+          ) {
             const trigger = neighborId
               ? document.getElementById(
                   ItemActionMenu.triggerId(rowActions.id, neighborId),
@@ -711,17 +658,6 @@ const FocusMessageSummary = Command.define("FocusInboxMessageSummary", {
     focus(`.inbox-reader [data-thread-message-id="${CSS.escape(id)}"]`, {
       preventScroll: true,
     }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
-});
-
-const ObserveListEnd = Mount.defineStream("ObserveInboxListEnd", {
-  args: { folder: MailboxView, cursor: Schema.String },
-  messages: [Message.RequestedMore],
-  execute: ({ element, folder, cursor, viewStateChanges }) =>
-    observeListEnd(
-      element,
-      viewStateChanges,
-      Message.RequestedMore({ folder, cursor }),
-    ),
 });
 
 const LoadList = Command.define("LoadInboxList", {
@@ -1197,7 +1133,7 @@ const changeArchive = (
 const canArchiveIn = (model: Model, mailboxId: string | undefined) =>
   mailboxId !== undefined && model.manageableMailboxIds.includes(mailboxId);
 
-const conversationArchiveTarget = (model: Model) => {
+export const conversationArchiveTarget = (model: Model) => {
   if (model.folder === "sent" || model.folder === "trash") return undefined;
   const incoming = model.thread?.messages.findLast(
     ({ folder }) => folder === "inbox",
@@ -1314,7 +1250,7 @@ const afterSend = (
   showReply: boolean,
 ): Update.Return<Model, Message> => {
   if (!message.saved && !message.completion) return result;
-  const mailbox = selectedMailbox();
+  const mailbox = result.model.mailboxId;
   const selected =
     showReply &&
     message.sentId &&
@@ -1330,7 +1266,7 @@ const afterSend = (
   );
 };
 
-const entryUnread = (model: Model) => {
+export const entryUnread = (model: Model) => {
   const entry = model.entry;
   if (!entry || !("receivedAt" in entry)) return false;
   return (
@@ -1673,6 +1609,7 @@ const openReply = (model: Model, all: boolean) => {
     model,
     Compose.Message.OpenedReply({
       from,
+      scope: model.mailboxId,
       reply: {
         originalId: entry.id,
         threaded: reply.threaded,
@@ -1691,11 +1628,13 @@ const openReply = (model: Model, all: boolean) => {
   );
 };
 
-const toConversationMenuMessage = (message: typeof DropdownMenu.Message.Type) =>
-  Message.GotConversationMenuMessage({ message });
+export const toConversationMenuMessage = (
+  message: typeof DropdownMenu.Message.Type,
+) => Message.GotConversationMenuMessage({ message });
 
-const toMessageMenuMessage = (message: typeof DropdownMenu.Message.Type) =>
-  Message.GotMessageMenuMessage({ message });
+export const toMessageMenuMessage = (
+  message: typeof DropdownMenu.Message.Type,
+) => Message.GotMessageMenuMessage({ message });
 
 const toRowMenuMessage = (message: ItemActionMenu.Message) =>
   Message.GotRowMenuMessage({ message });
@@ -1953,12 +1892,19 @@ const transition = (model: Model, message: Message): Result =>
     UnmountedList: () => ({
       model: { ...model, rowActions, emptyTrashDialogOpen: false },
     }),
-    Opened: ({ id, folder, focusMessage = false, refresh }) => {
+    Opened: ({
+      id,
+      folder,
+      mailboxId = null,
+      focusMessage = false,
+      refresh,
+    }) => {
       const base =
-        folder === model.folder
+        folder === model.folder && mailboxId === model.mailboxId
           ? model
           : {
               ...initial,
+              mailboxId,
               readOnly: model.readOnly,
               manageableMailboxIds: model.manageableMailboxIds,
               folder,
@@ -2143,9 +2089,12 @@ const transition = (model: Model, message: Message): Result =>
         restoreKey(message.id, model.recovery.batchId),
       );
     },
-    OpenedCompose: () => {
+    OpenedCompose: ({ mailboxId }) => {
       return composeSender(model)
-        ? foldCompose(model, Compose.Message.Opened())
+        ? foldCompose(
+            model,
+            Compose.Message.Opened({ mailboxId: mailboxId ?? null }),
+          )
         : { model };
     },
     GotComposeMessage: ({ message }) => {
@@ -2196,7 +2145,12 @@ const transition = (model: Model, message: Message): Result =>
           !model.senders.includes(model.quickReply.from))
       )
         return { model };
-      const result = foldQuickReply(model, message);
+      const result = foldQuickReply(
+        model,
+        message._tag === "Submitted" && model.mailboxId !== null
+          ? { ...message, mailboxId: model.mailboxId }
+          : message,
+      );
       if (
         (message._tag === "Failed" || message._tag === "SenderUnavailable") &&
         model.quickReply.request === message.request
@@ -2316,7 +2270,6 @@ const transition = (model: Model, message: Message): Result =>
         },
       );
     },
-    AvatarMounted: () => ({ model }),
     SenderRuleSaved: ({ request }) => {
       const change = model.senderRuleRequest;
       if (change?.request !== request) return { model };
@@ -2372,6 +2325,7 @@ const transition = (model: Model, message: Message): Result =>
         model,
         Compose.Message.OpenedReply({
           from: null,
+          scope: model.mailboxId,
           reply: {
             originalId: entry.id,
             mode: "forward",
@@ -2901,824 +2855,10 @@ export const update = (model: Model, message: Message): Result => {
   };
 };
 
-const participantTooltip = (
-  name: string,
-  address: string,
-  aliases: readonly string[],
-) => [name, address, ...aliases].filter(Boolean).join("\n") || "Unknown sender";
+export const restoreIconPath = "M9 14 4 9l5-5M4 9h10a5 5 0 0 1 0 10";
+export const readIconPath = "M3 5h18v14H3zM3 6l9 7 9-7";
 
-const findProfiles = (matches: readonly PersonMatch[] | undefined) =>
-  new Map(matches?.map(({ email, person }) => [email, person]));
-
-const groupParticipants = (
-  participants: readonly MailPerson[],
-  profiles: ReadonlyMap<string, PersonSummary>,
-) => {
-  const groups = new Map<
-    string,
-    {
-      addresses: [string, ...string[]];
-      name: string;
-      person: PersonSummary | undefined;
-      appearance: MailPerson["appearance"];
-    }
-  >();
-  for (const { address, name, appearance } of participants) {
-    const email = normalizePersonEmail(address);
-    const person = profiles.get(email);
-    const key = person?.id ?? email;
-    const participant = groups.get(key);
-    if (participant) {
-      participant.addresses.push(address);
-      if (!participant.appearance && appearance)
-        participant.appearance = appearance;
-    } else
-      groups.set(key, {
-        addresses: [address],
-        name: person?.name || name,
-        person,
-        appearance,
-      });
-  }
-  return [...groups];
-};
-
-const messageItem = (
-  model: Model,
-  message: NonNullable<Model["list"]>["messages"][number],
-  now: number,
-  h: HtmlBuilder<Message>,
-) => {
-  const sent = "sentAt" in message;
-  const subject = sent
-    ? message.subject || "(No subject)"
-    : conversationSubject([message]);
-  const people = sent
-    ? [{ address: message.to, name: "" }]
-    : (message.senders ?? message.participants);
-  const profiles = findProfiles(sent ? undefined : message.profiles);
-  const participants = groupParticipants(
-    people.length ? people : [{ address: message.from, name: "" }],
-    profiles,
-  );
-  const lead = (!sent && message.avatarSender) ||
-    people[0] || { address: message.from, name: "" };
-  const leadProfile = profiles.get(normalizePersonEmail(lead.address));
-  const unread = !sent && message.unreadCount > 0;
-  const current =
-    model.selected === message.id ||
-    (model.folder !== "sent" &&
-      model.thread?.messages.some(({ id }) => id === message.id));
-  const date = timestamp(
-    sent ? message.sentAt : message.lastMessageAt,
-    now,
-    h,
-    formatMailTimestamp,
-  );
-  const actions = sent ? [] : rowActionItems(model, message);
-  return item(
-    {
-      key: message.id,
-      href: selectedMailboxUrl(mailMessagePage(model.folder, message.id)),
-      linkTitleOnly: true,
-      title: subject,
-      attributes: actions.length ? ItemActionMenu.rowAttributes(h) : [],
-      media: h.span(
-        [h.Class("inbox-list-avatar")],
-        [
-          profileAvatar(h, {
-            address: lead.address,
-            person: leadProfile,
-            name: leadProfile?.name || lead.name,
-            appearance: lead.appearance,
-            editLabel: model.readOnly
-              ? undefined
-              : `Edit profile for ${lead.address}`,
-            canLinkSender: model.folder === "noise",
-          }),
-        ],
-      ),
-      linkAttributes: [
-        h.DataAttribute("message-id", message.id),
-        ...(actions.length
-          ? ItemActionMenu.rowLinkAttributes(rowActions.id, message.id, h)
-          : []),
-        ...(current ? [h.AriaCurrent("page")] : []),
-        ...(unread
-          ? [h.DataAttribute("unread", ""), h.AriaLabel(`Unread: ${subject}`)]
-          : []),
-      ],
-      action:
-        actions.length === 0
-          ? date
-          : h.div(
-              [h.Class("inbox-row-actions")],
-              [
-                date,
-                rowMenu.view(
-                  {
-                    model: model.rowActions,
-                    rowKey: message.id,
-                    label: `Actions for ${subject}`,
-                    items: actions,
-                    toParentMessage: toRowMenuMessage,
-                  },
-                  h,
-                ),
-              ],
-            ),
-      description: h.div(
-        [h.Class("inbox-item-details")],
-        [
-          ...(sent && message.from
-            ? [h.span([h.Class("inbox-item-from")], [`From ${message.from}`])]
-            : []),
-          h.div(
-            [h.Class("inbox-item-preview")],
-            [
-              h.span(
-                [h.Class("inbox-preview-text")],
-                [message.bodyPreview ?? ""],
-              ),
-            ],
-          ),
-          ...(participants.length > 1
-            ? [
-                h.div(
-                  [h.Class("inbox-item-summary")],
-                  [
-                    avatarGroup(
-                      participants.map(
-                        ([
-                          key,
-                          {
-                            addresses: [address, ...aliases],
-                            name,
-                            person,
-                            appearance,
-                          },
-                        ]) => ({
-                          key,
-                          label:
-                            sent && !address
-                              ? "Unknown recipient"
-                              : participantTooltip(name, address, aliases),
-                          picture: profileAvatar(h, {
-                            address,
-                            person,
-                            name,
-                            aliases,
-                            appearance,
-                            editLabel: model.readOnly
-                              ? undefined
-                              : `Edit participant profile for ${address}`,
-                          }),
-                        }),
-                      ),
-                      h,
-                      "Participant profiles",
-                      5,
-                    ),
-                  ],
-                ),
-              ]
-            : []),
-        ],
-      ),
-    },
-    h,
-  );
-};
-
-const inboxPrioritySwitch = (model: Model, h: HtmlBuilder<Message>) =>
-  navigationLinks(
-    {
-      label: "Inbox priority",
-      variant: "pills",
-      destinations: (["signal", "noise"] as const).map((priority) => {
-        const folder = priority === "signal" ? "inbox" : "noise";
-        return {
-          href: selectedMailboxUrl(folderPath(folder)),
-          label: priority === "signal" ? "Signal" : "Noise",
-          current: folder === model.folder,
-          unread: model.unreadSummary.unreadByPriority?.[priority] ?? 0,
-        };
-      }),
-    },
-    h,
-  );
-
-const listFailure = (message: string, h: HtmlBuilder<Message>) =>
-  alert(
-    {
-      message,
-      severity: "error",
-      announcement: "alert",
-      action: button(
-        {
-          size: "sm",
-          variant: "outline",
-          onClick: Message.RetriedList(),
-          children: ["Retry"],
-        },
-        h,
-      ),
-    },
-    h,
-  );
-
-const emptyTrashDialog = (model: Model, h: HtmlBuilder<Message>) =>
-  alertDialog(
-    {
-      id: emptyTrashDialogId,
-      triggerId: emptyTrashButtonId,
-      open: model.emptyTrashDialogOpen,
-      title: "Empty Trash?",
-      description:
-        "All messages in Trash and their attachments will be permanently deleted.",
-      confirmLabel: "Empty trash",
-      pendingLabel: "Emptying Trash…",
-      pending: model.emptyTrashRequest !== null,
-      disabled: false,
-      error: model.emptyTrashError,
-      onConfirm: Message.ConfirmedEmptyTrash,
-      onDismiss: Message.DismissedEmptyTrashDialog,
-      onClosed: Message.ClosedEmptyTrashDialog,
-    },
-    h,
-  );
-
-const listView = (model: Model, h: HtmlBuilder<Message>) => {
-  const now = Date.now();
-  const { list, listRequest, listError, folder, selected } = model;
-  const visible = isListVisible(model);
-  const filtered =
-    supportsMailFilters(folder) && mailFilterCount(model.filters.selection) > 0;
-  const emptyTitle =
-    list &&
-    list.messages.length === 0 &&
-    list.cursor === null &&
-    !list.indexing &&
-    !listRequest &&
-    !listError
-      ? filtered
-        ? "No conversations match your filters"
-        : emptyFolderTitles[folder]
-      : null;
-  return h.section(
-    [
-      h.Class("workspace-list inbox-list"),
-      h.DataAttribute("folder", folder),
-      h.AriaLabel("Messages"),
-      h.Inert(!visible),
-      h.Tabindex(-1),
-      h.OnUnmount(Message.UnmountedList()),
-    ],
-    [
-      visuallyHiddenStatus(emptyTitle, h),
-      h.div(
-        [h.Key(folder), h.Class("workspace-results")],
-        [
-          ...(listError?.cursor === null
-            ? [listFailure(listError.message, h)]
-            : []),
-          ...(list?.indexing
-            ? [
-                h.p(
-                  [h.Class("inbox-status"), h.Role("status")],
-                  ["Organizing existing mail…"],
-                ),
-              ]
-            : []),
-          ...(list === null
-            ? []
-            : [
-                emptyTitle
-                  ? empty(
-                      {
-                        title: emptyTitle,
-                        icon: outlineIcon(h, mailIconPaths),
-                        action: filtered
-                          ? button(
-                              {
-                                size: "sm",
-                                variant: "outline",
-                                onClick: toFiltersMessage(
-                                  Filters.Message.Cleared(),
-                                ),
-                                children: ["Clear filters"],
-                              },
-                              h,
-                            )
-                          : undefined,
-                      },
-                      h,
-                    )
-                  : itemGroup(
-                      list.messages.map((message) =>
-                        messageItem(model, message, now, h),
-                      ),
-                      h,
-                    ),
-                ...(listError?.cursor != null
-                  ? [listFailure(listError.message, h)]
-                  : []),
-                ...(list.cursor &&
-                !list.indexing &&
-                !listRequest &&
-                !listError &&
-                visible
-                  ? [
-                      h.div(
-                        [
-                          h.Key(`inbox-list-end-${list.cursor}`),
-                          h.Class("inbox-list-end"),
-                          h.AriaHidden(true),
-                          h.OnMount(
-                            ObserveListEnd({ folder, cursor: list.cursor }),
-                          ),
-                        ],
-                        [],
-                      ),
-                    ]
-                  : []),
-              ]),
-        ],
-      ),
-      ...(folder === "trash" && selected === null
-        ? [emptyTrashDialog(model, h)]
-        : []),
-    ],
-  );
-};
-
-const invitationDateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeZone: "UTC",
-});
-const invitationTimeFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-  timeZone: "UTC",
-});
-const invitationSecondsFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "medium",
-  timeZone: "UTC",
-});
-
-const invitationWhen = ({
-  allDay,
-  start,
-  end,
-  timeZone,
-}: InvitationEventDetails) => {
-  const format = (value: string) =>
-    allDay
-      ? invitationDateFormat.format(new Date(value))
-      : (value.endsWith(":00")
-          ? invitationTimeFormat
-          : invitationSecondsFormat
-        ).format(new Date(`${value}Z`));
-  const last = allDay ? calendarDays(end, -1) : end;
-  const when =
-    start === last ? format(start) : `${format(start)} – ${format(last)}`;
-  return `${when} · ${allDay ? "All day" : (timeZone ?? "Local time")}`;
-};
-
-const invitationChanges = (
-  current: InvitationEventDetails,
-  incoming: InvitationEventDetails,
-  h: HtmlBuilder<Message>,
-) => {
-  const differences = (
-    [
-      ["Title", current.title, incoming.title],
-      ["Date and time", invitationWhen(current), invitationWhen(incoming)],
-      ["Location", current.location, incoming.location],
-      ["Description", current.description, incoming.description],
-    ] as const
-  ).filter(([, before, after]) => before !== after);
-  return differences.length
-    ? h.table(
-        [
-          h.Class("inbox-invitation-comparison"),
-          h.AriaLabel("Invitation changes"),
-        ],
-        [
-          h.thead(
-            [],
-            [
-              h.tr(
-                [],
-                [
-                  h.th([h.Scope("col")], ["Field"]),
-                  h.th([h.Scope("col")], ["Saved event"]),
-                  h.th([h.Scope("col")], ["Invitation"]),
-                ],
-              ),
-            ],
-          ),
-          h.tbody(
-            [],
-            differences.map(([field, before, after]) =>
-              h.tr(
-                [h.Key(field)],
-                [
-                  h.th([h.Scope("row")], [field]),
-                  h.td([], [before || "None"]),
-                  h.td([], [after || "None"]),
-                ],
-              ),
-            ),
-          ),
-        ],
-      )
-    : h.p([], ["The invitation and your saved event have the same details."]);
-};
-
-const cancellationCard = (
-  cancellation: Extract<typeof MailInvitation.Type, { kind: "cancellation" }>,
-  model: Model,
-  h: HtmlBuilder<Message>,
-) => {
-  const { part, organizer, organizerName, status } = cancellation;
-  const control = model.invitationControls[part];
-  const busy = Boolean(control?.request);
-  const saved = status.state === "cancellation" ? status : undefined;
-  const review = saved && control?.toggledReviewRevision === saved.revision;
-  return h.section(
-    [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
-    [
-      h.h2([], [saved?.current.title ?? "Meeting cancelled"]),
-      ...(saved ? [h.p([], ["Meeting cancelled by the organizer."])] : []),
-      h.p(
-        [],
-        [
-          `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
-        ],
-      ),
-      ...(saved
-        ? [
-            h.p([], [invitationWhen(saved.current)]),
-            h.p([], [`Calendar · ${saved.calendar}`]),
-          ]
-        : []),
-      ...(control?.notice ? [h.p([h.Role("status")], [control.notice])] : []),
-      ...(saved?.eligibility === "unknown"
-        ? [h.p([], ["Invitation order is unknown for this saved event."])]
-        : saved?.eligibility === "stale"
-          ? [
-              h.p(
-                [],
-                [
-                  "Your saved event has the same or a newer organizer sequence.",
-                ],
-              ),
-            ]
-          : []),
-      ...(saved?.eligibility === "remove"
-        ? [
-            h.div(
-              [h.Class("inbox-invitation-actions")],
-              [
-                button(
-                  {
-                    size: "sm",
-                    variant: "outline",
-                    disabled: busy,
-                    onClick: Message.ToggledInvitationReview({
-                      part,
-                      revision: saved.revision,
-                    }),
-                    children: [
-                      review ? "Keep saved event" : "Review cancellation",
-                    ],
-                  },
-                  h,
-                ),
-                ...(review
-                  ? [
-                      button(
-                        {
-                          size: "sm",
-                          variant: "destructive",
-                          disabled: busy,
-                          focusableWhenDisabled: true,
-                          onClick: Message.SavedInvitation({ part }),
-                          children: [
-                            busy ? "Removing…" : "Remove from Calendar",
-                          ],
-                        },
-                        h,
-                      ),
-                    ]
-                  : []),
-              ],
-            ),
-          ]
-        : []),
-      ...(status.state === "cancellation" || status.state === "saved"
-        ? [
-            h.a(
-              [h.Href(calendarEventPath(status.eventId))],
-              ["Open in Calendar"],
-            ),
-          ]
-        : status.state === "removed"
-          ? [
-              h.p(
-                [h.Role("status")],
-                ["This event was removed from your calendar."],
-              ),
-            ]
-          : [h.p([], ["You don’t have a saved copy of this event."])]),
-      ...(control?.error ? [h.p([h.Role("alert")], [control.error])] : []),
-    ],
-  );
-};
-
-const invitationCard = (
-  invitation: typeof MailInvitation.Type,
-  calendars: NonNullable<typeof InboxEntry.Type.invitationCalendars>,
-  model: Model,
-  h: HtmlBuilder<Message>,
-) => {
-  if ("kind" in invitation) return cancellationCard(invitation, model, h);
-  const { part, title, organizer, organizerName, status } = invitation;
-  const control = model.invitationControls[part];
-  const saving = Boolean(control?.request);
-  const review =
-    status.state === "update" &&
-    control?.toggledReviewRevision !== status.revision;
-  return h.section(
-    [h.Key(`calendar-${part}`), h.Class("inbox-invitation")],
-    [
-      h.h2([], [title]),
-      h.p(
-        [],
-        [
-          `Organizer · ${organizerName ? `${organizerName} <${organizer}>` : organizer}`,
-        ],
-      ),
-      h.p(
-        [],
-        [
-          invitation.recurring
-            ? `Repeats · First occurrence ${invitationWhen(invitation)}`
-            : invitationWhen(invitation),
-        ],
-      ),
-      ...(control?.notice ? [h.p([h.Role("status")], [control.notice])] : []),
-      ...(status.state === "saved" || status.state === "update"
-        ? [
-            ...(status.orderingUnknown
-              ? [h.p([], ["Invitation order is unknown for this saved event."])]
-              : []),
-            ...(status.state === "update"
-              ? [
-                  ...(review
-                    ? [invitationChanges(status.current, invitation, h)]
-                    : []),
-                  h.div(
-                    [h.Class("inbox-invitation-actions")],
-                    [
-                      button(
-                        {
-                          size: "sm",
-                          variant: "outline",
-                          disabled: saving,
-                          onClick: Message.ToggledInvitationReview({
-                            part,
-                            revision: status.revision,
-                          }),
-                          children: [
-                            review ? "Keep current event" : "Review update",
-                          ],
-                        },
-                        h,
-                      ),
-                      ...(review
-                        ? [
-                            button(
-                              {
-                                size: "sm",
-                                disabled: saving,
-                                focusableWhenDisabled: true,
-                                onClick: Message.SavedInvitation({ part }),
-                                children: [
-                                  saving ? "Applying…" : "Apply update",
-                                ],
-                              },
-                              h,
-                            ),
-                          ]
-                        : []),
-                    ],
-                  ),
-                ]
-              : []),
-            h.a(
-              [h.Href(calendarEventPath(status.eventId))],
-              ["Open in Calendar"],
-            ),
-          ]
-        : status.state === "removed"
-          ? [
-              h.p(
-                [h.Role("status")],
-                ["This event was removed from your calendar."],
-              ),
-            ]
-          : [
-              h.div(
-                [h.Class("inbox-invitation-actions")],
-                [
-                  nativeSelect(
-                    {
-                      label: "Calendar",
-                      showLabel: false,
-                      value: control?.calendarId ?? defaultCalendarId,
-                      disabled: saving,
-                      options: calendars.map(({ id, name }) => ({
-                        value: id,
-                        label: name,
-                      })),
-                      onChange: (calendarId) =>
-                        Message.ChoseInvitationCalendar({ part, calendarId }),
-                    },
-                    h,
-                  ),
-                  button(
-                    {
-                      size: "sm",
-                      variant: "outline",
-                      disabled: saving,
-                      onClick: Message.SavedInvitation({ part }),
-                      children: [saving ? "Adding…" : "Add to Calendar"],
-                    },
-                    h,
-                  ),
-                ],
-              ),
-            ]),
-      ...(control?.error ? [h.p([h.Role("alert")], [control.error])] : []),
-    ],
-  );
-};
-
-const entryContent = (model: Model, h: HtmlBuilder<Message>) => {
-  const { entry } = model;
-  return [
-    ...(entry && model.readFailed === entry.id
-      ? [h.p([h.Role("alert")], ["Could not update read status. Try again."])]
-      : []),
-    ...(model.entryRequest
-      ? [h.p([h.Role("status")], ["Opening message…"])]
-      : []),
-    ...(model.entryError
-      ? [
-          h.p([h.Role("alert")], [model.entryError]),
-          h.button(
-            [h.Type("button"), h.OnClick(Message.RetriedEntry())],
-            ["Retry"],
-          ),
-        ]
-      : []),
-    ...(entry
-      ? [
-          ...messageBody(entry, h, model),
-          ...(entry.attachments?.length
-            ? [
-                h.submodel({
-                  slotId: `inbox-attachments-${entry.id}`,
-                  view: Attachments.previewView,
-                  model: {
-                    id: entry.id,
-                    attachments: entry.attachments,
-                    state: model.attachmentPreview,
-                    trash: model.folder === "trash",
-                  },
-                  toParentMessage: toAttachmentMessage,
-                }),
-              ]
-            : []),
-          ...("receivedAt" in entry && entry.invitationCalendars
-            ? (entry.invitations ?? []).map((invitation) =>
-                invitationCard(
-                  invitation,
-                  entry.invitationCalendars!,
-                  model,
-                  h,
-                ),
-              )
-            : []),
-        ]
-      : []),
-  ];
-};
-
-const readerMessages = (model: Model): readonly ConversationMessage[] => {
-  const messages = model.thread?.messages ?? [];
-  const { entry, active } = model;
-  if (!entry || !active) return messages;
-  if (messages.some(({ id }) => id === entry.id))
-    return messages.map((message) =>
-      message.id === entry.id && entry.people
-        ? { ...message, people: entry.people }
-        : message,
-    );
-  return [...messages, messageFromEntry(entry)].sort(
-    (a, b) => a.timestamp - b.timestamp,
-  );
-};
-
-const profileAvatar = (
-  h: HtmlBuilder<Message>,
-  {
-    address,
-    person,
-    name,
-    aliases = [],
-    appearance,
-    editLabel,
-    canLinkSender,
-  }: {
-    address: string;
-    person: PersonSummary | undefined;
-    name: string;
-    aliases?: readonly string[];
-    appearance?: MailPerson["appearance"];
-    editLabel?: string;
-    canLinkSender?: boolean;
-  },
-) => {
-  const tooltip = participantTooltip(name, address, aliases);
-  const picture = mailAvatar(
-    h,
-    person,
-    { address, name, ...(appearance ? { appearance } : {}) },
-    Message.AvatarMounted(),
-  );
-  return editLabel && isPersonEmail(address)
-    ? h.button(
-        [
-          h.Type("button"),
-          h.DataAttribute("slot", "button"),
-          h.Class("inbox-profile-avatar"),
-          h.Title(tooltip),
-          h.AriaLabel(editLabel),
-          h.AriaHasPopup("dialog"),
-          h.AriaControls(personDialogId),
-          h.OnClick(
-            Message.RequestedPerson({
-              address,
-              name,
-              ...(canLinkSender ? { canLinkSender } : {}),
-              ...(!person && appearance?.kind === "service"
-                ? {
-                    suggestedCompany: true,
-                    ...(appearance.domain
-                      ? { suggestedDomain: appearance.domain }
-                      : {}),
-                  }
-                : {}),
-            }),
-          ),
-        ],
-        [picture],
-      )
-    : h.span(
-        [
-          h.Class("inbox-profile-avatar"),
-          h.Title(tooltip),
-          h.Role("img"),
-          h.AriaLabel(tooltip),
-        ],
-        [picture],
-      );
-};
-
-const mailIcon = (h: HtmlBuilder<Message>, path: string) =>
-  h.svg(
-    [
-      h.ViewBox("0 0 24 24"),
-      h.Width("16"),
-      h.Height("16"),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("2"),
-      h.StrokeLinecap("round"),
-      h.StrokeLinejoin("round"),
-      h.AriaHidden(true),
-    ],
-    [h.path([h.D(path)], [])],
-  );
-
-const restoreIconPath = "M9 14 4 9l5-5M4 9h10a5 5 0 0 1 0 10";
-const readIconPath = "M3 5h18v14H3zM3 6l9 7 9-7";
-
-const archiveItem = (
+export const archiveItem = (
   archived: boolean,
   disabled: boolean,
 ): DropdownMenu.Item<"archive"> => ({
@@ -3728,7 +2868,7 @@ const archiveItem = (
   disabled,
 });
 
-const senderPriorityItems = (
+export const senderPriorityItems = (
   rule: typeof SenderRule.Type | undefined,
   pending: boolean,
 ): DropdownMenu.Item<typeof SenderPriority.Type>[] => {
@@ -3757,7 +2897,7 @@ const senderPriorityItems = (
   return items;
 };
 
-const rowActionItems = (
+export const rowActionItems = (
   model: Model,
   row: typeof ConversationSummary.Type,
 ): DropdownMenu.Item<RowAction>[] => {
@@ -3800,449 +2940,7 @@ const rowActionItems = (
   return items;
 };
 
-const conversationActions = (model: Model, h: HtmlBuilder<Message>) => {
-  if (model.folder === "trash") return h.empty;
-  const canArchive = conversationArchiveTarget(model);
-  const items: DropdownMenu.Item<ConversationAction>[] = [
-    ...(canArchive
-      ? [archiveItem(Boolean(model.thread?.archived), false)]
-      : []),
-    ...(model.readOnly
-      ? []
-      : senderPriorityItems(
-          model.thread?.senderRule,
-          model.senderRuleRequest !== null,
-        )),
-  ];
-  if (items.length === 0) return h.empty;
-  return conversationMenu.view(
-    {
-      model: model.conversationMenu,
-      label: "Conversation actions",
-      disabled: model.archiveRequest !== null,
-      toParentMessage: toConversationMenuMessage,
-      trigger: { iconPaths: ellipsisIconPaths },
-      items,
-    },
-    h,
-  );
-};
-
-const attachmentActions = (model: Model, h: HtmlBuilder<Message>) => {
-  const entry = model.entry;
-  if (!entry?.attachments?.length || entry.id !== model.active?.id)
-    return h.empty;
-  const count = entry.attachments.length;
-  return Popover.view(
-    {
-      model: model.attachmentPopover,
-      label: `Attachments (${count})`,
-      trigger: mailIcon(
-        h,
-        "m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.5-8.5",
-      ),
-      content: h.submodel({
-        slotId: `inbox-attachment-list-${entry.id}`,
-        view: Attachments.listView,
-        model: {
-          id: entry.id,
-          attachments: entry.attachments,
-          trash: model.folder === "trash",
-        },
-        toParentMessage: toAttachmentMessage,
-      }),
-      toParentMessage: toAttachmentPopoverMessage,
-    },
-    h,
-  );
-};
-
-const messageOverflow = (model: Model, h: HtmlBuilder<Message>) => {
-  const { active, entry } = model;
-  if (!active) return h.empty;
-  const items: DropdownMenu.Item<MessageAction>[] = [];
-
-  if (entry?.id === active.id && entry.html) {
-    items.push({
-      action: "togglePlainText",
-      iconPaths: ["M4 5h16M4 10h16M4 15h10M4 20h10"],
-      label: model.showPlainText ? "Show formatted email" : "Show plain text",
-    });
-    if (entry.remoteImages?.blocked)
-      items.push({
-        action: "loadBlockedImages",
-        iconPaths: ["M3 3h18v18H3zM3 16l5-5 4 4 4-6 5 7M7 7h.01"],
-        label: "Load blocked images",
-        disabled: model.imageRequest !== null,
-      });
-    if (model.imageError)
-      items.push({
-        action: "retryImages",
-        iconPaths: ["M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"],
-        label: "Retry loading images",
-        disabled: model.imageRequest !== null,
-      });
-  }
-  if (active.folder === "inbox") {
-    if (
-      model.folder !== "trash" &&
-      entry?.id === active.id &&
-      "receivedAt" in entry
-    ) {
-      items.push({
-        action: "toggleUnread",
-        label: entryUnread(model) ? "Mark read" : "Mark unread",
-        disabled: Boolean(model.readRequests[entry.id]),
-        iconPaths: [readIconPath],
-      });
-    }
-    items.push({
-      action: "download",
-      label: "Download .eml",
-      iconPaths: [
-        "M12 3v12m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4",
-      ],
-    });
-  }
-  if (model.folder === "trash")
-    items.push({
-      action: "restore",
-      label:
-        model.recovery.restoring === active.id
-          ? "Restoring…"
-          : "Restore message",
-      disabled: model.recovery.request !== null,
-      iconPaths: [restoreIconPath],
-    });
-  if (!items.length) return h.empty;
-  return messageMenu.view(
-    {
-      model: model.messageMenu,
-      label: "Message actions",
-      toParentMessage: toMessageMenuMessage,
-      trigger: { iconPaths: ellipsisIconPaths },
-      items,
-    },
-    h,
-  );
-};
-
-const messageHeaderActions = (model: Model, h: HtmlBuilder<Message>) => {
-  const { active, entry } = model;
-  if (!active) return h.empty;
-  const inTrash = model.folder === "trash";
-  const canForward =
-    !inTrash && ownerComposeSender(model) && entry?.id === active.id;
-  const canReply = replyTarget(model) !== null;
-  const composeAction = (
-    label: string,
-    paths: readonly string[],
-    onClick: Message,
-  ) =>
-    button(
-      {
-        variant: "ghost",
-        size: "icon-sm",
-        ariaLabel: label,
-        dialogId: Compose.dialogId,
-        attributes: [h.Title(label)],
-        onClick,
-        children: [outlineIcon(h, paths)],
-      },
-      h,
-    );
-
-  return h.div(
-    [h.Class("inbox-message-tools")],
-    [
-      attachmentActions(model, h),
-      ...(canReply
-        ? [
-            composeAction(
-              "Reply",
-              ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"],
-              Message.RequestedReply(),
-            ),
-            composeAction(
-              "Reply all",
-              ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
-              Message.RequestedReplyAll(),
-            ),
-          ]
-        : []),
-      ...(canForward
-        ? [
-            composeAction(
-              "Forward",
-              ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
-              Message.RequestedForward(),
-            ),
-          ]
-        : []),
-      ...(inTrash || model.readOnly
-        ? []
-        : [
-            button(
-              {
-                variant: "ghost",
-                size: "icon-sm",
-                ariaLabel: "Delete message",
-                attributes: [
-                  h.Title("Delete message"),
-                  h.DataAttribute("message-delete", ""),
-                ],
-                disabled: model.deleteRequest !== null,
-                onClick: Message.RequestedMessageDelete({ id: active.id }),
-                children: [outlineIcon(h, trashIconPaths)],
-              },
-              h,
-            ),
-          ]),
-      messageOverflow(model, h),
-    ],
-  );
-};
-
-const entryView = (
-  model: Model,
-  selected: NonNullable<Model["selected"]>,
-  h: HtmlBuilder<Message>,
-) => {
-  const { active } = model;
-  const messages = readerMessages(model);
-  const participants = conversationPeople(messages);
-  const profiles = findProfiles(model.thread?.profiles);
-  const participantAvatars = groupParticipants(participants, profiles);
-  const latest = messages.at(-1);
-  const noiseSender =
-    model.folder === "noise" ? model.thread?.senderRule?.address : undefined;
-  const middleCount = model.middleRevealed
-    ? 0
-    : collapsibleMiddleCount(messages, [
-        selected,
-        active?.id,
-        model.quickReply.target,
-        model.compose.reply?.originalId,
-      ]);
-  const firstHidden = middleCount > 0 ? messages[1]?.id : undefined;
-  return mailReader(
-    {
-      key: selected,
-      label: "Message",
-      attributes: [h.OnMount(FocusEntry())],
-      messages,
-      active: active && {
-        id: active.id,
-        content: entryContent(model, h),
-        actions: messageHeaderActions(model, h),
-      },
-      sender: (message, address) => {
-        const person = profiles.get(normalizePersonEmail(address));
-        const name = person?.name || message.people?.sender?.name || "";
-        return {
-          name,
-          picture: profileAvatar(h, {
-            address,
-            person,
-            name,
-            appearance: message.people?.sender?.appearance,
-            editLabel: model.readOnly
-              ? undefined
-              : `Edit profile for ${address}`,
-            canLinkSender:
-              model.folder === "noise" && message.folder === "inbox",
-          }),
-        };
-      },
-      onToggle: ({ id, folder }) => Message.ToggledMessage({ id, folder }),
-      hidden: firstHidden
-        ? {
-            count: middleCount,
-            reveal: Message.RevealedMiddle({ firstMessageId: firstHidden }),
-          }
-        : undefined,
-      before: [
-        ...(!model.thread &&
-        model.threadRequest &&
-        !model.entryRequest &&
-        !model.entry
-          ? [h.p([h.Role("status")], ["Opening conversation…"])]
-          : []),
-        ...(model.threadFailed
-          ? [
-              h.p([h.Role("alert")], ["Could not load the conversation."]),
-              h.button(
-                [h.Type("button"), h.OnClick(Message.RetriedThread())],
-                ["Retry conversation"],
-              ),
-            ]
-          : []),
-        ...(messages.length
-          ? [
-              h.header(
-                [h.Class("inbox-conversation-heading")],
-                [
-                  h.div(
-                    [h.Class("inbox-conversation-title")],
-                    [
-                      h.h1([], [conversationSubject(messages)]),
-                      isWorkspaceSplit(model.layout)
-                        ? h.empty
-                        : conversationActions(model, h),
-                    ],
-                  ),
-                  ...(participantAvatars.length
-                    ? [
-                        avatarGroup(
-                          participantAvatars.map(
-                            ([
-                              key,
-                              {
-                                addresses: [address, ...aliases],
-                                name,
-                                person,
-                                appearance,
-                              },
-                            ]) => ({
-                              key,
-                              label: participantTooltip(name, address, aliases),
-                              picture: profileAvatar(h, {
-                                address,
-                                person,
-                                name,
-                                aliases,
-                                appearance,
-                                editLabel: model.readOnly
-                                  ? undefined
-                                  : `Edit participant profile for ${address}`,
-                                canLinkSender:
-                                  normalizePersonEmail(address) === noiseSender,
-                              }),
-                            }),
-                          ),
-                          h,
-                          "Participant profiles",
-                        ),
-                      ]
-                    : []),
-                ],
-              ),
-            ]
-          : []),
-      ],
-      after: [
-        ...(!model.readOnly &&
-        model.folder !== "trash" &&
-        latest &&
-        (model.senders.length ||
-          (model.quickReply.anchor === selected && model.quickReply.target)) &&
-        !model.list?.indexing
-          ? [
-              h.submodel({
-                slotId: "inbox-inline-reply",
-                view: QuickReply.view,
-                model: {
-                  state: model.quickReply,
-                  anchor: selected,
-                  latest: latest.id,
-                  senders: model.senders,
-                  preferredSender:
-                    normalizePersonEmail(
-                      (latest.folder === "sent"
-                        ? latest.people?.sender?.address
-                        : latest.deliveryAddress) ?? "",
-                    ) ||
-                    model.senders[0] ||
-                    null,
-                  latestIncoming:
-                    messages.findLast(({ folder }) => folder === "inbox")?.id ??
-                    null,
-                },
-                toParentMessage: toQuickReplyMessage,
-              }),
-            ]
-          : []),
-      ],
-    },
-    h,
-  );
-};
-
-const mailboxIcons = {
-  inbox:
-    "M4 12l2.5-7h11l2.5 7v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6Zm0 0h4l2 3h4l2-3h4",
-  sent: "m21 3-6 18-4-8-8-4 18-6Zm0 0L11 13",
-  all: "M5 8h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Zm0 1 7 6 7-6M7 4h10",
-  archive: "M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8Zm-1-4h18v4H3zM10 12h4",
-  trash: "M3 6h18M8 6V3h8v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
-} as const;
-
-const folderNavigation = (
-  model: Model,
-  mailboxes: readonly Mailbox[] | null,
-  h: HtmlBuilder<Message>,
-) =>
-  h.div(
-    [],
-    [
-      ...(mailboxes?.length &&
-      (model.readOnly
-        ? mailboxes.length > 1 || selectedMailbox() !== null
-        : mailboxes.some(({ id }) => id === selectedMailbox()))
-        ? [
-            navigationLinks(
-              {
-                label: "Mailboxes",
-                variant: "sidebar",
-                destinations: [
-                  {
-                    href: mailPath,
-                    label: "All mailboxes",
-                    icon: mailIcon(h, mailboxIcons.all),
-                    current: selectedMailbox() === null,
-                  },
-                  ...(model.readOnly
-                    ? mailboxes.map(({ id, name }) => ({
-                        href: mailboxUrl(mailPath, id),
-                        label: name,
-                        icon: mailIcon(h, mailboxIcons.inbox),
-                        current: selectedMailbox() === id,
-                      }))
-                    : []),
-                ],
-              },
-              h,
-            ),
-            h.hr([h.Class("mailbox-nav-divider")]),
-          ]
-        : []),
-      navigationLinks(
-        {
-          label: "Mailbox navigation",
-          variant: "sidebar",
-          destinations: (["inbox", "sent", "all", "archive", "trash"] as const)
-            .filter((folder) => !model.readOnly || folder !== "trash")
-            .map((folder) => ({
-              href: selectedMailboxUrl(folderPath(folder)),
-              label: mailboxLabels[folder],
-              icon: mailIcon(h, mailboxIcons[folder]),
-              current:
-                folder === model.folder ||
-                (folder === "inbox" && isInboxView(model.folder)),
-              unread: folder === "inbox" ? visibleUnreadCount(model) : 0,
-            })),
-        },
-        h,
-      ),
-    ],
-  );
-
-type ViewInputs = ScreenSwitcherInputs & {
-  mailboxes: readonly Mailbox[] | null;
-  mailboxesError: string;
-};
-
-const readerModel = (snapshot: Model): Model => {
+export const readerModel = (snapshot: Model): Model => {
   const entry = snapshot.entry;
   const pending = entry && snapshot.readRequests[entry.id];
   return {
@@ -4255,179 +2953,3 @@ const readerModel = (snapshot: Model): Model => {
         : entry,
   };
 };
-
-const inboxView = (
-  snapshot: Model,
-  { mailboxes, mailboxesError, screenSwitcher }: ViewInputs,
-  h: HtmlBuilder<Message>,
-) => {
-  const model = readerModel(snapshot);
-  const mailbox = mailboxes?.find(({ id }) => id === selectedMailbox());
-  const unavailable =
-    selectedMailbox() !== null && mailboxes !== null && !mailbox;
-  const split = isWorkspaceSplit(model.layout);
-  const listVisible = isListVisible(model);
-  const showPrioritySwitch =
-    !model.readOnly && listVisible && isInboxView(model.folder);
-  const listIndicator = listVisible
-    ? [
-        h.span(
-          [h.Class("inbox-list-indicator")],
-          model.listRequest
-            ? [
-                spinner(
-                  model.listRequest.cursor !== null
-                    ? "Loading more messages…"
-                    : model.list
-                      ? "Refreshing messages…"
-                      : "Loading messages…",
-                  h,
-                ),
-              ]
-            : [],
-        ),
-      ]
-    : [];
-
-  return workspace(
-    {
-      className: "inbox",
-      attributes: [h.Key("mail-workspace"), h.OnMount(WatchWorkspaceWidth())],
-      layout: split ? "split" : "stacked",
-      header: screenHeader(
-        {
-          screenSwitcher,
-          title: mailbox
-            ? `${mailbox.name} · ${mailboxLabels[model.folder]}`
-            : mailboxLabels[model.folder],
-          navigation: [
-            ...(!listVisible
-              ? [
-                  button(
-                    {
-                      variant: "ghost",
-                      size: "icon-sm",
-                      ariaLabel: "Back",
-                      onClick: Message.RequestedBack(),
-                      children: [backIcon(h)],
-                    },
-                    h,
-                  ),
-                ]
-              : []),
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: "Mail folders",
-                    attributes: [
-                      h.Id(`${model.folderSheet.id}-button`),
-                      h.AriaExpanded(model.folderSheet.isOpen),
-                    ],
-                    dialogId: model.folderSheet.id,
-                    onClick: Message.GotFolderSheetMessage({
-                      message: Dialog.Message.RequestedOpen(),
-                    }),
-                    children: [mailIcon(h, "M4 6h16M4 12h16M4 18h16")],
-                  },
-                  h,
-                ),
-              ],
-            ),
-          ],
-          controls: [
-            ...(!model.readOnly &&
-            model.selected === null &&
-            model.folder === "trash"
-              ? [
-                  button(
-                    {
-                      size: "sm",
-                      variant: "outline",
-                      dialogId: emptyTrashDialogId,
-                      attributes: [
-                        h.Id(emptyTrashButtonId),
-                        h.AriaExpanded(model.emptyTrashDialogOpen),
-                      ],
-                      disabled:
-                        !canEmptyTrash(model) ||
-                        model.emptyTrashRequest !== null,
-                      onClick: Message.OpenedEmptyTrashDialog(),
-                      children: ["Empty trash"],
-                    },
-                    h,
-                  ),
-                ]
-              : listVisible && supportsMailFilters(model.folder)
-                ? [
-                    h.submodel({
-                      slotId: "inbox-filters",
-                      model: model.filters,
-                      view: Filters.view,
-                      viewInputs: { readOnly: model.readOnly },
-                      toParentMessage: toFiltersMessage,
-                    }),
-                  ]
-                : []),
-            ...(showPrioritySwitch ? [] : listIndicator),
-          ],
-          viewControls: showPrioritySwitch
-            ? [inboxPrioritySwitch(model, h), ...listIndicator]
-            : undefined,
-          endControls: [
-            workspaceLayoutButton(model.layout, Message.ToggledSplitView(), h),
-          ],
-        },
-        h,
-      ),
-      detailHeader: split
-        ? screenHeader(
-            {
-              pane: "detail",
-              endControls: model.selected
-                ? [conversationActions(model, h)]
-                : [],
-            },
-            h,
-          )
-        : h.empty,
-      sidebar: {
-        switcher: screenSwitcher,
-        content: folderNavigation(model, mailboxes, h),
-      },
-      list:
-        unavailable || mailboxesError
-          ? h.div(
-              [h.Class("workspace-list inbox-status"), h.Role("status")],
-              [
-                h.p([], [mailboxesError || "This mailbox is unavailable."]),
-                model.readOnly
-                  ? h.empty
-                  : h.a([h.Href(mailSettingsPath)], ["Mail settings"]),
-              ],
-            )
-          : listView(model, h),
-      ...(model.selected
-        ? { detail: entryView(model, model.selected, h) }
-        : {}),
-      hasSelection: model.selected !== null,
-      sheet: navigationDrawer(
-        {
-          model: model.folderSheet,
-          triggerId: `${model.folderSheet.id}-button`,
-          title: "Mail folders",
-          content: folderNavigation(model, mailboxes, h),
-          toParentMessage: (message) =>
-            Message.GotFolderSheetMessage({ message }),
-        },
-        h,
-      ),
-    },
-    h,
-  );
-};
-
-export const view = Submodel.defineView<Model, Message, ViewInputs>(inboxView);

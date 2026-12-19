@@ -358,7 +358,8 @@ orumai-vault-reader {
   }
 
   .workspace-split .workspace-header,
-  .workspace-split > .workspace-list {
+  .workspace-split > .workspace-list,
+  .inbox.workspace-split .inbox-list {
     border-inline-end: 1px solid var(--layout-border);
   }
 }
@@ -1755,6 +1756,16 @@ button {
 .link-create-form {
   display: grid;
   gap: 1rem;
+}
+
+orumai-inbox-view,
+.inbox-view-content,
+.inbox-navigation-controls {
+  display: contents;
+}
+
+.inbox-folder-navigation nav > ul {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .inbox-status {

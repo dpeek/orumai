@@ -122,6 +122,19 @@ it("scopes message focus to the Mail route", () => {
     page: "mail",
     mailRoute: { folder: "all", id: received, focusMessage: true },
   });
+  expect(
+    route(
+      mailMessageLink(received).replace(
+        "#message",
+        "?mailbox=personal#message",
+      ),
+    ).mailRoute,
+  ).toEqual({
+    folder: "all",
+    id: received,
+    focusMessage: true,
+    mailboxId: "personal",
+  });
   expect(route(`/app/mail/${mailKey}#message`).mailRoute).toEqual({
     folder: "inbox",
     id: received,
@@ -136,7 +149,7 @@ it("distinguishes selections and ignores URL parts outside workspace routing", (
   );
   expect(
     sameWorkspaceRoute(route("/app/mail?mailbox=test"), route("/app/mail")),
-  ).toBe(true);
+  ).toBe(false);
   for (const [from, to] of [
     ["/app", "/app/mail"],
     ["/app/chat", `/app/chat/${channel}`],

@@ -157,6 +157,7 @@ export const effectItem = <Message>(
     attributes,
     linkAttributes,
     variant = "default",
+    linkTitleOnly = false,
   }: {
     key: string;
     title: string;
@@ -167,10 +168,24 @@ export const effectItem = <Message>(
     attributes?: Readonly<Record<string, string | undefined>>;
     linkAttributes?: Readonly<Record<string, string | undefined>>;
     variant?: ItemVariant;
+    linkTitleOnly?: boolean;
   },
   h: EffectHtml.H<Message>,
 ) => {
   const descriptionId = `item-description-${key}`;
+  const link = h.a
+    .attrs({
+      href,
+      "data-slot": "item-link",
+      "aria-label": title,
+      "aria-describedby": description ? descriptionId : undefined,
+    })
+    .attrs(linkAttributes ?? {})
+    .class(stylex.props(styles.link).className ?? "");
+  const heading = h.div
+    .attr("data-slot", "item-title")
+    .class(itemClassNames.title)
+    .children(title);
   const body = [
     media &&
       h.div
@@ -181,10 +196,7 @@ export const effectItem = <Message>(
       .attr("data-slot", "item-content")
       .class(itemClassNames.content)
       .children(
-        h.div
-          .attr("data-slot", "item-title")
-          .class(itemClassNames.title)
-          .children(title),
+        href && linkTitleOnly ? link.children(heading) : heading,
         description &&
           h.div
             .attrs({ id: descriptionId, "data-slot": "item-description" })
@@ -198,17 +210,8 @@ export const effectItem = <Message>(
     .attrs(attributes ?? {})
     .class(itemClassName(variant))
     .children(
-      href
-        ? h.a
-            .attrs({
-              href,
-              "data-slot": "item-link",
-              "aria-label": title,
-              "aria-describedby": description ? descriptionId : undefined,
-            })
-            .attrs(linkAttributes ?? {})
-            .class(stylex.props(styles.link).className ?? "")
-            .children(...body)
+      href && !linkTitleOnly
+        ? link.children(...body)
         : h.div
             .attr("data-slot", "item-body")
             .class(itemClassNames.body)
@@ -218,6 +221,69 @@ export const effectItem = <Message>(
           .attr("data-slot", "item-actions")
           .class(itemClassNames.actions)
           .children(action),
+    );
+};
+
+export const effectItemDisclosure = <Message>(
+  props: {
+    key: string;
+    media: View.Input<NoInfer<Message>>;
+    summary: View.Input<NoInfer<Message>>;
+    trailing: View.Input<NoInfer<Message>>;
+    toggle?: {
+      label: string;
+      onPress: NoInfer<Message>;
+      attributes?: Readonly<Record<string, string | undefined>>;
+    };
+    panel?: View.Input<NoInfer<Message>>;
+  },
+  h: EffectHtml.H<Message>,
+) => {
+  const { panel, toggle } = props;
+  const panelId = `item-panel-${props.key}`;
+  return h.li
+    .key(props.key)
+    .attrs({ "data-slot": "item", "data-variant": "outline" })
+    .class(stylex.props(styles.item, styles.outline).className ?? "")
+    .children(
+      h.div
+        .attr("data-slot", "item-header")
+        .class(stylex.props(styles.row).className ?? "")
+        .children(
+          h.div
+            .attr("data-slot", "item-media")
+            .class(itemClassNames.media)
+            .children(props.media),
+          toggle
+            ? h.button
+                .attr("type", "button")
+                .class(
+                  stylex.props(styles.summary, styles.disclosure).className ??
+                    "",
+                )
+                .attrs({
+                  "data-slot": "button",
+                  "data-item-disclosure": "",
+                  "aria-label": toggle.label,
+                  "aria-expanded": panel ? "true" : "false",
+                  "aria-controls": panel ? panelId : undefined,
+                  ...toggle.attributes,
+                })
+                .on("click", () => toggle.onPress)
+                .children(props.summary)
+            : h.div
+                .class(stylex.props(styles.summary).className ?? "")
+                .children(props.summary),
+          h.div
+            .attr("data-slot", "item-actions")
+            .class(stylex.props(styles.trailing).className ?? "")
+            .children(props.trailing),
+        ),
+      panel &&
+        h.section
+          .attrs({ id: panelId, "data-slot": "item-panel" })
+          .class(stylex.props(styles.panel).className ?? "")
+          .children(panel),
     );
 };
 

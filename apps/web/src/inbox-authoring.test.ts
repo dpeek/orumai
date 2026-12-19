@@ -17,7 +17,7 @@ const body = {
 };
 
 it("preserves a formatted compose draft on send failure and resets it after sending", () => {
-  let model = Compose.update(Compose.initial, Compose.Message.Opened()).model;
+  let model = Compose.update(Compose.initial, Compose.Message.Opened({})).model;
   model = Compose.update(
     model,
     Compose.Message.LoadedSenders({
@@ -120,7 +120,7 @@ it("requires an explicit replacement sender when a reply address is unavailable"
 it("keeps the From choice and draft fields across a sender refresh", () => {
   const from = "shared@dpeek.com";
   const alternative = "other@dpeek.com";
-  let model = Compose.update(Compose.initial, Compose.Message.Opened()).model;
+  let model = Compose.update(Compose.initial, Compose.Message.Opened({})).model;
   model = Compose.update(
     model,
     Compose.Message.LoadedSenders({

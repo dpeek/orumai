@@ -1,6 +1,7 @@
 export { effectAlert as alert } from "./alert.ts";
 export { Confirmation as AlertDialog } from "./alert-dialog.ts";
 export { effectAvatar as avatar } from "./avatar.ts";
+export { effectAvatarGroup as avatarGroup } from "./avatar-group.ts";
 export {
   buttonClassName,
   buttonIconClassNames,
@@ -29,10 +30,17 @@ export {
   textareaClassName,
 } from "./field.ts";
 export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
-export { effectItem as item, effectItemGroup as itemGroup } from "./item.ts";
+export {
+  effectItem as item,
+  effectItemDisclosure as itemDisclosure,
+  effectItemGroup as itemGroup,
+} from "./item.ts";
 export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
-export { effectSidebarLinks as sidebarLinks } from "./navigation.ts";
+export {
+  effectPillLinks as pillLinks,
+  effectSidebarLinks as sidebarLinks,
+} from "./navigation.ts";
 export { effectNativeSelect as nativeSelect } from "./native-select.ts";
 export { NavigationDrawer } from "./navigation-drawer.ts";
 export {
