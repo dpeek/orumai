@@ -70,6 +70,7 @@ import {
   invitationSettings,
   registerInvitationSettings,
 } from "./invitation-settings.ts";
+import * as UserDirectory from "./user-directory.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
@@ -210,6 +211,7 @@ import {
   isLegacyAdminPath,
   legacyWorkspaceRedirect,
   settingsSectionPath,
+  usersSettingsPath,
 } from "./settings-route.ts";
 import * as TagSettingsHost from "./tag-settings-host.ts";
 import { catalogFrom } from "./tag-settings.ts";
@@ -2983,7 +2985,7 @@ const loadPage = (
                 model: next,
                 commands: [
                   Navigate({
-                    href: settingsSectionPath("users"),
+                    href: usersSettingsPath(),
                     mode: "replace",
                   }),
                 ],
@@ -5167,6 +5169,7 @@ const settingsView = (
     : "account";
   const navigation = settingsNavigation(section, owner, h);
   const users = section === "users" ? model.userSettings : null;
+  const selectedUserId = users?.selectedId ?? null;
   const split = users !== null && isWorkspaceSplit(users.layout);
   const usersListVisible = users === null || UserSettings.isListVisible(users);
   const user = users === null ? undefined : UserSettings.selectedUser(users);
@@ -5205,7 +5208,7 @@ const settingsView = (
               ? [
                   screenHeaderBack(
                     {
-                      href: settingsSectionPath("users"),
+                      href: usersSettingsPath(),
                       label: "Back to Users",
                     },
                     h,
@@ -5242,7 +5245,11 @@ const settingsView = (
                       button(
                         {
                           size: "sm",
-                          dialogId: users.createDialog.id,
+                          dialogId: UserDirectory.createDialogId,
+                          attributes: [
+                            h.Id(UserDirectory.createTriggerId),
+                            h.AriaExpanded(users.createOpen),
+                          ],
                           onClick: toUserSettingsMessage(
                             UserSettings.Message.RequestedCreate(),
                           ),
@@ -5285,7 +5292,7 @@ const settingsView = (
       ),
       detailHeader: split ? screenHeader({ pane: "detail" }, h) : h.empty,
       sidebar: { switcher: screenSwitcher, content: navigation },
-      hasSelection: Boolean(users?.selectedId),
+      hasSelection: selectedUserId !== null,
       list: users
         ? h.submodel({
             slotId: "user-settings-list",
@@ -5302,7 +5309,7 @@ const settingsView = (
               ),
             ],
           ),
-      detail: users?.selectedId
+      detail: users && selectedUserId !== null
         ? h.submodel({
             slotId: "user-settings-detail",
             view: UserSettings.detailView,
@@ -6920,6 +6927,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerPushSettings();
   registerVaultSetup();
   TagSettingsHost.register();
+  UserDirectory.register();
   registerInvitationSettings();
   DropdownMenu.register();
   registerPopover();

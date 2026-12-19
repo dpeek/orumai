@@ -38,8 +38,10 @@ export const legacyWorkspaceRedirect = (pathname: string) => {
   return id ? workspaceSettingsPath(id) : null;
 };
 
+export const usersSettingsPath = () => settingsSectionPath("users");
+
 export const userSettingsPath = (id: string) =>
-  `${settingsSectionPath("users")}/${encodeURIComponent(id)}`;
+  `${usersSettingsPath()}/${encodeURIComponent(id)}`;
 
 export const settingsUserFor = (pathname: string) => {
   const prefix = userSettingsPath("");

@@ -154,6 +154,7 @@ export const effectItem = <Message>(
     media,
     action,
     href,
+    linkAttributes,
   }: {
     key: string;
     title: string;
@@ -161,6 +162,7 @@ export const effectItem = <Message>(
     media?: View.Input<NoInfer<Message>>;
     action?: View.Input<NoInfer<Message>>;
     href?: string;
+    linkAttributes?: Readonly<Record<string, string | undefined>>;
   },
   h: EffectHtml.H<Message>,
 ) => {
@@ -193,6 +195,7 @@ export const effectItem = <Message>(
       href
         ? h.a
             .attrs({ href, "data-slot": "item-link", "aria-label": title })
+            .attrs(linkAttributes ?? {})
             .class(stylex.props(styles.link).className ?? "")
             .children(...body)
         : h.div
