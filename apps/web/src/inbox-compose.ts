@@ -1,22 +1,10 @@
 import { mailboxUrl } from "./mail-settings-contract.ts";
-import {
-  alert,
-  button,
-  Dialog,
-  field,
-  fieldClassNames,
-  fileInput,
-  input,
-  nativeSelect,
-} from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { MailboxId } from "@orumai/core/mail-import";
-import { Command, Submodel, Update } from "foldkit";
-import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-import { EditorBody, mailEditor } from "./mail-editor-contract.ts";
+import { UiSchema } from "effect/ui";
+import { Command, Update } from "foldkit";
+import { EditorBody } from "./mail-format.ts";
 import {
-  inboxComposeLimits,
   InboxDraft,
   InboxSenders,
   MailMessageId,
@@ -29,11 +17,7 @@ import {
   inboxSendersPath,
   SenderUnavailable,
 } from "./inbox-contract.ts";
-import {
-  senderOptions,
-  sendInboxRequest,
-  SentConfirmation,
-} from "./inbox-send.ts";
+import { sendInboxRequest, SentConfirmation } from "./inbox-send.ts";
 
 const ReplyDraft = Schema.Struct({
   ...InboxDraft.fields,
@@ -47,19 +31,22 @@ const ReplyDraft = Schema.Struct({
 });
 
 export const dialogId = "inbox-compose";
-const formId = "inbox-compose-form";
-const fileInputId = "mail-files";
+export const fileInputId = "mail-files";
+export const composeTriggerId = (mode: "reply" | "reply-all" | "forward") =>
+  `${dialogId}-${mode}`;
 const attachmentLimitError =
   "Attachments must total at most 10 MB and 20 files.";
 const Header = Schema.Literals(["to", "cc", "subject"]);
+const Headers = Schema.Record(Header, Schema.String);
 
 export const Model = Schema.Struct({
-  dialog: Dialog.Model,
+  open: Schema.Boolean,
+  triggerId: Schema.optionalKey(Schema.String),
   mailboxId: Schema.NullOr(Schema.String),
   from: Schema.NullOr(Schema.String),
   senders: Schema.NullOr(InboxSenders.fields.senders),
   loadingSenders: Schema.NullOr(Schema.String),
-  headers: Schema.Record(Header, Schema.String),
+  headers: Headers,
   body: EditorBody,
   attachments: OutgoingAttachments,
   loadingFiles: Schema.NullOr(Schema.String),
@@ -68,10 +55,10 @@ export const Model = Schema.Struct({
   request: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
 });
-type Model = typeof Model.Type;
+export type Model = typeof Model.Type;
 
 export const initial: Model = {
-  dialog: Dialog.init({ id: dialogId }),
+  open: false,
   mailboxId: null,
   from: null,
   senders: null,
@@ -86,8 +73,11 @@ export const initial: Model = {
   error: null,
 };
 
-export const Message = defineMessageUnion({
-  Opened: { mailboxId: Schema.optionalKey(Schema.NullOr(Schema.String)) },
+export const Message = UiSchema.TaggedEnum({
+  Opened: {
+    mailboxId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    triggerId: Schema.optionalKey(Schema.String),
+  },
   OpenedReply: {
     from: Schema.NullOr(Schema.String),
     reply: ReplyDraft,
@@ -98,8 +88,7 @@ export const Message = defineMessageUnion({
   RefreshedSenders: InboxSenders.fields,
   LoadedSenders: { request: Schema.String, ...InboxSenders.fields },
   FailedSenders: { request: Schema.String },
-  Closed: {},
-  GotDialogMessage: { message: Dialog.Message },
+  Dismissed: {},
   Submitted: {},
   EditedHeader: { field: Header, value: Schema.String },
   EditedBody: { body: EditorBody },
@@ -119,22 +108,12 @@ export const Message = defineMessageUnion({
 });
 type Message = typeof Message.Type;
 
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
-
 const loadSenders = Command.define("LoadComposeSenders", {
   args: { request: Schema.String, mailboxId: Schema.NullOr(Schema.String) },
   messages: [
-    Message.LoadedSenders,
-    Message.FailedSenders,
-    Message.SessionExpired,
+    Message.cases.LoadedSenders,
+    Message.cases.FailedSenders,
+    Message.cases.SessionExpired,
   ],
   execute: ({ request, mailboxId }) =>
     Effect.promise(async (signal) => {
@@ -194,35 +173,28 @@ const openDraft = (
   from: string | null = null,
   reply: Model["reply"] = null,
   mailboxId: string | null = null,
+  triggerId?: string,
 ) => {
-  if (model.dialog.isOpen) return { model };
-  const opened = foldDialog(
-    {
-      ...initial,
-      mailboxId,
-      from,
-      reply,
-      headers: {
-        to: reply?.to ?? "",
-        cc: reply?.cc ?? "",
-        subject: reply?.subject ?? "",
-      },
-      body: { text: reply?.text ?? "" },
+  if (model.open) return { model };
+  return requestSenders({
+    ...initial,
+    open: true,
+    ...(triggerId ? { triggerId } : {}),
+    mailboxId,
+    from,
+    reply,
+    headers: {
+      to: reply?.to ?? "",
+      cc: reply?.cc ?? "",
+      subject: reply?.subject ?? "",
     },
-    Dialog.Message.RequestedOpen(),
-  );
-  const loading = requestSenders(opened.model);
-  return {
-    model: loading.model,
-    commands: [...(opened.commands ?? []), ...(loading.commands ?? [])],
-  };
+    body: { text: reply?.text ?? "" },
+  });
 };
 
-const closeDraft = (model: Model) =>
-  foldDialog(
-    { ...initial, dialog: model.dialog },
-    Dialog.Message.RequestedClose(),
-  );
+const closeDraft = ({ triggerId }: Model) => ({
+  model: { ...initial, ...(triggerId ? { triggerId } : {}) },
+});
 
 const withinAttachmentLimits = (
   files: typeof OutgoingAttachments.Type,
@@ -235,7 +207,7 @@ const withinAttachmentLimits = (
 
 const ReadFiles = Command.define("ReadMailFiles", {
   args: { request: Schema.String },
-  messages: [Message.LoadedFiles],
+  messages: [Message.cases.LoadedFiles],
   execute: ({ request }) =>
     Effect.promise(async () => {
       try {
@@ -282,22 +254,19 @@ const Send = Command.define("SendInboxEmail", {
     mailboxId: Schema.NullOr(Schema.String),
     from: Schema.String,
     reply: Schema.NullOr(ReplyDraft),
+    headers: Headers,
+    body: EditorBody,
     attachments: OutgoingAttachments,
   },
   messages: [
-    Message.Sent,
-    Message.Failed,
-    Message.SendFailed,
-    Message.SenderUnavailable,
-    Message.SessionExpired,
+    Message.cases.Sent,
+    Message.cases.Failed,
+    Message.cases.SendFailed,
+    Message.cases.SenderUnavailable,
+    Message.cases.SessionExpired,
   ],
-  execute: ({ request, mailboxId, from, reply, attachments }) =>
+  execute: ({ request, mailboxId, from, reply, headers, body, attachments }) =>
     Effect.promise(async (signal) => {
-      const form = document.getElementById(formId);
-      const input =
-        form instanceof HTMLFormElement
-          ? Object.fromEntries(new FormData(form))
-          : null;
       const files = [...attachments];
       if (!withinAttachmentLimits(files, reply?.forwarded))
         return Message.Failed({
@@ -338,7 +307,8 @@ const Send = Command.define("SendInboxEmail", {
           error: attachmentLimitError,
         });
       const draft = Schema.decodeUnknownOption(InboxDraft)({
-        ...input,
+        ...headers,
+        ...body,
         attachments: files,
       });
       if (draft._tag === "None") {
@@ -388,10 +358,17 @@ export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Opened: ({ mailboxId }) => openDraft(model, null, null, mailboxId),
+  Message.match(message, {
+    Opened: ({ mailboxId, triggerId }) =>
+      openDraft(model, null, null, mailboxId, triggerId),
     OpenedReply: ({ from, reply, scope }) =>
-      openDraft(model, from, reply, scope),
+      openDraft(
+        model,
+        from,
+        reply,
+        scope,
+        composeTriggerId(reply.mode ?? "reply"),
+      ),
     ChangedSender: ({ from }) => ({
       model:
         !model.request && (!from || model.senders?.includes(from))
@@ -414,19 +391,9 @@ export const update = (
           ? { ...model, senders: null, loadingSenders: null }
           : model,
     }),
-    Closed: () => (model.request ? { model } : closeDraft(model)),
-    GotDialogMessage: ({ message }) => {
-      if (message._tag === "RequestedClose")
-        return model.request ? { model } : closeDraft(model);
-      const result = foldDialog(model, message);
-      return model.dialog.isOpen &&
-        !result.model.dialog.isOpen &&
-        !model.request
-        ? { ...result, model: { ...initial, dialog: result.model.dialog } }
-        : result;
-    },
+    Dismissed: () => (model.request ? { model } : closeDraft(model)),
     PickedFiles: () => {
-      if (model.request || model.loadingFiles) return { model };
+      if (!model.open || model.request || model.loadingFiles) return { model };
       const request = crypto.randomUUID();
       return {
         model: { ...model, loadingFiles: request, fileError: null },
@@ -483,6 +450,7 @@ export const update = (
     Submitted: () => {
       const { from } = model;
       if (
+        !model.open ||
         !from ||
         !model.senders?.includes(from) ||
         model.loadingSenders ||
@@ -499,6 +467,8 @@ export const update = (
             mailboxId: model.mailboxId,
             from,
             reply: model.reply,
+            headers: model.headers,
+            body: model.body,
             attachments: model.attachments,
           }),
         ],
@@ -524,226 +494,3 @@ export const update = (
     }),
     SessionExpired: () => ({ model }),
   });
-
-const composeTitle = (reply: Model["reply"]) => {
-  if (reply?.mode === "forward") return "Forward";
-  if (reply?.mode === "reply-all") return "Reply all";
-  return reply ? "Reply" : "New email";
-};
-
-const composeForm = (
-  model: Model,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: HtmlBuilder<Message>,
-) => {
-  const { reply } = model;
-  const pending = model.request !== null;
-  const preparing = model.loadingFiles !== null;
-  const busy = pending || preparing;
-  const senders = model.senders ?? [];
-  const senderReady = model.from !== null && senders.includes(model.from);
-  const focusMessage = reply !== null && reply.mode !== "forward";
-  const editor = mailEditor.withMessage(h);
-  const headerField = (name: typeof Header.Type, label: string) => {
-    const recipient = name !== "subject";
-    return field(
-      label,
-      input(
-        [
-          h.Name(name),
-          h.Type(recipient ? "email" : "text"),
-          ...(recipient ? [h.Multiple(true)] : []),
-          h.Maxlength(
-            recipient ? inboxComposeLimits.to : inboxComposeLimits.subject,
-          ),
-          h.Required(name !== "cc"),
-          h.Readonly(pending),
-          h.Value(model.headers[name]),
-          h.OnInput((value) => Message.EditedHeader({ field: name, value })),
-          ...(name === "to" && !focusMessage ? initialFocus : []),
-        ],
-        h,
-      ),
-      h,
-    );
-  };
-  const removeButton = (name: string, onClick: Message) =>
-    button(
-      {
-        variant: "ghost",
-        size: "sm",
-        ariaLabel: `Remove ${name}`,
-        disabled: busy,
-        onClick,
-        children: ["Remove"],
-      },
-      h,
-    );
-  const attachments = [
-    ...model.attachments.map((file, index) =>
-      h.li(
-        [],
-        [
-          h.span([], [file.filename]),
-          removeButton(file.filename, Message.RemovedFile({ index })),
-        ],
-      ),
-    ),
-    ...(reply?.forwarded ?? []).map((file) =>
-      h.li(
-        [h.Key(`forwarded-${file.part}`)],
-        [
-          h.span([], [file.name]),
-          removeButton(
-            file.name,
-            Message.RemovedForwarded({ part: file.part }),
-          ),
-        ],
-      ),
-    ),
-  ];
-
-  return h.div(
-    [h.Class("inbox-compose-content")],
-    [
-      ...(reply && reply.mode !== "forward" && !reply.threaded
-        ? [
-            h.p(
-              [],
-              [
-                "This email has no usable Message-ID. Mail apps may show the reply separately.",
-              ],
-            ),
-          ]
-        : []),
-      ...(reply && !reply.text
-        ? [h.p([], ["There is no text preview to quote."])]
-        : []),
-      h.form(
-        [
-          h.Id(formId),
-          h.Class("inbox-compose-form"),
-          h.Method("post"),
-          h.OnSubmit(Message.Submitted()),
-        ],
-        [
-          nativeSelect(
-            {
-              label: "From",
-              value: senderReady ? model.from! : "",
-              options: senderOptions(senders, model.from),
-              disabled: pending || senders.length === 0,
-              onChange: (from) => Message.ChangedSender({ from }),
-            },
-            h,
-          ),
-          model.loadingSenders
-            ? h.p([h.Role("status")], ["Loading senders…"])
-            : model.senders === null
-              ? button(
-                  {
-                    variant: "outline",
-                    onClick: Message.RequestedSenders(),
-                    children: ["Could not load senders. Retry"],
-                  },
-                  h,
-                )
-              : h.empty,
-          headerField("to", "To"),
-          headerField("cc", "Cc"),
-          headerField("subject", "Subject"),
-          h.div(
-            [h.DataAttribute("slot", "field"), h.Class(fieldClassNames.root)],
-            [
-              h.span(
-                [
-                  h.DataAttribute("slot", "field-label"),
-                  h.Class(fieldClassNames.label),
-                ],
-                ["Message"],
-              ),
-              editor([
-                h.Name("body"),
-                ...(focusMessage ? [h.Tabindex(-1), ...initialFocus] : []),
-                editor.Label("Message"),
-                editor.Value(model.body),
-                editor.ReadOnly(pending),
-                editor.OnBodyEdited((body) => Message.EditedBody({ body })),
-              ]),
-            ],
-          ),
-          fileInput(
-            {
-              id: fileInputId,
-              label: "Attach files (10 MB total)",
-              multiple: true,
-              disabled: pending,
-              pending: preparing,
-              error: model.fileError,
-              onChange: Message.PickedFiles(),
-            },
-            h,
-          ),
-          ...(attachments.length
-            ? [h.ul([h.Class("inbox-compose-attachments")], attachments)]
-            : []),
-          alert(
-            {
-              message:
-                model.error ??
-                (model.senders && !senderReady
-                  ? senders.length
-                    ? model.from
-                      ? "Choose another From address."
-                      : "Choose a From address."
-                    : "No From addresses are available."
-                  : null),
-              severity: "error",
-              announcement: "alert",
-            },
-            h,
-          ),
-          Dialog.footer(
-            [
-              button(
-                {
-                  variant: "outline",
-                  disabled: pending,
-                  onClick: Message.Closed(),
-                  children: ["Cancel"],
-                },
-                h,
-              ),
-              button(
-                {
-                  type: "submit",
-                  disabled:
-                    busy || Boolean(model.loadingSenders) || !senderReady,
-                  focusableWhenDisabled: true,
-                  children: [pending ? "Sending…" : "Send"],
-                },
-                h,
-              ),
-            ],
-            h,
-          ),
-        ],
-      ),
-    ],
-  );
-};
-
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  Dialog.view(
-    {
-      model: model.dialog,
-      title: composeTitle(model.reply),
-      size: "wide",
-      pending: model.request !== null,
-      showCloseButton: false,
-      content: (initialFocus) => composeForm(model, initialFocus, h),
-      toParentMessage: toDialogMessage,
-    },
-    h,
-  ),
-);

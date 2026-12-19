@@ -1,5 +1,5 @@
 import { inboxComposeLimits } from "./inbox-contract.ts";
-import { mailEditor } from "./mail-editor-contract.ts";
+import { mailEditorTag } from "./mail-editor-contract.ts";
 import { editorLink, type EditorBody } from "./mail-format.ts";
 import { editorHtml, parseEditorHtml } from "./mail-editor-dom.ts";
 
@@ -321,4 +321,4 @@ export class MailEditor extends HTMLElement {
   }
 }
 
-customElements.define(mailEditor.tag, MailEditor);
+customElements.define(mailEditorTag, MailEditor);

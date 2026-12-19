@@ -15,7 +15,6 @@ import {
 } from "@orumai/ui/effect";
 import { Effect, Schema, Struct } from "effect";
 import { Component, Mount } from "effect/ui";
-import { Html } from "effect/ui/html";
 import * as Attachments from "./inbox-attachments.ts";
 import * as Compose from "./inbox-compose.ts";
 import {
@@ -442,12 +441,14 @@ const messageTools = (model: Reader, h: H) => {
     });
 
   const compose = (
+    mode: Parameters<typeof Compose.composeTriggerId>[0],
     label: string,
     paths: readonly string[],
     message: Inbox.Message,
   ) =>
     button(h, { variant: "ghost", size: "icon-sm", onPress: interact(message) })
       .attrs({
+        id: Compose.composeTriggerId(mode),
         title: label,
         "aria-label": label,
         "aria-haspopup": "dialog",
@@ -459,11 +460,13 @@ const messageTools = (model: Reader, h: H) => {
     attachmentActions(model, h),
     model.canReply && [
       compose(
+        "reply",
         "Reply",
         ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"],
         Message.RequestedReply(),
       ),
       compose(
+        "reply-all",
         "Reply all",
         ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
         Message.RequestedReplyAll(),
@@ -472,6 +475,7 @@ const messageTools = (model: Reader, h: H) => {
     !trash &&
       model.canForward &&
       compose(
+        "forward",
         "Forward",
         ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
         Message.RequestedForward(),
@@ -731,12 +735,6 @@ const entryContent = (model: Reader, h: H) => {
   );
 };
 
-const editor = Html.customElement({
-  tag: mailEditor.tag,
-  properties: mailEditor.properties,
-  events: mailEditor.events,
-});
-
 const quickReply = (
   model: Reader,
   anchor: string,
@@ -792,7 +790,7 @@ const quickReply = (
           ),
       ],
       h.div.class("inbox-inline-reply-row").children(
-        editor(h)
+        mailEditor(h)
           .key(anchor)
           .attr("name", "body")
           .label("Reply")
@@ -814,10 +812,10 @@ const quickReply = (
             ),
           ),
         draft.text.trim() &&
-          h.button
-            .attr("type", "submit")
-            .attr("disabled", sending || !senderReady ? "" : undefined)
-            .children(sending ? "Sending…" : "Send"),
+          button(h, {
+            size: "sm",
+            props: { type: "submit", disabled: sending || !senderReady },
+          }).children(sending ? "Sending…" : "Send"),
       ),
       draft.target &&
         draft.target !== latest.id &&

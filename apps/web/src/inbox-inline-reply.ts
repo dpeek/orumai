@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import { UiSchema } from "effect/ui";
 import {
   InboxMessageId,
   inboxReplyApi,
@@ -30,7 +30,7 @@ export const initial: Model = {
   request: null,
 };
 
-export const Message = defineMessageUnion({
+export const Message = UiSchema.TaggedEnum({
   Edited: {
     anchor: MailMessageId,
     latest: MailMessageId,
@@ -59,10 +59,10 @@ const Send = Command.define("SendInlineReply", {
     mailboxId: Schema.NullOr(Schema.String),
   },
   messages: [
-    Message.Sent,
-    Message.Failed,
-    Message.SenderUnavailable,
-    Message.SessionExpired,
+    Message.cases.Sent,
+    Message.cases.Failed,
+    Message.cases.SenderUnavailable,
+    Message.cases.SessionExpired,
   ],
   execute: ({ request, target, reply, mailboxId }) =>
     Effect.promise(async (signal) => {
@@ -101,7 +101,7 @@ export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
+  Message.match(message, {
     Edited: ({
       anchor,
       latest,

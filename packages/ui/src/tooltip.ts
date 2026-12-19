@@ -65,6 +65,7 @@ const Trigger = Schema.TaggedUnion({
     unreadCount: Schema.optionalKey(Schema.Number),
   },
   Button: {
+    id: Schema.optionalKey(Schema.String),
     className: Schema.optionalKey(Schema.String),
     type: Schema.optionalKey(Schema.Literals(["button", "submit"])),
     disabled: Schema.optionalKey(Schema.Boolean),
@@ -231,6 +232,7 @@ export const IconTooltip = EffectHtml.component({
                     .class(triggerClassName)
                     .attrs({
                       ...trigger.dataAttributes,
+                      id: trigger.id,
                       type: trigger.disabled
                         ? "button"
                         : (trigger.type ?? "button"),

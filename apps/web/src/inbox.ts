@@ -14,7 +14,7 @@ import {
   trashIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Submodel, Update } from "foldkit";
+import { Command, Render, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
 import {
@@ -327,7 +327,10 @@ export const Message = defineMessageUnion({
   RefreshedUnread: {},
   RefreshedComposeSenders: InboxSenders.fields,
   GotRecoveryMessage: { message: Recovery.Message },
-  OpenedCompose: { mailboxId: Schema.optionalKey(Schema.String) },
+  OpenedCompose: {
+    mailboxId: Schema.optionalKey(Schema.String),
+    triggerId: Schema.optionalKey(Schema.String),
+  },
   GotComposeMessage: { message: Compose.Message },
   GotQuickReplyMessage: { message: QuickReply.Message },
   GotAttachmentMessage: { message: Attachments.Message },
@@ -515,7 +518,7 @@ const foldRecovery = Update.foldChild({
   toParentMessage: toRecoveryMessage,
 });
 
-const toComposeMessage = (message: typeof Compose.Message.Type) =>
+export const toComposeMessage = (message: typeof Compose.Message.Type) =>
   message._tag === "SessionExpired"
     ? Message.SessionExpired({ request: message.request })
     : Message.GotComposeMessage({ message });
@@ -560,15 +563,6 @@ export const replyTarget = (model: Model) => {
       }
     : null;
 };
-
-export const composeView = Submodel.defineView<Model, Message>((model, h) =>
-  h.submodel({
-    slotId: "inbox-compose",
-    view: Compose.view,
-    model: model.compose,
-    toParentMessage: toComposeMessage,
-  }),
-);
 
 export const toQuickReplyMessage = (message: typeof QuickReply.Message.Type) =>
   message._tag === "SessionExpired"
@@ -2015,7 +2009,7 @@ const transition = (model: Model, message: Message): Result =>
     RefreshedUnread: () => refreshUnread(model),
     RefreshedComposeSenders: ({ senders, senderIdentities }) => {
       const next = { ...model, senders, senderIdentities };
-      return model.compose.dialog.isOpen
+      return model.compose.open
         ? foldCompose(
             next,
             Compose.Message.RefreshedSenders({ senders, senderIdentities }),
@@ -2089,11 +2083,14 @@ const transition = (model: Model, message: Message): Result =>
         restoreKey(message.id, model.recovery.batchId),
       );
     },
-    OpenedCompose: ({ mailboxId }) => {
+    OpenedCompose: ({ mailboxId, triggerId }) => {
       return composeSender(model)
         ? foldCompose(
             model,
-            Compose.Message.Opened({ mailboxId: mailboxId ?? null }),
+            Compose.Message.Opened({
+              mailboxId: mailboxId ?? null,
+              ...(triggerId ? { triggerId } : {}),
+            }),
           )
         : { model };
     },

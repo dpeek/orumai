@@ -1,10 +1,10 @@
 import { Schema } from "effect";
-import { CustomElement } from "foldkit";
+import { Html } from "effect/ui/html";
 import { EditorBody } from "./mail-format.ts";
-export { EditorBody } from "./mail-format.ts";
 
-export const mailEditor = CustomElement.define({
-  tag: "orumai-mail-editor",
+export const mailEditorTag = "orumai-mail-editor";
+export const mailEditor = Html.customElement({
+  tag: mailEditorTag,
   properties: {
     value: EditorBody,
     readOnly: Schema.Boolean,

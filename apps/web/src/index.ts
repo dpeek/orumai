@@ -796,7 +796,7 @@ const hasUnsavedChanges = (model: Model) => {
     hasUnsavedNames(model) ||
     Links.hasPendingEdits(model.links) ||
     Boolean(quickReply.text || quickReply.html || quickReply.request) ||
-    (compose.dialog.isOpen &&
+    (compose.open &&
       Boolean(
         compose.reply ||
         compose.body.text ||
@@ -4627,7 +4627,10 @@ const update = (
           : foldInbox(
               next,
               Inbox.Message.OpenedCompose({
-                mailboxId: model.mailRoute?.mailboxId,
+                ...(model.mailRoute?.mailboxId
+                  ? { mailboxId: model.mailRoute.mailboxId }
+                  : {}),
+                triggerId: AppNavigation.createButtonId,
               }),
             );
       }
@@ -5858,12 +5861,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
           h,
           toPeopleMessage,
         ),
-        h.submodel({
-          slotId: "mail-composer",
-          view: Inbox.composeView,
-          model: model.inbox,
-          toParentMessage: toInboxMessage,
-        }),
+        InboxView.composer(model.inbox.compose, h, toInboxMessage),
         Dialog.view(
           {
             model: model.creationDialog,

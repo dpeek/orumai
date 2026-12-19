@@ -33,6 +33,8 @@ import { tasksPath } from "./tasks-contract.ts";
 import { workspaceDrawerMedia, workspaceSourceLabel } from "./workspace.ts";
 import type { Page } from "./workspace-route.ts";
 
+export const createButtonId = "app-nav-create";
+
 const mainDestinations = [
   {
     page: "search",
@@ -451,6 +453,7 @@ export const navigationView = <ParentMessage>(
       _tag: "Button",
       activates: true,
       className: buttonClassName({ variant: "ghost", size: "icon" }),
+      id: createButtonId,
       dialogId: create.dialogId,
     },
   };

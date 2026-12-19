@@ -1,11 +1,4 @@
-import { vi } from "vitest";
-// These tests exercise state transitions without rendering StyleX components.
-vi.mock("@orumai/ui", async () => {
-  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  return { Dialog };
-});
 import { expect, it } from "@effect/vitest";
-import { Dialog } from "@orumai/ui";
 import * as Compose from "./inbox-compose.ts";
 import { outgoingAttachmentLimit } from "./inbox-contract.ts";
 import * as Reply from "./inbox-inline-reply.ts";
@@ -17,7 +10,11 @@ const body = {
 };
 
 it("preserves a formatted compose draft on send failure and resets it after sending", () => {
-  let model = Compose.update(Compose.initial, Compose.Message.Opened({})).model;
+  const triggerId = "global-create";
+  let model = Compose.update(
+    Compose.initial,
+    Compose.Message.Opened({ mailboxId: "fixture-mailbox", triggerId }),
+  ).model;
   model = Compose.update(
     model,
     Compose.Message.LoadedSenders({
@@ -31,18 +28,16 @@ it("preserves a formatted compose draft on send failure and resets it after send
     model,
     Compose.Message.EditedHeader({ field: "cc", value: cc }),
   ).model;
-  expect(model.dialog.isOpen).toBe(true);
-  model = Compose.update(model, Compose.Message.Submitted()).model;
+  expect(model.open).toBe(true);
+  const submitted = Compose.update(model, Compose.Message.Submitted());
+  expect(submitted.commands?.[0]?.args).toMatchObject({
+    mailboxId: "fixture-mailbox",
+    headers: { cc },
+    body,
+  });
+  model = submitted.model;
   const request = model.request!;
-  expect(Compose.update(model, Compose.Message.Closed()).model).toBe(model);
-  expect(
-    Compose.update(
-      model,
-      Compose.Message.GotDialogMessage({
-        message: Dialog.Message.RequestedClose(),
-      }),
-    ).model,
-  ).toBe(model);
+  expect(Compose.update(model, Compose.Message.Dismissed()).model).toBe(model);
   expect(
     Compose.update(
       model,
@@ -67,7 +62,8 @@ it("preserves a formatted compose draft on send failure and resets it after send
   ).model;
   expect(model.body).toEqual({ text: "" });
   expect(model.headers.cc).toBe("");
-  expect(model.dialog.isOpen).toBe(false);
+  expect(model.open).toBe(false);
+  expect(model.triggerId).toBe(triggerId);
 });
 
 it("requires an explicit replacement sender when a reply address is unavailable", () => {

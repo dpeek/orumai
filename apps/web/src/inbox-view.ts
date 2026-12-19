@@ -16,6 +16,7 @@ import { CustomElement } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { mapMessage } from "foldkit/mount";
 import * as Attachments from "./inbox-attachments.ts";
+import { composeView } from "./inbox-compose-view.ts";
 import {
   conversationActions,
   ConversationActions,
@@ -82,6 +83,7 @@ const Screen = UiSchema.TaggedEnum({
   ConversationActions: { actions: ConversationActions },
   Messages: { list: List },
   Reader: { reader: Reader },
+  Composer: { compose: model.compose },
   EmptyTrash: { trash: Trash },
 });
 
@@ -261,6 +263,10 @@ const InboxView = Html.component({
           ConversationActions: ({ actions }) => conversationActions(actions, h),
           Messages: ({ list }) => listView(list, h),
           Reader: ({ reader }) => readerView(reader, h),
+          Composer: ({ compose }) =>
+            composeView(compose, h, (message) =>
+              interact(Inbox.toComposeMessage(message)),
+            ),
           EmptyTrash: ({ trash }) =>
             AlertDialog(h, {
               props: {
@@ -295,6 +301,29 @@ export const register = () => {
   }).pipe(Layer.launch, Effect.runFork);
 };
 
+const host = <Parent>(
+  h: HtmlBuilder<Parent>,
+  emit: (message: Inbox.Message) => NoInfer<Parent>,
+  screen: typeof Screen.Type,
+  inert = false,
+  unmount?: Inbox.Message,
+) => {
+  const view = element.withMessage(h);
+  return view([
+    h.Key(screen._tag),
+    view.Screen(screen),
+    view.OnInteracted(({ message }) => emit(message)),
+    ...(inert ? [h.Inert(true)] : []),
+    ...(unmount ? [h.OnUnmount(emit(unmount))] : []),
+  ]);
+};
+
+export const composer = <Parent>(
+  compose: Inbox.Model["compose"],
+  h: HtmlBuilder<Parent>,
+  emit: (message: Inbox.Message) => NoInfer<Parent>,
+) => host(h, emit, Screen.Composer({ compose }));
+
 export const view = <Parent>(
   snapshot: Inbox.Model,
   {
@@ -328,16 +357,8 @@ export const view = <Parent>(
           error: model.emptyTrashError,
         }
       : null;
-  const hosted = (screen: typeof Screen.Type, unmount?: Inbox.Message) => {
-    const host = element.withMessage(h);
-    return host([
-      h.Key(screen._tag),
-      host.Screen(screen),
-      host.OnInteracted(({ message }) => emit(message)),
-      ...(screen._tag === "Messages" ? [h.Inert(!visible)] : []),
-      ...(unmount ? [h.OnUnmount(emit(unmount))] : []),
-    ]);
-  };
+  const hosted = (screen: typeof Screen.Type, unmount?: Inbox.Message) =>
+    host(h, emit, screen, screen._tag === "Messages" && !visible, unmount);
   const indicator =
     visible && listRequest
       ? hosted(
