@@ -31,7 +31,7 @@ export {
   linkedCollection,
   type CollectionColumn,
 } from "./collection.ts";
-export * as ColorPicker from "./color-picker.ts";
+export { colorPicker, registerColorPicker } from "./color-picker.ts";
 export {
   commandMenu,
   createCommandMenu,

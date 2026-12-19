@@ -203,6 +203,7 @@ body:has(.app-shell, .session-check-loading) {
   button:not([data-slot]),
   input:not(
     [data-slot="input"],
+    [data-slot="color-picker-hue"],
     [data-slot="command-input"],
     [data-slot="dropdown-menu-search-input"],
     [data-slot="file-input-control"]
@@ -1508,6 +1509,7 @@ nav > ul + .workspace-sidebar-groups {
     input:where(
       :not(
         [data-slot="input"],
+        [data-slot="color-picker-hue"],
         [data-slot="command-input"],
         [data-slot="dropdown-menu-search-input"],
         [data-slot="file-input-control"]
@@ -1727,6 +1729,7 @@ form {
 input:where(
   :not(
     [data-slot="input"],
+    [data-slot="color-picker-hue"],
     [data-slot="command-input"],
     [data-slot="dropdown-menu-search-input"],
     [data-slot="file-input-control"]

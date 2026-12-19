@@ -8,7 +8,7 @@ import {
   calendarPickerView,
   CalendarPickerView,
   checkbox,
-  ColorPicker,
+  colorPicker,
   Dialog,
   DropdownMenu,
   ellipsisIconPaths,
@@ -114,7 +114,7 @@ const CalendarEditor = Schema.Struct({
   id: CalendarId,
   create: Schema.Boolean,
   name: Schema.String,
-  picker: ColorPicker.Model,
+  color: CalendarColor,
 });
 const SubscriptionForm = Schema.Union([
   Schema.TaggedStruct("Subscribe", {
@@ -285,7 +285,7 @@ export const Message = defineMessageUnion({
   SubscriptionRemoved: { request: Schema.String, calendarId: CalendarId },
   DownloadStarted: {},
   ChangedName: { name: Schema.String },
-  GotColorPicker: { message: ColorPicker.Message },
+  ChangedColor: { color: CalendarColor },
   SavedCalendar: {},
   OpenedEvent: SelectedEvent.fields,
   ClosedEventDetails: { anchorId: Schema.String },
@@ -885,23 +885,7 @@ const calendarEditorFor = (calendar?: typeof CalendarSummary.Type) => ({
   id: calendar?.id ?? crypto.randomUUID(),
   create: !calendar,
   name: calendar?.name ?? "",
-  picker: ColorPicker.init(
-    "calendar-color-picker",
-    calendar?.color ?? defaultCalendarColor,
-  ),
-});
-
-const toColorPicker = (message: typeof ColorPicker.Message.Type) =>
-  Message.GotColorPicker({ message });
-
-const foldColorPicker = Update.foldChild({
-  update: ColorPicker.update,
-  read: (model: Model) => Option.fromNullishOr(model.calendarEditor?.picker),
-  write: (model, picker) =>
-    model.calendarEditor
-      ? { ...model, calendarEditor: { ...model.calendarEditor, picker } }
-      : model,
-  toParentMessage: toColorPicker,
+  color: calendar?.color ?? defaultCalendarColor,
 });
 
 const openForm = (model: Model, panel: Partial<Model>, returnFocus: string) => {
@@ -1191,8 +1175,15 @@ export const update = (
                 calendarEditor: { ...model.calendarEditor, name },
               },
             },
-      GotColorPicker: ({ message }) =>
-        busy(model) ? { model } : foldColorPicker(model, message),
+      ChangedColor: ({ color }) =>
+        !model.calendarEditor || busy(model)
+          ? { model }
+          : {
+              model: {
+                ...model,
+                calendarEditor: { ...model.calendarEditor, color },
+              },
+            },
       SavedCalendar: () => {
         const editor = model.calendarEditor;
         if (!editor || busy(model)) return { model };
@@ -1206,7 +1197,7 @@ export const update = (
               calendarId: editor.id,
               create: editor.create,
               name: editor.name,
-              color: ColorPicker.hex(editor.picker),
+              color: editor.color,
             }),
           ],
         };
@@ -1963,12 +1954,13 @@ const calendarEditorContent = (
             [h.Class("calendar-colour-field")],
             [
               h.span([], ["Colour"]),
-              ColorPicker.view(
+              colorPicker(
                 {
-                  model: editor.picker,
+                  id: "calendar-color-picker",
+                  defaultValue: editor.color,
                   label: "Calendar colour",
                   disabled,
-                  toParentMessage: toColorPicker,
+                  onChange: (color) => Message.ChangedColor({ color }),
                 },
                 h,
               ),

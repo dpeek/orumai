@@ -8,6 +8,7 @@ export {
 } from "./button.ts";
 export { CalendarPicker } from "./calendar-picker.ts";
 export { CheckboxComponent as Checkbox } from "./checkbox.ts";
+export { ColorPicker } from "./color-picker.ts";
 export { Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
 export { dialogFormClassName } from "./modal-dialog.ts";

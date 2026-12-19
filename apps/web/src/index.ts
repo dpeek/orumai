@@ -38,6 +38,7 @@ import {
   registerNavigationDrawer,
   registerCalendarPicker,
   registerCheckbox,
+  registerColorPicker,
   registerCombobox,
   registerCommandMenu,
   registerPopover,
@@ -6919,6 +6920,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerNavigationDrawer();
   registerCalendarPicker();
   registerCheckbox();
+  registerColorPicker();
   registerCombobox();
   registerCommandMenu();
   registerComponentGallery();
