@@ -254,6 +254,8 @@ import { FileSelection } from "./files-route.ts";
 import {
   createView as documentCreateView,
   detailView as fileDetailView,
+  register as registerFileView,
+  uploadView as fileUploadView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
 import { projectsChanged } from "./task-projects-contract.ts";
@@ -5950,7 +5952,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                       slotId: "document-creation",
                       view: documentCreateView,
                       model: model.files,
-                      viewInputs: { initialFocus, blocked },
+                      viewInputs: { blocked },
                       toParentMessage: toFilesMessage,
                     }),
                   );
@@ -5965,53 +5967,23 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   );
                 case "upload":
                   return withDestination(
-                    h.form(
-                      [h.OnSubmit(Message.SubmittedCreationUpload())],
-                      [
-                        h.label(
-                          [],
-                          [
-                            "File",
-                            h.input([
-                              h.Key(draft?.id ?? "upload"),
-                              h.Id(Files.createUploadInputId),
-                              h.Type("file"),
-                              h.Disabled(blocked || busy),
-                              ...initialFocus,
-                              h.OnChange((value) =>
-                                Message.SelectedCreationFile({
-                                  selected: !!value,
-                                }),
-                              ),
-                            ]),
-                          ],
-                        ),
-                        model.files.error
-                          ? h.p([h.Role("alert")], [model.files.error])
-                          : h.empty,
-                        Dialog.footer(
-                          [
-                            button(
-                              {
-                                variant: "outline",
-                                disabled: busy,
-                                onClick: Message.ClosedCreationUpload(),
-                                children: ["Cancel"],
-                              },
-                              h,
-                            ),
-                            button(
-                              {
-                                type: "submit",
-                                disabled: blocked || busy || !draft?.uploadId,
-                                children: [busy ? "Uploading…" : "Upload file"],
-                              },
-                              h,
-                            ),
-                          ],
-                          h,
-                        ),
-                      ],
+                    fileUploadView(
+                      draft?.id ?? "upload",
+                      {
+                        blocked,
+                        busy,
+                        uploading:
+                          model.files.request?.operation._tag === "Upload",
+                        selected: Boolean(draft?.uploadId),
+                        error: model.files.error,
+                      },
+                      {
+                        selected: (selected) =>
+                          Message.SelectedCreationFile({ selected }),
+                        submitted: Message.SubmittedCreationUpload,
+                        canceled: Message.ClosedCreationUpload,
+                      },
+                      h,
                     ),
                   );
                 case null:
@@ -6407,7 +6379,13 @@ const embeddedDetailView = (
         slotId,
         view: fileDetailView,
         model: editor.files,
-        viewInputs: { navigation, related },
+        viewInputs: {
+          selection: source
+            ? FileSelection.Workspace({ workspaceId: source.workspaceId, id })
+            : FileSelection.Personal({ id }),
+          navigation,
+          related,
+        },
         toParentMessage: fileMessage,
       });
     case "project":
@@ -7030,6 +7008,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerComponentGallery();
   ConnectedClients.register();
   FilesBrowse.register();
+  registerFileView();
   LinksView.register();
   TaskBrowse.register();
   SearchView.register();

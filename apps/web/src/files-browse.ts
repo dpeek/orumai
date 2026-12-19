@@ -667,7 +667,8 @@ export const view = Submodel.defineView(
     const listVisible = split || !selection;
     const scoped = selection?._tag === "Workspace" ? selection : null;
     const tags = sortedTags(model);
-    const actions = fileDetailActions(model, h);
+    const actions =
+      selection?._tag === "Personal" ? [fileDetailActions(model, h)] : [];
     const triggerId = `${categorySheet.id}-button`;
     return workspace(
       {
@@ -797,7 +798,7 @@ export const view = Submodel.defineView(
         detail: scoped
           ? inputs.scopedDetail(scoped)
           : selection
-            ? fileDetail(model, tags, inputs, h)
+            ? fileDetail(selection, model, inputs, h)
             : undefined,
       },
       h,

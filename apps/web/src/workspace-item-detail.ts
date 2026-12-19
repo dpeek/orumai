@@ -4,6 +4,7 @@ import { Command, Update } from "foldkit";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as CollectionView from "./collection-view.ts";
+import { scopedFileSummary } from "./files-view.ts";
 import { workspaceViewPath } from "./saved-views-contract.ts";
 import { itemCatalog } from "./items-contract.ts";
 import {
@@ -42,7 +43,6 @@ import {
   WorkspaceItemRef,
   searchApi,
   searchPath,
-  workspaceFileContentApi,
   workspaceItemApi,
   workspaceItemPath,
   workspaceSearchParams,
@@ -498,26 +498,31 @@ const itemContent = <ParentMessage>(
       : h.div(
           [],
           [
-            h.p(
-              [
-                h.Class("workspace-item-label"),
-                h.Title(itemLabel(detail.item.kind)),
-              ],
-              [
-                outlineIcon(h, itemIcons[detail.item.kind]),
-                ...(showWorkspace || !detail.initial
-                  ? [detail.item.workspaceName]
-                  : []),
-              ],
-            ),
+            detail.item.kind === "file"
+              ? scopedFileSummary(detail, showWorkspace, h)
+              : h.p(
+                  [
+                    h.Class("workspace-item-label"),
+                    h.Title(itemLabel(detail.item.kind)),
+                  ],
+                  [
+                    outlineIcon(h, itemIcons[detail.item.kind]),
+                    ...(showWorkspace || !detail.initial
+                      ? [detail.item.workspaceName]
+                      : []),
+                  ],
+                ),
             ...(detail.item.kind === "task" && dependencies
               ? [itemPropertyStrip([dependencies], h)]
               : []),
-            detail.description ? h.p([], [detail.description]) : h.empty,
+            detail.item.kind !== "file" && detail.description
+              ? h.p([], [detail.description])
+              : h.empty,
             detail.item.kind === "project"
               ? h.p([], [h.a([h.Href(projectTasks)], ["View project tasks"])])
               : h.empty,
-            detail.initial || detail.item.kind === "view"
+            (detail.initial && detail.item.kind !== "file") ||
+            detail.item.kind === "view"
               ? h.p(
                   [],
                   [
@@ -533,25 +538,6 @@ const itemContent = <ParentMessage>(
                         ),
                       ],
                       ["Open item"],
-                    ),
-                  ],
-                )
-              : h.empty,
-            !detail.initial && detail.downloadable
-              ? h.p(
-                  [],
-                  [
-                    h.a(
-                      [
-                        h.Href(
-                          workspaceFileContentApi(
-                            model.item.workspaceId,
-                            model.item.id,
-                          ),
-                        ),
-                        h.Attribute("download", ""),
-                      ],
-                      ["Download file"],
                     ),
                   ],
                 )

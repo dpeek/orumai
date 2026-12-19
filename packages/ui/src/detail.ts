@@ -171,7 +171,7 @@ export const detailSection = <Message>(
   );
 
 export const effectDetailHeader = <Message>(
-  title: string,
+  title: View.Input<NoInfer<Message>>,
   actions: View.Children<NoInfer<Message>, never>,
   h: EffectHtml.H<Message>,
 ) =>
@@ -179,14 +179,17 @@ export const effectDetailHeader = <Message>(
     .attr("data-slot", "detail-header")
     .class(stylex.props(styles.header).className ?? "")
     .children(
-      h.h1
-        .attr("data-slot", "detail-title")
-        .class(stylex.props(styles.name).className ?? "")
-        .children(title),
-      h.div
-        .attr("data-slot", "detail-actions")
-        .class(stylex.props(styles.actions).className ?? "")
-        .children(...actions),
+      typeof title === "string"
+        ? h.h1
+            .attr("data-slot", "detail-title")
+            .class(stylex.props(styles.name).className ?? "")
+            .children(title)
+        : title,
+      (typeof title === "string" || actions.length > 0) &&
+        h.div
+          .attr("data-slot", "detail-actions")
+          .class(stylex.props(styles.actions).className ?? "")
+          .children(...actions),
     );
 
 export const effectDetailProperties = <Message>(

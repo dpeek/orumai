@@ -1,28 +1,31 @@
-import { checkReplicaAccess } from "./browser-replica-caches.ts";
+import { filesIconPaths, trashIconPaths } from "@orumai/ui";
 import {
   alert,
-  alertDialog,
+  AlertDialog,
   button,
   buttonClassName,
+  Combobox,
   detailHeader,
   detailProperties,
-  Dialog,
-  empty,
-  input,
+  dialogFooterClassName,
+  field,
+  inputClassName,
   outlineIcon,
-  textarea,
-  trashIconPaths,
-} from "@orumai/ui";
-import { Effect, Option, Schema, Stream } from "effect";
-import { Mount, Submodel } from "foldkit";
-import type { ChildAttribute, Html, HtmlBuilder } from "foldkit/html";
+  textareaClassName,
+} from "@orumai/ui/effect";
+import { Effect, Layer, Schema, Stream } from "effect";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { BrowserHost, Html, HtmlCommand } from "effect/ui/html";
+import { CustomElement, Submodel } from "foldkit";
+import type { Html as ShellHtml, HtmlBuilder } from "foldkit/html";
+import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { fileSize, renderPdf } from "./file-display.ts";
+import { changed, Draft, uploading } from "./file-document-edits.ts";
 import {
   imagePreviewLimit,
   matchesImagePreview,
   readCachedImagePreview,
 } from "./file-image-preview-cache.ts";
-import { onScopeRevoked } from "./replica-scope.ts";
 import { cacheConfirmedImagePreview } from "./file-item-caches.ts";
 import {
   documentMarkdownLimit,
@@ -32,45 +35,47 @@ import {
   fileNameLimit,
   filePreviewRevisionHeader,
   FileIndex,
-  ImagePreviewType,
   FileRename,
-  fileUploadLimit,
+  ImagePreviewType,
   StoredFile,
 } from "./files-contract.ts";
+import { FileSelection } from "./files-route.ts";
 import {
   creationTitleId,
+  createUploadInputId,
   documentLoadFailed,
+  fileCacheScope,
   fileDeleteButtonId,
   fileDeleteDialogId,
+  fileRequestHeaders,
   fileType,
   Message,
-  Session,
-  sessionSignal,
-  fileCacheScope,
-  fileRequestHeaders,
+  Model,
   renameFileButtonId,
   selectedFile,
+  Session,
+  sessionSignal,
   tagPickerId,
   writingCreation,
-  type Model,
 } from "./files.ts";
-import { ItemId, type Tag } from "./items-contract.ts";
+import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
+import { itemHref } from "./item-paths.ts";
+import { workspaceItemKey } from "./item-reference-contract.ts";
+import { ItemId, Tag } from "./items-contract.ts";
 import { editorMediaUrl } from "./item-sync-contract.ts";
-import {
-  FocusDetail,
-  itemDetail,
-  itemPropertyStrip,
-  type ItemDetailInputs,
-} from "./item-detail.ts";
 import { markdownEditor } from "./markdown-editor-contract.ts";
-import { changed, uploading } from "./file-document-edits.ts";
-import { tagCombobox } from "./tag-picker-view.ts";
+import { onScopeRevoked } from "./replica-scope.ts";
+import {
+  workspaceFileContentApi,
+  type WorkspaceItemDetail,
+} from "./search-contract.ts";
+import { tagComboboxConfig } from "./tag-picker-view.ts";
 import { screenHeader } from "./workspace.ts";
 
-const RenderPdf = Mount.define("RenderFilePdf", {
-  args: { id: ItemId, session: Session },
-  messages: [Message.PreviewReady, Message.PreviewFailed],
-  execute: ({ element, id, session }) =>
+const RenderPdf = Mount.make(
+  "RenderFilePdf",
+  { args: { id: ItemId, session: Session } },
+  (element: HTMLDivElement, { id, session }) =>
     Effect.tryPromise(async (lifetime) => {
       const signal = AbortSignal.any([lifetime, sessionSignal(session)]);
       signal.throwIfAborted();
@@ -86,20 +91,21 @@ const RenderPdf = Mount.define("RenderFilePdf", {
         element.replaceChildren(canvas);
       return Message.PreviewReady({ id });
     }).pipe(Effect.catch(() => Effect.succeed(Message.PreviewFailed({ id })))),
-});
+);
 
-const RenderImage = Mount.defineStream("RenderFileImage", {
-  args: {
-    session: Session,
-    id: ItemId,
-    revision: ItemId,
-    previewType: ImagePreviewType,
-    size: StoredFile.fields.size,
-    version: FileIndex.fields.version,
+const RenderImage = Mount.makeStream(
+  "RenderFileImage",
+  {
+    args: {
+      session: Session,
+      id: ItemId,
+      revision: ItemId,
+      previewType: ImagePreviewType,
+      size: StoredFile.fields.size,
+      version: FileIndex.fields.version,
+    },
   },
-  messages: [Message.ImagePreviewFailed, Message.ImagePreviewDenied],
-  execute: ({ element, session, version, ...file }) => {
-    if (!(element instanceof HTMLImageElement)) return Stream.empty;
+  (element: HTMLImageElement, { session, version, ...file }) => {
     const { id, revision } = file;
     const target = { id, revision, sessionId: session.id };
     return Stream.fromEffect(
@@ -184,198 +190,222 @@ const RenderImage = Mount.defineStream("RenderFileImage", {
       Stream.scoped,
     );
   },
+);
+
+const Screen = UiSchema.TaggedEnum({
+  ScopedSummary: {
+    workspace: Schema.NullOr(Schema.String),
+    description: Schema.NullOr(Schema.String),
+    openHref: Schema.NullOr(Schema.String),
+    downloadHref: Schema.NullOr(Schema.String),
+  },
+  Detail: {
+    file: StoredFile,
+    available: Schema.Boolean,
+    draft: Schema.NullOr(Draft),
+    rename: Model.fields.rename,
+    busy: Schema.Boolean,
+    deleting: Schema.Boolean,
+    renaming: Schema.Boolean,
+    saving: Schema.Boolean,
+    raw: Schema.Boolean,
+    previewFailed: Schema.Boolean,
+    loadFailed: Schema.Boolean,
+    session: Model.fields.session,
+    version: Schema.NullOr(FileIndex.fields.version),
+    tagPicker: Model.fields.tagPicker,
+    tags: Schema.Array(Tag),
+  },
+  Actions: {
+    file: Schema.NullOr(StoredFile),
+    markdown: Schema.NullOr(
+      Schema.Struct({
+        id: ItemId,
+        raw: Schema.Boolean,
+        uploading: Schema.Boolean,
+      }),
+    ),
+    session: Model.fields.session,
+    busy: Schema.Boolean,
+    deleteOpen: Schema.Boolean,
+  },
+  Delete: {
+    deletion: Model.fields.deletion,
+    open: Schema.Boolean,
+    pending: Schema.Boolean,
+    stale: Schema.Boolean,
+  },
+  Feedback: {
+    error: Schema.String,
+    retry: Schema.Boolean,
+  },
+  Create: {
+    creation: Model.fields.creation,
+    blocked: Schema.Boolean,
+    busy: Schema.Boolean,
+    submitting: Schema.Boolean,
+    writing: Schema.Boolean,
+  },
+  Upload: {
+    error: Schema.NullOr(Schema.String),
+    blocked: Schema.Boolean,
+    busy: Schema.Boolean,
+    uploading: Schema.Boolean,
+    selected: Schema.Boolean,
+  },
 });
-
-export const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
-const downloadIcon = (h: HtmlBuilder<Message>) =>
-  outlineIcon(h, downloadIconPaths);
-
-const downloadLink = (
-  file: StoredFile,
-  session: Model["session"],
-  h: HtmlBuilder<Message>,
-) =>
-  h.a(
-    [
-      h.Href(
-        editorMediaUrl(fileContentApi(file.id, "download"), session?.source),
-      ),
-      h.Download(file.name),
-      h.DataAttribute("slot", "button"),
-      h.AriaLabel(`Download ${file.name}`),
-      h.Title(`Download ${file.name}`),
-      h.Class(buttonClassName({ variant: "ghost", size: "icon-sm" })),
-    ],
-    [downloadIcon(h)],
-  );
-
-export const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
-  const { deletion } = model;
-  const pending =
-    model.request?.operation._tag === "Delete" || deletion?.completed === true;
-  const file = selectedFile(model);
-  const stale =
-    !!deletion &&
-    (deletion.id !== file?.id || deletion.revision !== file.revision);
-  return alertDialog(
-    {
-      id: fileDeleteDialogId,
-      triggerId: fileDeleteButtonId,
-      open: model.deleteDialogOpen,
-      title: "Delete file?",
-      description: `“${deletion?.name ?? ""}” will be permanently deleted${deletion?.authored ? " along with its images" : ""}.`,
-      confirmLabel: "Delete file",
-      pendingLabel: "Deleting…",
-      pending,
-      disabled: stale,
-      error: deletion?.completed
-        ? null
-        : stale
-          ? "This file changed elsewhere. Close this dialog and review the latest version before deleting."
-          : (deletion?.error ?? null),
-      onConfirm: Message.ConfirmedDelete,
-      onDismiss: Message.DismissedDeleteDialog,
-      onClosed: Message.ClosedDeleteDialog,
-    },
-    h,
-  );
+const interactions = {
+  Interacted: { message: Message },
+  SelectedUpload: { selected: Schema.Boolean },
+  SubmittedUpload: {},
+  CanceledUpload: {},
 };
+const Event = UiSchema.TaggedEnum(interactions);
+const ViewMessage = UiSchema.TaggedEnum({
+  ...interactions,
+  RestoreRenameFocus: {},
+});
+type H = Html.H<typeof ViewMessage.Type>;
+type Detail = typeof Screen.cases.Detail.Type;
+const interact = (message: Message) => Event.Interacted({ message });
+const element = CustomElement.define({
+  tag: "orumai-file-view",
+  properties: { screen: Schema.NullOr(Screen) },
+  events: {
+    interacted: Event.cases.Interacted,
+    selectedupload: Event.cases.SelectedUpload,
+    submittedupload: Event.cases.SubmittedUpload,
+    canceledupload: Event.cases.CanceledUpload,
+  },
+});
+const Editor = Html.customElement(markdownEditor);
+const renameButton = Html.ref(renameFileButtonId, "button");
+const Focus = Mount.make("FocusFileControl", {}, (node: HTMLElement) =>
+  Effect.sync(() => {
+    node.focus({ preventScroll: true });
+    return Component.noop;
+  }),
+);
 
-const documentTitle = (
-  model: Model,
-  file: StoredFile,
-  h: HtmlBuilder<Message>,
-) => {
-  const draft = model.documents[file.id];
-  if (!draft) return h.h2([], [file.name]);
-  const blur = Message.BlurredDocument({ id: file.id });
-  return h.div(
-    [h.Class("task-document-title file-document-title")],
-    [
-      h.h2(
-        [h.Class("task-document-title-text")],
-        [
-          h.span(
-            [
-              h.Class("task-document-input"),
-              h.DataAttribute("value", draft.title),
-            ],
-            [
-              h.textarea([
-                h.Rows(1),
-                h.AriaLabel("Document title"),
-                h.Value(draft.title),
-                h.Maxlength(documentTitleLimit),
-                h.Placeholder("Document title"),
-                h.AriaInvalid(!draft.title.trim()),
-                h.OnInput((value) =>
-                  Message.EditedDocument({
-                    id: file.id,
-                    field: "title",
-                    value: value.replace(/[\r\n]+/gu, " "),
-                  }),
-                ),
-                h.OnBlur(blur),
-                h.OnKeyDownPreventDefault((key) =>
-                  key === "Enter" ? Option.some(blur) : Option.none(),
-                ),
-              ]),
-            ],
-          ),
-        ],
-      ),
-      draft.title.trim()
-        ? h.empty
-        : h.p(
-            [h.Role("status"), h.Class("task-title-error")],
-            ["Enter a document title."],
-          ),
-    ],
+const cleanTitle = (value: string) => value.replace(/[\r\n]+/gu, " ");
+
+const documentTitle = ({ file, draft }: Detail, h: H) => {
+  if (!draft) return h.h2.children(file.name);
+  const blur = interact(Message.BlurredDocument({ id: file.id }));
+  return h.div.class("task-document-title file-document-title").children(
+    h.h2.class("task-document-title-text").children(
+      h.span
+        .class("task-document-input")
+        .attr("data-value", draft.title)
+        .children(
+          h.textarea
+            .attrs({
+              rows: "1",
+              "aria-label": "Document title",
+              maxlength: String(documentTitleLimit),
+              placeholder: "Document title",
+              "aria-invalid": draft.title.trim() ? "false" : "true",
+            })
+            .value(draft.title)
+            .on("input", ({ value }) =>
+              interact(
+                Message.EditedDocument({
+                  id: file.id,
+                  field: "title",
+                  value: cleanTitle(value),
+                }),
+              ),
+            )
+            .on("blur", blur)
+            .on(
+              "keydown",
+              ({ key, composing }) =>
+                key === "Enter" && !composing ? blur : undefined,
+              { preventDefault: true },
+            ),
+        ),
+    ),
+    !draft.title.trim() &&
+      h.p
+        .class("task-title-error")
+        .attr("role", "status")
+        .children("Enter a document title."),
   );
 };
 
 const uploadedFileTitle = (
-  model: Model,
-  file: StoredFile,
-  h: HtmlBuilder<Message>,
+  { file, rename, busy, deleting, renaming }: Detail,
+  h: H,
 ) => {
-  const rename = model.rename;
   if (rename?.id !== file.id)
-    return h.div(
-      [h.Class("file-name-heading")],
-      [
-        h.h2([], [file.name]),
-        button(
-          {
-            variant: "ghost",
-            size: "icon-sm",
-            ariaLabel: "Rename file",
-            attributes: [h.Id(renameFileButtonId), h.Title("Rename file")],
-            disabled: model.request !== null || model.deletion !== null,
-            onClick: Message.OpenedRename(),
-            children: [
-              outlineIcon(h, [
-                "m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4",
-              ]),
-            ],
-          },
-          h,
+    return h.div.class("file-name-heading").children(
+      h.h2.children(file.name),
+      button(h, {
+        variant: "ghost",
+        size: "icon-sm",
+        props: { disabled: busy || deleting },
+        onPress: interact(Message.OpenedRename()),
+      })
+        .ref(renameButton)
+        .attrs({
+          id: renameFileButtonId,
+          title: "Rename file",
+          "aria-label": "Rename file",
+        })
+        .children(
+          outlineIcon(h, ["m4 16 11-11a2.8 2.8 0 0 1 4 4L8 20H4v-4zm9-9 4 4"]),
         ),
-      ],
     );
-  const saving = model.request?.operation._tag === "Rename";
   const errorId = "file-rename-error";
-  return h.form(
-    [
-      h.Class("file-rename"),
-      h.OnSubmit(Message.SubmittedRename()),
-      h.OnKeyDownPreventDefault((key) =>
-        key === "Escape" && !saving
-          ? Option.some(Message.CanceledRename())
-          : Option.none(),
-      ),
-    ],
-    [
-      h.div(
-        [h.Class("file-rename-controls")],
-        [
-          input<Message>(
-            [
-              h.Type("text"),
-              h.AriaLabel("Filename"),
-              h.Value(rename.name),
-              h.Maxlength(fileNameLimit),
-              h.Readonly(saving),
-              h.Spellcheck(false),
-              h.AriaInvalid(!!rename.error && !Schema.is(FileRename)(rename)),
-              ...(rename.error ? [h.AriaDescribedBy(errorId)] : []),
-              h.OnInput((name) => Message.EditedRename({ name })),
-              h.OnMount(FocusDetail()),
-            ],
-            h,
+  return h.form
+    .class("file-rename")
+    .on("submit", interact(Message.SubmittedRename()), {
+      preventDefault: "always",
+    })
+    .on(
+      "keydown",
+      ({ key }) =>
+        key === "Escape" && !renaming
+          ? interact(Message.CanceledRename())
+          : undefined,
+      { preventDefault: true },
+    )
+    .children(
+      h.div.class("file-rename-controls").children(
+        h.input
+          .class(inputClassName)
+          .attrs({
+            "data-slot": "input",
+            type: "text",
+            "aria-label": "Filename",
+            maxlength: String(fileNameLimit),
+            readonly: renaming ? "" : undefined,
+            spellcheck: "false",
+            "aria-invalid":
+              rename.error && !Schema.is(FileRename)(rename) ? "true" : "false",
+            "aria-describedby": rename.error ? errorId : undefined,
+          })
+          .value(rename.name)
+          .onMount(Focus())
+          .on("input", ({ value }) =>
+            interact(Message.EditedRename({ name: value })),
           ),
-          button(
-            {
-              type: "submit",
-              size: "sm",
-              disabled: model.request !== null || model.deletion !== null,
-              focusableWhenDisabled: saving,
-              attributes: [h.AriaBusy(saving)],
-              children: [saving ? "Saving…" : "Save"],
-            },
-            h,
-          ),
-          button(
-            {
-              variant: "ghost",
-              size: "sm",
-              disabled: saving,
-              onClick: Message.CanceledRename(),
-              children: ["Cancel"],
-            },
-            h,
-          ),
-        ],
+        button(h, {
+          size: "sm",
+          props: {
+            type: "submit",
+            disabled: busy || deleting,
+            focusableWhenDisabled: renaming,
+          },
+        })
+          .attr("aria-busy", renaming ? "true" : "false")
+          .children(renaming ? "Saving…" : "Save"),
+        button(h, {
+          variant: "ghost",
+          size: "sm",
+          props: { disabled: renaming },
+          onPress: interact(Message.CanceledRename()),
+        }).children("Cancel"),
       ),
       alert(
         {
@@ -386,185 +416,581 @@ const uploadedFileTitle = (
         },
         h,
       ),
-    ],
-  );
+    );
 };
 
-const documentEditor = (
-  model: Model,
-  file: StoredFile,
-  available: boolean,
-  h: HtmlBuilder<Message>,
-) => {
-  const draft = model.documents[file.id];
+const documentEditor = (screen: Detail, h: H) => {
+  const { file, available, draft, raw, saving, loadFailed, session } = screen;
   if (!draft)
-    return h.p(
-      [h.Role("status")],
-      [
-        documentLoadFailed(model, file)
-          ? "Document body is unavailable."
-          : "Loading document…",
-      ],
-    );
-  const editor = markdownEditor.withMessage(h);
+    return h.p
+      .attr("role", "status")
+      .children(
+        loadFailed ? "Document body is unavailable." : "Loading document…",
+      );
   const editMarkdown = (value: string) =>
-    Message.EditedDocument({ id: file.id, field: "markdown", value });
-  const blur = Message.BlurredDocument({ id: file.id });
+    interact(Message.EditedDocument({ id: file.id, field: "markdown", value }));
+  const blur = interact(Message.BlurredDocument({ id: file.id }));
   const excess = draft.markdown.length - documentMarkdownLimit;
   const limitErrorId = `file-markdown-limit-${file.id}`;
-  const saving =
-    model.request?.operation._tag === "SaveDocument" &&
-    model.request.operation.id === file.id;
   const message = !available
     ? "This document is unavailable. Your edits are still here."
     : draft.latest
       ? "This document changed elsewhere. Your edits are still here."
       : draft.error;
-  return h.div(
-    [h.Class("file-document-editor")],
-    [
-      model.editingRawMarkdown
-        ? h.div(
-            [h.Class("file-markdown-source")],
-            [
-              textarea<Message>(
-                [
-                  h.AriaLabel("Raw Markdown"),
-                  h.Rows(14),
-                  h.Spellcheck(false),
-                  h.Value(draft.markdown),
-                  h.Placeholder("Write something…"),
-                  h.AriaInvalid(excess > 0),
-                  ...(excess > 0 ? [h.AriaDescribedBy(limitErrorId)] : []),
-                  h.OnInput(editMarkdown),
-                  h.OnBlur(blur),
-                ],
-                h,
-              ),
-              h.p(
-                [
-                  h.Id(limitErrorId),
-                  h.Role("status"),
-                  h.Class("task-description-error"),
-                ],
-                excess > 0
-                  ? [
-                      `Remove ${excess.toLocaleString()} ${excess === 1 ? "character" : "characters"} to save. The Markdown limit is ${documentMarkdownLimit.toLocaleString()} characters.`,
-                    ]
-                  : [],
-              ),
-            ],
-          )
-        : editor([
-            h.Key(
-              model.session
-                ? `${fileCacheScope(model.session)}:${file.id}`
-                : file.id,
+  const pending =
+    saving ||
+    (changed(draft) &&
+      (draft.timer || draft.queued) &&
+      !message &&
+      !uploading(draft) &&
+      draft.title.trim() &&
+      excess <= 0);
+  return h.div.class("file-document-editor").children(
+    raw
+      ? h.div.class("file-markdown-source").children(
+          h.textarea
+            .class(textareaClassName)
+            .attrs({
+              "data-slot": "textarea",
+              "aria-label": "Raw Markdown",
+              rows: "14",
+              spellcheck: "false",
+              placeholder: "Write something…",
+              "aria-invalid": excess > 0 ? "true" : "false",
+              "aria-describedby": excess > 0 ? limitErrorId : undefined,
+            })
+            .value(draft.markdown)
+            .on("input", ({ value }) => editMarkdown(value))
+            .on("blur", blur),
+          h.p
+            .class("task-description-error")
+            .attrs({ id: limitErrorId, role: "status" })
+            .children(
+              excess > 0
+                ? `Remove ${excess.toLocaleString()} ${excess === 1 ? "character" : "characters"} to save. The Markdown limit is ${documentMarkdownLimit.toLocaleString()} characters.`
+                : "",
             ),
-            editor.ImageSource(model.session?.source ?? null),
-            editor.Value(draft.markdown),
-            editor.Label("Document body"),
-            editor.Placeholder("Write something…"),
-            editor.Limit(documentMarkdownLimit),
-            editor.ReadOnly(false),
-            editor.ImageCollection(fileImagesApi(file.id)),
-            editor.Revision(draft.saved.file.revision),
-            editor.InlineImageUploads(draft.uploads),
-            editor.OnDescriptionEdited(editMarkdown),
-            editor.OnDescriptionBlurred(() => blur),
-            editor.OnDescriptionImagePasted((image) =>
+        )
+      : Editor(h)
+          .value(draft.markdown)
+          .label("Document body")
+          .placeholder("Write something…")
+          .limit(documentMarkdownLimit)
+          .readOnly(false)
+          .imageSource(session?.source ?? null)
+          .imageCollection(fileImagesApi(file.id))
+          .revision(draft.saved.file.revision)
+          .inlineImageUploads(draft.uploads)
+          .on("description-edited", editMarkdown)
+          .on("description-blurred", blur)
+          .on("description-image-pasted", (image) =>
+            interact(
               Message.PickedDocumentImage({ documentId: file.id, ...image }),
             ),
-          ]),
-      h.p(
-        [h.Role("status"), h.Class("task-save-state")],
-        [
-          saving
-            ? "Saving…"
-            : changed(draft) &&
-                (draft.timer || draft.queued) &&
-                !message &&
-                !uploading(draft) &&
-                draft.title.trim() &&
-                excess <= 0
-              ? "Saving…"
-              : "",
-        ],
-      ),
-      alert(
-        {
-          message,
-          severity: "error",
-          announcement: "status",
-          action:
-            message && available
-              ? h.div(
-                  [h.Class("task-edit-recovery")],
-                  [
-                    button(
-                      {
-                        variant: "outline",
-                        size: "sm",
-                        onClick: Message.RetriedDocument({ id: file.id }),
-                        children: [
-                          draft.latest ? "Apply my edits" : "Retry save",
-                        ],
-                      },
-                      h,
+          ),
+    h.p
+      .class("task-save-state")
+      .attr("role", "status")
+      .children(pending ? "Saving…" : ""),
+    alert(
+      {
+        message,
+        severity: "error",
+        announcement: "status",
+        action:
+          message && available
+            ? h.div.class("task-edit-recovery").children(
+                button(h, {
+                  variant: "outline",
+                  size: "sm",
+                  onPress: interact(Message.RetriedDocument({ id: file.id })),
+                }).children(draft.latest ? "Apply my edits" : "Retry save"),
+                draft.latest &&
+                  button(h, {
+                    variant: "ghost",
+                    size: "sm",
+                    onPress: interact(
+                      Message.DiscardedDocumentEdits({ id: file.id }),
                     ),
-                    draft.latest
-                      ? button(
-                          {
-                            variant: "ghost",
-                            size: "sm",
-                            onClick: Message.DiscardedDocumentEdits({
-                              id: file.id,
-                            }),
-                            children: ["Use saved values"],
-                          },
-                          h,
-                        )
-                      : h.empty,
-                  ],
-                )
-              : undefined,
-        },
-        h,
-      ),
-    ],
+                  }).children("Use saved values"),
+              )
+            : undefined,
+      },
+      h,
+    ),
   );
 };
 
-const fileTags = (
-  model: Model,
-  { id, tagIds }: Pick<StoredFile, "id" | "tagIds">,
-  item: "document" | "file",
-  tags: readonly Tag[],
-  h: HtmlBuilder<Message>,
-) => {
-  const picker = model.tagPicker?.id === id ? model.tagPicker : null;
-  return itemPropertyStrip(
-    [
-      tagCombobox(
-        {
+const fileTags = ({ file, tagPicker, tags, version, busy }: Detail, h: H) => {
+  const { id, tagIds } = file;
+  const picker = tagPicker?.id === id ? tagPicker : null;
+  return h.div.class("task-property-strip").children(
+    Combobox(h, {
+      key: id,
+      props: {
+        config: tagComboboxConfig({
           id: tagPickerId(id),
           open: picker !== null,
           query: picker?.query ?? "",
           tags,
           tagIds,
-          item,
-          disabled:
-            !model.index || model.request?.operation._tag === "CreateDocument",
-          creatingDisabled: model.request !== null,
-          onOpenChange: (open) => Message.ChangedTagPicker({ id, open }),
-          onQuery: (query) => Message.QueriedTagPicker({ id, query }),
-          onPick: (value) => Message.PickedTagOption({ id, value }),
-        },
+          item: file.authored ? "document" : "file",
+          disabled: version === null,
+          creatingDisabled: busy,
+        }),
+      },
+      onEmit: {
+        Opened: () => interact(Message.ChangedTagPicker({ id, open: true })),
+        Closed: () => interact(Message.ChangedTagPicker({ id, open: false })),
+        Queried: ({ query }) =>
+          interact(Message.QueriedTagPicker({ id, query })),
+        Picked: ({ value }) => interact(Message.PickedTagOption({ id, value })),
+      },
+    }),
+  );
+};
+
+const preview = (
+  { file, session, version, available, previewFailed }: Detail,
+  h: H,
+) => {
+  if (previewFailed || !session) return undefined;
+  const { id, revision, size, previewType } = file;
+  if (previewType === "application/pdf")
+    return h.div
+      .class("file-preview")
+      .key(revision)
+      .onMount(RenderPdf({ id, session }).pipe(Mount.map(interact)))
+      .children(h.p.attr("role", "status").children("Loading PDF preview…"));
+  if (
+    version !== null &&
+    available &&
+    !file.authored &&
+    Schema.is(ImagePreviewType)(previewType)
+  )
+    return h.img
+      .key(revision)
+      .class("file-preview-image")
+      .attr("alt", file.name)
+      .onMount(
+        RenderImage({ session, id, revision, previewType, size, version }).pipe(
+          Mount.map(interact),
+        ),
+      );
+  return undefined;
+};
+
+const detail = (screen: Detail, h: H) => {
+  const { file, available, previewFailed } = screen;
+  return h.div.class("file-view-content").children(
+    detailHeader(
+      file.authored ? documentTitle(screen, h) : uploadedFileTitle(screen, h),
+      [],
+      h,
+    ),
+    !file.authored &&
+      detailProperties(
+        [
+          { label: "Media type", value: file.mediaType },
+          ...(fileType(file) === "image"
+            ? []
+            : [
+                {
+                  label: "Size",
+                  value: h.span
+                    .attr(
+                      "title",
+                      `${new Intl.NumberFormat().format(file.size)} bytes`,
+                    )
+                    .children(fileSize(file.size)),
+                },
+              ]),
+        ],
         h,
       ),
-    ],
+    available && fileTags(screen, h),
+    alert(
+      {
+        message: previewFailed ? "Could not preview this file." : null,
+        severity: "error",
+        announcement: "status",
+      },
+      h,
+    ),
+    file.authored && documentEditor(screen, h),
+    preview(screen, h),
+  );
+};
+
+const scopedSummary = (
+  {
+    workspace,
+    description,
+    openHref,
+    downloadHref,
+  }: typeof Screen.cases.ScopedSummary.Type,
+  h: H,
+) =>
+  h.div
+    .class("file-view-content")
+    .children(
+      h.p
+        .class("workspace-item-label")
+        .attr("title", "File")
+        .children(outlineIcon(h, filesIconPaths), workspace),
+      description && h.p.children(description),
+      openHref &&
+        h.p.children(h.a.attr("href", openHref).children("Open item")),
+      downloadHref &&
+        h.p.children(
+          h.a
+            .attrs({ href: downloadHref, download: "" })
+            .children("Download file"),
+        ),
+    );
+
+export const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
+
+const actions = (
+  {
+    file,
+    markdown,
+    session,
+    busy,
+    deleteOpen,
+  }: typeof Screen.cases.Actions.Type,
+  h: H,
+) =>
+  h.div.class("file-view-content").children(
+    markdown &&
+      button(h, {
+        variant: "quiet",
+        size: "icon-sm",
+        props: { disabled: markdown.uploading },
+        onPress: interact(Message.ToggledRawMarkdown({ id: markdown.id })),
+      })
+        .attrs({
+          title: "Edit raw Markdown",
+          "aria-label": "Edit raw Markdown",
+          "aria-pressed": markdown.raw ? "true" : "false",
+        })
+        .children(outlineIcon(h, ["m9 6-6 6 6", "m15 6 6 6-6 6"])),
+    file &&
+      !file.authored &&
+      h.a
+        .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
+        .attrs({
+          href: editorMediaUrl(
+            fileContentApi(file.id, "download"),
+            session?.source,
+          ),
+          download: file.name,
+          "data-slot": "button",
+          "aria-label": `Download ${file.name}`,
+          title: `Download ${file.name}`,
+        })
+        .children(outlineIcon(h, downloadIconPaths)),
+    file &&
+      button(h, {
+        variant: "ghost",
+        size: "icon-sm",
+        props: { disabled: busy },
+        onPress: interact(Message.RequestedDelete()),
+      })
+        .attrs({
+          id: fileDeleteButtonId,
+          title: "Delete file",
+          "aria-label": "Delete file",
+          "aria-haspopup": "dialog",
+          "aria-controls": deleteOpen ? fileDeleteDialogId : undefined,
+          "aria-expanded": deleteOpen ? "true" : "false",
+        })
+        .children(outlineIcon(h, trashIconPaths)),
+  );
+
+const deleteDialog = (
+  { deletion, open, pending, stale }: typeof Screen.cases.Delete.Type,
+  h: H,
+) =>
+  AlertDialog(h, {
+    props: {
+      config: {
+        id: fileDeleteDialogId,
+        triggerId: fileDeleteButtonId,
+        open,
+        title: "Delete file?",
+        description: `“${deletion?.name ?? ""}” will be permanently deleted${deletion?.authored ? " along with its images" : ""}.`,
+        confirmLabel: "Delete file",
+        pendingLabel: "Deleting…",
+        pending,
+        disabled: stale,
+        error: deletion?.completed
+          ? null
+          : stale
+            ? "This file changed elsewhere. Close this dialog and review the latest version before deleting."
+            : (deletion?.error ?? null),
+      },
+    },
+    onEmit: {
+      Dismissed: () => interact(Message.DismissedDeleteDialog()),
+      Confirmed: () => interact(Message.ConfirmedDelete()),
+      Closed: () => interact(Message.ClosedDeleteDialog()),
+    },
+  });
+
+const feedback = ({ error, retry }: typeof Screen.cases.Feedback.Type, h: H) =>
+  alert(
+    {
+      message: error,
+      severity: "error",
+      announcement: "status",
+      action: retry
+        ? button(h, {
+            variant: "outline",
+            size: "sm",
+            onPress: interact(Message.Retried()),
+          }).children("Retry")
+        : undefined,
+    },
     h,
   );
+
+const create = (
+  {
+    creation,
+    blocked,
+    busy,
+    submitting,
+    writing,
+  }: typeof Screen.cases.Create.Type,
+  h: H,
+) => {
+  if (!creation) return h.div;
+  const submit = interact(Message.CreatedDocument());
+  return h.form
+    .class("task-create-form")
+    .on("submit", submit, { preventDefault: "always" })
+    .children(
+      h.div.class("task-editor task-create-body").children(
+        h.div.class("task-document-header").children(
+          h.div.class("task-document-title-text").children(
+            h.span
+              .class("task-document-input")
+              .attr("data-value", creation.title)
+              .children(
+                h.textarea
+                  .attrs({
+                    id: creationTitleId,
+                    rows: "1",
+                    "aria-label": "Document title",
+                    maxlength: String(documentTitleLimit),
+                    placeholder: "New document",
+                    readonly: submitting ? "" : undefined,
+                    required: "",
+                    autofocus: "",
+                  })
+                  .value(creation.title)
+                  .on("input", ({ value }) =>
+                    interact(
+                      Message.EditedCreation({
+                        field: "title",
+                        value: cleanTitle(value),
+                      }),
+                    ),
+                  )
+                  .on(
+                    "keydown",
+                    ({ key, composing }) =>
+                      key === "Enter" && !composing ? submit : undefined,
+                    { preventDefault: true },
+                  ),
+              ),
+          ),
+        ),
+        Editor(h)
+          .value(creation.markdown)
+          .label("Document body")
+          .placeholder("Write something…")
+          .limit(documentMarkdownLimit)
+          .readOnly(submitting)
+          .on("description-edited", (value) =>
+            interact(Message.EditedCreation({ field: "markdown", value })),
+          ),
+        alert(
+          {
+            message: creation.error,
+            severity: "error",
+            announcement: "status",
+          },
+          h,
+        ),
+      ),
+      h.div.class("task-create-footer").children(
+        h.div
+          .class(dialogFooterClassName)
+          .attr("data-slot", "dialog-footer")
+          .children(
+            button(h, {
+              variant: "outline",
+              size: "sm",
+              props: { disabled: writing },
+              onPress: interact(Message.ClosedCreate()),
+            }).children("Cancel"),
+            button(h, {
+              size: "sm",
+              props: {
+                type: "submit",
+                focusableWhenDisabled: submitting,
+                disabled:
+                  busy ||
+                  blocked ||
+                  !creation.title.trim() ||
+                  creation.markdown.length > documentMarkdownLimit,
+              },
+            }).children(submitting ? "Creating…" : "Create document"),
+          ),
+      ),
+    );
+};
+
+const upload = (
+  {
+    blocked,
+    busy,
+    uploading,
+    selected,
+    error,
+  }: typeof Screen.cases.Upload.Type,
+  h: H,
+) =>
+  h.form
+    .on("submit", Event.SubmittedUpload(), { preventDefault: "always" })
+    .children(
+      field(
+        h,
+        "File",
+        h.input
+          .class(inputClassName)
+          .attrs({
+            id: createUploadInputId,
+            type: "file",
+            "data-slot": "input",
+            autofocus: "",
+          })
+          .disabled(blocked || busy)
+          .on("change", ({ files }) =>
+            Event.SelectedUpload({ selected: files.length > 0 }),
+          ),
+      ),
+      alert({ message: error, severity: "error", announcement: "alert" }, h),
+      h.div
+        .class(dialogFooterClassName)
+        .attr("data-slot", "dialog-footer")
+        .children(
+          button(h, {
+            variant: "outline",
+            props: { disabled: busy },
+            onPress: Event.CanceledUpload(),
+          }).children("Cancel"),
+          button(h, {
+            props: {
+              type: "submit",
+              disabled: blocked || busy || !selected,
+              focusableWhenDisabled: uploading,
+            },
+          })
+            .attr("aria-busy", uploading ? "true" : "false")
+            .children(uploading ? "Uploading…" : "Upload file"),
+        ),
+    );
+
+const FileView = Html.component({
+  name: "FileView",
+  props: Schema.Struct(element.properties),
+  model: Schema.Void,
+  message: ViewMessage,
+  events: Event,
+}).make({
+  init: () => undefined,
+  onPropsChange: ({ screen }, previous) =>
+    screen?._tag === "Detail" &&
+    previous.screen?._tag === "Detail" &&
+    previous.screen.rename?.id === screen.file.id &&
+    !screen.rename
+      ? ViewMessage.RestoreRenameFocus()
+      : undefined,
+  update: {
+    Interacted: ($, event) => $.emit(event),
+    SelectedUpload: ($, event) => $.emit(event),
+    SubmittedUpload: ($, event) => $.emit(event),
+    CanceledUpload: ($, event) => $.emit(event),
+    RestoreRenameFocus: ($) =>
+      $.run(
+        Command.asNoop(
+          HtmlCommand.Focus.make({
+            ref: renameButton,
+            options: { preventScroll: true },
+          }),
+        ),
+      ),
+  },
+  view: (h) =>
+    h.props.screen
+      ? Screen.match(h.props.screen, {
+          ScopedSummary: (screen) => scopedSummary(screen, h),
+          Detail: (screen) => detail(screen, h),
+          Actions: (screen) => actions(screen, h),
+          Delete: (screen) => deleteDialog(screen, h),
+          Feedback: (screen) => feedback(screen, h),
+          Create: (screen) => create(screen, h),
+          Upload: (screen) => upload(screen, h),
+        })
+      : h.div,
+});
+
+export const register = () => {
+  if (customElements.get(element.tag)) return;
+  BrowserHost.defineElement(element.tag, FileView, {
+    props: { screen: null },
+  }).pipe(Layer.launch, Effect.runFork);
+};
+
+const hosted = <Parent>(
+  screen: typeof Screen.Type,
+  h: HtmlBuilder<Parent>,
+  emit: (message: Message) => NoInfer<Parent>,
+  key: string = screen._tag,
+) => {
+  const host = element.withMessage(h);
+  return host([
+    h.Key(key),
+    h.Class("file-view-host"),
+    host.Screen(screen),
+    host.OnInteracted(({ message }) => emit(message)),
+  ]);
+};
+
+export const scopedFileSummary = <Parent>(
+  { item, initial, description, downloadable }: WorkspaceItemDetail,
+  showWorkspace: boolean,
+  h: HtmlBuilder<Parent>,
+) => {
+  const host = element.withMessage(h);
+  return host([
+    h.Key(workspaceItemKey(item)),
+    h.Class("file-view-host"),
+    host.Screen(
+      Screen.ScopedSummary({
+        workspace: showWorkspace || !initial ? item.workspaceName : null,
+        description,
+        openHref: initial ? itemHref(item) : null,
+        downloadHref:
+          !initial && downloadable
+            ? workspaceFileContentApi(item.workspaceId, item.id)
+            : null,
+      }),
+    ),
+  ]);
 };
 
 export const sortedTags = (model: Model) =>
@@ -573,139 +999,96 @@ export const sortedTags = (model: Model) =>
   );
 
 export const createView = Submodel.defineView(
-  (
-    model: Model,
-    {
-      initialFocus,
-      blocked,
-    }: { initialFocus: readonly ChildAttribute[]; blocked: boolean },
-    h: HtmlBuilder<Message>,
-  ) => {
-    const { creation, request } = model;
-    if (!creation) return h.empty;
-    const submitting = request?.operation._tag === "CreateDocument";
-    const editor = markdownEditor.withMessage(h);
-    return h.form(
-      [h.Class("task-create-form"), h.OnSubmit(Message.CreatedDocument())],
-      [
-        h.div(
-          [h.Class("task-editor task-create-body")],
-          [
-            h.div(
-              [h.Class("task-document-header")],
-              [
-                h.div(
-                  [h.Class("task-document-title-text")],
-                  [
-                    h.span(
-                      [
-                        h.Class("task-document-input"),
-                        h.DataAttribute("value", creation.title),
-                      ],
-                      [
-                        h.textarea([
-                          h.Id(creationTitleId),
-                          h.Rows(1),
-                          h.AriaLabel("Document title"),
-                          h.Value(creation.title),
-                          h.Maxlength(documentTitleLimit),
-                          h.Placeholder("New document"),
-                          h.Readonly(submitting),
-                          h.Required(true),
-                          ...initialFocus,
-                          h.OnInput((value) =>
-                            Message.EditedCreation({
-                              field: "title",
-                              value: value.replace(/[\r\n]+/gu, " "),
-                            }),
-                          ),
-                          h.OnKeyDownPreventDefault((key) =>
-                            key === "Enter"
-                              ? Option.some(Message.CreatedDocument())
-                              : Option.none(),
-                          ),
-                        ]),
-                      ],
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            editor([
-              editor.Value(creation.markdown),
-              editor.Label("Document body"),
-              editor.Placeholder("Write something…"),
-              editor.Limit(documentMarkdownLimit),
-              editor.ReadOnly(submitting),
-              editor.OnDescriptionEdited((value) =>
-                Message.EditedCreation({ field: "markdown", value }),
-              ),
-            ]),
-            alert(
-              {
-                message: creation.error,
-                severity: "error",
-                announcement: "status",
-              },
-              h,
-            ),
-          ],
-        ),
-        h.div(
-          [h.Class("task-create-footer")],
-          [
-            Dialog.footer(
-              [
-                button(
-                  {
-                    variant: "outline",
-                    size: "sm",
-                    disabled: writingCreation(model),
-                    onClick: Message.ClosedCreate(),
-                    children: ["Cancel"],
-                  },
-                  h,
-                ),
-                button(
-                  {
-                    type: "submit",
-                    size: "sm",
-                    focusableWhenDisabled: submitting,
-                    disabled:
-                      request !== null ||
-                      blocked ||
-                      !creation.title.trim() ||
-                      creation.markdown.length > documentMarkdownLimit,
-                    children: [submitting ? "Creating…" : "Create document"],
-                  },
-                  h,
-                ),
-              ],
-              h,
-            ),
-          ],
-        ),
-      ],
-    );
-  },
+  (model: Model, { blocked }: { blocked: boolean }, h: HtmlBuilder<Message>) =>
+    model.creation
+      ? hosted(
+          Screen.Create({
+            creation: model.creation,
+            blocked,
+            busy: model.request !== null,
+            submitting: model.request?.operation._tag === "CreateDocument",
+            writing: writingCreation(model),
+          }),
+          h,
+          (message) => message,
+          model.creation.id,
+        )
+      : h.empty,
 );
 
+export const uploadView = <Parent>(
+  key: string,
+  props: Omit<typeof Screen.cases.Upload.Type, "_tag">,
+  events: {
+    selected: (selected: boolean) => NoInfer<Parent>;
+    submitted: () => NoInfer<Parent>;
+    canceled: () => NoInfer<Parent>;
+  },
+  h: HtmlBuilder<Parent>,
+) => {
+  const host = element.withMessage(h);
+  return host([
+    h.Key(key),
+    h.Class("file-view-host"),
+    host.Screen(Screen.Upload(props)),
+    host.OnSelectedupload(({ selected }) => events.selected(selected)),
+    host.OnSubmittedupload(() => events.submitted()),
+    host.OnCanceledupload(() => events.canceled()),
+  ]);
+};
+
+const selectionKey = (selection: FileSelection, model: Model) =>
+  JSON.stringify([
+    selection,
+    model.session?.id,
+    model.session && fileCacheScope(model.session),
+  ]);
+
 export const fileDetail = (
+  selection: FileSelection,
   model: Model,
-  tags: readonly Tag[],
   { related }: ItemDetailInputs,
   h: HtmlBuilder<Message>,
-  header?: Html,
-  dialog?: Html,
+  header?: ShellHtml,
+  dialog?: ShellHtml,
 ) => {
-  const savedFile = selectedFile(model);
-  const id = model.selectedId;
-  const draft = id ? model.documents[id] : undefined;
+  const id = selection.id;
+  const selected = model.selectedId === id;
+  const savedFile = selected ? selectedFile(model) : null;
+  const draft = selected ? model.documents[id] : undefined;
   const file = savedFile ?? (draft && changed(draft) ? draft.saved.file : null);
-  const body = () => {
-    if (!file) {
-      const loading = model.request || (!model.index && !model.error);
-      return {
+  const loading = !selected || model.request || (!model.index && !model.error);
+  const body = file
+    ? {
+        related: savedFile ? related : null,
+        sections: [
+          hosted(
+            Screen.Detail({
+              file,
+              available: savedFile !== null,
+              draft: draft ?? null,
+              rename: model.rename,
+              busy: model.request !== null,
+              deleting: model.deletion !== null,
+              renaming: model.request?.operation._tag === "Rename",
+              saving:
+                model.request?.operation._tag === "SaveDocument" &&
+                model.request.operation.id === id,
+              raw: model.editingRawMarkdown,
+              previewFailed: model.previewFailed,
+              loadFailed: documentLoadFailed(model, file),
+              session: model.session,
+              version: model.index?.version ?? null,
+              tagPicker: model.tagPicker,
+              tags: sortedTags(model),
+            }),
+            h,
+            (message) => message,
+            selectionKey(selection, model),
+          ),
+        ],
+      }
+    : {
         status: h.p(model.error || loading ? [] : [h.Role("status")], [
           loading
             ? "Loading file…"
@@ -714,190 +1097,78 @@ export const fileDetail = (
               : "File details are unavailable.",
         ]),
       };
-    }
-    return {
-      related: savedFile ? related : null,
-      sections: [
-        detailHeader(
-          {
-            title: file.authored
-              ? documentTitle(model, file, h)
-              : uploadedFileTitle(model, file, h),
-          },
-          h,
-        ),
-        file.authored
-          ? h.empty
-          : detailProperties(
-              [
-                { label: "Media type", value: file.mediaType },
-                ...(fileType(file) === "image"
-                  ? []
-                  : [
-                      {
-                        label: "Size",
-                        value: h.span(
-                          [
-                            h.Title(
-                              `${new Intl.NumberFormat().format(file.size)} bytes`,
-                            ),
-                          ],
-                          [fileSize(file.size)],
-                        ),
-                      },
-                    ]),
-              ],
-              h,
-            ),
-        savedFile
-          ? fileTags(model, file, file.authored ? "document" : "file", tags, h)
-          : h.empty,
-        alert(
-          {
-            message: model.previewFailed
-              ? "Could not preview this file."
-              : null,
-            severity: "error",
-            announcement: "status",
-          },
-          h,
-        ),
-        ...(file.authored
-          ? [documentEditor(model, file, savedFile !== null, h)]
-          : []),
-        ...(model.previewFailed
-          ? []
-          : model.session && file.previewType === "application/pdf"
-            ? [
-                h.div(
-                  [
-                    h.Class("file-preview"),
-                    h.Key(`${fileCacheScope(model.session)}:${file.revision}`),
-                    h.OnMount(
-                      RenderPdf({ id: file.id, session: model.session }),
-                    ),
-                  ],
-                  [h.p([h.Role("status")], ["Loading PDF preview…"])],
-                ),
-              ]
-            : model.session &&
-                model.index &&
-                savedFile &&
-                !file.authored &&
-                Schema.is(ImagePreviewType)(file.previewType)
-              ? [
-                  h.img([
-                    h.Key(
-                      `${fileCacheScope(model.session)}:${model.session.id}:${file.revision}`,
-                    ),
-                    h.Class("file-preview-image"),
-                    h.Alt(file.name),
-                    h.OnMount(
-                      RenderImage({
-                        session: model.session,
-                        id: file.id,
-                        revision: file.revision,
-                        previewType: file.previewType,
-                        size: file.size,
-                        version: model.index.version,
-                      }),
-                    ),
-                  ]),
-                ]
-              : []),
-      ],
-    };
-  };
-  return itemDetail(
-    { id: id ?? "", kind: "file", header, body: body(), dialog },
-    h,
-  );
+  return itemDetail({ id, kind: "file", header, body, dialog }, h);
 };
 
 export const fileDetailActions = (model: Model, h: HtmlBuilder<Message>) => {
   const file = selectedFile(model);
   const id = model.selectedId;
   const draft = id ? model.documents[id] : undefined;
-  const markdownToggle =
-    id && draft && (file?.authored || changed(draft))
-      ? button(
-          {
-            variant: "quiet",
-            size: "icon-sm",
-            ariaLabel: "Edit raw Markdown",
-            attributes: [
-              h.Title("Edit raw Markdown"),
-              h.AriaPressed(String(model.editingRawMarkdown)),
-            ],
-            disabled: uploading(draft),
-            onClick: Message.ToggledRawMarkdown({ id }),
-            children: [outlineIcon(h, ["m9 6-6 6 6 6", "m15 6 6 6-6 6"])],
-          },
-          h,
-        )
-      : h.empty;
-  return file
-    ? [
-        markdownToggle,
-        ...(file.authored ? [] : [downloadLink(file, model.session, h)]),
-        button(
-          {
-            variant: "ghost",
-            size: "icon-sm",
-            ariaLabel: "Delete file",
-            dialogId: fileDeleteDialogId,
-            attributes: [
-              h.Id(fileDeleteButtonId),
-              h.Title("Delete file"),
-              h.AriaExpanded(model.deleteDialogOpen),
-            ],
-            disabled: model.request !== null,
-            onClick: Message.RequestedDelete(),
-            children: [outlineIcon(h, trashIconPaths)],
-          },
-          h,
-        ),
-      ]
-    : [markdownToggle];
+  return hosted(
+    Screen.Actions({
+      file,
+      markdown:
+        id && draft && (file?.authored || changed(draft))
+          ? { id, raw: model.editingRawMarkdown, uploading: uploading(draft) }
+          : null,
+      session: model.session,
+      busy: model.request !== null,
+      deleteOpen: model.deleteDialogOpen,
+    }),
+    h,
+    (message) => message,
+  );
+};
+
+export const deleteFileDialog = (model: Model, h: HtmlBuilder<Message>) => {
+  const { deletion } = model;
+  const file = selectedFile(model);
+  return hosted(
+    Screen.Delete({
+      deletion,
+      open: model.deleteDialogOpen,
+      pending:
+        model.request?.operation._tag === "Delete" ||
+        deletion?.completed === true,
+      stale:
+        !!deletion &&
+        (deletion.id !== file?.id || deletion.revision !== file.revision),
+    }),
+    h,
+    (message) => message,
+  );
 };
 
 export const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
-  alert(
-    {
-      message: model.error,
-      severity: "error",
-      announcement: "status",
-      action:
-        model.error && (!model.index || model.documentLoadFailed !== null)
-          ? button(
-              {
-                variant: "outline",
-                size: "sm",
-                onClick: Message.Retried(),
-                children: ["Retry"],
-              },
-              h,
-            )
-          : undefined,
-    },
-    h,
-  );
+  model.error
+    ? hosted(
+        Screen.Feedback({
+          error: model.error,
+          retry: !model.index || model.documentLoadFailed !== null,
+        }),
+        h,
+        (message) => message,
+      )
+    : h.empty;
 
 export const detailView = Submodel.defineView<
   Model,
   Message,
-  ItemDetailInputs & { navigation?: () => readonly Html[] }
+  ItemDetailInputs & {
+    selection: FileSelection;
+    navigation?: () => readonly ShellHtml[];
+  }
 >((model, inputs, h) =>
   fileDetail(
+    inputs.selection,
     model,
-    sortedTags(model),
     inputs,
     h,
     screenHeader(
       {
         pane: "detail",
         navigation: inputs.navigation?.(),
-        endControls: fileDetailActions(model, h),
+        endControls: [fileDetailActions(model, h)],
         feedback: [fileLoadError(model, h)],
       },
       h,

@@ -450,13 +450,6 @@ const FocusFileHeader = Command.define("FocusFileHeader", {
     preventScroll: true,
   }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
-const FocusRenameButton = Command.define("FocusRenameFileButton", {
-  messages: [Message.FocusUpdated],
-  execute: focus(`#${renameFileButtonId}`, { preventScroll: true }).pipe(
-    Effect.ignore,
-    Effect.as(Message.FocusUpdated()),
-  ),
-});
 const FocusTagFilter = Command.define("FocusFileTagFilter", {
   messages: [Message.FocusUpdated],
   execute: focus(`#${DropdownMenu.buttonId(filterMenu.id)}`, {
@@ -1903,11 +1896,7 @@ const transition = (
         )
           return { model };
         const { id, revision, name } = rename;
-        if (name === file.name)
-          return {
-            model: { ...model, rename: null },
-            commands: [FocusRenameButton()],
-          };
+        if (name === file.name) return { model: { ...model, rename: null } };
         const input = { revision, name };
         if (!Schema.is(FileRename)(input))
           return {
@@ -1928,10 +1917,7 @@ const transition = (
       CanceledRename: () =>
         !model.rename || model.request?.operation._tag === "Rename"
           ? { model }
-          : {
-              model: { ...model, rename: null },
-              commands: [FocusRenameButton()],
-            },
+          : { model: { ...model, rename: null } },
       Renamed: ({ file, conflict }) => {
         const { rename } = model;
         const next = replaceFile({ ...model, request: null }, file);
@@ -1947,10 +1933,7 @@ const transition = (
               },
             },
           };
-        return {
-          model: { ...next, rename: null },
-          commands: [FocusRenameButton()],
-        };
+        return { model: { ...next, rename: null } };
       },
       SavedTags: ({ file, tag, conflict }) => {
         const operation = model.request?.operation;

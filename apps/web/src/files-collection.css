@@ -1,4 +1,6 @@
-.file-browse-host {
+.file-browse-host,
+.file-view-host,
+.file-view-content {
   display: contents;
 }
 
