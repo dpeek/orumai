@@ -1,21 +1,13 @@
 import { Temporal } from "@js-temporal/polyfill";
 import {
-  alert,
-  button,
   calendarPickerView,
   CalendarPickerView,
-  checkbox,
   Dialog,
   DropdownMenu,
-  field,
-  input,
-  nativeSelect,
-  textarea,
 } from "@orumai/ui";
 import { Clock, Effect, Option, Schema, Stream } from "effect";
-import { Command, Mount, Submodel, Update } from "foldkit";
+import { Command, Mount, Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { CalendarCoverage, readCalendarWeek } from "./calendar-cache.ts";
 import {
@@ -36,7 +28,6 @@ import {
   calendarImportLimit,
   calendarImportLimitLabel,
   CalendarOccurrence,
-  calendarReminderMinutes,
   CalendarWeek,
 } from "./calendar-contract.ts";
 import {
@@ -46,7 +37,6 @@ import {
 } from "./calendar-time.ts";
 import { calendarSlotTimes } from "./calendar-timeline.ts";
 import { Notification } from "./notifications.ts";
-import { settingsSectionPath } from "./settings-route.ts";
 import { workspaceDrawerMedia } from "./workspace.ts";
 
 const Surface = Schema.Literals(["sidebar", "sheet"]);
@@ -65,7 +55,7 @@ const ImportState = Schema.Struct({
   ics: Schema.String,
   report: CalendarImportReport,
 });
-const Editor = Schema.Struct({
+export const EventEditor = Schema.Struct({
   id: Schema.String,
   calendarId: CalendarId,
   revision: Schema.NullOr(Schema.String),
@@ -155,7 +145,7 @@ export const Model = Schema.Struct({
   subscriptionForm: Schema.NullOr(SubscriptionForm),
   request: Schema.NullOr(RequestState),
   selected: Schema.NullOr(SelectedEvent),
-  editor: Schema.NullOr(Editor),
+  editor: Schema.NullOr(EventEditor),
   formDialog: Dialog.Model,
   formReturnFocus: Schema.NullOr(Schema.String),
   deleteDialogOpen: Schema.Boolean,
@@ -171,7 +161,7 @@ export type Model = typeof Model.Type;
 export const hasGlobalEventEditor = (model: Model) =>
   model.editor?.fromCreateMenu === true;
 export const creationTitleId = "event-create-title-input";
-const eventSubmitId = "calendar-event-submit";
+export const eventSubmitId = "calendar-event-submit";
 export const calendarSubmitId = "calendar-editor-submit";
 export const importPreviewId = "calendar-import-preview-submit";
 export const importSubmitId = "calendar-import-submit";
@@ -428,7 +418,7 @@ const LoadWeek = Command.define("LoadCalendarWeek", {
 });
 
 const SaveEvent = Command.define("SaveCalendarEvent", {
-  args: { id: Schema.String, editor: Editor },
+  args: { id: Schema.String, editor: EventEditor },
   messages: [Message.Changed, Message.SessionExpired, Message.Failed],
   execute: ({ id, editor }) =>
     run(id, async (signal) => {
@@ -768,7 +758,7 @@ const newEventEditor = (
     calendarId: string;
     fromCreateMenu?: boolean;
   },
-): typeof Editor.Type => ({
+): typeof EventEditor.Type => ({
   id: crypto.randomUUID(),
   calendarId,
   revision: null,
@@ -1553,8 +1543,6 @@ export const update = (
     },
   );
 
-type H = HtmlBuilder<Message>;
-
 const blankCalendar: typeof CalendarSummary.Type = {
   id: defaultCalendarId,
   name: defaultCalendarName,
@@ -1577,252 +1565,3 @@ const newEventCalendar = (model: Model) => {
 
 export const calendarName = (model: Model, id: string) =>
   calendarFor(model, id)?.name ?? "Calendar";
-
-const calendarOptions = (model: Model) =>
-  calendarChoices(model)
-    .filter(({ subscription }) => !subscription)
-    .map((calendar) => ({
-      value: calendar.id,
-      label: calendar.name,
-    }));
-
-const formError = (model: Model, h: H) =>
-  alert({ message: model.error, severity: "error", announcement: "alert" }, h);
-
-const isFrequency = Schema.is(CalendarFrequency);
-const repeatOptions = [
-  { label: "Does not repeat", value: "" },
-  { label: "Daily", value: "daily" },
-  { label: "Weekly", value: "weekly" },
-  { label: "Monthly", value: "monthly" },
-];
-
-const eventEditorContent = (
-  model: Model,
-  h: H,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-) => {
-  const editor = model.editor!;
-  const { draft } = editor;
-  const disabled = busy(model);
-  const saving = model.request?.kind === "save";
-  const save = button(
-    {
-      type: "submit",
-      disabled,
-      attributes: [h.Id(eventSubmitId), h.AriaBusy(saving)],
-      focusableWhenDisabled: saving,
-      children: [
-        saving
-          ? "Saving…"
-          : editor.scope === "series"
-            ? "Save series"
-            : "Save event",
-      ],
-    },
-    h,
-  );
-  const cancel = button(
-    {
-      variant: "outline",
-      disabled,
-      onClick: Message.ClosedEventEditor(),
-      children: ["Cancel"],
-    },
-    h,
-  );
-  const draftInput = (
-    label: string,
-    key: "title" | "location" | "start" | "end",
-    type: "text" | "date" | "datetime-local",
-  ) =>
-    field(
-      label,
-      input(
-        [
-          h.Type(type),
-          h.Value(draft[key]),
-          h.Required(key !== "location"),
-          h.Disabled(disabled),
-          h.OnInput((value) => Message.ChangedText({ field: key, value })),
-          ...(key === "title"
-            ? [
-                h.Maxlength(250),
-                ...(editor.fromCreateMenu ? [h.Id(creationTitleId)] : []),
-                ...initialFocus,
-              ]
-            : []),
-          ...(key === "location" ? [h.Maxlength(500)] : []),
-          ...(type === "datetime-local" ? [h.Step("1")] : []),
-        ],
-        h,
-      ),
-      h,
-    );
-  return [
-    formError(model, h),
-    h.form(
-      [h.OnSubmit(Message.SavedEvent())],
-      [
-        draftInput("Title", "title", "text"),
-        nativeSelect(
-          {
-            label: "Calendar",
-            value: editor.calendarId,
-            options: calendarOptions(model),
-            disabled: disabled || editor.scope === "occurrence",
-            onChange: (id) => Message.ChangedEventCalendar({ id }),
-          },
-          h,
-        ),
-        checkbox(
-          {
-            id: "calendar-event-all-day",
-            label: "All day",
-            checked: draft.allDay,
-            disabled,
-            onToggle: (checked) => Message.ToggledAllDay({ checked }),
-          },
-          h,
-        ),
-        h.div(
-          [h.Class("calendar-form-dates")],
-          [
-            draftInput(
-              draft.allDay
-                ? "First day"
-                : editor.scope === "series"
-                  ? "Series starts"
-                  : "Starts",
-              "start",
-              draft.allDay ? "date" : "datetime-local",
-            ),
-            draftInput(
-              draft.allDay ? "Last day" : "Ends",
-              "end",
-              draft.allDay ? "date" : "datetime-local",
-            ),
-          ],
-        ),
-        ...(draft.allDay
-          ? []
-          : [h.p([h.Class("calendar-muted")], [draft.timeZone])]),
-        ...(editor.scope === "occurrence"
-          ? []
-          : [
-              nativeSelect(
-                {
-                  label: "Repeat",
-                  value: editor.repeat?.frequency ?? "",
-                  options: repeatOptions,
-                  disabled,
-                  onChange: (value) =>
-                    Message.ChangedFrequency({
-                      frequency: isFrequency(value) ? value : null,
-                    }),
-                },
-                h,
-              ),
-              ...(editor.repeat
-                ? [
-                    field(
-                      "Repeat until (optional)",
-                      input(
-                        [
-                          h.Type("date"),
-                          h.Value(editor.repeat.until ?? ""),
-                          h.Disabled(disabled),
-                          h.Min(draft.start.slice(0, 10)),
-                          h.OnInput((until) =>
-                            Message.ChangedRepeatEnd({ until }),
-                          ),
-                        ],
-                        h,
-                      ),
-                      h,
-                    ),
-                  ]
-                : []),
-            ]),
-        draftInput("Location", "location", "text"),
-        field(
-          "Notes",
-          textarea(
-            [
-              h.Value(draft.description),
-              h.Maxlength(8000),
-              h.Disabled(disabled),
-              h.OnInput((value) =>
-                Message.ChangedText({ field: "description", value }),
-              ),
-            ],
-            h,
-          ),
-          h,
-        ),
-        ...(draft.allDay || editor.scope === "occurrence"
-          ? []
-          : [
-              checkbox(
-                {
-                  id: "calendar-event-reminder",
-                  label: `Remind me ${calendarReminderMinutes} minutes before`,
-                  checked: draft.reminder,
-                  disabled,
-                  onToggle: (checked) => Message.ToggledReminder({ checked }),
-                },
-                h,
-              ),
-              ...(!model.week?.remindersAvailable
-                ? [
-                    h.p(
-                      [h.Class("calendar-muted")],
-                      [
-                        "Set up notifications on a device in ",
-                        h.a(
-                          [
-                            h.Href(settingsSectionPath("notifications")),
-                            h.OnClick(Message.ClosedEventEditor()),
-                          ],
-                          ["Settings → Notifications"],
-                        ),
-                        ".",
-                      ],
-                    ),
-                  ]
-                : []),
-            ]),
-        Dialog.footer([cancel, save], h),
-      ],
-    ),
-  ];
-};
-
-export const createView = Submodel.defineView(
-  (model: Model, initialFocus: ReadonlyArray<ChildAttribute>, h: H) =>
-    hasGlobalEventEditor(model)
-      ? h.div(
-          [h.Class("calendar-form-content")],
-          eventEditorContent(model, h, initialFocus),
-        )
-      : h.empty,
-);
-
-export const eventEditorTitle = (editor: typeof Editor.Type) =>
-  editor.scope === "series"
-    ? "Edit series"
-    : editor.scope === "occurrence"
-      ? "Edit occurrence"
-      : editor.revision
-        ? "Edit event"
-        : "New event";
-
-export const editorView = Submodel.defineView(
-  (model: Model, initialFocus: ReadonlyArray<ChildAttribute>, h: H) =>
-    model.editor
-      ? h.div(
-          [h.Class("calendar-form-content")],
-          eventEditorContent(model, h, initialFocus),
-        )
-      : h.empty,
-);

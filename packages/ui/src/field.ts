@@ -242,6 +242,9 @@ export const effectAsyncSaveInput = <Message>(
         .children(saving ? "Saving…" : ""),
     );
 
+export const textareaClassName =
+  stylex.props(styles.control, styles.textarea).className ?? "";
+
 export const textarea = <Message>(
   attributes: ReadonlyArray<TextareaAttribute<Message>>,
   h: HtmlBuilder<Message>,
@@ -249,5 +252,5 @@ export const textarea = <Message>(
   h.textarea([
     ...attributes,
     h.DataAttribute("slot", "textarea"),
-    h.Class(stylex.props(styles.control, styles.textarea).className ?? ""),
+    h.Class(textareaClassName),
   ]);

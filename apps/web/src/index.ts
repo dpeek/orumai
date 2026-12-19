@@ -5866,6 +5866,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
             padded: !menu && editor !== "task" && editor !== "document",
             showHeader: !menu && editor !== "task" && editor !== "document",
             showCloseButton: false,
+            pending: editor === "event" && Calendar.busy(model.calendar),
             content: (initialFocus) => {
               if (menu)
                 return creationMenu(
@@ -5916,13 +5917,11 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                   : content;
               switch (editor) {
                 case "event":
-                  return h.submodel({
-                    slotId: "event-creation",
-                    view: Calendar.createView,
-                    model: model.calendar,
-                    viewInputs: initialFocus,
-                    toParentMessage: toCalendarMessage,
-                  });
+                  return CalendarView.eventEditor(
+                    model.calendar,
+                    h,
+                    toCalendarMessage,
+                  );
                 case "task":
                   return h.submodel({
                     slotId: "task-creation",

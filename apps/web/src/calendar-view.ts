@@ -23,6 +23,7 @@ import {
   NavigationDrawer,
   outlineIcon,
   PopoverPanel,
+  textareaClassName,
 } from "@orumai/ui/effect";
 import { Effect, Layer, Schema } from "effect";
 import { Component, Mount, UiSchema, View } from "effect/ui";
@@ -31,6 +32,7 @@ import { CustomElement } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { mapMessage } from "foldkit/mount";
 import {
+  CalendarFrequency,
   CalendarImportReport,
   CalendarOccurrence,
   CalendarSummary,
@@ -48,6 +50,7 @@ import {
   slotMinutes,
 } from "./calendar-timeline.ts";
 import * as Calendar from "./calendar.ts";
+import { settingsSectionPath } from "./settings-route.ts";
 import {
   screenHeader,
   workspace,
@@ -120,6 +123,14 @@ const Screen = UiSchema.TaggedEnum({
     coverage: model.coverage,
   },
   Management: { form: Management, error: model.error, busy: Schema.Boolean },
+  EventEditor: {
+    editor: Calendar.EventEditor,
+    calendars: Schema.Array(CalendarSummary),
+    error: model.error,
+    busy: Schema.Boolean,
+    saving: Schema.Boolean,
+    remindersAvailable: Schema.Boolean,
+  },
 });
 const Event = UiSchema.TaggedEnum({
   Interacted: { message: Calendar.Message },
@@ -979,6 +990,213 @@ const footer = (h: H, ...children: View.Content<typeof Event.Type>[]) =>
     .attr("data-slot", "dialog-footer")
     .children(...children);
 
+const isFrequency = Schema.is(CalendarFrequency);
+const repeatOptions = [
+  { label: "Does not repeat", value: "" },
+  { label: "Daily", value: "daily" },
+  { label: "Weekly", value: "weekly" },
+  { label: "Monthly", value: "monthly" },
+];
+
+const eventEditorTitle = (editor: typeof Calendar.EventEditor.Type) =>
+  editor.scope === "series"
+    ? "Edit series"
+    : editor.scope === "occurrence"
+      ? "Edit occurrence"
+      : editor.revision
+        ? "Edit event"
+        : "New event";
+
+const eventEditorView = (
+  {
+    editor,
+    calendars,
+    error,
+    busy,
+    saving,
+    remindersAvailable,
+  }: typeof Screen.cases.EventEditor.Type,
+  h: H,
+) => {
+  const { draft, scope, repeat } = editor;
+  const occurrence = scope === "occurrence";
+  const canSetReminder = !draft.allDay && !occurrence;
+  const draftInput = (
+    label: string,
+    fieldName: "title" | "location" | "start" | "end",
+    attributes: Record<string, string | undefined>,
+  ) =>
+    field(
+      h,
+      label,
+      h.input
+        .class(inputClassName)
+        .attrs({ "data-slot": "input", ...attributes })
+        .value(draft[fieldName])
+        .disabled(busy)
+        .on("input", ({ value }) =>
+          interact(Message.ChangedText({ field: fieldName, value })),
+        ),
+    );
+  const dateInput = {
+    type: draft.allDay ? "date" : "datetime-local",
+    required: "",
+    step: draft.allDay ? undefined : "1",
+  };
+  return h.div.class("calendar-form-content").children(
+    alert({ message: error, severity: "error", announcement: "alert" }, h),
+    h.form
+      .on("submit", interact(Message.SavedEvent()), {
+        preventDefault: "always",
+      })
+      .children(
+        draftInput("Title", "title", {
+          id: editor.fromCreateMenu ? Calendar.creationTitleId : undefined,
+          type: "text",
+          required: "",
+          maxlength: "250",
+          autofocus: "",
+        }),
+        nativeSelect(h, {
+          label: "Calendar",
+          value: editor.calendarId,
+          options: calendars.map(({ id, name }) => ({
+            value: id,
+            label: name,
+          })),
+          disabled: busy || occurrence,
+          onChange: (id) => interact(Message.ChangedEventCalendar({ id })),
+        }),
+        Checkbox(h, {
+          key: "all-day",
+          props: {
+            controlId: "calendar-event-all-day",
+            label: "All day",
+            checked: draft.allDay,
+            disabled: busy,
+            accent: null,
+          },
+          onEmit: {
+            Toggled: ({ checked }) =>
+              interact(Message.ToggledAllDay({ checked })),
+          },
+        }),
+        h.div
+          .class("calendar-form-dates")
+          .children(
+            draftInput(
+              draft.allDay
+                ? "First day"
+                : scope === "series"
+                  ? "Series starts"
+                  : "Starts",
+              "start",
+              dateInput,
+            ),
+            draftInput(draft.allDay ? "Last day" : "Ends", "end", dateInput),
+          ),
+        !draft.allDay && h.p.class("calendar-muted").children(draft.timeZone),
+        !occurrence &&
+          nativeSelect(h, {
+            label: "Repeat",
+            value: repeat?.frequency ?? "",
+            options: repeatOptions,
+            disabled: busy,
+            onChange: (value) =>
+              interact(
+                Message.ChangedFrequency({
+                  frequency: isFrequency(value) ? value : null,
+                }),
+              ),
+          }),
+        !occurrence &&
+          repeat &&
+          field(
+            h,
+            "Repeat until (optional)",
+            h.input
+              .class(inputClassName)
+              .attrs({
+                "data-slot": "input",
+                type: "date",
+                min: draft.start.slice(0, 10),
+              })
+              .value(repeat.until ?? "")
+              .disabled(busy)
+              .on("input", ({ value: until }) =>
+                interact(Message.ChangedRepeatEnd({ until })),
+              ),
+          ),
+        draftInput("Location", "location", { type: "text", maxlength: "500" }),
+        field(
+          h,
+          "Notes",
+          h.textarea
+            .class(textareaClassName)
+            .attrs({ "data-slot": "textarea", maxlength: "8000" })
+            .value(draft.description)
+            .disabled(busy)
+            .on("input", ({ value }) =>
+              interact(Message.ChangedText({ field: "description", value })),
+            ),
+        ),
+        canSetReminder &&
+          Checkbox(h, {
+            key: "reminder",
+            props: {
+              controlId: "calendar-event-reminder",
+              label: `Remind me ${calendarReminderMinutes} minutes before`,
+              checked: draft.reminder,
+              disabled: busy,
+              accent: null,
+            },
+            onEmit: {
+              Toggled: ({ checked }) =>
+                interact(Message.ToggledReminder({ checked })),
+            },
+          }),
+        canSetReminder &&
+          !remindersAvailable &&
+          h.p
+            .class("calendar-muted")
+            .children(
+              "Set up notifications on a device in ",
+              h.a
+                .attr("href", settingsSectionPath("notifications"))
+                .on("click", interact(Message.ClosedEventEditor()))
+                .children("Settings → Notifications"),
+              ".",
+            ),
+        footer(
+          h,
+          button(h, {
+            variant: "outline",
+            props: { disabled: busy },
+            onPress: interact(Message.ClosedEventEditor()),
+          }).children("Cancel"),
+          button(h, {
+            props: {
+              type: "submit",
+              disabled: busy,
+              focusableWhenDisabled: saving,
+            },
+          })
+            .attrs({
+              id: Calendar.eventSubmitId,
+              "aria-busy": saving ? "true" : "false",
+            })
+            .children(
+              saving
+                ? "Saving…"
+                : scope === "series"
+                  ? "Save series"
+                  : "Save event",
+            ),
+        ),
+      ),
+  );
+};
+
 const textField = (
   h: H,
   {
@@ -1265,6 +1483,7 @@ const CalendarView = Html.component({
             }),
           Schedule: (screen) => scheduleView(screen, h),
           Management: (screen) => managementView(screen, h),
+          EventEditor: (screen) => eventEditorView(screen, h),
         })
       : h.div,
 });
@@ -1276,21 +1495,51 @@ export const register = () => {
   }).pipe(Layer.launch, Effect.runFork);
 };
 
+const hosted = <Parent>(
+  screen: typeof Screen.Type,
+  h: HtmlBuilder<Parent>,
+  emit: (message: typeof Message.Type) => NoInfer<Parent>,
+  unmount?: NoInfer<Parent>,
+) => {
+  const host = element.withMessage(h);
+  return host([
+    h.Key(screen._tag),
+    host.Screen(screen),
+    host.OnInteracted(({ message }) => emit(message)),
+    ...(unmount ? [h.OnUnmount(unmount)] : []),
+  ]);
+};
+
+export const eventEditor = <Parent>(
+  model: Calendar.Model,
+  h: HtmlBuilder<Parent>,
+  emit: (message: typeof Message.Type) => NoInfer<Parent>,
+) =>
+  model.editor
+    ? hosted(
+        Screen.EventEditor({
+          editor: model.editor,
+          calendars: Calendar.calendarChoices(model).filter(
+            ({ subscription }) => !subscription,
+          ),
+          error: model.error,
+          busy: Calendar.busy(model),
+          saving: model.request?.kind === "save",
+          remindersAvailable: model.week?.remindersAvailable ?? false,
+        }),
+        h,
+        emit,
+      )
+    : h.empty;
+
 export const view = <Parent>(
   model: Calendar.Model,
   { screenSwitcher }: ScreenSwitcherInputs,
   h: HtmlBuilder<Parent>,
   emit: (message: typeof Message.Type) => NoInfer<Parent>,
 ) => {
-  const hosted = (screen: typeof Screen.Type, unmount?: Parent) => {
-    const host = element.withMessage(h);
-    return host([
-      h.Key(screen._tag),
-      host.Screen(screen),
-      host.OnInteracted(({ message }) => emit(message)),
-      ...(unmount ? [h.OnUnmount(unmount)] : []),
-    ]);
-  };
+  const render = (screen: typeof Screen.Type, unmount?: Parent) =>
+    hosted(screen, h, emit, unmount);
   const current = calendarTimelinePoint(model.now, model.zone);
   const start =
     model.view === "day" ? model.date : Calendar.weekStart(model.date);
@@ -1344,7 +1593,7 @@ export const view = <Parent>(
         Import: ({ name }) => `Import into ${name}`,
       })
     : model.editor
-      ? Calendar.eventEditorTitle(model.editor)
+      ? eventEditorTitle(model.editor)
       : "Calendar";
   return workspace(
     {
@@ -1361,18 +1610,18 @@ export const view = <Parent>(
             h.OnMount(mapMessage(Calendar.WatchCalendar(), emit)),
           ],
           navigation: [
-            hosted(
+            render(
               Screen.DrawerTrigger({ drawer: model.folderSheet, disabled }),
             ),
           ],
           controls: [
-            hosted(Screen.DateControls({ view: model.view, disabled })),
+            render(Screen.DateControls({ view: model.view, disabled })),
           ],
           viewControls: [
-            hosted(Screen.Period({ view: model.view, date: start })),
+            render(Screen.Period({ view: model.view, date: start })),
           ],
           endControls: [
-            hosted(Screen.ViewSelect({ view: model.view, disabled })),
+            render(Screen.ViewSelect({ view: model.view, disabled })),
           ],
           viewControlsBelow: model.stackedToolbar,
         },
@@ -1380,9 +1629,9 @@ export const view = <Parent>(
       ),
       sidebar: {
         switcher: screenSwitcher,
-        content: hosted(Screen.Side({ navigation: navigation("sidebar") })),
+        content: render(Screen.Side({ navigation: navigation("sidebar") })),
       },
-      list: hosted(
+      list: render(
         Screen.Schedule({
           date: model.date,
           zone: model.zone,
@@ -1427,27 +1676,21 @@ export const view = <Parent>(
           showCloseButton: !busy,
           toParentMessage: (message) =>
             emit(Calendar.toFormDialogMessage(message)),
-          content: (initialFocus) =>
+          content: () =>
             management
-              ? hosted(
+              ? render(
                   Screen.Management({
                     form: management,
                     error: model.error,
                     busy,
                   }),
                 )
-              : h.submodel({
-                  slotId: "calendar-event-editor",
-                  view: Calendar.editorView,
-                  model,
-                  viewInputs: initialFocus,
-                  toParentMessage: emit,
-                }),
+              : eventEditor(model, h, emit),
         },
         h,
       ),
       hasSelection: false,
-      sheet: hosted(
+      sheet: render(
         Screen.Drawer({ navigation: navigation("sheet") }),
         model.folderSheet.isOpen
           ? emit(Calendar.toFolderSheet(Dialog.Message.Unmounted()))

@@ -25,6 +25,7 @@ export {
   fieldClassNames,
   inputClassName,
   inputGroupControlClassName,
+  textareaClassName,
 } from "./field.ts";
 export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
 export { effectItem as item, effectItemGroup as itemGroup } from "./item.ts";
