@@ -19,7 +19,7 @@ export {
   effectCollectionTable as collectionTable,
   effectLinkedCollection as linkedCollection,
 } from "./collection.ts";
-export { Select as Combobox } from "./combobox.ts";
+export { ComboboxConfig, Select as Combobox } from "./combobox.ts";
 export { CommandMenu } from "./command-menu.ts";
 export { dialogFormClassName } from "./modal-dialog.ts";
 export { dialogFooterClassName } from "./dialog-surface.ts";
@@ -43,6 +43,7 @@ export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
 export {
   effectPillLinks as pillLinks,
+  effectSidebarDisclosure as sidebarDisclosure,
   effectSidebarLinks as sidebarLinks,
   effectSidebarRow as sidebarRow,
   effectSidebarGroup as sidebarGroup,
@@ -57,6 +58,7 @@ export {
 } from "./popover.ts";
 export {
   effectSpinner as spinner,
+  effectSpinnerIcon as spinnerIcon,
   spinnerIconPath,
   spinnerRotationClassName,
 } from "./spinner.ts";

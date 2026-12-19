@@ -9,11 +9,8 @@ import {
   input,
   ItemActionMenu,
   navigationDrawer,
-  navigationLinks,
   outlineIcon,
   plusIconPaths,
-  searchIconPaths,
-  sidebarDisclosure,
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
@@ -30,8 +27,6 @@ import {
   type SavedViewDefinition,
 } from "./saved-views-contract.ts";
 import {
-  addViewId,
-  menu,
   Message,
   nameId,
   toDialog,
@@ -39,12 +34,11 @@ import {
   type Model,
   type Surface,
 } from "./saved-views.ts";
-import { searchPath, selectedSearchTypes } from "./search-contract.ts";
-import {
-  addSavedViewButton,
-  savedViewActions,
-  savedViewRows,
-} from "./view-navigation.ts";
+import { selectedSearchTypes } from "./search-contract.ts";
+import { navigationView } from "./search-navigation-view.ts";
+import type * as Search from "./search.ts";
+import type { Facets } from "./search-view.ts";
+import { savedViewActions } from "./view-navigation.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
 
 const bookmark = itemIcons.view;
@@ -225,13 +219,15 @@ export const searchNavigation = <ParentMessage>(
     initialActive,
     toParentMessage: send,
     cancel,
-    filterSections,
+    facets,
+    toSearchMessage,
   }: ViewProps<ParentMessage> & {
     cancel: ParentMessage;
     workspaceSources: readonly ItemSource[];
     activeWorkspaceSources: readonly ItemSource[];
     initialActive: boolean;
-    filterSections: (surface: Surface) => readonly Html[];
+    facets: typeof Facets.Type;
+    toSearchMessage: (message: Search.Message) => ParentMessage;
   },
   h: HtmlBuilder<ParentMessage>,
 ) => {
@@ -291,111 +287,51 @@ export const searchNavigation = <ParentMessage>(
         )
       : []),
   ];
-  const add = (surface: Surface) => {
-    const [destination] = destinations;
-    if (!destination || privateFilterApplied) return undefined;
-    const id = addViewId(surface);
-    const label = "Add saved view";
-    return multiple
-      ? DropdownMenu.actionMenu(
-          {
-            id: `${id}-menu`,
-            label,
-            triggerSize: "icon-xs",
-            disabled,
-            triggers: [{ id, label, title: label, iconPaths: plusIconPaths }],
-            items: destinations.map(({ id, name }) => ({
-              action: id,
-              label: `Create view in ${name}`,
-            })),
-            onPick: (id) =>
-              send(destinations.find((entry) => entry.id === id)!.message),
-          },
-          h,
+  const rows = views.flatMap((row) => {
+    if (row.definition.source !== "search") return [];
+    const source = row.workspaceId
+      ? workspaceSources.find(
+          ({ workspaceId }) => workspaceId === row.workspaceId,
         )
-      : addSavedViewButton(
-          { id, disabled, onClick: send(destination.message) },
-          h,
-        );
-  };
-  const rows = (surface: Surface) =>
-    savedViewRows(
+      : undefined;
+    if (row.workspaceId ? !source : !initialActive) return [];
+    const id = savedViewHref(row);
+    const current = !!active && savedViewHref(active) === id;
+    const view = current ? active : row;
+    const subtitle = multiple
+      ? source
+        ? workspaceNames.get(source.workspaceId)
+        : initialName
+      : undefined;
+    return [
       {
-        menu: menus[surface],
-        actions: menu,
-        surface,
-        rows: views.flatMap((row) => {
-          if (row.definition.source !== "search") return [];
-          const source = row.workspaceId
-            ? workspaceSources.find(
-                ({ workspaceId }) => workspaceId === row.workspaceId,
-              )
-            : undefined;
-          if (row.workspaceId ? !source : !initialActive) return [];
-          const id = savedViewHref(row);
-          const current = !!active && savedViewHref(active) === id;
-          const view = current ? active : row;
-          return [
-            {
-              id,
-              name: view.name,
-              subtitle: multiple
-                ? source
-                  ? workspaceNames.get(source.workspaceId)
-                  : initialName
-                : undefined,
-              href: savedViewHref(view, workspaceId),
-              current,
-              disabled,
-              readOnly: !!source && !source.writable,
-              toMenu: (message: ItemActionMenu.Message) =>
-                send(
-                  Message.GotMenu({
-                    surface,
-                    message,
-                    accountId,
-                    view,
-                    ...(source ? { source } : {}),
-                    definition: current ? definition : view.definition,
-                  }),
-                ),
-            },
-          ];
-        }),
+        id,
+        name: view.name,
+        ...(subtitle && { subtitle }),
+        href: savedViewHref(view, workspaceId),
+        current,
+        definition: current ? definition : view.definition,
+        view,
+        ...(source && { source }),
       },
-      h,
-    );
+    ];
+  });
   const navigation = (surface: Surface) =>
-    navigationLinks(
+    navigationView(
       {
-        label,
-        variant: "sidebar",
-        destinations: [
-          {
-            href: searchPath,
-            label: "All items",
-            icon: outlineIcon(h, searchIconPaths),
-            current: !active,
-          },
-        ],
-        additionalContent: h.div(
-          [h.Class("workspace-sidebar-groups")],
-          [
-            ...filterSections(surface),
-            sidebarDisclosure(
-              {
-                id: `search-${surface}-views`,
-                label: "Views",
-                open: model.sectionOpen,
-                onToggle: (open) => send(Message.ChangedSection({ open })),
-                action: model.sectionOpen ? add(surface) : undefined,
-                content: model.sectionOpen ? rows(surface) : h.empty,
-              },
-              h,
-            ),
-          ],
-        ),
+        surface,
+        facets,
+        accountId,
+        multiple,
+        rows,
+        disabled,
+        allCurrent: !active,
+        sectionOpen: model.sectionOpen,
+        menu: menus[surface],
+        destinations: privateFilterApplied ? [] : destinations,
       },
+      send,
+      toSearchMessage,
       h,
     );
 

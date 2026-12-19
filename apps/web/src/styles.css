@@ -532,6 +532,11 @@ orumai-vault-reader {
   margin-block: 0.25rem 0;
 }
 
+orumai-search-view,
+orumai-search-navigation {
+  display: contents;
+}
+
 .search-workspace {
   --workspace-list-width: clamp(21rem, 33vw, 34rem);
 }
@@ -592,7 +597,7 @@ orumai-vault-reader {
   font-size: 0.75rem;
 }
 
-.search-header [data-slot="toolbar-start"] > input[data-slot="input"] {
+.search-header [data-slot="toolbar-start"] input[data-slot="input"] {
   flex: 1;
 }
 

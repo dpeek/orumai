@@ -385,9 +385,11 @@ The [Links view](apps/web/src/links-view.ts) shows how to pass a schema-backed
 projection into Effect UI and emit typed interactions to the shell. The shell
 reuses its Create dialog, draft reload check, notifications, and session-expiry
 handling. The Links reducer retains confirmed writes while the Soup feed catches
-up. When `searchCollectionFor` resolves the Links list to a workspace collection,
-the shell renders the existing Search view and keeps its scope, filters and
-selected item in that flow.
+up. [Search](apps/web/src/search-view.ts) uses the same typed host boundary for
+navigation, filters, results and detail navigation. Links, Files and Tasks use
+it when `searchCollectionFor` resolves a Search-backed collection. The shell
+keeps the collection URL, workspace scope and selected item, and supplies the
+existing mail and workspace detail panes and editors.
 
 [Calendar](apps/web/src/calendar-view.ts) uses the same host boundary for date
 navigation, the schedule, the calendar sidebar and management forms. The shell

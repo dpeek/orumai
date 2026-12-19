@@ -209,6 +209,7 @@ export const effectSidebarLinks = <Message>(
     unread?: number;
   }[],
   h: EffectHtml.H<Message>,
+  additionalContent?: View.Input<NoInfer<Message>>,
 ) =>
   h.nav.attr("aria-label", label).children(
     h.ul
@@ -243,6 +244,7 @@ export const effectSidebarLinks = <Message>(
           ),
         ),
       ),
+    additionalContent,
   );
 
 export const sidebarLabel = <Message>(
@@ -322,6 +324,78 @@ const disclosureElement = CustomElement.define({
   events: { toggled: CollapsibleEvents.cases.Toggled },
 });
 
+export const effectSidebarDisclosure = <Message>(
+  {
+    id,
+    label,
+    open,
+    action,
+    content,
+    onToggle,
+  }: {
+    id: string;
+    label: string;
+    open: boolean;
+    action?: View.Input<NoInfer<Message>>;
+    content: View.Input<NoInfer<Message>>;
+    onToggle: (
+      open: boolean,
+      reason: typeof CollapsibleEvents.cases.Toggled.Type.reason,
+    ) => Message;
+  },
+  h: EffectHtml.H<Message>,
+) =>
+  Collapsible(h, {
+    key: id,
+    props: { open, keepMounted: true },
+    onEmit: {
+      Toggled: ({ open, reason }) => onToggle(open, reason),
+      Settled: () => undefined,
+    },
+    view: (parts) => {
+      const heading = h.h2
+        .class(stylex.props(styles.disclosureHeading).className ?? "")
+        .children(
+          parts
+            .trigger(
+              h.button
+                .attr("data-slot", "sidebar-group-header")
+                .class(
+                  stylex.props(
+                    styles.groupHeader,
+                    styles.groupLabel,
+                    styles.sidebarButton,
+                    styles.rowHover,
+                    styles.disclosure,
+                    focusRingStyles.inset,
+                  ).className ?? "",
+                ),
+            )
+            .children(
+              label,
+              effectOutlineIcon(
+                h,
+                [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
+                12,
+              ),
+            ),
+        );
+      return parts
+        .root(
+          h.section.attrs({
+            "aria-label": label,
+            "data-slot": "sidebar-group",
+          }),
+        )
+        .children(
+          h.div
+            .class(stylex.props(styles.disclosureHeader).className ?? "")
+            .children(heading, action),
+          parts.panel(h.div)?.children(content),
+        );
+    },
+  });
+
 const SidebarDisclosure = EffectHtml.component({
   name: "OrumaiSidebarDisclosure",
   props: Schema.Struct(disclosureElement.properties),
@@ -336,59 +410,19 @@ const SidebarDisclosure = EffectHtml.component({
   },
   view: (h) => {
     const { contentId, actionId, label, open } = h.props;
-    return Collapsible(h, {
-      props: { open, keepMounted: true },
-      onEmit: { Toggled: (event) => event, Settled: () => undefined },
-      view: (parts) => {
-        const heading = h.h2
-          .class(stylex.props(styles.disclosureHeading).className ?? "")
-          .children(
-            parts
-              .trigger(
-                h.button
-                  .attr("data-slot", "sidebar-group-header")
-                  .class(
-                    stylex.props(
-                      styles.groupHeader,
-                      styles.groupLabel,
-                      styles.sidebarButton,
-                      styles.rowHover,
-                      styles.disclosure,
-                      focusRingStyles.inset,
-                    ).className ?? "",
-                  ),
-              )
-              .children(
-                label,
-                effectOutlineIcon(
-                  h,
-                  [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
-                  12,
-                ),
-              ),
-          );
-        return parts
-          .root(
-            h.section.attrs({
-              "aria-label": label,
-              "data-slot": "sidebar-group",
-            }),
-          )
-          .children(
-            h.div
-              .class(stylex.props(styles.disclosureHeader).className ?? "")
-              .children(
-                heading,
-                actionId
-                  ? h.div.onMount(PlaceLayerContent({ id: actionId }))
-                  : null,
-              ),
-            parts
-              .panel(h.div)
-              ?.children(h.div.onMount(PlaceLayerContent({ id: contentId }))),
-          );
+    return effectSidebarDisclosure(
+      {
+        id: contentId,
+        label,
+        open,
+        action: actionId
+          ? h.div.onMount(PlaceLayerContent({ id: actionId }))
+          : undefined,
+        content: h.div.onMount(PlaceLayerContent({ id: contentId })),
+        onToggle: (open, reason) => CollapsibleEvents.Toggled({ open, reason }),
       },
-    });
+      h,
+    );
   },
 });
 
@@ -669,11 +703,16 @@ export const effectSidebarRow = <Message>(
     iconPaths: readonly string[];
     current: boolean;
     id?: string;
+    subtitle?: string;
     action?: View.Input<NoInfer<Message>>;
     keepActionVisible?: boolean;
   },
   h: EffectHtml.H<Message>,
 ) => {
+  const label = h.span
+    .class(sidebarClassNames.text)
+    .attr("title", props.label)
+    .children(props.label);
   const link = h.a
     .attrs({
       id: props.id,
@@ -692,18 +731,26 @@ export const effectSidebarRow = <Message>(
         : sidebarItemClassName(props.current),
     )
     .children(
-      h.span
-        .class(sidebarClassNames.label)
-        .children(
-          h.span
-            .class(sidebarClassNames.icon)
-            .attr("aria-hidden", "true")
-            .children(effectOutlineIcon(h, props.iconPaths)),
-          h.span
-            .class(sidebarClassNames.text)
-            .attr("title", props.label)
-            .children(props.label),
-        ),
+      h.span.class(sidebarClassNames.label).children(
+        h.span
+          .class(sidebarClassNames.icon)
+          .attr("aria-hidden", "true")
+          .children(effectOutlineIcon(h, props.iconPaths)),
+        props.subtitle
+          ? h.span
+              .class(stylex.props(styles.sidebarLabelText).className ?? "")
+              .children(
+                label,
+                h.span
+                  .class(
+                    stylex.props(styles.truncatedLabel, styles.sidebarSubtitle)
+                      .className ?? "",
+                  )
+                  .attr("title", props.subtitle)
+                  .children(props.subtitle),
+              )
+          : label,
+      ),
     );
   return props.action
     ? h.div

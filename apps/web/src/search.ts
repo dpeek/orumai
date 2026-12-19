@@ -1,23 +1,7 @@
-import {
-  alert,
-  backIcon,
-  button,
-  checkbox,
-  linkedCollection,
-  combobox,
-  input,
-  sidebarDisclosure,
-  sidebarClassNames,
-  spinnerIcon,
-  timestamp,
-  visuallyHiddenStatus,
-} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Mount, Update } from "foldkit";
+import { Command, Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { mapMessage } from "foldkit/mount";
 import { includesWorkspace } from "./active-workspaces.ts";
 import * as Soup from "./soup.ts";
 import {
@@ -39,14 +23,10 @@ import {
   type CollectionLocation,
   SearchSelection,
   searchSelectionHash,
-  searchSelectionHref,
 } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
-import { itemLabel, itemLink } from "./item-detail.ts";
-import { itemHref } from "./item-paths.ts";
 import {
   itemCatalog,
-  itemKinds,
   ItemId,
   Tag,
   tagNameKey,
@@ -69,7 +49,6 @@ import {
   SearchFilterType,
   SearchRequest,
   searchLimit,
-  searchQueryLimit,
   searchResultKey,
   searchResultWorkspace,
   SearchResponse,
@@ -91,32 +70,28 @@ import {
 import { clearTagChoice } from "./tag-picker.ts";
 import { toggleFilter } from "./tasks-filters.ts";
 import {
-  isWorkspaceSplit,
-  observeListEnd,
   readWorkspaceLayout,
   SaveWorkspaceSplitView,
-  workspaceRetryButton,
-  screenHeader,
-  screenHeaderBack,
-  type ScreenSwitcherSlot,
-  WatchWorkspaceWidth,
   WorkspaceLayout,
-  workspaceLayoutButton,
   workspaceLayoutMessages,
-  workspace,
   workspaceSourceLabel,
 } from "./workspace.ts";
 
 const splitViewKey = "orumai.search.splitView";
 const tagPicker = { open: false, query: "" };
-const retryTagChoice = "retry";
-const choiceKey = ({ workspaceId, id }: { workspaceId?: string; id: string }) =>
-  `${workspaceId ?? ""}/${id}`;
+export const retryTagChoice = "retry";
+export const choiceKey = ({
+  workspaceId,
+  id,
+}: {
+  workspaceId?: string;
+  id: string;
+}) => `${workspaceId ?? ""}/${id}`;
 const TagCatalog = Schema.Array(Tag);
 const RequestId = Schema.NullOr(Schema.String);
-const WorkspacePicker = Schema.Literals(["tag", "project", "related"]);
+export const WorkspacePicker = Schema.Literals(["tag", "project", "related"]);
 const WorkspaceChoices = Schema.Array(ItemSearchResult);
-const ChoiceFacet = Schema.Literals(["tag", "project"]);
+export const ChoiceFacet = Schema.Literals(["tag", "project"]);
 type ChoiceFacet = typeof ChoiceFacet.Type;
 const Facet = Schema.Struct({
   open: Schema.Boolean,
@@ -255,7 +230,7 @@ export const location = (model: Model): CollectionLocation => ({
   offset: model.privateRelation ? 0 : model.offset,
 });
 
-type CollectionType = "tasks" | "files" | "links";
+export type CollectionType = "tasks" | "files" | "links";
 
 export const openCollection = (
   model: Context,
@@ -362,7 +337,7 @@ export const Message = defineMessageUnion({
     choices: Schema.NullOr(WorkspaceChoices),
   },
 });
-type Message = typeof Message.Type;
+export type Message = typeof Message.Type;
 
 export const matchesRequest = (model: Model, request: string) =>
   request === model.request ||
@@ -370,16 +345,6 @@ export const matchesRequest = (model: Model, request: string) =>
   request === model.choiceRequest ||
   request === model.facets.tag.request ||
   request === model.facets.project.request;
-
-const FocusSearchElement = Mount.define("FocusSearchElement", {
-  messages: [Message.FocusUpdated],
-  execute: ({ element }) =>
-    Effect.sync(() => {
-      if (element instanceof HTMLElement)
-        element.focus({ preventScroll: true });
-      return Message.FocusUpdated();
-    }),
-});
 
 const FocusResult = Command.define("FocusSearchResult", {
   args: { selection: SearchSelection },
@@ -394,17 +359,6 @@ const FocusResult = Command.define("FocusSearchResult", {
       Effect.catch(() => focus("#workspace-search-input")),
       Effect.ignore,
       Effect.as(Message.FocusUpdated()),
-    ),
-});
-
-const ObserveResultsEnd = Mount.defineStream("ObserveSearchResultsEnd", {
-  args: { query: Schema.String, offset: Schema.Natural },
-  messages: [Message.RequestedMore],
-  execute: ({ element, viewStateChanges, query, offset }) =>
-    observeListEnd(
-      element,
-      viewStateChanges,
-      Message.RequestedMore({ query, offset }),
     ),
 });
 
@@ -608,14 +562,14 @@ const supportsTags = ({ type, types }: Pick<SearchFilters, "type" | "types">) =>
 export const initialWorkspaceId = (soup: Soup.Model) =>
   Soup.initialSource(soup)?.workspaceId;
 
-const initialActive = ({ soup, activeWorkspaceIds }: Context) =>
+export const initialActive = ({ soup, activeWorkspaceIds }: Context) =>
   Soup.initialSelected(soup, activeWorkspaceIds);
 
 // Keep the control available to clear a filter in an older saved view.
-const showTags = ({ filters }: Model) =>
+export const showTags = ({ filters }: Model) =>
   supportsTags(filters) || filters.tagIds.length > 0;
 
-const restoringTags = (model: Context) =>
+export const restoringTags = (model: Context) =>
   supportsTags(model.filters) &&
   model.savedTagIds.length > 0 &&
   initialActive(model);
@@ -623,12 +577,12 @@ const restoringTags = (model: Context) =>
 const completeTagCatalog = (index: ReturnType<typeof Soup.snapshot>) =>
   index && itemTagCatalogComplete(index) ? itemTagCatalog(index) : null;
 
-const localTags = (model: Context) =>
+export const localTags = (model: Context) =>
   model.filters.type !== "mail" && initialActive(model)
     ? completeTagCatalog(Soup.snapshot(model.soup))
     : null;
 
-const remoteKinds = (model: Context): SearchResult["kind"][] => {
+export const remoteKinds = (model: Context): SearchResult["kind"][] => {
   const kinds: SearchResult["kind"][] =
     model.filters.workspaceIds === undefined &&
     (Soup.snapshot(model.soup) || !initialActive(model))
@@ -665,7 +619,7 @@ const queryFor = (
   );
 };
 
-const responseFor = (model: Context, query = queryFor(model)) =>
+export const responseFor = (model: Context, query = queryFor(model)) =>
   query
     ? mergeWorkspaceResults(
         query,
@@ -1074,7 +1028,7 @@ const refreshFacets = (model: Context) =>
     ),
   );
 
-const facetRefs = (model: Context, facet: ChoiceFacet) => {
+export const facetRefs = (model: Context, facet: ChoiceFacet) => {
   if (facet === "project") return model.filters.workspaceProjects ?? [];
   const workspaceId = initialWorkspaceId(model.soup);
   return [
@@ -1736,197 +1690,6 @@ export const forgetWorkspaceView = (model: Model): Model => ({
   offset: 0,
 });
 
-const types = [
-  { value: "all", label: "All", choice: true },
-  ...itemKinds.map((kind) => ({
-    value: itemCatalog[kind].search,
-    label: itemCatalog[kind].plural,
-    choice: itemCatalog[kind].searchChoice,
-  })),
-  { value: "mail", label: "Mail", choice: true },
-] as const;
-
-export const filterSections = <ParentMessage>(
-  model: Context,
-  canReadMail: boolean,
-  surface: "sidebar" | "sheet",
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const catalog = visibleWorkspaces(model);
-  const selected = selectedSearchTypes(model.filters);
-  const rows = <Value extends string>(
-    id: string,
-    options: readonly { value: Value; label: string }[],
-    checkedValues: readonly Value[],
-    toggle: (value: Value, checked: boolean) => Message,
-  ) =>
-    h.ul(
-      [h.Class(sidebarClassNames.list)],
-      options.map(({ value, label }) =>
-        h.li(
-          [h.Key(value)],
-          [
-            checkbox(
-              {
-                id: `${id}-${value}`,
-                label,
-                checked: checkedValues.includes(value),
-                trailing: true,
-                onToggle: (checked) => toParent(toggle(value, checked)),
-              },
-              h,
-            ),
-          ],
-        ),
-      ),
-    );
-
-  return [
-    sidebarDisclosure(
-      {
-        id: `search-${surface}-types`,
-        label: "Type",
-        open: model.typesExpanded,
-        onToggle: (open) => toParent(Message.ChangedTypesSection({ open })),
-        content: model.typesExpanded
-          ? rows(
-              `search-${surface}-type`,
-              types.flatMap(({ value, choice, label }) =>
-                value !== "all" &&
-                ((choice &&
-                  (value !== "mail" ||
-                    (canReadMail && !model.filters.workspaceIds?.length))) ||
-                  selected.includes(value))
-                  ? [{ value, label }]
-                  : [],
-              ),
-              selected,
-              (value, checked) =>
-                Message.ToggledSearchType({ type: value, checked }),
-            )
-          : h.empty,
-      },
-      h,
-    ),
-    ...ChoiceFacet.literals.map((facet) => {
-      const { open, choices, request } = model.facets[facet];
-      const label = facet === "tag" ? "Tags" : "Projects";
-      const id = `search-${surface}-${facet}`;
-      const options = (choices ?? []).map((row) => ({
-        value: choiceKey(row),
-        label:
-          catalog.length > 1
-            ? `${row.title} · ${workspaceLabel(row, catalog)}`
-            : row.title,
-      }));
-      const selected = facetRefs(model, facet).map(choiceKey);
-      const missingSelection = selected.some(
-        (value) => !options.some((option) => option.value === value),
-      );
-      return sidebarDisclosure(
-        {
-          id,
-          label,
-          open,
-          onToggle: (open) => toParent(Message.ChangedFacet({ facet, open })),
-          content: open
-            ? h.div(
-                [h.Class("search-facet")],
-                [
-                  rows(id, options, selected, (value, checked) =>
-                    Message.ToggledFacetChoice({ facet, value, checked }),
-                  ),
-                  request && !options.length
-                    ? h.p([h.Role("status")], ["Loading…"])
-                    : choices === null
-                      ? h.p(
-                          [h.Role("status")],
-                          [
-                            `Could not load ${label.toLowerCase()}.`,
-                            workspaceRetryButton(
-                              toParent(Message.RetriedFacet({ facet })),
-                              h,
-                            ),
-                          ],
-                        )
-                      : !options.length
-                        ? h.p(
-                            [h.Role("status")],
-                            [`No ${label.toLowerCase()} yet.`],
-                          )
-                        : h.empty,
-                  missingSelection
-                    ? button(
-                        {
-                          size: "sm",
-                          variant: "ghost",
-                          children: [`Clear ${label.toLowerCase()}`],
-                          onClick: toParent(Message.ClearedFacet({ facet })),
-                        },
-                        h,
-                      )
-                    : h.empty,
-                ],
-              )
-            : h.empty,
-        },
-        h,
-      );
-    }),
-  ];
-};
-
-const typeFilter = <ParentMessage>(
-  model: Context,
-  collection: CollectionType | undefined,
-  canReadMail: boolean,
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  if (collection && collection !== "tasks") return h.empty;
-  const items =
-    collection === "tasks"
-      ? types.filter(({ value }) => value === "tasks" || value === "projects")
-      : canReadMail && !model.viewWorkspaceId
-        ? types
-        : types.filter(({ value }) => value !== "mail");
-  const selected =
-    items.find(({ value }) => value === model.filters.type) ?? types[0];
-  return combobox(
-    {
-      id: "search-type",
-      label: "Type",
-      triggerLabel: `Type: ${selected.label}`,
-      triggerText: selected.label,
-      triggerIconPaths: [],
-      searchLabel: "Search types",
-      open: model.typePickerOpen,
-      disabled: false,
-      selected: selected.value,
-      emptyMessage: "No matching types.",
-      feedback: null,
-      // Existing saved searches can still display their original type.
-      items: items.filter(({ choice }) => choice),
-      onOpenChange: (open) => toParent(Message.ChangedTypePicker({ open })),
-      onPick: (value) =>
-        toParent(
-          Message.SelectedType({
-            type: Schema.decodeUnknownSync(SearchType)(value),
-          }),
-        ),
-    },
-    h,
-  );
-};
-
-const resultKinds = new Intl.ListFormat("en");
-type ResultList = {
-  title: string;
-  listHref: string;
-  selection: SearchSelection | null;
-};
-
 export const resultSelection = (
   row: SearchResult,
   initialWorkspaceId?: string,
@@ -1936,21 +1699,7 @@ export const resultSelection = (
   return workspaceId ? { workspaceId, id: row.id } : null;
 };
 
-const resultDate = <Message>(
-  row: SearchResult,
-  now: number,
-  h: HtmlBuilder<Message>,
-) =>
-  (row.kind === "tag" || row.kind === "contact") && row.timestamp === 0
-    ? undefined
-    : timestamp(row.timestamp, now, h);
-
-const optionalColumns = (grouped: boolean, aggregate: boolean) => [
-  ...(grouped ? [] : [{ key: "kind", label: "Type" }]),
-  { key: "date", label: "Date" },
-  ...(aggregate ? [{ key: "workspace", label: "Workspace" }] : []),
-];
-const workspaceLabel = (
+export const workspaceLabel = (
   row: SearchResult,
   catalog: readonly SearchWorkspace[],
 ) => {
@@ -1970,7 +1719,7 @@ export const workspaceCatalogFor = ({ soup, workspaceCatalog }: Context) =>
       (source.initial ? "Personal" : source.workspaceId),
   })) ?? workspaceCatalog;
 
-const visibleWorkspaces = (model: Context) => {
+export const visibleWorkspaces = (model: Context) => {
   const { activeWorkspaceIds, viewWorkspaceId, filters, soup } = model;
   const available =
     soup.sources &&
@@ -2024,294 +1773,6 @@ export const relationWorkspaces = (model: Context) => {
   });
 };
 
-const resultCollection = <ParentMessage>(
-  rows: readonly SearchResult[],
-  response: typeof SearchResponse.Type | null,
-  model: Context,
-  catalog: readonly SearchWorkspace[],
-  { title, listHref, selection }: ResultList,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const view = model.collectionView;
-  const initialId = initialWorkspaceId(model.soup);
-  const selectionHref = searchSelectionHref(listHref);
-  const selected = selection && selectionHref(selection);
-  const link = (row: SearchResult) => {
-    const ref = resultSelection(row, initialId);
-    const href = ref
-      ? selectionHref(ref)
-      : row.kind === "mail"
-        ? listHref
-        : itemHref(row);
-    return {
-      ...itemLink(row, href, h),
-      attributes: ref && href === selected ? [h.AriaCurrent("page")] : [],
-    };
-  };
-  const aggregate = catalog.length > 1;
-  const groupCounts = new Map(
-    response?.groups?.map(({ workspaceId, count }) => [workspaceId, count]),
-  );
-  const common = {
-    rows,
-    key: searchResultKey,
-    groupBy:
-      aggregate && view.groupByWorkspace
-        ? (row: SearchResult) => {
-            const id = searchResultWorkspace(row);
-            const count = groupCounts.get(id);
-            return {
-              key: id ?? "mail",
-              label: `${workspaceLabel(row, catalog)}${count === undefined ? "" : ` (${count})`}`,
-            };
-          }
-        : view.grouped
-          ? ({ kind }: SearchResult) => ({
-              key: kind,
-              label: kind === "mail" ? "Mail" : itemCatalog[kind].plural,
-            })
-          : undefined,
-  };
-  const now = Date.now();
-  return linkedCollection(
-    {
-      ...common,
-      layout: view.layout,
-      link,
-      list: {
-        linkAttributes: (row) => [h.AriaDescription(itemLabel(row.kind))],
-        description: (row) =>
-          aggregate && !view.groupByWorkspace && row.kind !== "mail"
-            ? h.span([], [workspaceLabel(row, catalog)])
-            : view.grouped && !aggregate
-              ? resultDate(row, now, h)
-              : undefined,
-      },
-      table: {
-        label: `${title} results`,
-        primary: { key: "title", label: "Title" },
-        columns: optionalColumns(view.grouped, aggregate)
-          .filter(({ key }) => !view.hiddenColumns.includes(key))
-          .map(({ key, label }) => ({
-            key,
-            label,
-            cell: (row: SearchResult) =>
-              key === "kind"
-                ? h.span([], [itemLabel(row.kind)])
-                : key === "workspace"
-                  ? h.span([], [workspaceLabel(row, catalog)])
-                  : (resultDate(row, now, h) ?? h.empty),
-          })),
-      },
-    },
-    h,
-  );
-};
-
-const tagsFilter = <ParentMessage>(
-  model: Context,
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const { tagIds } = model.filters;
-  const tags = restoringTags(model) ? null : (localTags(model) ?? model.tags);
-  const tagQuery = tagNameKey(model.tagPicker.query);
-  const label = tagIds.length ? `Tags: ${tagIds.length} selected` : "Tags: Any";
-  const failed = tags === null && model.tagsRequest === null;
-  return combobox(
-    {
-      id: "search-tags",
-      label: "Tags",
-      triggerLabel: label,
-      triggerText: label,
-      triggerIconPaths: [],
-      searchLabel: "Search tags",
-      open: model.tagPicker.open,
-      disabled: false,
-      selected: tagIds,
-      emptyMessage:
-        tags === null
-          ? "Loading tags…"
-          : tagQuery
-            ? "No matching tags."
-            : "No tags yet.",
-      feedback: failed ? "Could not load tags." : null,
-      items: [
-        ...(tags ?? [])
-          .filter(({ name }) => tagNameKey(name).includes(tagQuery))
-          .map(({ id, name }) => ({ value: id, label: name })),
-        ...(failed ? [{ value: retryTagChoice, label: "Try again" }] : []),
-        ...(!tagQuery && tagIds.length
-          ? [
-              {
-                value: clearTagChoice,
-                label: "Clear tags",
-                action: "clear" as const,
-              },
-            ]
-          : []),
-      ],
-      onOpenChange: (open) => toParent(Message.ChangedTagPicker({ open })),
-      onQuery: (query) => toParent(Message.QueriedTagPicker({ query })),
-      onPick: (value) => toParent(Message.PickedTagOption({ value })),
-    },
-    h,
-  );
-};
-
-const searchResults = <ParentMessage>(
-  model: Context,
-  catalog: readonly SearchWorkspace[],
-  list: ResultList,
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const response = responseFor(model);
-  const results = resultsFor(model, response);
-  const query = queryKey(model);
-  const offset = response?.unavailable ? null : response?.nextOffset;
-  const hasMore =
-    offset != null && (!model.request || model.serverResponse !== null);
-  const stale = catalog.filter(
-    ({ id }) => model.soup.workspaceSync[id]?.status === "unavailable",
-  );
-  const syncing = catalog.filter(
-    ({ id }) => model.soup.workspaceSync[id]?.status === "syncing",
-  );
-  const remaining = remoteKinds(model);
-  const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
-  const failure =
-    !model.privateRelation && stale.length && model.filters.type !== "mail"
-      ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
-      : response?.unavailable
-        ? "A workspace used by these filters is unavailable."
-        : response?.mailUnavailable
-          ? "Mail results are unavailable."
-          : model.failed && !hasMore
-            ? model.privateRelation
-              ? "Related results are unavailable."
-              : `${resultKinds.format(remaining.map(itemLabel)) || "Search"} results are unavailable.`
-            : null;
-  const status = restoringTags(model)
-    ? "Loading tags…"
-    : !model.privateRelation && !requested(model.filters)
-      ? mailOnly
-        ? "Enter a search term."
-        : "Enter a search term, select tags, or choose a related item."
-      : model.request && !hasMore
-        ? "Searching…"
-        : !results.length &&
-            !failure &&
-            !response?.indexIncomplete &&
-            !response?.mailIncomplete &&
-            (response || !remaining.length)
-          ? !catalog.length &&
-            model.soup.sources &&
-            model.filters.type !== "mail"
-            ? "No results in the selected workspaces."
-            : model.filters.relatedTo ||
-                model.filters.workspaceRelated ||
-                model.privateRelation
-              ? "No matching related items."
-              : "No results found."
-          : null;
-  return h.div(
-    [h.Key(query), h.Class("workspace-results")],
-    [
-      h.div(
-        [h.Class("search-feedback")],
-        [
-          model.privateRelation
-            ? h.p([], ["Clear “Related to” to save this view."])
-            : h.empty,
-          syncing.length && model.filters.type !== "mail"
-            ? h.p(
-                [h.Role("status")],
-                [
-                  `Updating results for ${syncing.map(({ name }) => name).join(", ")}…`,
-                ],
-              )
-            : h.empty,
-          response?.mailIncomplete
-            ? h.p(
-                [h.Role("status")],
-                [
-                  "Mail results may be incomplete while indexing is in progress.",
-                ],
-              )
-            : h.empty,
-          response?.indexIncomplete
-            ? h.p(
-                [h.Role("status")],
-                [
-                  "Some workspace results are unavailable while their index is incomplete.",
-                ],
-              )
-            : h.empty,
-          status
-            ? h.p(
-                [h.Role("status")],
-                [model.request ? spinnerIcon(h, 16) : h.empty, status],
-              )
-            : h.empty,
-          alert(
-            {
-              message: failure,
-              severity: "error",
-              announcement: "alert",
-              action: failure
-                ? workspaceRetryButton(toParent(Message.RetriedSearch()), h)
-                : undefined,
-            },
-            h,
-          ),
-        ],
-      ),
-      visuallyHiddenStatus(
-        results.length
-          ? `${results.length} ${results.length === 1 ? "result" : "results"}`
-          : null,
-        h,
-      ),
-      resultCollection(results, response, model, catalog, list, h),
-      !hasMore
-        ? h.empty
-        : model.failed || model.request
-          ? h.div(
-              [h.Class("search-feedback")],
-              [
-                model.failed
-                  ? h.p(
-                      [h.Role("alert")],
-                      [
-                        "Could not load more results.",
-                        workspaceRetryButton(
-                          toParent(Message.RequestedMore({ query, offset })),
-                          h,
-                        ),
-                      ],
-                    )
-                  : h.p(
-                      [h.Role("status")],
-                      [spinnerIcon(h, 16), "Loading more results…"],
-                    ),
-              ],
-            )
-          : h.div(
-              [
-                h.Key(`search-end-${offset}`),
-                h.Class("search-list-end"),
-                h.AriaHidden(true),
-                h.OnMount(
-                  mapMessage(ObserveResultsEnd({ query, offset }), toParent),
-                ),
-              ],
-              [],
-            ),
-    ],
-  );
-};
-
 export const workspaceChoiceOptions = (
   picker: typeof WorkspacePicker.Type,
   choices: readonly ItemSearchResult[],
@@ -2344,285 +1805,4 @@ export const workspaceChoiceOptions = (
     }));
   }).flat();
   return { groups, items };
-};
-
-const scopedChoiceFilter = <ParentMessage>(
-  model: Context,
-  catalog: readonly SearchWorkspace[],
-  picker: typeof WorkspacePicker.Type,
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const related = model.filters.workspaceRelated;
-  const selected = (
-    picker === "tag"
-      ? (model.filters.workspaceTags ?? [])
-      : picker === "project"
-        ? (model.filters.workspaceProjects ?? [])
-        : related
-          ? [related]
-          : []
-  ).map(choiceKey);
-  const label =
-    picker === "tag" ? "Tags" : picker === "project" ? "Projects" : "Related";
-  const trigger = selected.length
-    ? `${label}: ${selected.length} selected`
-    : label;
-  const open = model.choicePicker === picker;
-  const { groups, items } = workspaceChoiceOptions(
-    picker,
-    open ? (model.choices ?? []) : [],
-    catalog,
-  );
-  return combobox(
-    {
-      id: `search-workspace-${picker}`,
-      label,
-      triggerLabel: trigger,
-      triggerText: trigger,
-      triggerIconPaths: [],
-      searchLabel: `Search ${label.toLowerCase()}`,
-      open,
-      disabled: false,
-      selected,
-      emptyMessage: model.choiceRequest ? "Loading…" : "No matching choices.",
-      feedback:
-        open && !model.choiceRequest && !model.choices
-          ? "Choices are unavailable."
-          : null,
-      groups,
-      items: [
-        ...items,
-        ...(open && !model.choiceRequest && !model.choices
-          ? [{ value: retryTagChoice, label: "Try again" }]
-          : []),
-        ...(selected.length
-          ? [
-              {
-                value: clearTagChoice,
-                label: `Clear ${label.toLowerCase()}`,
-                action: "clear" as const,
-              },
-            ]
-          : []),
-      ],
-      onOpenChange: (open) =>
-        toParent(Message.ChangedChoicePicker({ picker, open })),
-      onQuery: (query) => toParent(Message.QueriedChoicePicker({ query })),
-      onPick: (value) => toParent(Message.PickedChoice({ picker, value })),
-    },
-    h,
-  );
-};
-
-export const view = <ParentMessage>(
-  model: Context,
-  canReadMail: boolean,
-  savedViews: {
-    controls: readonly Html[];
-    navigation?: readonly Html[];
-    sidebar?: Html;
-    sheet?: Html;
-    dialog?: Html;
-  },
-  relationFilter: Html,
-  privateRelationFilter: Html | null,
-  options: ResultList & {
-    type?: CollectionType;
-    screenSwitcher: ScreenSwitcherSlot;
-    pane?: { title: string; detail: Html };
-    editor?: (navigation: () => readonly Html[]) => Html;
-    backToDetail?: ParentMessage;
-  },
-  toParent: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
-) => {
-  const split = isWorkspaceSplit(model.layout);
-  const catalog = visibleWorkspaces(model);
-  const showWorkspace = catalog.length > 1;
-  const selected = options.selection !== null;
-  const layoutButton = workspaceLayoutButton(
-    model.layout,
-    toParent(Message.ToggledSplitView()),
-    h,
-  );
-  const navigation = () => [
-    options.backToDetail
-      ? button(
-          {
-            variant: "ghost",
-            size: "icon-sm",
-            ariaLabel: "Back to previous result",
-            onClick: options.backToDetail,
-            children: [backIcon(h)],
-          },
-          h,
-        )
-      : screenHeaderBack(
-          {
-            href: options.listHref,
-            label: "Back to results",
-            attributes: split
-              ? []
-              : [h.OnMount(mapMessage(FocusSearchElement(), toParent))],
-          },
-          h,
-        ),
-    ...(!split ? (savedViews.navigation ?? []) : []),
-  ];
-  const detailHeader = (pane?: "detail") => {
-    // Editors render their own header. Keep both header positions stable so
-    // changing the selection or layout doesn't move the scrolling list.
-    if (options.editor || (pane && !split))
-      return screenHeader({ pane, attributes: [h.Hidden(true)] }, h);
-    return screenHeader(
-      {
-        ...(pane
-          ? { pane }
-          : {
-              screenSwitcher: options.screenSwitcher,
-              endControls: [layoutButton],
-            }),
-        title: options.pane?.title,
-        navigation: selected ? navigation() : undefined,
-      },
-      h,
-    );
-  };
-  const editor = options.editor?.(() => [
-    ...navigation(),
-    ...(!split ? [options.screenSwitcher("compact"), layoutButton] : []),
-  ]);
-  const scoped =
-    model.filters.workspaceIds !== undefined && model.filters.type !== "mail";
-  const relationshipControls =
-    privateRelationFilter === null
-      ? [relationFilter]
-      : [
-          scoped
-            ? scopedChoiceFilter(model, catalog, "related", toParent, h)
-            : initialActive(model) && model.filters.type !== "mail"
-              ? relationFilter
-              : h.empty,
-          privateRelationFilter,
-        ];
-  const listHeader = () =>
-    screenHeader(
-      {
-        title: options.title,
-        screenSwitcher: options.screenSwitcher,
-        navigation: savedViews.navigation,
-        className: "search-header",
-        controls: [
-          input(
-            [
-              h.Id("workspace-search-input"),
-              h.Type("search"),
-              h.AriaLabel("Search workspace"),
-              h.Placeholder(
-                model.filters.type !== "all"
-                  ? `Search ${model.filters.type}`
-                  : model.filters.relatedTo ||
-                      model.filters.workspaceRelated ||
-                      model.privateRelation
-                    ? "Search related items"
-                    : "Search workspace",
-              ),
-              h.Autocomplete("off"),
-              h.Maxlength(searchQueryLimit),
-              h.Value(model.filters.query),
-              h.OnInput((query) => toParent(Message.Typed({ query }))),
-              ...(options.type
-                ? []
-                : [h.OnMount(mapMessage(FocusSearchElement(), toParent))]),
-            ],
-            h,
-          ),
-          layoutButton,
-        ],
-        viewControls: [
-          ...(!savedViews.sidebar
-            ? [typeFilter(model, options.type, canReadMail, toParent, h)]
-            : []),
-          ...(!savedViews.sidebar && showTags(model)
-            ? scoped
-              ? [scopedChoiceFilter(model, catalog, "tag", toParent, h)]
-              : initialActive(model)
-                ? [tagsFilter(model, toParent, h)]
-                : []
-            : []),
-          ...(!savedViews.sidebar &&
-          scoped &&
-          (model.filters.type === "all" || model.filters.type === "tasks")
-            ? [scopedChoiceFilter(model, catalog, "project", toParent, h)]
-            : []),
-          ...relationshipControls,
-          CollectionView.control(
-            {
-              id: "search-view",
-              model: model.collectionView,
-              toParent: (message) =>
-                toParent(Message.GotCollectionView({ message })),
-              groupLabel: "Group by type",
-              columns: optionalColumns(
-                model.collectionView.grouped,
-                showWorkspace,
-              ),
-              workspaceGrouping: showWorkspace,
-              sorts: [
-                { value: "default", label: "Newest first" },
-                { value: "title", label: "Title" },
-                ...(showWorkspace
-                  ? [
-                      {
-                        value: "workspace" as const,
-                        label: "Workspace",
-                      },
-                    ]
-                  : []),
-              ],
-            },
-            h,
-          ),
-          ...savedViews.controls,
-        ],
-      },
-      h,
-    );
-  return workspace(
-    {
-      className: editor ? "search-workspace search-editor" : "search-workspace",
-      attributes: [
-        h.Key("search-workspace"),
-        h.OnMount(mapMessage(WatchWorkspaceWidth(), toParent)),
-      ],
-      layout: split ? "split" : "stacked",
-      hasSelection: selected,
-      sidebar: savedViews.sidebar
-        ? { switcher: options.screenSwitcher, content: savedViews.sidebar }
-        : undefined,
-      sheet: savedViews.sheet,
-      dialog: savedViews.dialog,
-      header: selected && !split ? detailHeader() : listHeader(),
-      detailHeader: detailHeader("detail"),
-      list: h.div(
-        [h.Key("search-list"), h.Class("workspace-list")],
-        [searchResults(model, catalog, options, toParent, h)],
-      ),
-      detail:
-        editor ??
-        options.pane?.detail ??
-        (split || selected
-          ? h.div(
-              [h.Class("workspace-detail")],
-              [
-                selected
-                  ? "This result is unavailable."
-                  : "Select a result to see its details.",
-              ],
-            )
-          : undefined),
-    },
-    h,
-  );
 };

@@ -24,7 +24,8 @@ import {
   workspaceViewsPath,
 } from "./saved-views-contract.ts";
 import { ContactsRoute, contactsRouteFor } from "./people-contract.ts";
-import { searchPath, WorkspaceItemRef } from "./search-contract.ts";
+import { WorkspaceItemRef } from "./search-contract.ts";
+import { SearchRoute } from "./search-route.ts";
 import {
   SettingsSection,
   settingsSectionFor,
@@ -233,7 +234,7 @@ const baseRouteFor = (
       },
     };
   }
-  if (path === searchPath) return searchRoute;
+  if (Option.isSome(SearchRoute.parse(path))) return searchRoute;
   if (path === vaultPath) return { ...searchRoute, page: "vault" };
   if (path === componentsPath) return { ...searchRoute, page: "components" };
   return null;

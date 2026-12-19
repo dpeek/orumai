@@ -142,6 +142,8 @@ import {
 } from "./active-workspaces.ts";
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
+import * as SearchView from "./search-view.ts";
+import * as SearchNavigationView from "./search-navigation-view.ts";
 import * as SearchMail from "./search-mail-detail.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
 import {
@@ -5517,7 +5519,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
       : model.searchMail
         ? SearchMail.pane(model.searchMail, toSearchMailMessage, h)
         : undefined;
-    return Search.view(
+    return SearchView.view(
       searchContext(model),
       canReadMail(model),
       model.page === "search"
@@ -5532,14 +5534,11 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                 model.search.activeWorkspaceIds,
               ),
               cancel: Message.CanceledSearchViewChanges(),
-              filterSections: (surface) =>
-                Search.filterSections(
-                  searchContext(model),
-                  canReadMail(model),
-                  surface,
-                  toSearchMessage,
-                  h,
-                ),
+              facets: SearchView.facetsFor(
+                searchContext(model),
+                canReadMail(model),
+              ),
+              toSearchMessage,
             },
             h,
           )
@@ -7033,6 +7032,8 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   FilesBrowse.register();
   LinksView.register();
   TaskBrowse.register();
+  SearchView.register();
+  SearchNavigationView.register();
   ChatHost.register();
   PeopleView.register();
   registerMailSettings();

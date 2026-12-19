@@ -96,7 +96,7 @@ const Item = Schema.Struct({
   disabled: Schema.optionalKey(Schema.Boolean),
   action: Schema.optionalKey(Schema.Literals(["create", "clear"])),
 });
-const Config = Schema.Struct({
+export const ComboboxConfig = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   triggerLabel: Schema.String,
@@ -128,7 +128,7 @@ const Model = Schema.Struct({ query: Schema.String });
 
 const element = CustomElement.define({
   tag: "orumai-combobox",
-  properties: { config: Config },
+  properties: { config: ComboboxConfig },
   events: {
     opened: Events.cases.Opened,
     closed: Events.cases.Closed,
@@ -416,7 +416,7 @@ export const registerCombobox = () => {
 };
 
 export const combobox = <Message>(
-  config: Omit<typeof Config.Type, "filter"> & {
+  config: Omit<typeof ComboboxConfig.Type, "filter"> & {
     onOpenChange: (open: boolean) => Message;
     // Omit for local label matching. Supply matches and actions when handling queries.
     onQuery?: (query: string) => Message;

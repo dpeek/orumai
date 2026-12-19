@@ -40,7 +40,7 @@ const Failure = Schema.Literals([
   "offline",
   "failed",
 ]);
-const Surface = Schema.Literals(["sidebar", "sheet"]);
+export const Surface = Schema.Literals(["sidebar", "sheet"]);
 export type Surface = typeof Surface.Type;
 export const addViewId = (surface: Surface) => `create-search-view-${surface}`;
 export const menu = ItemActionMenu.create<"edit" | "delete">();

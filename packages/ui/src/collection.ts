@@ -605,12 +605,12 @@ export const effectLinkedCollection = <Row, Message>(
       media: View.Input<NoInfer<Message>>;
       attributes: Readonly<Record<string, string | undefined>>;
     };
-    rowAttributes: (row: Row) => Readonly<Record<string, string | undefined>>;
-    action: (row: Row) => View.Input<NoInfer<Message>>;
-    description: (row: Row) => View.Input<NoInfer<Message>>;
-    empty: View.Input<NoInfer<Message>>;
-    loading: boolean;
-    listSkeleton: View.Input<NoInfer<Message>>;
+    rowAttributes?: (row: Row) => Readonly<Record<string, string | undefined>>;
+    action?: (row: Row) => View.Input<NoInfer<Message>>;
+    description?: (row: Row) => View.Input<NoInfer<Message>>;
+    empty?: View.Input<NoInfer<Message>>;
+    loading?: boolean;
+    listSkeleton?: View.Input<NoInfer<Message>>;
     label: string;
     primary: { key: string; label: string };
     columns: readonly EffectColumn<Row, Message>[];
@@ -635,10 +635,10 @@ export const effectLinkedCollection = <Row, Message>(
           {
             ...destination,
             key: key(row),
-            attributes: rowAttributes(row),
+            attributes: rowAttributes?.(row),
             linkAttributes: attributes,
-            action: action(row),
-            description: description(row),
+            action: action?.(row),
+            description: description?.(row),
           },
           h,
         );
@@ -679,16 +679,20 @@ export const effectLinkedCollection = <Row, Message>(
       columns: [
         { ...primary, cell: (row) => effectCollectionLink(link(row), h) },
         ...columns,
-        {
-          key: "actions",
-          label: "Actions",
-          hideLabel: true,
-          cell: (row) =>
-            h.div
-              .class(stylex.props(styles.action).className ?? "")
-              .children(action(row)),
-          placeholder: () => undefined,
-        },
+        ...(action
+          ? [
+              {
+                key: "actions",
+                label: "Actions",
+                hideLabel: true,
+                cell: (row: Row) =>
+                  h.div
+                    .class(stylex.props(styles.action).className ?? "")
+                    .children(action(row)),
+                placeholder: () => undefined,
+              },
+            ]
+          : []),
       ],
     },
     h,

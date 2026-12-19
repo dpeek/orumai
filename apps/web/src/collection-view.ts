@@ -104,116 +104,115 @@ const icons = {
   ],
 };
 
-export const control = <ParentMessage>(
-  {
+export const controlOptions = <ParentMessage>({
+  id,
+  model,
+  groupLabel,
+  workspaceGrouping,
+  sorts = [],
+  columns = [],
+  toParent,
+}: {
+  id: string;
+  model: Model;
+  groupLabel: string;
+  workspaceGrouping?: boolean;
+  sorts?: readonly { value: Model["sort"]; label: string }[];
+  columns?: readonly { key: string; label: string }[];
+  toParent: (message: Message) => ParentMessage;
+}) =>
+  ({
     id,
-    model,
-    groupLabel,
-    workspaceGrouping,
-    sorts = [],
-    columns = [],
-    toParent,
-  }: {
-    id: string;
-    model: Model;
-    groupLabel: string;
-    workspaceGrouping?: boolean;
-    sorts?: readonly { value: Model["sort"]; label: string }[];
-    columns?: readonly { key: string; label: string }[];
-    toParent: (message: Message) => ParentMessage;
-  },
-  h: HtmlBuilder<ParentMessage>,
-) =>
-  DropdownMenu.actionMenu(
-    {
-      id,
-      label: "View options",
-      open: model.open,
-      align: "end",
-      triggers: [
-        {
-          label: "View options",
-          title: "View options",
-          iconPaths: icons[model.layout],
-        },
-      ],
-      groups: [
-        { id: "layout", label: "Layout", radio: true },
-        { id: "sort", label: "Sort by", radio: true },
-        { id: "columns", label: "Columns" },
-      ],
-      items: [
-        ...Layout.literals.map((layout) => ({
-          action: layout,
-          group: "layout",
-          label: layout === "list" ? "List" : "Table",
-          iconPaths: icons[layout],
-          selection: "radio" as const,
-          checked: model.layout === layout,
-        })),
-        ...sorts.map(({ value, label }) => ({
-          action: value,
-          group: "sort",
-          label,
-          selection: "radio" as const,
-          checked: model.sort === value,
-        })),
-        ...(model.layout === "table"
-          ? columns.map(({ key, label }) => ({
-              action: `column/${key}`,
-              group: "columns",
-              label,
-              selection: "checkbox" as const,
-              closeOnClick: false,
-              checked: !model.hiddenColumns.includes(key),
-            }))
-          : []),
-        {
-          action: "group",
-          label: groupLabel,
-          selection: "checkbox",
-          separatorBefore: true,
-          checked: model.grouped,
-        },
-        ...(workspaceGrouping
-          ? [
-              {
-                action: "group-workspace",
-                label: "Group by workspace",
-                selection: "checkbox" as const,
-                checked: model.groupByWorkspace ?? false,
-              },
-            ]
-          : []),
-      ],
-      onOpenChange: (event) =>
-        toParent(Message.ChangedOpen({ open: event._tag === "Opened" })),
-      onPick: (action, checked) => {
-        if (action.startsWith("column/")) {
-          const key = action.slice("column/".length);
-          return toParent(
-            Message.ChangedColumn({
-              key,
-              visible: checked ?? model.hiddenColumns.includes(key),
-            }),
-          );
-        }
-        if (action === "group-workspace")
-          return toParent(
-            Message.ChangedWorkspaceGrouping({
-              grouped: checked ?? !model.groupByWorkspace,
-            }),
-          );
-        return toParent(
-          action === "group"
-            ? Message.ChangedGrouping({ grouped: checked ?? !model.grouped })
-            : Schema.is(Layout)(action)
-              ? Message.SelectedLayout({ layout: action })
-              : Message.SelectedSort({
-                  sort: Schema.decodeUnknownSync(Sort)(action),
-                }),
-        );
+    label: "View options",
+    open: model.open,
+    align: "end",
+    triggers: [
+      {
+        label: "View options",
+        title: "View options",
+        iconPaths: icons[model.layout],
       },
+    ],
+    groups: [
+      { id: "layout", label: "Layout", radio: true },
+      { id: "sort", label: "Sort by", radio: true },
+      { id: "columns", label: "Columns" },
+    ],
+    items: [
+      ...Layout.literals.map((layout) => ({
+        action: layout,
+        group: "layout",
+        label: layout === "list" ? "List" : "Table",
+        iconPaths: icons[layout],
+        selection: "radio" as const,
+        checked: model.layout === layout,
+      })),
+      ...sorts.map(({ value, label }) => ({
+        action: value,
+        group: "sort",
+        label,
+        selection: "radio" as const,
+        checked: model.sort === value,
+      })),
+      ...(model.layout === "table"
+        ? columns.map(({ key, label }) => ({
+            action: `column/${key}`,
+            group: "columns",
+            label,
+            selection: "checkbox" as const,
+            closeOnClick: false,
+            checked: !model.hiddenColumns.includes(key),
+          }))
+        : []),
+      {
+        action: "group",
+        label: groupLabel,
+        selection: "checkbox",
+        separatorBefore: true,
+        checked: model.grouped,
+      },
+      ...(workspaceGrouping
+        ? [
+            {
+              action: "group-workspace",
+              label: "Group by workspace",
+              selection: "checkbox" as const,
+              checked: model.groupByWorkspace ?? false,
+            },
+          ]
+        : []),
+    ],
+    onOpenChange: (event) =>
+      toParent(Message.ChangedOpen({ open: event._tag === "Opened" })),
+    onPick: (action, checked) => {
+      if (action.startsWith("column/")) {
+        const key = action.slice("column/".length);
+        return toParent(
+          Message.ChangedColumn({
+            key,
+            visible: checked ?? model.hiddenColumns.includes(key),
+          }),
+        );
+      }
+      if (action === "group-workspace")
+        return toParent(
+          Message.ChangedWorkspaceGrouping({
+            grouped: checked ?? !model.groupByWorkspace,
+          }),
+        );
+      return toParent(
+        action === "group"
+          ? Message.ChangedGrouping({ grouped: checked ?? !model.grouped })
+          : Schema.is(Layout)(action)
+            ? Message.SelectedLayout({ layout: action })
+            : Message.SelectedSort({
+                sort: Schema.decodeUnknownSync(Sort)(action),
+              }),
+      );
     },
-    h,
-  );
+  }) satisfies Parameters<typeof DropdownMenu.actionMenu<ParentMessage>>[0];
+
+export const control = <ParentMessage>(
+  options: Parameters<typeof controlOptions<ParentMessage>>[0],
+  h: HtmlBuilder<ParentMessage>,
+) => DropdownMenu.actionMenu(controlOptions(options), h);
