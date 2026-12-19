@@ -22,7 +22,7 @@ import { pushSettings, registerPushSettings } from "./push-settings-host.ts";
 import { registerServiceWorker } from "./push-browser.ts";
 import { appName, workspacePath } from "@orumai/core";
 import {
-  alertDialog,
+  layerContentAttribute,
   button,
   calendarIconPaths,
   createCommandMenu,
@@ -44,24 +44,19 @@ import {
   registerCommandMenu,
   registerPopover,
   registerSidebarDisclosure,
-  registerToastStack,
   sidebarGroup,
-  spinner,
   taskIconPaths,
   Tooltip,
   uploadIconPaths,
 } from "@orumai/ui";
-import { Effect, Option, Schedule, Schema, Stream } from "effect";
-import {
-  Command,
-  Navigation,
-  Runtime,
-  Subscription,
-  Update,
-  Url,
-} from "foldkit";
+import { AlertDialog, ToastStack, spinner } from "@orumai/ui/effect";
+import { Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
+import * as UI from "effect/ui";
+import { defaultToastLimit } from "@orumai/ui/toast-entry";
+import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Command, Subscription, Update } from "foldkit";
 import { focus } from "foldkit/dom";
-import type { Document, Html, HtmlBuilder } from "foldkit/html";
+import { withHtmlView, type Html, type HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountPreferences from "./account-preferences.ts";
@@ -77,7 +72,13 @@ import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
 import { clearReplicaCaches } from "./browser-replica-caches.ts";
 import { checkBrowserSession, signIn, signOut } from "./browser-session.ts";
-import { browserSignIn, registerBrowserSignIn } from "./browser-sign-in.ts";
+import {
+  changeLocation,
+  locationChanged,
+  requestedHref,
+} from "./browser-history.ts";
+import { signInForm } from "./sign-in-form.ts";
+import { routeHtml } from "./route-html.ts";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,
@@ -112,10 +113,7 @@ import {
   searchSelectionHref,
   taskSelectionHash,
 } from "./collection-location.ts";
-import {
-  componentGallery,
-  registerComponentGallery,
-} from "./component-gallery-host.ts";
+import { ComponentGallery } from "./component-gallery.ts";
 import * as ConnectedClients from "./connected-clients.ts";
 import * as InboxView from "./inbox-view.ts";
 import * as Inbox from "./inbox.ts";
@@ -131,7 +129,6 @@ import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesFromItems } from "./item-files.ts";
 import { isShortcut } from "./keyboard-shortcut.ts";
 import * as Notifications from "./notifications.ts";
-import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
 import {
   includesWorkspace,
@@ -409,8 +406,8 @@ const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 const Message = defineMessageUnion({
-  RequestedUrl: { request: Navigation.UrlRequest },
-  ChangedUrl: { url: Url.Url },
+  RequestedUrl: { href: Schema.String },
+  ChangedUrl: { href: Schema.String },
   GotNavigationMessage: { message: AppNavigation.Message },
   ToggledWorkspace: { id: Schema.String },
   NavigationFinished: {},
@@ -568,11 +565,11 @@ if (initialUrl.pathname.replace(/\/$/u, "") === `${searchPath}/search`) {
   initialUrl.pathname = searchPath;
   history.replaceState(history.state, "", initialUrl);
 }
-const routeForUrl = (url: Url.Url, historyEntry = false) => {
+const routeForUrl = (url: URL, historyEntry = false) => {
   const route = workspaceRouteFor(
     url.pathname,
-    Option.getOrUndefined(url.hash),
-    Option.getOrUndefined(url.search),
+    url.hash.slice(1) || undefined,
+    url.search.slice(1) || undefined,
   );
   return historyEntry && route?.scopedItem
     ? {
@@ -747,7 +744,9 @@ const hasUnsavedEditor = (model: Model) => {
     default:
       return Boolean(
         (model.taskRoute?.id && Tasks.hasUnsavedChanges(model.tasks)) ||
-        (model.fileRoute?.id && Files.hasUnsavedSelectedFile(model.files)),
+        (model.page === "tasks" && Tasks.hasUnsavedProject(model.tasks)) ||
+        (model.fileRoute?.id && Files.hasUnsavedSelectedFile(model.files)) ||
+        (model.page === "contacts" && model.people.directory.edit !== null),
       );
   }
 };
@@ -775,13 +774,14 @@ const guardEditorHistory = (event: PopStateEvent) => {
     window.location.href === dirtyEntry.href ||
     confirmLeaveEditor()
   )
-    return;
+    return false;
   event.stopImmediatePropagation();
   const current = window.navigation?.currentEntry?.index;
   const { index, state, href } = dirtyEntry;
   if (current !== undefined && index !== undefined && index !== current)
     history.go(index - current);
   else history.pushState(state, "", href);
+  return true;
 };
 
 const hasUnsavedChanges = (model: Model) => {
@@ -1507,39 +1507,25 @@ const Navigate = Command.define("Navigate", {
     searchDetailBack: Schema.optionalKey(Schema.Boolean),
   },
   messages: [Message.NavigationFinished],
-  execute: ({
-    href,
-    mode,
-    searchReturn,
-    collectionReturn,
-    searchDetailBack,
-  }) => {
-    if (mode === "push" && (collectionReturn || searchDetailBack))
-      return Effect.sync(() => {
-        history.pushState(
-          collectionReturn ? { collectionReturn } : { searchDetailBack },
-          "",
-          href,
-        );
-        window.dispatchEvent(new CustomEvent("foldkit:urlchange"));
-        return Message.NavigationFinished();
-      });
-    const navigate = {
-      push: Navigation.pushUrl,
-      replace: Navigation.replaceUrl,
-      load: Navigation.load,
-    }[mode];
-    const rememberSearch = searchReturn
-      ? Effect.try(() => {
-          // Mailbox changes load a new document. Keep the tagged search on its history entry.
+  execute: ({ href, mode, searchReturn, collectionReturn, searchDetailBack }) =>
+    Effect.sync(() => {
+      if (mode === "load") {
+        if (searchReturn)
           history.replaceState({ ...history.state, searchReturn }, "");
-        }).pipe(Effect.ignore)
-      : Effect.void;
-    return rememberSearch.pipe(
-      Effect.andThen(navigate(href)),
-      Effect.as(Message.NavigationFinished()),
-    );
-  },
+        window.location.assign(href);
+      } else {
+        changeLocation(
+          mode,
+          href,
+          collectionReturn
+            ? { collectionReturn }
+            : searchDetailBack
+              ? { searchDetailBack }
+              : {},
+        );
+      }
+      return Message.NavigationFinished();
+    }),
 });
 
 const LoadCreationWorkspaces = Command.define("LoadCreationWorkspaces", {
@@ -1910,6 +1896,18 @@ const closeNavigationOverflow = (model: Model) =>
 const closeScreenSwitcher = (model: Model) =>
   model.navigation.switcherOpen
     ? foldNavigation(model, AppNavigation.closeSwitcher())
+    : { model };
+
+const closeProjectEditor: Update.Step<Model, Message> = (model) =>
+  model.tasks.projects.dialog.isOpen
+    ? foldTasks(
+        model,
+        Tasks.toProjectMessage(
+          Projects.Message.GotDialog({
+            message: Dialog.Message.RequestedClose(),
+          }),
+        ),
+      )
     : { model };
 
 const detailProjectId = (model: Model) =>
@@ -2991,7 +2989,7 @@ const loadPage = (
   }
 };
 
-const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
+const init = (url: URL): Update.Return<Model, Message> => {
   const model: Model = {
     ...(routeForUrl(url, true) ?? searchRoute),
     navigation: AppNavigation.init(),
@@ -3054,11 +3052,10 @@ const update = (
   message: Message,
 ): Update.Return<Model, Message> =>
   Message.match<Update.Return<Model, Message>>(message, {
-    RequestedUrl: ({ request }) => {
-      const href =
-        request._tag === "Internal" ? Url.toString(request.url) : request.href;
+    RequestedUrl: ({ href }) => {
+      const url = new URL(href);
       const route =
-        request._tag === "Internal" ? routeForUrl(request.url) : null;
+        url.origin === window.location.origin ? routeForUrl(url) : null;
       if (
         href !== window.location.href &&
         hasUnsavedEditor(model) &&
@@ -3066,10 +3063,8 @@ const update = (
       )
         return { model };
       if (
-        request._tag === "Internal" &&
         route &&
-        mailboxFromSearch(Option.getOrElse(request.url.search, () => "")) ===
-          selectedMailbox()
+        mailboxFromSearch(url.search.slice(1)) === selectedMailbox()
       ) {
         const from = Update.combine(model, [
           closeNavigationOverflow,
@@ -3125,7 +3120,8 @@ const update = (
         ],
       };
     },
-    ChangedUrl: ({ url }) => {
+    ChangedUrl: ({ href }) => {
+      const url = new URL(href);
       const requested = routeForUrl(url, true) ?? searchRoute;
       const activeView =
         requested.savedRoute?.id === model.activeView?.id &&
@@ -3153,7 +3149,7 @@ const update = (
       if (model.calendar.offlineAccount && route.page !== "calendar")
         return {
           model,
-          commands: [Navigate({ href: Url.toString(url), mode: "load" })],
+          commands: [Navigate({ href, mode: "load" })],
         };
       if (sameWorkspaceRoute(route, model))
         return isLegacyAdminPath(url.pathname) ||
@@ -3168,6 +3164,7 @@ const update = (
         return Update.combine(
           { ...model, taskSelection: route.taskSelection, workspaceItem: null },
           [
+            closeProjectEditor,
             closeNavigationOverflow,
             closeScreenSwitcher,
             closeFolderSheet,
@@ -3245,6 +3242,7 @@ const update = (
         );
       return Update.combine(model, [
         leaveEmbeddedDetail,
+        closeProjectEditor,
         (next) =>
           next.page === "tasks" && !showsSearchCollection(next)
             ? foldTasks(next, Tasks.Message.LeftTaskView())
@@ -5363,87 +5361,13 @@ const settingsView = (
   );
 };
 
-const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
-  if (model.calendar.offlineAccount && model.page === "calendar") {
-    return {
-      title: `Calendar · ${appName}`,
-      body: h.div(
-        [h.Class("app-shell offline-calendar-shell")],
-        [
-          h.main(
-            [h.Class("page"), h.AriaLabel("Calendar")],
-            [
-              CalendarView.view(
-                model.calendar,
-                { screenSwitcher: () => h.empty },
-                h,
-                toCalendarMessage,
-              ),
-            ],
-          ),
-        ],
-      ),
-    };
-  }
-  if (model.sessionCheck === "checking") {
-    return {
-      title: appName,
-      body: h.main(
-        [h.Class("session-check-loading")],
-        [spinner("Checking your session…", h)],
-      ),
-    };
-  }
-  if (model.sessionCheck === "failed") {
-    return {
-      title: appName,
-      body: h.main(
-        [h.Class("standalone")],
-        [
-          h.h1([], [appName]),
-          h.p(
-            [h.Role("alert")],
-            [
-              model.page === "calendar"
-                ? "Reconnect to verify your session and open Calendar."
-                : "Could not check your session.",
-            ],
-          ),
-          h.button(
-            [h.Type("button"), h.OnClick(Message.RetriedSessionCheck())],
-            ["Retry"],
-          ),
-        ],
-      ),
-    };
-  }
-  if (!model.account) {
-    return {
-      title: appName,
-      body: h.main(
-        [h.Class("standalone")],
-        [
-          h.h1([], [appName]),
-          ...(model.signInNotice
-            ? [h.p([h.Role("status")], [model.signInNotice])]
-            : []),
-          browserSignIn(model, Message.SubmittedSignIn(), h),
-        ],
-      ),
-    };
-  }
-  if (model.page === "components")
-    return {
-      title: `Components · ${appName}`,
-      body: componentGallery(h),
-    };
-  const error = h.p([h.Role("alert")], [model.error ?? ""]);
+const pageHeading = (model: Model) => {
   const origin =
     model.collectionReturn &&
     workspaceRouteFor(
       new URL(model.collectionReturn, window.location.origin).pathname,
     );
-  const displayPage =
+  const page =
     origin && origin.page !== "components" ? origin.page : model.page;
   const title = model.itemRoute
     ? itemLabel(model.itemRoute.kind)
@@ -5458,7 +5382,34 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
         vault: "Vault",
         contacts: "Contacts",
         settings: "Settings",
-      }[displayPage];
+        components: "Components",
+      }[page];
+  return { page, title };
+};
+
+const appTitle = (model: Model) => {
+  if (model.calendar.offlineAccount && model.page === "calendar")
+    return `Calendar · ${appName}`;
+  if (!model.account) return appName;
+  const contact = scopedContact(model);
+  const selectedTitle = contact
+    ? People.displayName(contact.person)
+    : model.embeddedDetail
+      ? Soup.snapshot(model.soup, sharedSource(model))?.items.find(
+          ({ id }) => id === model.embeddedDetail?.id,
+        )?.title
+      : (model.workspaceItem?.detail?.item.title ??
+        model.searchMail?.entry?.subject);
+  return `${selectedTitle ?? model.activeView?.name ?? pageHeading(model).title} · ${appName}`;
+};
+
+const workspaceView = (
+  model: Model,
+  h: HtmlBuilder<Message>,
+): readonly Html[] => {
+  if (!model.account || model.page === "components") return [];
+  const { title } = pageHeading(model);
+  const error = h.p([h.Role("alert")], [model.error ?? ""]);
   const menu = model.creationMenuOpen;
   const editor = creationEditor(model);
   const compactSwitcher =
@@ -5571,435 +5522,377 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
     );
   };
   const initialReadable = mayUseInitialFallback(model);
-  const contact = scopedContact(model);
-  const selectedTitle = contact
-    ? People.displayName(contact.person)
-    : model.embeddedDetail
-      ? Soup.snapshot(model.soup, sharedSource(model))?.items.find(
-          ({ id }) => id === model.embeddedDetail?.id,
-        )?.title
-      : (model.workspaceItem?.detail?.item.title ??
-        model.searchMail?.entry?.subject);
-  return {
-    title: `${selectedTitle ?? model.activeView?.name ?? title} · ${appName}`,
-    body: h.div(
-      [h.Class("app-shell")],
+  return [
+    h.main(
+      [h.Class("page"), h.AriaLabel(title)],
       [
-        AppNavigation.navigationView(
-          displayPage,
-          Inbox.visibleUnreadCount(model.inbox),
-          isOwner(model),
-          canReadMail(model),
-          model.navigation,
-          {
-            dialogId: model.creationDialog.id,
-            onClick: Message.OpenedCreationMenu(),
-          },
-          toNavigationMessage,
-          h,
-          {
-            email: model.account.email,
-            name: model.people.self?.name ?? "",
-            photo: model.people.self?.photo ?? null,
-            invitationLabel: model.workspaceInvitationCount
-              ? `${model.workspaceInvitationCount} workspace invitation${model.workspaceInvitationCount === 1 ? "" : "s"}`
-              : undefined,
-            workspaces: Soup.selectableSources(model.soup).map(
-              ({ workspaceId, name, initial, writable }) => ({
-                id: workspaceId,
-                name: name ?? (initial ? "Personal" : workspaceId),
-                initial,
-                ...(writable === undefined ? {} : { writable }),
-              }),
-            ),
-            activeIds: activeSources(model).map(
-              ({ workspaceId }) => workspaceId,
-            ),
-            toggle: (id) => Message.ToggledWorkspace({ id }),
-            signOut: Message.ClickedSignOut(),
-            signOutDisabled: signOutDisabled(model),
-          },
-        ),
-        h.main(
-          [h.Class("page"), h.AriaLabel(title)],
-          [
-            model.scopedItem || model.itemRoute
-              ? model.itemRoute?.kind === "link"
-                ? LinksView.detailView(
-                    {
-                      id: model.itemRoute.id,
-                      ...routeItems(model.soup),
-                      related: relatedSlot(model, h),
-                      screenSwitcher,
-                    },
-                    h,
-                    toLinksMessage,
-                  )
-                : model.itemRoute
-                  ? tagLinkDetail(
-                      {
-                        ...model.itemRoute,
-                        index: Soup.snapshot(model.soup),
-                        failed: Soup.initialUnavailable(model.soup),
-                        related: relatedSlot(model, h),
-                        screenSwitcher,
-                        toLinksMessage,
-                      },
-                      h,
-                    )
-                  : standaloneDetail(model, h)
-              : model.savedRoute && !model.activeView
-                ? savedViewStatus(model, h)
-                : {
-                    search: browse,
-                    links:
-                      browseType === "links"
-                        ? browse
-                        : () => {
-                            const { index, readable } = routeItems(model.soup);
-                            return LinksView.listView(
-                              readable ? model.links : Links.initial,
-                              {
-                                index,
-                                disabled: model.pending,
-                                screenSwitcher,
-                              },
-                              h,
-                              toLinksMessage,
-                            );
-                          },
-                    mail: () =>
-                      InboxView.view(
-                        model.inbox,
-                        { screenSwitcher, mailboxes: model.sharedMailboxes },
-                        h,
-                        toInboxMessage,
-                      ),
-                    calendar: () =>
-                      CalendarView.view(
-                        model.calendar,
-                        { screenSwitcher },
-                        h,
-                        toCalendarMessage,
-                      ),
-                    chat: () =>
-                      h.div(
-                        [h.Id(ChatHost.slotId), h.Class("chat-shell-slot")],
-                        [
-                          h.div(
-                            [h.Hidden(true)],
-                            [
-                              h.div(
-                                [
-                                  h.Id(sidebarSwitcherId),
-                                  h.Class("chat-shell-slot"),
-                                ],
-                                [screenSwitcher("sidebar")],
-                              ),
-                              h.div(
-                                [
-                                  h.Id(compactSwitcherId),
-                                  h.Class("chat-shell-slot"),
-                                ],
-                                [screenSwitcher("compact")],
-                              ),
-                              h.div(
-                                [
-                                  h.Id(projectSectionId),
-                                  h.Class("chat-shell-slot"),
-                                ],
-                                [
-                                  isOwner(model)
-                                    ? sidebarGroup(
-                                        {
-                                          label: "Projects",
-                                          className: "chat-conversation-list",
-                                          action: createProjectButton(
-                                            model.tasks.projects,
-                                            toProjectMessage,
-                                            h,
-                                          ),
-                                          content: projectNavigation(
-                                            model.tasks.projects,
-                                            model.chatRoute?.id ?? null,
-                                            "chat",
-                                            toProjectMessage,
-                                            h,
-                                          ),
-                                        },
-                                        h,
-                                      )
-                                    : h.empty,
-                                ],
-                              ),
-                            ],
-                          ),
-                          isOwner(model)
-                            ? projectDialog(
-                                model.tasks.projects,
-                                toProjectMessage,
-                                h,
-                              )
-                            : h.empty,
-                        ],
-                      ),
-                    tasks:
-                      browseType === "tasks"
-                        ? browse
-                        : () => {
-                            const native = nativeTaskInputs(model, h);
-                            return h.submodel({
-                              slotId: "tasks",
-                              view: tasksView,
-                              model: initialReadable
-                                ? model.tasks
-                                : {
-                                    ...Tasks.initial,
-                                    list: model.tasks.list,
-                                    layout: model.tasks.layout,
-                                    sort: model.tasks.sort,
-                                  },
-                              viewInputs: {
-                                screenSwitcher,
-                                related: relatedSlot(model, h),
-                                dependencies: dependencySlot(model, h),
-                                itemSyncFailed: routeItems(model.soup).failed,
-                                relationFilter: () =>
-                                  relationFilter(
-                                    model,
-                                    h,
-                                    native.scope.workspaces,
-                                  ),
-                                ...taskViewInputs(model),
-                                ...native,
-                              },
-                              toParentMessage: toTasksMessage,
-                            });
-                          },
-                    files:
-                      browseType === "files"
-                        ? browse
-                        : () => {
-                            const scope = fileListSources(model);
-                            const savedRoute = model.savedRoute;
-                            return h.submodel({
-                              slotId: "files",
-                              view: FilesBrowse.view,
-                              model: initialReadable
-                                ? model.files
-                                : {
-                                    ...Files.initial,
-                                    category: model.files.category,
-                                    layout: model.files.layout,
-                                    collectionView: model.files.collectionView,
-                                    filterMenu: model.files.filterMenu,
-                                    categorySheet: model.files.categorySheet,
-                                    tagFilter: model.files.tagFilter,
-                                    tagSource: model.files.tagSource,
-                                    relatedTo: model.files.relatedTo,
-                                    relationSource: model.files.relationSource,
-                                    relationMembers:
-                                      model.files.relationMembers,
-                                  },
-                              viewInputs: {
-                                scope,
-                                selection: model.fileSelection
-                                  ? FileSelection.Workspace(model.fileSelection)
-                                  : initialReadable && model.files.selectedId
-                                    ? FileSelection.Personal({
-                                        id: model.files.selectedId,
-                                      })
-                                    : null,
-                                scopedDetail: (selection) =>
-                                  nativeFileDetail(model, selection, h),
-                                ...(model.privateFilter.selection
-                                  ? {
-                                      privateMembers: new Set(
-                                        model.privateFilter.members ?? [],
-                                      ),
-                                    }
-                                  : {}),
-                                screenSwitcher,
-                                related: relatedSlot(model, h),
-                                relationFilter: () =>
-                                  relationFilter(model, h, undefined, scope),
-                                savedViews: () =>
-                                  savedViewsControl(viewProps(), h),
-                                ...(savedRoute
-                                  ? {
-                                      savedViewHref: (id?: string) =>
-                                        selectedSavedViewHref(savedRoute, id),
-                                    }
-                                  : {}),
-                              },
-                              toParentMessage: toFilesMessage,
-                            });
-                          },
-                    vault: () =>
-                      isOwner(model)
-                        ? vaultSetup(accountId, model.vaultAutoLock, h)
-                        : h.empty,
-                    contacts: () =>
-                      PeopleDirectory.view(
-                        model.people.directory,
-                        {
-                          screenSwitcher,
-                          section: model.peopleRoute?.section ?? "person",
-                          isOwner: isOwner(model),
-                          related: relatedSlot(model, h),
-                        },
-                        h,
-                        toPeopleMessage,
-                      ),
-                    settings: () => settingsView(model, screenSwitcher, h),
-                  }[model.page](),
-            error,
-          ],
-        ),
-        PeopleDirectory.editorDialog(
-          model.people,
-          isOwner(model),
-          h,
-          toPeopleMessage,
-        ),
-        InboxView.composer(model.inbox.compose, h, toInboxMessage),
-        Dialog.view(
-          {
-            model: model.creationDialog,
-            title: menu || !editor ? "Create" : creationEditors[editor].title,
-            size:
-              editor === "task" || editor === "document"
-                ? "extra-wide"
-                : undefined,
-            padded: !menu && editor !== "task" && editor !== "document",
-            showHeader: !menu && editor !== "task" && editor !== "document",
-            showCloseButton: false,
-            pending: editor === "event" && Calendar.busy(model.calendar),
-            content: (initialFocus) => {
-              if (menu)
-                return creationMenu(
+        model.scopedItem || model.itemRoute
+          ? model.itemRoute?.kind === "link"
+            ? LinksView.detailView(
+                {
+                  id: model.itemRoute.id,
+                  ...routeItems(model.soup),
+                  related: relatedSlot(model, h),
+                  screenSwitcher,
+                },
+                h,
+                toLinksMessage,
+              )
+            : model.itemRoute
+              ? tagLinkDetail(
                   {
-                    id: "creation-command",
-                    items: creationItems.filter(
-                      ({ value }) =>
-                        canCreate(model, value) &&
-                        (value !== "upload" ||
-                          (!model.pending && model.files.request === null)),
-                    ),
-                    searchLabel: "Search create options",
-                    onPick: (value) => Message.PickedCreationOption({ value }),
+                    ...model.itemRoute,
+                    index: Soup.snapshot(model.soup),
+                    failed: Soup.initialUnavailable(model.soup),
+                    related: relatedSlot(model, h),
+                    screenSwitcher,
+                    toLinksMessage,
                   },
                   h,
-                );
-              const draft = model.creationDraft;
-              const destination = CreationDraft.binding(draft);
-              const blocked =
-                !destination ||
-                !writableCreationWorkspace(model, destination.workspaceId);
-              const busy = Boolean(
-                model.tasks.request ||
-                model.files.request ||
-                model.links.request ||
-                Tasks.writingCreation(model.tasks),
-              );
-              const destinationView = () =>
-                draft
-                  ? creationDraftView(
-                      draft,
-                      h,
-                      {
-                        workspace: (id) =>
-                          Message.PickedCreationWorkspace({ id }),
-                        tag: (id) => Message.PickedCreationTag({ id }),
-                        reload: Message.ReviewedCreationDestination(),
+                )
+              : standaloneDetail(model, h)
+          : model.savedRoute && !model.activeView
+            ? savedViewStatus(model, h)
+            : {
+                search: browse,
+                links:
+                  browseType === "links"
+                    ? browse
+                    : () => {
+                        const { index, readable } = routeItems(model.soup);
+                        return LinksView.listView(
+                          readable ? model.links : Links.initial,
+                          {
+                            index,
+                            disabled: model.pending,
+                            screenSwitcher,
+                          },
+                          h,
+                          toLinksMessage,
+                        );
                       },
-                      busy,
-                    )
-                  : h.empty;
-              const withDestination = (content: ReturnType<typeof h.div>) =>
-                draft
-                  ? h.div(
-                      [h.Class("soup-creation-dialog")],
-                      [destinationView(), content],
-                    )
-                  : content;
-              switch (editor) {
-                case "event":
-                  return CalendarView.eventEditor(
+                mail: () =>
+                  InboxView.view(
+                    model.inbox,
+                    { screenSwitcher, mailboxes: model.sharedMailboxes },
+                    h,
+                    toInboxMessage,
+                  ),
+                calendar: () =>
+                  CalendarView.view(
                     model.calendar,
+                    { screenSwitcher },
                     h,
                     toCalendarMessage,
-                  );
-                case "task":
-                  return TaskEditor.createView(
-                    model.tasks,
+                  ),
+                chat: () =>
+                  h.div(
+                    [h.Id(ChatHost.slotId), h.Class("chat-shell-slot")],
+                    [
+                      h.div(
+                        [h.Hidden(true)],
+                        [
+                          h.div(
+                            [
+                              layerContentAttribute(h),
+                              h.Id(sidebarSwitcherId),
+                              h.Class("chat-shell-slot"),
+                            ],
+                            [screenSwitcher("sidebar")],
+                          ),
+                          h.div(
+                            [
+                              layerContentAttribute(h),
+                              h.Id(compactSwitcherId),
+                              h.Class("chat-shell-slot"),
+                            ],
+                            [screenSwitcher("compact")],
+                          ),
+                          h.div(
+                            [
+                              layerContentAttribute(h),
+                              h.Id(projectSectionId),
+                              h.Class("chat-shell-slot"),
+                            ],
+                            [
+                              isOwner(model)
+                                ? sidebarGroup(
+                                    {
+                                      label: "Projects",
+                                      className: "chat-conversation-list",
+                                      action: createProjectButton(
+                                        model.tasks.projects,
+                                        toProjectMessage,
+                                        h,
+                                      ),
+                                      content: projectNavigation(
+                                        model.tasks.projects,
+                                        model.chatRoute?.id ?? null,
+                                        "chat",
+                                        toProjectMessage,
+                                        h,
+                                      ),
+                                    },
+                                    h,
+                                  )
+                                : h.empty,
+                            ],
+                          ),
+                        ],
+                      ),
+                      isOwner(model)
+                        ? projectDialog(
+                            model.tasks.projects,
+                            toProjectMessage,
+                            h,
+                          )
+                        : h.empty,
+                    ],
+                  ),
+                tasks:
+                  browseType === "tasks"
+                    ? browse
+                    : () => {
+                        const native = nativeTaskInputs(model, h);
+                        return h.submodel({
+                          slotId: "tasks",
+                          view: tasksView,
+                          model: initialReadable
+                            ? model.tasks
+                            : {
+                                ...Tasks.initial,
+                                list: model.tasks.list,
+                                layout: model.tasks.layout,
+                                sort: model.tasks.sort,
+                              },
+                          viewInputs: {
+                            screenSwitcher,
+                            related: relatedSlot(model, h),
+                            dependencies: dependencySlot(model, h),
+                            itemSyncFailed: routeItems(model.soup).failed,
+                            relationFilter: () =>
+                              relationFilter(model, h, native.scope.workspaces),
+                            ...taskViewInputs(model),
+                            ...native,
+                          },
+                          toParentMessage: toTasksMessage,
+                        });
+                      },
+                files:
+                  browseType === "files"
+                    ? browse
+                    : () => {
+                        const scope = fileListSources(model);
+                        const savedRoute = model.savedRoute;
+                        return h.submodel({
+                          slotId: "files",
+                          view: FilesBrowse.view,
+                          model: initialReadable
+                            ? model.files
+                            : {
+                                ...Files.initial,
+                                category: model.files.category,
+                                layout: model.files.layout,
+                                collectionView: model.files.collectionView,
+                                filterMenu: model.files.filterMenu,
+                                categorySheet: model.files.categorySheet,
+                                tagFilter: model.files.tagFilter,
+                                tagSource: model.files.tagSource,
+                                relatedTo: model.files.relatedTo,
+                                relationSource: model.files.relationSource,
+                                relationMembers: model.files.relationMembers,
+                              },
+                          viewInputs: {
+                            scope,
+                            selection: model.fileSelection
+                              ? FileSelection.Workspace(model.fileSelection)
+                              : initialReadable && model.files.selectedId
+                                ? FileSelection.Personal({
+                                    id: model.files.selectedId,
+                                  })
+                                : null,
+                            scopedDetail: (selection) =>
+                              nativeFileDetail(model, selection, h),
+                            ...(model.privateFilter.selection
+                              ? {
+                                  privateMembers: new Set(
+                                    model.privateFilter.members ?? [],
+                                  ),
+                                }
+                              : {}),
+                            screenSwitcher,
+                            related: relatedSlot(model, h),
+                            relationFilter: () =>
+                              relationFilter(model, h, undefined, scope),
+                            savedViews: () => savedViewsControl(viewProps(), h),
+                            ...(savedRoute
+                              ? {
+                                  savedViewHref: (id?: string) =>
+                                    selectedSavedViewHref(savedRoute, id),
+                                }
+                              : {}),
+                          },
+                          toParentMessage: toFilesMessage,
+                        });
+                      },
+                vault: () =>
+                  isOwner(model)
+                    ? vaultSetup(accountId, model.vaultAutoLock, h)
+                    : h.empty,
+                contacts: () =>
+                  PeopleDirectory.view(
+                    model.people.directory,
                     {
-                      blocked,
-                      scopedDraft: draft,
-                      destinationBusy: busy,
-                      sharedDestination: destination?.initial === false,
-                      ...taskViewInputs(model),
+                      screenSwitcher,
+                      section: model.peopleRoute?.section ?? "person",
+                      isOwner: isOwner(model),
+                      related: relatedSlot(model, h),
                     },
                     h,
-                    {
-                      task: toTasksMessage,
-                      workspace: (id) =>
-                        Message.PickedCreationWorkspace({ id }),
-                      reviewDestination: () =>
-                        Message.ReviewedCreationDestination(),
-                    },
-                  );
-                case "document":
-                  return withDestination(
-                    h.submodel({
-                      slotId: "document-creation",
-                      view: documentCreateView,
-                      model: model.files,
-                      viewInputs: { blocked },
-                      toParentMessage: toFilesMessage,
-                    }),
-                  );
-                case "link":
-                  return withDestination(
-                    LinksView.createView(
-                      model.links,
-                      { disabled: model.pending, blocked },
-                      h,
-                      toLinksMessage,
-                    ),
-                  );
-                case "upload":
-                  return withDestination(
-                    fileUploadView(
-                      draft?.id ?? "upload",
-                      {
-                        blocked,
-                        busy,
-                        uploading:
-                          model.files.request?.operation._tag === "Upload",
-                        selected: Boolean(draft?.uploadId),
-                        error: model.files.error,
-                      },
-                      {
-                        selected: (selected) =>
-                          Message.SelectedCreationFile({ selected }),
-                        submitted: Message.SubmittedCreationUpload,
-                        canceled: Message.ClosedCreationUpload,
-                      },
-                      h,
-                    ),
-                  );
-                case null:
-                  return h.empty;
-              }
-            },
-            toParentMessage: toCreationDialogMessage,
-          },
-          h,
-        ),
+                    toPeopleMessage,
+                  ),
+                settings: () => settingsView(model, screenSwitcher, h),
+              }[model.page](),
+        error,
       ],
     ),
-  };
+    PeopleDirectory.editorDialog(
+      model.people,
+      isOwner(model),
+      h,
+      toPeopleMessage,
+    ),
+    InboxView.composer(model.inbox.compose, h, toInboxMessage),
+    Dialog.view(
+      {
+        model: model.creationDialog,
+        title: menu || !editor ? "Create" : creationEditors[editor].title,
+        size:
+          editor === "task" || editor === "document" ? "extra-wide" : undefined,
+        padded: !menu && editor !== "task" && editor !== "document",
+        showHeader: !menu && editor !== "task" && editor !== "document",
+        showCloseButton: false,
+        pending: editor === "event" && Calendar.busy(model.calendar),
+        content: (initialFocus) => {
+          if (menu)
+            return creationMenu(
+              {
+                id: "creation-command",
+                items: creationItems.filter(
+                  ({ value }) =>
+                    canCreate(model, value) &&
+                    (value !== "upload" ||
+                      (!model.pending && model.files.request === null)),
+                ),
+                searchLabel: "Search create options",
+                onPick: (value) => Message.PickedCreationOption({ value }),
+              },
+              h,
+            );
+          const draft = model.creationDraft;
+          const destination = CreationDraft.binding(draft);
+          const blocked =
+            !destination ||
+            !writableCreationWorkspace(model, destination.workspaceId);
+          const busy = Boolean(
+            model.tasks.request ||
+            model.files.request ||
+            model.links.request ||
+            Tasks.writingCreation(model.tasks),
+          );
+          const destinationView = () =>
+            draft
+              ? creationDraftView(
+                  draft,
+                  h,
+                  {
+                    workspace: (id) => Message.PickedCreationWorkspace({ id }),
+                    tag: (id) => Message.PickedCreationTag({ id }),
+                    reload: Message.ReviewedCreationDestination(),
+                  },
+                  busy,
+                )
+              : h.empty;
+          const withDestination = (content: ReturnType<typeof h.div>) =>
+            draft
+              ? h.div(
+                  [h.Class("soup-creation-dialog")],
+                  [destinationView(), content],
+                )
+              : content;
+          switch (editor) {
+            case "event":
+              return CalendarView.eventEditor(
+                model.calendar,
+                h,
+                toCalendarMessage,
+              );
+            case "task":
+              return TaskEditor.createView(
+                model.tasks,
+                {
+                  blocked,
+                  scopedDraft: draft,
+                  destinationBusy: busy,
+                  sharedDestination: destination?.initial === false,
+                  ...taskViewInputs(model),
+                },
+                h,
+                {
+                  task: toTasksMessage,
+                  workspace: (id) => Message.PickedCreationWorkspace({ id }),
+                  reviewDestination: () =>
+                    Message.ReviewedCreationDestination(),
+                },
+              );
+            case "document":
+              return withDestination(
+                h.submodel({
+                  slotId: "document-creation",
+                  view: documentCreateView,
+                  model: model.files,
+                  viewInputs: { blocked },
+                  toParentMessage: toFilesMessage,
+                }),
+              );
+            case "link":
+              return withDestination(
+                LinksView.createView(
+                  model.links,
+                  { disabled: model.pending, blocked },
+                  h,
+                  toLinksMessage,
+                ),
+              );
+            case "upload":
+              return withDestination(
+                fileUploadView(
+                  draft?.id ?? "upload",
+                  {
+                    blocked,
+                    busy,
+                    uploading: model.files.request?.operation._tag === "Upload",
+                    selected: Boolean(draft?.uploadId),
+                    error: model.files.error,
+                  },
+                  {
+                    selected: (selected) =>
+                      Message.SelectedCreationFile({ selected }),
+                    submitted: Message.SubmittedCreationUpload,
+                    canceled: Message.ClosedCreationUpload,
+                  },
+                  h,
+                ),
+              );
+            case null:
+              return h.empty;
+          }
+        },
+        toParentMessage: toCreationDialogMessage,
+      },
+      h,
+    ),
+  ];
 };
 
 const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
@@ -6476,125 +6369,239 @@ const nativeFileDetail = (
   ).detail;
 };
 
-const view = (model: Model, h: HtmlBuilder<Message>): Document => {
-  const page = pageView(model, h);
+const workspaceHosts = (model: Model, h: HtmlBuilder<Message>) => {
+  if (!model.account) return h.empty;
   const clientsHost = ConnectedClients.host.withMessage(h);
   const generation = model.notifications.generation;
   const tagCatalog = catalogFrom(Soup.snapshot(model.soup));
-  return {
-    ...page,
-    body: h.div(
-      [],
-      [
-        page.body,
-        notificationView(model.notifications, toNotificationMessage, h),
-        ...(model.account
-          ? [
-              clientsHost([
-                h.Key(String(generation)),
-                h.Hidden(true),
-                clientsHost.Config({
-                  visible:
-                    model.page === "settings" &&
-                    model.settingsSection === "clients",
-                  allowBitwarden: isOwner(model),
-                  disabled: model.pending,
-                }),
-                clientsHost.OnOutcome((outcome) =>
-                  Message.ConnectedClientsOutcome({ generation, outcome }),
+  return h.div(
+    [],
+    [
+      clientsHost([
+        h.Key(String(generation)),
+        h.Hidden(true),
+        clientsHost.Config({
+          visible:
+            model.page === "settings" && model.settingsSection === "clients",
+          allowBitwarden: isOwner(model),
+          disabled: model.pending,
+        }),
+        clientsHost.OnOutcome((outcome) =>
+          Message.ConnectedClientsOutcome({ generation, outcome }),
+        ),
+      ]),
+      TagSettingsHost.host(
+        {
+          accountId: model.account.id,
+          visible:
+            model.page === "settings" && model.settingsSection === "tags",
+          readable: mayUseInitialFallback(model),
+          catalog: tagCatalog,
+          needsFallback:
+            Soup.initialUnavailable(model.soup) || tagCatalog?.tags === null,
+        },
+        generation,
+        Message.SessionDenied,
+        h,
+      ),
+      ChatHost.host(
+        {
+          accountId: model.account.id,
+          route: model.chatRoute,
+          refreshRevision: model.chatRefreshRevision,
+          historyRevision: model.chatHistoryRevision,
+          projectName: isOwner(model)
+            ? (Projects.find(model.tasks.projects, model.chatRoute?.id ?? null)
+                ?.name ?? null)
+            : null,
+          projectsVisible: isOwner(model),
+        },
+        generation,
+        (outcome) => Message.ChatOutcome({ generation, outcome }),
+        h,
+      ),
+      WorkspaceOverviewHost.host(
+        {
+          accountId: model.account.id,
+          visible:
+            model.page === "settings" &&
+            model.workspaceSettingsRoute?.kind === "overview",
+          revision: model.workspaceOverviewRevision,
+        },
+        generation,
+        (count) =>
+          Message.WorkspaceInvitationCountChanged({
+            generation,
+            count,
+          }),
+        Message.SessionDenied,
+        h,
+      ),
+      WorkspaceSettingsHost.host(
+        {
+          accountId: model.account.id,
+          workspaceId:
+            model.page === "settings" &&
+            model.workspaceSettingsRoute?.kind === "detail"
+              ? model.workspaceSettingsRoute.id
+              : null,
+          revision: model.workspaceDetailRevision,
+          canInviteAccounts: canAccessSettings("invitations", isOwner(model)),
+          initialNames: model.workspaceNames,
+        },
+        generation,
+        (event) => Message.WorkspaceDetailEvent({ generation, event }),
+        h,
+      ),
+    ],
+  );
+};
+
+const sessionView = (model: Model, h: EffectHtml.H<Message>) => {
+  if (model.sessionCheck === "checking")
+    return h.main
+      .class("session-check-loading")
+      .children(spinner("Checking your session…", h));
+  if (model.sessionCheck === "failed")
+    return h.main
+      .class("standalone")
+      .children(
+        h.h1(appName),
+        h.p
+          .attr("role", "alert")
+          .children(
+            model.page === "calendar"
+              ? "Reconnect to verify your session and open Calendar."
+              : "Could not check your session.",
+          ),
+        h.button
+          .attr("type", "button")
+          .on("click", Message.RetriedSessionCheck())
+          .children("Retry"),
+      );
+  return h.main
+    .class("standalone")
+    .children(
+      h.h1(appName),
+      model.signInNotice &&
+        h.p.attr("role", "status").children(model.signInNotice),
+      signInForm(h, model, Message.SubmittedSignIn()),
+    );
+};
+
+const view = (
+  model: Model,
+  h: EffectHtml.H<Message>,
+  send: (message: Message) => void,
+) => {
+  const { generation } = model.notifications;
+  const { account } = model;
+  const route = <A>(render: (model: Model, h: HtmlBuilder<Message>) => A) =>
+    withHtmlView(send, (builder) => render(model, builder));
+  const body = () => {
+    if (model.calendar.offlineAccount && model.page === "calendar")
+      return h.div.class("app-shell offline-calendar-shell").children(
+        h.main
+          .class("page")
+          .attr("aria-label", "Calendar")
+          .children(
+            routeHtml(
+              route((model, h) =>
+                CalendarView.view(
+                  model.calendar,
+                  { screenSwitcher: () => h.empty },
+                  h,
+                  toCalendarMessage,
                 ),
-              ]),
-              TagSettingsHost.host(
-                {
-                  accountId: model.account.id,
-                  visible:
-                    model.page === "settings" &&
-                    model.settingsSection === "tags",
-                  readable: mayUseInitialFallback(model),
-                  catalog: tagCatalog,
-                  needsFallback:
-                    Soup.initialUnavailable(model.soup) ||
-                    tagCatalog?.tags === null,
-                },
-                generation,
-                Message.SessionDenied,
-                h,
               ),
-              ChatHost.host(
-                {
-                  accountId: model.account.id,
-                  route: model.chatRoute,
-                  refreshRevision: model.chatRefreshRevision,
-                  historyRevision: model.chatHistoryRevision,
-                  projectName: isOwner(model)
-                    ? (Projects.find(
-                        model.tasks.projects,
-                        model.chatRoute?.id ?? null,
-                      )?.name ?? null)
-                    : null,
-                  projectsVisible: isOwner(model),
-                },
-                generation,
-                (outcome) => Message.ChatOutcome({ generation, outcome }),
-                h,
-              ),
-              WorkspaceOverviewHost.host(
-                {
-                  accountId: model.account.id,
-                  visible:
-                    model.page === "settings" &&
-                    model.workspaceSettingsRoute?.kind === "overview",
-                  revision: model.workspaceOverviewRevision,
-                },
-                generation,
-                (count) =>
-                  Message.WorkspaceInvitationCountChanged({
-                    generation,
-                    count,
-                  }),
-                Message.SessionDenied,
-                h,
-              ),
-              WorkspaceSettingsHost.host(
-                {
-                  accountId: model.account.id,
-                  workspaceId:
-                    model.page === "settings" &&
-                    model.workspaceSettingsRoute?.kind === "detail"
-                      ? model.workspaceSettingsRoute.id
-                      : null,
-                  revision: model.workspaceDetailRevision,
-                  canInviteAccounts: canAccessSettings(
-                    "invitations",
-                    isOwner(model),
-                  ),
-                  initialNames: model.workspaceNames,
-                },
-                generation,
-                (event) => Message.WorkspaceDetailEvent({ generation, event }),
-                h,
-              ),
-              alertDialog(
-                {
-                  id: reloadDialogId,
-                  open: model.reloadDialogOpen,
-                  title: "Reload app?",
-                  description: "Reloading will discard unsaved changes.",
-                  confirmLabel: "Reload and discard changes",
-                  pendingLabel: "Reloading…",
-                  pending: false,
-                  disabled: false,
-                  error: null,
-                  onDismiss: Message.DismissedReloadDialog,
-                  onConfirm: Message.ConfirmedReload,
-                },
-                h,
-              ),
-            ]
-          : []),
-      ],
-    ),
+            ),
+          ),
+      );
+    if (!account) return sessionView(model, h);
+    if (model.page === "components") return ComponentGallery(h, { props: {} });
+    return h.div.class("app-shell").children(
+      AppNavigation.navigationView(
+        pageHeading(model).page,
+        Inbox.visibleUnreadCount(model.inbox),
+        isOwner(model),
+        canReadMail(model),
+        model.navigation,
+        {
+          dialogId: model.creationDialog.id,
+          onClick: Message.OpenedCreationMenu(),
+        },
+        toNavigationMessage,
+        h,
+        {
+          email: account.email,
+          name: model.people.self?.name ?? "",
+          photo: model.people.self?.photo ?? null,
+          invitationLabel: model.workspaceInvitationCount
+            ? `${model.workspaceInvitationCount} workspace invitation${model.workspaceInvitationCount === 1 ? "" : "s"}`
+            : undefined,
+          workspaces: Soup.selectableSources(model.soup).map(
+            ({ workspaceId, name, initial, writable }) => ({
+              id: workspaceId,
+              name: name ?? (initial ? "Personal" : workspaceId),
+              initial,
+              ...(writable === undefined ? {} : { writable }),
+            }),
+          ),
+          activeIds: activeSources(model).map(({ workspaceId }) => workspaceId),
+          toggle: (id) => Message.ToggledWorkspace({ id }),
+          signOut: Message.ClickedSignOut(),
+          signOutDisabled: signOutDisabled(model),
+        },
+      ),
+      ...route(workspaceView).map(routeHtml),
+    );
   };
+  return h.div.children(
+    body(),
+    h.div.class("notification-anchor").children(
+      ToastStack(h, {
+        props: {
+          config: {
+            id: `notifications-${generation}`,
+            entries: Notifications.toastEntries(model.notifications),
+            limit: defaultToastLimit,
+          },
+        },
+        onEmit: {
+          Dismissed: ({ id }) =>
+            toNotificationMessage(
+              Notifications.Message.Dismissed({ generation, id }),
+            ),
+          Activated: ({ id }) =>
+            toNotificationMessage(
+              Notifications.Message.Activated({ generation, id }),
+            ),
+        },
+      }),
+    ),
+    routeHtml(route(workspaceHosts)),
+    model.account &&
+      AlertDialog(h, {
+        props: {
+          config: {
+            id: reloadDialogId,
+            open: model.reloadDialogOpen,
+            title: "Reload app?",
+            description: "Reloading will discard unsaved changes.",
+            confirmLabel: "Reload and discard changes",
+            pendingLabel: "Reloading…",
+            pending: false,
+            disabled: false,
+            error: null,
+          },
+        },
+        onEmit: {
+          Dismissed: () => Message.DismissedReloadDialog(),
+          Confirmed: () => Message.ConfirmedReload(),
+          Closed: () => undefined,
+        },
+      }),
+  );
 };
 
 const themeFor = (model: Model) =>
@@ -6963,7 +6970,7 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectMembers,
   ]);
   const theme = themeFor(result.model);
-  // Project the preference before Foldkit renders the next workspace frame.
+  // Apply the preference before rendering the next workspace frame.
   if (theme !== themeFor(model)) AccountSettings.applyDocumentTheme(theme);
   const dirty = hasUnsavedEditor(result.model);
   const wasDirty = hasUnsavedEditor(model);
@@ -6976,6 +6983,112 @@ const updateWithTheme = (model: Model, message: Message) => {
     else window.removeEventListener("beforeunload", warnBeforeReload);
   }
   return result;
+};
+
+// Keep replica and polling streams keyed by their existing domain equivalence.
+const routeSubscriptions = Object.entries<
+  Subscription.Subscription<Model, Message, any>
+>(subscriptions).map(([name, entry]) => {
+  const equivalent =
+    entry.keepAliveEquivalence ??
+    Schema.toEquivalence(entry.dependenciesSchema);
+  let current:
+    | {
+        dependencies: ReturnType<typeof entry.modelToDependencies>;
+        revision: number;
+      }
+    | undefined;
+  return (model: Model) => {
+    const dependencies = entry.modelToDependencies(model);
+    const revision = current
+      ? current.revision +
+        (equivalent(current.dependencies, dependencies) ? 0 : 1)
+      : 0;
+    current = { dependencies, revision };
+    return UI.Subscription.make(name, revision, () =>
+      entry.keepAliveEquivalence
+        ? entry.dependenciesToStream(
+            dependencies,
+            () => current?.dependencies ?? dependencies,
+          )
+        : entry.dependenciesToStream(dependencies),
+    );
+  };
+});
+
+const browserNavigation = UI.Subscription.direct<null, Message>(
+  "BrowserNavigation",
+  undefined,
+  null,
+  (_, { emit }) => {
+    const changed = () =>
+      emit(Message.ChangedUrl({ href: window.location.href }));
+    const pop = (event: PopStateEvent) => {
+      if (!guardEditorHistory(event)) changed();
+    };
+    const click = (event: MouseEvent) => {
+      const href = requestedHref(event);
+      if (href)
+        emit(Message.RequestedUrl({ href }), () => event.preventDefault());
+    };
+    window.addEventListener(locationChanged, changed);
+    window.addEventListener("popstate", pop);
+    // Page history can restore this document and its JavaScript heap.
+    window.addEventListener("pagehide", forgetVaultKey);
+    document.addEventListener("click", click);
+    return () => {
+      window.removeEventListener(locationChanged, changed);
+      window.removeEventListener("popstate", pop);
+      window.removeEventListener("pagehide", forgetVaultKey);
+      window.removeEventListener("beforeunload", warnBeforeReload);
+      document.removeEventListener("click", click);
+    };
+  },
+);
+
+const routeCommands = (result: Update.Return<Model, Message>) =>
+  (result.commands ?? []).map(({ name, effect }) =>
+    UI.Command.make(name, {}, () => effect).make(),
+  );
+
+const runApp = (container: HTMLElement) => {
+  let send: (message: Message) => void = () => {};
+  const App = EffectHtml.component({
+    name: "Orumai",
+    model: Model,
+    message: Message,
+  }).make({
+    init: ($) => {
+      const result = init(initialUrl);
+      return $.set(result.model).run(...routeCommands(result));
+    },
+    update: ($, message) => {
+      const result = updateWithTheme($.model, message);
+      return $.set(result.model).run(...routeCommands(result));
+    },
+    subscriptions: ({ model }) => [
+      browserNavigation,
+      UI.Subscription.make(
+        "NavigationLayout",
+        AppNavigation.watchNavigationLayout().pipe(
+          Stream.map(toNavigationMessage),
+        ),
+      ),
+      ...routeSubscriptions.map((subscription) => subscription(model)),
+    ],
+    head: ({ model }) => [UI.Head.title(appTitle(model))],
+    view: (h, model) => view(model, h, (message) => send(message)),
+  });
+  BrowserHost.mountEffect(App, {}, container).pipe(
+    Effect.tap((root) =>
+      Effect.sync(() => {
+        send = root.send;
+      }),
+    ),
+    Layer.effectDiscard,
+    Layer.launch,
+    Effect.runFork,
+  );
 };
 
 const showPageNotFound = () => {
@@ -6998,7 +7111,6 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   AccountProfile.register();
   AccountSecurity.register();
   registerAlertDialog();
-  registerBrowserSignIn();
   registerModalDialog();
   registerNavigationDrawer();
   registerCalendarPicker();
@@ -7008,7 +7120,6 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerColorPicker();
   registerCombobox();
   registerCommandMenu();
-  registerComponentGallery();
   ConnectedClients.register();
   FilesBrowse.register();
   registerFileView();
@@ -7032,31 +7143,14 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   DropdownMenu.register();
   registerPopover();
   registerSidebarDisclosure();
-  registerToastStack();
   Tooltip.register();
-  // Page history can restore this document and its JavaScript heap.
-  window.addEventListener("pagehide", forgetVaultKey);
-  // Register before Foldkit dispatches ChangedUrl and unmounts the editor.
-  window.addEventListener("popstate", guardEditorHistory);
   if (window.isSecureContext && "serviceWorker" in navigator)
     void registerServiceWorker().catch(() => {
       /* Settings exposes registration failures. */
     });
 
-  Runtime.run(
-    Runtime.makeApplication({
-      Model,
-      init,
-      update: updateWithTheme,
-      view,
-      subscriptions,
-      routing: {
-        onUrlRequest: (request) => Message.RequestedUrl({ request }),
-        onUrlChange: (url) => Message.ChangedUrl({ url }),
-      },
-      container: document.getElementById("root"),
-    }),
-  );
+  const container = document.getElementById("root");
+  if (container) runApp(container);
 } else {
   showPageNotFound();
 }

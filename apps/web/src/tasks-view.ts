@@ -6,6 +6,7 @@ import {
   type TaskRow,
 } from "./task-list-workspaces.ts";
 import {
+  layerContentAttribute,
   alert,
   button,
   buttonClassName,
@@ -311,7 +312,11 @@ const taskDetail = (
                 [h.Attribute("hidden", "")],
                 [
                   h.div(
-                    [h.Id(dependencySlot), h.Class("task-dependency-content")],
+                    [
+                      layerContentAttribute(h),
+                      h.Id(dependencySlot),
+                      h.Class("task-dependency-content"),
+                    ],
                     [viewInputs.dependencies(task.id)],
                   ),
                 ],

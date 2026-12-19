@@ -1,6 +1,5 @@
 import { vaultPath } from "@orumai/core";
 import {
-  DropdownMenu,
   buttonClassName,
   calendarIconPaths,
   ellipsisIconPaths,
@@ -15,11 +14,12 @@ import {
   taskIconPaths,
   Tooltip,
 } from "@orumai/ui";
+import { DropdownMenu, TooltipGroup } from "@orumai/ui/effect";
 import { Schema, Stream } from "effect";
-import { Mount, Update } from "foldkit";
+import type { Html } from "effect/ui/html";
+import type { Update } from "foldkit";
 import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
-import { mapMessage } from "foldkit/mount";
 import { calendarPath } from "./calendar-contract.ts";
 import { chatPath } from "./chat-contract.ts";
 import { filesPath } from "./files-contract.ts";
@@ -219,25 +219,20 @@ export const update = (
     }),
   });
 
-export const WatchNavigationLayout = Mount.defineStream(
-  "WatchNavigationLayout",
-  {
-    messages: [Message.ChangedLayout],
-    execute: () => {
-      const mobile = matchMedia(mobileNavMedia);
-      const drawer = matchMedia(workspaceDrawerMedia);
-      const layout = () =>
-        Message.ChangedLayout({
-          mobile: mobile.matches,
-          drawer: drawer.matches,
-        });
-      return Stream.merge(
-        Stream.fromEventListener<MediaQueryListEvent>(mobile, "change"),
-        Stream.fromEventListener<MediaQueryListEvent>(drawer, "change"),
-      ).pipe(Stream.map(layout), Stream.prepend([layout()]));
-    },
-  },
-);
+export const watchNavigationLayout = () =>
+  Stream.suspend(() => {
+    const mobile = matchMedia(mobileNavMedia);
+    const drawer = matchMedia(workspaceDrawerMedia);
+    const layout = () =>
+      Message.ChangedLayout({
+        mobile: mobile.matches,
+        drawer: drawer.matches,
+      });
+    return Stream.merge(
+      Stream.fromEventListener<MediaQueryListEvent>(mobile, "change"),
+      Stream.fromEventListener<MediaQueryListEvent>(drawer, "change"),
+    ).pipe(Stream.map(layout), Stream.prepend([layout()]));
+  });
 
 export const screenSwitcherView = <ParentMessage>(
   page: Page,
@@ -291,7 +286,7 @@ const accountMenu = <ParentMessage>(
   canReadMail: boolean,
   account: AccountMenuInputs<ParentMessage>,
   toParentMessage: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
+  h: Html.H<ParentMessage>,
 ) => {
   const { mobile } = model;
   const { email, name, photo } = account;
@@ -306,19 +301,20 @@ const accountMenu = <ParentMessage>(
   const label = mobile
     ? "More destinations, account and workspaces"
     : "Account and workspaces";
-  return h.div(
-    [
-      h.Class(mobile ? "app-nav-more" : "app-nav-settings"),
-      h.DataAttribute("current", String(current !== undefined)),
-    ],
-    [
-      DropdownMenu.actionMenu(
-        {
-          id: "nav-more",
+  return h.div
+    .class(mobile ? "app-nav-more" : "app-nav-settings")
+    .attr("data-current", String(current !== undefined))
+    .children(
+      DropdownMenu(h, {
+        key: "nav-more",
+        props: {
+          menuId: "nav-more",
           label,
           open: model.overflowOpen,
           triggerSize: "icon",
-          options: { side: "top", align: mobile ? "end" : "start" },
+          contextLabel: null,
+          rowLinkId: null,
+          hideRowTrigger: false,
           triggers: [
             {
               label: current
@@ -335,70 +331,75 @@ const accountMenu = <ParentMessage>(
                   }),
             },
           ],
-          header: name ? { title: name, description: email } : { title: email },
-          groups: [{ id: "workspaces", label: "Workspaces" }],
-          items: [
-            ...extra.map(({ page: destination, href, label, paths }) => ({
-              action: href,
-              label,
-              href,
-              iconPaths: paths,
-              current: page === destination,
-              closeOnClick: true,
-            })),
-            ...account.workspaces.map((workspace, index) => {
-              const checked = account.activeIds.includes(workspace.id);
-              return {
-                action: workspace.id,
-                group: "workspaces",
-                label: workspaceSourceLabel(workspace, account.workspaces),
-                ...(workspace.writable === false
-                  ? { detail: "Read-only" }
-                  : {}),
-                selection: "checkbox" as const,
-                checked,
-                disabled: checked && account.activeIds.length === 1,
-                closeOnClick: false,
-                separatorBefore: index === 0,
-              };
-            }),
-            {
-              action: settingsSectionPath("workspaces"),
-              label: account.invitationLabel ?? "Manage workspaces",
-              href: settingsSectionPath("workspaces"),
-              iconPaths: peopleIconPaths,
-              separatorBefore: true,
-              closeOnClick: true,
-            },
-            {
-              action: settingsPath,
-              label: "Account settings",
-              href: settingsPath,
-              iconPaths: settingsDestination.paths,
-              closeOnClick: true,
-            },
-            {
-              action: "sign-out",
-              label: "Sign out",
-              iconPaths: ["M9 4H4v16h5", "M9 12h12m-5-5 5 5-5 5"],
-              disabled: account.signOutDisabled ?? false,
-            },
-          ],
-          onOpenChange: (event) =>
-            toParentMessage(
-              Message.ChangedOverflowOpen({ open: event._tag === "Opened" }),
-            ),
-          onPick: (action, checked) =>
+          content: {
+            options: { side: "top", align: mobile ? "end" : "start" },
+            header: name
+              ? { title: name, description: email }
+              : { title: email },
+            groups: [{ id: "workspaces", label: "Workspaces" }],
+            items: [
+              ...extra.map(({ page: destination, href, label, paths }) => ({
+                action: href,
+                label,
+                href,
+                iconPaths: paths,
+                current: page === destination,
+                closeOnClick: true,
+              })),
+              ...account.workspaces.map((workspace, index) => {
+                const checked = account.activeIds.includes(workspace.id);
+                return {
+                  action: workspace.id,
+                  group: "workspaces",
+                  label: workspaceSourceLabel(workspace, account.workspaces),
+                  ...(workspace.writable === false
+                    ? { detail: "Read-only" }
+                    : {}),
+                  selection: "checkbox" as const,
+                  checked,
+                  disabled: checked && account.activeIds.length === 1,
+                  closeOnClick: false,
+                  separatorBefore: index === 0,
+                };
+              }),
+              {
+                action: settingsSectionPath("workspaces"),
+                label: account.invitationLabel ?? "Manage workspaces",
+                href: settingsSectionPath("workspaces"),
+                iconPaths: peopleIconPaths,
+                separatorBefore: true,
+                closeOnClick: true,
+              },
+              {
+                action: settingsPath,
+                label: "Account settings",
+                href: settingsPath,
+                iconPaths: settingsDestination.paths,
+                closeOnClick: true,
+              },
+              {
+                action: "sign-out",
+                label: "Sign out",
+                iconPaths: ["M9 4H4v16h5", "M9 12h12m-5-5 5 5-5 5"],
+                disabled: account.signOutDisabled ?? false,
+              },
+            ],
+          },
+        },
+        onEmit: {
+          Opened: () =>
+            toParentMessage(Message.ChangedOverflowOpen({ open: true })),
+          Closed: () => toParentMessage(closeOverflow()),
+          Submenu: () => undefined,
+          Picked: ({ action, checked }) =>
             checked !== undefined
               ? account.toggle(action)
               : action === "sign-out"
                 ? account.signOut
                 : toParentMessage(closeOverflow()),
         },
-        h,
-      ),
-    ],
-  );
+      }),
+    );
 };
 
 export const navigationView = <ParentMessage>(
@@ -409,7 +410,7 @@ export const navigationView = <ParentMessage>(
   model: Model,
   create: { dialogId: string; onClick: ParentMessage },
   toParentMessage: (message: Message) => ParentMessage,
-  h: HtmlBuilder<ParentMessage>,
+  h: Html.H<ParentMessage>,
   account: AccountMenuInputs<ParentMessage>,
 ) => {
   const [search, ...links] = (
@@ -458,25 +459,21 @@ export const navigationView = <ParentMessage>(
     },
   };
 
-  return h.nav(
-    [
-      h.Class("app-nav"),
-      h.AriaLabel("Main navigation"),
-      h.OnMount(mapMessage(WatchNavigationLayout(), toParentMessage)),
-    ],
-    [
-      Tooltip.iconTooltipGroup(
-        {
+  return h.nav
+    .class("app-nav")
+    .attr("aria-label", "Main navigation")
+    .children(
+      TooltipGroup(h, {
+        props: {
           items: [
             ...(search ? [search] : []),
             ...(model.mobile
               ? [...links, createButton]
               : [createButton, ...links]),
           ],
-          onActivate: () => create.onClick,
         },
-        h,
-      ),
+        onEmit: { Activated: () => create.onClick },
+      }),
       accountMenu(
         page,
         model,
@@ -486,6 +483,5 @@ export const navigationView = <ParentMessage>(
         toParentMessage,
         h,
       ),
-    ],
-  );
+    );
 };

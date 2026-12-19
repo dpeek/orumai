@@ -8,7 +8,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { Message as DialogMessage, type Model } from "./dialog-state.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { PlaceLayerContent } from "./layer-content.ts";
+import { layerContentAttribute, PlaceLayerContent } from "./layer-content.ts";
 import { controls } from "./tokens.stylex.ts";
 
 const motion = "@media (prefers-reduced-motion: no-preference)";
@@ -247,9 +247,14 @@ export const navigationDrawer = <ParentMessage>(
       h.div(
         [h.Hidden(true)],
         [
-          h.div([h.Id(bodyId(id))], [content]),
+          h.div([layerContentAttribute(h), h.Id(bodyId(id))], [content]),
           ...(headerActions?.length
-            ? [h.div([h.Id(actionsId(id))], [...headerActions])]
+            ? [
+                h.div(
+                  [layerContentAttribute(h), h.Id(actionsId(id))],
+                  [...headerActions],
+                ),
+              ]
             : []),
         ],
       ),

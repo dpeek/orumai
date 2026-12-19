@@ -1,5 +1,10 @@
 import { Effect, Schema, Stream } from "effect";
 import { Mount } from "effect/ui";
+import type { HtmlBuilder } from "foldkit/html";
+
+export const layerContentMarker = "data-orumai-layer-content";
+export const layerContentAttribute = <Message>(h: HtmlBuilder<Message>) =>
+  h.Attribute(layerContentMarker, "");
 
 export const PlaceLayerContent = Mount.makeStream(
   "PlaceLayerContent",

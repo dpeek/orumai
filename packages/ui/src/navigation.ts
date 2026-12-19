@@ -8,7 +8,7 @@ import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { effectOutlineIcon } from "./icons.ts";
-import { PlaceLayerContent } from "./layer-content.ts";
+import { layerContentAttribute, PlaceLayerContent } from "./layer-content.ts";
 import { sidebarRowMarker } from "./navigation.stylex.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
@@ -459,8 +459,11 @@ export const sidebarDisclosure = <Message>(
       h.div(
         [h.Hidden(true)],
         [
-          h.div([h.Id(id)], [content]),
-          h.div([h.Id(`${id}-action`)], [(open && action) || h.empty]),
+          h.div([layerContentAttribute(h), h.Id(id)], [content]),
+          h.div(
+            [layerContentAttribute(h), h.Id(`${id}-action`)],
+            [(open && action) || h.empty],
+          ),
         ],
       ),
       element([

@@ -9,14 +9,7 @@ import {
 import { Effect, Layer, Option, Schema } from "effect";
 import * as UI from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
-import {
-  Command,
-  CustomElement,
-  Navigation,
-  Render,
-  Submodel,
-  Update,
-} from "foldkit";
+import { Command, CustomElement, Render, Submodel, Update } from "foldkit";
 import { focus } from "foldkit/dom";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
@@ -27,6 +20,7 @@ import {
   usersPath,
 } from "./account-invitation-contract.ts";
 import { adminRequest } from "./admin-settings-client.ts";
+import { changeLocation } from "./browser-history.ts";
 import { instanceOwnerId } from "./auth-contract.ts";
 import {
   MailboxAssignments,
@@ -368,9 +362,10 @@ const FocusDetail = Command.define("FocusPlatformUserDetail", {
 
 const ReturnToUsers = Command.define("ReturnToPlatformUsers", {
   messages: [Message.Focused],
-  execute: Navigation.replaceUrl(usersSettingsPath()).pipe(
-    Effect.as(Message.Focused()),
-  ),
+  execute: Effect.sync(() => {
+    changeLocation("replace", usersSettingsPath());
+    return Message.Focused();
+  }),
 });
 
 const reload = (model: Model): Update.Return<Model, Message> => {

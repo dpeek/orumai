@@ -40,6 +40,7 @@ export {
 export { detailHeader, detailProperties, detailSection } from "./detail.ts";
 export * as Dialog from "./dialog.ts";
 export { dialogFooter } from "./dialog-surface.ts";
+export { layerContentAttribute, layerContentMarker } from "./layer-content.ts";
 export {
   dialogFormClassName,
   modalDialog,

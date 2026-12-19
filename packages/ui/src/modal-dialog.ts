@@ -8,7 +8,7 @@ import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { PlaceLayerContent } from "./layer-content.ts";
+import { layerContentAttribute, PlaceLayerContent } from "./layer-content.ts";
 
 const styles = stylex.create({
   header: {
@@ -261,9 +261,13 @@ export const modalDialog = <Message>(
       h.div(
         [h.Hidden(true)],
         [
-          h.div([h.Id(contentId(config.id))], [content]),
+          h.div(
+            [layerContentAttribute(h), h.Id(contentId(config.id))],
+            [content],
+          ),
           h.div(
             [
+              layerContentAttribute(h),
               h.Id(actionsId(config.id)),
               h.Class(stylex.props(styles.headerActions).className ?? ""),
             ],

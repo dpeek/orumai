@@ -1,4 +1,3 @@
-import { foldkit } from "@foldkit/vite-plugin";
 import stylex from "@stylexjs/unplugin/vite";
 import { createReadStream, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -32,7 +31,6 @@ export default defineConfig({
   },
   // Development serves source files, independently of production's dist/.
   plugins: [
-    foldkit({ devToolsMcpPort: false }),
     // Recovery pages allow same-origin stylesheets through their CSP.
     stylex({ ...stylexOptions, dev: true, devMode: "css-only" }),
     {

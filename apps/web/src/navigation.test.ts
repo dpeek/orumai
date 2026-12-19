@@ -1,8 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { Schema } from "effect";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import { DropdownMenu } from "@orumai/ui/effect";
+import { Effect, Schema } from "effect";
+import { Html } from "effect/ui/html";
+import { HtmlScene } from "effect/ui/html/testing";
+import { Scene } from "effect/ui/testing";
 import { vi } from "vitest";
 import {
   canCreate,
@@ -11,7 +12,6 @@ import {
   navigationView,
   screenSwitcherDestinations,
   update,
-  WatchNavigationLayout,
 } from "./navigation.ts";
 import { workspaceRouteFor } from "./workspace-route.ts";
 
@@ -75,24 +75,33 @@ it("offers Mail to pilots only when they have delegated access", () => {
   expect(canCreate("contact", false, false)).toBe(true);
 });
 
-const navigation = (mobile: boolean) => ({
-  mobile,
-  drawer: mobile,
-  overflowOpen: false,
-  switcherOpen: false,
-});
-type Action = typeof Message.Type | { _tag: "Action"; id: string };
-const action = (id: string): Action => ({ _tag: "Action", id });
-const menu = (owner: boolean, activeIds: string[]) => ({
-  update: (model: typeof Model.Type, message: Action) =>
+const MenuAction = Schema.TaggedStruct("Action", { id: Schema.String });
+const action = (id: string) => MenuAction.make({ id });
+const Menu = Html.component({
+  name: "TestNavigation",
+  model: Model,
+  props: Schema.Struct({
+    owner: Schema.Boolean,
+    activeIds: Schema.Array(Schema.String),
+  }),
+  message: Schema.Union([Message, MenuAction]),
+  events: MenuAction,
+}).make({
+  init: ({ props }) => ({
+    mobile: !props.owner,
+    drawer: !props.owner,
+    overflowOpen: false,
+    switcherOpen: false,
+  }),
+  update: ($, message) =>
     message._tag === "Action"
-      ? { model, outMessage: message.id }
-      : update(model, message),
-  view: (model: typeof Model.Type, h: HtmlBuilder<Action>) =>
-    navigationView<Action>(
+      ? $.emit(message)
+      : update($.model, message).model,
+  view: (h, model) =>
+    navigationView(
       "search",
       0,
-      owner,
+      h.props.owner,
       false,
       model,
       { dialogId: "create", onClick: action("create") },
@@ -104,121 +113,109 @@ const menu = (owner: boolean, activeIds: string[]) => ({
           { id: "mine", name: "Personal", initial: true },
           { id: "team", name: "Design", initial: false, writable: false },
         ],
-        activeIds,
+        activeIds: h.props.activeIds,
         toggle: action,
         signOut: action("sign-out"),
       },
     ),
 });
 
-const dropdown = CustomElement.define({
-  tag: "orumai-action-menu",
-  properties: {},
-  events: {
-    opened: Schema.TaggedStruct("Opened", {}),
-    picked: Schema.TaggedStruct("Picked", {
-      action: Schema.String,
-      checked: Schema.optionalKey(Schema.Boolean),
-    }),
-  },
-});
-const account = Scene.selector(dropdown.tag);
-const openAccount = Scene.CustomElement.emit(dropdown, account, "opened", {
-  _tag: "Opened",
-});
-const pick = (action: string, checked?: boolean) =>
-  Scene.CustomElement.emit(dropdown, account, "picked", {
-    _tag: "Picked",
-    action,
-    ...(checked !== undefined ? { checked } : {}),
-  });
-const expectMenu =
-  (expected: object) =>
-  (scene: Scene.SceneSimulation<typeof Model.Type, Action, string>) => {
-    const node = Scene.findAll(scene.html, dropdown.tag)[0];
-    expect(node?.data?.props).toMatchObject({ open: true, ...expected });
-    return scene;
-  };
+const accountMenu = "nav-more";
 
-it("keeps the menu open for multiple workspace changes and exposes account actions", () => {
-  Scene.scene(
-    menu(true, ["mine", "team"]),
-    Scene.given(navigation(false)),
-    Scene.Mount.resolve(
-      WatchNavigationLayout,
-      Message.ChangedLayout({ mobile: false, drawer: false }),
-    ),
-    openAccount,
-    expectMenu({
-      triggers: [
-        { label: "Account and workspaces", avatar: { fallback: "A" } },
-      ],
-      content: {
-        header: { title: "alex@example.test" },
-        items: [
-          {
-            label: "Personal",
-            action: "mine",
-            selection: "checkbox",
-            checked: true,
-            closeOnClick: false,
-          },
-          {
-            label: "Design",
-            action: "team",
-            selection: "checkbox",
-            checked: true,
-            detail: "Read-only",
-          },
-          {
-            label: "Manage workspaces",
-            href: "/app/settings/workspaces",
-            separatorBefore: true,
-          },
-          { label: "Account settings", href: "/app/settings" },
-          { label: "Sign out", action: "sign-out" },
+it.effect(
+  "keeps the menu open for multiple workspace changes and exposes account actions",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Menu, {
+        owner: true,
+        activeIds: ["mine", "team"],
+      });
+      const menu = () => Scene.children(scene.view, DropdownMenu)[0]?.props;
+      scene.childEmit(DropdownMenu, accountMenu, { _tag: "Opened" });
+      expect(menu()).toMatchObject({
+        open: true,
+        triggers: [
+          { label: "Account and workspaces", avatar: { fallback: "A" } },
         ],
-      },
+        content: {
+          header: { title: "alex@example.test" },
+          items: [
+            {
+              label: "Personal",
+              checked: true,
+              selection: "checkbox",
+              closeOnClick: false,
+            },
+            { label: "Design", checked: true, detail: "Read-only" },
+            {
+              label: "Manage workspaces",
+              href: "/app/settings/workspaces",
+              separatorBefore: true,
+            },
+            { label: "Account settings", href: "/app/settings" },
+            { label: "Sign out", action: "sign-out" },
+          ],
+        },
+      });
+      scene
+        .childEmit(DropdownMenu, accountMenu, {
+          _tag: "Picked",
+          action: "team",
+          checked: false,
+        })
+        .emitted(action("team"));
+      scene
+        .childEmit(DropdownMenu, accountMenu, {
+          _tag: "Picked",
+          action: "mine",
+          checked: false,
+        })
+        .emitted(action("mine"));
+      expect(menu()).toMatchObject({ open: true });
+      scene
+        .childEmit(DropdownMenu, accountMenu, {
+          _tag: "Picked",
+          action: "sign-out",
+        })
+        .emitted(action("sign-out"));
     }),
-    pick("team", false),
-    Scene.expectOutMessage("team"),
-    pick("mine", false),
-    Scene.expectOutMessage("mine"),
-    expectMenu({}),
-    pick("sign-out"),
-    Scene.expectOutMessage("sign-out"),
-  );
-});
+);
 
-it("offers workspace selection to mobile pilots and keeps the last choice checked", () => {
-  Scene.scene(
-    menu(false, ["team"]),
-    Scene.given(navigation(true)),
-    Scene.Mount.resolve(
-      WatchNavigationLayout,
-      Message.ChangedLayout({ mobile: true, drawer: true }),
-    ),
-    openAccount,
-    expectMenu({
-      triggers: [{ label: "More destinations, account and workspaces" }],
-      content: {
-        items: [
-          { label: "Links" },
-          { label: "Contacts" },
-          {
-            label: "Personal",
-            checked: false,
-            disabled: false,
-            separatorBefore: true,
-          },
-          { label: "Design", checked: true, disabled: true },
-          { label: "Manage workspaces" },
-          { label: "Account settings" },
-          { label: "Sign out" },
-        ],
-      },
+it.effect(
+  "offers workspace selection to mobile pilots and keeps the last choice checked",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Menu, {
+        owner: false,
+        activeIds: ["team"],
+      });
+      scene.childEmit(DropdownMenu, accountMenu, { _tag: "Opened" });
+      expect(Scene.children(scene.view, DropdownMenu)[0]?.props).toMatchObject({
+        open: true,
+        triggers: [{ label: "More destinations, account and workspaces" }],
+        content: {
+          items: [
+            { label: "Links" },
+            { label: "Contacts" },
+            {
+              label: "Personal",
+              checked: false,
+              disabled: false,
+              separatorBefore: true,
+            },
+            { label: "Design", checked: true, disabled: true },
+            { label: "Manage workspaces" },
+            { label: "Account settings" },
+            { label: "Sign out" },
+          ],
+        },
+      });
+      scene
+        .childEmit(DropdownMenu, accountMenu, {
+          _tag: "Picked",
+          action: "mine",
+          checked: true,
+        })
+        .emitted(action("mine"));
     }),
-    pick("mine", true),
-    Scene.expectOutMessage("mine"),
-  );
-});
+);

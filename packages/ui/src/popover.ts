@@ -5,6 +5,7 @@ import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
 import { Popover as EffectPopover } from "effect/ui/kit";
 import { CustomElement } from "foldkit";
 import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
+import { layerContentAttribute } from "./layer-content.ts";
 import { buttonClassName, effectButton } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { effectOutlineIcon, outlineIcon } from "./icons.ts";
@@ -292,6 +293,7 @@ const panel = <ParentMessage>(
       [
         h.div(
           [
+            layerContentAttribute(h),
             h.Id(contentId(props.id)),
             h.Class(stylex.props(styles.content).className ?? ""),
           ],
