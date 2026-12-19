@@ -1,11 +1,11 @@
-import {
-  childAttributes,
-  type ChildAttribute,
-  type Html,
-  type HtmlBuilder,
-} from "foldkit/html";
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { type ChildAttribute, booleanAttribute } from "./view-attributes.ts";
 import { Message, Model } from "./dialog-state.ts";
 import { modalDialog } from "./modal-dialog.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export { Model, Message, init, update } from "./dialog-state.ts";
 export { dialogFooter as footer } from "./dialog-surface.ts";
@@ -39,8 +39,8 @@ export const view = <ParentMessage>(
       open: model.isOpen,
       pending: props.pending ?? false,
       content: model.isOpen
-        ? content(childAttributes([h.Autofocus(true)]))
-        : h.empty,
+        ? content([booleanAttribute("autofocus", true)])
+        : null,
       onDismiss: () => toParentMessage(Message.RequestedClose()),
       onClosed: () => toParentMessage(Message.CompletedCloseDialog()),
       onUnmount: () => toParentMessage(Message.Unmounted()),

@@ -5,53 +5,31 @@ StyleX tokens, and theme guidance.
 
 ## Dialogs
 
-Initialize a `Dialog.Model` with a stable, unique ID. Add `Dialog.Message` to
-the parent message schema and route it through `Dialog.update`, retaining the
-model and mapping its commands to the parent. Dispatch `RequestedOpen` from
-the trigger. Foldkit manages the backdrop, Escape, focus, and scroll lock.
+Use `ModalDialog` from `@orumai/ui/effect` with a stable ID and an `open`
+value from the parent model. Pass the form through the `content` slot and use
+`onEmit.Dismissed` to handle Escape and backdrop clicks. Effect UI manages
+focus restoration, the backdrop, and scroll lock.
 
 ```ts
-import { button, Dialog, field, input } from "@orumai/ui";
+import { button, ModalDialog } from "@orumai/ui/effect";
 
-const editDialog = Dialog.init({ id: "edit-label" });
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-
-Dialog.view(
-  {
-    model: model.editDialog,
-    title: "Edit label",
-    showCloseButton: false,
-    toParentMessage: toDialogMessage,
-    content: (initialFocus) =>
-      h.form(
-        [h.OnSubmit(Message.Saved())],
-        [
-          field("Label", input([...initialFocus], h), h),
-          Dialog.footer(
-            [
-              button(
-                {
-                  onClick: toDialogMessage(Dialog.Message.RequestedClose()),
-                  children: ["Cancel"],
-                },
-                h,
-              ),
-              button({ type: "submit", children: ["Save"] }, h),
-            ],
-            h,
-          ),
-        ],
-      ),
+ModalDialog(h, {
+  props: {
+    config: { id: "edit-label", title: "Edit label", open: model.editing, pending: false },
   },
-  h,
-);
+  slots: {
+    content: h.form.on("submit", Message.Saved()).children(
+      h.label.children("Label", h.input.attr("autofocus", "")),
+      button(h, { type: "submit" }).children("Save"),
+    ),
+  },
+  onEmit: { Dismissed: () => Message.Closed(), Closed: () => undefined },
+});
 ```
 
-Send Cancel through the same `RequestedClose` path as Escape and backdrop
-clicks. If a save blocks dismissal, guard that message in the parent and close
-on success. Keep the same dialog model when replacing the contents of an open
-dialog, and focus the next step's field after the update commits.
+Send Cancel through the same dismissal path as Escape and backdrop clicks.
+Guard dismissal while a save is pending if the workflow requires it. Retain
+the ID when replacing the contents of an open dialog.
 
 For a command palette, set `showHeader: false` and `padded: false` to let the
 search row span the panel. The dialog keeps its accessible name from `title`,
@@ -74,7 +52,7 @@ below for outcomes that would otherwise go unnoticed.
 
 ## Toast notifications
 
-`toastStack` from `@orumai/ui` uses Effect UI's ToastProvider with Orumai's
+`ToastStack` from `@orumai/ui/effect` uses Effect UI's ToastProvider with Orumai's
 StyleX tokens and buttons.
 
 Use toasts selectively for explicit user actions when they add useful information
@@ -110,13 +88,12 @@ passwords, copied values, or decrypted vault content in notification state.
 
 ### Integration
 
-Mount `toastStack({ id, entries, onDismiss, onAction }, h)` near the
-application root. Keep it mounted when the queue is empty so the live region
+Mount `ToastStack` near the application root with `props.config` containing
+`id` and `entries`. Handle `Dismissed` and `Activated` through `onEmit`. Keep it mounted when the queue is empty so the live region
 exists before notifications arrive. Entries go from oldest to newest. Give
 each entry a stable ID and increment its revision to refresh its contents and
-timer. The stack admits the newest three entries by default. The
-`onDismiss` callback reports user dismissal or timer expiry, and `onAction`
-reports activation of an entry's action. Both report the entry ID.
+timer. The stack admits the newest three entries by default. `Dismissed` reports user dismissal or timer expiry. `Activated` reports
+activation of an entry's action. Both report the entry ID.
 
 ### Web application adoption
 

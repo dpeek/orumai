@@ -1,7 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const spin = stylex.keyframes({ to: { transform: "rotate(360deg)" } });
 
@@ -58,35 +62,34 @@ export const effectSpinner = <Message>(
   label: string,
   h: EffectHtml.H<Message>,
 ) =>
-  h.span.attrs({ role: "status", "data-slot": "spinner" }).children(
-    effectSpinnerIcon(h),
-    h.span.class(labelClassName).children(label),
-  );
+  h.span
+    .attrs({ role: "status", "data-slot": "spinner" })
+    .children(
+      effectSpinnerIcon(h),
+      h.span.class(labelClassName).children(label),
+    );
 
 export const spinnerIcon = <Message>(
   h: HtmlBuilder<Message>,
   size = 24,
 ): Html =>
-  h.svg(
-    [
-      h.Class(spinnerIconClassName),
-      h.ViewBox("0 0 24 24"),
-      h.Width(String(size)),
-      h.Height(String(size)),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("2"),
-      h.StrokeLinecap("round"),
-      h.AriaHidden(true),
-    ],
-    [h.path([h.D(spinnerIconPath)], [])],
-  );
+  h.svg
+    .class(spinnerIconClassName)
+    .attr("viewBox", "0 0 24 24")
+    .attr("width", String(String(size)))
+    .attr("height", String(String(size)))
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("aria-hidden", `${true}`)
+    .children([h.path.attr("d", spinnerIconPath).children([])]);
 
 export const spinner = <Message>(
   label: string,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.span(
-    [h.Role("status"), h.DataAttribute("slot", "spinner")],
-    [spinnerIcon(h), h.span([h.Class(labelClassName)], [label])],
-  );
+  h.span
+    .attr("role", "status")
+    .attr("data-slot", "spinner")
+    .children([spinnerIcon(h), h.span.class(labelClassName).children([label])]);

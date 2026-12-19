@@ -6,11 +6,10 @@ import {
   NavigationDrawer,
   NavigationPopover,
   outlineIcon,
-  PlaceLayerContent,
   toolbar,
 } from "@orumai/ui/effect";
-import { Effect, Exit, Schema, Scope } from "effect";
-import { UiSchema, type View } from "effect/ui";
+import { Effect, Exit, Schema, Scope, Stream } from "effect";
+import { Mount, UiSchema, type View } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
 import { filterIconPaths } from "./filter-menu.ts";
 import { screenSwitcherDestinations } from "./navigation.ts";
@@ -57,6 +56,23 @@ const Message = UiSchema.TaggedEnum({
 const filtersId = "vault-filters";
 const filterTriggerId = "vault-filters-button";
 const navigationId = "vault-filter-navigation";
+// The vault owns these controls and shares them between the sidebar and drawer.
+const PlaceVaultNavigation = Mount.makeStream(
+  "PlaceVaultNavigation",
+  { beforeCommit: true },
+  (drawer: HTMLDivElement) =>
+    Stream.callback<never>(() =>
+      Effect.gen(function* () {
+        const navigation = drawer.ownerDocument.getElementById(navigationId);
+        const sidebar = navigation?.parentElement;
+        if (!navigation || !sidebar) return;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => drawer.append(navigation)),
+          () => Effect.sync(() => sidebar.append(navigation)),
+        );
+      }),
+    ),
+);
 const destinations = screenSwitcherDestinations("vault", true, true).map(
   ({ href, label, paths }) => ({ href, label, iconPaths: paths }),
 );
@@ -276,11 +292,10 @@ export const VaultWorkspaceHeader = Html.component({
             triggerId: filterTriggerId,
             open: filters === "open",
             hasHeaderActions: false,
-            contentInSlots: true,
           },
         },
         slots: {
-          content: h.div.onMount(PlaceLayerContent({ id: navigationId })),
+          content: h.div.onMount(PlaceVaultNavigation()),
         },
         onEmit: {
           Dismissed: () => Message.CloseFilters(),

@@ -1,6 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import type { HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   badge: {
@@ -23,4 +25,4 @@ const styles = stylex.create({
 export const badgeClassName = stylex.props(styles.badge).className ?? "";
 
 export const badge = <Message>(label: string, h: HtmlBuilder<Message>) =>
-  h.span([h.DataAttribute("slot", "badge"), h.Class(badgeClassName)], [label]);
+  h.span.attr("data-slot", "badge").class(badgeClassName).children([label]);

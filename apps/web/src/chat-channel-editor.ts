@@ -355,7 +355,6 @@ export const view = <Parent>(
         title: create ? "New channel" : "Manage channel",
         triggerId: create ? createTrigger : manageTrigger,
         pending: writing(model),
-        contentInSlots: true,
       },
     },
     onEmit: {

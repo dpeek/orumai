@@ -1,11 +1,17 @@
+import { Component } from "effect/ui";
+import type { View } from "effect/ui";
+import {
+  type Attribute,
+  applyAttributes,
+  attribute,
+  booleanAttribute,
+  listen,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Popover as EffectPopover } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { layerContentAttribute } from "./layer-content.ts";
 import { buttonClassName, effectButton } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { effectOutlineIcon, outlineIcon } from "./icons.ts";
@@ -17,6 +23,9 @@ import {
 } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
 
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = EffectHtml.H<Message>;
+
 export {
   buttonId,
   init,
@@ -25,8 +34,6 @@ export {
   panelId,
   update,
 } from "./popover-state.ts";
-
-const contentId = (id: string) => `${id}-content`;
 
 const styles = stylex.create({
   root: { display: "inline-flex" },
@@ -68,86 +75,36 @@ const PanelEvents = UiSchema.TaggedEnum({
   CloseRequested: { focusLeft: Schema.Boolean },
 });
 
-const panelElement = CustomElement.define({
-  tag: "orumai-popover-panel",
-  properties: {
-    panelId: Schema.String,
-    contentId: Schema.String,
-    anchorId: Schema.String,
-    label: Schema.String,
-    labelledBy: Schema.String,
-    open: Schema.Boolean,
-    placement: Placement,
-    topLayer: Schema.Boolean,
-    backdrop: Schema.Boolean,
-    panelClassName: Schema.String,
-    compact: Schema.Boolean,
-    focusSelector: Schema.String,
-    focusPanel: Schema.Boolean,
-    sideOffset: Schema.Number,
-  },
-  events: { closerequested: PanelEvents.cases.CloseRequested },
+const PanelProps = Schema.Struct({
+  panelId: Schema.String,
+  anchorId: Schema.String,
+  label: Schema.String,
+  labelledBy: Schema.String,
+  open: Schema.Boolean,
+  placement: Placement,
+  topLayer: Schema.Boolean,
+  backdrop: Schema.Boolean,
+  panelClassName: Schema.String,
+  compact: Schema.Boolean,
+  focusSelector: Schema.String,
+  focusPanel: Schema.Boolean,
+  sideOffset: Schema.Number,
 });
 
-const PanelProps = Schema.Struct(panelElement.properties);
-
-const PlaceContent = Mount.makeStream(
-  "PlacePopoverContent",
-  {
-    beforeCommit: true,
-    args: { contentId: Schema.String, focusSelector: Schema.String },
-  },
-  (panel: HTMLDivElement, { contentId }, changes) =>
-    Stream.callback<typeof PanelEvents.cases.CloseRequested.Type>((queue) =>
-      Effect.gen(function* () {
-        const content = panel.ownerDocument.getElementById(contentId);
-        if (!content?.parentElement) return;
-        const parking = content.parentElement;
-        // Foldkit patches the children of this stable container. Moving it
-        // keeps the controls' elements, handlers, and mount scopes intact.
-        yield* Effect.acquireRelease(
-          Effect.sync(() => panel.append(content)),
-          () => Effect.sync(() => parking.append(content)),
-        );
-        const escape = (event: KeyboardEvent) => {
-          if (
-            event.key !== "Escape" ||
-            event.defaultPrevented ||
-            event.isComposing ||
-            !panel.matches("[data-open]") ||
-            !panel.closest("dialog[open]")
-          )
-            return;
-          // Foldkit dialogs listen on the document. Give a popup inside one
-          // the first Escape, after any control inside it has handled the key.
-          event.preventDefault();
-          Queue.offerUnsafe(
-            queue,
-            PanelEvents.CloseRequested({ focusLeft: false }),
-          );
-        };
-        yield* Effect.acquireRelease(
-          Effect.sync(() => panel.addEventListener("keydown", escape)),
-          () => Effect.sync(() => panel.removeEventListener("keydown", escape)),
-        );
-        let marked: HTMLElement | null = null;
-        yield* Effect.forkScoped(
-          Stream.runForEach(changes, ({ focusSelector }) =>
-            Effect.sync(() => {
-              marked?.removeAttribute("autofocus");
-              marked = focusSelector
-                ? panel.querySelector<HTMLElement>(focusSelector)
-                : null;
-              if (marked?.hasAttribute("autofocus")) marked = null;
-              marked?.setAttribute("autofocus", "");
-            }),
-          ).pipe(
-            Effect.ensuring(
-              Effect.sync(() => marked?.removeAttribute("autofocus")),
-            ),
-          ),
-        );
-      }),
+const FocusContent = Mount.makeStream(
+  "FocusPopoverContent",
+  { beforeCommit: true, args: { selector: Schema.String } },
+  (panel: HTMLDivElement, _, changes) =>
+    changes.pipe(
+      Stream.mapEffect(({ selector }) =>
+        Effect.sync(() => {
+          if (selector)
+            panel
+              .querySelector<HTMLElement>(selector)
+              ?.focus({ preventScroll: true });
+          return Component.noop;
+        }),
+      ),
     ),
 );
 
@@ -224,47 +181,18 @@ export const Panel = EffectHtml.component({
                       autofocus:
                         props.focusPanel && props.open ? "" : undefined,
                     })
-                    .forward((popup) =>
-                      props.contentId
-                        ? popup.onMount(
-                            PlaceContent({
-                              contentId: props.contentId,
-                              focusSelector: props.open
-                                ? props.focusSelector
-                                : "",
-                            }),
-                          )
-                        : popup,
+                    .onMount(
+                      FocusContent({
+                        selector: props.open ? props.focusSelector : "",
+                      }),
                     ),
                 )
-                .children(!props.contentId && h.slots.content),
+                .children(h.slots.content),
             ),
         ) ?? h.div,
     });
   },
 });
-
-export const registerPopover = () => {
-  if (customElements.get(panelElement.tag)) return;
-  BrowserHost.defineElement(panelElement.tag, Panel, {
-    props: {
-      panelId: "",
-      contentId: "",
-      anchorId: "",
-      label: "",
-      labelledBy: "",
-      open: false,
-      placement: "bottom-end",
-      topLayer: true,
-      backdrop: true,
-      panelClassName: "",
-      compact: false,
-      focusSelector: "",
-      focusPanel: false,
-      sideOffset: 4,
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
 
 const panel = <ParentMessage>(
   props: {
@@ -286,38 +214,31 @@ const panel = <ParentMessage>(
   },
   h: HtmlBuilder<ParentMessage>,
 ): readonly Html[] => {
-  const element = panelElement.withMessage(h);
   return [
-    h.div(
-      [h.Hidden(true)],
-      [
-        h.div(
-          [
-            layerContentAttribute(h),
-            h.Id(contentId(props.id)),
-            h.Class(stylex.props(styles.content).className ?? ""),
-          ],
-          props.open ? [props.content] : [],
-        ),
-      ],
-    ),
-    element([
-      element.PanelId(panelId(props.id)),
-      element.ContentId(contentId(props.id)),
-      element.AnchorId(props.anchorId),
-      element.Label(props.label ?? ""),
-      element.LabelledBy(props.labelledBy ?? ""),
-      element.Open(props.open),
-      element.Placement(props.placement ?? "bottom-end"),
-      element.TopLayer(props.portal ?? true),
-      element.Backdrop(props.backdrop ?? true),
-      element.PanelClassName(props.panelClassName ?? ""),
-      element.Compact(props.compact ?? false),
-      element.FocusSelector(props.focusSelector ?? ""),
-      element.FocusPanel(props.focusPanel ?? false),
-      element.SideOffset(props.sideOffset ?? 4),
-      element.OnCloserequested(({ focusLeft }) => props.onClose(focusLeft)),
-    ]),
+    Panel(h, {
+      key: props.id,
+      props: {
+        panelId: panelId(props.id),
+        anchorId: props.anchorId,
+        label: props.label ?? "",
+        labelledBy: props.labelledBy ?? "",
+        open: props.open,
+        placement: props.placement ?? "bottom-end",
+        topLayer: props.portal ?? true,
+        backdrop: props.backdrop ?? true,
+        panelClassName: props.panelClassName ?? "",
+        compact: props.compact ?? false,
+        focusSelector: props.focusSelector ?? "",
+        focusPanel: props.focusPanel ?? false,
+        sideOffset: props.sideOffset ?? 4,
+      },
+      slots: {
+        content: h.div
+          .class(stylex.props(styles.content).className ?? "")
+          .children(props.open ? props.content : null),
+      },
+      onEmit: { CloseRequested: ({ focusLeft }) => props.onClose(focusLeft) },
+    }),
   ];
 };
 
@@ -343,41 +264,41 @@ export const view = <ParentMessage>(
 ): Html => {
   const { id, isOpen, hasOpened } = props.model;
   const anchorId = buttonId(id);
-  return h.div(
-    [h.Key(id), h.Class(popoverClassNames.root)],
-    [
-      h.button(
-        [
-          h.Id(anchorId),
-          h.Type("button"),
-          h.Title(props.label),
-          h.DataAttribute("slot", "button"),
-          h.AriaLabel(props.triggerLabel ?? props.label),
-          h.AriaHasPopup("dialog"),
-          h.AriaControls(panelId(id)),
-          h.AriaExpanded(isOpen),
-          ...(isOpen ? [h.DataAttribute("popup-open", "")] : []),
-          ...(props.triggerAttributes ?? []),
-          h.Disabled(props.disabled ?? false),
-          h.Class(
-            [
-              buttonClassName(
-                props.triggerButton ?? { variant: "ghost", size: "icon-sm" },
-              ),
-              popoverClassNames.trigger,
-              props.triggerClassName,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          ),
-          h.OnClick(
-            props.toParentMessage(
-              isOpen ? Message.RequestedClose() : Message.RequestedOpen(),
+  return h.div
+    .key(id)
+    .class(popoverClassNames.root)
+    .children([
+      applyAttributes(h.button, [
+        attribute("id", anchorId),
+        attribute("type", "button"),
+        attribute("title", props.label),
+        attribute("data-slot", "button"),
+        attribute("aria-label", props.triggerLabel ?? props.label),
+        attribute("aria-haspopup", "dialog"),
+        attribute("aria-controls", panelId(id)),
+        attribute("aria-expanded", isOpen),
+        ...(isOpen ? [attribute("data-popup-open", "")] : []),
+        ...(props.triggerAttributes ?? []),
+        booleanAttribute("disabled", props.disabled ?? false),
+        attribute(
+          "class",
+          [
+            buttonClassName(
+              props.triggerButton ?? { variant: "ghost", size: "icon-sm" },
             ),
+            popoverClassNames.trigger,
+            props.triggerClassName,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        ),
+        listen(
+          "click",
+          props.toParentMessage(
+            isOpen ? Message.RequestedClose() : Message.RequestedOpen(),
           ),
-        ],
-        [props.trigger],
-      ),
+        ),
+      ]).children([props.trigger]),
       ...(isOpen || hasOpened
         ? panel(
             {
@@ -393,8 +314,7 @@ export const view = <ParentMessage>(
             h,
           )
         : []),
-    ],
-  );
+    ]);
 };
 
 export const anchored = <ParentMessage>(
@@ -410,8 +330,7 @@ export const anchored = <ParentMessage>(
   },
   h: HtmlBuilder<ParentMessage>,
 ): Html =>
-  h.div(
-    [],
+  h.div.children(
     panel(
       {
         ...props,
@@ -479,7 +398,6 @@ export const effectNavigation = <Message>(
       key: id,
       props: {
         panelId: panelId(id),
-        contentId: "",
         anchorId: buttonId(id),
         label,
         labelledBy: "",
@@ -536,59 +454,46 @@ export const navigation = <ParentMessage>(
       label: props.label,
       triggerLabel: props.triggerLabel,
       triggerButton: { variant: "ghost", size: "sm" },
-      triggerAttributes: [h.DataAttribute("navigation-popover-trigger", "")],
-      trigger: h.span(
-        [h.Class(navigationTriggerClassName)],
-        [
-          props.triggerText,
-          h.svg(
-            [
-              h.ViewBox("0 0 24 24"),
-              h.Width("12"),
-              h.Height("12"),
-              h.Fill("none"),
-              h.Stroke("currentColor"),
-              h.StrokeWidth("2"),
-              h.StrokeLinecap("round"),
-              h.StrokeLinejoin("round"),
-              h.AriaHidden(true),
-            ],
-            [h.path([h.D(navigationChevron[0])], [])],
-          ),
-        ],
-      ),
+      triggerAttributes: [attribute("data-navigation-popover-trigger", "")],
+      trigger: h.span.class(navigationTriggerClassName).children([
+        props.triggerText,
+        h.svg
+          .attr("viewBox", "0 0 24 24")
+          .attr("width", "12")
+          .attr("height", "12")
+          .attr("fill", "none")
+          .attr("stroke", "currentColor")
+          .attr("stroke-width", "2")
+          .attr("stroke-linecap", "round")
+          .attr("stroke-linejoin", "round")
+          .attr("aria-hidden", `${true}`)
+          .children([h.path.attr("d", navigationChevron[0]).children([])]),
+      ]),
       placement: "bottom-start",
       compact: true,
       focusSelector: '[data-slot="navigation-link"]',
-      content: h.ul(
-        [h.Class(sidebarClassNames.list), h.Role("list")],
-        props.links.map(({ href, label, iconPaths }) =>
-          h.li(
-            [h.Key(href)],
-            [
-              h.a(
-                [
-                  h.Href(href),
-                  h.Class(sidebarItemClassName(false)),
-                  h.DataAttribute("slot", "navigation-link"),
-                ],
-                [
-                  h.span(
-                    [h.Class(sidebarClassNames.label)],
-                    [
-                      h.span(
-                        [h.Class(sidebarClassNames.icon), h.AriaHidden(true)],
-                        [outlineIcon(h, iconPaths)],
-                      ),
-                      h.span([h.Class(sidebarClassNames.text)], [label]),
-                    ],
-                  ),
-                ],
-              ),
-            ],
+      content: h.ul
+        .class(sidebarClassNames.list)
+        .attr("role", "list")
+        .children(
+          props.links.map(({ href, label, iconPaths }) =>
+            h.li.key(href).children([
+              h.a
+                .attr("href", href)
+                .class(sidebarItemClassName(false))
+                .attr("data-slot", "navigation-link")
+                .children([
+                  h.span.class(sidebarClassNames.label).children([
+                    h.span
+                      .class(sidebarClassNames.icon)
+                      .attr("aria-hidden", `${true}`)
+                      .children([outlineIcon(h, iconPaths)]),
+                    h.span.class(sidebarClassNames.text).children([label]),
+                  ]),
+                ]),
+            ]),
           ),
         ),
-      ),
       toParentMessage: (message) =>
         props.onOpenChange(message._tag === "RequestedOpen"),
     },

@@ -1,5 +1,8 @@
-import { expect, it } from "@effect/vitest";
-import { inertHtml as h } from "foldkit/html";
+import { it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { vi } from "vitest";
 import { detailSection } from "./detail.ts";
 
@@ -9,31 +12,46 @@ vi.mock("@stylexjs/stylex", () => ({
   props: () => ({ className: "test" }),
 }));
 
-it("names an embedded collection and keeps a zero count and its action accessible", () => {
-  const link = h.button([], ["Link file"]);
-  const section = detailSection(
-    {
-      title: "Files",
-      count: 0,
-      actions: [link],
-      content: [h.p([], ["No files linked."])],
-    },
-    h,
-  );
-  expect(section).toMatchObject({
-    sel: "section",
-    data: { attrs: { "aria-label": "Files" } },
-    children: [
-      {
-        children: [
-          {
-            sel: "h2",
-            children: [{ text: "Files" }, { children: [{ text: "0" }] }],
-          },
-          { children: [link] },
-        ],
-      },
-      { sel: "p" },
-    ],
-  });
+const Detail = Html.component({
+  name: "TestDetail",
+  model: Schema.Void,
+  message: Schema.Never,
+}).make({
+  init: () => undefined,
+  update: ($) => $.model,
+  view: (h) =>
+    h.div.children(
+      detailSection(
+        {
+          title: "Files",
+          count: 0,
+          actions: [h.button.children("Link file")],
+          content: [h.p.children("No files linked.")],
+        },
+        h,
+      ),
+    ),
 });
+
+it.effect(
+  "names an embedded collection and keeps a zero count and its action accessible",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Detail, {});
+      const section = HtmlLocator.label("Files");
+      scene
+        .expect(Locator.inside(section, HtmlLocator.role("heading")))
+        .toHaveText(/Files\s*0/);
+      scene
+        .expect(
+          Locator.inside(
+            section,
+            HtmlLocator.role("button", { name: "Link file" }),
+          ),
+        )
+        .toExist();
+      scene
+        .expect(Locator.inside(section, Locator.text("No files linked.")))
+        .toExist();
+    }),
+);

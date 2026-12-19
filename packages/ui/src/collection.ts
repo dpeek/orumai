@@ -1,7 +1,13 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  type Attribute,
+  applyAttributes,
+  attribute,
+  key,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import {
   effectItem,
   effectItemGroup,
@@ -11,6 +17,9 @@ import {
 } from "./item.ts";
 import { effectSkeleton, skeleton } from "./skeleton.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   table: {
@@ -119,32 +128,28 @@ export const collectionLink = <Message>(
   props: CollectionLinkProps<Message>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.a(
-    [
-      h.DataAttribute("slot", "collection-link"),
-      h.Class(classNames(stylex.props(styles.link).className, props.className)),
-      h.Href(props.href),
-      h.Title(props.title),
-      ...(props.attributes ?? []),
-    ],
-    [
-      ...(props.media
-        ? [
-            h.span(
-              [
-                h.Class(stylex.props(styles.media).className ?? ""),
-                h.AriaHidden(true),
-              ],
-              [props.media],
-            ),
-          ]
-        : []),
-      h.span(
-        [h.Class(stylex.props(styles.title).className ?? "")],
-        [props.title],
-      ),
-    ],
-  );
+  applyAttributes(h.a, [
+    attribute("data-slot", "collection-link"),
+    attribute(
+      "class",
+      classNames(stylex.props(styles.link).className, props.className),
+    ),
+    attribute("href", props.href),
+    attribute("title", props.title),
+    ...(props.attributes ?? []),
+  ]).children([
+    ...(props.media
+      ? [
+          h.span
+            .class(stylex.props(styles.media).className ?? "")
+            .attr("aria-hidden", `${true}`)
+            .children([props.media]),
+        ]
+      : []),
+    h.span
+      .class(stylex.props(styles.title).className ?? "")
+      .children([props.title]),
+  ]);
 
 type Ordering<Row> = {
   rows: readonly Row[];
@@ -206,21 +211,20 @@ export const collection = <Row, Message>(
   props: CollectionProps<Row, Message>,
   h: HtmlBuilder<Message>,
 ): Html => {
-  if (!props.rows.length && !props.loading) return props.empty ?? h.empty;
+  if (!props.rows.length && !props.loading) return props.empty ?? null;
   const groups = collectionGroups(props);
   const heading = (label: string, count: number) => [
     label,
-    h.span(
-      [h.Class(stylex.props(styles.groupCount).className ?? "")],
-      [String(count)],
-    ),
+    h.span
+      .class(stylex.props(styles.groupCount).className ?? "")
+      .children([String(count)]),
   ];
   const headingAttributes = (label: string, count: number) => [
-    h.Class(stylex.props(styles.groupHeading).className ?? ""),
-    h.AriaLabel(`${label}, ${count}`),
+    attribute("class", stylex.props(styles.groupHeading).className ?? ""),
+    attribute("aria-label", `${label}, ${count}`),
   ];
   if (props.layout === "list") {
-    if (!props.rows.length) return props.loading ?? h.empty;
+    if (!props.rows.length) return props.loading ?? null;
     const lists = groups.map(({ key, label, rows }) => {
       const list = itemGroup(
         rows.map((row) =>
@@ -237,26 +241,23 @@ export const collection = <Row, Message>(
       );
       return label === null
         ? list
-        : h.section(
-            [h.Key(key), h.AriaLabel(label)],
-            [
-              h.h2(
+        : h.section
+            .key(key)
+            .attr("aria-label", label)
+            .children([
+              applyAttributes(
+                h.h2,
                 headingAttributes(label, rows.length),
-                heading(label, rows.length),
-              ),
+              ).children(heading(label, rows.length)),
               list,
-            ],
-          );
+            ]);
     });
     return props.groupBy
-      ? h.div(
-          [
-            h.DataAttribute("slot", "collection-groups"),
-            h.Class(stylex.props(styles.groups).className ?? ""),
-          ],
-          lists,
-        )
-      : (lists[0] ?? h.empty);
+      ? h.div
+          .attr("data-slot", "collection-groups")
+          .class(stylex.props(styles.groups).className ?? "")
+          .children(lists)
+      : (lists[0] ?? null);
   }
 
   const { columns, action } = props;
@@ -268,18 +269,18 @@ export const collection = <Row, Message>(
           label: "Actions",
           hideLabel: true,
           cell: (row) =>
-            h.div(
-              [h.Class(stylex.props(styles.action).className ?? "")],
-              [action(row)],
-            ),
-          placeholder: () => h.empty,
+            h.div
+              .class(stylex.props(styles.action).className ?? "")
+              .children([action(row)]),
+          placeholder: () => null,
         },
       ]
     : columns;
   const attributes = (column: CollectionColumn<Row>, header: boolean) => [
-    h.Key(column.key),
-    h.DataAttribute("column", column.key),
-    h.Class(
+    key(column.key),
+    attribute("data-column", column.key),
+    attribute(
+      "class",
       classNames(
         stylex.props(
           styles.cell,
@@ -291,82 +292,76 @@ export const collection = <Row, Message>(
     ),
   ];
   const headings = fields.map((column) =>
-    h.th(
-      [
-        ...attributes(column, true),
-        h.Scope("col"),
-        ...(column.hideLabel ? [h.AriaLabel(column.label)] : []),
-      ],
-      column.hideLabel ? [] : [column.label],
-    ),
+    applyAttributes(h.th, [
+      ...attributes(column, true),
+      attribute("scope", "col"),
+      ...(column.hideLabel ? [attribute("aria-label", column.label)] : []),
+    ]).children(column.hideLabel ? [] : [column.label]),
   );
   const cells = fields.map((column) => ({
     attributes: attributes(column, false),
     cell: column.cell,
     placeholder: column.placeholder,
   }));
-  const rowClass = h.Class(
+  const rowClass = attribute(
+    "class",
     classNames(
       stylex.props(stylex.defaultMarker(), styles.row).className,
       props.rowClassName,
     ),
   );
   const rowView = (row: Row) =>
-    h.tr(
-      [h.Key(props.key(row)), rowClass, ...(props.rowAttributes?.(row) ?? [])],
-      cells.map(({ attributes, cell }) => h.td(attributes, [cell(row)])),
+    applyAttributes(h.tr, [
+      key(props.key(row)),
+      rowClass,
+      ...(props.rowAttributes?.(row) ?? []),
+    ]).children(
+      cells.map(({ attributes, cell }) =>
+        applyAttributes(h.td, attributes).children([cell(row)]),
+      ),
     );
   const placeholders = () =>
-    h.tbody(
-      [],
+    h.tbody.children(
       Array.from({ length: 4 }, (_, index) =>
-        h.tr(
-          [h.Key(String(index))],
-          cells.map(({ attributes, placeholder }) =>
-            h.td(attributes, [
-              placeholder ? placeholder(index) : skeleton("md", h),
-            ]),
+        h.tr
+          .key(String(index))
+          .children(
+            cells.map(({ attributes, placeholder }) =>
+              applyAttributes(h.td, attributes).children([
+                placeholder ? placeholder(index) : skeleton("md", h),
+              ]),
+            ),
           ),
-        ),
       ),
     );
   const loading = props.loading && !props.rows.length;
   const bodies = loading
     ? [placeholders()]
     : groups.map(({ key, label, rows }) =>
-        h.tbody(
-          [h.Key(key)],
-          [
-            label === null
-              ? h.empty
-              : h.tr(
-                  [],
-                  [
-                    // Spanning every column would reserve space for columns
-                    // hidden by container queries on compact screens.
-                    h.th(
-                      [
-                        ...headingAttributes(label, rows.length),
-                        h.Scope("rowgroup"),
-                      ],
-                      heading(label, rows.length),
-                    ),
-                  ],
-                ),
-            ...rows.map(rowView),
-          ],
-        ),
+        h.tbody.key(key).children([
+          label === null
+            ? null
+            : h.tr.children([
+                // Spanning every column would reserve space for columns
+                // hidden by container queries on compact screens.
+                applyAttributes(h.th, [
+                  ...headingAttributes(label, rows.length),
+                  attribute("scope", "rowgroup"),
+                ]).children(heading(label, rows.length)),
+              ]),
+          ...rows.map(rowView),
+        ]),
       );
-  return h.table(
-    [
-      h.DataAttribute("slot", "collection-table"),
-      h.Class(
-        classNames(stylex.props(styles.table).className, props.className),
-      ),
-      loading ? h.AriaHidden(true) : h.AriaLabel(props.label),
-    ],
-    [h.thead([], [h.tr([], headings)]), ...bodies],
-  );
+  return applyAttributes(h.table, [
+    attribute("data-slot", "collection-table"),
+    attribute(
+      "class",
+      classNames(stylex.props(styles.table).className, props.className),
+    ),
+    loading
+      ? attribute("aria-hidden", true)
+      : attribute("aria-label", props.label),
+  ]).children([h.thead.children([h.tr.children(headings)]), ...bodies]);
 };
 
 // Use the same primary destination and row actions in both presentations.

@@ -1,14 +1,16 @@
+import type { View } from "effect/ui";
+import { applyAttributes, onRemove } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Dialog } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { layerContentAttribute, PlaceLayerContent } from "./layer-content.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = EffectHtml.H<Message>;
 
 const styles = stylex.create({
   header: {
@@ -33,7 +35,6 @@ const styles = stylex.create({
 export const dialogFormClassName = stylex.props(styles.form).className ?? "";
 
 const Config = Schema.Struct({
-  contentInSlots: Schema.optionalKey(Schema.Boolean),
   id: Schema.String,
   open: Schema.Boolean,
   title: Schema.String,
@@ -48,21 +49,9 @@ const Config = Schema.Struct({
 });
 
 const Events = UiSchema.TaggedEnum({ Dismissed: {}, Closed: {} });
-const element = CustomElement.define({
-  tag: "orumai-modal-dialog",
-  properties: { config: Config },
-  events: {
-    dismissed: Events.cases.Dismissed,
-    closed: Events.cases.Closed,
-  },
-});
-
-const contentId = (id: string) => `${id}-form-content`;
-const actionsId = (id: string) => `${id}-header-actions`;
-
 export const Modal = EffectHtml.component({
   name: "OrumaiModalDialog",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Config }),
   slots: ["content", "headerActions"],
   model: Schema.Void,
   message: Events,
@@ -86,7 +75,6 @@ export const Modal = EffectHtml.component({
       showCloseButton,
       focusClose,
       hasHeaderActions,
-      contentInSlots,
     } = h.props.config;
     return Dialog(h, {
       key: id,
@@ -156,20 +144,9 @@ export const Modal = EffectHtml.component({
                                 "",
                             )
                             .children(
-                              contentInSlots
+                              hasHeaderActions
                                 ? h.slots.headerActions
-                                : hasHeaderActions
-                                  ? h.div
-                                      .attr(
-                                        "data-slot",
-                                        "dialog-header-actions",
-                                      )
-                                      .onMount(
-                                        PlaceLayerContent({
-                                          id: actionsId(id),
-                                        }),
-                                      )
-                                  : undefined,
+                                : undefined,
                               showCloseButton === false
                                 ? undefined
                                 : parts
@@ -210,9 +187,7 @@ export const Modal = EffectHtml.component({
                                     ),
                             ),
                         ),
-                  contentInSlots
-                    ? h.slots.content
-                    : h.div.onMount(PlaceLayerContent({ id: contentId(id) })),
+                  h.slots.content,
                 ),
             ),
         ) ?? h.div,
@@ -220,18 +195,8 @@ export const Modal = EffectHtml.component({
   },
 });
 
-export const registerModalDialog = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Modal, {
-    props: { config: { id: "", title: "", open: false, pending: false } },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const modalDialog = <Message>(
-  props: Omit<
-    typeof Config.Type,
-    "contentInSlots" | "hasHeaderActions" | "size"
-  > & {
+  props: Omit<typeof Config.Type, "hasHeaderActions" | "size"> & {
     content: Html;
     headerActions?: ReadonlyArray<Html>;
     size?: typeof Config.Type.size;
@@ -241,45 +206,27 @@ export const modalDialog = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html => {
-  const view = element.withMessage(h);
-  const {
-    content,
-    headerActions,
-    size,
-    onDismiss,
-    onClosed,
-    onUnmount,
-    ...config
-  } = props;
-  const hasHeaderActions = (headerActions?.length ?? 0) > 0;
-  return h.div(
-    [
-      h.Key(config.id),
-      ...(config.open && onUnmount ? [h.OnUnmount(onUnmount())] : []),
-    ],
-    [
-      h.div(
-        [h.Hidden(true)],
-        [
-          h.div(
-            [layerContentAttribute(h), h.Id(contentId(config.id))],
-            [content],
-          ),
-          h.div(
-            [
-              layerContentAttribute(h),
-              h.Id(actionsId(config.id)),
-              h.Class(stylex.props(styles.headerActions).className ?? ""),
-            ],
-            [...(headerActions ?? [])],
-          ),
-        ],
-      ),
-      view([
-        view.Config({ ...config, ...(size ? { size } : {}), hasHeaderActions }),
-        view.OnDismissed(() => onDismiss()),
-        ...(onClosed ? [view.OnClosed(() => onClosed())] : []),
-      ]),
-    ],
+  const { content, headerActions, onDismiss, onClosed, onUnmount, ...config } =
+    props;
+  return applyAttributes(
+    h.div.key(config.id),
+    config.open && onUnmount ? [onRemove(h, onUnmount())] : [],
+  ).children(
+    Modal(h, {
+      key: config.id,
+      props: {
+        config: {
+          ...config,
+          hasHeaderActions: Boolean(headerActions?.length),
+        },
+      },
+      slots: {
+        content: h.div.children(content),
+        headerActions: h.div
+          .class(stylex.props(styles.headerActions).className ?? "")
+          .children(headerActions ?? []),
+      },
+      onEmit: { Dismissed: onDismiss, Closed: onClosed ?? (() => undefined) },
+    }),
   );
 };

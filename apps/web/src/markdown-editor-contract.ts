@@ -1,5 +1,6 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { Schema } from "effect";
-import { CustomElement } from "foldkit";
+
 import { ItemId } from "./items-contract.ts";
 import { ItemSource } from "./item-sync-contract.ts";
 export const InlineImagePaste = Schema.Struct({
@@ -11,7 +12,7 @@ export const InlineImageUploads = Schema.Record(
   Schema.Union([Schema.Literal(true), Schema.String, Schema.instanceOf(File)]),
 );
 
-export const markdownEditor = CustomElement.define({
+export const markdownEditor = BrowserHtml.customElement({
   tag: "orumai-markdown-editor",
   properties: {
     value: Schema.String,

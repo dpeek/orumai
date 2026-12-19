@@ -1,10 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Combobox } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { plusIconPaths, searchIconPaths } from "./icons.ts";
@@ -14,6 +14,9 @@ import {
   popupSurfaceClassName,
 } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   positioner: {
@@ -126,20 +129,9 @@ const Events = UiSchema.TaggedEnum({
 });
 const Model = Schema.Struct({ query: Schema.String });
 
-const element = CustomElement.define({
-  tag: "orumai-combobox",
-  properties: { config: ComboboxConfig },
-  events: {
-    opened: Events.cases.Opened,
-    closed: Events.cases.Closed,
-    queried: Events.cases.Queried,
-    picked: Events.cases.Picked,
-  },
-});
-
 export const Select = EffectHtml.component({
   name: "OrumaiCombobox",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: ComboboxConfig }),
   model: Model,
   message: Events,
   events: Events,
@@ -393,28 +385,6 @@ export const Select = EffectHtml.component({
   },
 });
 
-export const registerCombobox = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Select, {
-    props: {
-      config: {
-        id: "",
-        label: "",
-        triggerLabel: "",
-        triggerText: "",
-        triggerIconPaths: [],
-        searchLabel: "",
-        emptyMessage: "",
-        feedback: null,
-        items: [],
-        selected: [],
-        open: false,
-        disabled: false,
-      },
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const combobox = <Message>(
   config: Omit<typeof ComboboxConfig.Type, "filter"> & {
     onOpenChange: (open: boolean) => Message;
@@ -424,13 +394,14 @@ export const combobox = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html => {
-  const view = element.withMessage(h);
   const { onOpenChange, onQuery, onPick, ...props } = config;
-  return view([
-    view.Config({ ...props, filter: onQuery ? "none" : "contains" }),
-    view.OnOpened(() => onOpenChange(true)),
-    view.OnClosed(() => onOpenChange(false)),
-    ...(onQuery ? [view.OnQueried(({ query }) => onQuery(query))] : []),
-    view.OnPicked(({ value }) => onPick(value)),
-  ]);
+  return Select(h, {
+    props: { config: { ...props, filter: onQuery ? "none" : "contains" } },
+    onEmit: {
+      Opened: () => onOpenChange(true),
+      Closed: () => onOpenChange(false),
+      Queried: onQuery ? ({ query }) => onQuery(query) : () => undefined,
+      Picked: ({ value }) => onPick(value),
+    },
+  });
 };

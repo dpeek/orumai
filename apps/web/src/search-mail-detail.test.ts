@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { inertHtml } from "foldkit/html";
+import { html as inertHtml } from "./route-view-test-support.ts";
 import { afterEach, vi } from "vitest";
 import { mailHtmlSandbox } from "./inbox-html.ts";
 import {
@@ -15,7 +15,8 @@ vi.mock("@orumai/ui", () => ({
   button: vi.fn(),
   buttonClassName: () => "",
   ellipsisIcon: vi.fn(),
-  itemDisclosure: (props: unknown) => props,
+  itemDisclosure: (props: unknown, h: typeof inertHtml) =>
+    h.div.children(JSON.stringify(props)),
   timestamp: (value: number) => String(value),
 }));
 vi.mock("./mail-avatar.ts", () => ({ mailAvatar: vi.fn() }));

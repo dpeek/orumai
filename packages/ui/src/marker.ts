@@ -1,6 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   separator: {
@@ -44,21 +48,15 @@ export const marker = <Message>(
   props: Readonly<{ label: string; onClick: Message }>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.div(
-    [
-      h.DataAttribute("slot", "marker"),
-      h.DataAttribute("variant", "separator"),
-      h.Class(stylex.props(styles.separator).className ?? ""),
-    ],
-    [
-      h.button(
-        [
-          h.Type("button"),
-          h.DataAttribute("slot", "button"),
-          h.Class(stylex.props(styles.trigger).className ?? ""),
-          h.OnClick(props.onClick),
-        ],
-        [props.label],
-      ),
-    ],
-  );
+  h.div
+    .attr("data-slot", "marker")
+    .attr("data-variant", "separator")
+    .class(stylex.props(styles.separator).className ?? "")
+    .children([
+      h.button
+        .attr("type", "button")
+        .attr("data-slot", "button")
+        .class(stylex.props(styles.trigger).className ?? "")
+        .on("click", props.onClick)
+        .children([props.label]),
+    ]);

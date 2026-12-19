@@ -1,3 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  attribute,
+  applyAttributes,
+  key as elementKey,
+  onMount,
+} from "@orumai/ui/view-attributes";
 import {
   collection,
   detailSection,
@@ -10,9 +18,8 @@ import {
   taskIconPaths,
 } from "@orumai/ui";
 import { Effect } from "effect";
-import { Mount } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { Mount as ElementMount } from "effect/ui";
+import { UiSchema as MessageSchema } from "effect/ui";
 import type { DetailCollections } from "./detail-collections.ts";
 import {
   itemCatalog,
@@ -20,6 +27,9 @@ import {
   type ItemSummary,
 } from "./items-contract.ts";
 import { itemHref } from "./item-paths.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const itemIcons = {
   contact: peopleIconPaths,
@@ -80,7 +90,9 @@ export const itemListSection = <Row extends ItemSummary, Message>(
             key,
             row: (row) => ({
               ...itemLink(row, href(row), h),
-              linkAttributes: [h.AriaDescription(itemLabel(row.kind))],
+              linkAttributes: [
+                attribute("aria-description", itemLabel(row.kind)),
+              ],
             }),
             action,
             empty,
@@ -95,18 +107,19 @@ export const itemListSection = <Row extends ItemSummary, Message>(
 export const itemPropertyStrip = <Message>(
   children: readonly Html[],
   h: HtmlBuilder<Message>,
-) => h.div([h.Class("task-property-strip")], [...children]);
+) => h.div.class("task-property-strip").children([...children]);
 
-const DetailMessage = defineMessageUnion({ FocusUpdated: {} });
-export const FocusDetail = Mount.define("FocusItemDetail", {
-  messages: [DetailMessage.FocusUpdated],
-  execute: ({ element }) =>
+const DetailMessage = MessageSchema.TaggedEnum({ FocusUpdated: {} });
+export const FocusDetail = ElementMount.make(
+  "FocusItemDetail",
+  {},
+  (element: Element) =>
     Effect.sync(() => {
       if (element instanceof HTMLElement)
         element.focus({ preventScroll: true });
       return DetailMessage.FocusUpdated();
     }),
-});
+);
 
 export type ItemDetailInputs = {
   related: (id: string, collections?: DetailCollections) => Html;
@@ -117,17 +130,15 @@ export const itemDetailContent = <Message>(
   h: HtmlBuilder<Message>,
   { key, scrollable }: { key?: string; scrollable?: boolean } = {},
 ) =>
-  h.div(
-    [
-      ...(key ? [h.Key(key)] : []),
-      h.Class(
-        scrollable
-          ? "workspace-results item-detail-content"
-          : "item-detail-content",
-      ),
-    ],
-    children,
-  );
+  applyAttributes(h.div, [
+    ...(key ? [elementKey(key)] : []),
+    attribute(
+      "class",
+      scrollable
+        ? "workspace-results item-detail-content"
+        : "item-detail-content",
+    ),
+  ]).children(children);
 
 type DetailBody =
   | { status: Html }
@@ -149,28 +160,28 @@ export const itemDetail = <Message>(
   h: HtmlBuilder<Message | typeof DetailMessage.Type>,
 ): Html => {
   const { id, kind, body } = props;
-  return h.section(
-    [
-      h.Key(id),
-      h.Class(
-        `${props.embedded ? "embedded-detail" : "workspace-detail"} item-detail ${kind}-detail`,
-      ),
-      h.AriaLabel(`${itemLabel(kind)} details`),
-      ...(props.embedded ? [] : [h.Tabindex(-1), h.OnMount(FocusDetail())]),
-    ],
-    [
-      props.header ?? h.empty,
-      "status" in body
-        ? body.status
-        : itemDetailContent(
-            [
-              ...body.sections,
-              ...(body.related ? [body.related(id, body.collections)] : []),
-            ],
-            h,
-            { key: id },
-          ),
-      props.dialog ?? h.empty,
-    ],
-  );
+  return applyAttributes(h.section, [
+    elementKey(id),
+    attribute(
+      "class",
+      `${props.embedded ? "embedded-detail" : "workspace-detail"} item-detail ${kind}-detail`,
+    ),
+    attribute("aria-label", `${itemLabel(kind)} details`),
+    ...(props.embedded
+      ? []
+      : [attribute("tabindex", -1), onMount(FocusDetail())]),
+  ]).children([
+    props.header ?? null,
+    "status" in body
+      ? body.status
+      : itemDetailContent(
+          [
+            ...body.sections,
+            ...(body.related ? [body.related(id, body.collections)] : []),
+          ],
+          h,
+          { key: id },
+        ),
+    props.dialog ?? null,
+  ]);
 };

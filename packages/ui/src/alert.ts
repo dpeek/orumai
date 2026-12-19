@@ -1,10 +1,15 @@
-// Adapted from CreaseUI's StyleX Alert. See ../THIRD_PARTY_NOTICES.md.
+import { Html as BrowserHtml } from "effect/ui/html";
+import { applyAttributes, key, attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { outlineIcon } from "./icons.ts";
 import { alertColors, controls } from "./tokens.stylex.ts";
+
+// Adapted from CreaseUI's StyleX Alert. See ../THIRD_PARTY_NOTICES.md.
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   root: {
@@ -142,53 +147,44 @@ export const alert = <Message>(
   }: AlertContent & Readonly<{ action?: Html | undefined }>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.div(
-    [
-      h.DataAttribute("slot", "alert"),
-      h.DataAttribute("severity", severity),
-      h.Class(rootClassName(severity, !message)),
-    ],
-    [
+  h.div
+    .attr("data-slot", "alert")
+    .attr("data-severity", severity)
+    .class(rootClassName(severity, !message))
+    .children([
       message
-        ? h.div(
-            [
-              h.Key("icon"),
-              h.DataAttribute("slot", "alert-icon"),
-              h.Class(iconClassName),
-            ],
-            [outlineIcon(h, icons[severity])],
-          )
-        : h.empty,
-      h.div(
-        [
-          h.Key("title"),
-          h.DataAttribute("slot", "alert-title"),
-          ...(messageId ? [h.Id(messageId)] : []),
-          ...(announcement === "static"
-            ? []
-            : [
-                h.Role(announcement),
-                h.AriaLive(announcement === "alert" ? "assertive" : "polite"),
-                h.AriaAtomic(true),
-              ]),
-          h.Class(titleClassName),
-        ],
-        message ? [message] : [],
-      ),
+        ? h.div
+            .key("icon")
+            .attr("data-slot", "alert-icon")
+            .class(iconClassName)
+            .children([outlineIcon(h, icons[severity])])
+        : null,
+      applyAttributes(h.div, [
+        key("title"),
+        attribute("data-slot", "alert-title"),
+        ...(messageId ? [attribute("id", messageId)] : []),
+        ...(announcement === "static"
+          ? []
+          : [
+              attribute("role", announcement),
+              attribute(
+                "aria-live",
+                announcement === "alert" ? "assertive" : "polite",
+              ),
+              attribute("aria-atomic", true),
+            ]),
+        attribute("class", titleClassName),
+      ]).children(message ? [message] : []),
       ...(message && action
         ? [
-            h.div(
-              [
-                h.Key("action"),
-                h.DataAttribute("slot", "alert-action"),
-                h.Class(stylex.props(styles.action).className ?? ""),
-              ],
-              [action],
-            ),
+            h.div
+              .key("action")
+              .attr("data-slot", "alert-action")
+              .class(stylex.props(styles.action).className ?? "")
+              .children([action]),
           ]
         : []),
-    ],
-  );
+    ]);
 
 // Shared Alert styling for callers that render directly into the DOM.
 export const createAlert = ({

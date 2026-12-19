@@ -1,3 +1,7 @@
+import type { View } from "effect/ui";
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { applyAttributes } from "@orumai/ui/view-attributes";
 import { documentTypography, trashIconPaths } from "@orumai/ui";
 import {
   alert,
@@ -7,14 +11,11 @@ import {
   dialogFooterClassName,
   nativeSelect,
   outlineIcon,
-  PlaceLayerContent,
   spinnerIcon,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { mailMessageLink, mailRouteFor } from "./inbox-contract.ts";
 import { creationProblems, privateAudience } from "./creation-destination.ts";
 import { Draft, selected as selectedWorkspace } from "./creation-draft.ts";
@@ -40,6 +41,8 @@ import {
 import * as Tasks from "./tasks.ts";
 import { sortedTags } from "./task-list-workspaces.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const TaskDocument = Schema.Struct({
   id: Task.fields.id,
@@ -91,7 +94,6 @@ const Screen = UiSchema.TaggedEnum({
     ...DocumentInputs,
     confirmed: Schema.NullOr(ConfirmedDescription),
     author: Schema.NullOr(Schema.String),
-    dependencySlot: Schema.String,
     run: Schema.NullOr(TaskRun),
     runTime: Schema.Number,
   },
@@ -328,6 +330,7 @@ const destination = (
 const documentHeader = (
   screen: typeof Screen.cases.Create.Type | typeof Screen.cases.Detail.Type,
   h: H,
+  dependencies?: View.Outlet,
 ) => {
   const creating = screen._tag === "Create";
   const properties = {
@@ -351,10 +354,8 @@ const documentHeader = (
           taskProperty("projectId", properties, h, emit),
           !screen.hiddenTaskFields.dueOn &&
             taskProperty("dueOn", properties, h, emit),
-          !creating &&
-            h.div
-              .class("task-dependency-slot")
-              .onMount(PlaceLayerContent({ id: screen.dependencySlot })),
+          dependencies &&
+            h.div.class("task-dependency-slot").children(dependencies),
         ),
       creating && destination(screen, h),
     );
@@ -455,11 +456,15 @@ const mailSources = (description: string, h: H) => {
   );
 };
 
-const detail = (screen: typeof Screen.cases.Detail.Type, h: H) =>
+const detail = (
+  screen: typeof Screen.cases.Detail.Type,
+  h: H,
+  dependencies: View.Outlet,
+) =>
   h.div
     .class("task-editor")
     .children(
-      documentHeader(screen, h),
+      documentHeader(screen, h, dependencies),
       description(screen, h),
       screen.author && h.p.children(`Created by ${screen.author}`),
       mailSources(screen.task.description, h),
@@ -545,14 +550,10 @@ const feedback = (screen: typeof Screen.cases.Feedback.Type, h: H) =>
     ),
   );
 
-const element = CustomElement.define({
-  tag: "orumai-task-editor",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { interacted: Interaction.cases.Interacted },
-});
 export const TaskEditor = Html.component({
   name: "TaskEditor",
-  props: Schema.Struct(element.properties),
+  slots: ["dependencies"],
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Event,
   events: Interaction,
@@ -569,7 +570,7 @@ export const TaskEditor = Html.component({
     h.props.screen
       ? Screen.match(h.props.screen, {
           Create: (screen) => createForm(screen, h),
-          Detail: (screen) => detail(screen, h),
+          Detail: (screen) => detail(screen, h, h.slots.dependencies),
           ConfirmDelete: ({ config }) => confirmDelete(config, h),
           Delete: (screen) => deleteAction(screen, h),
           Feedback: (screen) => feedback(screen, h),
@@ -579,25 +580,23 @@ export const TaskEditor = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, TaskEditor, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const hosted = <Parent>(
   key: string,
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   onEvent?: (event: Event) => Parent,
+  dependencies: View.Input<Parent> = null,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(key),
-    host.Screen(screen),
-    ...(onEvent ? [host.OnInteracted(({ action }) => onEvent(action))] : []),
-  ]);
+  return applyAttributes(h.div, [attribute("class", "task-editor")]).children(
+    TaskEditor(h, {
+      key: key,
+      props: { screen: screen },
+      slots: { dependencies },
+      onEmit: {
+        Interacted: onEvent ? ({ action }) => onEvent(action) : () => undefined,
+      },
+    }),
+  );
 };
 
 export type TaskDocumentInputs = ViewInputs & {
@@ -689,7 +688,7 @@ export const createView = <Parent>(
             return actions.reviewDestination();
         }
       })
-    : h.empty;
+    : null;
 };
 
 export const deleteTaskDialog = (
@@ -736,7 +735,7 @@ export const detailDocument = (
   model: Tasks.Model,
   saved: Task,
   inputs: TaskDocumentInputs,
-  dependencySlot: string,
+  dependencies: View.Input<Tasks.Message>,
   h: HtmlBuilder<Tasks.Message>,
 ) => {
   const task = Tasks.editedTask(model, saved);
@@ -770,12 +769,12 @@ export const detailDocument = (
               ? "the workspace owner"
               : "a workspace member"))
           : null,
-      dependencySlot,
       run: Tasks.taskRunActivity(model, task) ?? null,
       runTime: model.runActivityTime,
     }),
     h,
     taskEvent,
+    dependencies,
   );
 };
 
@@ -793,7 +792,7 @@ export const taskDeleteAction = (
         h,
         taskEvent,
       )
-    : h.empty;
+    : null;
 
 export const taskEditStatus = (
   model: Tasks.Model,

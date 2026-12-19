@@ -1,3 +1,13 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  key,
+  booleanAttribute,
+  onRemove,
+  onMount,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
+import { renderSection } from "./render-section.ts";
 import { Dialog } from "@orumai/ui";
 import {
   AlertDialog,
@@ -9,12 +19,10 @@ import {
   outlineIcon,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { mapMessage } from "foldkit/mount";
+import { Html } from "effect/ui/html";
+import { map as mapMount } from "effect/ui/Mount";
 import * as Attachments from "./inbox-attachments.ts";
 import { composeView } from "./inbox-compose-view.ts";
 import {
@@ -44,6 +52,8 @@ import {
   workspaceLayoutAction,
   type ScreenSwitcherInputs,
 } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const { Message } = Inbox;
 const model = Inbox.Model.fields;
@@ -87,11 +97,6 @@ const Screen = UiSchema.TaggedEnum({
   EmptyTrash: { trash: Trash },
 });
 
-const element = CustomElement.define({
-  tag: "orumai-inbox-view",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { interacted: Event.cases.Interacted },
-});
 const mailboxIcons = {
   inbox:
     "M4 12l2.5-7h11l2.5 7v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-6Zm0 0h4l2 3h4l2-3h4",
@@ -154,7 +159,6 @@ const drawerView = (navigation: Navigation, h: H) =>
         triggerId: `${navigation.drawer.id}-button`,
         open: navigation.drawer.isOpen,
         hasHeaderActions: false,
-        contentInSlots: true,
       },
     },
     slots: { content: folderNavigation(navigation, h) },
@@ -171,7 +175,7 @@ const drawerView = (navigation: Navigation, h: H) =>
 
 const InboxView = Html.component({
   name: "InboxView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -294,13 +298,6 @@ const InboxView = Html.component({
     ),
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, InboxView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const host = <Parent>(
   h: HtmlBuilder<Parent>,
   emit: (message: Inbox.Message) => NoInfer<Parent>,
@@ -308,14 +305,17 @@ const host = <Parent>(
   inert = false,
   unmount?: Inbox.Message,
 ) => {
-  const view = element.withMessage(h);
-  return view([
-    h.Key(screen._tag),
-    view.Screen(screen),
-    view.OnInteracted(({ message }) => emit(message)),
-    ...(inert ? [h.Inert(true)] : []),
-    ...(unmount ? [h.OnUnmount(emit(unmount))] : []),
-  ]);
+  return applyAttributes(h.div, [
+    ...(inert ? [booleanAttribute("inert", true)] : []),
+    ...(unmount ? [onRemove(h, emit(unmount))] : []),
+    attribute("class", "inbox-view"),
+  ]).children(
+    InboxView(h, {
+      key: screen._tag,
+      props: { screen: screen },
+      onEmit: { Interacted: ({ message }) => emit(message) },
+    }),
+  );
 };
 
 export const composer = <Parent>(
@@ -371,14 +371,14 @@ export const view = <Parent>(
                   : "Loading messages…",
           }),
         )
-      : h.empty;
+      : null;
   const entry = model.entry;
   return workspace(
     {
       className: "inbox",
       attributes: [
-        h.Key("mail-workspace"),
-        h.OnMount(mapMessage(WatchWorkspaceWidth(), emit)),
+        key("mail-workspace"),
+        onMount(mapMount(WatchWorkspaceWidth(), emit)),
       ],
       layout: split ? "split" : "stacked",
       header: screenHeader(
@@ -438,7 +438,7 @@ export const view = <Parent>(
             },
             h,
           )
-        : h.empty,
+        : null,
       sidebar: {
         switcher: screenSwitcher,
         content: hosted(Screen.Sidebar({ navigation })),
@@ -462,7 +462,7 @@ export const view = <Parent>(
       dialog: trash
         ? hosted(Screen.EmptyTrash({ trash }))
         : entry?.attachments?.length
-          ? h.submodel({
+          ? renderSection(h, {
               slotId: `inbox-attachments-${entry.id}`,
               view: Attachments.previewView,
               model: {

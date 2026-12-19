@@ -1,10 +1,11 @@
+import { FocusDetail } from "./item-detail.ts";
 import { it } from "@effect/vitest";
 import { vi } from "vitest";
 import { Effect } from "effect";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import type { Html } from "effect/ui/html";
+import { routeScene } from "./route-view-test-support.ts";
 import { workspaceProjectTasks } from "./collection-view.ts";
 import {
   ProjectDetail,
@@ -12,7 +13,6 @@ import {
   projectScreen,
 } from "./project-detail.ts";
 import * as Projects from "./task-projects.ts";
-import { FocusDetail } from "./item-detail.ts";
 import { projectDetailView } from "./tasks-view.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
@@ -41,100 +41,116 @@ const project = {
 
 const pane = {
   update: Tasks.update,
-  view: (model: Tasks.Model, h: HtmlBuilder<Tasks.Message>) =>
-    h.submodel({
-      slotId: "selected-project",
-      view: projectDetailView,
+  view: (model: Tasks.Model, h: Html.H<Tasks.Message>) =>
+    projectDetailView(
       model,
-      viewInputs: {
+      {
         id: project.id,
         related: (id, collections) =>
-          h.section([h.AriaLabel("Related")], [id, ...(collections ?? [])]),
-        navigation: () => [h.a([h.Href("/results")], ["Back to results"])],
+          h.section
+            .attr("aria-label", "Related")
+            .children(id, collections ?? []),
+        navigation: () => [
+          h.a.attr("href", "/results").children("Back to results"),
+        ],
         href: (id) => `/results#${id}`,
       },
-      toParentMessage: (message) => message,
-    }),
+      h,
+    ),
 };
 
-it("embeds the selected project's editable details independently of the Tasks list", () => {
-  const previousProject = {
-    ...project,
-    id: crypto.randomUUID(),
-    name: "Previous project",
-  };
-  Scene.scene(
-    pane,
-    Scene.given({
-      ...Tasks.initial,
-      accountId: "member",
-      projectId: previousProject.id,
-      projects: {
-        ...Tasks.initial.projects,
-        projects: [previousProject, project],
-      },
+it.effect(
+  "embeds the selected project's editable details independently of the Tasks list",
+  () =>
+    Effect.gen(function* () {
+      const previousProject = {
+        ...project,
+        id: crypto.randomUUID(),
+        name: "Previous project",
+      };
+      {
+        const scene = yield* routeScene(pane, {
+          ...Tasks.initial,
+          accountId: "member",
+          projectId: previousProject.id,
+          projects: {
+            ...Tasks.initial.projects,
+            projects: [previousProject, project],
+          },
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(HtmlLocator.role("link", { name: "Back to results" }))
+          .toHaveAttribute("href", "/results");
+        scene
+          .expect(HtmlLocator.role("link", { name: "View project tasks" }))
+          .toHaveAttribute("href", taskProjectPath(project.id));
+        scene
+          .expect(HtmlLocator.label("Related"))
+          .toHaveText(new RegExp(project.id));
+        scene
+          .expect(HtmlLocator.label("Related"))
+          .toHaveText(new RegExp("file"));
+      }
     }),
-    Scene.Mount.resolve(FocusDetail, { _tag: "FocusUpdated" }),
-    Scene.expect(Scene.role("link", { name: "Back to results" })).toHaveAttr(
-      "href",
-      "/results",
-    ),
-    Scene.expect(Scene.role("link", { name: "View project tasks" })).toHaveAttr(
-      "href",
-      taskProjectPath(project.id),
-    ),
-    Scene.expect(Scene.label("Related")).toContainText(project.id),
-    Scene.expect(Scene.label("Related")).toContainText("file"),
-  );
-});
+);
 
-it("keeps navigation available while project data loads or needs a retry", () => {
-  for (const loadError of [false, true])
-    Scene.scene(
-      pane,
-      Scene.given({
+it.effect(
+  "keeps navigation available while project data loads or needs a retry",
+  () =>
+    Effect.gen(function* () {
+      for (const loadError of [false, true]) {
+        const scene = yield* routeScene(pane, {
+          ...Tasks.initial,
+          accountId: "member",
+          projects: { ...Tasks.initial.projects, loadError },
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(HtmlLocator.role("link", { name: "Back to results" }))
+          .toExist();
+        scene
+          .expect(HtmlLocator.role("button", { name: "Edit project" }))
+          .toBeAbsent();
+        scene
+          .expect(Locator.text(loadError ? "Retry" : "Loading project…"))
+          .toExist();
+      }
+    }),
+);
+
+it.effect("keeps a shared project's tasks in its workspace", () =>
+  Effect.gen(function* () {
+    const source = {
+      workspaceId: crypto.randomUUID(),
+      accessRevision: "a".repeat(32),
+      initial: false,
+      writable: true,
+    };
+    const shared = {
+      ...project,
+      repositoryUrl: "https://github.com/example/release.git",
+    };
+    {
+      const scene = yield* routeScene(pane, {
         ...Tasks.initial,
-        accountId: "member",
-        projects: { ...Tasks.initial.projects, loadError },
-      }),
-      Scene.Mount.resolve(FocusDetail, { _tag: "FocusUpdated" }),
-      Scene.expect(Scene.role("link", { name: "Back to results" })).toExist(),
-      Scene.expect(Scene.role("button", { name: "Edit project" })).toBeAbsent(),
-      Scene.expect(
-        Scene.text(loadError ? "Retry" : "Loading project…"),
-      ).toExist(),
-    );
-});
-
-it("keeps a shared project's tasks in its workspace", () => {
-  const source = {
-    workspaceId: crypto.randomUUID(),
-    accessRevision: "a".repeat(32),
-    initial: false,
-    writable: true,
-  };
-  const shared = {
-    ...project,
-    repositoryUrl: "https://github.com/example/release.git",
-  };
-  Scene.scene(
-    pane,
-    Scene.given({
-      ...Tasks.initial,
-      accountId: "owner",
-      source,
-      projects: { ...Tasks.initial.projects, projects: [shared] },
-    }),
-    Scene.Mount.resolve(FocusDetail, { _tag: "FocusUpdated" }),
-    Scene.expect(Scene.role("link", { name: "View project tasks" })).toHaveAttr(
-      "href",
-      workspaceProjectTasks({
-        workspaceId: source.workspaceId,
-        id: project.id,
-      }),
-    ),
-  );
-});
+        accountId: "owner",
+        source,
+        projects: { ...Tasks.initial.projects, projects: [shared] },
+      });
+      scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+      scene
+        .expect(HtmlLocator.role("link", { name: "View project tasks" }))
+        .toHaveAttribute(
+          "href",
+          workspaceProjectTasks({
+            workspaceId: source.workspaceId,
+            id: project.id,
+          }),
+        );
+    }
+  }),
+);
 
 it.effect(
   "renders a shared project's details and routes edit actions to its project form",

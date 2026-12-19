@@ -1,3 +1,4 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import {
   CreationBinding,
   checkUploadDestination,
@@ -8,9 +9,11 @@ import {
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { Dialog, DropdownMenu, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Dom, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Dom from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   fileApi,
   fileContentApi,
@@ -36,14 +39,7 @@ import {
   removedAuthoredFiles,
   StoredFile,
 } from "./files-contract.ts";
-import {
-  ItemId,
-  ItemTagIds,
-  itemTagLimit,
-  Tag,
-  TagName,
-  tagsApi,
-} from "./items-contract.ts";
+import { ItemId, ItemTagIds, Tag, TagName, tagsApi } from "./items-contract.ts";
 import { matchesRelation, RelationMembers } from "./item-membership.ts";
 import { readSessionChange } from "./browser-session-change.ts";
 import * as CollectionView from "./collection-view.ts";
@@ -289,7 +285,7 @@ const receipt = (response: Response) => {
   const filesVersion = itemVersionOf(response, filesVersionHeader);
   return filesVersion === null ? {} : { filesVersion };
 };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Left: {},
   DocumentCacheUpdated: {},
   Opened: {
@@ -405,7 +401,7 @@ export const FocusList = Command.define("FocusFileList", {
   },
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   OpenFile: { id: ItemId, category: FileCategory },
   OpenList: { mode: Schema.Literals(["push", "replace"]) },
   UploadFailed: { error: Schema.String },
@@ -1342,675 +1338,668 @@ const transition = (
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
   if ("request" in message && message.request !== model.request?.id)
     return { model };
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      ChangedLayoutWidth: ({ wide }) => ({
-        model:
-          model.layout.wide === wide
-            ? model
-            : withLayout(model, { ...model.layout, wide }),
-      }),
-      ToggledSplitView: () => {
-        if (!model.layout.wide) return { model };
-        const split = !model.layout.split;
-        return {
-          model: withLayout(model, { ...model.layout, split }),
-          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
-          ...(!split && model.selectedId
-            ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
-            : {}),
-        };
+  return matchMessage<
+    Update.ReturnWithOutMessage<Model, Message, OutMessage>
+  >()(message, {
+    ChangedLayoutWidth: ({ wide }) => ({
+      model:
+        model.layout.wide === wide
+          ? model
+          : withLayout(model, { ...model.layout, wide }),
+    }),
+    ToggledSplitView: () => {
+      if (!model.layout.wide) return { model };
+      const split = !model.layout.split;
+      return {
+        model: withLayout(model, { ...model.layout, split }),
+        commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
+        ...(!split && model.selectedId
+          ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
+          : {}),
+      };
+    },
+    FinishedSavingSplitView: () => ({ model }),
+    DocumentCacheUpdated: () => ({ model }),
+    Left: () => ({ model: selectFileDetail(closeListMenus(model), null) }),
+    OpenedDetail: ({ id }) => ({ model: selectFileDetail(model, id) }),
+    LeftDetail: () => ({ model: selectFileDetail(model, null) }),
+    Opened: ({ id, category, refresh }) => {
+      const current =
+        refresh || id !== model.selectedId || category !== model.category
+          ? { ...closeListMenus(model), category }
+          : model;
+      return {
+        model: selectFileDetail(current, id),
+        ...(id === null && model.selectedId && !selectedFile(model)
+          ? { commands: [FocusFileHeader()] }
+          : {}),
+      };
+    },
+    Retried: () => {
+      if (model.documentLoadFailed)
+        return { model: { ...model, documentLoadFailed: null, error: null } };
+      return model.session
+        ? {
+            model: { ...model, error: null },
+            commands: [
+              FocusFileHeader(),
+              RefreshItems({ accountId: model.session.accountId }),
+            ],
+          }
+        : { model };
+    },
+    GotCategorySheetMessage: ({ message }) => foldCategorySheet(model, message),
+    IndexChanged: ({ accountId, index }) => {
+      if (
+        accountId !== model.session?.accountId ||
+        (model.index && index.version <= model.index.version)
+      )
+        return { model };
+      // The parent keeps the latest confirmed snapshot. Reconcile it once
+      // a pending write returns its version, preserving local drafts.
+      const operation = model.request?.operation._tag;
+      if (
+        model.index &&
+        operation &&
+        operation !== "ReadDocument" &&
+        operation !== "SaveDocument"
+      )
+        return { model };
+      return {
+        model: applyIndex(
+          model.index ? model : { ...model, error: null },
+          index,
+        ),
+      };
+    },
+    IndexUnavailable: ({ accountId }) => ({
+      model:
+        model.index || accountId !== model.session?.accountId
+          ? model
+          : { ...model, error: "Could not load files. Try again." },
+    }),
+    FocusUpdated: () => ({ model }),
+    GotActionMenu: ({ message }) => {
+      const { model: next, commands } = foldActionMenu(model, message);
+      return { model: next, commands };
+    },
+    Unmounted: () => ({ model: closeListMenus(model) }),
+    ActivatedFileAction: () => ({ model }),
+    PickedFile: ({ selected }) =>
+      selected ? start(model, { _tag: "Upload" }) : { model },
+    SubmittedUpload: ({ destination, requestId }) =>
+      start(model, { _tag: "Upload", destination, requestId }),
+    ChangedFilterMenu: ({ open }) => ({
+      model: {
+        ...(open ? closeListMenus(model) : model),
+        filterMenu: { ...model.filterMenu, isOpen: open },
       },
-      FinishedSavingSplitView: () => ({ model }),
-      DocumentCacheUpdated: () => ({ model }),
-      Left: () => ({ model: selectFileDetail(closeListMenus(model), null) }),
-      OpenedDetail: ({ id }) => ({ model: selectFileDetail(model, id) }),
-      LeftDetail: () => ({ model: selectFileDetail(model, null) }),
-      Opened: ({ id, category, refresh }) => {
-        const current =
-          refresh || id !== model.selectedId || category !== model.category
-            ? { ...closeListMenus(model), category }
-            : model;
-        return {
-          model: selectFileDetail(current, id),
-          ...(id === null && model.selectedId && !selectedFile(model)
-            ? { commands: [FocusFileHeader()] }
-            : {}),
-        };
-      },
-      Retried: () => {
-        if (model.documentLoadFailed)
-          return { model: { ...model, documentLoadFailed: null, error: null } };
-        return model.session
-          ? {
-              model: { ...model, error: null },
-              commands: [
-                FocusFileHeader(),
-                RefreshItems({ accountId: model.session.accountId }),
-              ],
-            }
-          : { model };
-      },
-      GotCategorySheetMessage: ({ message }) =>
-        foldCategorySheet(model, message),
-      IndexChanged: ({ accountId, index }) => {
-        if (
-          accountId !== model.session?.accountId ||
-          (model.index && index.version <= model.index.version)
-        )
-          return { model };
-        // The parent keeps the latest confirmed snapshot. Reconcile it once
-        // a pending write returns its version, preserving local drafts.
-        const operation = model.request?.operation._tag;
-        if (
-          model.index &&
-          operation &&
-          operation !== "ReadDocument" &&
-          operation !== "SaveDocument"
-        )
-          return { model };
-        return {
-          model: applyIndex(
-            model.index ? model : { ...model, error: null },
-            index,
-          ),
-        };
-      },
-      IndexUnavailable: ({ accountId }) => ({
-        model:
-          model.index || accountId !== model.session?.accountId
-            ? model
-            : { ...model, error: "Could not load files. Try again." },
-      }),
-      FocusUpdated: () => ({ model }),
-      GotActionMenu: ({ message }) => foldActionMenu(model, message),
-      Unmounted: () => ({ model: closeListMenus(model) }),
-      ActivatedFileAction: () => ({ model }),
-      PickedFile: ({ selected }) =>
-        selected ? start(model, { _tag: "Upload" }) : { model },
-      SubmittedUpload: ({ destination, requestId }) =>
-        start(model, { _tag: "Upload", destination, requestId }),
-      ChangedFilterMenu: ({ open }) => ({
+    }),
+    GotCollectionView: ({ message }) => {
+      const collectionView = CollectionView.update(
+        model.collectionView,
+        message,
+      );
+      return {
         model: {
-          ...(open ? closeListMenus(model) : model),
-          filterMenu: { ...model.filterMenu, isOpen: open },
+          ...(collectionView.open ? closeListMenus(model) : model),
+          collectionView,
         },
-      }),
-      GotCollectionView: ({ message }) => {
-        const collectionView = CollectionView.update(
-          model.collectionView,
-          message,
-        );
-        return {
-          model: {
-            ...(collectionView.open ? closeListMenus(model) : model),
-            collectionView,
-          },
-        };
+      };
+    },
+    SelectedRelation: ({ id, source }) => ({
+      model: {
+        ...closeListMenus(model),
+        relatedTo: id,
+        relationSource: id ? (source ?? null) : null,
+        relationMembers: null,
       },
-      SelectedRelation: ({ id, source }) => ({
-        model: {
-          ...closeListMenus(model),
-          relatedTo: id,
-          relationSource: id ? (source ?? null) : null,
-          relationMembers: null,
-        },
-      }),
-      SelectedTagFilter: ({ value, source }) => ({
-        model: {
-          ...model,
-          tagFilter: value,
-          tagSource: value ? (source ?? null) : null,
-        },
-      }),
-      ClearedTagFilter: () => ({
-        model: { ...model, filterMenu, tagFilter: null, tagSource: null },
-        ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
-      }),
-      ChangedTagPicker: ({ id, open }) => changeTagPicker(model, id, open),
-      QueriedTagPicker: ({ id, query }) => ({
-        model:
-          model.tagPicker?.id === id
-            ? { ...model, tagPicker: { id, query } }
-            : model,
-      }),
-      PickedTagOption: ({ id, value }) => pickTag(model, id, value),
-      PreviewReady: ({ id }) => ({
-        model:
-          id === model.selectedId ? { ...model, previewFailed: false } : model,
-      }),
-      PreviewFailed: ({ id }) => ({
-        model:
-          id === model.selectedId ? { ...model, previewFailed: true } : model,
-      }),
-      ImagePreviewFailed: (preview) => ({
-        model: isCurrentImagePreview(model, preview)
-          ? { ...model, previewFailed: true }
+    }),
+    SelectedTagFilter: ({ value, source }) => ({
+      model: {
+        ...model,
+        tagFilter: value,
+        tagSource: value ? (source ?? null) : null,
+      },
+    }),
+    ClearedTagFilter: () => ({
+      model: { ...model, filterMenu, tagFilter: null, tagSource: null },
+      ...(model.filterMenu.isOpen ? {} : { commands: [FocusTagFilter()] }),
+    }),
+    ChangedTagPicker: ({ id, open }) => changeTagPicker(model, id, open),
+    QueriedTagPicker: ({ id, query }) => ({
+      model:
+        model.tagPicker?.id === id
+          ? { ...model, tagPicker: { id, query } }
           : model,
-      }),
-      ImagePreviewDenied: (preview) =>
-        isCurrentImagePreview(model, preview)
-          ? { model, outMessage: OutMessage.SessionExpired() }
-          : { model },
-      ImagePreviewRemoved: () => ({ model }),
-      OpenedCreate: () => {
-        if (model.creation || model.deletion) return { model };
-        const next = {
-          ...model,
-          tagPicker: null,
+    }),
+    PickedTagOption: ({ id, value }) => pickTag(model, id, value),
+    PreviewReady: ({ id }) => ({
+      model:
+        id === model.selectedId ? { ...model, previewFailed: false } : model,
+    }),
+    PreviewFailed: ({ id }) => ({
+      model:
+        id === model.selectedId ? { ...model, previewFailed: true } : model,
+    }),
+    ImagePreviewFailed: (preview) => ({
+      model: isCurrentImagePreview(model, preview)
+        ? { ...model, previewFailed: true }
+        : model,
+    }),
+    ImagePreviewDenied: (preview) =>
+      isCurrentImagePreview(model, preview)
+        ? { model, outMessage: OutMessage.SessionExpired() }
+        : { model },
+    ImagePreviewRemoved: () => ({ model }),
+    OpenedCreate: () => {
+      if (model.creation || model.deletion) return { model };
+      const next = {
+        ...model,
+        tagPicker: null,
+        creation: {
+          id: crypto.randomUUID(),
+          title: "",
+          markdown: "",
+          tagIds: [],
+          error: null,
+        },
+      };
+      return { model: next };
+    },
+    ClosedCreate: () => ({
+      model:
+        model.creation && !writingCreation(model)
+          ? { ...model, creation: null, tagPicker: null }
+          : model,
+    }),
+    DismissedCreate: () =>
+      model.creation && model.tagPicker?.id === model.creation.id
+        ? changeTagPicker(model, model.creation.id, false)
+        : transition(model, Message.ClosedCreate()),
+    EditedCreation: ({ field, value }) => ({
+      model:
+        model.creation && model.request?.operation._tag !== "CreateDocument"
+          ? {
+              ...model,
+              creation: { ...model.creation, [field]: value, error: null },
+            }
+          : model,
+    }),
+    CreatedDocument: () => submitDocument(model),
+    SubmittedToWorkspace: (context) => submitDocument(model, context),
+    DraftTagAdded: ({ tag }) => {
+      const { creation } = model;
+      const operation = model.request?.operation;
+      const next = withTag({ ...model, request: null }, tag);
+      if (
+        !creation ||
+        operation?._tag !== "AddDraftTag" ||
+        operation.id !== creation.id
+      )
+        return { model: next };
+      return {
+        model: {
+          ...next,
           creation: {
-            id: crypto.randomUUID(),
-            title: "",
-            markdown: "",
-            tagIds: [],
+            ...creation,
+            tagIds: creation.tagIds.includes(tag.id)
+              ? creation.tagIds
+              : [...creation.tagIds, tag.id],
             error: null,
           },
-        };
-        return { model: next };
-      },
-      ClosedCreate: () => ({
-        model:
-          model.creation && !writingCreation(model)
-            ? { ...model, creation: null, tagPicker: null }
-            : model,
-      }),
-      DismissedCreate: () =>
-        model.creation && model.tagPicker?.id === model.creation.id
-          ? changeTagPicker(model, model.creation.id, false)
-          : transition(model, Message.ClosedCreate()),
-      EditedCreation: ({ field, value }) => ({
-        model:
-          model.creation && model.request?.operation._tag !== "CreateDocument"
-            ? {
-                ...model,
-                creation: { ...model.creation, [field]: value, error: null },
-              }
-            : model,
-      }),
-      CreatedDocument: () => submitDocument(model),
-      SubmittedToWorkspace: (context) => submitDocument(model, context),
-      DraftTagAdded: ({ tag }) => {
-        const { creation } = model;
-        const operation = model.request?.operation;
-        const next = withTag({ ...model, request: null }, tag);
-        if (
-          !creation ||
-          operation?._tag !== "AddDraftTag" ||
-          operation.id !== creation.id
-        )
-          return { model: next };
-        return {
-          model: {
-            ...next,
-            creation: {
-              ...creation,
-              tagIds: creation.tagIds.includes(tag.id)
-                ? creation.tagIds
-                : [...creation.tagIds, tag.id],
-              error: null,
-            },
-          },
-        };
-      },
-      LookedUpDocument: ({ request, markdown }) => {
-        const operation = model.request?.operation;
-        const file = selectedFile(model);
-        if (!model.session || operation?._tag !== "ReadDocument" || !file)
-          return { model };
-        return markdown === null
-          ? {
-              model,
-              commands: [
-                Request({ session: model.session, request, operation }),
-              ],
-            }
-          : { model: openDocument(model, { file, markdown }) };
-      },
-      DocumentLoaded: ({ request, document }) => {
-        const operation = model.request?.operation;
-        const { file } = document;
-        if (operation?._tag === "ReadDocument") {
-          const metadata = selectedFile(model);
-          const failed = () =>
-            transition(
-              model,
-              Message.Failed({ request, error: failureMessages.ReadDocument }),
-            );
-          if (file.id !== operation.id || !file.authored || !metadata)
-            return failed();
-          const commands = cacheConfirmedDocument(model, document);
-          if (metadata.revision !== file.revision) {
-            const result = failed();
-            return {
-              ...result,
-              commands: model.session
-                ? [
-                    ...commands,
-                    RefreshItems({ accountId: model.session.accountId }),
-                  ]
-                : commands,
-            };
+        },
+      };
+    },
+    LookedUpDocument: ({ request, markdown }) => {
+      const operation = model.request?.operation;
+      const file = selectedFile(model);
+      if (!model.session || operation?._tag !== "ReadDocument" || !file)
+        return { model };
+      return markdown === null
+        ? {
+            model,
+            commands: [Request({ session: model.session, request, operation })],
           }
+        : { model: openDocument(model, { file, markdown }) };
+    },
+    DocumentLoaded: ({ request, document }) => {
+      const operation = model.request?.operation;
+      const { file } = document;
+      if (operation?._tag === "ReadDocument") {
+        const metadata = selectedFile(model);
+        const failed = () =>
+          transition(
+            model,
+            Message.Failed({ request, error: failureMessages.ReadDocument }),
+          );
+        if (file.id !== operation.id || !file.authored || !metadata)
+          return failed();
+        const commands = cacheConfirmedDocument(model, document);
+        if (metadata.revision !== file.revision) {
+          const result = failed();
           return {
-            model: openDocument(model, { ...document, file: metadata }),
-            commands,
+            ...result,
+            commands: model.session
+              ? [
+                  ...commands,
+                  RefreshItems({ accountId: model.session.accountId }),
+                ]
+              : commands,
           };
         }
-        if (
-          operation?._tag !== "CreateDocument" ||
-          operation.input.id !== file.id ||
-          !file.authored
-        )
-          return {
-            model: {
-              ...model,
-              request: null,
-              error: failureMessages.CreateDocument,
-            },
-          };
-        const next = openDocument(replaceFile(model, file), document);
         return {
-          model: {
-            ...next,
-            creation: null,
-            tagPicker: null,
-            tagFilter: null,
-            tagSource: null,
-          },
-          commands: cacheConfirmedDocument(model, document),
-          outMessage: openFile(file, model.category),
+          model: openDocument(model, { ...document, file: metadata }),
+          commands,
         };
-      },
-      ToggledRawMarkdown: ({ id }) => {
-        const draft = model.documents[id];
-        // Keep the rich editor mounted while it settles a pasted image.
-        return id === model.selectedId && draft && !Edits.uploading(draft)
-          ? {
-              model: {
-                ...model,
-                editingRawMarkdown: !model.editingRawMarkdown,
-              },
-            }
-          : { model };
-      },
-      EditedDocument: ({ id, field, value }) => {
-        const draft = model.documents[id];
-        if (!draft || draft[field] === value) return { model };
-        const timer = crypto.randomUUID();
-        return {
-          model: withDocument(model, id, {
-            ...draft,
-            [field]: value,
-            timer,
-            queued: false,
-          }),
-          commands: [DebounceDocument({ id, timer })],
-        };
-      },
-      BlurredDocument: ({ id }) => {
-        const draft = model.documents[id];
-        return {
-          model:
-            draft && Edits.changed(draft)
-              ? queueDocument(model, id, draft)
-              : model,
-        };
-      },
-      DocumentDebounced: ({ id, timer }) => {
-        const draft = model.documents[id];
-        return {
-          model:
-            draft?.timer === timer ? queueDocument(model, id, draft) : model,
-        };
-      },
-      DocumentSaved: ({ document, conflict }) => {
-        const operation = model.request?.operation;
-        const { file } = document;
-        const draft = model.documents[file.id];
-        const current = model.index?.files.find(({ id }) => id === file.id);
-        const next = { ...model, request: null };
-        if (
-          operation?._tag !== "SaveDocument" ||
-          operation.id !== file.id ||
-          !current
-        )
-          return { model: next };
-        const matchesIndex =
-          current.revision === operation.input.revision ||
-          current.revision === file.revision;
-        const confirmed = matchesIndex ? replaceFile(next, file) : next;
-        return {
-          model: !draft
-            ? confirmed
-            : withDocument(
-                confirmed,
-                file.id,
-                conflict
-                  ? { ...draft, latest: document }
-                  : Edits.acceptSave(draft, document),
-              ),
-          commands:
-            !conflict && matchesIndex
-              ? cacheConfirmedDocument(model, document)
-              : [],
-        };
-      },
-      RetriedDocument: ({ id }) => {
-        const draft = model.documents[id];
-        return draft
-          ? { model: withDocument(model, id, Edits.retry(draft)) }
-          : { model };
-      },
-      DiscardedDocumentEdits: ({ id }) => {
-        const latest = model.documents[id]?.latest;
-        return latest
-          ? { model: withDocument(model, id, Edits.init(latest)) }
-          : { model };
-      },
-      PickedDocumentImage: ({ documentId, id, file }) => {
-        const draft = model.documents[documentId];
-        if (!draft || !model.session) return { model };
-        return {
-          model: withDocument(model, documentId, {
-            ...draft,
-            uploads: { ...draft.uploads, [id]: file },
-          }),
-          commands: [
-            UploadDocumentImage({
-              session: model.session,
-              documentId,
-              id,
-              file,
-            }),
-          ],
-        };
-      },
-      FinishedDocumentImage: ({
-        sessionId,
-        documentId,
-        id,
-        outcome,
-        expired,
-      }) => {
-        if (sessionId !== model.session?.id) return { model };
-        const draft = model.documents[documentId];
-        return {
-          model:
-            draft && draft.uploads[id] instanceof File
-              ? withDocument(model, documentId, {
-                  ...draft,
-                  uploads: { ...draft.uploads, [id]: outcome },
-                })
-              : model,
-          ...(expired ? { outMessage: OutMessage.SessionExpired() } : {}),
-        };
-      },
-      RequestedDelete: () => {
-        const file = selectedFile(model);
-        if (!file || model.request || model.deletion) return { model };
-        const { id, revision, name, authored } = file;
+      }
+      if (
+        operation?._tag !== "CreateDocument" ||
+        operation.input.id !== file.id ||
+        !file.authored
+      )
         return {
           model: {
             ...model,
-            deleteDialogOpen: true,
-            deletion: {
-              id,
-              revision,
-              name,
-              authored,
-              completed: false,
-              error: null,
-            },
+            request: null,
+            error: failureMessages.CreateDocument,
           },
         };
-      },
-      ConfirmedDelete: () => {
-        const { deletion } = model;
-        const file = selectedFile(model);
-        if (
-          !model.deleteDialogOpen ||
-          !deletion ||
-          model.request ||
-          file?.id !== deletion.id ||
-          file.revision !== deletion.revision
-        )
-          return { model };
-        return start(
-          { ...model, deletion: { ...deletion, error: null } },
-          {
-            _tag: "Delete",
-            id: deletion.id,
-            input: { revision: deletion.revision },
-          },
-        );
-      },
-      DismissedDeleteDialog: () => ({
+      const next = openDocument(replaceFile(model, file), document);
+      return {
+        model: {
+          ...next,
+          creation: null,
+          tagPicker: null,
+          tagFilter: null,
+          tagSource: null,
+        },
+        commands: cacheConfirmedDocument(model, document),
+        outMessage: openFile(file, model.category),
+      };
+    },
+    ToggledRawMarkdown: ({ id }) => {
+      const draft = model.documents[id];
+      // Keep the rich editor mounted while it settles a pasted image.
+      return id === model.selectedId && draft && !Edits.uploading(draft)
+        ? {
+            model: {
+              ...model,
+              editingRawMarkdown: !model.editingRawMarkdown,
+            },
+          }
+        : { model };
+    },
+    EditedDocument: ({ id, field, value }) => {
+      const draft = model.documents[id];
+      if (!draft || draft[field] === value) return { model };
+      const timer = crypto.randomUUID();
+      return {
+        model: withDocument(model, id, {
+          ...draft,
+          [field]: value,
+          timer,
+          queued: false,
+        }),
+        commands: [DebounceDocument({ id, timer })],
+      };
+    },
+    BlurredDocument: ({ id }) => {
+      const draft = model.documents[id];
+      return {
         model:
-          model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
-            ? { ...model, deleteDialogOpen: false }
+          draft && Edits.changed(draft)
+            ? queueDocument(model, id, draft)
             : model,
-      }),
-      ClosedDeleteDialog: () => {
-        const { deletion } = model;
-        if (!deletion || model.deleteDialogOpen) return { model };
-        const closed = { model: { ...model, deletion: null } };
-        if (deletion.id !== model.selectedId) return closed;
-        return deletion.completed
-          ? {
-              ...closed,
-              outMessage: OutMessage.OpenList({ mode: "replace" }),
-            }
-          : selectedFile(model)
-            ? closed
-            : { ...closed, commands: [FocusFileHeader()] };
-      },
-      Deleted: ({ id }) => {
-        const documents = { ...model.documents };
-        delete documents[id];
-        const next = {
-          ...model,
-          documents,
-          index: model.index && {
-            ...model.index,
-            files: model.index.files.filter((file) => file.id !== id),
-          },
-          request: null,
-        };
-        const result: Update.ReturnWithOutMessage<Model, Message, OutMessage> =
-          model.deletion?.id === id && model.deleteDialogOpen
-            ? {
-                model: {
-                  ...next,
-                  deleteDialogOpen: false,
-                  deletion: { ...model.deletion, completed: true },
-                },
-              }
-            : {
-                model: next,
-                ...(id === model.selectedId
-                  ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
-                  : {}),
-              };
-        const file = model.index?.files.find((file) => file.id === id);
-        return model.session && Schema.is(ImagePreviewType)(file?.previewType)
-          ? {
-              ...result,
-              commands: [
-                ...(result.commands ?? []),
-                RemoveCachedImagePreview({ session: model.session, id }),
-              ],
-            }
-          : result;
-      },
-      DeleteConflict: ({ file }) => ({
-        model: replaceFile({ ...model, request: null }, file),
-      }),
-      Uploaded: ({ file }) => {
-        const operation = model.request?.operation;
-        if (operation?._tag !== "Upload") return { model };
-        return {
-          model: replaceFile(
-            {
-              ...model,
-              request: null,
-              tagFilter: null,
-              tagSource: null,
-            },
+      };
+    },
+    DocumentDebounced: ({ id, timer }) => {
+      const draft = model.documents[id];
+      return {
+        model: draft?.timer === timer ? queueDocument(model, id, draft) : model,
+      };
+    },
+    DocumentSaved: ({ document, conflict }) => {
+      const operation = model.request?.operation;
+      const { file } = document;
+      const draft = model.documents[file.id];
+      const current = model.index?.files.find(({ id }) => id === file.id);
+      const next = { ...model, request: null };
+      if (
+        operation?._tag !== "SaveDocument" ||
+        operation.id !== file.id ||
+        !current
+      )
+        return { model: next };
+      const matchesIndex =
+        current.revision === operation.input.revision ||
+        current.revision === file.revision;
+      const confirmed = matchesIndex ? replaceFile(next, file) : next;
+      return {
+        model: !draft
+          ? confirmed
+          : withDocument(
+              confirmed,
+              file.id,
+              conflict
+                ? { ...draft, latest: document }
+                : Edits.acceptSave(draft, document),
+            ),
+        commands:
+          !conflict && matchesIndex
+            ? cacheConfirmedDocument(model, document)
+            : [],
+      };
+    },
+    RetriedDocument: ({ id }) => {
+      const draft = model.documents[id];
+      return draft
+        ? { model: withDocument(model, id, Edits.retry(draft)) }
+        : { model };
+    },
+    DiscardedDocumentEdits: ({ id }) => {
+      const latest = model.documents[id]?.latest;
+      return latest
+        ? { model: withDocument(model, id, Edits.init(latest)) }
+        : { model };
+    },
+    PickedDocumentImage: ({ documentId, id, file }) => {
+      const draft = model.documents[documentId];
+      if (!draft || !model.session) return { model };
+      return {
+        model: withDocument(model, documentId, {
+          ...draft,
+          uploads: { ...draft.uploads, [id]: file },
+        }),
+        commands: [
+          UploadDocumentImage({
+            session: model.session,
+            documentId,
+            id,
             file,
-          ),
-          outMessage: openFile(file, model.category),
-        };
-      },
-      OpenedRename: () => {
-        const file = selectedFile(model);
-        if (
-          !file ||
-          file.authored ||
-          model.request ||
-          model.deletion ||
-          model.rename
-        )
-          return { model };
-        const { id, revision, name } = file;
-        return {
-          model: { ...model, rename: { id, revision, name, error: null } },
-        };
-      },
-      EditedRename: ({ name }) => {
-        const { rename } = model;
-        if (!rename || model.request?.operation._tag === "Rename")
-          return { model };
-        return {
-          model: { ...model, rename: { ...rename, name, error: null } },
-        };
-      },
-      SubmittedRename: () => {
-        const { rename } = model;
-        const file = selectedFile(model);
-        if (
-          !rename ||
-          file?.id !== rename.id ||
-          model.request ||
-          model.deletion
-        )
-          return { model };
-        const { id, revision, name } = rename;
-        if (name === file.name) return { model: { ...model, rename: null } };
-        const input = { revision, name };
-        if (!Schema.is(FileRename)(input))
-          return {
-            model: {
-              ...model,
-              rename: {
-                ...rename,
-                error:
-                  "Enter a valid filename without a forward slash or control characters.",
+          }),
+        ],
+      };
+    },
+    FinishedDocumentImage: ({
+      sessionId,
+      documentId,
+      id,
+      outcome,
+      expired,
+    }) => {
+      if (sessionId !== model.session?.id) return { model };
+      const draft = model.documents[documentId];
+      return {
+        model:
+          draft && draft.uploads[id] instanceof File
+            ? withDocument(model, documentId, {
+                ...draft,
+                uploads: { ...draft.uploads, [id]: outcome },
+              })
+            : model,
+        ...(expired ? { outMessage: OutMessage.SessionExpired() } : {}),
+      };
+    },
+    RequestedDelete: () => {
+      const file = selectedFile(model);
+      if (!file || model.request || model.deletion) return { model };
+      const { id, revision, name, authored } = file;
+      return {
+        model: {
+          ...model,
+          deleteDialogOpen: true,
+          deletion: {
+            id,
+            revision,
+            name,
+            authored,
+            completed: false,
+            error: null,
+          },
+        },
+      };
+    },
+    ConfirmedDelete: () => {
+      const { deletion } = model;
+      const file = selectedFile(model);
+      if (
+        !model.deleteDialogOpen ||
+        !deletion ||
+        model.request ||
+        file?.id !== deletion.id ||
+        file.revision !== deletion.revision
+      )
+        return { model };
+      return start(
+        { ...model, deletion: { ...deletion, error: null } },
+        {
+          _tag: "Delete",
+          id: deletion.id,
+          input: { revision: deletion.revision },
+        },
+      );
+    },
+    DismissedDeleteDialog: () => ({
+      model:
+        model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
+          ? { ...model, deleteDialogOpen: false }
+          : model,
+    }),
+    ClosedDeleteDialog: () => {
+      const { deletion } = model;
+      if (!deletion || model.deleteDialogOpen) return { model };
+      const closed = { model: { ...model, deletion: null } };
+      if (deletion.id !== model.selectedId) return closed;
+      return deletion.completed
+        ? {
+            ...closed,
+            outMessage: OutMessage.OpenList({ mode: "replace" }),
+          }
+        : selectedFile(model)
+          ? closed
+          : { ...closed, commands: [FocusFileHeader()] };
+    },
+    Deleted: ({ id }) => {
+      const documents = { ...model.documents };
+      delete documents[id];
+      const next = {
+        ...model,
+        documents,
+        index: model.index && {
+          ...model.index,
+          files: model.index.files.filter((file) => file.id !== id),
+        },
+        request: null,
+      };
+      const result: Update.ReturnWithOutMessage<Model, Message, OutMessage> =
+        model.deletion?.id === id && model.deleteDialogOpen
+          ? {
+              model: {
+                ...next,
+                deleteDialogOpen: false,
+                deletion: { ...model.deletion, completed: true },
               },
-            },
-          };
-        return start(
-          { ...model, rename: { ...rename, error: null } },
-          { _tag: "Rename", id, input },
-        );
-      },
-      CanceledRename: () =>
-        !model.rename || model.request?.operation._tag === "Rename"
-          ? { model }
-          : { model: { ...model, rename: null } },
-      Renamed: ({ file, conflict }) => {
-        const { rename } = model;
-        const next = replaceFile({ ...model, request: null }, file);
-        if (rename?.id !== file.id) return { model: next };
-        if (conflict && file.name !== rename.name)
-          return {
-            model: {
-              ...next,
-              rename: {
-                ...rename,
-                revision: file.revision,
-                error: `The current filename is “${file.name}”. Save again to use your name.`,
-              },
-            },
-          };
-        return { model: { ...next, rename: null } };
-      },
-      SavedTags: ({ file, tag, conflict }) => {
-        const operation = model.request?.operation;
-        const draft = model.documents[file.id];
-        const next = replaceFile(
-          withTag(
-            {
-              ...model,
-              request: null,
-              error: conflict
-                ? "This file’s tags changed elsewhere. Try again."
-                : null,
-            },
-            tag,
-          ),
-          file,
-        );
-        return {
-          model:
-            !conflict && draft && operation?._tag === "Tags"
-              ? withDocument(
-                  next,
-                  file.id,
-                  Edits.acceptTags(draft, operation.revision, file),
-                )
-              : next,
-        };
-      },
-      Failed: ({ error }) => {
-        const operation = model.request?.operation;
-        const next = { ...model, request: null };
-        if (operation?._tag === "Rename")
-          return {
-            model:
-              model.rename?.id === operation.id
-                ? { ...next, rename: { ...model.rename, error } }
-                : next,
-          };
-        if (
-          model.creation &&
-          (operation?._tag === "CreateDocument" ||
-            operation?._tag === "AddDraftTag")
-        )
-          return { model: { ...next, creation: { ...model.creation, error } } };
-        if (operation?._tag === "SaveDocument") {
-          const draft = model.documents[operation.id];
-          if (draft)
-            return {
-              model: withDocument(next, operation.id, { ...draft, error }),
+            }
+          : {
+              model: next,
+              ...(id === model.selectedId
+                ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
+                : {}),
             };
-        }
-        if (operation?._tag === "Delete" && model.deletion)
-          return { model: { ...next, deletion: { ...model.deletion, error } } };
+      const file = model.index?.files.find((file) => file.id === id);
+      return model.session && Schema.is(ImagePreviewType)(file?.previewType)
+        ? {
+            ...result,
+            commands: [
+              ...(result.commands ?? []),
+              RemoveCachedImagePreview({ session: model.session, id }),
+            ],
+          }
+        : result;
+    },
+    DeleteConflict: ({ file }) => ({
+      model: replaceFile({ ...model, request: null }, file),
+    }),
+    Uploaded: ({ file }) => {
+      const operation = model.request?.operation;
+      if (operation?._tag !== "Upload") return { model };
+      return {
+        model: replaceFile(
+          {
+            ...model,
+            request: null,
+            tagFilter: null,
+            tagSource: null,
+          },
+          file,
+        ),
+        outMessage: openFile(file, model.category),
+      };
+    },
+    OpenedRename: () => {
+      const file = selectedFile(model);
+      if (
+        !file ||
+        file.authored ||
+        model.request ||
+        model.deletion ||
+        model.rename
+      )
+        return { model };
+      const { id, revision, name } = file;
+      return {
+        model: { ...model, rename: { id, revision, name, error: null } },
+      };
+    },
+    EditedRename: ({ name }) => {
+      const { rename } = model;
+      if (!rename || model.request?.operation._tag === "Rename")
+        return { model };
+      return {
+        model: { ...model, rename: { ...rename, name, error: null } },
+      };
+    },
+    SubmittedRename: () => {
+      const { rename } = model;
+      const file = selectedFile(model);
+      if (!rename || file?.id !== rename.id || model.request || model.deletion)
+        return { model };
+      const { id, revision, name } = rename;
+      if (name === file.name) return { model: { ...model, rename: null } };
+      const input = { revision, name };
+      if (!Schema.is(FileRename)(input))
+        return {
+          model: {
+            ...model,
+            rename: {
+              ...rename,
+              error:
+                "Enter a valid filename without a forward slash or control characters.",
+            },
+          },
+        };
+      return start(
+        { ...model, rename: { ...rename, error: null } },
+        { _tag: "Rename", id, input },
+      );
+    },
+    CanceledRename: () =>
+      !model.rename || model.request?.operation._tag === "Rename"
+        ? { model }
+        : { model: { ...model, rename: null } },
+    Renamed: ({ file, conflict }) => {
+      const { rename } = model;
+      const next = replaceFile({ ...model, request: null }, file);
+      if (rename?.id !== file.id) return { model: next };
+      if (conflict && file.name !== rename.name)
         return {
           model: {
             ...next,
-            error,
-            ...(operation?._tag === "ReadDocument"
-              ? {
-                  documentLoadFailed: {
-                    id: operation.id,
-                    revision: operation.revision,
-                  },
-                }
-              : {}),
+            rename: {
+              ...rename,
+              revision: file.revision,
+              error: `The current filename is “${file.name}”. Save again to use your name.`,
+            },
           },
-          ...(operation?._tag === "Upload"
-            ? { outMessage: OutMessage.UploadFailed({ error }) }
-            : {}),
         };
-      },
-      SessionExpired: () => ({
-        model,
-        outMessage: OutMessage.SessionExpired(),
-      }),
+      return { model: { ...next, rename: null } };
     },
-  );
+    SavedTags: ({ file, tag, conflict }) => {
+      const operation = model.request?.operation;
+      const draft = model.documents[file.id];
+      const next = replaceFile(
+        withTag(
+          {
+            ...model,
+            request: null,
+            error: conflict
+              ? "This file’s tags changed elsewhere. Try again."
+              : null,
+          },
+          tag,
+        ),
+        file,
+      );
+      return {
+        model:
+          !conflict && draft && operation?._tag === "Tags"
+            ? withDocument(
+                next,
+                file.id,
+                Edits.acceptTags(draft, operation.revision, file),
+              )
+            : next,
+      };
+    },
+    Failed: ({ error }) => {
+      const operation = model.request?.operation;
+      const next = { ...model, request: null };
+      if (operation?._tag === "Rename")
+        return {
+          model:
+            model.rename?.id === operation.id
+              ? { ...next, rename: { ...model.rename, error } }
+              : next,
+        };
+      if (
+        model.creation &&
+        (operation?._tag === "CreateDocument" ||
+          operation?._tag === "AddDraftTag")
+      )
+        return { model: { ...next, creation: { ...model.creation, error } } };
+      if (operation?._tag === "SaveDocument") {
+        const draft = model.documents[operation.id];
+        if (draft)
+          return {
+            model: withDocument(next, operation.id, { ...draft, error }),
+          };
+      }
+      if (operation?._tag === "Delete" && model.deletion)
+        return { model: { ...next, deletion: { ...model.deletion, error } } };
+      return {
+        model: {
+          ...next,
+          error,
+          ...(operation?._tag === "ReadDocument"
+            ? {
+                documentLoadFailed: {
+                  id: operation.id,
+                  revision: operation.revision,
+                },
+              }
+            : {}),
+        },
+        ...(operation?._tag === "Upload"
+          ? { outMessage: OutMessage.UploadFailed({ error }) }
+          : {}),
+      };
+    },
+    SessionExpired: () => ({
+      model,
+      outMessage: OutMessage.SessionExpired(),
+    }),
+  });
 };
 
 export const documentLoadFailed = (model: Model, file: StoredFile) =>

@@ -1,11 +1,12 @@
+import { matchMessage } from "@orumai/ui/match-message";
+import { Html as BrowserHtml } from "effect/ui/html";
 import { mailFetch, selectedMailboxUrl } from "./mailbox-client.ts";
 import { buttonClassName, Dialog, outlineIcon } from "@orumai/ui";
 import { fileSize, renderPdf } from "./file-display.ts";
 import { Effect, Option, Schema } from "effect";
-import { Submodel, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-import * as Mount from "foldkit/mount";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
+import { Mount as ElementMount, type View } from "effect/ui";
 import {
   AttachmentPart,
   type InboxAttachment,
@@ -14,6 +15,8 @@ import {
   inboxAttachmentTextPreviewLimit,
   MailMessageId,
 } from "./inbox-contract.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Location = {
   id: MailMessageId,
@@ -39,7 +42,7 @@ export const initial: Model = {
   preview: null,
 };
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Opened: Location,
   GotDialogMessage: { message: Dialog.Message },
   Ready: { request: Schema.String },
@@ -59,7 +62,7 @@ const foldDialog = Update.foldChild({
 });
 
 export const update = (model: Model, message: Message) =>
-  Message.match<Update.Return<Model, Message>>(message, {
+  matchMessage<Update.Return<Model, Message>>()(message, {
     Opened: ({ id, part }) =>
       foldDialog(
         {
@@ -94,15 +97,17 @@ export const update = (model: Model, message: Message) =>
     SessionExpired: () => ({ model }),
   });
 
-const RenderDocument = Mount.define("RenderInboxAttachmentDocument", {
-  args: {
-    ...Location,
-    request: Schema.String,
-    kind: Schema.Literals(["pdf", "text"]),
-    trash: Schema.Boolean,
+const RenderDocument = ElementMount.make(
+  "RenderInboxAttachmentDocument",
+  {
+    args: {
+      ...Location,
+      request: Schema.String,
+      kind: Schema.Literals(["pdf", "text"]),
+      trash: Schema.Boolean,
+    },
   },
-  messages: [Message.Ready, Message.Failed, Message.SessionExpired],
-  execute: ({ element, id, part, request, kind, trash }) =>
+  (element: Element, { id, part, request, kind, trash }) =>
     Effect.tryPromise(async (signal) => {
       const response = await mailFetch(
         inboxAttachmentPreviewApi(id, part, trash),
@@ -124,7 +129,7 @@ const RenderDocument = Mount.define("RenderInboxAttachmentDocument", {
       }
       return Message.Ready({ request });
     }).pipe(Effect.catch(() => Effect.succeed(Message.Failed({ request })))),
-});
+);
 
 const downloadLink = (
   h: HtmlBuilder<Message>,
@@ -132,19 +137,17 @@ const downloadLink = (
   attachment: InboxAttachment,
   trash: boolean,
 ) =>
-  h.a(
-    [
-      h.Href(
-        selectedMailboxUrl(inboxAttachmentApi(id, attachment.part, trash)),
-      ),
-      h.Download(attachment.name),
-      h.DataAttribute("slot", "button"),
-      h.AriaLabel(`Download ${attachment.name}`),
-      h.Title(`Download ${attachment.name}`),
-      h.Class(buttonClassName({ variant: "ghost", size: "icon-sm" })),
-    ],
-    [outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"])],
-  );
+  h.a
+    .attr(
+      "href",
+      selectedMailboxUrl(inboxAttachmentApi(id, attachment.part, trash)),
+    )
+    .attr("download", attachment.name)
+    .attr("data-slot", "button")
+    .attr("aria-label", `Download ${attachment.name}`)
+    .attr("title", `Download ${attachment.name}`)
+    .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
+    .children([outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"])]);
 
 const previewContent = (
   h: HtmlBuilder<Message>,
@@ -153,82 +156,81 @@ const previewContent = (
   trash: boolean,
 ) => {
   const { id, part, request, status } = preview;
-  return h.div(
-    [h.Key(request), h.Class("inbox-attachment-preview")],
-    [
-      ...(status === "loading"
-        ? [h.p([h.Role("status")], ["Loading preview…"])]
-        : []),
-      ...(status === "failed"
+  const content: Array<View.Content<Message> | string> = [
+    ...(status === "loading"
+      ? [h.p.attr("role", "status").children(["Loading preview…"])]
+      : []),
+    ...(status === "failed"
+      ? [
+          h.p
+            .attr("role", "alert")
+            .children([
+              "Could not preview this attachment. You can download it instead.",
+            ]),
+        ]
+      : attachment.preview === "image"
         ? [
-            h.p(
-              [h.Role("alert")],
-              [
-                "Could not preview this attachment. You can download it instead.",
-              ],
-            ),
+            h.img
+              .class("inbox-attachment-image")
+              .attr(
+                "src",
+                selectedMailboxUrl(inboxAttachmentPreviewApi(id, part, trash)),
+              )
+              .attr("alt", attachment.name)
+              .on("load", Message.Ready({ request }))
+              .on("error", Message.Failed({ request })),
           ]
-        : attachment.preview === "image"
+        : attachment.preview
           ? [
-              h.img([
-                h.Class("inbox-attachment-image"),
-                h.Src(
-                  selectedMailboxUrl(
-                    inboxAttachmentPreviewApi(id, part, trash),
-                  ),
-                ),
-                h.Alt(attachment.name),
-                h.OnLoad(Message.Ready({ request })),
-                h.OnError(Message.Failed({ request })),
-              ]),
+              h.div
+                .class("inbox-attachment-document")
+                .onMount(
+                  RenderDocument({
+                    id,
+                    part,
+                    request,
+                    kind: attachment.preview,
+                    trash,
+                  }),
+                )
+                .children([]),
             ]
-          : attachment.preview
-            ? [
-                h.div(
-                  [
-                    h.Class("inbox-attachment-document"),
-                    h.OnMount(
-                      RenderDocument({
-                        id,
-                        part,
-                        request,
-                        kind: attachment.preview,
-                        trash,
-                      }),
-                    ),
-                  ],
-                  [],
-                ),
-              ]
-            : []),
-      ...(status === "ready" && attachment.preview === "pdf"
-        ? [h.p([h.Class("inbox-attachment-caption")], ["First page preview"])]
-        : []),
-      ...(status === "ready" &&
-      attachment.preview === "text" &&
-      attachment.size > inboxAttachmentTextPreviewLimit
-        ? [
-            h.p(
-              [h.Class("inbox-attachment-caption")],
-              [
-                `Showing the first ${fileSize(inboxAttachmentTextPreviewLimit)}.`,
-              ],
-            ),
-          ]
-        : []),
-    ],
-  );
+          : []),
+    ...(status === "ready" && attachment.preview === "pdf"
+      ? [h.p.class("inbox-attachment-caption").children(["First page preview"])]
+      : []),
+    ...(status === "ready" &&
+    attachment.preview === "text" &&
+    attachment.size > inboxAttachmentTextPreviewLimit
+      ? [
+          h.p
+            .class("inbox-attachment-caption")
+            .children([
+              `Showing the first ${fileSize(inboxAttachmentTextPreviewLimit)}.`,
+            ]),
+        ]
+      : []),
+  ];
+  return h.div
+    .key(request)
+    .class("inbox-attachment-preview")
+    .children(...content);
 };
 
-export const previewView = Submodel.defineView<
+export const previewView = (
   {
+    id,
+    attachments,
+    state: { dialog, preview },
+    trash,
+  }: {
     id: string;
     attachments: readonly InboxAttachment[];
     state: Model;
     trash: boolean;
   },
-  Message
->(({ id, attachments, state: { dialog, preview }, trash }, h) => {
+  h: HtmlBuilder<Message>,
+) => {
   const selected =
     preview?.id === id && attachments.find(({ part }) => part === preview.part);
   return Dialog.view(
@@ -241,9 +243,9 @@ export const previewView = Submodel.defineView<
       content: () =>
         selected && preview
           ? previewContent(h, selected, preview, trash)
-          : h.empty,
+          : null,
       toParentMessage: toDialogMessage,
     },
     h,
   );
-});
+};

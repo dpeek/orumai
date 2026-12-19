@@ -1,7 +1,9 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { mailFetch } from "./mailbox-client.ts";
 import { Effect, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   MailMessageId,
   trashApiPath,
@@ -22,7 +24,7 @@ export const initial: Model = {
   restoring: null,
   request: null,
 };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Restore: {
     id: MailMessageId,
     subject: Schema.optional(Schema.String),
@@ -67,7 +69,7 @@ export const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
+  matchMessage<Update.Return<Model, Message>>()(message, {
     Restore: ({ id, subject, batchId }) => {
       if (model.request) return { model };
       const request = crypto.randomUUID();

@@ -1,8 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   header: {
@@ -72,13 +75,10 @@ type Actions = { actions?: readonly Html[] };
 const actions = <Message>(props: Actions, h: HtmlBuilder<Message>) =>
   props.actions?.length
     ? [
-        h.div(
-          [
-            h.DataAttribute("slot", "detail-actions"),
-            h.Class(stylex.props(styles.actions).className ?? ""),
-          ],
-          [...props.actions],
-        ),
+        h.div
+          .attr("data-slot", "detail-actions")
+          .class(stylex.props(styles.actions).className ?? "")
+          .children([...props.actions]),
       ]
     : [];
 
@@ -86,44 +86,41 @@ export const detailHeader = <Message>(
   props: Actions & { title: string | Html },
   h: HtmlBuilder<Message>,
 ) =>
-  h.header(
-    [
-      h.DataAttribute("slot", "detail-header"),
-      h.Class(stylex.props(styles.header).className ?? ""),
-    ],
-    [
+  h.header
+    .attr("data-slot", "detail-header")
+    .class(stylex.props(styles.header).className ?? "")
+    .children([
       typeof props.title === "string"
-        ? h.h1(
-            [
-              h.DataAttribute("slot", "detail-title"),
-              h.Class(stylex.props(styles.name).className ?? ""),
-            ],
-            [props.title],
-          )
+        ? h.h1
+            .attr("data-slot", "detail-title")
+            .class(stylex.props(styles.name).className ?? "")
+            .children([props.title])
         : props.title,
       ...actions(props, h),
-    ],
-  );
+    ]);
 
 export const detailProperties = <Message>(
   fields: readonly { label: string; value: string | Html }[],
   h: HtmlBuilder<Message>,
 ) =>
-  h.dl(
-    [
-      h.DataAttribute("slot", "detail-properties"),
-      h.Class(stylex.props(styles.properties).className ?? ""),
-    ],
-    fields.map(({ label, value }) =>
-      h.div(
-        [h.Key(label), h.Class(stylex.props(styles.property).className ?? "")],
-        [
-          h.dt([h.Class(stylex.props(styles.term).className ?? "")], [label]),
-          h.dd([h.Class(stylex.props(styles.value).className ?? "")], [value]),
-        ],
+  h.dl
+    .attr("data-slot", "detail-properties")
+    .class(stylex.props(styles.properties).className ?? "")
+    .children(
+      fields.map(({ label, value }) =>
+        h.div
+          .key(label)
+          .class(stylex.props(styles.property).className ?? "")
+          .children([
+            h.dt
+              .class(stylex.props(styles.term).className ?? "")
+              .children([label]),
+            h.dd
+              .class(stylex.props(styles.value).className ?? "")
+              .children([value]),
+          ]),
       ),
-    ),
-  );
+    );
 
 export const detailSection = <Message>(
   props: Actions & {
@@ -133,42 +130,32 @@ export const detailSection = <Message>(
   },
   h: HtmlBuilder<Message>,
 ) =>
-  h.section(
-    [
-      h.AriaLabel(props.title),
-      h.DataAttribute("slot", "detail-section"),
-      h.Class(stylex.props(styles.section).className ?? ""),
-    ],
-    [
-      h.div(
-        [
-          h.DataAttribute("slot", "detail-heading"),
-          h.Class(stylex.props(styles.header).className ?? ""),
-        ],
-        [
-          h.h2(
-            [
-              h.DataAttribute("slot", "detail-section-title"),
-              h.Class(stylex.props(styles.label).className ?? ""),
-            ],
-            [
+  h.section
+    .attr("aria-label", props.title)
+    .attr("data-slot", "detail-section")
+    .class(stylex.props(styles.section).className ?? "")
+    .children([
+      h.div
+        .attr("data-slot", "detail-heading")
+        .class(stylex.props(styles.header).className ?? "")
+        .children([
+          h.h2
+            .attr("data-slot", "detail-section-title")
+            .class(stylex.props(styles.label).className ?? "")
+            .children([
               props.title,
               ...(props.count === undefined
                 ? []
                 : [
-                    h.span(
-                      [h.Class(stylex.props(styles.count).className ?? "")],
-                      [String(props.count)],
-                    ),
+                    h.span
+                      .class(stylex.props(styles.count).className ?? "")
+                      .children([String(props.count)]),
                   ]),
-            ],
-          ),
+            ]),
           ...actions(props, h),
-        ],
-      ),
+        ]),
       ...props.content,
-    ],
-  );
+    ]);
 
 export const effectDetailHeader = <Message>(
   title: View.Input<NoInfer<Message>>,

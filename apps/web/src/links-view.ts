@@ -1,3 +1,6 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { onRemove, applyAttributes } from "@orumai/ui/view-attributes";
 import { Link } from "@orumai/core/links";
 import {
   ellipsisIconPaths,
@@ -25,11 +28,9 @@ import {
   skeleton,
   visuallyHiddenStatus,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
@@ -42,6 +43,8 @@ import {
   screenHeaderBack,
   workspace,
 } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const allLinksLabel = "All links";
 const creationErrorId = `${Links.creationUrlId}-error`;
@@ -68,11 +71,6 @@ const Event = UiSchema.TaggedEnum({ Interacted: { message: Links.Message } });
 const interact = (message: Links.Message) => Event.Interacted({ message });
 type Interaction = typeof Event.Type;
 type Builder = Html.H<Interaction>;
-const element = CustomElement.define({
-  tag: "orumai-links-view",
-  properties: { screen: Schema.NullOr(View) },
-  events: { interacted: Event.cases.Interacted },
-});
 
 const savedAtTime = (savedAt: number, h: Builder) => {
   const date = new Date(savedAt);
@@ -357,7 +355,7 @@ const detail = ({ url, savedAt }: typeof View.cases.Detail.Type, h: Builder) =>
 
 const LinksView = Html.component({
   name: "LinksView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(View) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -374,23 +372,18 @@ const LinksView = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, LinksView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const hosted = <Parent>(
   screen: typeof View.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: Links.Message) => NoInfer<Parent>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    host.Screen(screen),
-    host.OnInteracted(({ message }) => emit(message)),
-  ]);
+  return applyAttributes(h.div, [attribute("class", "links-view")]).children(
+    LinksView(h, {
+      key: screen._tag,
+      props: { screen: screen },
+      onEmit: { Interacted: ({ message }) => emit(message) },
+    }),
+  );
 };
 
 export const createView = <Parent>(
@@ -430,16 +423,18 @@ export const listView = <Parent>(
     {
       className: "links-workspace",
       layout: "stacked",
-      attributes: [h.OnUnmount(emit(Links.Message.UnmountedLinks()))],
+      attributes: [onRemove(h, emit(Links.Message.UnmountedLinks()))],
       header: screenHeader(
         {
           screenSwitcher,
           title: allLinksLabel,
           feedback: [
-            h.p(
-              [h.Class("workspace-header-progress"), h.Role("status")],
-              [model.request?.kind === "delete" ? "Deleting link…" : ""],
-            ),
+            h.p
+              .class("workspace-header-progress")
+              .attr("role", "status")
+              .children([
+                model.request?.kind === "delete" ? "Deleting link…" : "",
+              ]),
           ],
         },
         h,
@@ -462,42 +457,37 @@ export const listView = <Parent>(
           h,
         ),
       },
-      list: h.section(
-        [h.Class("workspace-list"), h.AriaLabel("Saved links")],
-        [
-          h.div(
-            [h.Class("workspace-results")],
-            [
-              hosted(
-                View.List({
-                  filter: model.filter,
-                  activeMenu: model.actions.row?.menu.isOpen
-                    ? model.actions.row.key
-                    : null,
-                  loadError: model.loadError,
-                  loaded: records !== null,
-                  hasLinks: Boolean(records?.length),
-                  rows: Links.visibleLinks(model.filter, records).map(
-                    (link) => {
-                      const row = details.get(link.id);
-                      return {
-                        link,
-                        details:
-                          Schema.is(ItemId)(link.id) &&
-                          row?.title === link.url &&
-                          row.savedAt === link.savedAt,
-                      };
-                    },
-                  ),
-                  deleteDisabled: disabled || model.request !== null,
+      list: h.section
+        .class("workspace-list")
+        .attr("aria-label", "Saved links")
+        .children([
+          h.div.class("workspace-results").children([
+            hosted(
+              View.List({
+                filter: model.filter,
+                activeMenu: model.actions.row?.menu.isOpen
+                  ? model.actions.row.key
+                  : null,
+                loadError: model.loadError,
+                loaded: records !== null,
+                hasLinks: Boolean(records?.length),
+                rows: Links.visibleLinks(model.filter, records).map((link) => {
+                  const row = details.get(link.id);
+                  return {
+                    link,
+                    details:
+                      Schema.is(ItemId)(link.id) &&
+                      row?.title === link.url &&
+                      row.savedAt === link.savedAt,
+                  };
                 }),
-                h,
-                emit,
-              ),
-            ],
-          ),
-        ],
-      ),
+                deleteDisabled: disabled || model.request !== null,
+              }),
+              h,
+              emit,
+            ),
+          ]),
+        ]),
       hasSelection: false,
     },
     h,
@@ -537,10 +527,9 @@ export const detailView = <Parent>(
             ),
           ],
           controls: [
-            h.span(
-              [h.Class("tag-link-label")],
-              [shellIcon(h, linkIconPaths), "Link"],
-            ),
+            h.span
+              .class("tag-link-label")
+              .children([shellIcon(h, linkIconPaths), "Link"]),
           ],
           feedback: [
             shellAlert(
@@ -557,7 +546,7 @@ export const detailView = <Parent>(
         h,
       ),
       hasSelection: true,
-      list: h.empty,
+      list: null,
       detail: itemDetail(
         {
           id,
@@ -574,16 +563,15 @@ export const detailView = <Parent>(
                 related,
               }
             : {
-                status: h.p(
-                  [h.Role("status")],
-                  [
+                status: h.p
+                  .attr("role", "status")
+                  .children([
                     failed
                       ? "Could not load this link."
                       : index
                         ? "This link is unavailable."
                         : "Loading link…",
-                  ],
-                ),
+                  ]),
               },
         },
         h,

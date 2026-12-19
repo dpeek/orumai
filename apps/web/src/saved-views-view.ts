@@ -1,3 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  attribute,
+  booleanAttribute,
+  property,
+  listen,
+} from "@orumai/ui/view-attributes";
 import {
   alert,
   alertDialog,
@@ -14,7 +22,6 @@ import {
   trashIconPaths,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemIcons } from "./item-detail.ts";
 import type { ItemSource } from "./item-sync-contract.ts";
 import {
@@ -40,6 +47,9 @@ import type * as Search from "./search.ts";
 import type { Facets } from "./search-view.ts";
 import { savedViewActions } from "./view-navigation.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const bookmark = itemIcons.view;
 const check = ["m5 12 4 4L19 6"];
@@ -119,32 +129,37 @@ const dialog = <ParentMessage>(
       showCloseButton: !pending,
       toParentMessage,
       content: (initialFocus) =>
-        h.form(
-          [h.Class("saved-view-form"), h.OnSubmit(submit)],
-          [
+        h.form
+          .class("saved-view-form")
+          .on("submit", submit)
+          .children([
             editingName
               ? field(
                   "View name",
                   input<ParentMessage>(
                     [
                       ...initialFocus,
-                      h.Id(nameId),
-                      h.Type("text"),
-                      h.Required(true),
-                      h.Maxlength(viewNameLimit),
-                      h.Readonly(pending),
-                      h.Value(name),
-                      h.AriaInvalid(invalid),
-                      ...(invalid ? [h.AriaDescribedBy(errorId)] : []),
-                      h.OnInput((name) =>
-                        toParent(Message.ChangedName({ name })),
+                      attribute("id", nameId),
+                      attribute("type", "text"),
+                      booleanAttribute("required", true),
+                      attribute("maxlength", viewNameLimit),
+                      booleanAttribute("readonly", pending),
+                      property("value", name),
+                      attribute("aria-invalid", invalid),
+                      ...(invalid
+                        ? [attribute("aria-describedby", errorId)]
+                        : []),
+                      listen("input", ({ value }: { value: string }) =>
+                        ((name) => toParent(Message.ChangedName({ name })))(
+                          value,
+                        ),
                       ),
                     ],
                     h,
                   ),
                   h,
                 )
-              : h.empty,
+              : null,
             alert(
               {
                 message,
@@ -171,7 +186,7 @@ const dialog = <ParentMessage>(
                     type: "submit",
                     disabled: pending,
                     focusableWhenDisabled: true,
-                    attributes: [h.AriaBusy(pending)],
+                    attributes: [attribute("aria-busy", pending)],
                     children: [
                       pending
                         ? "Saving…"
@@ -187,8 +202,7 @@ const dialog = <ParentMessage>(
               ],
               h,
             ),
-          ],
-        ),
+          ]),
     },
     h,
   );
@@ -362,23 +376,23 @@ export const searchNavigation = <ParentMessage>(
   return {
     controls,
     navigation: [
-      h.div(
-        [h.Class("workspace-drawer-trigger")],
-        [
-          button(
-            {
-              variant: "ghost",
-              size: "icon-sm",
-              ariaLabel: label,
-              attributes: [h.Id(triggerId), h.AriaExpanded(sheet.isOpen)],
-              dialogId: sheet.id,
-              onClick: sheetMessage(Dialog.Message.RequestedOpen()),
-              children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-            },
-            h,
-          ),
-        ],
-      ),
+      h.div.class("workspace-drawer-trigger").children([
+        button(
+          {
+            variant: "ghost",
+            size: "icon-sm",
+            ariaLabel: label,
+            attributes: [
+              attribute("id", triggerId),
+              attribute("aria-expanded", sheet.isOpen),
+            ],
+            dialogId: sheet.id,
+            onClick: sheetMessage(Dialog.Message.RequestedOpen()),
+            children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+          },
+          h,
+        ),
+      ]),
     ],
     sidebar: navigation("sidebar"),
     sheet: navigationDrawer(
@@ -391,26 +405,23 @@ export const searchNavigation = <ParentMessage>(
       },
       h,
     ),
-    dialog: h.div(
-      [],
-      [
-        visuallyHiddenStatus(
-          disabled ? "Saving view…" : dirty ? "Unsaved view changes" : null,
-          h,
-        ),
-        dialog(
-          model,
-          send,
-          h,
-          draft?._tag === "Delete"
-            ? ItemActionMenu.triggerId(
-                menus[sheet.isOpen ? "sheet" : "sidebar"].id,
-                savedViewHref(draft.view),
-              )
-            : undefined,
-        ),
-      ],
-    ),
+    dialog: h.div.children([
+      visuallyHiddenStatus(
+        disabled ? "Saving view…" : dirty ? "Unsaved view changes" : null,
+        h,
+      ),
+      dialog(
+        model,
+        send,
+        h,
+        draft?._tag === "Delete"
+          ? ItemActionMenu.triggerId(
+              menus[sheet.isOpen ? "sheet" : "sidebar"].id,
+              savedViewHref(draft.view),
+            )
+          : undefined,
+      ),
+    ]),
   };
 };
 
@@ -459,94 +470,91 @@ export const control = <ParentMessage>(
     }
     return Message.ChangedOpen({ open: false });
   };
-  return h.div(
-    [h.Class("saved-views-control")],
-    [
-      DropdownMenu.actionMenu(
-        {
-          id: menuId,
-          label: "Saved views",
-          align: "end",
-          open: model.open,
-          disabled: saving,
-          triggers: [
-            {
-              label: "Saved views",
-              title: active
-                ? `Saved views · ${active.name}${dirty ? " (unsaved changes)" : ""}`
-                : "Saved views",
-              iconPaths: bookmark,
-              ...(active
-                ? {
-                    text: saving
-                      ? "Saving…"
-                      : `${dirty ? "* " : ""}${active.name}`,
-                    textClassName: "saved-views-name",
-                  }
-                : {}),
-            },
-          ],
-          groups: [{ id: "views", label: "Saved views" }],
-          items: [
-            ...saved.map((view) => ({
-              action: hrefFor(view),
-              label: view.name,
-              href: hrefFor(view),
-              group: "views",
-              closeOnClick: true,
-              ...(active && hrefFor(active) === hrefFor(view)
-                ? { iconPaths: check }
-                : {}),
-            })),
-            ...(canSave
-              ? [
-                  {
-                    action: "save",
-                    label: "Save changes",
-                    iconPaths: bookmark,
-                    separatorBefore: true,
-                  },
-                ]
-              : []),
-            ...(!privateFilterApplied
-              ? [
-                  {
-                    action: "create",
-                    label: "Save as new view…",
-                    iconPaths: plusIconPaths,
-                    separatorBefore: !dirty,
-                  },
-                ]
-              : []),
+  return h.div.class("saved-views-control").children([
+    DropdownMenu.actionMenu(
+      {
+        id: menuId,
+        label: "Saved views",
+        align: "end",
+        open: model.open,
+        disabled: saving,
+        triggers: [
+          {
+            label: "Saved views",
+            title: active
+              ? `Saved views · ${active.name}${dirty ? " (unsaved changes)" : ""}`
+              : "Saved views",
+            iconPaths: bookmark,
             ...(active
-              ? [
-                  {
-                    action: "rename",
-                    label: "Rename…",
-                    iconPaths: editIconPaths,
-                  },
-                  {
-                    action: "delete",
-                    label: "Delete…",
-                    destructive: true,
-                    iconPaths: trashIconPaths,
-                  },
-                ]
-              : []),
-          ],
-          onOpenChange: (event) =>
-            toParentMessage(
-              Message.ChangedOpen({ open: event._tag === "Opened" }),
-            ),
-          onPick: (action) => toParentMessage(select(action)),
-        },
-        h,
-      ),
-      visuallyHiddenStatus(
-        saving ? "Saving view…" : dirty ? "Unsaved view changes" : null,
-        h,
-      ),
-      dialog(model, toParentMessage, h),
-    ],
-  );
+              ? {
+                  text: saving
+                    ? "Saving…"
+                    : `${dirty ? "* " : ""}${active.name}`,
+                  textClassName: "saved-views-name",
+                }
+              : {}),
+          },
+        ],
+        groups: [{ id: "views", label: "Saved views" }],
+        items: [
+          ...saved.map((view) => ({
+            action: hrefFor(view),
+            label: view.name,
+            href: hrefFor(view),
+            group: "views",
+            closeOnClick: true,
+            ...(active && hrefFor(active) === hrefFor(view)
+              ? { iconPaths: check }
+              : {}),
+          })),
+          ...(canSave
+            ? [
+                {
+                  action: "save",
+                  label: "Save changes",
+                  iconPaths: bookmark,
+                  separatorBefore: true,
+                },
+              ]
+            : []),
+          ...(!privateFilterApplied
+            ? [
+                {
+                  action: "create",
+                  label: "Save as new view…",
+                  iconPaths: plusIconPaths,
+                  separatorBefore: !dirty,
+                },
+              ]
+            : []),
+          ...(active
+            ? [
+                {
+                  action: "rename",
+                  label: "Rename…",
+                  iconPaths: editIconPaths,
+                },
+                {
+                  action: "delete",
+                  label: "Delete…",
+                  destructive: true,
+                  iconPaths: trashIconPaths,
+                },
+              ]
+            : []),
+        ],
+        onOpenChange: (event) =>
+          toParentMessage(
+            Message.ChangedOpen({ open: event._tag === "Opened" }),
+          ),
+        onPick: (action) => toParentMessage(select(action)),
+      },
+      h,
+    ),
+    visuallyHiddenStatus(
+      saving ? "Saving view…" : dirty ? "Unsaved view changes" : null,
+      h,
+    ),
+    dialog(model, toParentMessage, h),
+  ]);
 };

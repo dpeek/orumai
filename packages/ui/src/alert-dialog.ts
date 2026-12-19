@@ -1,14 +1,17 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Button, Dialog } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { effectAlert } from "./alert.ts";
 import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const alertDialogConfig = Schema.Struct({
   id: Schema.String,
@@ -31,19 +34,10 @@ const Events = UiSchema.TaggedEnum({
   Confirmed: {},
   Closed: {},
 });
-const element = CustomElement.define({
-  tag: "orumai-alert-dialog",
-  properties: { config: alertDialogConfig },
-  events: {
-    dismissed: Events.cases.Dismissed,
-    confirmed: Events.cases.Confirmed,
-    closed: Events.cases.Closed,
-  },
-});
 
 export const Confirmation = EffectHtml.component({
   name: "OrumaiAlertDialog",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: alertDialogConfig }),
   model: Schema.Void,
   message: Events,
   events: Events,
@@ -180,25 +174,6 @@ export const Confirmation = EffectHtml.component({
   },
 });
 
-export const registerAlertDialog = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Confirmation, {
-    props: {
-      config: {
-        id: "",
-        open: false,
-        title: "",
-        description: "",
-        confirmLabel: "",
-        pendingLabel: "",
-        pending: false,
-        disabled: false,
-        error: null,
-      },
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const alertDialog = <Message>(
   props: typeof alertDialogConfig.Type & {
     onDismiss: () => Message;
@@ -207,12 +182,14 @@ export const alertDialog = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html => {
-  const view = element.withMessage(h);
   const { onDismiss, onConfirm, onClosed, ...config } = props;
-  return view([
-    view.Config(config),
-    view.OnDismissed(() => onDismiss()),
-    view.OnConfirmed(() => onConfirm()),
-    ...(onClosed ? [view.OnClosed(() => onClosed())] : []),
-  ]);
+  return Confirmation(h, {
+    key: props.id,
+    props: { config: config },
+    onEmit: {
+      Dismissed: () => onDismiss(),
+      Confirmed: () => onConfirm(),
+      Closed: onClosed ? () => onClosed() : () => undefined,
+    },
+  });
 };

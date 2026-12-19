@@ -1,7 +1,10 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Dialog } from "@orumai/ui";
 import { Effect, Schema } from "effect";
-import { Command, Render, type Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import type * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { itemDependencyApi, type ItemEdge } from "./item-relations-contract.ts";
 import {
   dependencyNeighbors,
@@ -78,7 +81,7 @@ export const init = (
 });
 
 const scope = { id: ItemId };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Open: scope,
   CreatedPrerequisite: scope,
   Remove: { ...scope, otherId: ItemId },
@@ -289,7 +292,7 @@ const save = (model: Model, otherId: string, adding: boolean): Result => {
 };
 
 export const update = (model: Model, message: Message): Result =>
-  Message.match<Result>(message, {
+  matchMessage<Result>()(message, {
     CreatedPrerequisite: ({ id }) =>
       canChange(model, id)
         ? foldDialog(model, Dialog.Message.RequestedClose())

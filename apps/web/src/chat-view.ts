@@ -15,7 +15,6 @@ import {
   message,
   orumaiMark,
   outlineIcon,
-  PlaceLayerContent,
   toolbar,
 } from "@orumai/ui/effect";
 import type { View } from "effect/ui";
@@ -50,10 +49,6 @@ import {
 import { screenHeaderClassName } from "./workspace.ts";
 
 type Builder = Html.H<Message>;
-export const sidebarSwitcherId = "chat-sidebar-switcher";
-export const compactSwitcherId = "chat-compact-switcher";
-export const projectSectionId = "chat-project-section";
-
 const toChannelEditor = (message: typeof ChannelEditor.Message.Type) =>
   Message.GotChannelEditorMessage({ message });
 const toDirectMessageDialog = (
@@ -156,11 +151,7 @@ const conversationGroup = (
         ),
     );
 
-const conversationsView = (
-  model: Model,
-  projectsVisible: boolean,
-  h: Builder,
-) =>
+const conversationsView = (model: Model, projects: View.Outlet, h: Builder) =>
   h.div.class("chat-conversations workspace-sidebar-groups").children(
     model.id === null && loadFeedback(model.loadError, h),
     (model.channels === null || model.directMessages === null) &&
@@ -185,10 +176,7 @@ const conversationsView = (
         onPress: toChannelEditor(ChannelEditor.Message.OpenedCreate()),
       }),
     ),
-    projectsVisible &&
-      h.div
-        .class("chat-shell-slot")
-        .onMount(PlaceLayerContent({ id: projectSectionId })),
+    projects,
     conversationGroup(
       h,
       "Messages",
@@ -488,7 +476,16 @@ const threadContent = (model: Model, accountId: string, h: Builder) => {
     );
 };
 
-export const chatView = (model: Model, props: Props, h: Builder) => {
+export const chatView = (
+  model: Model,
+  props: Props,
+  h: Builder & {
+    slots: Record<
+      "sidebarSwitcher" | "compactSwitcher" | "projects",
+      View.Outlet
+    >;
+  },
+) => {
   const channel = model.channels?.find(({ id }) => id === model.id);
   const peer =
     model.id === newChatDirectMessage
@@ -508,10 +505,8 @@ export const chatView = (model: Model, props: Props, h: Builder) => {
     .class("workspace chat-workspace")
     .attr("data-conversation-open", String(model.id !== null))
     .children(
-      h.div
-        .class("workspace-sidebar-header")
-        .onMount(PlaceLayerContent({ id: sidebarSwitcherId })),
-      conversationsView(model, props.projectsVisible, h),
+      h.div.class("workspace-sidebar-header").children(h.slots.sidebarSwitcher),
+      conversationsView(model, h.slots.projects, h),
       h.header
         .class(screenHeaderClassName("detail", "chat-channel-title"))
         .attr("tabindex", "-1")
@@ -519,9 +514,7 @@ export const chatView = (model: Model, props: Props, h: Builder) => {
           toolbar(
             h,
             [
-              h.div
-                .class("chat-shell-slot")
-                .onMount(PlaceLayerContent({ id: compactSwitcherId })),
+              h.div.class("chat-shell-slot").children(h.slots.compactSwitcher),
               h.h1.attr("title", title).children(title),
               channel?.role === "owner" &&
                 dialogTrigger(h, {

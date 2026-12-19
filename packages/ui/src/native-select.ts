@@ -1,13 +1,21 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  type Attribute,
+  type ChildAttribute,
+  applyAttributes,
+  attribute,
+  property,
+  booleanAttribute,
+  listen,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type {
-  Attribute,
-  ChildAttribute,
-  Html,
-  HtmlBuilder,
-} from "foldkit/html";
 import { createField, effectField, field } from "./field.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   wrapper: {
@@ -175,61 +183,49 @@ export const nativeSelect = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html => {
-  const control = h.span(
-    [
-      h.DataAttribute("slot", "native-select-wrapper"),
-      h.Class(wrapperClassName),
-    ],
-    [
-      h.select(
-        [
-          h.DataAttribute("slot", "native-select"),
-          h.Class(
-            variant === "ghost"
-              ? (stylex.props(styles.control, styles.ghost).className ?? "")
-              : controlClassName,
-          ),
-          ...(showLabel ? [] : [h.AriaLabel(label)]),
-          h.Value(value),
-          h.Disabled(disabled),
-          h.OnChange(onChange),
-          ...attributes,
-        ],
+  const control = h.span
+    .attr("data-slot", "native-select-wrapper")
+    .class(wrapperClassName)
+    .children([
+      applyAttributes(h.select, [
+        attribute("data-slot", "native-select"),
+        attribute(
+          "class",
+          variant === "ghost"
+            ? (stylex.props(styles.control, styles.ghost).className ?? "")
+            : controlClassName,
+        ),
+        ...(showLabel ? [] : [attribute("aria-label", label)]),
+        property("value", value),
+        booleanAttribute("disabled", disabled),
+        listen("change", ({ value }: { value: string }) => onChange(value)),
+        ...attributes,
+      ]).children(
         options.map((option) =>
-          h.option(
-            [
-              h.Key(option.value),
-              h.DataAttribute("slot", "native-select-option"),
-              h.Class(optionClassName),
-              h.Value(option.value),
-            ],
-            [option.label],
-          ),
+          h.option
+            .key(option.value)
+            .attr("data-slot", "native-select-option")
+            .class(optionClassName)
+            .attr("value", option.value)
+            .children([option.label]),
         ),
       ),
-      h.svg(
-        [
-          h.DataAttribute("slot", "native-select-icon"),
-          h.Class(iconClassName),
-          h.ViewBox("0 0 24 24"),
-          h.AriaHidden(true),
-        ],
-        [
-          h.path(
-            [
-              h.D(chevronPath),
-              h.Fill("none"),
-              h.Stroke("currentColor"),
-              h.StrokeWidth("2"),
-              h.StrokeLinecap("round"),
-              h.StrokeLinejoin("round"),
-            ],
-            [],
-          ),
-        ],
-      ),
-    ],
-  );
+      h.svg
+        .attr("data-slot", "native-select-icon")
+        .class(iconClassName)
+        .attr("viewBox", "0 0 24 24")
+        .attr("aria-hidden", `${true}`)
+        .children([
+          h.path
+            .attr("d", chevronPath)
+            .attr("fill", "none")
+            .attr("stroke", "currentColor")
+            .attr("stroke-width", "2")
+            .attr("stroke-linecap", "round")
+            .attr("stroke-linejoin", "round")
+            .children([]),
+        ]),
+    ]);
   return showLabel ? field(label, control, h) : control;
 };
 

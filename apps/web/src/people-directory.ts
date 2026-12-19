@@ -1,3 +1,13 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  applyAttributes,
+  attribute,
+  booleanAttribute,
+  onRemove,
+  key,
+  onMount,
+} from "@orumai/ui/view-attributes";
 import {
   buildingIconPaths,
   button,
@@ -7,8 +17,7 @@ import {
   outlineIcon,
   peopleIconPaths,
 } from "@orumai/ui";
-import { Mount } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import { Mount as ElementMount } from "effect/ui";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import {
   contactsListPath,
@@ -43,6 +52,9 @@ import {
   workspace,
   workspaceLayoutButton,
 } from "./workspace.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 type DirectoryMessage = typeof Message.Type;
 type Directory = (typeof Model.Type)["directory"];
@@ -104,39 +116,36 @@ const listView = <Parent>(
   h: HtmlBuilder<Parent>,
   emit: (message: DirectoryMessage) => NoInfer<Parent>,
 ) =>
-  h.section(
-    [
-      h.Class("workspace-list people-list"),
-      h.AriaLabel(sectionLabels[section]),
-      h.Inert(!isDirectoryListVisible(directory) || directory.edit !== null),
-      h.Tabindex(-1),
-      h.OnUnmount(emit(Message.UnmountedDirectory())),
-    ],
-    [
-      h.div(
-        [h.Class("workspace-results")],
-        [
-          hosted(
-            List({
-              contacts: directoryContacts(directory, section).map((person) => ({
-                person,
-                ...contactActions(directory, person),
-              })),
-              section,
-              selected: directory.selected,
-              activeMenu: directory.actions.row?.menu.isOpen
-                ? directory.actions.row.key
-                : null,
-              feedback,
-              empty: directory.records !== null && !directory.listFailed,
-            }),
-            h,
-            emit,
-          ),
-        ],
+  applyAttributes(h.section, [
+    attribute("class", "workspace-list people-list"),
+    attribute("aria-label", sectionLabels[section]),
+    booleanAttribute(
+      "inert",
+      !isDirectoryListVisible(directory) || directory.edit !== null,
+    ),
+    attribute("tabindex", -1),
+    onRemove(h, emit(Message.UnmountedDirectory())),
+  ]).children([
+    h.div.class("workspace-results").children([
+      hosted(
+        List({
+          contacts: directoryContacts(directory, section).map((person) => ({
+            person,
+            ...contactActions(directory, person),
+          })),
+          section,
+          selected: directory.selected,
+          activeMenu: directory.actions.row?.menu.isOpen
+            ? directory.actions.row.key
+            : null,
+          feedback,
+          empty: directory.records !== null && !directory.listFailed,
+        }),
+        h,
+        emit,
       ),
-    ],
-  );
+    ]),
+  ]);
 
 const detailView = <Parent>(
   selected: string,
@@ -256,8 +265,8 @@ export const view = <Parent>(
       className: "people-workspace",
       layout: split ? "split" : "stacked",
       attributes: [
-        h.Key("people-workspace"),
-        h.OnMount(Mount.mapMessage(WatchWorkspaceWidth(), emit)),
+        key("people-workspace"),
+        onMount(ElementMount.map(WatchWorkspaceWidth(), emit)),
       ],
       header: screenHeader(
         {
@@ -278,28 +287,23 @@ export const view = <Parent>(
                   ),
                 ]
               : []),
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: "Contact folders",
-                    attributes: [
-                      h.Id(drawerTriggerId),
-                      h.AriaExpanded(folderSheet.isOpen),
-                    ],
-                    dialogId: folderSheet.id,
-                    onClick: toFolderSheetMessage(
-                      Dialog.Message.RequestedOpen(),
-                    ),
-                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                  },
-                  h,
-                ),
-              ],
-            ),
+            h.div.class("workspace-drawer-trigger").children([
+              button(
+                {
+                  variant: "ghost",
+                  size: "icon-sm",
+                  ariaLabel: "Contact folders",
+                  attributes: [
+                    attribute("id", drawerTriggerId),
+                    attribute("aria-expanded", folderSheet.isOpen),
+                  ],
+                  dialogId: folderSheet.id,
+                  onClick: toFolderSheetMessage(Dialog.Message.RequestedOpen()),
+                  children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                },
+                h,
+              ),
+            ]),
           ],
           endControls: [
             workspaceLayoutButton(
@@ -333,7 +337,7 @@ export const view = <Parent>(
             },
             h,
           )
-        : h.empty,
+        : null,
       sidebar: {
         switcher: screenSwitcher,
         content: directoryNavigation(currentSection, h),

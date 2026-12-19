@@ -44,7 +44,6 @@ export {
   effectItemDisclosure as itemDisclosure,
   effectItemGroup as itemGroup,
 } from "./item.ts";
-export { PlaceLayerContent } from "./layer-content.ts";
 export { Modal as ModalDialog } from "./modal-dialog.ts";
 export {
   effectPillLinks as pillLinks,
@@ -69,7 +68,11 @@ export {
 } from "./spinner.ts";
 export { effectSkeleton as skeleton } from "./skeleton.ts";
 export { Stack as ToastStack } from "./toast.ts";
-export { IconTooltip, IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
+export {
+  IconTooltip,
+  IconTooltipGroup as TooltipGroup,
+  type GroupItem as TooltipGroupItem,
+} from "./tooltip.ts";
 export { effectToolbar as toolbar } from "./toolbar.ts";
 export { effectVisuallyHiddenStatus as visuallyHiddenStatus } from "./status.ts";
 export { message } from "./message.ts";

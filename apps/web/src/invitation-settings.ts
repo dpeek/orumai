@@ -1,3 +1,4 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { ellipsisIconPaths, mailIconPaths, trashIconPaths } from "@orumai/ui";
 import {
   alert,
@@ -10,11 +11,9 @@ import {
   itemGroup,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import {
   InvitationId,
   invitationsPath,
@@ -25,11 +24,8 @@ import {
 } from "./account-invitation-contract.ts";
 import { adminRequest } from "./admin-settings-client.ts";
 
-const element = CustomElement.define({
-  tag: "orumai-invitation-settings",
-  properties: {},
-  events: {},
-});
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 const dialogId = "confirm-invitation";
 const pendingHeadingId = "pending-invitations";
 const emailInputId = "invitation-email";
@@ -532,12 +528,5 @@ const InvitationSettings = Html.component({
     ),
 });
 
-export const registerInvitationSettings = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, InvitationSettings, {
-    props: {},
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const invitationSettings = <Message>(h: HtmlBuilder<Message>) =>
-  element.withMessage(h)([]);
+  InvitationSettings(h, { props: {} });

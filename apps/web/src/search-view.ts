@@ -1,3 +1,13 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View as UiView } from "effect/ui";
+import {
+  key,
+  booleanAttribute,
+  onMount,
+  listen,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
 import { sidebarClassNames } from "@orumai/ui";
 import {
   alert,
@@ -16,12 +26,10 @@ import {
   timestamp,
   visuallyHiddenStatus,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Schema } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { Html as ShellHtml, HtmlBuilder } from "foldkit/html";
-import { mapMessage } from "foldkit/mount";
+import { Html } from "effect/ui/html";
+import { map as mapMount } from "effect/ui/Mount";
 import { SearchSelection, searchSelectionHref } from "./collection-location.ts";
 import * as CollectionView from "./collection-view.ts";
 import { itemIcons, itemLabel } from "./item-detail.ts";
@@ -50,6 +58,9 @@ import {
   workspace,
   workspaceLayoutAction,
 } from "./workspace.ts";
+
+type ShellHtml = UiView.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Message = Search.Message;
 const Event = UiSchema.TaggedEnum({
@@ -690,7 +701,7 @@ const observeEnd = Mount.makeStream(
     args: { query: Schema.String, offset: Schema.Natural },
   },
   (node: HTMLElement, args) =>
-    observeListEnd(node, Stream.make("Live"), Message.RequestedMore(args)),
+    observeListEnd(node, Message.RequestedMore(args)),
 );
 const retry = (message: Search.Message, h: Builder) =>
   button(h, {
@@ -785,15 +796,10 @@ const View = UiSchema.TaggedEnum({
   },
   EmptyDetail: { selected: Schema.Boolean },
 });
-const element = CustomElement.define({
-  tag: "orumai-search-view",
-  properties: { screen: Schema.NullOr(View) },
-  events: { interacted: Event.cases.Interacted, back: Event.cases.Back },
-});
 
 const SearchView = Html.component({
   name: "SearchView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(View) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -869,13 +875,6 @@ const SearchView = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, SearchView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const view = <Parent>(
   model: Search.Context,
   canReadMail: boolean,
@@ -898,21 +897,25 @@ export const view = <Parent>(
   emit: (message: Search.Message) => Parent,
   h: HtmlBuilder<Parent>,
 ) => {
-  const host = element.withMessage(h);
   const hosted = (screen: typeof View.Type, key: string, back?: Parent) =>
-    host([
-      h.Key(key),
-      host.Screen(screen),
-      host.OnInteracted(({ message }) => emit(message)),
-      ...(back === undefined ? [] : [host.OnBack(() => back)]),
-    ]);
+    applyAttributes(h.div, [
+      ...(back === undefined ? [] : [listen("back", () => back)]),
+      attribute("class", "search-view"),
+    ]).children(
+      SearchView(h, {
+        key: key,
+        props: { screen: screen },
+        onEmit: (event) =>
+          event._tag === "Interacted" ? emit(event.message) : undefined,
+      }),
+    );
   const split = isWorkspaceSplit(model.layout);
   const catalog = Search.visibleWorkspaces(model);
   const selected = options.selection !== null;
   const layoutButton = () =>
     model.layout.wide
       ? hosted(View.Layout({ split: model.layout.split }), "layout")
-      : h.empty;
+      : null;
   const navigation = () => [
     hosted(
       View.Back({
@@ -928,7 +931,10 @@ export const view = <Parent>(
   const detailHeader = (pane?: "detail") => {
     // Editors supply their own header and receive the same navigation actions.
     if (options.editor || (pane && !split))
-      return screenHeader({ pane, attributes: [h.Hidden(true)] }, h);
+      return screenHeader(
+        { pane, attributes: [booleanAttribute("hidden", true)] },
+        h,
+      );
     return screenHeader(
       {
         ...(pane
@@ -950,7 +956,7 @@ export const view = <Parent>(
   const { filters } = model;
   const scoped = filters.workspaceIds !== undefined && filters.type !== "mail";
   const picker = (props: PickerProps | undefined) =>
-    props ? hosted(View.Filter(props), `filter-${props.picker}`) : h.empty;
+    props ? hosted(View.Filter(props), `filter-${props.picker}`) : null;
   const relationshipControls =
     privateRelationFilter === null
       ? [relationFilter]
@@ -959,7 +965,7 @@ export const view = <Parent>(
             ? picker(scopedPicker(model, catalog, "related"))
             : Search.initialActive(model) && filters.type !== "mail"
               ? relationFilter
-              : h.empty,
+              : null,
           privateRelationFilter,
         ];
   const listHeader = () =>
@@ -999,10 +1005,10 @@ export const view = <Parent>(
                           ? tagsPicker(model)
                           : undefined,
                     )
-                  : h.empty,
+                  : null,
                 scoped && (filters.type === "all" || filters.type === "tasks")
                   ? picker(scopedPicker(model, catalog, "project"))
-                  : h.empty,
+                  : null,
               ]
             : []),
           ...relationshipControls,
@@ -1023,8 +1029,8 @@ export const view = <Parent>(
     {
       className: editor ? "search-workspace search-editor" : "search-workspace",
       attributes: [
-        h.Key("search-workspace"),
-        h.OnMount(mapMessage(WatchWorkspaceWidth(), emit)),
+        key("search-workspace"),
+        onMount(mapMount(WatchWorkspaceWidth(), emit)),
       ],
       layout: split ? "split" : "stacked",
       hasSelection: selected,
@@ -1035,17 +1041,17 @@ export const view = <Parent>(
       dialog: savedViews.dialog,
       header: selected && !split ? detailHeader() : listHeader(),
       detailHeader: detailHeader("detail"),
-      list: h.div(
-        [h.Key("search-list"), h.Class("workspace-list")],
-        [
+      list: h.div
+        .key("search-list")
+        .class("workspace-list")
+        .children([
           hosted(
             View.Results(
               resultsFor(model, catalog, { title, listHref, selection }),
             ),
             "results",
           ),
-        ],
-      ),
+        ]),
       detail:
         editor ??
         options.pane?.detail ??

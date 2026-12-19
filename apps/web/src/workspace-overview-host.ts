@@ -1,11 +1,19 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  key,
+  booleanAttribute,
+  property,
+  listen,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
 import { Effect, Exit, Scope } from "effect";
 import { BrowserHost } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
 import { Events, Props, WorkspaceOverview } from "./workspace-overview.ts";
 
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 export const slotId = "workspace-overview-slot";
-const element = CustomElement.define({
+const element = BrowserHtml.customElement({
   tag: "orumai-workspace-overview",
   properties: { config: Props },
   events: {
@@ -87,14 +95,14 @@ export const host = <Message>(
   onSessionExpired: () => Message,
   h: HtmlBuilder<Message>,
 ) => {
-  const view = element.withMessage(h);
-  return view([
-    h.Key(`workspace-overview-${generation}`),
-    h.Hidden(true),
-    view.Config(config),
-    view.OnInvitationcountchanged(({ count }) =>
+  const view = element(h);
+  return applyAttributes(view, [
+    key(`workspace-overview-${generation}`),
+    booleanAttribute("hidden", true),
+    property("config", config),
+    listen("invitationcountchanged", ({ count }) =>
       onInvitationCountChanged(count),
     ),
-    view.OnSessionexpired(() => onSessionExpired()),
+    listen("sessionexpired", () => onSessionExpired()),
   ]);
 };

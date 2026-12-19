@@ -1,3 +1,5 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import {
   button,
   dialogFooterClassName,
@@ -6,15 +8,15 @@ import {
   ModalDialog,
   outlineIcon,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema, Struct } from "effect";
+import { Schema, Struct } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml, HtmlCommand } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html as EffectHtml, HtmlCommand } from "effect/ui/html";
 import { actionFields, type Message, Model } from "./account-settings.ts";
 import { Account } from "./auth-contract.ts";
 import { allMailPath } from "./inbox-contract.ts";
 import { defaultMailboxId, mailboxUrl } from "./mail-settings-contract.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const dialogId = "account-settings-dialog";
 
@@ -37,12 +39,6 @@ const Config = Schema.Struct({
   busy: Schema.Boolean,
 });
 
-const element = CustomElement.define({
-  tag: "orumai-account-security",
-  properties: { config: Schema.NullOr(Config) },
-  events: { interacted: Events.cases.Interacted },
-});
-
 const emailTriggerId = "change-account-email-trigger";
 const passwordTriggerId = "change-account-password-trigger";
 
@@ -54,7 +50,7 @@ const focusFields = {
 
 const Security = EffectHtml.component({
   name: "AccountSecurity",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Schema.NullOr(Config) }),
   model: Schema.Void,
   message: SecurityMessage,
   events: Events,
@@ -343,7 +339,6 @@ const Security = EffectHtml.component({
               dialog?.kind === "email" ? emailTriggerId : passwordTriggerId,
             pending: disabled,
             showCloseButton: false,
-            contentInSlots: true,
           },
         },
         onEmit: (event) =>
@@ -365,13 +360,6 @@ const Security = EffectHtml.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Security, {
-    props: { config: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const view = <Parent>(
   account: typeof SecurityAccount.Type,
   settings: typeof Model.Type,
@@ -379,16 +367,20 @@ export const view = <Parent>(
   h: HtmlBuilder<Parent>,
   emit: (message: typeof Message.Type) => Parent,
 ) => {
-  const host = element.withMessage(h);
   const { email, emailVerified, emailDeliveryEnabled } = account;
   const { pending, verification, dialog, emailChange, error } = settings;
-  return host([
-    h.Class("account-security"),
-    host.Config({
-      account: { email, emailVerified, emailDeliveryEnabled },
-      settings: { pending, verification, dialog, emailChange, error },
-      busy,
+  return applyAttributes(h.div, [
+    attribute("class", "account-security"),
+  ]).children(
+    Security(h, {
+      props: {
+        config: {
+          account: { email, emailVerified, emailDeliveryEnabled },
+          settings: { pending, verification, dialog, emailChange, error },
+          busy,
+        },
+      },
+      onEmit: { Interacted: ({ action }) => emit(action) },
     }),
-    host.OnInteracted(({ action }) => emit(action)),
-  ]);
+  );
 };

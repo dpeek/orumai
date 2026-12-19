@@ -1,7 +1,9 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Dialog } from "@orumai/ui";
 import { Effect, Option, Schema, Stream } from "effect";
-import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { ItemId, ItemSummary } from "./items-contract.ts";
 import {
   ItemRelationEndpoints,
@@ -98,7 +100,7 @@ export const init = (
   writeError: null,
 });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Refresh: {},
   Add: scope,
   GotDialog: { message: Dialog.Message },
@@ -445,7 +447,7 @@ const save = (
 };
 
 export const update = (model: Model, message: Message): Result =>
-  Message.match<Result>(message, {
+  matchMessage<Result>()(message, {
     Refresh: () =>
       model.write
         ? {

@@ -369,7 +369,6 @@ export const taskProperty = <Event>(
             backdrop: false,
             compact: false,
             panelClassName: "task-property-panel",
-            contentId: "",
             label: "",
             focusSelector: "",
             focusPanel: false,

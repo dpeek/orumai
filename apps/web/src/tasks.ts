@@ -1,3 +1,4 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import {
   CreationBinding,
   creationError,
@@ -13,9 +14,11 @@ import {
 import { onScopeRevoked, replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { Dialog, DropdownMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { ItemEdge } from "./item-relations-contract.ts";
 import { TaskRelation } from "./item-relationships.ts";
 import { RelationMembers } from "./item-membership.ts";
@@ -292,7 +295,7 @@ export const bindSource = (
         source,
       };
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Opened: { ...TaskRoute.fields, refresh: Schema.Boolean },
   OpenedDetail: { id: ItemId },
   LeftDetail: {},
@@ -392,7 +395,7 @@ export const Message = defineMessageUnion({
   ImageAccessDenied: { accountId: Schema.String },
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   OpenList: { mode: Schema.Literals(["push", "replace"]) },
   MissingView: {},
   ViewOutcome: { outcome: Views.OutMessage },
@@ -1415,736 +1418,725 @@ const transition = (
     )
   )
     return { model };
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      ChangedLayoutWidth: ({ wide }) => {
-        if (model.layout.wide === wide) return { model };
-        const next = { ...model, layout: { ...model.layout, wide } };
-        return {
-          model:
-            isListVisible(model) && !isListVisible(next)
-              ? {
-                  ...next,
-                  ...closedTaskMenus,
-                  ...(next.picker?.surface === "row"
-                    ? { picker: null, tagPickerError: null }
-                    : {}),
-                }
-              : next,
-        };
-      },
-      ToggledSplitView: () => {
-        if (!model.layout.wide) return { model };
-        const split = !model.layout.split;
-        return {
-          model: { ...model, layout: { ...model.layout, split } },
-          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
-          ...(!split && model.selectedId
-            ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
-            : {}),
-        };
-      },
-      FinishedSavingSplitView: () => ({ model }),
-      OpenedDetail: ({ id }) => ({ model: selectTaskDetail(model, id) }),
-      LeftDetail: () => ({ model: selectTaskDetail(model, null) }),
-      Opened: ({ id, list, viewId, projectId, refresh }) => {
-        const nextViewId = viewId ?? null;
-        const nextProjectId = projectId ?? null;
-        const nextList =
-          nextViewId || nextProjectId
-            ? "all"
-            : (list ??
-              (refresh || model.viewId || model.projectId
-                ? defaultTaskList
-                : model.list));
-        const listChanged =
-          nextList !== model.list ||
-          nextViewId !== model.viewId ||
-          nextProjectId !== model.projectId;
-        let next = selectTaskDetail(model, id);
-        if (next !== model || refresh || listChanged)
-          next = { ...next, ...closedTaskMenus };
-        if (listChanged) {
-          const saved = Views.find(next.savedViews, nextViewId);
-          next = {
-            ...next,
-            list: nextList,
-            viewId: nextViewId,
-            projectId: nextProjectId,
-            viewDraftBase: saved ?? null,
-            ...(saved
-              ? Views.options(saved)
-              : {
-                  filters: taskListFilters[nextList],
-                  sort: defaultTaskSort,
-                }),
-          };
-        }
-        if (refresh || listChanged || id !== null || !model.selectedId)
-          return { model: next };
-        return {
-          model: next,
-          commands: [FocusList({ id: model.selectedId })],
-        };
-      },
-      GotFolderSheetMessage: ({ message }) => foldFolderSheet(model, message),
-      GotAttachmentsMessage: ({ message }) =>
-        message._tag === "Picked" &&
-        (message.taskId !== model.selectedId || model.creation !== null)
-          ? { model }
-          : foldAttachments(model.accountId ?? undefined, model.source)(
-              model,
-              message,
-            ),
-      FocusUpdated: () => ({ model }),
-      RunLeasesRenewed: ({ leases }) => ({
-        model: renewRunLeases(model, leases),
-      }),
-      RunExpired: ({ at }) => ({
-        model: {
-          ...model,
-          runActivityTime: Math.max(model.runActivityTime, at),
-        },
-      }),
-      IndexChanged: ({ index }) => ({ model: applyIndex(model, index) }),
-      IndexUnavailable: () => ({
-        model: model.index
-          ? model
-          : {
-              ...model,
-              error: {
-                message: loadError,
-                announcedInCreation: model.creation !== null,
-              },
-            },
-      }),
-      Retried: () => ({
-        model: {
-          ...model,
-          error: null,
-        },
-        commands: [
-          RetryTaskIndex({
-            accountId: model.accountId,
-            inCreation: model.creation !== null,
-          }),
-        ],
-      }),
-      OpenedCreate: ({ projectId }) => {
-        if (model.creation || model.deletion) return { model };
-        const next: Model = {
-          ...model,
-          picker: null,
-          creation: {
-            draft: {
-              id: crypto.randomUUID(),
-              title: "",
-              description: "",
-              status: defaultTaskStatus,
-              priority: null,
-              dueOn: null,
-              assignee: "owner",
-              projectId: projectId ?? null,
-              tagIds: [],
-            },
-            titleEdited: false,
-            initialProjectId: projectId ?? null,
-            error: null,
-            screenshots: [],
-            inlineImageUploads: {},
-            validatingScreenshots: 0,
-            saved: false,
-            upload: null,
-          },
-        };
-        return { model: next };
-      },
-      DismissedCreate: () =>
-        model.picker?.surface === "creation" && model.picker.open
-          ? changePicker(model, model.picker, false)
-          : transition(model, Message.ClosedCreate()),
-      ClosedCreate: () => ({
+  return matchMessage<
+    Update.ReturnWithOutMessage<Model, Message, OutMessage>
+  >()(message, {
+    ChangedLayoutWidth: ({ wide }) => {
+      if (model.layout.wide === wide) return { model };
+      const next = { ...model, layout: { ...model.layout, wide } };
+      return {
         model:
-          model.creation && !model.creation.saved && !writingCreation(model)
-            ? { ...model, creation: null, picker: null }
-            : model,
-      }),
-      Created: () => submitCreation(model),
-      SubmittedToWorkspace: (context) => submitCreation(model, context),
-      GotDraftScreenshot: ({ message }) =>
-        updateDraftScreenshots(model, message),
-      RetriedDraftScreenshots: () => {
-        const creation = model.creation;
-        return creation?.saved &&
-          !creation.upload &&
-          creation.screenshots.length
-          ? uploadDraftScreenshots(model, {
-              ...creation,
-              screenshots: creation.screenshots.map((entry) => ({
-                ...entry,
-                error: null,
-              })),
-            })
-          : { model };
-      },
-      FinishedDraftScreenshots: () =>
-        model.creation?.saved && !model.creation.upload
-          ? finishCreation(model, model.creation)
-          : { model },
-      ChangedFilterMenu: ({ open }) => ({
-        model: { ...model, filterMenu: { ...model.filterMenu, isOpen: open } },
-      }),
-      ToggledStatusFilter: ({ value }) => ({
-        model: {
-          ...model,
-          filters: {
-            ...model.filters,
-            statuses: toggleFilter(model.filters.statuses, value),
-          },
-        },
-      }),
-      ToggledPriorityFilter: ({ value }) => ({
-        model: {
-          ...model,
-          filters: {
-            ...model.filters,
-            priorities: toggleFilter(model.filters.priorities, value),
-          },
-        },
-      }),
-      ToggledAssigneeFilter: ({ value }) => ({
-        model: {
-          ...model,
-          filters: {
-            ...model.filters,
-            assignees: toggleFilter(model.filters.assignees, value),
-          },
-        },
-      }),
-      ToggledTagFilter: ({ value, workspaceId }) => {
-        if (!workspaceId)
-          return {
-            model: {
-              ...model,
-              filters: {
-                ...model.filters,
-                tagIds: toggleFilter(model.filters.tagIds, value),
-              },
-            },
-          };
-        const { workspaceTags = [], ...filters } = model.filters;
-        const remaining = workspaceTags.filter(
-          (tag) => tag.workspaceId !== workspaceId || tag.id !== value,
-        );
-        const next =
-          remaining.length === workspaceTags.length
-            ? [...workspaceTags, { workspaceId, id: value }]
-            : remaining;
-        return {
-          model: {
-            ...model,
-            filters: next.length
-              ? { ...filters, workspaceTags: next }
-              : filters,
-          },
-        };
-      },
-      UpdatedRelationMembers: ({ members, edges }) => ({
-        model: { ...model, relationMembers: members, dependencyEdges: edges },
-      }),
-      SelectedDependencyState: ({ value }) => {
-        const { dependencyState, ...filters } = model.filters;
-        if ((dependencyState ?? null) === value) return { model };
-        return {
-          model: {
-            ...model,
-            filters: value ? { ...filters, dependencyState: value } : filters,
-          },
-        };
-      },
-      SelectedRelation: ({ id, relationType, workspaceId }) => {
-        const {
-          relatedTo,
-          relatedWorkspaceId,
-          relationType: previous,
-          ...filters
-        } = model.filters;
-        if (
-          (relatedTo ?? null) === id &&
-          previous === relationType &&
-          relatedWorkspaceId === workspaceId
-        )
-          return { model };
-        return {
-          model: {
-            ...model,
-            filters: id
-              ? {
-                  ...filters,
-                  relatedTo: id,
-                  ...(workspaceId ? { relatedWorkspaceId: workspaceId } : {}),
-                  ...(relationType ? { relationType } : {}),
-                }
-              : filters,
-          },
-        };
-      },
-      ClearedFilters: () => ({
-        model: { ...model, filterMenu, filters: emptyFilters },
-        ...(model.filterMenu.isOpen
-          ? {}
-          : { commands: [FocusFilterTrigger()] }),
-      }),
-      GotSortMenuMessage: ({ message }) => foldSortMenu(model, message),
-      GotProjectMessage: ({ message }) => foldProjects(model, message),
-      GotViewMessage: ({ message }) => {
-        const result = foldSavedViews(model, message);
-        if (
-          message._tag !== "Wrote" ||
-          !message.view ||
-          !isTaskSavedView(message.view) ||
-          message.id !== model.viewId
-        )
-          return result;
-        const write = model.savedViews.writes[message.id];
-        if (write?.request !== message.request) return result;
-        const { input } = write;
-        if (
-          input._tag === "Rename" &&
-          input.revision === model.viewDraftBase?.revision &&
-          viewChanged(model)
-        )
-          return {
-            ...result,
-            model: { ...result.model, viewDraftBase: message.view },
-          };
-        if (input._tag !== "Save") return result;
-        // User changes made after submitting still belong to the revision
-        // returned by this write. A newer catalog entry must not replace them.
-        const editedWhileSaving = Views.changed(input, model);
-        const latest = Views.find(result.model.savedViews, message.id);
-        return editedWhileSaving
-          ? {
-              ...result,
-              model: {
-                ...result.model,
-                viewDraftBase: message.view,
-                filters: model.filters,
-                sort: model.sort,
-              },
-            }
-          : {
-              ...result,
-              model: {
-                ...result.model,
-                viewDraftBase: latest ?? null,
-                ...Views.options(latest ?? message.view),
-              },
-              commands: [...(result.commands ?? []), RecoverViewFilterFocus()],
-            };
-      },
-      SavedViewFilters: () => {
-        const view = draftBase(model);
-        return view && viewChanged(model)
-          ? foldSavedViews(
-              model,
-              Views.Message.Save({
-                id: view.id,
-                revision: view.revision,
-                filters: model.filters,
-                sort: model.sort,
-              }),
-            )
-          : { model };
-      },
-      CanceledViewFilters: () => {
-        const view = Views.find(model.savedViews, model.viewId);
-        return {
-          model: {
-            ...model,
-            viewDraftBase: view ?? null,
-            ...(view
-              ? Views.options(view)
-              : {
-                  filters: taskListFilters[model.list],
-                  sort: defaultTaskSort,
-                }),
-          },
-          commands: [RecoverViewFilterFocus()],
-        };
-      },
-      EditedText: ({ id, field, value }) => {
-        const creation = model.creation;
-        if (creation?.draft.id === id)
-          return creationFieldsLocked(model)
-            ? { model }
+          isListVisible(model) && !isListVisible(next)
+            ? {
+                ...next,
+                ...closedTaskMenus,
+                ...(next.picker?.surface === "row"
+                  ? { picker: null, tagPickerError: null }
+                  : {}),
+              }
+            : next,
+      };
+    },
+    ToggledSplitView: () => {
+      if (!model.layout.wide) return { model };
+      const split = !model.layout.split;
+      return {
+        model: { ...model, layout: { ...model.layout, split } },
+        commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
+        ...(!split && model.selectedId
+          ? { outMessage: OutMessage.OpenList({ mode: "push" }) }
+          : {}),
+      };
+    },
+    FinishedSavingSplitView: () => ({ model }),
+    OpenedDetail: ({ id }) => ({ model: selectTaskDetail(model, id) }),
+    LeftDetail: () => ({ model: selectTaskDetail(model, null) }),
+    Opened: ({ id, list, viewId, projectId, refresh }) => {
+      const nextViewId = viewId ?? null;
+      const nextProjectId = projectId ?? null;
+      const nextList =
+        nextViewId || nextProjectId
+          ? "all"
+          : (list ??
+            (refresh || model.viewId || model.projectId
+              ? defaultTaskList
+              : model.list));
+      const listChanged =
+        nextList !== model.list ||
+        nextViewId !== model.viewId ||
+        nextProjectId !== model.projectId;
+      let next = selectTaskDetail(model, id);
+      if (next !== model || refresh || listChanged)
+        next = { ...next, ...closedTaskMenus };
+      if (listChanged) {
+        const saved = Views.find(next.savedViews, nextViewId);
+        next = {
+          ...next,
+          list: nextList,
+          viewId: nextViewId,
+          projectId: nextProjectId,
+          viewDraftBase: saved ?? null,
+          ...(saved
+            ? Views.options(saved)
             : {
-                model: {
-                  ...model,
-                  creation: {
-                    ...creation,
-                    draft: { ...creation.draft, [field]: value },
-                    titleEdited: creation.titleEdited || field === "title",
-                  },
-                },
-              };
-        const task = findTask(model, id);
-        if (!task) return { model };
-        const draft = model.edits[id] ?? Edits.init(task);
-        const valid =
-          field === "title"
-            ? !!value.trim()
-            : value.length <= taskDescriptionLimit;
-        const timer = valid ? crypto.randomUUID() : null;
-        const pending = { ...draft.pending };
-        delete pending[field];
-        return {
-          model: setDraft(model, id, {
-            ...draft,
-            pending,
-            text: { ...draft.text, [field]: { value, timer } },
-          }),
-          commands: timer ? [DebounceText({ id, field, timer })] : [],
+                filters: taskListFilters[nextList],
+                sort: defaultTaskSort,
+              }),
         };
-      },
-      BlurredText: ({ id, field }) => ({
-        model: flushText(model, id, field, true),
-      }),
-      TextDebounced: ({ id, field, timer }) => ({
-        model:
-          model.edits[id]?.text[field]?.timer === timer
-            ? flushText(model, id, field, false)
-            : model,
-      }),
-      LeftTaskView: () => {
-        let next: Model = {
-          ...model,
-          picker: null,
-          deleteDialogOpen: false,
-          deletion: null,
-        };
-        for (const id of Object.keys(model.edits)) next = flushTask(next, id);
+      }
+      if (refresh || listChanged || id !== null || !model.selectedId)
         return { model: next };
-      },
-      RetriedEdit: ({ id }) => {
-        const task = findTask(model, id);
-        const next = flushTask(model, id);
-        const draft = next.edits[id];
-        if (!task || !draft?.error) return { model };
-        return {
-          model: setDraft(
-            next,
-            id,
-            Edits.stage(
-              task,
-              {
-                ...draft,
-                error: null,
-                revision:
-                  draft.error === "conflict" ? task.revision : draft.revision,
-              },
-              {},
-            ),
+      return {
+        model: next,
+        commands: [FocusList({ id: model.selectedId })],
+      };
+    },
+    GotFolderSheetMessage: ({ message }) => foldFolderSheet(model, message),
+    GotAttachmentsMessage: ({ message }) =>
+      message._tag === "Picked" &&
+      (message.taskId !== model.selectedId || model.creation !== null)
+        ? { model }
+        : foldAttachments(model.accountId ?? undefined, model.source)(
+            model,
+            message,
           ),
+    FocusUpdated: () => ({ model }),
+    RunLeasesRenewed: ({ leases }) => ({
+      model: renewRunLeases(model, leases),
+    }),
+    RunExpired: ({ at }) => ({
+      model: {
+        ...model,
+        runActivityTime: Math.max(model.runActivityTime, at),
+      },
+    }),
+    IndexChanged: ({ index }) => ({ model: applyIndex(model, index) }),
+    IndexUnavailable: () => ({
+      model: model.index
+        ? model
+        : {
+            ...model,
+            error: {
+              message: loadError,
+              announcedInCreation: model.creation !== null,
+            },
+          },
+    }),
+    Retried: () => ({
+      model: {
+        ...model,
+        error: null,
+      },
+      commands: [
+        RetryTaskIndex({
+          accountId: model.accountId,
+          inCreation: model.creation !== null,
+        }),
+      ],
+    }),
+    OpenedCreate: ({ projectId }) => {
+      if (model.creation || model.deletion) return { model };
+      const next: Model = {
+        ...model,
+        picker: null,
+        creation: {
+          draft: {
+            id: crypto.randomUUID(),
+            title: "",
+            description: "",
+            status: defaultTaskStatus,
+            priority: null,
+            dueOn: null,
+            assignee: "owner",
+            projectId: projectId ?? null,
+            tagIds: [],
+          },
+          titleEdited: false,
+          initialProjectId: projectId ?? null,
+          error: null,
+          screenshots: [],
+          inlineImageUploads: {},
+          validatingScreenshots: 0,
+          saved: false,
+          upload: null,
+        },
+      };
+      return { model: next };
+    },
+    DismissedCreate: () =>
+      model.picker?.surface === "creation" && model.picker.open
+        ? changePicker(model, model.picker, false)
+        : transition(model, Message.ClosedCreate()),
+    ClosedCreate: () => ({
+      model:
+        model.creation && !model.creation.saved && !writingCreation(model)
+          ? { ...model, creation: null, picker: null }
+          : model,
+    }),
+    Created: () => submitCreation(model),
+    SubmittedToWorkspace: (context) => submitCreation(model, context),
+    GotDraftScreenshot: ({ message }) => updateDraftScreenshots(model, message),
+    RetriedDraftScreenshots: () => {
+      const creation = model.creation;
+      return creation?.saved && !creation.upload && creation.screenshots.length
+        ? uploadDraftScreenshots(model, {
+            ...creation,
+            screenshots: creation.screenshots.map((entry) => ({
+              ...entry,
+              error: null,
+            })),
+          })
+        : { model };
+    },
+    FinishedDraftScreenshots: () =>
+      model.creation?.saved && !model.creation.upload
+        ? finishCreation(model, model.creation)
+        : { model },
+    ChangedFilterMenu: ({ open }) => ({
+      model: { ...model, filterMenu: { ...model.filterMenu, isOpen: open } },
+    }),
+    ToggledStatusFilter: ({ value }) => ({
+      model: {
+        ...model,
+        filters: {
+          ...model.filters,
+          statuses: toggleFilter(model.filters.statuses, value),
+        },
+      },
+    }),
+    ToggledPriorityFilter: ({ value }) => ({
+      model: {
+        ...model,
+        filters: {
+          ...model.filters,
+          priorities: toggleFilter(model.filters.priorities, value),
+        },
+      },
+    }),
+    ToggledAssigneeFilter: ({ value }) => ({
+      model: {
+        ...model,
+        filters: {
+          ...model.filters,
+          assignees: toggleFilter(model.filters.assignees, value),
+        },
+      },
+    }),
+    ToggledTagFilter: ({ value, workspaceId }) => {
+      if (!workspaceId)
+        return {
+          model: {
+            ...model,
+            filters: {
+              ...model.filters,
+              tagIds: toggleFilter(model.filters.tagIds, value),
+            },
+          },
         };
-      },
-      DiscardedEdit: ({ id }) => ({ model: setDraft(model, id, undefined) }),
-      PickedPropertyOption: ({ target, value }) => {
-        if (target.surface === "creation" && creationFieldsLocked(model))
-          return { model };
-        const selection = value || null;
-        let patch: Edits.Patch;
-        switch (target.field) {
-          case "status":
-            if (!Schema.is(TaskStatus)(value)) return { model };
-            patch = { status: value };
-            break;
-          case "priority":
-            if (!Schema.is(TaskPriority)(selection)) return { model };
-            patch = { priority: selection };
-            break;
-          case "assignee":
-            if (
-              !Schema.is(TaskAssignee)(selection) ||
-              (selection === "oru" && model.source?.initial === false)
-            )
-              return { model };
-            patch = { assignee: selection };
-            break;
-          case "projectId":
-            if (selection && !Projects.find(model.projects, selection))
-              return { model };
-            patch = { projectId: selection };
-            break;
-        }
-        return { model: stageProperty(model, target, patch) };
-      },
-      ChangedPropertyPicker: ({ target, open }) =>
-        changePicker(model, target, open),
-      QueriedTagPicker: ({ target, query }) => {
-        const picker = model.picker;
-        return picker?.open &&
-          picker.field === "tagIds" &&
-          pickerId(picker) === pickerId(target)
-          ? {
+      const { workspaceTags = [], ...filters } = model.filters;
+      const remaining = workspaceTags.filter(
+        (tag) => tag.workspaceId !== workspaceId || tag.id !== value,
+      );
+      const next =
+        remaining.length === workspaceTags.length
+          ? [...workspaceTags, { workspaceId, id: value }]
+          : remaining;
+      return {
+        model: {
+          ...model,
+          filters: next.length ? { ...filters, workspaceTags: next } : filters,
+        },
+      };
+    },
+    UpdatedRelationMembers: ({ members, edges }) => ({
+      model: { ...model, relationMembers: members, dependencyEdges: edges },
+    }),
+    SelectedDependencyState: ({ value }) => {
+      const { dependencyState, ...filters } = model.filters;
+      if ((dependencyState ?? null) === value) return { model };
+      return {
+        model: {
+          ...model,
+          filters: value ? { ...filters, dependencyState: value } : filters,
+        },
+      };
+    },
+    SelectedRelation: ({ id, relationType, workspaceId }) => {
+      const {
+        relatedTo,
+        relatedWorkspaceId,
+        relationType: previous,
+        ...filters
+      } = model.filters;
+      if (
+        (relatedTo ?? null) === id &&
+        previous === relationType &&
+        relatedWorkspaceId === workspaceId
+      )
+        return { model };
+      return {
+        model: {
+          ...model,
+          filters: id
+            ? {
+                ...filters,
+                relatedTo: id,
+                ...(workspaceId ? { relatedWorkspaceId: workspaceId } : {}),
+                ...(relationType ? { relationType } : {}),
+              }
+            : filters,
+        },
+      };
+    },
+    ClearedFilters: () => ({
+      model: { ...model, filterMenu, filters: emptyFilters },
+      ...(model.filterMenu.isOpen ? {} : { commands: [FocusFilterTrigger()] }),
+    }),
+    GotSortMenuMessage: ({ message }) => foldSortMenu(model, message),
+    GotProjectMessage: ({ message }) => foldProjects(model, message),
+    GotViewMessage: ({ message }) => {
+      const result = foldSavedViews(model, message);
+      if (
+        message._tag !== "Wrote" ||
+        !message.view ||
+        !isTaskSavedView(message.view) ||
+        message.id !== model.viewId
+      )
+        return result;
+      const write = model.savedViews.writes[message.id];
+      if (write?.request !== message.request) return result;
+      const { input } = write;
+      if (
+        input._tag === "Rename" &&
+        input.revision === model.viewDraftBase?.revision &&
+        viewChanged(model)
+      )
+        return {
+          ...result,
+          model: { ...result.model, viewDraftBase: message.view },
+        };
+      if (input._tag !== "Save") return result;
+      // User changes made after submitting still belong to the revision
+      // returned by this write. A newer catalog entry must not replace them.
+      const editedWhileSaving = Views.changed(input, model);
+      const latest = Views.find(result.model.savedViews, message.id);
+      return editedWhileSaving
+        ? {
+            ...result,
+            model: {
+              ...result.model,
+              viewDraftBase: message.view,
+              filters: model.filters,
+              sort: model.sort,
+            },
+          }
+        : {
+            ...result,
+            model: {
+              ...result.model,
+              viewDraftBase: latest ?? null,
+              ...Views.options(latest ?? message.view),
+            },
+            commands: [...(result.commands ?? []), RecoverViewFilterFocus()],
+          };
+    },
+    SavedViewFilters: () => {
+      const view = draftBase(model);
+      return view && viewChanged(model)
+        ? foldSavedViews(
+            model,
+            Views.Message.Save({
+              id: view.id,
+              revision: view.revision,
+              filters: model.filters,
+              sort: model.sort,
+            }),
+          )
+        : { model };
+    },
+    CanceledViewFilters: () => {
+      const view = Views.find(model.savedViews, model.viewId);
+      return {
+        model: {
+          ...model,
+          viewDraftBase: view ?? null,
+          ...(view
+            ? Views.options(view)
+            : {
+                filters: taskListFilters[model.list],
+                sort: defaultTaskSort,
+              }),
+        },
+        commands: [RecoverViewFilterFocus()],
+      };
+    },
+    EditedText: ({ id, field, value }) => {
+      const creation = model.creation;
+      if (creation?.draft.id === id)
+        return creationFieldsLocked(model)
+          ? { model }
+          : {
               model: {
                 ...model,
-                picker: { ...picker, query },
-                tagPickerError: null,
-              },
-            }
-          : { model };
-      },
-      PickedTagOption: ({ target, value }) => {
-        const picker = model.picker;
-        return picker?.open &&
-          picker.field === "tagIds" &&
-          pickerId(picker) === pickerId(target)
-          ? chooseTag(model, picker, value)
-          : { model };
-      },
-      PickedDatePreset: ({ target, value }) => {
-        if (
-          target.field !== "dueOn" ||
-          (target.surface === "creation" && creationFieldsLocked(model))
-        )
-          return { model };
-        if (value === calendarChoice)
-          return changePicker(model, target, true, true);
-        const dueOn = value === clearChoice ? null : value;
-        return dueOn === null || Schema.is(TaskDate)(dueOn)
-          ? { model: stageProperty(model, target, { dueOn }) }
-          : { model };
-      },
-      PickedPropertyDate: ({ target, date }) => {
-        const picker = model.picker;
-        if (
-          !picker?.calendarOpen ||
-          !picker.open ||
-          pickerId(picker) !== pickerId(target) ||
-          !Schema.is(TaskDate)(date)
-        )
-          return { model };
-        const next = stageProperty(model, picker, { dueOn: date });
-        return changePicker(next, picker, false);
-      },
-      RequestedDelete: () => {
-        const task = selectedTask(model);
-        if (!task || model.request || model.creation || model.deletion)
-          return { model };
-        const { id, revision, title } = task;
-        return {
-          model: {
-            ...model,
-            deleteDialogOpen: true,
-            deletion: { id, revision, title, error: null, completed: false },
-          },
-        };
-      },
-      ConfirmedDelete: () => {
-        const { deletion } = model;
-        if (
-          !deletion?.revision ||
-          !model.deleteDialogOpen ||
-          model.request ||
-          Edits.saving(model.edits[deletion.id]) ||
-          selectedTask(model)?.revision !== deletion.revision
-        )
-          return { model };
-        return start(
-          { ...model, deletion: { ...deletion, error: null } },
-          {
-            _tag: "Delete",
-            id: deletion.id,
-            input: { revision: deletion.revision },
-          },
-        );
-      },
-      DismissedDeleteDialog: () => ({
-        model:
-          model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
-            ? { ...model, deleteDialogOpen: false }
-            : model,
-      }),
-      ClosedDeleteDialog: () => {
-        if (model.deleteDialogOpen || !model.deletion) return { model };
-        return {
-          model: { ...model, deletion: null },
-          ...(model.deletion.completed && model.deletion.id === model.selectedId
-            ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
-            : {}),
-        };
-      },
-      TaskDeleted: ({ id, version }) => {
-        const next = {
-          ...applyWrite(
-            setDraft(model, id, undefined),
-            "tasks",
-            id,
-            null,
-            version,
-          ),
-          request: null,
-        };
-        return model.deletion?.id === id && model.deleteDialogOpen
-          ? {
-              model: {
-                ...next,
-                attachments: Attachments.initial,
-                deleteDialogOpen: false,
-                deletion: { ...model.deletion, completed: true },
-              },
-            }
-          : { model: next };
-      },
-      DeleteConflict: () => ({
-        model: {
-          ...model,
-          request: null,
-          deletion: model.deletion && {
-            ...model.deletion,
-            revision: null,
-            error: deleteConflictMessage,
-          },
-        },
-      }),
-      TaskCreated: ({ task, version }) => {
-        const next = applyWrite(
-          { ...model, request: null },
-          "tasks",
-          task.id,
-          task,
-          version,
-        );
-        const creation = model.creation;
-        if (creation?.draft.id !== task.id) return { model: next };
-        const images = taskImageIds(creation.draft.description, task.id);
-        const screenshots = creation.screenshots.filter(({ id }) =>
-          images.has(id),
-        );
-        return uploadDraftScreenshots(next, {
-          ...creation,
-          saved: true,
-          screenshots,
-        });
-      },
-      TaskSaved: ({ task, conflict, version }) => {
-        const draft = model.edits[task.id];
-        if (!draft) return { model };
-        const next = applyWrite(model, "tasks", task.id, task, version);
-        const deletion =
-          model.deletion?.id === task.id &&
-          model.deletion.revision === draft.revision &&
-          !conflict
-            ? { ...model.deletion, revision: task.revision, title: task.title }
-            : model.deletion;
-        return {
-          model: setDraft(
-            { ...next, deletion },
-            task.id,
-            Edits.settled(task, draft, conflict ? "conflict" : null),
-          ),
-        };
-      },
-      TagCreated: ({ tag, version }) => {
-        const operation = model.request?.operation;
-        const next = applyWrite(
-          { ...model, request: null },
-          "tags",
-          tag.id,
-          tag,
-          version,
-        );
-        if (
-          operation?._tag !== "AddTag" ||
-          operation.skipAttachment ||
-          !next.index?.tags.some(({ id }) => id === tag.id)
-        )
-          return { model: next };
-        const creation = model.creation;
-        if (creation?.draft.id === operation.id) {
-          const tagIds = creation.draft.tagIds;
-          return {
-            model: {
-              ...next,
-              creation: {
-                ...creation,
-                draft: {
-                  ...creation.draft,
-                  tagIds:
-                    tagIds.includes(tag.id) || tagIds.length >= taskTagLimit
-                      ? tagIds
-                      : [...tagIds, tag.id],
+                creation: {
+                  ...creation,
+                  draft: { ...creation.draft, [field]: value },
+                  titleEdited: creation.titleEdited || field === "title",
                 },
               },
+            };
+      const task = findTask(model, id);
+      if (!task) return { model };
+      const draft = model.edits[id] ?? Edits.init(task);
+      const valid =
+        field === "title"
+          ? !!value.trim()
+          : value.length <= taskDescriptionLimit;
+      const timer = valid ? crypto.randomUUID() : null;
+      const pending = { ...draft.pending };
+      delete pending[field];
+      return {
+        model: setDraft(model, id, {
+          ...draft,
+          pending,
+          text: { ...draft.text, [field]: { value, timer } },
+        }),
+        commands: timer ? [DebounceText({ id, field, timer })] : [],
+      };
+    },
+    BlurredText: ({ id, field }) => ({
+      model: flushText(model, id, field, true),
+    }),
+    TextDebounced: ({ id, field, timer }) => ({
+      model:
+        model.edits[id]?.text[field]?.timer === timer
+          ? flushText(model, id, field, false)
+          : model,
+    }),
+    LeftTaskView: () => {
+      let next: Model = {
+        ...model,
+        picker: null,
+        deleteDialogOpen: false,
+        deletion: null,
+      };
+      for (const id of Object.keys(model.edits)) next = flushTask(next, id);
+      return { model: next };
+    },
+    RetriedEdit: ({ id }) => {
+      const task = findTask(model, id);
+      const next = flushTask(model, id);
+      const draft = next.edits[id];
+      if (!task || !draft?.error) return { model };
+      return {
+        model: setDraft(
+          next,
+          id,
+          Edits.stage(
+            task,
+            {
+              ...draft,
+              error: null,
+              revision:
+                draft.error === "conflict" ? task.revision : draft.revision,
             },
-          };
-        }
-        const task = findTask(next, operation.id);
-        if (!task) return { model: next };
-        const ids = editedTask(next, task).tagIds;
-        return {
-          model:
-            ids.includes(tag.id) || ids.length >= taskTagLimit
-              ? next
-              : stageEdit(next, task, { tagIds: [...ids, tag.id] }),
-        };
-      },
-      Failed: ({ request, error }) => {
-        const edit = Object.entries(model.edits).find(
-          ([, draft]) => draft.flight?.request === request,
-        );
-        if (edit) {
-          const [id, draft] = edit;
-          return {
-            model: setDraft(
-              model,
-              id,
-              Edits.rejected(
-                draft,
-                findTask(model, id) ? "failed" : "conflict",
-              ),
-            ),
-          };
-        }
-        const operation = model.request?.operation;
-        const next = { ...model, request: null };
-        if (operation?._tag === "Delete" && model.deletion)
-          return { model: { ...next, deletion: { ...model.deletion, error } } };
-        if (operation?._tag === "Create")
-          return {
-            model: model.creation
-              ? { ...next, creation: { ...model.creation, error } }
-              : next,
-          };
-        if (operation?._tag !== "AddTag")
-          return {
+            {},
+          ),
+        ),
+      };
+    },
+    DiscardedEdit: ({ id }) => ({ model: setDraft(model, id, undefined) }),
+    PickedPropertyOption: ({ target, value }) => {
+      if (target.surface === "creation" && creationFieldsLocked(model))
+        return { model };
+      const selection = value || null;
+      let patch: Edits.Patch;
+      switch (target.field) {
+        case "status":
+          if (!Schema.is(TaskStatus)(value)) return { model };
+          patch = { status: value };
+          break;
+        case "priority":
+          if (!Schema.is(TaskPriority)(selection)) return { model };
+          patch = { priority: selection };
+          break;
+        case "assignee":
+          if (
+            !Schema.is(TaskAssignee)(selection) ||
+            (selection === "oru" && model.source?.initial === false)
+          )
+            return { model };
+          patch = { assignee: selection };
+          break;
+        case "projectId":
+          if (selection && !Projects.find(model.projects, selection))
+            return { model };
+          patch = { projectId: selection };
+          break;
+      }
+      return { model: stageProperty(model, target, patch) };
+    },
+    ChangedPropertyPicker: ({ target, open }) =>
+      changePicker(model, target, open),
+    QueriedTagPicker: ({ target, query }) => {
+      const picker = model.picker;
+      return picker?.open &&
+        picker.field === "tagIds" &&
+        pickerId(picker) === pickerId(target)
+        ? {
+            model: {
+              ...model,
+              picker: { ...picker, query },
+              tagPickerError: null,
+            },
+          }
+        : { model };
+    },
+    PickedTagOption: ({ target, value }) => {
+      const picker = model.picker;
+      return picker?.open &&
+        picker.field === "tagIds" &&
+        pickerId(picker) === pickerId(target)
+        ? chooseTag(model, picker, value)
+        : { model };
+    },
+    PickedDatePreset: ({ target, value }) => {
+      if (
+        target.field !== "dueOn" ||
+        (target.surface === "creation" && creationFieldsLocked(model))
+      )
+        return { model };
+      if (value === calendarChoice)
+        return changePicker(model, target, true, true);
+      const dueOn = value === clearChoice ? null : value;
+      return dueOn === null || Schema.is(TaskDate)(dueOn)
+        ? { model: stageProperty(model, target, { dueOn }) }
+        : { model };
+    },
+    PickedPropertyDate: ({ target, date }) => {
+      const picker = model.picker;
+      if (
+        !picker?.calendarOpen ||
+        !picker.open ||
+        pickerId(picker) !== pickerId(target) ||
+        !Schema.is(TaskDate)(date)
+      )
+        return { model };
+      const next = stageProperty(model, picker, { dueOn: date });
+      return changePicker(next, picker, false);
+    },
+    RequestedDelete: () => {
+      const task = selectedTask(model);
+      if (!task || model.request || model.creation || model.deletion)
+        return { model };
+      const { id, revision, title } = task;
+      return {
+        model: {
+          ...model,
+          deleteDialogOpen: true,
+          deletion: { id, revision, title, error: null, completed: false },
+        },
+      };
+    },
+    ConfirmedDelete: () => {
+      const { deletion } = model;
+      if (
+        !deletion?.revision ||
+        !model.deleteDialogOpen ||
+        model.request ||
+        Edits.saving(model.edits[deletion.id]) ||
+        selectedTask(model)?.revision !== deletion.revision
+      )
+        return { model };
+      return start(
+        { ...model, deletion: { ...deletion, error: null } },
+        {
+          _tag: "Delete",
+          id: deletion.id,
+          input: { revision: deletion.revision },
+        },
+      );
+    },
+    DismissedDeleteDialog: () => ({
+      model:
+        model.deleteDialogOpen && model.request?.operation._tag !== "Delete"
+          ? { ...model, deleteDialogOpen: false }
+          : model,
+    }),
+    ClosedDeleteDialog: () => {
+      if (model.deleteDialogOpen || !model.deletion) return { model };
+      return {
+        model: { ...model, deletion: null },
+        ...(model.deletion.completed && model.deletion.id === model.selectedId
+          ? { outMessage: OutMessage.OpenList({ mode: "replace" }) }
+          : {}),
+      };
+    },
+    TaskDeleted: ({ id, version }) => {
+      const next = {
+        ...applyWrite(
+          setDraft(model, id, undefined),
+          "tasks",
+          id,
+          null,
+          version,
+        ),
+        request: null,
+      };
+      return model.deletion?.id === id && model.deleteDialogOpen
+        ? {
             model: {
               ...next,
-              error: {
-                message: error,
-                announcedInCreation: false,
+              attachments: Attachments.initial,
+              deleteDialogOpen: false,
+              deletion: { ...model.deletion, completed: true },
+            },
+          }
+        : { model: next };
+    },
+    DeleteConflict: () => ({
+      model: {
+        ...model,
+        request: null,
+        deletion: model.deletion && {
+          ...model.deletion,
+          revision: null,
+          error: deleteConflictMessage,
+        },
+      },
+    }),
+    TaskCreated: ({ task, version }) => {
+      const next = applyWrite(
+        { ...model, request: null },
+        "tasks",
+        task.id,
+        task,
+        version,
+      );
+      const creation = model.creation;
+      if (creation?.draft.id !== task.id) return { model: next };
+      const images = taskImageIds(creation.draft.description, task.id);
+      const screenshots = creation.screenshots.filter(({ id }) =>
+        images.has(id),
+      );
+      return uploadDraftScreenshots(next, {
+        ...creation,
+        saved: true,
+        screenshots,
+      });
+    },
+    TaskSaved: ({ task, conflict, version }) => {
+      const draft = model.edits[task.id];
+      if (!draft) return { model };
+      const next = applyWrite(model, "tasks", task.id, task, version);
+      const deletion =
+        model.deletion?.id === task.id &&
+        model.deletion.revision === draft.revision &&
+        !conflict
+          ? { ...model.deletion, revision: task.revision, title: task.title }
+          : model.deletion;
+      return {
+        model: setDraft(
+          { ...next, deletion },
+          task.id,
+          Edits.settled(task, draft, conflict ? "conflict" : null),
+        ),
+      };
+    },
+    TagCreated: ({ tag, version }) => {
+      const operation = model.request?.operation;
+      const next = applyWrite(
+        { ...model, request: null },
+        "tags",
+        tag.id,
+        tag,
+        version,
+      );
+      if (
+        operation?._tag !== "AddTag" ||
+        operation.skipAttachment ||
+        !next.index?.tags.some(({ id }) => id === tag.id)
+      )
+        return { model: next };
+      const creation = model.creation;
+      if (creation?.draft.id === operation.id) {
+        const tagIds = creation.draft.tagIds;
+        return {
+          model: {
+            ...next,
+            creation: {
+              ...creation,
+              draft: {
+                ...creation.draft,
+                tagIds:
+                  tagIds.includes(tag.id) || tagIds.length >= taskTagLimit
+                    ? tagIds
+                    : [...tagIds, tag.id],
               },
             },
-          };
-        return {
-          model:
-            model.picker?.id === operation.id && model.picker.field === "tagIds"
-              ? { ...next, tagPickerError: error }
-              : next,
+          },
         };
-      },
-      ImageAccessDenied: ({ accountId }) =>
-        accountId === model.accountId
-          ? { model, outMessage: OutMessage.SessionExpired() }
-          : { model },
-      SessionExpired: () => ({
-        model,
-        outMessage: OutMessage.SessionExpired(),
-      }),
+      }
+      const task = findTask(next, operation.id);
+      if (!task) return { model: next };
+      const ids = editedTask(next, task).tagIds;
+      return {
+        model:
+          ids.includes(tag.id) || ids.length >= taskTagLimit
+            ? next
+            : stageEdit(next, task, { tagIds: [...ids, tag.id] }),
+      };
     },
-  );
+    Failed: ({ request, error }) => {
+      const edit = Object.entries(model.edits).find(
+        ([, draft]) => draft.flight?.request === request,
+      );
+      if (edit) {
+        const [id, draft] = edit;
+        return {
+          model: setDraft(
+            model,
+            id,
+            Edits.rejected(draft, findTask(model, id) ? "failed" : "conflict"),
+          ),
+        };
+      }
+      const operation = model.request?.operation;
+      const next = { ...model, request: null };
+      if (operation?._tag === "Delete" && model.deletion)
+        return { model: { ...next, deletion: { ...model.deletion, error } } };
+      if (operation?._tag === "Create")
+        return {
+          model: model.creation
+            ? { ...next, creation: { ...model.creation, error } }
+            : next,
+        };
+      if (operation?._tag !== "AddTag")
+        return {
+          model: {
+            ...next,
+            error: {
+              message: error,
+              announcedInCreation: false,
+            },
+          },
+        };
+      return {
+        model:
+          model.picker?.id === operation.id && model.picker.field === "tagIds"
+            ? { ...next, tagPickerError: error }
+            : next,
+      };
+    },
+    ImageAccessDenied: ({ accountId }) =>
+      accountId === model.accountId
+        ? { model, outMessage: OutMessage.SessionExpired() }
+        : { model },
+    SessionExpired: () => ({
+      model,
+      outMessage: OutMessage.SessionExpired(),
+    }),
+  });
 };
 
 const drainEdits = (model: Model): Update.Return<Model, Message> => {

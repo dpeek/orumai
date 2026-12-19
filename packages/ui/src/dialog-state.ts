@@ -1,6 +1,6 @@
 import { Schema } from "effect";
-import { defineMessageUnion } from "foldkit/message";
-import type * as Update from "foldkit/update";
+import { UiSchema as MessageSchema } from "effect/ui";
+import type * as Update from "./update-result.ts";
 
 export const Model = Schema.Struct({
   id: Schema.String,
@@ -8,7 +8,7 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
   CompletedCloseDialog: {},

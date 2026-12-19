@@ -1,6 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls, dialogDimensions } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const motionAllowed = "@media (prefers-reduced-motion: no-preference)";
 
@@ -82,7 +86,7 @@ export const dialogFooter = <Message>(
   children: ReadonlyArray<Html>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.div(
-    [h.DataAttribute("slot", "dialog-footer"), h.Class(dialogFooterClassName)],
-    [...children],
-  );
+  h.div
+    .attr("data-slot", "dialog-footer")
+    .class(dialogFooterClassName)
+    .children([...children]);

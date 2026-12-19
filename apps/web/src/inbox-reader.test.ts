@@ -1,10 +1,13 @@
 import { expect, it } from "@effect/vitest";
-import { inertHtml as h } from "foldkit/html";
+import { html as h } from "./route-view-test-support.ts";
 import { vi } from "vitest";
 import { mailReader, messageBody, messageFromEntry } from "./inbox-reader.ts";
 
 vi.mock("@orumai/ui", () => ({
-  itemDisclosure: (item: unknown) => item,
+  itemDisclosure: (
+    item: { title?: string; panel?: unknown; summary?: unknown },
+    builder: typeof h,
+  ) => builder.div.children(JSON.stringify(item)),
   marker: (item: unknown) => item,
   timestamp: (value: number) => String(value),
 }));
@@ -36,9 +39,9 @@ it("renders only the expanded message's actions and keeps hidden messages out of
       active: {
         id: "last",
         content: messageBody(entry, h),
-        actions: h.span([], ["Reply"]),
+        actions: h.span.children("Reply"),
       },
-      sender: () => ({ name: "Sender", picture: h.empty }),
+      sender: () => ({ name: "Sender", picture: null }),
       onToggle,
       hidden: { count: 1, reveal: reveal() },
     },

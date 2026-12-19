@@ -1,3 +1,4 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import {
   alert,
   button,
@@ -15,7 +16,7 @@ import {
 import { Effect, Exit, Schema, Scope } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
+
 import { Notification } from "./notifications.ts";
 import {
   BitwardenDeviceList,
@@ -391,7 +392,7 @@ export const ConnectedClients = Html.component({
 });
 
 export const slotId = "connected-clients-slot";
-export const host = CustomElement.define({
+export const host = BrowserHtml.customElement({
   tag: "orumai-connected-clients",
   properties: { config: Props },
   events: { outcome: Outcome },

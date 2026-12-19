@@ -1,5 +1,6 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { HtmlBuilder } from "foldkit/html";
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const noiseIconPath = "M3 10v4m4-7v10m5-14v18m5-14v10m4-7v4";
 
@@ -129,20 +130,17 @@ export const outlineIcon = <Message>(
   h: HtmlBuilder<Message>,
   paths: readonly string[],
 ) =>
-  h.svg(
-    [
-      h.ViewBox("0 0 24 24"),
-      h.Width("16"),
-      h.Height("16"),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("2"),
-      h.StrokeLinecap("round"),
-      h.StrokeLinejoin("round"),
-      h.AriaHidden(true),
-    ],
-    paths.map((path) => h.path([h.D(path)], [])),
-  );
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("width", "16")
+    .attr("height", "16")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .attr("aria-hidden", `${true}`)
+    .children(paths.map((path) => h.path.attr("d", path).children([])));
 
 export const effectOutlineIcon = <Message>(
   h: EffectHtml.H<Message>,
@@ -170,19 +168,16 @@ export const backIcon = <Message>(h: HtmlBuilder<Message>) =>
 export const plusIconPaths = ["M12 5v14M5 12h14"] as const;
 
 export const plusIcon = <Message>(h: HtmlBuilder<Message>, size: string) =>
-  h.svg(
-    [
-      h.ViewBox("0 0 24 24"),
-      h.Width(size),
-      h.Height(size),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("2"),
-      h.StrokeLinecap("round"),
-      h.AriaHidden(true),
-    ],
-    plusIconPaths.map((path) => h.path([h.D(path)], [])),
-  );
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("width", String(size))
+    .attr("height", String(size))
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("aria-hidden", `${true}`)
+    .children(plusIconPaths.map((path) => h.path.attr("d", path).children([])));
 
 const ellipsisCenters = [5, 12, 19] as const;
 
@@ -192,15 +187,18 @@ export const ellipsisIconPaths = ellipsisCenters.map(
 );
 
 export const ellipsisIcon = <Message>(h: HtmlBuilder<Message>) =>
-  h.svg(
-    [
-      h.ViewBox("0 0 24 24"),
-      h.Width("16"),
-      h.Height("16"),
-      h.Fill("currentColor"),
-      h.AriaHidden(true),
-    ],
-    ellipsisCenters.map((x) =>
-      h.circle([h.Cx(String(x)), h.Cy("12"), h.R("1.5")], []),
-    ),
-  );
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("width", "16")
+    .attr("height", "16")
+    .attr("fill", "currentColor")
+    .attr("aria-hidden", `${true}`)
+    .children(
+      ellipsisCenters.map((x) =>
+        h.circle
+          .attr("cx", String(String(x)))
+          .attr("cy", "12")
+          .attr("r", "1.5")
+          .children([]),
+      ),
+    );

@@ -1,6 +1,6 @@
 # Orumai
 
-A Bun workspace for the Orumai CLI, web app, and Chromium extension, with a Swift app for macOS. The web app uses Foldkit and Effect. The extension popup uses Effect UI.
+A Bun workspace for the Orumai CLI, web app, and Chromium extension, with a Swift app for macOS. The web app and extension popup use Effect UI.
 
 ## Getting started
 
@@ -768,7 +768,7 @@ Ordinary restarts reuse the current data, including local edits. A successful pu
 
 The production URL for `OneApp/production` is `https://orumai.app`. The former `OneApp/preview` stage was retired after the cutover.
 
-The Alchemy stack deploys the Foldkit web app and Effect API to one Worker. It creates a D1 database per stage, applies the committed Drizzle migrations, and provisions the owner through Yielded Auth.
+The Alchemy stack deploys the Effect UI web app and Effect API to one Worker. It creates a D1 database per stage, applies the committed Drizzle migrations, and provisions the owner through Yielded Auth.
 
 Use a private, Git-ignored `.env.production` with permissions `600`. `.env.example` lists the deployment settings. Keep the production session and OAuth signing keys and web push key pair stable across deployments.
 

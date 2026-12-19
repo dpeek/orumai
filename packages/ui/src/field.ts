@@ -1,15 +1,18 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  type Attribute,
+  type ChildAttribute,
+  attribute,
+  applyAttributes,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type {
-  Attribute,
-  ChildAttribute,
-  Html,
-  HtmlBuilder,
-  TextareaAttribute,
-} from "foldkit/html";
 import { effectSpinnerIcon, spinnerIcon } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   field: { display: "grid", gap: "0.5rem" },
@@ -157,16 +160,25 @@ export const field = <Message>(
   controlId?: string,
 ): Html => {
   const root = [
-    h.DataAttribute("slot", "field"),
-    h.Class(fieldClassNames.root),
+    attribute("data-slot", "field"),
+    attribute("class", fieldClassNames.root),
   ];
   const caption = [
-    h.DataAttribute("slot", "field-label"),
-    h.Class(fieldClassNames.label),
+    attribute("data-slot", "field-label"),
+    attribute("class", fieldClassNames.label),
   ];
   return controlId
-    ? h.div(root, [h.label([...caption, h.For(controlId)], [label]), control])
-    : h.label(root, [h.span(caption, [label]), control]);
+    ? applyAttributes(h.div, root).children([
+        applyAttributes(h.label, [
+          ...caption,
+          attribute("for", controlId),
+        ]).children([label]),
+        control,
+      ])
+    : applyAttributes(h.label, root).children([
+        applyAttributes(h.span, caption).children([label]),
+        control,
+      ]);
 };
 
 export const inputClassName = stylex.props(styles.control).className ?? "";
@@ -175,10 +187,10 @@ export const input = <Message>(
   attributes: ReadonlyArray<Attribute<Message> | ChildAttribute>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.input([
+  applyAttributes(h.input, [
     ...attributes,
-    h.DataAttribute("slot", "input"),
-    h.Class(inputClassName),
+    attribute("data-slot", "input"),
+    attribute("class", inputClassName),
   ]);
 
 export const asyncSaveInput = <Message>(
@@ -188,35 +200,27 @@ export const asyncSaveInput = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.span(
-    [
-      h.DataAttribute("slot", "async-save-input"),
-      h.Class(stylex.props(styles.asyncSave).className ?? ""),
-    ],
-    [
-      h.input([
+  h.span
+    .attr("data-slot", "async-save-input")
+    .class(stylex.props(styles.asyncSave).className ?? "")
+    .children([
+      applyAttributes(h.input, [
         ...options.attributes,
-        h.DataAttribute("slot", "input"),
-        h.Class(
+        attribute("data-slot", "input"),
+        attribute(
+          "class",
           stylex.props(styles.control, styles.asyncSaveControl).className ?? "",
         ),
       ]),
-      h.span(
-        [
-          h.DataAttribute("slot", "async-save-indicator"),
-          h.Class(stylex.props(styles.asyncSaveIndicator).className ?? ""),
-        ],
-        options.saving ? [spinnerIcon(h, 16)] : [],
-      ),
-      h.span(
-        [
-          h.Role("status"),
-          h.Class(stylex.props(styles.asyncSaveStatus).className ?? ""),
-        ],
-        options.saving ? ["Saving…"] : [],
-      ),
-    ],
-  );
+      h.span
+        .attr("data-slot", "async-save-indicator")
+        .class(stylex.props(styles.asyncSaveIndicator).className ?? "")
+        .children(options.saving ? [spinnerIcon(h, 16)] : []),
+      h.span
+        .attr("role", "status")
+        .class(stylex.props(styles.asyncSaveStatus).className ?? "")
+        .children(options.saving ? ["Saving…"] : []),
+    ]);
 
 export const effectAsyncSaveInput = <Message>(
   h: EffectHtml.H<Message>,
@@ -246,11 +250,11 @@ export const textareaClassName =
   stylex.props(styles.control, styles.textarea).className ?? "";
 
 export const textarea = <Message>(
-  attributes: ReadonlyArray<TextareaAttribute<Message>>,
+  attributes: ReadonlyArray<Attribute<Message>>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.textarea([
+  applyAttributes(h.textarea, [
     ...attributes,
-    h.DataAttribute("slot", "textarea"),
-    h.Class(textareaClassName),
+    attribute("data-slot", "textarea"),
+    attribute("class", textareaClassName),
   ]);

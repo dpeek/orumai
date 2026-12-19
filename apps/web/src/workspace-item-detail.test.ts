@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { inertHtml } from "foldkit/html";
+import { html as inertHtml } from "./route-view-test-support.ts";
 import { vi } from "vitest";
 import {
   searchSelectionHash,
@@ -65,7 +65,7 @@ it("shows the dependency field beside the task details and retains tag navigatio
     true,
     send,
     inertHtml,
-    inertHtml.span([], ["Dependency field"]),
+    inertHtml.span.children("Dependency field"),
     searchSelectionHash,
   );
   expect(title).toBe(item.title);
@@ -87,7 +87,7 @@ it("shows the same field in standalone fallback details", () => {
       true,
       send,
       inertHtml,
-      inertHtml.span([], ["Dependency field"]),
+      inertHtml.span.children("Dependency field"),
     ),
   );
   expect(html).toContain("Dependency field");

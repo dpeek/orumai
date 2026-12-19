@@ -1,8 +1,10 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Dialog } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   ItemQuerySessionExpired,
   queryItemIndex,
@@ -34,7 +36,7 @@ export const initial: Model = {
   dialog: Dialog.init({ id: "relation-filter-dialog" }),
   query: "",
 };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Open: {},
   Clear: {},
   Focused: {},
@@ -46,7 +48,7 @@ export const Message = defineMessageUnion({
   },
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Selected: {
     id: Schema.NullOr(ItemId),
     workspaceId: Schema.optionalKey(WorkspaceId),
@@ -160,7 +162,7 @@ const foldDialog = Update.foldChild({
 
 type Result = Update.ReturnWithOutMessage<Model, Message, OutMessage>;
 export const update = (model: Model, message: Message): Result =>
-  Message.match<Result>(message, {
+  matchMessage<Result>()(message, {
     Open: () =>
       model.dialog.isOpen
         ? { model }
@@ -230,7 +232,7 @@ export const withPicker = (model: PrivateModel, picker: Model): PrivateModel =>
     : { ...model, picker, choiceRequest: null, choices: null };
 
 export const privateTriggerId = "private-relation-filter-trigger";
-export const PrivateMessage = defineMessageUnion({
+export const PrivateMessage = MessageSchema.TaggedEnum({
   Open: { kind: PrivateKind },
   GotDialog: { message: Dialog.Message },
   ChangedQuery: { query: Schema.String, kind: PrivateKind },
@@ -393,7 +395,7 @@ export const updatePrivate = (
     ...model.picker,
     dialog: Dialog.update(model.picker.dialog, message).model,
   });
-  return PrivateMessage.match<PrivateResult>(message, {
+  return matchMessage<PrivateResult>()(message, {
     Open: (message) =>
       model.picker.dialog.isOpen || message.kind !== kind
         ? { model }

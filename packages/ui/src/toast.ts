@@ -1,20 +1,17 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Schema, Stream } from "effect";
 import { Subscription, UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { ToastProvider, type ToastRequest } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { circleCheckIconPaths, circleXIconPaths } from "./icons.ts";
 import { popupSurfaceClassName } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
-import {
-  defaultToastLimit,
-  ToastStackEntry,
-  toastTimeout,
-} from "./toast-entry.ts";
+import { ToastStackEntry, toastTimeout } from "./toast-entry.ts";
 
 const gap = "0.75rem";
 const swipe = "var(--toast-swipe-movement-x, 0px)";
@@ -168,18 +165,10 @@ const Events = UiSchema.TaggedEnum({
   Dismissed: { id: Schema.String },
   Activated: { id: Schema.String },
 });
-const element = CustomElement.define({
-  tag: "orumai-toast-stack",
-  properties: { config: Config },
-  events: {
-    dismissed: Events.cases.Dismissed,
-    activated: Events.cases.Activated,
-  },
-});
 
 export const Stack = EffectHtml.component({
   name: "OrumaiToastStack",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Config }),
   model: Schema.Null,
   message: Events,
   events: Events,
@@ -338,35 +327,3 @@ export const Stack = EffectHtml.component({
     });
   },
 });
-
-export const registerToastStack = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Stack, {
-    props: { config: { id: "", entries: [], limit: defaultToastLimit } },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
-export const toastStack = <Message>(
-  {
-    id,
-    entries,
-    limit = defaultToastLimit,
-    onDismiss,
-    onAction,
-  }: Readonly<{
-    id: string;
-    entries: readonly ToastStackEntry[];
-    limit?: number;
-    onDismiss: (id: string) => Message;
-    onAction: (id: string) => Message;
-  }>,
-  h: HtmlBuilder<Message>,
-) => {
-  const view = element.withMessage(h);
-  return view([
-    h.Key(id),
-    view.Config({ id, entries, limit }),
-    view.OnDismissed(({ id }) => onDismiss(id)),
-    view.OnActivated(({ id }) => onAction(id)),
-  ]);
-};

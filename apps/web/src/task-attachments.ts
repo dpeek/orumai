@@ -9,8 +9,9 @@ import { editorHeaders, ItemSource } from "./item-sync-contract.ts";
 import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { tasksAccountHeader } from "./tasks-contract.ts";
 import { Effect, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { FileName, fileNameHeader } from "./files-contract.ts";
 import {
   imageUploadError,
@@ -48,7 +49,7 @@ export const initial: Model = {
   inlineImageUploads: {},
 };
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Picked: { taskId: ItemId, ...InlineImagePaste.fields },
   Uploaded: { request: ItemId },
   Failed: { request: ItemId, error: Schema.String },
@@ -61,7 +62,7 @@ export const Message = defineMessageUnion({
   },
 });
 type Message = typeof Message.Type;
-const OutMessage = defineMessageUnion({ SessionExpired: {} });
+const OutMessage = MessageSchema.TaggedEnum({ SessionExpired: {} });
 type OutMessage = typeof OutMessage.Type;
 
 const uploadFailed = "Could not upload the image. Try inserting it again.";

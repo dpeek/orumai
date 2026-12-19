@@ -1,11 +1,19 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  key,
+  booleanAttribute,
+  property,
+  listen,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
 import { Effect, Exit, Scope } from "effect";
 import { BrowserHost } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
 import { Events, hasDraft, Props, TagSettings } from "./tag-settings.ts";
 
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 export const slotId = "tag-settings-slot";
-const element = CustomElement.define({
+const element = BrowserHtml.customElement({
   tag: "orumai-tag-settings",
   properties: { config: Props },
   events: { sessionexpired: Events.cases.SessionExpired },
@@ -91,11 +99,11 @@ export const host = <Message>(
   onSessionExpired: () => Message,
   h: HtmlBuilder<Message>,
 ) => {
-  const view = element.withMessage(h);
-  return view([
-    h.Key(`tag-settings-${generation}`),
-    h.Hidden(true),
-    view.Config(config),
-    view.OnSessionexpired(() => onSessionExpired()),
+  const view = element(h);
+  return applyAttributes(view, [
+    key(`tag-settings-${generation}`),
+    booleanAttribute("hidden", true),
+    property("config", config),
+    listen("sessionexpired", () => onSessionExpired()),
   ]);
 };

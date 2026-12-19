@@ -1,14 +1,16 @@
+import { matchMessage } from "@orumai/ui/match-message";
+import { Html as BrowserHtml } from "effect/ui/html";
 import { DropdownMenu } from "@orumai/ui";
 import { Schema } from "effect";
-import type { HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   CollectionPresentation,
   collectionHref,
 } from "./collection-location.ts";
 import type { WorkspaceItemRef } from "./search-contract.ts";
 import { tasksPath } from "./tasks-contract.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const { layout: Layout, sort: Sort } = CollectionPresentation.fields;
 
@@ -66,7 +68,7 @@ export const fromDefinition = (
   hiddenColumns: keys.filter((key) => !columns.includes(key)),
 });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ChangedOpen: { open: Schema.Boolean },
   SelectedLayout: { layout: Layout },
   SelectedSort: { sort: Sort },
@@ -77,7 +79,7 @@ export const Message = defineMessageUnion({
 export type Message = typeof Message.Type;
 
 export const update = (model: Model, message: Message): Model =>
-  Message.match<Model>(message, {
+  matchMessage<Model>()(message, {
     ChangedOpen: ({ open }) => ({ ...model, open }),
     SelectedLayout: ({ layout }) => ({ ...model, layout }),
     SelectedSort: ({ sort }) => ({ ...model, sort }),

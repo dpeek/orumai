@@ -1,7 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { combobox } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
 import type { Tag } from "./items-contract.ts";
 import { clearTagChoice, createTagPrefix, tagChoices } from "./tag-picker.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const tagIcon = ["M20 13.5 13.5 20 4 10.5V4h6.5zM8 8h.01"];
 type TagComboboxOptions = {

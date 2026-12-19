@@ -1,6 +1,6 @@
 import { Schema } from "effect";
-import type { Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import type * as Update from "./update-result.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import * as DropdownMenu from "./dropdown-menu-state.ts";
 
 export const Model = Schema.Struct({
@@ -12,7 +12,7 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 export const init = (id: string): Model => ({ id, row: null });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   GotMenu: { key: Schema.String, message: DropdownMenu.Message },
 });
 export type Message = typeof Message.Type;

@@ -9,7 +9,7 @@ their theme values. Apply this pattern as each workflow is updated.
 - Start with the components exported by [`@orumai/ui`](src/index.ts). For a missing
   component or variant, start from the Crease StyleX source at the revision in
   [Third-party notices](THIRD_PARTY_NOTICES.md). Follow its slots, defaults, and
-  interaction behavior. Check the installed Foldkit API when adapting a primitive.
+  interaction behavior. Check the installed Effect UI kit when adapting a primitive.
 - Keep shared component variations in `packages/ui`. Use the existing variant or
   size when it fits. A feature can compose components and control their placement
   in the page.

@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
-import { Command, Update } from "foldkit";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
 import { UiSchema } from "effect/ui";
 import {
   InboxMessageId,

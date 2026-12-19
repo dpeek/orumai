@@ -1,8 +1,13 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { attribute, applyAttributes } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { visuallyHiddenStatus } from "./status.ts";
 import { brand } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 // The default petal from the brand explorer, also used in the favicon.
 const petalPath = [
@@ -139,8 +144,11 @@ export const orumaiLogo = <Message>(
 ): Html => {
   const petalId = `${id}-petal`;
   const clipId = `${id}-petal-clip`;
-  const petalHref = h.Attribute("href", `#${encodeURIComponent(petalId)}`);
-  const petalClip = h.ClipPath(`url("#${encodeURIComponent(clipId)}")`);
+  const petalHref = attribute("href", `#${encodeURIComponent(petalId)}`);
+  const petalClip = attribute(
+    "clip-path",
+    `url("#${encodeURIComponent(clipId)}")`,
+  );
   const petalClass = stylex.props(styles.fade, loading && styles.dimmedPetal);
   const highlightClass = stylex.props(
     styles.fade,
@@ -152,72 +160,58 @@ export const orumaiLogo = <Message>(
   const petals = petalRotations.map((rotation, index) => {
     const phase = index === 0 ? 0 : index - petalRotations.length;
     const delay = (phase * loopDuration) / petalRotations.length;
-    return h.g(
-      [h.Transform(`rotate(${rotation})`)],
-      [
-        h.use([h.Class(petalClass.className ?? ""), petalHref], []),
-        h.g(
-          [h.Class(highlightClass.className ?? ""), petalClip],
-          [
-            // The conic gradient pivots around the petal's fitted arc center.
-            h.g(
-              [h.Transform("translate(29 15)")],
-              [
-                h.g(
-                  [
-                    h.Class(sweepClass.className ?? ""),
-                    h.Style({ "--orumai-logo-delay": `${delay}ms` }),
-                  ],
-                  [
-                    h.foreignObject(
-                      [
-                        h.X("-132"),
-                        h.Y("-132"),
-                        h.Width("264"),
-                        h.Height("264"),
-                      ],
-                      [h.div([h.Class(gradientClass.className ?? "")], [])],
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
-      ],
-    );
+    return h.g.attr("transform", `rotate(${rotation})`).children([
+      applyAttributes(h.use, [
+        attribute("class", petalClass.className ?? ""),
+        petalHref,
+      ]).children([]),
+      applyAttributes(h.g, [
+        attribute("class", highlightClass.className ?? ""),
+        petalClip,
+      ]).children([
+        // The conic gradient pivots around the petal's fitted arc center.
+        h.g.attr("transform", "translate(29 15)").children([
+          h.g
+            .class(sweepClass.className ?? "")
+            .style({ "--orumai-logo-delay": `${delay}ms` })
+            .children([
+              h.foreignObject
+                .attr("x", "-132")
+                .attr("y", "-132")
+                .attr("width", "264")
+                .attr("height", "264")
+                .children([
+                  h.div.class(gradientClass.className ?? "").children([]),
+                ]),
+            ]),
+        ]),
+      ]),
+    ]);
   });
 
-  return h.span(
-    [
-      h.DataAttribute("slot", "orumai-logo"),
-      h.Class(stylex.props(styles.root).className ?? ""),
-    ],
-    [
-      h.svg(
-        [
-          h.ViewBox("-140 -140 280 280"),
-          h.Width(String(size)),
-          h.Height(String(size)),
-          h.Fill("currentColor"),
-          h.AriaHidden(true),
-        ],
-        [
-          h.defs(
-            [],
-            [
-              h.path([h.Attribute("id", petalId), h.D(petalPath)], []),
-              h.clipPath([h.Attribute("id", clipId)], [h.use([petalHref], [])]),
-            ],
-          ),
+  return h.span
+    .attr("data-slot", "orumai-logo")
+    .class(stylex.props(styles.root).className ?? "")
+    .children([
+      h.svg
+        .attr("viewBox", "-140 -140 280 280")
+        .attr("width", String(String(size)))
+        .attr("height", String(String(size)))
+        .attr("fill", "currentColor")
+        .attr("aria-hidden", `${true}`)
+        .children([
+          h.defs.children([
+            h.path.attr("id", petalId).attr("d", petalPath).children([]),
+            h.clipPath
+              .attr("id", clipId)
+              .children([applyAttributes(h.use, [petalHref]).children([])]),
+          ]),
           ...petals,
-        ],
-      ),
+        ]),
       ...(loadingLabel
         ? [visuallyHiddenStatus(loading ? loadingLabel : null, h)]
         : []),
-    ],
-  );
+    ]);
 };
 
 export const orumaiMark = <Message>(h: EffectHtml.H<Message>, id: string) =>

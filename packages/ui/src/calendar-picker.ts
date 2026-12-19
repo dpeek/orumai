@@ -1,10 +1,12 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+
 import * as stylex from "@stylexjs/stylex";
-import { DateTime, Effect, Layer, Schema } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 import { type Component, Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Calendar } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
+
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
 import { controls } from "./tokens.stylex.ts";
@@ -108,24 +110,6 @@ const Events = UiSchema.TaggedEnum({
   Browsed: { view: CalendarPickerView },
   Focused: {},
 });
-const calendarElement = CustomElement.define({
-  tag: "orumai-calendar-picker",
-  properties: {
-    pickerId: Schema.String,
-    selectedDate: Schema.NullOr(DateOnly),
-    today: DateOnly,
-    visibleWeekStart: Schema.NullOr(DateOnly),
-    selectionRevision: Schema.Int,
-    disabled: Schema.Boolean,
-    sharedView: SharedView,
-    focusOnMount: Schema.Boolean,
-  },
-  events: {
-    picked: Events.cases.Picked,
-    browsed: Events.cases.Browsed,
-    focused: Events.cases.Focused,
-  },
-});
 
 const Model = Schema.Struct({
   view: CalendarPickerView,
@@ -156,7 +140,16 @@ export const calendarPickerView = (date: string): CalendarPickerView => {
   return { month, periodCursor: month, stage: "days" };
 };
 
-const Props = Schema.Struct(calendarElement.properties);
+const Props = Schema.Struct({
+  pickerId: Schema.String,
+  selectedDate: Schema.NullOr(DateOnly),
+  today: DateOnly,
+  visibleWeekStart: Schema.NullOr(DateOnly),
+  selectionRevision: Schema.Int,
+  disabled: Schema.Boolean,
+  sharedView: SharedView,
+  focusOnMount: Schema.Boolean,
+});
 const viewFromProps = ({
   sharedView,
   selectedDate,
@@ -553,56 +546,3 @@ export const CalendarPicker = EffectHtml.component({
     );
   },
 });
-
-export const registerCalendarPicker = () => {
-  if (customElements.get(calendarElement.tag)) return;
-  BrowserHost.defineElement(calendarElement.tag, CalendarPicker, {
-    props: {
-      pickerId: "calendar-picker",
-      selectedDate: null,
-      today: "1970-01-01",
-      visibleWeekStart: null,
-      selectionRevision: 0,
-      disabled: false,
-      sharedView: null,
-      focusOnMount: false,
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
-export const calendarPicker = <Message>(
-  props: {
-    id: string;
-    selectedDate: string | null;
-    today: string;
-    visibleWeekStart: string | null;
-    selectionRevision?: number;
-    disabled?: boolean;
-    onPick: (date: string) => Message;
-    onInitialFocus?: () => Message;
-    navigation?: {
-      view: CalendarPickerView;
-      onBrowse: (view: CalendarPickerView) => Message;
-    };
-  },
-  h: HtmlBuilder<Message>,
-): Html => {
-  const element = calendarElement.withMessage(h);
-  const { navigation, onInitialFocus } = props;
-  return element([
-    h.Id(props.id),
-    element.PickerId(props.id),
-    element.SelectedDate(props.selectedDate),
-    element.Today(props.today),
-    element.VisibleWeekStart(props.visibleWeekStart),
-    element.SelectionRevision(props.selectionRevision ?? 0),
-    element.Disabled(props.disabled ?? false),
-    element.SharedView(navigation?.view ?? null),
-    element.FocusOnMount(onInitialFocus !== undefined),
-    element.OnPicked(({ date }) => props.onPick(date)),
-    ...(onInitialFocus ? [element.OnFocused(onInitialFocus)] : []),
-    ...(navigation
-      ? [element.OnBrowsed(({ view }) => navigation.onBrowse(view))]
-      : []),
-  ]);
-};

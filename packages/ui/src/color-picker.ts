@@ -1,10 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+
 // Adapts CreaseUI's Without Alpha example to Orumai's Effect UI and StyleX.
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount, UiSchema, type Component } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
+
 import { effectButton } from "./button.ts";
 import {
   clamp,
@@ -152,17 +153,6 @@ const Events = UiSchema.TaggedEnum({
   Changed: { color: Schema.String },
 });
 
-const element = CustomElement.define({
-  tag: "orumai-color-picker",
-  properties: {
-    pickerId: Schema.String,
-    defaultValue: Schema.String,
-    label: Schema.String,
-    disabled: Schema.Boolean,
-  },
-  events: { changed: Events.cases.Changed },
-});
-
 type EyeDropperConstructor = new () => { open(): Promise<{ sRGBHex: string }> };
 const eyeDropper = () =>
   typeof window === "undefined"
@@ -253,7 +243,12 @@ const areaKeys: Record<string, readonly [number, number]> = {
 
 export const ColorPicker = Html.component({
   name: "OrumaiColorPicker",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({
+    pickerId: Schema.String,
+    defaultValue: Schema.String,
+    label: Schema.String,
+    disabled: Schema.Boolean,
+  }),
   model: Model,
   message: Message,
   events: Events,
@@ -330,7 +325,6 @@ export const ColorPicker = Html.component({
       Panel(h, {
         props: {
           panelId: popupId,
-          contentId: "",
           anchorId,
           label,
           labelledBy: "",
@@ -482,35 +476,3 @@ export const ColorPicker = Html.component({
     );
   },
 });
-
-export const registerColorPicker = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, ColorPicker, {
-    props: {
-      pickerId: "",
-      defaultValue: "#000000",
-      label: "",
-      disabled: false,
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
-export const colorPicker = <Message>(
-  props: {
-    id: string;
-    defaultValue: string;
-    label: string;
-    disabled: boolean;
-    onChange: (color: string) => Message;
-  },
-  h: HtmlBuilder<Message>,
-) => {
-  const picker = element.withMessage(h);
-  return picker([
-    picker.PickerId(props.id),
-    picker.DefaultValue(props.defaultValue),
-    picker.Label(props.label),
-    picker.Disabled(props.disabled),
-    picker.OnChanged(({ color }) => props.onChange(color)),
-  ]);
-};

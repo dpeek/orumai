@@ -1,8 +1,11 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { writeView } from "./saved-view-client.ts";
 import { ItemSource } from "./item-sync-contract.ts";
 import { ItemId } from "./items-contract.ts";
@@ -77,7 +80,7 @@ export const initial: Model = {
 };
 
 const request = { request: Schema.String };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ChangedOpen: { open: Schema.Boolean },
   ChangedSection: { open: Schema.Boolean },
   GotSheet: { message: Dialog.Message },
@@ -98,7 +101,7 @@ export const Message = defineMessageUnion({
   SessionExpired: request,
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Saved: { view: SavedView, created: Schema.Boolean },
   Deleted: { view: SavedView },
   SessionExpired: {},
@@ -268,7 +271,7 @@ const begin = (
 };
 
 export const update = (model: Model, message: Message): Result =>
-  Message.match<Result>(message, {
+  matchMessage<Result>()(message, {
     ChangedOpen: ({ open }) => ({ model: { ...model, open } }),
     ChangedSection: ({ open }) => ({ model: { ...model, sectionOpen: open } }),
     GotSheet: ({ message }) => foldSheet(model, message),

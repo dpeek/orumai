@@ -1,4 +1,5 @@
-import type { HtmlBuilder } from "foldkit/html";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute } from "./view-attributes.ts";
 import * as DropdownMenu from "./dropdown-menu.ts";
 import { ellipsisIconPaths } from "./icons.ts";
 import {
@@ -8,6 +9,8 @@ import {
   type Model,
   rowLinkId,
 } from "./item-action-menu-state.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export {
   init,
@@ -19,14 +22,14 @@ export {
 } from "./item-action-menu-state.ts";
 
 export const rowAttributes = <ParentMessage>(h: HtmlBuilder<ParentMessage>) => [
-  h.DataAttribute("item-action-row", ""),
+  attribute("data-item-action-row", ""),
 ];
 
 export const rowLinkAttributes = <ParentMessage>(
   id: string,
   key: string,
   h: HtmlBuilder<ParentMessage>,
-) => [h.Id(rowLinkId(id, key))];
+) => [attribute("id", rowLinkId(id, key))];
 
 export const create = <Action extends string>() => {
   const menu = DropdownMenu.create<Action>();

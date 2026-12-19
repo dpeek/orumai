@@ -1,8 +1,11 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import type { CompanyAvatarStyle } from "./company-avatar-contract.ts";
 import { isProfilePhoto } from "./company-avatar-editor.ts";
 import {
@@ -174,13 +177,13 @@ export const init = (): Model => ({
 });
 
 const ContactVersion = { version: Schema.optionalKey(Schema.Natural) };
-export const DirectorySource = defineMessageUnion({
+export const DirectorySource = MessageSchema.TaggedEnum({
   Pending: {},
   Denied: {},
   Fallback: {},
   Confirmed: { ...PeopleList.fields, version: Schema.Natural },
 });
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   GotFolderSheetMessage: { message: Dialog.Message },
   GotDialogMessage: { message: Dialog.Message },
   RequestedSelf: {},
@@ -252,7 +255,7 @@ export const Message = defineMessageUnion({
   },
 });
 type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   OpenContact: { id: PersonId },
   OpenDirectory: { kind: ContactKind },
   SelfSessionExpired: {},
@@ -508,7 +511,7 @@ const contactVersion = (response: Response) => {
   return version === null ? {} : { version };
 };
 
-const ContactMutation = defineMessageUnion({
+const ContactMutation = MessageSchema.TaggedEnum({
   Delete: { id: PersonId, revision: PersonId },
   Restore: { receipt: PersonId },
 });
@@ -1150,609 +1153,600 @@ export const update = (
   const scope = accountId
     ? { accountId, ...(scoped ? { source: scoped.source } : {}) }
     : undefined;
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      GotFolderSheetMessage: ({ message }) =>
-        message._tag === "RequestedOpen" &&
-        !matchMedia(workspaceDrawerMedia).matches
-          ? { model }
-          : foldFolderSheet(model, message),
-      RequestedSelf: () => {
-        if (
-          model.selfRequest ||
-          model.selfEditor.saving ||
-          model.selfEditor.draft?.flight
-        )
-          return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: { ...model, selfRequest: request },
-          commands: [LoadSelf({ request })],
-        };
-      },
-      LeftSelfEditor: () => ({
-        model: {
-          ...model,
-          selfEditor: {
-            ...model.selfEditor,
-            error: null,
-          },
+  return matchMessage<
+    Update.ReturnWithOutMessage<Model, Message, OutMessage>
+  >()(message, {
+    GotFolderSheetMessage: ({ message }) =>
+      message._tag === "RequestedOpen" &&
+      !matchMedia(workspaceDrawerMedia).matches
+        ? { model }
+        : foldFolderSheet(model, message),
+    RequestedSelf: () => {
+      if (
+        model.selfRequest ||
+        model.selfEditor.saving ||
+        model.selfEditor.draft?.flight
+      )
+        return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: { ...model, selfRequest: request },
+        commands: [LoadSelf({ request })],
+      };
+    },
+    LeftSelfEditor: () => ({
+      model: {
+        ...model,
+        selfEditor: {
+          ...model.selfEditor,
+          error: null,
         },
-      }),
-      GotNameMessage: ({ message }) => editSelfName(model, message),
-      SelectedSelfPicture: () => startSelfSave(model, { _tag: "Upload" }),
-      DeletedSelfPicture: () => startSelfSave(model, { _tag: "Delete" }),
-      LoadedSelf: ({ request, profile }) =>
-        request === model.selfRequest
-          ? { model: { ...model, selfRequest: null, self: profile } }
-          : { model },
-      SavedSelf: ({ request, profile }) => {
-        const { saving, draft } = model.selfEditor;
-        if (request !== saving) return { model };
-        const result = finishPictureSave({
-          ...withSelfProfile(model, profile),
-          selfEditor: {
-            ...model.selfEditor,
-            saving: null,
-            draft:
-              draft &&
-              !draft.recovery &&
-              draft.base.revision === model.self?.revision
-                ? {
-                    ...draft,
-                    base: { name: profile.name, revision: profile.revision },
-                  }
-                : draft,
-          },
-        });
-        return {
-          model: result.model,
-          commands: result.commands,
-          outMessage: OutMessage.DismissNotification({
-            key: notificationKey(profile.id),
-          }),
-        };
       },
-      Created: ({ kind }) =>
-        model.dialog.isOpen
-          ? { model }
-          : foldDialog(
-              {
-                ...resetEditor(model),
-                editorKey: crypto.randomUUID(),
-                creating: true,
-                ready: true,
-                kind,
-              },
-              Dialog.Message.RequestedOpen(),
-            ),
-      ChangedKind: ({ kind }) => {
-        if (model.saveRequest || directory.editRequest) return { model };
-        if (directory.edit?.self) return { model };
-        if (directory.edit)
-          return {
-            model: {
-              ...model,
-              directory: { ...directory, edit: { ...directory.edit, kind } },
+    }),
+    GotNameMessage: ({ message }) => editSelfName(model, message),
+    SelectedSelfPicture: () => startSelfSave(model, { _tag: "Upload" }),
+    DeletedSelfPicture: () => startSelfSave(model, { _tag: "Delete" }),
+    LoadedSelf: ({ request, profile }) =>
+      request === model.selfRequest
+        ? { model: { ...model, selfRequest: null, self: profile } }
+        : { model },
+    SavedSelf: ({ request, profile }) => {
+      const { saving, draft } = model.selfEditor;
+      if (request !== saving) return { model };
+      const result = finishPictureSave({
+        ...withSelfProfile(model, profile),
+        selfEditor: {
+          ...model.selfEditor,
+          saving: null,
+          draft:
+            draft &&
+            !draft.recovery &&
+            draft.base.revision === model.self?.revision
+              ? {
+                  ...draft,
+                  base: { name: profile.name, revision: profile.revision },
+                }
+              : draft,
+        },
+      });
+      return {
+        model: result.model,
+        commands: result.commands,
+        outMessage: OutMessage.DismissNotification({
+          key: notificationKey(profile.id),
+        }),
+      };
+    },
+    Created: ({ kind }) =>
+      model.dialog.isOpen
+        ? { model }
+        : foldDialog(
+            {
+              ...resetEditor(model),
+              editorKey: crypto.randomUUID(),
+              creating: true,
+              ready: true,
+              kind,
             },
-          };
-        if (model.person?.self) return { model };
-        return { model: { ...model, kind } };
-      },
-      RequestedSenderLink: () =>
-        model.dialog.isOpen &&
-        model.ready &&
-        !model.linkSender &&
-        !model.saveRequest &&
-        canLinkAddress(model)
-          ? loadDialog({ ...model, linkSender: true, ready: false })
-          : { model },
-      SelectedLinkPerson: ({ id }) =>
-        model.linkSender && !model.saveRequest
-          ? {
-              model: {
-                ...model,
-                person:
-                  model.linkPeople.find((person) => person.id === id) ?? null,
-                error: null,
-              },
-            }
-          : { model },
-      Opened: ({
-        address,
-        suggestedName,
-        suggestedKind,
-        suggestedDomain,
-        canLinkSender = false,
-      }) =>
-        model.dialog.isOpen
-          ? { model }
-          : Update.combine(
-              {
-                ...resetEditor(model),
-                editorKey: crypto.randomUUID(),
-                address,
-                canLinkSender,
-                kind: suggestedKind ?? "person",
-                suggestedDomains: suggestedDomain ? [suggestedDomain] : [],
-                suggestedName:
-                  suggestedName
-                    ?.trim()
-                    .slice(0, personNameLimit)
-                    .replace(/[\uD800-\uDBFF]$/u, "") ?? "",
-              },
-              [
-                (next) => foldDialog(next, Dialog.Message.RequestedOpen()),
-                loadDialog,
-              ],
-            ),
-      Closed: () =>
-        model.saveRequest
-          ? { model }
-          : foldDialog(resetEditor(model), Dialog.Message.RequestedClose()),
-      GotDialogMessage: ({ message }) =>
-        message._tag === "RequestedClose"
-          ? update(model, Message.Closed(), directoryVisible)
-          : foldDialog(model, message),
-      Mounted: () => ({ model }),
-      Retried: () =>
-        model.dialog.isOpen && !model.loadRequest
-          ? loadDialog(model)
-          : { model },
-      Loaded: ({ request, person, linkPeople = [] }) => {
-        if (request !== model.loadRequest) return { model };
+            Dialog.Message.RequestedOpen(),
+          ),
+    ChangedKind: ({ kind }) => {
+      if (model.saveRequest || directory.editRequest) return { model };
+      if (directory.edit?.self) return { model };
+      if (directory.edit)
         return {
           model: {
             ...model,
-            loadRequest: null,
-            ready: true,
-            person,
-            linkPeople,
-            kind: person ? (person.kind ?? "person") : model.kind,
-            self: person?.self ? person : model.self,
-          },
-          commands: [FocusProfileName({})],
-        };
-      },
-      Submitted: () => {
-        if (!model.ready || !model.dialog.isOpen || model.saveRequest)
-          return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: { ...model, saveRequest: request, error: null },
-          commands: [
-            Save({
-              request,
-              person: model.person,
-              formId,
-              ...(model.linkSender && model.address
-                ? { linkAddress: normalizePersonEmail(model.address) }
-                : {}),
-            }),
-          ],
-        };
-      },
-      Saved: ({ request, person, version }) => {
-        const editing = request === directory.editRequest;
-        if (!editing && request !== model.saveRequest) return { model };
-        if (editing && directory.editTarget?.id !== person.id) return { model };
-        const changed = person.self
-          ? directory
-          : changeDirectoryRecord(
-              directory,
-              person.id,
-              person,
-              version,
-              editing ? directory.editTarget?.revision : model.person?.revision,
-            );
-        const next: Model = {
-          ...(editing ? model : resetEditor(model)),
-          self: person.self ? person : model.self,
-          selfRequest: person.self ? null : model.selfRequest,
-          directory: {
-            ...changed,
-            ...(editing
-              ? {
-                  edit: null,
-                  editRequest: null,
-                  editTarget: null,
-                  editError: null,
-                }
-              : {}),
+            directory: { ...directory, edit: { ...directory.edit, kind } },
           },
         };
-        const synced = person.self
-          ? { model: next }
-          : afterDirectoryWrite(next, accountId, directoryVisible);
-        const closed: Update.Return<Model, Message> = editing
-          ? { model: synced.model }
-          : foldDialog(synced.model, Dialog.Message.RequestedClose());
-        return {
-          model: closed.model,
-          commands: [...(synced.commands ?? []), ...(closed.commands ?? [])],
-          outMessage: OutMessage.DismissNotification({
-            key: notificationKey(person.id),
-          }),
-        };
-      },
-      Failed: ({ request, error }) => {
-        if (request === model.selfEditor.saving)
-          return finishPictureSave({
-            ...model,
-            selfEditor: { ...model.selfEditor, saving: null, error },
-          });
-        if (request === directory.editRequest) {
-          const target = directory.editTarget;
-          const visible =
-            target &&
-            selected === target.id &&
-            directory.edit?.id === target.id;
-          return {
+      if (model.person?.self) return { model };
+      return { model: { ...model, kind } };
+    },
+    RequestedSenderLink: () =>
+      model.dialog.isOpen &&
+      model.ready &&
+      !model.linkSender &&
+      !model.saveRequest &&
+      canLinkAddress(model)
+        ? loadDialog({ ...model, linkSender: true, ready: false })
+        : { model },
+    SelectedLinkPerson: ({ id }) =>
+      model.linkSender && !model.saveRequest
+        ? {
             model: {
               ...model,
-              directory: {
-                ...directory,
-                editRequest: null,
-                editTarget: null,
-                editError: visible ? error : null,
-              },
+              person:
+                model.linkPeople.find((person) => person.id === id) ?? null,
+              error: null,
             },
-            ...(!visible && target
-              ? {
-                  outMessage: OutMessage.Notify({
-                    notification: {
-                      key: notificationKey(target.id),
-                      variant: "Error",
-                      title:
-                        "Could not save the contact. Reopen it in Contacts to try again.",
-                      description:
-                        target.name || target.addresses[0] || "Unnamed contact",
-                    },
-                  }),
-                }
-              : target
-                ? {
-                    outMessage: OutMessage.DismissNotification({
-                      key: notificationKey(target.id),
-                    }),
-                  }
-                : {}),
-          };
-        }
-        if (request === model.selfRequest)
-          return { model: { ...model, selfRequest: null } };
-        if (request !== model.loadRequest && request !== model.saveRequest)
-          return { model };
-        return {
-          model: { ...model, error, loadRequest: null, saveRequest: null },
-          ...(request === model.saveRequest && model.person
-            ? {
-                outMessage: OutMessage.DismissNotification({
-                  key: notificationKey(model.person.id),
-                }),
-              }
-            : {}),
-        };
-      },
-      SessionExpired: () => ({ model }),
-      ChangedLayoutWidth: ({ wide }) => ({
-        model:
-          directory.layout.wide === wide
-            ? model
-            : withDirectoryLayout(model, { ...directory.layout, wide }),
-      }),
-      ToggledDirectorySplitView: () => {
-        if (!directoryVisible || !directory.layout.wide || directory.edit)
-          return { model };
-        const split = !directory.layout.split;
-        return {
-          model: withDirectoryLayout(model, { ...directory.layout, split }),
-          commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
-          ...(!split && directory.selected
-            ? {
-                outMessage: OutMessage.OpenDirectory({
-                  kind:
-                    directory.records?.find(
-                      ({ id }) => id === directory.selected,
-                    )?.kind ?? "person",
-                }),
-              }
-            : {}),
-        };
-      },
-      FinishedSavingSplitView: () => ({ model }),
-      VisitedDirectory: ({ id, refresh }) => {
-        const edit =
-          !refresh && directory.edit?.id === id ? directory.edit : null;
-        const next = {
-          ...model,
-          directory: {
-            ...directory,
-            selected: id,
-            actions: closedActions,
-            edit,
-            editError: null,
-          },
-        };
-        const result =
-          refresh || (directory.records === null && !directory.listRequest)
-            ? loadDirectory(next, accountId)
-            : { model: next };
-        const focusTarget =
-          id === null && directory.selected && !refresh
-            ? FocusDirectory({ id: directory.selected, recover: false })
-            : null;
-        return focusTarget
-          ? {
-              ...result,
-              commands: [...(result.commands ?? []), focusTarget],
-            }
-          : result;
-      },
-      LeftScopedDetail: () => ({
+          }
+        : { model },
+    Opened: ({
+      address,
+      suggestedName,
+      suggestedKind,
+      suggestedDomain,
+      canLinkSender = false,
+    }) =>
+      model.dialog.isOpen
+        ? { model }
+        : Update.combine(
+            {
+              ...resetEditor(model),
+              editorKey: crypto.randomUUID(),
+              address,
+              canLinkSender,
+              kind: suggestedKind ?? "person",
+              suggestedDomains: suggestedDomain ? [suggestedDomain] : [],
+              suggestedName:
+                suggestedName
+                  ?.trim()
+                  .slice(0, personNameLimit)
+                  .replace(/[\uD800-\uDBFF]$/u, "") ?? "",
+            },
+            [
+              (next) => foldDialog(next, Dialog.Message.RequestedOpen()),
+              loadDialog,
+            ],
+          ),
+    Closed: () =>
+      model.saveRequest
+        ? { model }
+        : foldDialog(resetEditor(model), Dialog.Message.RequestedClose()),
+    GotDialogMessage: ({ message }) =>
+      message._tag === "RequestedClose"
+        ? update(model, Message.Closed(), directoryVisible)
+        : foldDialog(model, message),
+    Mounted: () => ({ model }),
+    Retried: () =>
+      model.dialog.isOpen && !model.loadRequest ? loadDialog(model) : { model },
+    Loaded: ({ request, person, linkPeople = [] }) => {
+      if (request !== model.loadRequest) return { model };
+      return {
         model: {
           ...model,
-          directory: { ...directory, edit: null, editError: null },
+          loadRequest: null,
+          ready: true,
+          person,
+          linkPeople,
+          kind: person ? (person.kind ?? "person") : model.kind,
+          self: person?.self ? person : model.self,
         },
-      }),
-      ReceivedDirectorySource: ({ source }) => {
-        if (directory.source === "denied" && directory.listFailed)
-          return { model };
-        if (source._tag === "Confirmed")
-          return {
+        commands: [FocusProfileName({})],
+      };
+    },
+    Submitted: () => {
+      if (!model.ready || !model.dialog.isOpen || model.saveRequest)
+        return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: { ...model, saveRequest: request, error: null },
+        commands: [
+          Save({
+            request,
+            person: model.person,
+            formId,
+            ...(model.linkSender && model.address
+              ? { linkAddress: normalizePersonEmail(model.address) }
+              : {}),
+          }),
+        ],
+      };
+    },
+    Saved: ({ request, person, version }) => {
+      const editing = request === directory.editRequest;
+      if (!editing && request !== model.saveRequest) return { model };
+      if (editing && directory.editTarget?.id !== person.id) return { model };
+      const changed = person.self
+        ? directory
+        : changeDirectoryRecord(
+            directory,
+            person.id,
+            person,
+            version,
+            editing ? directory.editTarget?.revision : model.person?.revision,
+          );
+      const next: Model = {
+        ...(editing ? model : resetEditor(model)),
+        self: person.self ? person : model.self,
+        selfRequest: person.self ? null : model.selfRequest,
+        directory: {
+          ...changed,
+          ...(editing
+            ? {
+                edit: null,
+                editRequest: null,
+                editTarget: null,
+                editError: null,
+              }
+            : {}),
+        },
+      };
+      const synced = person.self
+        ? { model: next }
+        : afterDirectoryWrite(next, accountId, directoryVisible);
+      const closed: Update.Return<Model, Message> = editing
+        ? { model: synced.model }
+        : foldDialog(synced.model, Dialog.Message.RequestedClose());
+      return {
+        model: closed.model,
+        commands: [...(synced.commands ?? []), ...(closed.commands ?? [])],
+        outMessage: OutMessage.DismissNotification({
+          key: notificationKey(person.id),
+        }),
+      };
+    },
+    Failed: ({ request, error }) => {
+      if (request === model.selfEditor.saving)
+        return finishPictureSave({
+          ...model,
+          selfEditor: { ...model.selfEditor, saving: null, error },
+        });
+      if (request === directory.editRequest) {
+        const target = directory.editTarget;
+        const visible =
+          target && selected === target.id && directory.edit?.id === target.id;
+        return {
+          model: {
+            ...model,
+            directory: {
+              ...directory,
+              editRequest: null,
+              editTarget: null,
+              editError: visible ? error : null,
+            },
+          },
+          ...(!visible && target
+            ? {
+                outMessage: OutMessage.Notify({
+                  notification: {
+                    key: notificationKey(target.id),
+                    variant: "Error",
+                    title:
+                      "Could not save the contact. Reopen it in Contacts to try again.",
+                    description:
+                      target.name || target.addresses[0] || "Unnamed contact",
+                  },
+                }),
+              }
+            : target
+              ? {
+                  outMessage: OutMessage.DismissNotification({
+                    key: notificationKey(target.id),
+                  }),
+                }
+              : {}),
+        };
+      }
+      if (request === model.selfRequest)
+        return { model: { ...model, selfRequest: null } };
+      if (request !== model.loadRequest && request !== model.saveRequest)
+        return { model };
+      return {
+        model: { ...model, error, loadRequest: null, saveRequest: null },
+        ...(request === model.saveRequest && model.person
+          ? {
+              outMessage: OutMessage.DismissNotification({
+                key: notificationKey(model.person.id),
+              }),
+            }
+          : {}),
+      };
+    },
+    SessionExpired: () => ({ model }),
+    ChangedLayoutWidth: ({ wide }) => ({
+      model:
+        directory.layout.wide === wide
+          ? model
+          : withDirectoryLayout(model, { ...directory.layout, wide }),
+    }),
+    ToggledDirectorySplitView: () => {
+      if (!directoryVisible || !directory.layout.wide || directory.edit)
+        return { model };
+      const split = !directory.layout.split;
+      return {
+        model: withDirectoryLayout(model, { ...directory.layout, split }),
+        commands: [SaveWorkspaceSplitView({ key: splitViewKey, split })],
+        ...(!split && directory.selected
+          ? {
+              outMessage: OutMessage.OpenDirectory({
+                kind:
+                  directory.records?.find(({ id }) => id === directory.selected)
+                    ?.kind ?? "person",
+              }),
+            }
+          : {}),
+      };
+    },
+    FinishedSavingSplitView: () => ({ model }),
+    VisitedDirectory: ({ id, refresh }) => {
+      const edit =
+        !refresh && directory.edit?.id === id ? directory.edit : null;
+      const next = {
+        ...model,
+        directory: {
+          ...directory,
+          selected: id,
+          actions: closedActions,
+          edit,
+          editError: null,
+        },
+      };
+      const result =
+        refresh || (directory.records === null && !directory.listRequest)
+          ? loadDirectory(next, accountId)
+          : { model: next };
+      const focusTarget =
+        id === null && directory.selected && !refresh
+          ? FocusDirectory({ id: directory.selected, recover: false })
+          : null;
+      return focusTarget
+        ? {
+            ...result,
+            commands: [...(result.commands ?? []), focusTarget],
+          }
+        : result;
+    },
+    LeftScopedDetail: () => ({
+      model: {
+        ...model,
+        directory: { ...directory, edit: null, editError: null },
+      },
+    }),
+    ReceivedDirectorySource: ({ source }) => {
+      if (directory.source === "denied" && directory.listFailed)
+        return { model };
+      if (source._tag === "Confirmed")
+        return {
+          model: {
+            ...model,
+            directory: receiveDirectoryRecords(
+              directory,
+              source.people,
+              source.version,
+              "replica",
+            ),
+          },
+        };
+      const mode =
+        source._tag === "Pending"
+          ? "pending"
+          : source._tag === "Denied"
+            ? "denied"
+            : "fallback";
+      if (mode === directory.source) return { model };
+      const next = {
+        ...model,
+        directory: withDirectorySource(directory, mode),
+      };
+      return directoryVisible
+        ? loadDirectory(next, accountId)
+        : { model: next };
+    },
+    RetriedDirectory: () => loadDirectory(model, accountId),
+    LoadedDirectory: ({ request, people, version }) =>
+      request !== directory.listRequest
+        ? { model }
+        : {
             model: {
               ...model,
               directory: receiveDirectoryRecords(
                 directory,
-                source.people,
-                source.version,
-                "replica",
+                people,
+                version ?? null,
+                "fallback",
               ),
             },
-          };
-        const mode =
-          source._tag === "Pending"
-            ? "pending"
-            : source._tag === "Denied"
-              ? "denied"
-              : "fallback";
-        if (mode === directory.source) return { model };
-        const next = {
-          ...model,
-          directory: withDirectorySource(directory, mode),
-        };
-        return directoryVisible
-          ? loadDirectory(next, accountId)
-          : { model: next };
-      },
-      RetriedDirectory: () => loadDirectory(model, accountId),
-      LoadedDirectory: ({ request, people, version }) =>
-        request !== directory.listRequest
-          ? { model }
-          : {
-              model: {
-                ...model,
-                directory: receiveDirectoryRecords(
-                  directory,
-                  people,
-                  version ?? null,
-                  "fallback",
-                ),
+          },
+    DirectoryFailed: ({ request, denied }) =>
+      request !== directory.listRequest
+        ? { model }
+        : {
+            model: {
+              ...model,
+              directory: {
+                ...(denied
+                  ? withDirectorySource(directory, "denied")
+                  : directory),
+                listRequest: null,
+                listFailed: true,
               },
-            },
-      DirectoryFailed: ({ request, denied }) =>
-        request !== directory.listRequest
-          ? { model }
-          : {
-              model: {
-                ...model,
-                directory: {
-                  ...(denied
-                    ? withDirectorySource(directory, "denied")
-                    : directory),
-                  listRequest: null,
-                  listFailed: true,
-                },
-              },
-            },
-      GotActionMenu: ({ message }) =>
-        directoryVisible ? foldContactActions(model, message) : { model },
-      UnmountedDirectory: () => ({
-        model: {
-          ...model,
-          directory: { ...directory, actions: closedActions },
-        },
-      }),
-      EditedRecord: () =>
-        selectedRecord
-          ? editContact(model, selectedRecord, Boolean(scoped))
-          : { model },
-      CanceledEdit: () =>
-        directory.editRequest
-          ? { model }
-          : {
-              model: {
-                ...model,
-                directory: { ...directory, edit: null, editError: null },
-              },
-            },
-      SubmittedEdit: () => {
-        if (
-          !directory.edit ||
-          directory.edit.id !== selected ||
-          directory.editRequest
-        )
-          return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: {
-            ...model,
-            directory: {
-              ...directory,
-              editRequest: request,
-              editTarget: directory.edit,
-              editError: null,
             },
           },
-          commands: [
-            Save({
-              request,
-              person: directory.edit,
-              formId: editFormId,
-              ...(scope ? { scope } : {}),
-            }),
-          ],
-        };
+    GotActionMenu: ({ message }) =>
+      directoryVisible ? foldContactActions(model, message) : { model },
+    UnmountedDirectory: () => ({
+      model: {
+        ...model,
+        directory: { ...directory, actions: closedActions },
       },
-      RequestedDelete: () =>
-        selectedRecord
-          ? deleteContact(model, selectedRecord, scope)
-          : { model },
-      DeletedRecord: ({ request, receipt, version }) => {
-        const deletion = directory.deletion;
-        if (request !== deletion?.request) return { model };
-        const { id, name, revision, neighborId } = deletion;
-        const synced = afterDirectoryWrite(
+    }),
+    EditedRecord: () =>
+      selectedRecord
+        ? editContact(model, selectedRecord, Boolean(scoped))
+        : { model },
+    CanceledEdit: () =>
+      directory.editRequest
+        ? { model }
+        : {
+            model: {
+              ...model,
+              directory: { ...directory, edit: null, editError: null },
+            },
+          },
+    SubmittedEdit: () => {
+      if (
+        !directory.edit ||
+        directory.edit.id !== selected ||
+        directory.editRequest
+      )
+        return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: {
+          ...model,
+          directory: {
+            ...directory,
+            editRequest: request,
+            editTarget: directory.edit,
+            editError: null,
+          },
+        },
+        commands: [
+          Save({
+            request,
+            person: directory.edit,
+            formId: editFormId,
+            ...(scope ? { scope } : {}),
+          }),
+        ],
+      };
+    },
+    RequestedDelete: () =>
+      selectedRecord ? deleteContact(model, selectedRecord, scope) : { model },
+    DeletedRecord: ({ request, receipt, version }) => {
+      const deletion = directory.deletion;
+      if (request !== deletion?.request) return { model };
+      const { id, name, revision, neighborId } = deletion;
+      const synced = afterDirectoryWrite(
+        {
+          ...model,
+          directory: {
+            ...changeDirectoryRecord(directory, id, null, version, revision),
+            actions:
+              directory.actions.row?.key === id
+                ? closedActions
+                : directory.actions,
+            deletion: null,
+          },
+        },
+        accountId,
+        directoryVisible,
+      );
+      return {
+        model: synced.model,
+        commands: [
+          ...(synced.commands ?? []),
+          ...(directoryVisible && directory.selected === null
+            ? [FocusDirectory({ id: neighborId, recover: true })]
+            : []),
+        ],
+        outMessage: OutMessage.Notify({
+          notification: {
+            key: deletionKey(id),
+            variant: "Success",
+            title: "Contact deleted.",
+            description: name,
+            durationMs: undoDuration,
+            action: Action.RestoreContact({
+              id,
+              receipt,
+              name,
+              ...(deletion.source ? { source: deletion.source } : {}),
+            }),
+          },
+        }),
+      };
+    },
+    RequestedRestore: ({ id, receipt, name, source }) => {
+      if (
+        Object.values(directory.restorations).some(
+          (undo) => undo.receipt === receipt,
+        )
+      )
+        return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: {
+          ...model,
+          directory: {
+            ...directory,
+            restorations: {
+              ...directory.restorations,
+              [request]: { id, receipt, name, ...(source ? { source } : {}) },
+            },
+          },
+        },
+        commands: [
+          MutateContact({
+            request,
+            ...(accountId
+              ? { scope: { accountId, ...(source ? { source } : {}) } }
+              : {}),
+            mutation: ContactMutation.Restore({ receipt }),
+          }),
+        ],
+        outMessage: OutMessage.DismissNotification({ key: deletionKey(id) }),
+      };
+    },
+    RestoredRecord: ({ request, person, version }) => {
+      const { [request]: undo, ...restorations } = directory.restorations;
+      if (!undo || undo.id !== person.id) return { model };
+      return {
+        ...afterDirectoryWrite(
           {
             ...model,
             directory: {
-              ...changeDirectoryRecord(directory, id, null, version, revision),
-              actions:
-                directory.actions.row?.key === id
-                  ? closedActions
-                  : directory.actions,
-              deletion: null,
+              ...changeDirectoryRecord(
+                directory,
+                person.id,
+                person,
+                version,
+                undefined,
+              ),
+              restorations,
             },
           },
           accountId,
           directoryVisible,
-        );
-        return {
-          model: synced.model,
-          commands: [
-            ...(synced.commands ?? []),
-            ...(directoryVisible && directory.selected === null
-              ? [FocusDirectory({ id: neighborId, recover: true })]
-              : []),
-          ],
-          outMessage: OutMessage.Notify({
-            notification: {
-              key: deletionKey(id),
-              variant: "Success",
-              title: "Contact deleted.",
-              description: name,
-              durationMs: undoDuration,
-              action: Action.RestoreContact({
-                id,
-                receipt,
-                name,
-                ...(deletion.source ? { source: deletion.source } : {}),
-              }),
-            },
-          }),
-        };
-      },
-      RequestedRestore: ({ id, receipt, name, source }) => {
-        if (
-          Object.values(directory.restorations).some(
-            (undo) => undo.receipt === receipt,
-          )
-        )
-          return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: {
-            ...model,
-            directory: {
-              ...directory,
-              restorations: {
-                ...directory.restorations,
-                [request]: { id, receipt, name, ...(source ? { source } : {}) },
-              },
-            },
+        ),
+        outMessage: OutMessage.Notify({
+          notification: {
+            key: deletionKey(person.id),
+            variant: "Success",
+            title: "Contact restored.",
+            description: undo.name,
+            durationMs: undoDuration,
           },
-          commands: [
-            MutateContact({
-              request,
-              ...(accountId
-                ? { scope: { accountId, ...(source ? { source } : {}) } }
-                : {}),
-              mutation: ContactMutation.Restore({ receipt }),
-            }),
-          ],
-          outMessage: OutMessage.DismissNotification({ key: deletionKey(id) }),
-        };
-      },
-      RestoredRecord: ({ request, person, version }) => {
-        const { [request]: undo, ...restorations } = directory.restorations;
-        if (!undo || undo.id !== person.id) return { model };
-        return {
-          ...afterDirectoryWrite(
-            {
-              ...model,
-              directory: {
-                ...changeDirectoryRecord(
-                  directory,
-                  person.id,
-                  person,
-                  version,
-                  undefined,
-                ),
-                restorations,
-              },
-            },
-            accountId,
-            directoryVisible,
-          ),
-          outMessage: OutMessage.Notify({
-            notification: {
-              key: deletionKey(person.id),
-              variant: "Success",
-              title: "Contact restored.",
-              description: undo.name,
-              durationMs: undoDuration,
-            },
-          }),
-        };
-      },
-      ContactMutationFailed: ({ request, error, status }) => {
-        const { [request]: undo, ...restorations } = directory.restorations;
-        const deletion =
-          request === directory.deletion?.request ? directory.deletion : null;
-        const target = undo ?? deletion;
-        if (!target) return { model };
-        const next = {
-          ...model,
-          directory: {
-            ...directory,
-            restorations,
-            deletion: deletion ? null : directory.deletion,
-          },
-        };
-        return {
-          ...(directoryVisible &&
-          (status === 404 || (deletion && status === 409))
-            ? loadDirectory(next, accountId)
-            : { model: next }),
-          outMessage: OutMessage.Notify({
-            notification: {
-              key: deletionKey(target.id),
-              variant: "Error",
-              title: error,
-              description: target.name,
-              ...(undo && (status === 0 || status === 409 || status >= 500)
-                ? {
-                    action: Action.RestoreContact(undo),
-                    durationMs: undoDuration,
-                  }
-                : {}),
-            },
-          }),
-        };
-      },
+        }),
+      };
     },
-  );
+    ContactMutationFailed: ({ request, error, status }) => {
+      const { [request]: undo, ...restorations } = directory.restorations;
+      const deletion =
+        request === directory.deletion?.request ? directory.deletion : null;
+      const target = undo ?? deletion;
+      if (!target) return { model };
+      const next = {
+        ...model,
+        directory: {
+          ...directory,
+          restorations,
+          deletion: deletion ? null : directory.deletion,
+        },
+      };
+      return {
+        ...(directoryVisible && (status === 404 || (deletion && status === 409))
+          ? loadDirectory(next, accountId)
+          : { model: next }),
+        outMessage: OutMessage.Notify({
+          notification: {
+            key: deletionKey(target.id),
+            variant: "Error",
+            title: error,
+            description: target.name,
+            ...(undo && (status === 0 || status === 409 || status >= 500)
+              ? {
+                  action: Action.RestoreContact(undo),
+                  durationMs: undoDuration,
+                }
+              : {}),
+          },
+        }),
+      };
+    },
+  });
 };
 
 export const profileInitials = (name: string, address: string) => {

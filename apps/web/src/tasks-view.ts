@@ -1,12 +1,13 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { attribute, key, onMount } from "@orumai/ui/view-attributes";
 import { workspaceProjectTasks } from "./collection-view.ts";
 import type { WorkspaceItemRef } from "./search-contract.ts";
 import {
   taskListRows,
   type TaskList as WorkspaceTaskList,
-  type TaskRow,
 } from "./task-list-workspaces.ts";
 import {
-  layerContentAttribute,
   alert,
   button,
   buttonClassName,
@@ -17,14 +18,11 @@ import {
   outlineIcon,
   visuallyHiddenStatus,
 } from "@orumai/ui";
-import { Submodel } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import * as TaskBrowse from "./task-browse-view.ts";
 import { taskListLabels } from "./task-browse-view.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 import { taskFilterCount } from "./tasks-filters.ts";
-import * as Views from "./task-views.ts";
 import { projectDialog } from "./task-projects-view.ts";
 import { renameTaskViewDialog } from "./task-views-view.ts";
 import {
@@ -47,9 +45,7 @@ import {
   WatchWorkspaceWidth,
   workspace,
   workspaceLayoutButton,
-  workspaceSourceLabel,
 } from "./workspace.ts";
-
 import type { ViewInputs } from "./task-properties-view.ts";
 import {
   deleteTaskDialog,
@@ -58,6 +54,9 @@ import {
   taskEditStatus,
   type TaskDocumentInputs,
 } from "./task-editor-view.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export type NativeListInputs = {
   scope: WorkspaceTaskList;
@@ -92,15 +91,20 @@ const projectUnavailable = (h: HtmlBuilder<Message>) =>
     h,
   );
 
-export const projectDetailView = Submodel.defineView<
-  Model,
-  Message,
-  ItemDetailInputs & {
+export const projectDetailView = (
+  model: Model,
+  {
+    id,
+    navigation,
+    related,
+    href,
+  }: ItemDetailInputs & {
     id: string;
     navigation?: () => readonly Html[];
     href?: (id: string) => string;
-  }
->((model, { id, navigation, related, href }, h) => {
+  },
+  h: HtmlBuilder<Message>,
+) => {
   const project = Projects.find(model.projects, id);
   const header = screenHeader(
     {
@@ -108,21 +112,19 @@ export const projectDetailView = Submodel.defineView<
       navigation: navigation?.(),
       endControls: project
         ? [
-            h.a(
-              [
-                h.Href(
-                  model.source?.initial === false
-                    ? workspaceProjectTasks({
-                        workspaceId: model.source.workspaceId,
-                        id,
-                      })
-                    : taskProjectPath(id),
-                ),
-                h.DataAttribute("slot", "button"),
-                h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
-              ],
-              ["View project tasks"],
-            ),
+            h.a
+              .attr(
+                "href",
+                model.source?.initial === false
+                  ? workspaceProjectTasks({
+                      workspaceId: model.source.workspaceId,
+                      id,
+                    })
+                  : taskProjectPath(id),
+              )
+              .attr("data-slot", "button")
+              .class(buttonClassName({ variant: "quiet", size: "sm" }))
+              .children(["View project tasks"]),
           ]
         : undefined,
     },
@@ -136,7 +138,7 @@ export const projectDetailView = Submodel.defineView<
         header,
         body: {
           status: Projects.loading(model.projects)
-            ? h.p([h.Role("status")], ["Loading project…"])
+            ? h.p.attr("role", "status").children(["Loading project…"])
             : projectUnavailable(h),
         },
       },
@@ -160,7 +162,7 @@ export const projectDetailView = Submodel.defineView<
     },
     h,
   );
-});
+};
 
 const taskList = (
   model: Model,
@@ -239,17 +241,18 @@ const taskList = (
   });
   const unavailable =
     model.projectId && !project && !Projects.loading(model.projects);
-  return h.section(
-    [
-      h.Class("workspace-list task-list"),
-      h.AriaLabel(embedded ? "Project" : "Task list"),
-      h.Inert(
-        !isWorkspaceSplit(model.layout) &&
-          !!(model.selectedId || viewInputs.scopedSelection),
-      ),
-      h.Tabindex(-1),
-    ],
-    [
+  return h.section
+    .class("workspace-list task-list")
+    .attr("aria-label", embedded ? "Project" : "Task list")
+    .attr(
+      "inert",
+      !isWorkspaceSplit(model.layout) &&
+        !!(model.selectedId || viewInputs.scopedSelection)
+        ? ""
+        : undefined,
+    )
+    .attr("tabindex", String(-1))
+    .children([
       unavailable
         ? projectUnavailable(h)
         : embedded
@@ -271,8 +274,7 @@ const taskList = (
               h,
             )
           : table,
-    ],
-  );
+    ]);
 };
 
 const retryTasksButton = (h: HtmlBuilder<Message>) =>
@@ -299,7 +301,6 @@ const taskDetail = (
 ) => {
   const task = selectedTask(model);
   const busy = !model.index && !model.error;
-  const dependencySlot = `task-dependencies-slot-${model.source?.workspaceId ?? "initial"}-${id}`;
   return itemDetail(
     {
       id,
@@ -308,31 +309,26 @@ const taskDetail = (
       body: task
         ? {
             sections: [
-              h.div(
-                [h.Attribute("hidden", "")],
-                [
-                  h.div(
-                    [
-                      layerContentAttribute(h),
-                      h.Id(dependencySlot),
-                      h.Class("task-dependency-content"),
-                    ],
-                    [viewInputs.dependencies(task.id)],
-                  ),
-                ],
+              detailDocument(
+                model,
+                task,
+                viewInputs,
+                viewInputs.dependencies(task.id),
+                h,
               ),
-              detailDocument(model, task, viewInputs, dependencySlot, h),
             ],
             related: viewInputs.related,
           }
         : {
-            status: h.p(model.error || busy ? [] : [h.Role("status")], [
-              !model.index
-                ? busy
-                  ? "Loading task…"
-                  : "Task details are unavailable."
-                : "Task not found.",
-            ]),
+            status: h.p
+              .attr("role", model.error || busy ? undefined : "status")
+              .children([
+                !model.index
+                  ? busy
+                    ? "Loading task…"
+                    : "Task details are unavailable."
+                  : "Task not found.",
+              ]),
           },
       dialog: deleteTaskDialog(model, h),
     },
@@ -342,25 +338,22 @@ const taskDetail = (
 
 // The native host owns the split/stacked header. Mount the same task editor
 // and controls into its slots, routing their events to the selected workspace.
-export const nativeTaskBody = Submodel.defineView<
-  Model,
-  Message,
-  TaskDocumentInputs & TaskDetailInputs
->((model, inputs, h) =>
-  model.selectedId ? taskDetail(model.selectedId, model, inputs, h) : h.empty,
-);
-export const nativeTaskAction = Submodel.defineView<Model, Message>(
-  (model, h) => taskDeleteAction(model, h),
-);
-export const nativeTaskFeedback = Submodel.defineView<Model, Message>(
-  (model, h) => taskEditStatus(model, h, { showLoadError: true }),
-);
+export const nativeTaskBody = (
+  model: Model,
+  inputs: TaskDocumentInputs & TaskDetailInputs,
+  h: HtmlBuilder<Message>,
+) => (model.selectedId ? taskDetail(model.selectedId, model, inputs, h) : null);
+export const nativeTaskAction = (model: Model, h: HtmlBuilder<Message>) =>
+  taskDeleteAction(model, h);
+export const nativeTaskFeedback = (model: Model, h: HtmlBuilder<Message>) =>
+  taskEditStatus(model, h, { showLoadError: true });
 
-export const detailView = Submodel.defineView<
-  Model,
-  Message,
-  TaskDocumentInputs & TaskDetailInputs & { navigation?: () => readonly Html[] }
->((model, viewInputs, h) =>
+export const detailView = (
+  model: Model,
+  viewInputs: TaskDocumentInputs &
+    TaskDetailInputs & { navigation?: () => readonly Html[] },
+  h: HtmlBuilder<Message>,
+) =>
   model.selectedId
     ? taskDetail(
         model.selectedId,
@@ -382,10 +375,9 @@ export const detailView = Submodel.defineView<
           h,
         ),
       )
-    : h.empty,
-);
+    : null;
 
-export const view = Submodel.defineView(function tasksView(
+export const view = function tasksView(
   model: Model,
   viewInputs: TaskDocumentInputs &
     NativeListInputs &
@@ -429,11 +421,11 @@ export const view = Submodel.defineView(function tasksView(
     ...viewInputs.scopedFeedback(),
   ];
   const workspaceLabel = viewInputs.workspaceLabel
-    ? h.span(
-        [h.Class("detail-workspace-name"), h.Title(viewInputs.workspaceLabel)],
-        [viewInputs.workspaceLabel],
-      )
-    : h.empty;
+    ? h.span
+        .class("detail-workspace-name")
+        .attr("title", viewInputs.workspaceLabel)
+        .children([viewInputs.workspaceLabel])
+    : null;
   const controls =
     listVisible &&
     (model.viewId === null || selectedView(model)) &&
@@ -449,14 +441,13 @@ export const view = Submodel.defineView(function tasksView(
           viewInputs.relationFilter(),
           TaskBrowse.sortControl(model, h, (message) => message),
           viewInputs.privateMembers
-            ? h.empty
+            ? null
             : TaskBrowse.saveViewControl(model, h, (message) => message),
         ]
       : undefined;
-  const projectLabel = h.span(
-    [h.Class("project-label")],
-    [outlineIcon(h, squareChartGanttIconPaths), "Project"],
-  );
+  const projectLabel = h.span
+    .class("project-label")
+    .children([outlineIcon(h, squareChartGanttIconPaths), "Project"]);
   const detail = scopedBody
     ? scopedBody()
     : selectedId
@@ -474,7 +465,7 @@ export const view = Submodel.defineView(function tasksView(
   return workspace(
     {
       className: "tasks-workspace",
-      attributes: [h.Key("tasks-workspace"), h.OnMount(WatchWorkspaceWidth())],
+      attributes: [key("tasks-workspace"), onMount(WatchWorkspaceWidth())],
       layout: split ? "split" : "stacked",
       header: screenHeader(
         {
@@ -500,28 +491,23 @@ export const view = Submodel.defineView(function tasksView(
                   ),
                 ]
               : []),
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: "Task navigation",
-                    attributes: [
-                      h.Id(drawerTriggerId),
-                      h.AriaExpanded(folderSheet.isOpen),
-                    ],
-                    dialogId: folderSheet.id,
-                    onClick: toFolderSheetMessage(
-                      Dialog.Message.RequestedOpen(),
-                    ),
-                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                  },
-                  h,
-                ),
-              ],
-            ),
+            h.div.class("workspace-drawer-trigger").children([
+              button(
+                {
+                  variant: "ghost",
+                  size: "icon-sm",
+                  ariaLabel: "Task navigation",
+                  attributes: [
+                    attribute("id", drawerTriggerId),
+                    attribute("aria-expanded", folderSheet.isOpen),
+                  ],
+                  dialogId: folderSheet.id,
+                  onClick: toFolderSheetMessage(Dialog.Message.RequestedOpen()),
+                  children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                },
+                h,
+              ),
+            ]),
           ],
           viewControls: embedded ? undefined : controls,
           endControls: [
@@ -576,7 +562,7 @@ export const view = Submodel.defineView(function tasksView(
             },
             h,
           )
-        : h.empty,
+        : null,
       sidebar: {
         switcher: screenSwitcher,
         content: TaskBrowse.navigationView(
@@ -606,14 +592,11 @@ export const view = Submodel.defineView(function tasksView(
         },
         h,
       ),
-      dialog: h.div(
-        [],
-        [
-          renameTaskViewDialog(savedViews, h),
-          projectDialog(model.projects, toProjectMessage, h),
-        ],
-      ),
+      dialog: h.div.children([
+        renameTaskViewDialog(savedViews, h),
+        projectDialog(model.projects, toProjectMessage, h),
+      ]),
     },
     h,
   );
-});
+};

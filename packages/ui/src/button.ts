@@ -1,16 +1,22 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  type Attribute,
+  type ChildAttribute,
+  applyAttributes,
+  attribute,
+  listen,
+  booleanAttribute,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import { View } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
 import { Button, type ButtonProps as EffectButtonProps } from "effect/ui/kit";
-import type {
-  Attribute,
-  ChildAttribute,
-  Html,
-  HtmlBuilder,
-} from "foldkit/html";
 import { focusRingStyles } from "./focus-ring.ts";
 import { spinnerIconPath, spinnerRotationClassName } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   base: {
@@ -204,29 +210,27 @@ const buttonContent = <Message>(
 ) => {
   const paths = loading ? [spinnerIconPath] : iconPaths;
   if (!paths?.length) return children;
-  const icon = h.svg(
-    [
-      h.Class(
-        `${buttonIconClassNames.graphic}${loading ? ` ${spinnerRotationClassName}` : ""}`,
-      ),
-      h.AriaHidden(true),
-      h.Width("16"),
-      h.Height("16"),
-      h.ViewBox("0 0 24 24"),
-      h.Fill("none"),
-      h.Stroke("currentColor"),
-      h.StrokeWidth("2"),
-      h.StrokeLinecap("round"),
-      h.StrokeLinejoin("round"),
-    ],
-    paths.map((path) => h.path([h.D(path)], [])),
-  );
+  const icon = h.svg
+    .class(
+      `${buttonIconClassNames.graphic}${loading ? ` ${spinnerRotationClassName}` : ""}`,
+    )
+    .attr("aria-hidden", `${true}`)
+    .attr("width", "16")
+    .attr("height", "16")
+    .attr("viewBox", "0 0 24 24")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .children(paths.map((path) => h.path.attr("d", path).children([])));
   if (!children.length) return [icon];
   return [
-    h.span(
-      [h.Class(buttonIconClassNames.content)],
-      iconPosition === "end" ? [...children, icon] : [icon, ...children],
-    ),
+    h.span
+      .class(buttonIconClassNames.content)
+      .children(
+        iconPosition === "end" ? [...children, icon] : [icon, ...children],
+      ),
   ];
 };
 
@@ -245,8 +249,6 @@ export const button = <Message>(
   h: HtmlBuilder<Message>,
 ): Html => {
   const { onClick, loading = false } = props;
-  // Effect UI supplies the button behavior. FoldKit still renders the native
-  // element and its children with the caller's attributes and message routing.
   const control = View.build(
     Button(native, {
       props: {
@@ -260,27 +262,27 @@ export const button = <Message>(
   );
   const { type, disabled, ...attributes } = control.attrs;
   const cancelsClick = control.eventOptions.click?.preventDefault === "always";
-  return h.button(
-    [
-      h.Type(type ?? "button"),
-      ...Object.entries(attributes).map(([name, value]) =>
-        h.Attribute(name, value),
-      ),
-      ...(onClick !== undefined && control.handlers.click === true
-        ? [h.OnClick(onClick)]
-        : []),
-      ...(props.attributes ?? []),
-      // A focusable busy button must have no native submit action, including before hydration.
-      ...(cancelsClick ? [h.Type("button")] : []),
-      h.Disabled(disabled !== undefined),
-      h.DataAttribute("slot", "button"),
-      ...(loading ? [h.AriaBusy(true)] : []),
-      ...(props.ariaLabel ? [h.AriaLabel(props.ariaLabel)] : []),
-      ...(props.dialogId
-        ? [h.AriaHasPopup("dialog"), h.AriaControls(props.dialogId)]
-        : []),
-      h.Class(buttonClassName(props)),
-    ],
-    buttonContent(h, props),
-  );
+  return applyAttributes(h.button, [
+    attribute("type", type ?? "button"),
+    ...Object.entries(attributes).map(([name, value]) =>
+      attribute(name, value),
+    ),
+    ...(onClick !== undefined && control.handlers.click === true
+      ? [listen("click", onClick)]
+      : []),
+    ...(props.attributes ?? []),
+    // A focusable busy button must have no native submit action, including before hydration.
+    ...(cancelsClick ? [attribute("type", "button")] : []),
+    booleanAttribute("disabled", disabled !== undefined),
+    attribute("data-slot", "button"),
+    ...(loading ? [attribute("aria-busy", true)] : []),
+    ...(props.ariaLabel ? [attribute("aria-label", props.ariaLabel)] : []),
+    ...(props.dialogId
+      ? [
+          attribute("aria-haspopup", "dialog"),
+          attribute("aria-controls", props.dialogId),
+        ]
+      : []),
+    attribute("class", buttonClassName(props)),
+  ]).children(buttonContent(h, props));
 };

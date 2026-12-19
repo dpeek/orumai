@@ -1,8 +1,16 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  applyAttributes,
+  key as elementKey,
+  attribute,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   group: { display: "inline-flex", alignItems: "center" },
@@ -49,53 +57,48 @@ export const avatarGroup = <Message>(
     limit ?? (interactive ? avatars.length : visibleLimit),
   );
   const hidden = avatars.slice(visible.length);
-  return h.div(
-    [
-      h.DataAttribute("slot", "avatar-group"),
-      h.Role(interactive ? "group" : "img"),
-      h.AriaLabel(
-        interactiveLabel ?? avatars.map(({ label }) => label).join(", "),
-      ),
-      h.Class(
-        stylex.props(styles.group, interactive && styles.interactiveGroup)
-          .className ?? "",
-      ),
-    ],
-    [
+  return h.div
+    .attr("data-slot", "avatar-group")
+    .attr("role", interactive ? "group" : "img")
+    .attr(
+      "aria-label",
+      interactiveLabel ?? avatars.map(({ label }) => label).join(", "),
+    )
+    .class(
+      stylex.props(styles.group, interactive && styles.interactiveGroup)
+        .className ?? "",
+    )
+    .children([
       ...visible.map(({ key, label, picture }, index) =>
-        h.span(
-          [
-            h.Key(key),
-            ...(interactive ? [] : [h.Title(label), h.AriaHidden(true)]),
-            h.Class(
-              stylex.props(
-                styles.member,
-                (interactive || index > 0) && styles.overlap,
-                interactive && styles.interactiveMember,
-              ).className ?? "",
-            ),
-          ],
-          [picture],
-        ),
+        applyAttributes(h.span, [
+          elementKey(key),
+          ...(interactive
+            ? []
+            : [attribute("title", label), attribute("aria-hidden", true)]),
+          attribute(
+            "class",
+            stylex.props(
+              styles.member,
+              (interactive || index > 0) && styles.overlap,
+              interactive && styles.interactiveMember,
+            ).className ?? "",
+          ),
+        ]).children([picture]),
       ),
       ...(hidden.length
         ? [
-            h.span(
-              [
-                h.DataAttribute("slot", "avatar-group-overflow"),
-                h.Title(hidden.map(({ label }) => label).join("\n")),
-                h.AriaHidden(true),
-                h.Class(
-                  stylex.props(styles.member, styles.overlap, styles.overflow)
-                    .className ?? "",
-                ),
-              ],
-              [`+${hidden.length}`],
-            ),
+            h.span
+              .attr("data-slot", "avatar-group-overflow")
+              .attr("title", hidden.map(({ label }) => label).join("\n"))
+              .attr("aria-hidden", `${true}`)
+              .class(
+                stylex.props(styles.member, styles.overlap, styles.overflow)
+                  .className ?? "",
+              )
+              .children([`+${hidden.length}`]),
           ]
         : []),
-    ],
-  );
+    ]);
 };
 
 export const effectAvatarGroup = <Message>(

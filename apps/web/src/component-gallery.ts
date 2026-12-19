@@ -749,7 +749,6 @@ const popoverPreview = (model: Model, h: GalleryHtml) =>
           key: id,
           props: {
             panelId,
-            contentId: "",
             anchorId,
             label: "Calendar display",
             labelledBy: "",
@@ -956,7 +955,6 @@ const commandMenuPreview = ({ openCommandMenu }: Model, h: GalleryHtml) =>
             padded: false,
             open,
             pending: false,
-            contentInSlots: true,
           },
         },
         slots: {
@@ -1056,7 +1054,6 @@ const dialogPreview = ({ dialog }: Model, h: GalleryHtml) =>
             open,
             pending,
             title: "Edit document name",
-            contentInSlots: true,
           },
         },
         slots: {
@@ -1147,7 +1144,6 @@ const drawerPreview = (model: Model, h: GalleryHtml) =>
             open,
             title: "Calendar display",
             hasHeaderActions: false,
-            contentInSlots: true,
           },
         },
         slots: { content: calendarOptions(h, model, id) },

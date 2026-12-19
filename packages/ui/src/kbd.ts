@@ -1,6 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   group: { display: "inline-flex", alignItems: "center", gap: "0.1875rem" },
@@ -43,4 +47,4 @@ export const tooltipKbdClassName = (key: string) =>
   ).className ?? "";
 
 export const kbd = <Message>(key: string, h: HtmlBuilder<Message>): Html =>
-  h.kbd([h.DataAttribute("slot", "kbd"), h.Class(kbdClassName)], [key]);
+  h.kbd.attr("data-slot", "kbd").class(kbdClassName).children([key]);

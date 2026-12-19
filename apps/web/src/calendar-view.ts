@@ -1,3 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  onRemove,
+  attribute,
+  onMount,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
 import { Temporal } from "@js-temporal/polyfill";
 import {
   Dialog,
@@ -25,12 +32,10 @@ import {
   PopoverPanel,
   textareaClassName,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Component, Mount, UiSchema, View } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { mapMessage } from "foldkit/mount";
+import { Html } from "effect/ui/html";
+import { map as mapMount } from "effect/ui/Mount";
 import {
   CalendarFrequency,
   CalendarImportReport,
@@ -56,6 +61,8 @@ import {
   workspace,
   type ScreenSwitcherInputs,
 } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const { Message } = Calendar;
 const model = Calendar.Model.fields;
@@ -140,11 +147,6 @@ const interact = (message: typeof Calendar.Message.Type) =>
 type H = Html.H<typeof Event.Type>;
 type Schedule = typeof Screen.cases.Schedule.Type;
 type Navigation = typeof Navigation.Type;
-const element = CustomElement.define({
-  tag: "orumai-calendar-view",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { interacted: Event.cases.Interacted },
-});
 
 const plain = (day: string, options: Intl.DateTimeFormatOptions) =>
   calendarDate(day).toLocaleString(undefined, options);
@@ -436,7 +438,6 @@ const drawerView = (navigation: Navigation, h: H) =>
         triggerId: Calendar.calendarDrawerId,
         open: navigation.drawer.isOpen,
         hasHeaderActions: !navigation.readOnly,
-        contentInSlots: true,
       },
     },
     slots: {
@@ -509,7 +510,6 @@ const detailsView = (
   return PopoverPanel(h, {
     props: {
       panelId: eventDetailsId,
-      contentId: "",
       anchorId,
       label: "",
       labelledBy: eventDetailsTitleId,
@@ -1429,7 +1429,7 @@ const managementView = (
 
 const CalendarView = Html.component({
   name: "CalendarView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -1488,26 +1488,22 @@ const CalendarView = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, CalendarView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const hosted = <Parent>(
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: typeof Message.Type) => NoInfer<Parent>,
   unmount?: NoInfer<Parent>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(screen._tag),
-    host.Screen(screen),
-    host.OnInteracted(({ message }) => emit(message)),
-    ...(unmount ? [h.OnUnmount(unmount)] : []),
-  ]);
+  return applyAttributes(h.div, [
+    ...(unmount ? [onRemove(h, unmount)] : []),
+    attribute("class", "calendar-view"),
+  ]).children(
+    CalendarView(h, {
+      key: screen._tag,
+      props: { screen: screen },
+      onEmit: { Interacted: ({ message }) => emit(message) },
+    }),
+  );
 };
 
 export const eventEditor = <Parent>(
@@ -1530,7 +1526,7 @@ export const eventEditor = <Parent>(
         h,
         emit,
       )
-    : h.empty;
+    : null;
 
 export const view = <Parent>(
   model: Calendar.Model,
@@ -1603,11 +1599,11 @@ export const view = <Parent>(
           screenSwitcher,
           title: "Calendar",
           attributes: [
-            h.DataAttribute(
-              "calendar-toolbar",
+            attribute(
+              "data-calendar-toolbar",
               model.stackedToolbar ? "stacked" : "inline",
             ),
-            h.OnMount(mapMessage(Calendar.WatchCalendar(), emit)),
+            onMount(mapMount(Calendar.WatchCalendar(), emit)),
           ],
           navigation: [
             render(

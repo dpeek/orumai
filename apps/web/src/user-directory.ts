@@ -1,3 +1,5 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { type Attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import {
   alert,
   avatar,
@@ -10,16 +12,16 @@ import {
   ModalDialog,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { Attribute, HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { PlatformUsers } from "./account-invitation-contract.ts";
 import { instanceOwnerId } from "./auth-contract.ts";
 import { contactImage } from "./contact-image.ts";
 import { profileInitials } from "./people.ts";
 import { userSettingsPath } from "./settings-route.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const listId = "platform-users";
 export const rowLinkId = (id: string) =>
@@ -53,15 +55,6 @@ const Events = UiSchema.TaggedEnum({
   Dismissed: {},
 });
 type Event = typeof Events.Type;
-const element = CustomElement.define({
-  tag: "orumai-user-directory",
-  properties: { directory: Schema.NullOr(Directory) },
-  events: {
-    retried: Events.cases.Retried,
-    submitted: Events.cases.Submitted,
-    dismissed: Events.cases.Dismissed,
-  },
-});
 
 const directoryFeedback = (
   h: Html.H<Event>,
@@ -105,7 +98,6 @@ const createUserDialog = (
         open: createOpen,
         title: "Create user",
         pending: createPending,
-        contentInSlots: true,
         showCloseButton: false,
       },
     },
@@ -185,7 +177,7 @@ const createUserDialog = (
 
 const UserDirectory = Html.component({
   name: "UserDirectory",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ directory: Schema.NullOr(Directory) }),
   model: Schema.Void,
   message: Events,
   events: Events,
@@ -251,13 +243,6 @@ const UserDirectory = Html.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, UserDirectory, {
-    props: { directory: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const view = <Parent>(
   directory: typeof Directory.Type,
   h: HtmlBuilder<Parent>,
@@ -268,12 +253,14 @@ export const view = <Parent>(
   },
   attributes: readonly Attribute<Parent>[],
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    ...attributes,
-    host.Directory(directory),
-    host.OnRetried(() => callbacks.retry()),
-    host.OnSubmitted(() => callbacks.submit()),
-    host.OnDismissed(() => callbacks.dismiss()),
-  ]);
+  return applyAttributes(h.div, [...attributes]).children(
+    UserDirectory(h, {
+      props: { directory: directory },
+      onEmit: {
+        Retried: () => callbacks.retry(),
+        Submitted: () => callbacks.submit(),
+        Dismissed: () => callbacks.dismiss(),
+      },
+    }),
+  );
 };

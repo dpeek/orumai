@@ -1,10 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema, Stream, Struct } from "effect";
+import { Effect, Schema, Stream, Struct } from "effect";
 import { Component, Mount, UiSchema, View } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Menu as EffectMenu, MenuProps } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { SmallAvatar, smallAvatar } from "./avatar.ts";
 import { badgeClassName } from "./badge.ts";
 import {
@@ -23,6 +22,9 @@ import {
   popupSurfaceClassName,
 } from "./popup-surface.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export { Model, Message, init, buttonId } from "./dropdown-menu-state.ts";
 
@@ -275,28 +277,17 @@ const ActionEvents = UiSchema.TaggedEnum({
   Closed: { focusLeft: Schema.Boolean },
 });
 
-const actionElement = CustomElement.define({
-  tag: "orumai-action-menu",
-  properties: {
-    menuId: Schema.String,
-    label: Schema.String,
-    content: MenuContent,
-    triggers: Schema.Array(ButtonTrigger),
-    contextLabel: Schema.NullOr(Schema.String),
-    rowLinkId: Schema.NullOr(Schema.String),
-    hideRowTrigger: Schema.Boolean,
-    open: Schema.NullOr(Schema.Boolean),
-    triggerSize: Schema.Literals(["icon", "icon-sm", "icon-xs"]),
-  },
-  events: {
-    picked: ActionEvents.cases.Picked,
-    opened: ActionEvents.cases.Opened,
-    submenu: ActionEvents.cases.Submenu,
-    closed: ActionEvents.cases.Closed,
-  },
+const ActionProps = Schema.Struct({
+  menuId: Schema.String,
+  label: Schema.String,
+  content: MenuContent,
+  triggers: Schema.Array(ButtonTrigger),
+  contextLabel: Schema.NullOr(Schema.String),
+  rowLinkId: Schema.NullOr(Schema.String),
+  hideRowTrigger: Schema.Boolean,
+  open: Schema.NullOr(Schema.Boolean),
+  triggerSize: Schema.Literals(["icon", "icon-sm", "icon-xs"]),
 });
-
-const ActionProps = Schema.Struct(actionElement.properties);
 const ActionMessage = UiSchema.TaggedEnum({
   Opened: {
     id: Schema.String,
@@ -981,23 +972,6 @@ export const ActionMenu = EffectHtml.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(actionElement.tag)) return;
-  BrowserHost.defineElement(actionElement.tag, ActionMenu, {
-    props: {
-      menuId: "",
-      label: "",
-      content: { items: [] },
-      triggers: [],
-      contextLabel: null,
-      rowLinkId: null,
-      hideRowTrigger: false,
-      open: null,
-      triggerSize: "icon-sm",
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const actionMenu = <Message>(
   props: MenuContent & {
     id: string;
@@ -1021,46 +995,48 @@ export const actionMenu = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html => {
-  const element = actionElement.withMessage(h);
   const onPick = props.onPick;
   const onOpenChange = props.onOpenChange;
   const onSubmenuOpen = props.onSubmenuOpen;
-  return element([
-    element.MenuId(props.id),
-    element.Label(props.label),
-    element.Content({
-      items: props.items,
-      ...(props.header && { header: props.header }),
-      ...(props.groups && { groups: props.groups }),
-      ...(props.searchLabel && { searchLabel: props.searchLabel }),
-      ...(props.emptyMessage && { emptyMessage: props.emptyMessage }),
-      options: {
-        align: props.align ?? "start",
-        disabled: props.disabled,
-        ...props.options,
+  return ActionMenu(h, {
+    key: props.id,
+    props: {
+      menuId: props.id,
+      label: props.label,
+      content: {
+        items: props.items,
+        ...(props.header && { header: props.header }),
+        ...(props.groups && { groups: props.groups }),
+        ...(props.searchLabel && { searchLabel: props.searchLabel }),
+        ...(props.emptyMessage && { emptyMessage: props.emptyMessage }),
+        options: {
+          align: props.align ?? "start",
+          disabled: props.disabled,
+          ...props.options,
+        },
       },
-    }),
-    element.Triggers(
-      props.triggers ??
+      triggers:
+        props.triggers ??
         (props.iconPaths
           ? [{ label: props.label, iconPaths: props.iconPaths }]
           : []),
-    ),
-    element.ContextLabel(props.contextLabel ?? null),
-    element.RowLinkId(props.rowLinkId ?? null),
-    element.HideRowTrigger(props.hideRowTrigger ?? false),
-    element.Open(props.open ?? null),
-    element.TriggerSize(props.triggerSize ?? "icon-sm"),
-    ...(onOpenChange
-      ? [element.OnOpened(onOpenChange), element.OnClosed(onOpenChange)]
-      : []),
-    ...(onPick
-      ? [element.OnPicked(({ action, checked }) => onPick(action, checked))]
-      : []),
-    ...(onSubmenuOpen
-      ? [element.OnSubmenu(({ action }) => onSubmenuOpen(action))]
-      : []),
-  ]);
+      contextLabel: props.contextLabel ?? null,
+      rowLinkId: props.rowLinkId ?? null,
+      hideRowTrigger: props.hideRowTrigger ?? false,
+      open: props.open ?? null,
+      triggerSize: props.triggerSize ?? "icon-sm",
+    },
+    onEmit: {
+      Opened: onOpenChange ? onOpenChange : () => undefined,
+      Closed: onOpenChange ? onOpenChange : () => undefined,
+      Picked: onPick
+        ? ({ action, checked }) => onPick(action, checked)
+        : () => undefined,
+      Submenu: onSubmenuOpen
+        ? ({ action }) => onSubmenuOpen(action)
+        : () => undefined,
+    },
+  });
 };
 
 type TriggerContent = Pick<

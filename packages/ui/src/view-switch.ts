@@ -1,6 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import type { HtmlBuilder } from "foldkit/html";
 import { button } from "./button.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   group: {
@@ -28,23 +31,24 @@ export const viewToggleGroup = <Value extends string, Message>(
   },
   h: HtmlBuilder<Message>,
 ) =>
-  h.div(
-    [
-      h.Role("group"),
-      h.AriaLabel(props.label),
-      h.DataAttribute("slot", "toggle-group"),
-      h.Class(viewSwitchGroupClassName),
-    ],
-    props.items.map((item) =>
-      button(
-        {
-          ...viewSwitchButton,
-          disabled: props.disabled,
-          attributes: [h.AriaPressed(String(item.value === props.value))],
-          onClick: props.onToggle(item.value),
-          children: [item.label],
-        },
-        h,
+  h.div
+    .attr("role", "group")
+    .attr("aria-label", props.label)
+    .attr("data-slot", "toggle-group")
+    .class(viewSwitchGroupClassName)
+    .children(
+      props.items.map((item) =>
+        button(
+          {
+            ...viewSwitchButton,
+            disabled: props.disabled,
+            attributes: [
+              attribute("aria-pressed", String(item.value === props.value)),
+            ],
+            onClick: props.onToggle(item.value),
+            children: [item.label],
+          },
+          h,
+        ),
       ),
-    ),
-  );
+    );

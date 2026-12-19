@@ -100,96 +100,99 @@ export const RenderTaskDescription = Mount.makeStream(
     if (!confirmed || !element.querySelector("img[data-task-image]"))
       return Stream.empty;
     const { accountId, version, source } = confirmed;
-    return Stream.callback<typeof Message.ImageAccessDenied.Type>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const session = readSessionChange();
-          const scope = source && replicaScope(accountId, source);
-          const lifetime = new AbortController();
-          const urls = new Map<HTMLImageElement, string>();
-          const stop = () => {
-            lifetime.abort();
-            observer.disconnect();
-            for (const [image, url] of urls) {
-              image.removeAttribute("src");
-              URL.revokeObjectURL(url);
-            }
-            urls.clear();
-          };
-          const onSessionChange = (event: StorageEvent) => {
-            if (event.key === sessionChangeKey) stop();
-          };
-          const load = async (image: HTMLImageElement, imageId: string) => {
-            const isCurrent = () =>
-              !lifetime.signal.aborted &&
-              image.isConnected &&
-              readSessionChange() === session &&
-              (!scope || !scopeRevoked(scope));
-            if (!isCurrent()) return;
-            const target = {
-              accountId,
-              taskId,
-              version,
-              imageId,
-              ...(scope ? { scope } : {}),
-            };
-            const lease = await beginTaskImageRead(target, isCurrent).catch(
-              () => undefined,
-            );
-            if (lease === null || !isCurrent()) return;
-            const response = await requestImage(
-              target,
-              lifetime.signal,
-              source,
-            );
-            if (!isCurrent()) return;
-            if (response.kind === "denied") {
-              stop();
-              Queue.offerUnsafe(
-                queue,
-                Message.ImageAccessDenied({ accountId }),
-              );
-              return;
-            }
-            const online = response.kind === "loaded" ? response.body : null;
-            const body =
-              lease === undefined
-                ? online
-                : await resolveTaskImage(
-                    target,
-                    lease,
-                    response,
-                    isCurrent,
-                  ).catch(() => online);
-            if (!body || !isCurrent()) return;
-            const url = URL.createObjectURL(body);
-            urls.set(image, url);
-            image.src = url;
-          };
-          const observer = new IntersectionObserver(
-            (entries) => {
-              for (const { target, isIntersecting } of entries) {
-                if (!isIntersecting || !(target instanceof HTMLImageElement))
-                  continue;
-                observer.unobserve(target);
-                const imageId = target.dataset.taskImage;
-                if (imageId) void load(target, imageId).catch(() => {});
+    return Stream.callback<typeof Message.cases.ImageAccessDenied.Type>(
+      (queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const session = readSessionChange();
+            const scope = source && replicaScope(accountId, source);
+            const lifetime = new AbortController();
+            const urls = new Map<HTMLImageElement, string>();
+            const stop = () => {
+              lifetime.abort();
+              observer.disconnect();
+              for (const [image, url] of urls) {
+                image.removeAttribute("src");
+                URL.revokeObjectURL(url);
               }
-            },
-            { rootMargin: "400px" },
-          );
-          for (const image of element.querySelectorAll("img[data-task-image]"))
-            observer.observe(image);
-          window.addEventListener("storage", onSessionChange);
-          const unwatch = scope ? onScopeRevoked(scope, stop) : () => {};
-          return () => {
-            unwatch();
-            window.removeEventListener("storage", onSessionChange);
-            stop();
-          };
-        }),
-        (dispose) => Effect.sync(dispose),
-      ).pipe(Effect.andThen(Effect.never)),
+              urls.clear();
+            };
+            const onSessionChange = (event: StorageEvent) => {
+              if (event.key === sessionChangeKey) stop();
+            };
+            const load = async (image: HTMLImageElement, imageId: string) => {
+              const isCurrent = () =>
+                !lifetime.signal.aborted &&
+                image.isConnected &&
+                readSessionChange() === session &&
+                (!scope || !scopeRevoked(scope));
+              if (!isCurrent()) return;
+              const target = {
+                accountId,
+                taskId,
+                version,
+                imageId,
+                ...(scope ? { scope } : {}),
+              };
+              const lease = await beginTaskImageRead(target, isCurrent).catch(
+                () => undefined,
+              );
+              if (lease === null || !isCurrent()) return;
+              const response = await requestImage(
+                target,
+                lifetime.signal,
+                source,
+              );
+              if (!isCurrent()) return;
+              if (response.kind === "denied") {
+                stop();
+                Queue.offerUnsafe(
+                  queue,
+                  Message.ImageAccessDenied({ accountId }),
+                );
+                return;
+              }
+              const online = response.kind === "loaded" ? response.body : null;
+              const body =
+                lease === undefined
+                  ? online
+                  : await resolveTaskImage(
+                      target,
+                      lease,
+                      response,
+                      isCurrent,
+                    ).catch(() => online);
+              if (!body || !isCurrent()) return;
+              const url = URL.createObjectURL(body);
+              urls.set(image, url);
+              image.src = url;
+            };
+            const observer = new IntersectionObserver(
+              (entries) => {
+                for (const { target, isIntersecting } of entries) {
+                  if (!isIntersecting || !(target instanceof HTMLImageElement))
+                    continue;
+                  observer.unobserve(target);
+                  const imageId = target.dataset.taskImage;
+                  if (imageId) void load(target, imageId).catch(() => {});
+                }
+              },
+              { rootMargin: "400px" },
+            );
+            for (const image of element.querySelectorAll(
+              "img[data-task-image]",
+            ))
+              observer.observe(image);
+            window.addEventListener("storage", onSessionChange);
+            const unwatch = scope ? onScopeRevoked(scope, stop) : () => {};
+            return () => {
+              unwatch();
+              window.removeEventListener("storage", onSessionChange);
+              stop();
+            };
+          }),
+          (dispose) => Effect.sync(dispose),
+        ).pipe(Effect.andThen(Effect.never)),
     );
   },
 );

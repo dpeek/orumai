@@ -10,13 +10,14 @@
     "./effect": "./src/effect.ts",
     "./field": "./src/field.ts",
     "./theme.css": "./src/theme.css",
-    "./toast-entry": "./src/toast-entry.ts"
+    "./toast-entry": "./src/toast-entry.ts",
+    "./update-result": "./src/update-result.ts",
+    "./view-attributes": "./src/view-attributes.ts",
+    "./match-message": "./src/match-message.ts"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.2.1",
     "@orumai/core": "workspace:*",
     "@stylexjs/stylex": "0.19.2",
-    "effect": "4.2.1",
-    "foldkit": "0.170.0"
+    "effect": "4.2.1"
   }
 }

@@ -424,7 +424,6 @@ const dialogs = (h: Html.H<Message>, model: Model) => {
         title: "Rename tag",
         triggerId,
         pending,
-        contentInSlots: true,
       },
     },
     onEmit: {

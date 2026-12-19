@@ -1,7 +1,9 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Effect, Option, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { includesWorkspace } from "./active-workspaces.ts";
 import * as Soup from "./soup.ts";
 import {
@@ -49,8 +51,6 @@ import {
   SearchFilterType,
   SearchRequest,
   searchLimit,
-  searchResultKey,
-  searchResultWorkspace,
   SearchResponse,
   SearchType,
   SearchWorkspace,
@@ -285,7 +285,7 @@ export const mailReturn = (model: Model): typeof MailReturn.Type | undefined =>
       }
     : undefined;
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ...workspaceLayoutMessages,
   ToggledSplitView: {},
   Opened: {},
@@ -1311,7 +1311,7 @@ export const update = (
   model: Context,
   message: Message,
 ): Update.Return<Context, Message> =>
-  Message.match<Update.Return<Context, Message>>(message, {
+  matchMessage<Update.Return<Context, Message>>()(message, {
     Opened: () =>
       Update.combine<Context, Message>(model, [
         (next) => (next.offset ? requestResults(next) : runSearch(next)),

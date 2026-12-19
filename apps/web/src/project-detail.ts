@@ -1,3 +1,7 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { applyAttributes } from "@orumai/ui/view-attributes";
 import { chatIconPaths, Dialog, editIconPaths } from "@orumai/ui";
 import {
   alert,
@@ -15,11 +19,9 @@ import {
   textareaClassName,
   timestamp,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { Html as FoldkitHtml, HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { itemDetail, type ItemDetailInputs } from "./item-detail.ts";
 import { runActivity } from "./task-run-view.ts";
 import { TaskRun } from "./task-run-contract.ts";
@@ -37,6 +39,9 @@ import {
   recentProjectRuns,
   toProjectMessage,
 } from "./tasks.ts";
+
+type RouteContent = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Screen = UiSchema.TaggedEnum({
   Detail: {
@@ -239,14 +244,9 @@ const recentRuns = (
     h,
   );
 
-const element = CustomElement.define({
-  tag: "orumai-project-detail",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { project: Event.cases.Project },
-});
 export const ProjectDetail = Html.component({
   name: "ProjectDetail",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -263,25 +263,21 @@ export const ProjectDetail = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, ProjectDetail, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const hosted = <Parent>(
   key: string,
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: Projects.Message) => Parent,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(key),
-    host.Screen(screen),
-    host.OnProject(({ message }) => emit(message)),
-  ]);
+  return applyAttributes(h.div, [
+    attribute("class", "project-detail"),
+  ]).children(
+    ProjectDetail(h, {
+      key: key,
+      props: { screen: screen },
+      onEmit: { Project: ({ message }) => emit(message) },
+    }),
+  );
 };
 
 export const projectFormScreen = (
@@ -303,7 +299,7 @@ export const projectForm = <Parent>(
   emit: (message: Projects.Message) => Parent,
 ) => {
   const screen = projectFormScreen(model, configureRepository);
-  return screen ? hosted(screen.form.id, screen, h, emit) : h.empty;
+  return screen ? hosted(screen.form.id, screen, h, emit) : null;
 };
 
 export const projectScreen = (model: Model, project: Project) => {
@@ -347,9 +343,9 @@ export const projectDetail = (
     href,
     pane,
   }: ItemDetailInputs & {
-    tasks?: FoldkitHtml;
+    tasks?: RouteContent;
     href?: (id: string) => string;
-    pane?: { header: FoldkitHtml; dialog: FoldkitHtml };
+    pane?: { header: RouteContent; dialog: RouteContent };
   },
   h: HtmlBuilder<Message>,
 ) => {
@@ -374,18 +370,15 @@ export const projectDetail = (
   );
   return pane
     ? detail
-    : h.div(
-        [
-          h.Key(id),
-          h.Class(
-            tasks
-              ? "project-scroll workspace-results"
-              : "project-scroll project-pane",
-          ),
-          h.Role("group"),
-          h.AriaLabel("Scrollable project details"),
-          h.Tabindex(0),
-        ],
-        [detail],
-      );
+    : h.div
+        .key(id)
+        .class(
+          tasks
+            ? "project-scroll workspace-results"
+            : "project-scroll project-pane",
+        )
+        .attr("role", "group")
+        .attr("aria-label", "Scrollable project details")
+        .attr("tabindex", String(0))
+        .children([detail]);
 };

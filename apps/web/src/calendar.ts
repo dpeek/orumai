@@ -1,3 +1,4 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { Temporal } from "@js-temporal/polyfill";
 import {
   calendarPickerView,
@@ -6,9 +7,11 @@ import {
   DropdownMenu,
 } from "@orumai/ui";
 import { Clock, Effect, Option, Schema, Stream } from "effect";
-import { Command, Mount, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { Mount as ElementMount } from "effect/ui";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { CalendarCoverage, readCalendarWeek } from "./calendar-cache.ts";
 import {
   calendarApi,
@@ -220,7 +223,7 @@ export const initial = (accountId: string | null = null): Model => {
   };
 };
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Opened: {
     eventId: Schema.optionalKey(CalendarEventId),
     occurrence: Schema.optionalKey(CalendarOccurrenceKey),
@@ -299,7 +302,7 @@ export const Message = defineMessageUnion({
   Focused: {},
 });
 type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Notify: { notification: Notification },
   SessionExpired: {},
   OfflineAccessExpired: {},
@@ -593,9 +596,10 @@ const nextCalendarMinute = Effect.gen(function* () {
   return yield* Clock.currentTimeMillis;
 });
 
-export const WatchCalendar = Mount.defineStream("WatchCalendar", {
-  messages: [Message.UpdatedCurrentTime, Message.ChangedToolbarLayout],
-  execute: () => {
+export const WatchCalendar = ElementMount.makeStream(
+  "WatchCalendar",
+  {},
+  () => {
     const clock = Stream.fromEffect(Clock.currentTimeMillis).pipe(
       Stream.concat(Stream.fromEffectRepeat(nextCalendarMinute)),
       Stream.map((now) => Message.UpdatedCurrentTime({ now })),
@@ -611,7 +615,7 @@ export const WatchCalendar = Mount.defineStream("WatchCalendar", {
     );
     return Stream.merge(clock, layout);
   },
-});
+);
 
 const FocusEvent = Command.define("FocusCalendarEvent", {
   args: { anchorId: Schema.String },
@@ -974,7 +978,7 @@ export const update = (
   model: Model,
   message: Message,
 ): Update.ReturnWithOutMessage<Model, Message, OutMessage> =>
-  Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
+  matchMessage<Update.ReturnWithOutMessage<Model, Message, OutMessage>>()(
     message,
     {
       Opened: ({ eventId, occurrence, refresh }) => {

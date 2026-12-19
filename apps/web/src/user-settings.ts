@@ -1,3 +1,10 @@
+import type { Html as RouteHtml } from "effect/ui/html";
+import { matchMessage } from "@orumai/ui/match-message";
+import {
+  attribute,
+  booleanAttribute,
+  onMount,
+} from "@orumai/ui/view-attributes";
 import {
   alert,
   AlertDialog,
@@ -6,13 +13,15 @@ import {
   nativeSelect,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import * as UI from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { Command, CustomElement, Render, Submodel, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
-import * as Mount from "foldkit/mount";
+import { Html } from "effect/ui/html";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
+import { Mount as ElementMount } from "effect/ui";
 import {
   deleteAccountPath,
   disablePilotPath,
@@ -37,6 +46,8 @@ import {
   WorkspaceLayout,
   workspaceLayoutMessages,
 } from "./workspace.ts";
+
+type HtmlBuilder<Message> = RouteHtml.H<Message>;
 
 const splitViewKey = "orumai-users-split-view";
 
@@ -114,7 +125,7 @@ const detailMessages = {
   ClosedAction: {},
 };
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ...detailMessages,
   Opened: { id: Schema.NullOr(Schema.String) },
   Left: {},
@@ -387,7 +398,7 @@ export const update = (
     message.assignmentRequest !== model.assignmentRequest
   )
     return { model };
-  return Message.match<Update.Return<Model, Message>>(message, {
+  return matchMessage<Update.Return<Model, Message>>()(message, {
     Opened: ({ id }) =>
       Update.combine<Model, Message>(model, [
         (current) => {
@@ -622,17 +633,18 @@ export const update = (
   });
 };
 
-const FocusOpenedDetail = Mount.define("FocusOpenedUserDetail", {
-  messages: [Message.Mounted],
-  execute: ({ element }) =>
+const FocusOpenedDetail = ElementMount.make(
+  "FocusOpenedUserDetail",
+  {},
+  (element: Element) =>
     Effect.sync(() => {
       if (element instanceof HTMLElement)
         element.focus({ preventScroll: true });
       return Message.Mounted();
     }),
-});
+);
 
-export const listView = Submodel.defineView<Model, Message>((model, h) =>
+export const listView = (model: Model, h: HtmlBuilder<Message>) =>
   UserDirectory.view(
     {
       users: model.users,
@@ -651,16 +663,15 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
       dismiss: Message.DismissedCreate,
     },
     [
-      h.Id(UserDirectory.listId),
-      h.Class("workspace-list settings-users-list"),
-      h.AriaLabel("Users"),
-      h.Role("region"),
-      h.Tabindex(-1),
-      h.Inert(!isListVisible(model)),
-      h.OnMount(WatchWorkspaceWidth()),
+      attribute("id", UserDirectory.listId),
+      attribute("class", "workspace-list settings-users-list"),
+      attribute("aria-label", "Users"),
+      attribute("role", "region"),
+      attribute("tabindex", -1),
+      booleanAttribute("inert", !isListVisible(model)),
+      onMount(WatchWorkspaceWidth()),
     ],
-  ),
-);
+  );
 
 const Detail = Schema.Struct({
   user: Schema.NullOr(PlatformUsers.value),
@@ -691,12 +702,6 @@ const DetailMessage = UI.UiSchema.TaggedEnum({
 type DetailMessage = typeof DetailMessage.Type;
 const interact = (interaction: typeof Interaction.Type) =>
   DetailMessage.Interacted({ interaction });
-
-const detailElement = CustomElement.define({
-  tag: "orumai-user-detail",
-  properties: { detail: Schema.NullOr(Detail) },
-  events: { interacted: Events.cases.Interacted },
-});
 
 const actionDialogId = "manage-platform-account";
 const actionTriggerId = (kind: typeof AccountAction.Type) =>
@@ -981,10 +986,7 @@ const assignmentsView = (
 const usersStatusView = (h: Html.H<DetailMessage>, error: string | null) =>
   error
     ? h.div.class("settings-section").children(
-        alert(
-          { message: error, severity: "error", announcement: "alert" },
-          h,
-        ),
+        alert({ message: error, severity: "error", announcement: "alert" }, h),
         h.div.children(
           button(h, {
             variant: "outline",
@@ -996,7 +998,7 @@ const usersStatusView = (h: Html.H<DetailMessage>, error: string | null) =>
 
 const UserDetail = Html.component({
   name: "UserDetail",
-  props: Schema.Struct(detailElement.properties),
+  props: Schema.Struct({ detail: Schema.NullOr(Detail) }),
   model: Schema.Void,
   message: DetailMessage,
   events: Events,
@@ -1067,43 +1069,34 @@ const UserDetail = Html.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(detailElement.tag)) return;
-  BrowserHost.defineElement(detailElement.tag, UserDetail, {
-    props: { detail: null },
-  }).pipe(Layer.launch, Effect.runFork);
+export const detailView = (model: Model, h: HtmlBuilder<Message>) => {
+  return h.article
+    .key(model.selectedId ?? "")
+    .class("workspace-detail settings-user-detail")
+    .attr("aria-label", "User details")
+    .attr("tabindex", String(-1))
+    .onMount(FocusOpenedDetail())
+    .children([
+      UserDetail(h, {
+        props: {
+          detail: {
+            user: selectedUser(model) ?? null,
+            usersLoaded: model.users !== null,
+            listVisible: isListVisible(model),
+            loadError: model.loadError,
+            action: model.action,
+            actionDialogOpen: model.actionDialogOpen,
+            busy: model.request !== null,
+            error: model.error,
+            status: model.status,
+            assignments: model.assignments,
+            assignmentPending: model.assignmentRequest !== null,
+            assignmentError: model.assignmentError,
+            assignmentStatus: model.assignmentStatus,
+            mailboxToAdd: model.mailboxToAdd,
+          },
+        },
+        onEmit: { Interacted: ({ interaction }) => interaction },
+      }),
+    ]);
 };
-
-export const detailView = Submodel.defineView<Model, Message>((model, h) => {
-  const host = detailElement.withMessage(h);
-  return h.article(
-    [
-      h.Key(model.selectedId ?? ""),
-      h.Class("workspace-detail settings-user-detail"),
-      h.AriaLabel("User details"),
-      h.Tabindex(-1),
-      h.OnMount(FocusOpenedDetail()),
-    ],
-    [
-      host([
-        host.Detail({
-          user: selectedUser(model) ?? null,
-          usersLoaded: model.users !== null,
-          listVisible: isListVisible(model),
-          loadError: model.loadError,
-          action: model.action,
-          actionDialogOpen: model.actionDialogOpen,
-          busy: model.request !== null,
-          error: model.error,
-          status: model.status,
-          assignments: model.assignments,
-          assignmentPending: model.assignmentRequest !== null,
-          assignmentError: model.assignmentError,
-          assignmentStatus: model.assignmentStatus,
-          mailboxToAdd: model.mailboxToAdd,
-        }),
-        host.OnInteracted(({ interaction }) => interaction),
-      ]),
-    ],
-  );
-});

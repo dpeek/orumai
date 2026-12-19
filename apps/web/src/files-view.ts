@@ -1,3 +1,6 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import { filesIconPaths, trashIconPaths } from "@orumai/ui";
 import {
   alert,
@@ -13,11 +16,9 @@ import {
   outlineIcon,
   textareaClassName,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html, HtmlCommand } from "effect/ui/html";
-import { CustomElement, Submodel } from "foldkit";
-import type { Html as ShellHtml, HtmlBuilder } from "foldkit/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { checkReplicaAccess } from "./browser-replica-caches.ts";
 import { fileSize, renderPdf } from "./file-display.ts";
 import { changed, Draft, uploading } from "./file-document-edits.ts";
@@ -71,6 +72,9 @@ import {
 } from "./search-contract.ts";
 import { tagComboboxConfig } from "./tag-picker-view.ts";
 import { screenHeader } from "./workspace.ts";
+
+type ShellHtml = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const RenderPdf = Mount.make(
   "RenderFilePdf",
@@ -268,16 +272,7 @@ const ViewMessage = UiSchema.TaggedEnum({
 type H = Html.H<typeof ViewMessage.Type>;
 type Detail = typeof Screen.cases.Detail.Type;
 const interact = (message: Message) => Event.Interacted({ message });
-const element = CustomElement.define({
-  tag: "orumai-file-view",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: {
-    interacted: Event.cases.Interacted,
-    selectedupload: Event.cases.SelectedUpload,
-    submittedupload: Event.cases.SubmittedUpload,
-    canceledupload: Event.cases.CanceledUpload,
-  },
-});
+
 const Editor = Html.customElement(markdownEditor);
 const renameButton = Html.ref(renameFileButtonId, "button");
 const Focus = Mount.make("FocusFileControl", {}, (node: HTMLElement) =>
@@ -906,7 +901,7 @@ const upload = (
 
 const FileView = Html.component({
   name: "FileView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: ViewMessage,
   events: Event,
@@ -948,26 +943,22 @@ const FileView = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, FileView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 const hosted = <Parent>(
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: Message) => NoInfer<Parent>,
   key: string = screen._tag,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(key),
-    h.Class("file-view-host"),
-    host.Screen(screen),
-    host.OnInteracted(({ message }) => emit(message)),
-  ]);
+  return applyAttributes(h.div, [
+    attribute("class", "file-view-host"),
+  ]).children(
+    FileView(h, {
+      key: key,
+      props: { screen: screen },
+      onEmit: (event) =>
+        event._tag === "Interacted" ? emit(event.message) : undefined,
+    }),
+  );
 };
 
 export const scopedFileSummary = <Parent>(
@@ -975,22 +966,24 @@ export const scopedFileSummary = <Parent>(
   showWorkspace: boolean,
   h: HtmlBuilder<Parent>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(workspaceItemKey(item)),
-    h.Class("file-view-host"),
-    host.Screen(
-      Screen.ScopedSummary({
-        workspace: showWorkspace || !initial ? item.workspaceName : null,
-        description,
-        openHref: initial ? itemHref(item) : null,
-        downloadHref:
-          !initial && downloadable
-            ? workspaceFileContentApi(item.workspaceId, item.id)
-            : null,
-      }),
-    ),
-  ]);
+  return applyAttributes(h.div, [
+    attribute("class", "file-view-host"),
+  ]).children(
+    FileView(h, {
+      key: workspaceItemKey(item),
+      props: {
+        screen: Screen.ScopedSummary({
+          workspace: showWorkspace || !initial ? item.workspaceName : null,
+          description,
+          openHref: initial ? itemHref(item) : null,
+          downloadHref:
+            !initial && downloadable
+              ? workspaceFileContentApi(item.workspaceId, item.id)
+              : null,
+        }),
+      },
+    }),
+  );
 };
 
 export const sortedTags = (model: Model) =>
@@ -998,23 +991,25 @@ export const sortedTags = (model: Model) =>
     left.name.localeCompare(right.name),
   );
 
-export const createView = Submodel.defineView(
-  (model: Model, { blocked }: { blocked: boolean }, h: HtmlBuilder<Message>) =>
-    model.creation
-      ? hosted(
-          Screen.Create({
-            creation: model.creation,
-            blocked,
-            busy: model.request !== null,
-            submitting: model.request?.operation._tag === "CreateDocument",
-            writing: writingCreation(model),
-          }),
-          h,
-          (message) => message,
-          model.creation.id,
-        )
-      : h.empty,
-);
+export const createView = (
+  model: Model,
+  { blocked }: { blocked: boolean },
+  h: HtmlBuilder<Message>,
+) =>
+  model.creation
+    ? hosted(
+        Screen.Create({
+          creation: model.creation,
+          blocked,
+          busy: model.request !== null,
+          submitting: model.request?.operation._tag === "CreateDocument",
+          writing: writingCreation(model),
+        }),
+        h,
+        (message) => message,
+        model.creation.id,
+      )
+    : null;
 
 export const uploadView = <Parent>(
   key: string,
@@ -1026,15 +1021,20 @@ export const uploadView = <Parent>(
   },
   h: HtmlBuilder<Parent>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(key),
-    h.Class("file-view-host"),
-    host.Screen(Screen.Upload(props)),
-    host.OnSelectedupload(({ selected }) => events.selected(selected)),
-    host.OnSubmittedupload(() => events.submitted()),
-    host.OnCanceledupload(() => events.canceled()),
-  ]);
+  return applyAttributes(h.div, [
+    attribute("class", "file-view-host"),
+  ]).children(
+    FileView(h, {
+      key: key,
+      props: { screen: Screen.Upload(props) },
+      onEmit: {
+        Interacted: () => undefined,
+        SelectedUpload: ({ selected }) => events.selected(selected),
+        SubmittedUpload: () => events.submitted(),
+        CanceledUpload: () => events.canceled(),
+      },
+    }),
+  );
 };
 
 const selectionKey = (selection: FileSelection, model: Model) =>
@@ -1089,13 +1089,15 @@ export const fileDetail = (
         ],
       }
     : {
-        status: h.p(model.error || loading ? [] : [h.Role("status")], [
-          loading
-            ? "Loading file…"
-            : model.index
-              ? "File not found."
-              : "File details are unavailable.",
-        ]),
+        status: h.p
+          .attr("role", model.error || loading ? undefined : "status")
+          .children([
+            loading
+              ? "Loading file…"
+              : model.index
+                ? "File not found."
+                : "File details are unavailable.",
+          ]),
       };
   return itemDetail({ id, kind: "file", header, body, dialog }, h);
 };
@@ -1149,16 +1151,16 @@ export const fileLoadError = (model: Model, h: HtmlBuilder<Message>) =>
         h,
         (message) => message,
       )
-    : h.empty;
+    : null;
 
-export const detailView = Submodel.defineView<
-  Model,
-  Message,
-  ItemDetailInputs & {
+export const detailView = (
+  model: Model,
+  inputs: ItemDetailInputs & {
     selection: FileSelection;
     navigation?: () => readonly ShellHtml[];
-  }
->((model, inputs, h) =>
+  },
+  h: HtmlBuilder<Message>,
+) =>
   fileDetail(
     inputs.selection,
     model,
@@ -1174,5 +1176,4 @@ export const detailView = Submodel.defineView<
       h,
     ),
     deleteFileDialog(model, h),
-  ),
-);
+  );

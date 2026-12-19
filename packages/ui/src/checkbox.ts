@@ -1,30 +1,17 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema } from "effect";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Schema } from "effect";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Checkbox, CheckboxEvents } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
+
 import { focusRingStyles } from "./focus-ring.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 
 const Accent = Schema.Struct({
   background: Schema.String,
   foreground: Schema.optional(Schema.String),
-});
-
-const checkboxElement = CustomElement.define({
-  tag: "orumai-checkbox",
-  properties: {
-    controlId: Schema.String,
-    label: Schema.String,
-    checked: Schema.Boolean,
-    disabled: Schema.Boolean,
-    accent: Schema.NullOr(Accent),
-    trailing: Schema.optionalKey(Schema.Boolean),
-  },
-  events: {
-    toggled: Schema.TaggedStruct("Toggled", { checked: Schema.Boolean }),
-  },
 });
 
 const styles = stylex.create({
@@ -102,7 +89,12 @@ const checkmark = { d: "m5 12 4 4L19 6", transform: "translate(0 1)" };
 export const CheckboxComponent = EffectHtml.component({
   name: "OrumaiCheckbox",
   props: Schema.Struct({
-    ...checkboxElement.properties,
+    controlId: Schema.String,
+    label: Schema.String,
+    checked: Schema.Boolean,
+    disabled: Schema.Boolean,
+    accent: Schema.NullOr(Accent),
+    trailing: Schema.optionalKey(Schema.Boolean),
     hideLabel: Schema.optionalKey(Schema.Boolean),
     readOnly: Schema.optionalKey(Schema.Boolean),
   }),
@@ -166,9 +158,7 @@ export const CheckboxComponent = EffectHtml.component({
                     .indicator(
                       h.span
                         .attr("data-slot", "checkbox-indicator")
-                        .class(
-                          stylex.props(styles.indicator).className ?? "",
-                        ),
+                        .class(stylex.props(styles.indicator).className ?? ""),
                     )
                     .children(
                       h.svg
@@ -204,50 +194,3 @@ export const CheckboxComponent = EffectHtml.component({
     });
   },
 });
-
-export const registerCheckbox = () => {
-  if (customElements.get(checkboxElement.tag)) return;
-  BrowserHost.defineElement(checkboxElement.tag, CheckboxComponent, {
-    props: {
-      controlId: "",
-      label: "",
-      checked: false,
-      disabled: false,
-      accent: null,
-      trailing: false,
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
-export const checkbox = <Message>(
-  {
-    id,
-    label,
-    checked,
-    disabled = false,
-    accent,
-    trailing = false,
-    onToggle,
-  }: {
-    id: string;
-    label: string;
-    checked: boolean;
-    disabled?: boolean;
-    accent?: typeof Accent.Type;
-    trailing?: boolean;
-    onToggle: (checked: boolean) => Message;
-  },
-  h: HtmlBuilder<Message>,
-): Html => {
-  const element = checkboxElement.withMessage(h);
-  return element([
-    h.Class(stylex.props(styles.host).className ?? ""),
-    element.ControlId(id),
-    element.Label(label),
-    element.Checked(checked),
-    element.Disabled(disabled),
-    element.Accent(accent ?? null),
-    element.Trailing(trailing),
-    element.OnToggled(({ checked }) => onToggle(checked)),
-  ]);
-};

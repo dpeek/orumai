@@ -1,3 +1,4 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import {
   buildingIconPaths,
   editIconPaths,
@@ -21,7 +22,7 @@ import {
   outlineIcon,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
   Command,
   Component,
@@ -29,9 +30,7 @@ import {
   UiSchema,
   type View as UiView,
 } from "effect/ui";
-import { BrowserHost, Html, HtmlCommand } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import {
   isProfilePhoto,
   mountCompanyAvatar,
@@ -47,6 +46,8 @@ import {
   personNameLimit,
 } from "./people-contract.ts";
 import * as People from "./people.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const sectionLabels = { person: "People", company: "Companies" };
 
@@ -112,12 +113,6 @@ const interact = (message: typeof People.Message.Type) =>
   Event.Interacted({ message });
 type Interaction = typeof Message.Type;
 type Builder = Html.H<Interaction>;
-
-const element = CustomElement.define({
-  tag: "orumai-people-view",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { interacted: Event.cases.Interacted },
-});
 
 const profileAvatar = (
   h: Builder,
@@ -781,7 +776,7 @@ const editor = (h: Builder, screen: typeof Screen.cases.Editor.Type) => {
 
 const PeopleView = Html.component({
   name: "PeopleView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Message,
   events: Event,
@@ -826,23 +821,15 @@ const PeopleView = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, PeopleView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const hosted = <Parent>(
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,
   emit: (message: typeof People.Message.Type) => NoInfer<Parent>,
   key?: string,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    ...(key ? [h.Key(key)] : []),
-    host.Screen(screen),
-    host.OnInteracted(({ message }) => emit(message)),
-  ]);
+  return PeopleView(h, {
+    key: key ? key : undefined,
+    props: { screen: screen },
+    onEmit: { Interacted: ({ message }) => emit(message) },
+  });
 };

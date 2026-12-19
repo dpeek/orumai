@@ -1,8 +1,10 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { button, nativeSelect } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
 import { creationProblems, privateAudience } from "./creation-destination.ts";
 import { type Draft, selected } from "./creation-draft.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const view = <Message>(
   draft: Draft,
@@ -25,7 +27,7 @@ export const view = <Message>(
     (options.length > 1 || (!task && options.length === 1 && !workspace));
   const content = [
     draft.loading
-      ? h.p([h.Role("status")], ["Loading workspaces…"])
+      ? h.p.attr("role", "status").children(["Loading workspaces…"])
       : chooseWorkspace
         ? nativeSelect(
             {
@@ -51,51 +53,43 @@ export const view = <Message>(
             },
             h,
           )
-        : h.empty,
+        : null,
     workspace && (!task || workspace.audience !== privateAudience)
-      ? h.p(
-          [h.Class("creation-audience"), h.Role("status")],
-          [
+      ? h.p
+          .class("creation-audience")
+          .attr("role", "status")
+          .children([
             workspace.audience === privateAudience
               ? workspace.initial
                 ? "Private workspace"
                 : `${workspace.name} · Private`
               : `${workspace.name} is shared. Check who has access before saving.`,
-          ],
-        )
-      : h.empty,
+          ])
+      : null,
     draft.kind === "document" && workspace?.tags.length
-      ? h.details(
-          [h.Class("creation-destination-tags")],
-          [
-            h.summary(
-              [],
-              [draft.tagIds.length ? `Tags (${draft.tagIds.length})` : "Tags"],
-            ),
-            ...workspace.tags.map(({ id, name }) =>
-              h.label(
-                [],
-                [
-                  h.input([
-                    h.Type("checkbox"),
-                    h.Checked(draft.tagIds.includes(id)),
-                    h.Disabled(busy),
-                    h.OnChange(() => actions.tag(id)),
-                  ]),
-                  name,
-                ],
-              ),
-            ),
-          ],
-        )
-      : h.empty,
+      ? h.details.class("creation-destination-tags").children([
+          h.summary.children([
+            draft.tagIds.length ? `Tags (${draft.tagIds.length})` : "Tags",
+          ]),
+          ...workspace.tags.map(({ id, name }) =>
+            h.label.children([
+              h.input
+                .attr("type", "checkbox")
+                .checked(draft.tagIds.includes(id))
+                .attr("disabled", busy ? "" : undefined)
+                .on("change", () => actions.tag(id)),
+              name,
+            ]),
+          ),
+        ])
+      : null,
     draft.parent
-      ? h.p([], ["This task will be linked as a prerequisite."])
-      : h.empty,
-    draft.notice ? h.p([h.Role("status")], [draft.notice]) : h.empty,
+      ? h.p.children(["This task will be linked as a prerequisite."])
+      : null,
+    draft.notice ? h.p.attr("role", "status").children([draft.notice]) : null,
     draft.error && draft.error !== creationProblems.choose
-      ? h.p([h.Role("alert")], [draft.error])
-      : h.empty,
+      ? h.p.attr("role", "alert").children([draft.error])
+      : null,
     (draft.locked ||
       (draft.error && draft.error !== creationProblems.choose)) &&
     !draft.loading &&
@@ -109,9 +103,9 @@ export const view = <Message>(
           },
           h,
         )
-      : h.empty,
-  ].filter((node) => node !== h.empty);
+      : null,
+  ].filter((node) => node !== null);
   return content.length
-    ? h.div([h.Class("creation-destination")], content)
-    : h.empty;
+    ? h.div.class("creation-destination").children(content)
+    : null;
 };

@@ -57,13 +57,11 @@
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "@effect/platform-browser": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/platform-node-shared": "4.2.1",
     "@effect/sql-sqlite-do": "4.2.1"
   },
   "patchedDependencies": {
-    "@stylexjs/unplugin@0.19.2": "patches/@stylexjs%2Funplugin@0.19.2.patch",
-    "foldkit@0.170.0": "patches/foldkit@0.170.0.patch"
+    "@stylexjs/unplugin@0.19.2": "patches/@stylexjs%2Funplugin@0.19.2.patch"
   }
 }

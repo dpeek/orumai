@@ -1,10 +1,14 @@
+import { matchMessage } from "@orumai/ui/match-message";
+import { Html as BrowserHtml } from "effect/ui/html";
 import { CreationBinding } from "./creation-destination.ts";
 import { Link, LinkList } from "@orumai/core/links";
 import { ItemActionMenu, trashIconPaths } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Dom, Render, Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Dom from "./route-dom.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { refreshItems } from "./item-replica.ts";
 import { ItemId } from "./items-contract.ts";
 import {
@@ -16,6 +20,9 @@ import {
 import { orderSavedLinks } from "./links-contract.ts";
 import type { ItemIndex } from "./item-sync-contract.ts";
 import { Notification } from "./notifications.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 export const creationUrlId = "create-link-url";
 export const actionsId = "saved-link-actions";
 export const filterId = "saved-links-filter";
@@ -80,7 +87,7 @@ export const initial: Model = {
   request: null,
   loadError: null,
 };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Source: { failed: Schema.Boolean },
   Retried: {},
   Filtered: {
@@ -115,7 +122,7 @@ export const Message = defineMessageUnion({
   SessionExpired: { request: Schema.String },
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
   Created: {},
@@ -265,11 +272,10 @@ export const savedLinkTime = <Message>(
   h: HtmlBuilder<Message>,
 ) =>
   Number.isFinite(new Date(savedAt).getTime())
-    ? h.time(
-        [h.Datetime(new Date(savedAt).toISOString())],
-        [formatSavedAt(savedAt)],
-      )
-    : h.empty;
+    ? h.time
+        .attr("datetime", new Date(savedAt).toISOString())
+        .children([formatSavedAt(savedAt)])
+    : null;
 
 type SavedLink = typeof Link.Type;
 const validUrl = Schema.is(Link.fields.url);
@@ -484,152 +490,152 @@ export const update = (
   if ("request" in message && message.request !== model.request?.id)
     return { model };
   if ("load" in message && message.load !== model.load) return { model };
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      Source: ({ failed }) => receiveSource(model, index, failed),
-      Retried: () =>
-        model.request || model.load ? { model } : loadFallback(model),
-      Filtered: ({ value, restoreFocus }) => ({
-        model: { ...model, filter: value, actions: initial.actions },
-        ...(restoreFocus ? { commands: [FocusFilter()] } : {}),
-      }),
-      LoadedFallback: ({ snapshot }) => {
-        if (!snapshot)
-          return {
-            model: {
-              ...model,
-              load: null,
-              loadError: "Could not load links. Try again.",
-            },
-          };
-        const pending = model.pending.filter(
-          ({ itemVersion }) =>
-            itemVersion !== null &&
-            snapshot.itemVersion !== null &&
-            itemVersion > snapshot.itemVersion,
-        );
+  return matchMessage<
+    Update.ReturnWithOutMessage<Model, Message, OutMessage>
+  >()(message, {
+    Source: ({ failed }) => receiveSource(model, index, failed),
+    Retried: () =>
+      model.request || model.load ? { model } : loadFallback(model),
+    Filtered: ({ value, restoreFocus }) => ({
+      model: { ...model, filter: value, actions: initial.actions },
+      ...(restoreFocus ? { commands: [FocusFilter()] } : {}),
+    }),
+    LoadedFallback: ({ snapshot }) => {
+      if (!snapshot)
         return {
           model: {
             ...model,
-            fallback: snapshot,
-            pending,
             load: null,
-            loadError: null,
+            loadError: "Could not load links. Try again.",
           },
         };
-      },
-      FallbackDenied: () => ({
-        model: initial,
-        outMessage: OutMessage.SessionExpired(),
-      }),
-      OpenedCreate: () => ({
-        model:
-          model.creation || writingCreation(model)
-            ? model
-            : {
-                ...model,
-                creation: { url: "", validationError: null, saveError: null },
-              },
-      }),
-      EditedCreateUrl: ({ url }) => ({
-        model:
-          !model.creation || writingCreation(model)
-            ? model
-            : {
-                ...model,
-                creation: { ...model.creation, url, validationError: null },
-              },
-      }),
-      SubmittedCreate: () => submitCreation(model),
-      SubmittedToWorkspace: (context) => submitCreation(model, context),
-      ClosedCreate: () => ({
-        model: writingCreation(model) ? model : { ...model, creation: null },
-      }),
-      RequestedDeletion: ({ id }) => requestDeletion(model, index, id),
-      GotActionMenu: ({ message }) => updateActionMenu(index)(model, message),
-      UnmountedLinks: () => ({ model: { ...model, actions: initial.actions } }),
-      OpenedSavedLink: () => ({ model }),
-      RequestedCopyUrl: ({ url }) => ({ model, commands: [CopyUrl({ url })] }),
-      CopiedUrl: ({ copied }) => ({
-        model,
-        outMessage: copied
-          ? OutMessage.Notify({
-              notification: {
-                key: "links-copy",
-                variant: "Success",
-                title: "Copied URL.",
-                durationMs: 3000,
-              },
-            })
-          : notification(
-              "links-copy",
-              "Error",
-              "Could not copy the URL. Try again.",
-            ),
-      }),
-      FocusedFilter: () => ({ model }),
-      RecoveredDeletedLinkFocus: () => ({ model }),
-      Saved: ({ link, itemVersion }) =>
-        writingCreation(model)
-          ? {
-              ...confirmedWrite({ ...model, creation: null }, index, {
-                id: link.id,
-                value: link,
-                itemVersion,
-              }),
-              outMessage: OutMessage.Created(),
-            }
-          : { model },
-      Deleted: ({ id, itemVersion }) => {
-        if (model.request?.kind !== "delete" || model.request.linkId !== id)
-          return { model };
-        const visible = visibleLinks(model.filter, linksFor(model, index));
-        const position = visible.findIndex((link) => link.id === id);
-        const neighbor = visible[position + 1] ?? visible[position - 1];
-        const result = confirmedWrite(
-          {
-            ...model,
-            actions:
-              model.actions.row?.key === id ? initial.actions : model.actions,
-          },
-          index,
-          { id, value: null, itemVersion },
-        );
-        return {
-          model: result.model,
-          commands: [
-            ...(result.commands ?? []),
-            ...(position < 0
-              ? []
-              : [
-                  RecoverDeletedLinkFocus({ neighborId: neighbor?.id ?? null }),
-                ]),
-          ],
-          outMessage: OutMessage.DismissNotification({ key: "links-delete" }),
-        };
-      },
-      Failed: ({ error }) => {
-        const kind = model.request?.kind;
-        const next = { ...model, request: null };
-        if (kind === "create" && model.creation)
-          return {
-            model: {
-              ...next,
-              creation: { ...model.creation, saveError: error },
-            },
-          };
-        return kind === "delete"
-          ? {
-              model: next,
-              outMessage: notification("links-delete", "Error", error),
-            }
-          : { model: next };
-      },
-      SessionExpired: () => ({
-        model: initial,
-        outMessage: OutMessage.SessionExpired(),
-      }),
+      const pending = model.pending.filter(
+        ({ itemVersion }) =>
+          itemVersion !== null &&
+          snapshot.itemVersion !== null &&
+          itemVersion > snapshot.itemVersion,
+      );
+      return {
+        model: {
+          ...model,
+          fallback: snapshot,
+          pending,
+          load: null,
+          loadError: null,
+        },
+      };
     },
-  );
+    FallbackDenied: () => ({
+      model: initial,
+      outMessage: OutMessage.SessionExpired(),
+    }),
+    OpenedCreate: () => ({
+      model:
+        model.creation || writingCreation(model)
+          ? model
+          : {
+              ...model,
+              creation: { url: "", validationError: null, saveError: null },
+            },
+    }),
+    EditedCreateUrl: ({ url }) => ({
+      model:
+        !model.creation || writingCreation(model)
+          ? model
+          : {
+              ...model,
+              creation: { ...model.creation, url, validationError: null },
+            },
+    }),
+    SubmittedCreate: () => submitCreation(model),
+    SubmittedToWorkspace: (context) => submitCreation(model, context),
+    ClosedCreate: () => ({
+      model: writingCreation(model) ? model : { ...model, creation: null },
+    }),
+    RequestedDeletion: ({ id }) => requestDeletion(model, index, id),
+    GotActionMenu: ({ message }) => {
+      const { model: next, commands } = updateActionMenu(index)(model, message);
+      return { model: next, commands };
+    },
+    UnmountedLinks: () => ({ model: { ...model, actions: initial.actions } }),
+    OpenedSavedLink: () => ({ model }),
+    RequestedCopyUrl: ({ url }) => ({ model, commands: [CopyUrl({ url })] }),
+    CopiedUrl: ({ copied }) => ({
+      model,
+      outMessage: copied
+        ? OutMessage.Notify({
+            notification: {
+              key: "links-copy",
+              variant: "Success",
+              title: "Copied URL.",
+              durationMs: 3000,
+            },
+          })
+        : notification(
+            "links-copy",
+            "Error",
+            "Could not copy the URL. Try again.",
+          ),
+    }),
+    FocusedFilter: () => ({ model }),
+    RecoveredDeletedLinkFocus: () => ({ model }),
+    Saved: ({ link, itemVersion }) =>
+      writingCreation(model)
+        ? {
+            ...confirmedWrite({ ...model, creation: null }, index, {
+              id: link.id,
+              value: link,
+              itemVersion,
+            }),
+            outMessage: OutMessage.Created(),
+          }
+        : { model },
+    Deleted: ({ id, itemVersion }) => {
+      if (model.request?.kind !== "delete" || model.request.linkId !== id)
+        return { model };
+      const visible = visibleLinks(model.filter, linksFor(model, index));
+      const position = visible.findIndex((link) => link.id === id);
+      const neighbor = visible[position + 1] ?? visible[position - 1];
+      const result = confirmedWrite(
+        {
+          ...model,
+          actions:
+            model.actions.row?.key === id ? initial.actions : model.actions,
+        },
+        index,
+        { id, value: null, itemVersion },
+      );
+      return {
+        model: result.model,
+        commands: [
+          ...(result.commands ?? []),
+          ...(position < 0
+            ? []
+            : [RecoverDeletedLinkFocus({ neighborId: neighbor?.id ?? null })]),
+        ],
+        outMessage: OutMessage.DismissNotification({ key: "links-delete" }),
+      };
+    },
+    Failed: ({ error }) => {
+      const kind = model.request?.kind;
+      const next = { ...model, request: null };
+      if (kind === "create" && model.creation)
+        return {
+          model: {
+            ...next,
+            creation: { ...model.creation, saveError: error },
+          },
+        };
+      return kind === "delete"
+        ? {
+            model: next,
+            outMessage: notification("links-delete", "Error", error),
+          }
+        : { model: next };
+    },
+    SessionExpired: () => ({
+      model: initial,
+      outMessage: OutMessage.SessionExpired(),
+    }),
+  });
 };

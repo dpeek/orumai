@@ -1,15 +1,17 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import { trashIconPaths, uploadIconPaths } from "@orumai/ui";
 import { avatar, button, DropdownMenu } from "@orumai/ui/effect";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { Command, Renderer, UiSchema } from "effect/ui";
-import { BrowserHost, Html, HtmlCommand } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { photoTypes } from "./company-avatar-editor.ts";
 import * as People from "./people.ts";
 import { SelfProfile, selfProfilePhotoPath } from "./people-contract.ts";
 import * as Name from "./settings-name.ts";
 import { effectView as nameEditor } from "./settings-name-view.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const displayNameInputId = "account-display-name";
 const pictureMenuId = "account-picture";
@@ -58,15 +60,9 @@ const Config = Schema.Struct({
   pictureError: Schema.NullOr(Schema.String),
 });
 
-const element = CustomElement.define({
-  tag: "orumai-account-profile",
-  properties: { config: Schema.NullOr(Config) },
-  events: { interacted: Events.cases.Interacted },
-});
-
 const ProfileEditor = Html.component({
   name: "AccountProfile",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Schema.NullOr(Config) }),
   model: Schema.Void,
   message: Message,
   events: Events,
@@ -79,23 +75,15 @@ const ProfileEditor = Html.component({
   update: {
     Interacted: ($, event) => $.emit(event),
     OpenPicker: ($) =>
-      $.run(
-        Command.asNoop(HtmlCommand.ShowPicker.make({ ref: pictureInput })),
-      ),
+      $.run(Command.asNoop(HtmlCommand.ShowPicker.make({ ref: pictureInput }))),
     RestorePictureFocus: ($) =>
       $.run(Command.asNoop(RestorePictureFocus.make({}))),
   },
   view: (h) => {
     const config = h.props.config;
     if (!config) return h.div;
-    const {
-      address,
-      profile,
-      loading,
-      draft,
-      savingPicture,
-      pictureError,
-    } = config;
+    const { address, profile, loading, draft, savingPicture, pictureError } =
+      config;
     const busy = savingPicture || Boolean(draft?.flight);
     const photo = profile?.photo;
     const picture = avatar(
@@ -118,9 +106,7 @@ const ProfileEditor = Html.component({
             .children(
               photo
                 ? [
-                    h.span
-                      .class("account-picture-avatar")
-                      .children(picture),
+                    h.span.class("account-picture-avatar").children(picture),
                     DropdownMenu(h, {
                       key: pictureMenuId,
                       props: {
@@ -234,41 +220,39 @@ const ProfileEditor = Html.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, ProfileEditor, {
-    props: { config: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const view = <Parent>(
   model: typeof People.Model.Type,
   address: string,
   h: HtmlBuilder<Parent>,
   emit: (message: typeof People.Message.Type) => Parent,
 ) => {
-  const host = element.withMessage(h);
   const { self, selfRequest, selfEditor } = model;
-  return host([
-    h.Class("account-profile"),
-    host.Config({
-      address,
-      profile: self,
-      loading: selfRequest !== null,
-      draft: selfEditor.draft,
-      savingPicture: selfEditor.saving !== null,
-      pictureError: selfEditor.error,
+  return applyAttributes(h.div, [
+    attribute("class", "account-profile"),
+  ]).children(
+    ProfileEditor(h, {
+      props: {
+        config: {
+          address,
+          profile: self,
+          loading: selfRequest !== null,
+          draft: selfEditor.draft,
+          savingPicture: selfEditor.saving !== null,
+          pictureError: selfEditor.error,
+        },
+      },
+      onEmit: {
+        Interacted: ({ action }) =>
+          emit(
+            Actions.match(action, {
+              EditName: ({ message }) =>
+                People.Message.GotNameMessage({ message }),
+              RetryLoad: () => People.Message.RequestedSelf(),
+              SelectPicture: () => People.Message.SelectedSelfPicture(),
+              DeletePicture: () => People.Message.DeletedSelfPicture(),
+            }),
+          ),
+      },
     }),
-    host.OnInteracted(({ action }) =>
-      emit(
-        Actions.match(action, {
-          EditName: ({ message }) =>
-            People.Message.GotNameMessage({ message }),
-          RetryLoad: () => People.Message.RequestedSelf(),
-          SelectPicture: () => People.Message.SelectedSelfPicture(),
-          DeletePicture: () => People.Message.DeletedSelfPicture(),
-        }),
-      ),
-    ),
-  ]);
+  );
 };

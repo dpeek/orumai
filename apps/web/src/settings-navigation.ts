@@ -1,6 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { mailIconPaths, navigationLinks, outlineIcon } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
 import { SettingsSection, settingsSectionPath } from "./settings-route.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const destinations = {
   account: {

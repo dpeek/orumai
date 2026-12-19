@@ -4,8 +4,9 @@ import { ItemSource, editorHeaders } from "./item-sync-contract.ts";
 import { replicaScope, scopeRevoked } from "./replica-scope.ts";
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { instanceOwnerId } from "./auth-contract.ts";
 import { chatConversationPath } from "./chat-route.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
@@ -109,7 +110,7 @@ export const initial: Model = {
 export const find = (model: Model, id: string | null) =>
   model.projects?.find((project) => project.id === id);
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Load: { refresh: Schema.Boolean },
   Synced: { version: Schema.Natural, projects: Projects },
   Loaded: {
@@ -153,7 +154,10 @@ export const projectSource = (
 
 export const loading = (model: Model) =>
   !!model.load || (model.projects === null && !model.loadError);
-export const OutMessage = defineMessageUnion({ Saved: {}, SessionExpired: {} });
+export const OutMessage = MessageSchema.TaggedEnum({
+  Saved: {},
+  SessionExpired: {},
+});
 type Result = Update.ReturnWithOutMessage<
   Model,
   Message,

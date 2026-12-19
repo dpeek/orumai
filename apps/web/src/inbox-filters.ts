@@ -1,8 +1,9 @@
 import { DropdownMenu } from "@orumai/ui";
 import { Effect, Schema } from "effect";
-import { Command, type Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import type * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   emptyMailFilters,
   MailFilters,
@@ -31,7 +32,7 @@ export type Model = typeof Model.Type;
 export const initial: Model = { ...closedMenu, selection: emptyMailFilters };
 export const resetMenu = (model: Model): Model => ({ ...model, ...closedMenu });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ChangedMenu: { open: Schema.Boolean },
   OpenedCategory: { category: Schema.String },
   SelectedStatus: { status: MailReadFilter },

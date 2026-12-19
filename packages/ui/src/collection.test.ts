@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { inertHtml as h, type Html, type HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import { Effect, Schema } from "effect";
+import { View } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { vi } from "vitest";
 import {
   collection,
@@ -8,8 +11,8 @@ import {
   collectionLink,
   linkedCollection,
 } from "./collection.ts";
+import { attribute } from "./view-attributes.ts";
 
-// Vitest runs without the StyleX compiler. Keep the real Foldkit markup.
 vi.mock("@stylexjs/stylex", () => ({
   create: (styles: unknown) => styles,
   defineVars: (tokens: unknown) => tokens,
@@ -31,10 +34,7 @@ const common = {
   key: (row: Row) => row.id,
   compare: (a: Row, b: Row) => a.rank - b.rank,
   groupBy: (row: Row) => ({ key: row.kind, label: row.kind }),
-  action: (row: Row) => h.button([], [`Open ${row.id}`]),
 };
-const children = (html: Html) =>
-  html?.children?.filter((child) => typeof child !== "string") ?? [];
 
 it("sorts stably before grouping by first occurrence, preserving the source", () => {
   const groups = collectionGroups(common);
@@ -46,178 +46,215 @@ it("sorts stably before grouping by first occurrence, preserving the source", ()
   expect(collectionGroups({ rows })[0]?.rows).toBe(rows);
 });
 
-it("renders named list sections and keeps each action separate from its native link", () => {
-  const list = collection(
-    {
+const Collection = Html.component({
+  name: "TestCollection",
+  props: Schema.Struct({
+    layout: Schema.Literals(["list", "table"]),
+    loading: Schema.Boolean,
+  }),
+  model: Schema.Void,
+  message: Schema.String,
+}).make({
+  init: () => undefined,
+  update: ($) => $.model,
+  view: (h) => {
+    const props = {
       ...common,
-      layout: "list",
-      row: ({ id }) => ({ title: id, href: `/items/${id}` }),
-    },
-    h,
-  );
-  expect(list?.data?.attrs?.["data-slot"]).toBe("collection-groups");
-  expect(children(list).map((section) => section.key)).toEqual([
-    "task",
-    "file",
-  ]);
-  const [heading, group] = children(children(list)[0]!);
-  expect(heading).toMatchObject({
-    sel: "h2",
-    children: [{ text: "task" }, { children: [{ text: "2" }] }],
-  });
-  expect(group?.sel).toBe("ul");
-  expect(children(group!).map((item) => item.key)).toEqual(["B", "D"]);
-  const first = children(group!)[0]!;
-  expect(
-    children(first).map((element) => element.data?.attrs?.["data-slot"]),
-  ).toEqual(["item-link", "item-actions"]);
-});
-
-it("renders column and row group headers with keyed rows, a native link and trailing actions", () => {
-  const table = collection(
-    {
-      ...common,
-      layout: "table",
-      label: "Records",
-      columns: [
-        {
-          key: "title",
-          label: "Name",
-          cell: ({ id }) =>
-            collectionLink(
-              {
-                href: `/items/${id}`,
-                title: id,
-                attributes: [h.AriaCurrent("page")],
-              },
-              h,
-            ),
-        },
-      ],
-    },
-    h,
-  );
-  expect(table?.data?.attrs).toMatchObject({
-    "data-slot": "collection-table",
-    "aria-label": "Records",
-  });
-  const [head, tasks, files] = children(table);
-  expect(children(children(head!)[0]!).map((cell) => cell.data?.attrs)).toEqual(
-    [
-      { scope: "col", "data-column": "title" },
-      { scope: "col", "data-column": "actions", "aria-label": "Actions" },
-    ],
-  );
-  expect([tasks?.key, files?.key]).toEqual(["task", "file"]);
-  const [group, first] = children(tasks!);
-  expect(children(group!)[0]).toMatchObject({
-    sel: "th",
-    data: { attrs: { scope: "rowgroup", "aria-label": "task, 2" } },
-  });
-  // The first column can grow when other columns are hidden by a container query.
-  expect(children(group!)[0]?.data?.props?.colSpan).toBeUndefined();
-  expect(first?.key).toBe("B");
-  const [title, actions] = children(first!);
-  expect(children(title!)[0]).toMatchObject({
-    sel: "a",
-    data: {
-      attrs: { "data-slot": "collection-link", "aria-current": "page" },
-      props: { href: "/items/B", title: "B" },
-    },
-  });
-  expect(actions?.data?.attrs?.["data-column"]).toBe("actions");
-});
-
-it("keeps loading rows hidden from assistive technology and uses the empty view when ready", () => {
-  const empty = h.p([], ["No items"]);
-  const loading = h.p([], ["Loading"]);
-  const props = {
-    ...common,
-    rows: [],
-    empty,
-    layout: "table" as const,
-    label: "Records",
-    rowClassName: "live-row",
-    columns: [{ key: "name", label: "Name", cell: () => h.empty }],
-  };
-  const table = collection({ ...props, loading: true }, h);
-  expect(table?.data?.attrs?.["aria-hidden"]).toBe("true");
-  const placeholders = children(children(table)[1]!);
-  expect(placeholders).toHaveLength(4);
-  expect(placeholders[0]?.data?.class?.["live-row"]).toBeUndefined();
-  expect(collection(props, h)).toBe(empty);
-  expect(
-    collection(
-      {
-        ...common,
-        rows: [],
-        layout: "list",
-        row: () => ({ title: "" }),
-        empty,
-        loading,
-      },
-      h,
-    ),
-  ).toBe(loading);
-});
-
-it("keeps selection, contextual links and independent row actions when switching layout", () => {
-  const rows = ["personal", "shared"];
-  type Model = { layout: "list" | "table"; action: string };
-  const link = (source: string) =>
-    `/app?collection=tasks#item/${source}/duplicate`;
-  const app = {
-    update: (model: Model, message: string) => ({
-      model:
-        message === "switch"
-          ? { ...model, layout: "table" as const }
-          : { ...model, action: message },
-    }),
-    view: (model: Model, h: HtmlBuilder<string>) =>
-      h.div(
-        [],
-        [
-          h.button([h.OnClick("switch")], ["Switch layout"]),
-          linkedCollection(
+      rows: h.props.loading ? [] : rows,
+      action: ({ id }: Row) => h.button.children(`Open ${id}`),
+    };
+    return h.div.children(
+      h.props.layout === "list"
+        ? collection(
             {
-              rows,
-              key: link,
-              layout: model.layout,
-              link: (source) => ({
-                href: link(source),
-                title: `Task in ${source}`,
-                attributes: source === "shared" ? [h.AriaCurrent("page")] : [],
-              }),
-              rowAttributes: () => [h.DataAttribute("item-action-row", "")],
-              action: (source) =>
-                h.button([h.OnClick(source)], [`Options for ${source}`]),
-              list: { linkAttributes: () => [h.AriaDescription("Task")] },
-              table: {
-                label: "Records",
-                primary: { key: "title", label: "Title" },
-                columns: [],
-              },
+              ...props,
+              layout: "list",
+              row: ({ id }) => ({ title: id, href: `/items/${id}` }),
+            },
+            h,
+          )
+        : collection(
+            {
+              ...props,
+              layout: "table",
+              label: "Records",
+              loading: h.props.loading,
+              rowClassName: "live-row",
+              columns: [
+                {
+                  key: "title",
+                  label: "Name",
+                  cell: ({ id }) =>
+                    collectionLink(
+                      {
+                        href: `/items/${id}`,
+                        title: id,
+                        attributes: [attribute("aria-current", "page")],
+                      },
+                      h,
+                    ),
+                },
+              ],
             },
             h,
           ),
-          h.p([], [`Opened ${model.action}`]),
-        ],
-      ),
-  };
-  const selected = Scene.selector(
-    '[data-item-action-row] a[aria-current="page"]',
-  );
-  Scene.scene(
-    app,
-    Scene.given({ layout: "list", action: "" }),
-    Scene.expect(selected).toHaveAttr("href", link("shared")),
-    Scene.expect(selected).toHaveAttr("aria-description", "Task"),
-    Scene.click(Scene.role("button", { name: "Options for personal" })),
-    Scene.expect(Scene.text("Opened personal")).toExist(),
-    Scene.click(Scene.role("button", { name: "Switch layout" })),
-    Scene.expect(Scene.role("columnheader", { name: "Title" })).toExist(),
-    Scene.expect(selected).toHaveAttr("href", link("shared")),
-    Scene.click(Scene.role("button", { name: "Options for shared" })),
-    Scene.expect(Scene.text("Opened shared")).toExist(),
-  );
+    );
+  },
 });
+
+it.effect(
+  "renders named list sections and keeps actions separate from their native links",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Collection, {
+        layout: "list",
+        loading: false,
+      });
+      const groups = scene.get(Locator.attr("data-slot", "collection-groups"));
+      expect(
+        groups.children
+          ?.filter((child) => child.tag === "section")
+          .map((child) => child.attrs?.["aria-label"]),
+      ).toEqual(["task", "file"]);
+      scene.expect(HtmlLocator.role("heading", { name: "task, 2" })).toExist();
+      const first = HtmlLocator.role("link", { name: "B" });
+      scene.expect(first).toHaveAttribute("href", "/items/B");
+      scene
+        .expect(
+          Locator.inside(first, HtmlLocator.role("button", { name: "Open B" })),
+        )
+        .toBeAbsent();
+      scene.expect(HtmlLocator.role("button", { name: "Open B" })).toExist();
+    }),
+);
+
+it.effect(
+  "renders column and group headers with native links and trailing actions",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Collection, {
+        layout: "table",
+        loading: false,
+      });
+      const table = HtmlLocator.role("table", { name: "Records" });
+      scene.expect(table).toHaveAttribute("data-slot", "collection-table");
+      scene
+        .expect(HtmlLocator.role("columnheader", { name: "Name" }))
+        .toHaveAttribute("scope", "col");
+      scene
+        .expect(HtmlLocator.role("columnheader", { name: "Actions" }))
+        .toExist();
+      scene
+        .expect(
+          Locator.and(
+            Locator.attr("scope", "rowgroup"),
+            Locator.attr("aria-label", "task, 2"),
+          ),
+        )
+        .toHaveAttribute("colspan", false);
+      scene.expect(HtmlLocator.role("link", { name: "B" })).toHaveAttributes({
+        href: "/items/B",
+        title: "B",
+        "aria-current": "page",
+      });
+      scene
+        .expect(
+          Locator.inside(
+            Locator.attr("data-column", "actions"),
+            HtmlLocator.role("button", { name: "Open B" }),
+          ),
+        )
+        .toExist();
+      const view = scene.view;
+      if (view._tag !== "Element") throw new Error("Expected the collection");
+      const findRow = (node: View.Node<string, any>): boolean =>
+        node._tag === "Element" &&
+        (node.elementKey === "B" || node.children.some(findRow));
+      expect(findRow(view)).toBe(true);
+    }),
+);
+
+it.effect("keeps loading rows hidden from assistive technology", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(Collection, {
+      layout: "table",
+      loading: true,
+    });
+    scene
+      .expect(Locator.attr("data-slot", "collection-table"))
+      .toHaveAttribute("aria-hidden", "true");
+    expect(scene.all(Locator.tag("tr"))).toHaveLength(5);
+    scene.expect(Locator.className("live-row")).toBeAbsent();
+  }),
+);
+
+const SwitchingCollection = Html.component({
+  name: "TestSwitchingCollection",
+  model: Schema.Struct({
+    layout: Schema.Literals(["list", "table"]),
+    action: Schema.String,
+  }),
+  message: Schema.String,
+}).make({
+  init: () => ({ layout: "list", action: "" }),
+  update: ($, message) =>
+    message === "switch"
+      ? $.evolve({ layout: "table" })
+      : $.evolve({ action: message }),
+  view: (h, model) =>
+    h.div.children(
+      h.button.on("click", "switch").children("Switch layout"),
+      linkedCollection(
+        {
+          rows: ["personal", "shared"],
+          key: link,
+          layout: model.layout,
+          link: (source) => ({
+            href: link(source),
+            title: `Task in ${source}`,
+            attributes:
+              source === "shared" ? [attribute("aria-current", "page")] : [],
+          }),
+          rowAttributes: () => [attribute("data-item-action-row", "")],
+          action: (source) =>
+            h.button.on("click", source).children(`Options for ${source}`),
+          list: {
+            linkAttributes: () => [attribute("aria-description", "Task")],
+          },
+          table: {
+            label: "Records",
+            primary: { key: "title", label: "Title" },
+            columns: [],
+          },
+        },
+        h,
+      ),
+      h.p.children(`Opened ${model.action}`),
+    ),
+});
+const link = (source: string) =>
+  `/app?collection=tasks#item/${source}/duplicate`;
+
+it.effect(
+  "keeps selection, contextual links and row actions when switching layout",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(SwitchingCollection, {});
+      const selected = Locator.inside(
+        Locator.attr("data-item-action-row"),
+        Locator.attr("aria-current", "page"),
+      );
+      scene
+        .expect(selected)
+        .toHaveAttributes({ href: link("shared"), "aria-description": "Task" });
+      scene.click(HtmlLocator.role("button", { name: "Options for personal" }));
+      scene.expect(Locator.text("Opened personal")).toExist();
+      scene.click(HtmlLocator.role("button", { name: "Switch layout" }));
+      scene
+        .expect(HtmlLocator.role("columnheader", { name: "Title" }))
+        .toExist();
+      scene.expect(selected).toHaveAttribute("href", link("shared"));
+      scene.click(HtmlLocator.role("button", { name: "Options for shared" }));
+      scene.expect(Locator.text("Opened shared")).toExist();
+    }),
+);

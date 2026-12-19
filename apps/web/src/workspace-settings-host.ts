@@ -1,11 +1,19 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  key,
+  booleanAttribute,
+  property,
+  listen,
+  applyAttributes,
+} from "@orumai/ui/view-attributes";
 import { Effect, Exit, Scope } from "effect";
 import { BrowserHost } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
 import { Events, Props, WorkspaceSettings } from "./workspace-settings.ts";
 
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 export const slotId = "workspace-settings-slot";
-const element = CustomElement.define({
+const element = BrowserHtml.customElement({
   tag: "orumai-workspace-settings",
   properties: { config: Props },
   events: { changed: Events },
@@ -82,11 +90,11 @@ export const host = <Message>(
   onChanged: (event: Event) => Message,
   h: HtmlBuilder<Message>,
 ) => {
-  const view = element.withMessage(h);
-  return view([
-    h.Key(`workspace-settings-${generation}`),
-    h.Hidden(true),
-    view.Config(config),
-    view.OnChanged(onChanged),
+  const view = element(h);
+  return applyAttributes(view, [
+    key(`workspace-settings-${generation}`),
+    booleanAttribute("hidden", true),
+    property("config", config),
+    listen("changed", onChanged),
   ]);
 };

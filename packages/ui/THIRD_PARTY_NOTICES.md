@@ -8,14 +8,13 @@ for Orumai’s shared dialog and popover UI.
 `src/command-menu-styles.ts` adapts the StyleX Command from the same CreaseUI revision.
 
 `src/dialog.ts` adapts the StyleX Dialog layout from the same CreaseUI revision
-and its AlertDialog variation using Orumai tokens and the installed Foldkit
-Dialog primitive.
+and its AlertDialog variation using Orumai tokens and Effect UI dialogs.
 
 `src/alert.ts` adapts the StyleX Alert layout and announcement options from
 the same CreaseUI revision using Orumai tokens and a persistent message region.
 
 `src/checkbox.ts` adapts the StyleX Checkbox from the same CreaseUI revision
-using Orumai tokens and the installed Foldkit Checkbox primitive.
+using Orumai tokens and the Effect UI Checkbox primitive.
 
 `src/empty.ts` and `src/skeleton.ts` adapt the StyleX Empty and Skeleton
 components from the same CreaseUI revision using Orumai tokens.

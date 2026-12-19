@@ -1,3 +1,6 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { applyAttributes } from "@orumai/ui/view-attributes";
 import {
   DropdownMenu as ShellMenu,
   editIconPaths,
@@ -27,11 +30,9 @@ import {
   timestamp,
   visuallyHiddenStatus,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { taskSelectionHash } from "./collection-location.ts";
 import { filterMenuContent } from "./filter-menu.ts";
 import {
@@ -78,6 +79,8 @@ import {
 } from "./tasks-contract.ts";
 import * as Tasks from "./tasks.ts";
 import { workspaceSourceLabel } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const taskListLabels = {
   mine: "My tasks",
@@ -700,14 +703,9 @@ const list = (screen: typeof Screen.cases.List.Type, h: H) => {
   );
 };
 
-const element = CustomElement.define({
-  tag: "orumai-task-browse",
-  properties: { screen: Schema.NullOr(Screen) },
-  events: { interacted: Event.cases.Interacted },
-});
 export const TaskBrowse = Html.component({
   name: "TaskBrowse",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Screen) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -726,13 +724,6 @@ export const TaskBrowse = Html.component({
       : h.div,
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, TaskBrowse, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export type Dispatch<Parent> = (
   message: Tasks.Message,
   source: ItemSource | null,
@@ -742,12 +733,13 @@ const hosted = <Parent>(
   h: HtmlBuilder<Parent>,
   emit: Dispatch<NoInfer<Parent>>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Key(screen._tag),
-    host.Screen(screen),
-    host.OnInteracted(({ message, source }) => emit(message, source)),
-  ]);
+  return applyAttributes(h.div, [attribute("class", "task-browse")]).children(
+    TaskBrowse(h, {
+      key: screen._tag,
+      props: { screen: screen },
+      onEmit: { Interacted: ({ message, source }) => emit(message, source) },
+    }),
+  );
 };
 
 export const filterControl = <Parent>(
@@ -911,7 +903,7 @@ export const saveViewControl = <Parent>(
   emit: Dispatch<NoInfer<Parent>>,
 ) => {
   const view = Tasks.selectedView(model);
-  if (!view || !Tasks.viewChanged(model)) return h.empty;
+  if (!view || !Tasks.viewChanged(model)) return null;
   const write = model.savedViews.writes[view.id];
   return hosted(
     Screen.SaveView({

@@ -1,5 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { applyAttributes, attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   group: {
@@ -24,12 +28,9 @@ export const buttonGroup = <Message>(
   h: HtmlBuilder<Message>,
   label?: string,
 ): Html =>
-  h.div(
-    [
-      h.Role("group"),
-      ...(label ? [h.AriaLabel(label)] : []),
-      h.DataAttribute("slot", "button-group"),
-      h.Class(groupClassName),
-    ],
-    [...children],
-  );
+  applyAttributes(h.div, [
+    attribute("role", "group"),
+    ...(label ? [attribute("aria-label", label)] : []),
+    attribute("data-slot", "button-group"),
+    attribute("class", groupClassName),
+  ]).children([...children]);

@@ -1,6 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import type { HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   bubble: {
@@ -24,18 +26,12 @@ const styles = stylex.create({
 });
 
 export const bubble = <Message>(text: string, h: HtmlBuilder<Message>) =>
-  h.div(
-    [
-      h.DataAttribute("slot", "bubble"),
-      h.Class(stylex.props(styles.bubble).className ?? ""),
-    ],
-    [
-      h.p(
-        [
-          h.DataAttribute("slot", "bubble-content"),
-          h.Class(stylex.props(styles.content).className ?? ""),
-        ],
-        [text],
-      ),
-    ],
-  );
+  h.div
+    .attr("data-slot", "bubble")
+    .class(stylex.props(styles.bubble).className ?? "")
+    .children([
+      h.p
+        .attr("data-slot", "bubble-content")
+        .class(stylex.props(styles.content).className ?? "")
+        .children([text]),
+    ]);

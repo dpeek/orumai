@@ -1,8 +1,12 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { applyAttributes, attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const compactSurfacePadding = "0.25rem";
 const compactSurfaceBorderWidth = "1px";
@@ -74,38 +78,29 @@ export const toolbar = <Message>(
 ) => {
   const controls = props.controls
     ? [
-        h.div(
-          [
-            h.Key("toolbar-controls"),
-            h.DataAttribute("slot", "toolbar-controls"),
-            h.Class(stylex.props(styles.slot, styles.controls).className ?? ""),
-          ],
-          [...props.controls],
-        ),
+        h.div
+          .key("toolbar-controls")
+          .attr("data-slot", "toolbar-controls")
+          .class(stylex.props(styles.slot, styles.controls).className ?? "")
+          .children([...props.controls]),
       ]
     : [];
-  const end = h.div(
-    [
-      h.Key("toolbar-end"),
-      h.DataAttribute("slot", "toolbar-end"),
-      h.Class(endClassName),
-    ],
-    [...props.end],
-  );
-  return h.div(
-    [
-      ...(props.label === undefined
-        ? []
-        : [h.Role("toolbar"), h.AriaLabel(props.label)]),
-      h.DataAttribute("slot", "toolbar"),
-      h.Class(toolbarClassName("transparent")),
-    ],
-    [
-      h.div(
-        [h.DataAttribute("slot", "toolbar-start"), h.Class(startClassName)],
-        [...props.start],
-      ),
-      ...(props.controlsAfterEnd ? [end, ...controls] : [...controls, end]),
-    ],
-  );
+  const end = h.div
+    .key("toolbar-end")
+    .attr("data-slot", "toolbar-end")
+    .class(endClassName)
+    .children([...props.end]);
+  return applyAttributes(h.div, [
+    ...(props.label === undefined
+      ? []
+      : [attribute("role", "toolbar"), attribute("aria-label", props.label)]),
+    attribute("data-slot", "toolbar"),
+    attribute("class", toolbarClassName("transparent")),
+  ]).children([
+    h.div
+      .attr("data-slot", "toolbar-start")
+      .class(startClassName)
+      .children([...props.start]),
+    ...(props.controlsAfterEnd ? [end, ...controls] : [...controls, end]),
+  ]);
 };

@@ -1,7 +1,12 @@
+import { CommandMenu } from "@orumai/ui/effect";
+import { Scene as EffectScene } from "effect/ui/testing";
+import { Locator } from "effect/ui/testing";
+import { HtmlLocator } from "effect/ui/html/testing";
+import { Effect } from "effect";
 import { expect, it } from "@effect/vitest";
 import { Dialog } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import type { Html } from "effect/ui/html";
+import { routeScene } from "./route-view-test-support.ts";
 import { vi } from "vitest";
 import { control } from "./relation-filter-view.ts";
 import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
@@ -13,7 +18,6 @@ import {
   initialPrivate,
   Message,
   type Model,
-  type OutMessage,
   PrivateMessage,
   refreshPrivate,
   requestChoices,
@@ -155,54 +159,56 @@ const workspace = {
 const privateUpdate = (model: typeof initialPrivate, message: PrivateMessage) =>
   updatePrivate(model, message, "owner", "mail").model;
 
-it("opens one Related to menu with workspace and Mail results and no relationship selector", () => {
-  const picker = {
-    update,
-    view: (model: Model, h: HtmlBuilder<Message>) =>
-      control(
-        {
-          model,
-          index,
-          workspaces: [workspace],
-          failed: false,
-          selected: null,
-          privateFilter: {
-            target: "mail",
-            model: {
-              ...initialPrivate,
-              picker: model,
-              access,
-              choices: [mail],
+it.effect(
+  "opens one Related to menu with workspace and Mail results and no relationship selector",
+  () =>
+    Effect.gen(function* () {
+      const picker = {
+        update,
+        view: (model: Model, h: Html.H<Message>) =>
+          control(
+            {
+              model,
+              index,
+              workspaces: [workspace],
+              failed: false,
+              selected: null,
+              privateFilter: {
+                target: "mail",
+                model: {
+                  ...initialPrivate,
+                  picker: model,
+                  access,
+                  choices: [mail],
+                },
+                onPick: () => Message.Focused(),
+              },
+              toParentMessage: (message) => message,
             },
-            onPick: () => Message.Focused(),
+            h,
+          ),
+      };
+      {
+        const scene = yield* routeScene(picker, initial);
+        scene.click(HtmlLocator.role("button", { name: "Related to" }));
+        scene.expect(Locator.tag("select")).toBeAbsent();
+        const menus = EffectScene.children(scene.view, CommandMenu);
+        expect(menus).toHaveLength(1);
+        expect(menus[0]?.props).toMatchObject({
+          config: {
+            listLabel: "Related to",
+            items: expect.arrayContaining([
+              expect.objectContaining({ label: task.title, detail: "Task" }),
+              expect.objectContaining({
+                label: mail.title,
+                detail: "Conversation",
+              }),
+            ]),
           },
-          toParentMessage: (message) => message,
-        },
-        h,
-      ),
-  };
-  Scene.scene(
-    picker,
-    Scene.given(initial),
-    Scene.click(Scene.role("button", { name: "Related to" })),
-    Scene.expect(Scene.selector("select")).toBeAbsent(),
-    (simulation: Scene.SceneSimulation<Model, Message, OutMessage>) => {
-      const menus = Scene.findAll(simulation.html, "orumai-command-menu");
-      expect(menus).toHaveLength(1);
-      expect(menus[0]?.data?.props?.config).toMatchObject({
-        listLabel: "Related to",
-        items: expect.arrayContaining([
-          expect.objectContaining({ label: task.title, detail: "Task" }),
-          expect.objectContaining({
-            label: mail.title,
-            detail: "Conversation",
-          }),
-        ]),
-      });
-      return simulation;
-    },
-  );
-});
+        });
+      }
+    }),
+);
 
 it("offers every workspace kind and Mail together without confusing identical IDs", () => {
   const picker = {

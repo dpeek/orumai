@@ -1,15 +1,17 @@
+import type { View } from "effect/ui";
+import { applyAttributes, onRemove } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Drawer } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import { buttonClassName } from "./button.ts";
 import { Message as DialogMessage, type Model } from "./dialog-state.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { layerContentAttribute, PlaceLayerContent } from "./layer-content.ts";
 import { controls } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = EffectHtml.H<Message>;
 
 const motion = "@media (prefers-reduced-motion: no-preference)";
 const styles = stylex.create({
@@ -74,7 +76,6 @@ const styles = stylex.create({
 });
 
 const Config = Schema.Struct({
-  contentInSlots: Schema.optionalKey(Schema.Boolean),
   id: Schema.String,
   title: Schema.String,
   triggerId: Schema.String,
@@ -82,21 +83,9 @@ const Config = Schema.Struct({
   hasHeaderActions: Schema.Boolean,
 });
 const Events = UiSchema.TaggedEnum({ Dismissed: {}, Closed: {} });
-const element = CustomElement.define({
-  tag: "orumai-navigation-drawer",
-  properties: { config: Config },
-  events: {
-    dismissed: Events.cases.Dismissed,
-    closed: Events.cases.Closed,
-  },
-});
-
-const bodyId = (id: string) => `${id}-drawer-body`;
-const actionsId = (id: string) => `${id}-drawer-actions`;
-
 export const NavigationDrawer = EffectHtml.component({
   name: "OrumaiNavigationDrawer",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Config }),
   slots: ["content", "headerActions"],
   model: Schema.Void,
   message: Events,
@@ -108,8 +97,7 @@ export const NavigationDrawer = EffectHtml.component({
     Closed: ($, event) => $.emit(event),
   },
   view: (h) => {
-    const { id, title, triggerId, open, hasHeaderActions, contentInSlots } =
-      h.props.config;
+    const { id, title, triggerId, open, hasHeaderActions } = h.props.config;
     return Drawer(h, {
       key: id,
       props: { id, open, triggerId, swipeDirection: "left" },
@@ -149,13 +137,7 @@ export const NavigationDrawer = EffectHtml.component({
                           ),
                         )
                         .children(title),
-                      contentInSlots
-                        ? h.slots.headerActions
-                        : hasHeaderActions
-                          ? h.div.onMount(
-                              PlaceLayerContent({ id: actionsId(id) }),
-                            )
-                          : undefined,
+                      hasHeaderActions ? h.slots.headerActions : undefined,
                       parts
                         .close(
                           parts.initialFocus(
@@ -188,34 +170,13 @@ export const NavigationDrawer = EffectHtml.component({
                             .children(h.path.attr("d", "M6 6l12 12M6 18L18 6")),
                         ),
                     ),
-                  parts
-                    .content(h.div)
-                    .children(
-                      contentInSlots
-                        ? h.slots.content
-                        : h.div.onMount(PlaceLayerContent({ id: bodyId(id) })),
-                    ),
+                  parts.content(h.div).children(h.slots.content),
                 ),
             ),
         ) ?? h.div,
     });
   },
 });
-
-export const registerNavigationDrawer = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, NavigationDrawer, {
-    props: {
-      config: {
-        id: "",
-        title: "",
-        triggerId: "",
-        open: false,
-        hasHeaderActions: false,
-      },
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
 
 export const navigationDrawer = <ParentMessage>(
   {
@@ -235,42 +196,29 @@ export const navigationDrawer = <ParentMessage>(
   },
   h: HtmlBuilder<ParentMessage>,
 ): Html => {
-  const view = element.withMessage(h);
-  return h.div(
-    [
-      h.Key(id),
-      ...(isOpen
-        ? [h.OnUnmount(toParentMessage(DialogMessage.Unmounted()))]
-        : []),
-    ],
-    [
-      h.div(
-        [h.Hidden(true)],
-        [
-          h.div([layerContentAttribute(h), h.Id(bodyId(id))], [content]),
-          ...(headerActions?.length
-            ? [
-                h.div(
-                  [layerContentAttribute(h), h.Id(actionsId(id))],
-                  [...headerActions],
-                ),
-              ]
-            : []),
-        ],
-      ),
-      view([
-        view.Config({
+  return applyAttributes(
+    h.div.key(id),
+    isOpen ? [onRemove(h, toParentMessage(DialogMessage.Unmounted()))] : [],
+  ).children(
+    NavigationDrawer(h, {
+      key: id,
+      props: {
+        config: {
           id,
-          triggerId,
           title,
+          triggerId,
           open: isOpen,
-          hasHeaderActions: (headerActions?.length ?? 0) > 0,
-        }),
-        view.OnDismissed(() => toParentMessage(DialogMessage.RequestedClose())),
-        view.OnClosed(() =>
-          toParentMessage(DialogMessage.CompletedCloseDialog()),
-        ),
-      ]),
-    ],
+          hasHeaderActions: Boolean(headerActions?.length),
+        },
+      },
+      slots: {
+        content: h.div.children(content),
+        headerActions: h.div.children(headerActions ?? []),
+      },
+      onEmit: {
+        Dismissed: () => toParentMessage(DialogMessage.RequestedClose()),
+        Closed: () => toParentMessage(DialogMessage.CompletedCloseDialog()),
+      },
+    }),
   );
 };

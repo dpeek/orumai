@@ -1,14 +1,16 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import {
   Positioning,
   Tooltip as EffectTooltip,
   TooltipProvider,
 } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
+
 import { buttonClassName } from "./button.ts";
 import { focusRingClassName } from "./focus-ring.ts";
 import { kbdGroupClassName, tooltipKbdClassName } from "./kbd.ts";
@@ -117,16 +119,10 @@ const TooltipProps = Schema.Struct({
 });
 type TooltipProps = typeof TooltipProps.Type;
 
-const tooltipElement = CustomElement.define({
-  tag: "orumai-tooltip",
-  properties: { tooltip: TooltipProps },
-  events: { activated: Events.cases.Activated },
-});
-
 export const IconTooltip = EffectHtml.component({
   name: "OrumaiIconTooltip",
   props: Schema.Struct({
-    ...tooltipElement.properties,
+    tooltip: TooltipProps,
     closeDelay: Schema.optionalKey(Schema.Number),
     rootClassName: Schema.optionalKey(Schema.String),
   }),
@@ -302,11 +298,6 @@ const GroupItem = Schema.Struct({
 });
 export type GroupItem = typeof GroupItem.Type;
 const GroupEvents = UiSchema.TaggedEnum({ Activated: { id: Schema.String } });
-const groupElement = CustomElement.define({
-  tag: "orumai-tooltip-group",
-  properties: { items: Schema.Array(GroupItem) },
-  events: { activated: GroupEvents.cases.Activated },
-});
 
 const AnimateTooltipHandoff = Mount.make(
   "AnimateTooltipHandoff",
@@ -402,7 +393,7 @@ const AnimateTooltipHandoff = Mount.make(
 
 export const IconTooltipGroup = EffectHtml.component({
   name: "OrumaiIconTooltipGroup",
-  props: Schema.Struct(groupElement.properties),
+  props: Schema.Struct({ items: Schema.Array(GroupItem) }),
   model: Schema.Void,
   message: GroupEvents,
   events: GroupEvents,
@@ -428,46 +419,3 @@ export const IconTooltipGroup = EffectHtml.component({
           ),
     }),
 });
-
-export const register = () => {
-  if (!customElements.get(tooltipElement.tag)) {
-    BrowserHost.defineElement(tooltipElement.tag, IconTooltip, {
-      props: {
-        tooltip: { label: "", iconPaths: [], trigger: { _tag: "Button" } },
-      },
-    }).pipe(Layer.launch, Effect.runFork);
-  }
-  if (!customElements.get(groupElement.tag)) {
-    BrowserHost.defineElement(groupElement.tag, IconTooltipGroup, {
-      props: { items: [] },
-    }).pipe(Layer.launch, Effect.runFork);
-  }
-};
-
-export const iconTooltip = <Message>(
-  { onActivate, ...props }: TooltipProps & { onActivate?: NoInfer<Message> },
-  h: HtmlBuilder<Message>,
-): Html => {
-  const element = tooltipElement.withMessage(h);
-  const { trigger } = props;
-  return onActivate !== undefined && trigger._tag === "Button"
-    ? element([
-        element.Tooltip({ ...props, trigger: { ...trigger, activates: true } }),
-        element.OnActivated(() => onActivate),
-      ])
-    : element([element.Tooltip(props)]);
-};
-
-export const iconTooltipGroup = <Message>(
-  props: {
-    items: readonly GroupItem[];
-    onActivate: (id: string) => Message;
-  },
-  h: HtmlBuilder<Message>,
-): Html => {
-  const element = groupElement.withMessage(h);
-  return element([
-    element.Items(props.items),
-    element.OnActivated(({ id }) => props.onActivate(id)),
-  ]);
-};

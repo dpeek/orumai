@@ -1,15 +1,18 @@
-import { it } from "@effect/vitest";
-import { vi } from "vitest";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
 import { FocusDetail } from "./item-detail.ts";
+import { Locator } from "effect/ui/testing";
+import { HtmlLocator } from "effect/ui/html/testing";
+import { Effect } from "effect";
+import { expect, it } from "@effect/vitest";
+import { vi } from "vitest";
+import type { Html } from "effect/ui/html";
+import { routeScene } from "./route-view-test-support.ts";
 import type { IndexedItem, ItemIndex } from "./item-sync-contract.ts";
 import { linksPage } from "./items-contract.ts";
 import type * as Links from "./links.ts";
 import { searchLimit, searchPath } from "./search-contract.ts";
 import { tagLinkDetail, tagLinkDetailPane } from "./tag-link-detail.ts";
 
-// Render the shared Foldkit controls in Vitest without compiling StyleX.
+// Render the shared Effect UI controls in Vitest without compiling StyleX.
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),
   () => ({
@@ -55,144 +58,189 @@ const detail = {
       message._tag === "Synced" ? { ...model, index: message.index } : model,
     outMessage: message._tag === "RequestedCopyUrl" ? message.url : undefined,
   }),
-  view: (model: Model, h: HtmlBuilder<Message>) =>
+  view: (model: Model, h: Html.H<Message>) =>
     tagLinkDetail(
       {
         ...model,
         id,
-        related: (source) => h.section([h.AriaLabel("Related")], [source]),
-        screenSwitcher: () => h.empty,
+        related: (source) =>
+          h.section.attr("aria-label", "Related").children([source]),
+        screenSwitcher: () => null,
         toLinksMessage: (message) => message,
       },
       h,
     ),
 };
-const focused = Scene.Mount.resolve(FocusDetail, { _tag: "FocusUpdated" });
-const open = Scene.role("link", { name: "Open link" });
-const related = Scene.label("Related");
+const open = HtmlLocator.role("link", { name: "Open link" });
+const related = HtmlLocator.label("Related");
 
-it("lists all tagged items, independently of Related, and updates with the index", () => {
-  const rows: IndexedItem[] = Array.from(
-    { length: searchLimit + 1 },
-    (_, i) => ({
-      ...tag,
-      id: crypto.randomUUID(),
-      title: `Task ${i}`,
-      kind: "task",
-      tagIds: [id],
-    }),
-  );
-  const file: IndexedItem = {
-    ...rows[0]!,
-    kind: "file",
-    id: crypto.randomUUID(),
-    title: "Notes",
-  };
-  Scene.scene(
-    detail,
-    Scene.given({
-      kind: "tag",
-      index: snapshot(tag, ...rows, file, {
-        ...file,
+it.effect(
+  "lists all tagged items, independently of Related, and updates with the index",
+  () =>
+    Effect.gen(function* () {
+      const rows: IndexedItem[] = Array.from(
+        { length: searchLimit + 1 },
+        (_, i) => ({
+          ...tag,
+          id: crypto.randomUUID(),
+          title: `Task ${i}`,
+          kind: "task",
+          tagIds: [id],
+        }),
+      );
+      const file: IndexedItem = {
+        ...rows[0]!,
+        kind: "file",
         id: crypto.randomUUID(),
-        tagIds: [],
-      }),
-      failed: false,
+        title: "Notes",
+      };
+      {
+        const scene = yield* routeScene(detail, {
+          kind: "tag",
+          index: snapshot(tag, ...rows, file, {
+            ...file,
+            id: crypto.randomUUID(),
+            tagIds: [],
+          }),
+          failed: false,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(HtmlLocator.label("Back to Search"))
+          .toHaveAttribute("href", searchPath);
+        scene
+          .expect(HtmlLocator.label("Tagged items"))
+          .toHaveText(new RegExp("Notes"));
+        scene
+          .expect(HtmlLocator.role("link", { name: "Notes" }))
+          .toHaveAttribute("aria-description", "File");
+        expect(scene.all(Locator.attr("data-slot", "item-media"))).toHaveLength(
+          rows.length + 1,
+        );
+        scene
+          .expect(Locator.attr("data-slot", "item-description"))
+          .toBeAbsent();
+        expect(scene.all(Locator.attr("data-slot", "item"))).toHaveLength(
+          rows.length + 1,
+        );
+        scene.expect(related).toHaveText(id);
+        scene.given(
+          (model) =>
+            detail.update(model, {
+              _tag: "Synced",
+              index: snapshot({ ...tag, title: "Released" }),
+            }).model,
+        );
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene.expect(Locator.text("Released")).toExist();
+        scene.expect(Locator.text("No items have this tag.")).toExist();
+        scene.expect(related).toHaveText(id);
+        scene.given(
+          (model) =>
+            detail.update(model, { _tag: "Synced", index: snapshot() }).model,
+        );
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene.expect(Locator.text("This tag is unavailable.")).toExist();
+        scene.expect(related).toBeAbsent();
+      }
     }),
-    focused,
-    Scene.expect(Scene.label("Back to Search")).toHaveAttr("href", searchPath),
-    Scene.expect(Scene.label("Tagged items")).toContainText("Notes"),
-    Scene.expect(Scene.role("link", { name: "Notes" })).toHaveAttr(
-      "aria-description",
-      "File",
-    ),
-    Scene.expectAll(Scene.all.selector('[data-slot="item-media"]')).toHaveCount(
-      rows.length + 1,
-    ),
-    Scene.expect(Scene.selector('[data-slot="item-description"]')).toBeAbsent(),
-    Scene.expectAll(Scene.all.selector('[data-slot="item"]')).toHaveCount(
-      rows.length + 1,
-    ),
-    Scene.expect(related).toHaveText(id),
-    Scene.Subscription.emit({
-      _tag: "Synced",
-      index: snapshot({ ...tag, title: "Released" }),
+);
+
+it.effect(
+  "opens saved URLs explicitly and copies the exact value from the item index",
+  () =>
+    Effect.gen(function* () {
+      {
+        const scene = yield* routeScene(detail, {
+          kind: "link",
+          index: snapshot(link),
+          failed: false,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(HtmlLocator.label("Back to Links"))
+          .toHaveAttribute("href", linksPage);
+        scene.expect(Locator.text(link.title)).toExist();
+        scene
+          .expect(Locator.tag("time"))
+          .toHaveAttribute("datetime", new Date(link.savedAt!).toISOString());
+        scene.expect(open).toHaveAttribute("href", link.title);
+        scene.expect(open).toHaveAttribute("target", "_blank");
+        scene.expect(open).toHaveAttribute("rel", "noopener noreferrer");
+        scene.expect(related).toHaveText(id);
+        scene.click(HtmlLocator.role("button", { name: "Copy URL" }));
+        scene.emitted(link.title);
+      }
     }),
-    Scene.expect(Scene.text("Released")).toExist(),
-    Scene.expect(Scene.text("No items have this tag.")).toExist(),
-    Scene.expect(related).toHaveText(id),
-    Scene.Subscription.emit({ _tag: "Synced", index: snapshot() }),
-    Scene.expect(Scene.text("This tag is unavailable.")).toExist(),
-    Scene.expect(related).toBeAbsent(),
-  );
-});
+);
 
-it("opens saved URLs explicitly and copies the exact value from the item index", () => {
-  Scene.scene(
-    detail,
-    Scene.given({ kind: "link", index: snapshot(link), failed: false }),
-    focused,
-    Scene.expect(Scene.label("Back to Links")).toHaveAttr("href", linksPage),
-    Scene.expect(Scene.text(link.title)).toExist(),
-    Scene.expect(Scene.selector("time")).toHaveAttr(
-      "dateTime",
-      new Date(link.savedAt!).toISOString(),
-    ),
-    Scene.expect(open).toHaveAttr("href", link.title),
-    Scene.expect(open).toHaveAttr("target", "_blank"),
-    Scene.expect(open).toHaveAttr("rel", "noopener noreferrer"),
-    Scene.expect(related).toHaveText(id),
-    Scene.click(Scene.role("button", { name: "Copy URL" })),
-    Scene.expectOutMessage(link.title),
-  );
-});
+it.effect("does not expose actions for unsafe URLs or a mismatched kind", () =>
+  Effect.gen(function* () {
+    for (const item of [
+      tag,
+      { ...link, title: "javascript:alert(1)" },
+      { ...link, title: "https://a:b@example.org" },
+    ]) {
+      const scene = yield* routeScene(detail, {
+        kind: "link",
+        index: snapshot(item),
+        failed: false,
+      });
+      scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+      scene.expect(open).toBeAbsent();
+      scene.expect(related).toBeAbsent();
+      scene.expect(Locator.text("This link is unavailable.")).toExist();
+    }
+  }),
+);
 
-it("does not expose actions for unsafe URLs or a mismatched kind", () => {
-  for (const item of [
-    tag,
-    { ...link, title: "javascript:alert(1)" },
-    { ...link, title: "https://a:b@example.org" },
-  ])
-    Scene.scene(
-      detail,
-      Scene.given({ kind: "link", index: snapshot(item), failed: false }),
-      focused,
-      Scene.expect(open).toBeAbsent(),
-      Scene.expect(related).toBeAbsent(),
-      Scene.expect(Scene.text("This link is unavailable.")).toExist(),
-    );
-});
-
-it("distinguishes loading from sync failure and keeps confirmed details visible", () => {
-  for (const failed of [false, true])
-    Scene.scene(
-      detail,
-      Scene.given({ kind: "tag", index: null, failed }),
-      focused,
-      Scene.expect(
-        Scene.within(Scene.label("Tag details"), Scene.role("status")),
-      ).toHaveText(failed ? "Could not load this tag." : "Loading tag…"),
-      Scene.expect(related).toBeAbsent(),
-    );
-  Scene.scene(
-    detail,
-    Scene.given({ kind: "link", index: snapshot(link), failed: true }),
-    focused,
-    Scene.expect(Scene.text("Could not refresh this link.")).toExist(),
-    Scene.expect(open).toHaveAttr("href", link.title),
-    Scene.expect(related).toHaveText(id),
-  );
-});
+it.effect(
+  "distinguishes loading from sync failure and keeps confirmed details visible",
+  () =>
+    Effect.gen(function* () {
+      for (const failed of [false, true]) {
+        const scene = yield* routeScene(detail, {
+          kind: "tag",
+          index: null,
+          failed,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(
+            Locator.inside(
+              HtmlLocator.label("Tag details"),
+              HtmlLocator.role("status"),
+            ),
+          )
+          .toHaveText(failed ? "Could not load this tag." : "Loading tag…");
+        scene.expect(related).toBeAbsent();
+      }
+      {
+        const scene = yield* routeScene(detail, {
+          kind: "link",
+          index: snapshot(link),
+          failed: true,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene.expect(Locator.text("Could not refresh this link.")).toExist();
+        scene.expect(open).toHaveAttribute("href", link.title);
+        scene.expect(related).toHaveText(id);
+      }
+    }),
+);
 
 const pane = {
   update: detail.update,
-  view: (model: Model, h: HtmlBuilder<Message>) =>
+  view: (model: Model, h: Html.H<Message>) =>
     tagLinkDetailPane(
       {
         ...model,
         id,
-        related: (source) => h.section([h.AriaLabel("Related")], [source]),
-        navigation: () => [h.a([h.Href(searchPath)], ["Back to results"])],
+        related: (source) =>
+          h.section.attr("aria-label", "Related").children([source]),
+        navigation: () => [
+          h.a.attr("href", searchPath).children("Back to results"),
+        ],
         href: (itemId) => `${searchPath}#${itemId}`,
         toLinksMessage: (message) => message,
       },
@@ -200,35 +248,46 @@ const pane = {
     ),
 };
 
-it("renders the same tag and link controls inside a collection's detail pane", () => {
-  const task = {
-    ...tag,
-    id: crypto.randomUUID(),
-    title: "Prepare",
-    kind: "task" as const,
-    tagIds: [id],
-  };
-  Scene.scene(
-    pane,
-    Scene.given({ kind: "tag", index: snapshot(tag, task), failed: false }),
-    focused,
-    Scene.expect(Scene.role("link", { name: "Back to results" })).toHaveAttr(
-      "href",
-      searchPath,
-    ),
-    Scene.expect(Scene.role("link", { name: "Manage tags" })).toExist(),
-    Scene.expect(
-      Scene.selector(`a[href="${searchPath}#${task.id}"]`),
-    ).toContainText(task.title),
-    Scene.expect(related).toHaveText(id),
-  );
-  Scene.scene(
-    pane,
-    Scene.given({ kind: "link", index: snapshot(link), failed: false }),
-    focused,
-    Scene.expect(open).toHaveAttr("href", link.title),
-    Scene.expect(related).toHaveText(id),
-    Scene.click(Scene.role("button", { name: "Copy URL" })),
-    Scene.expectOutMessage(link.title),
-  );
-});
+it.effect(
+  "renders the same tag and link controls inside a collection's detail pane",
+  () =>
+    Effect.gen(function* () {
+      const task = {
+        ...tag,
+        id: crypto.randomUUID(),
+        title: "Prepare",
+        kind: "task" as const,
+        tagIds: [id],
+      };
+      {
+        const scene = yield* routeScene(pane, {
+          kind: "tag",
+          index: snapshot(tag, task),
+          failed: false,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene
+          .expect(HtmlLocator.role("link", { name: "Back to results" }))
+          .toHaveAttribute("href", searchPath);
+        scene
+          .expect(HtmlLocator.role("link", { name: "Manage tags" }))
+          .toExist();
+        scene
+          .expect(Locator.attr("href", `${searchPath}#${task.id}`))
+          .toHaveText(new RegExp(task.title));
+        scene.expect(related).toHaveText(id);
+      }
+      {
+        const scene = yield* routeScene(pane, {
+          kind: "link",
+          index: snapshot(link),
+          failed: false,
+        });
+        scene.mounted(FocusDetail, { _tag: "FocusUpdated" });
+        scene.expect(open).toHaveAttribute("href", link.title);
+        scene.expect(related).toHaveText(id);
+        scene.click(HtmlLocator.role("button", { name: "Copy URL" }));
+        scene.emitted(link.title);
+      }
+    }),
+);

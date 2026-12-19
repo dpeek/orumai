@@ -4,8 +4,8 @@ import {
   ToastVariant,
 } from "@orumai/ui/toast-entry";
 import { Schema } from "effect";
-import type { Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import type * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { MailMessageId, TrashBatchId } from "./inbox-contract.ts";
 import { TaskViewUndo } from "./task-views-contract.ts";
 import { PersonId } from "./people-contract.ts";
@@ -17,7 +17,7 @@ export const ContactUndo = Schema.Struct({
   name: Schema.String,
   source: Schema.optionalKey(ItemSource),
 });
-export const Action = defineMessageUnion({
+export const Action = MessageSchema.TaggedEnum({
   RestoreMail: {
     id: MailMessageId,
     subject: Schema.optional(Schema.String),
@@ -62,7 +62,7 @@ export const init = (generation = 0): Model => ({ generation, entries: [] });
 
 // Changing the generation makes events from a previous account harmless.
 export const clear = (model: Model): Model => init(model.generation + 1);
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Dismissed: { generation: Schema.Int, id: Schema.String },
   Activated: { generation: Schema.Int, id: Schema.String },
 });

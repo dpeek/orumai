@@ -147,7 +147,6 @@ export const view = <Parent>(
         open: model.open,
         triggerId: model.triggerId,
         pending: false,
-        contentInSlots: true,
       },
     },
     onEmit: {

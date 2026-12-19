@@ -1,6 +1,7 @@
 import { Schema } from "effect";
-import { Command, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import * as Files from "./files.ts";
 import { filesFromItems } from "./item-files.ts";
 import { tasksFromItems } from "./item-tasks.ts";
@@ -32,7 +33,7 @@ export const init = (
   files: { ...Files.initial, session: { ...session, source } },
 });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Task: { message: Tasks.Message },
   File: { message: Files.Message },
 });

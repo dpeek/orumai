@@ -309,7 +309,6 @@ const attachmentActions = (model: Reader, h: H) => {
     PopoverPanel(h, {
       props: {
         panelId: popover.id,
-        contentId: "",
         anchorId: buttonId,
         label,
         labelledBy: "",

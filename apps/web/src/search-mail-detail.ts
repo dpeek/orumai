@@ -1,8 +1,11 @@
+import { matchMessage } from "@orumai/ui/match-message";
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import { MailboxId } from "@orumai/core/mail-import";
 import { Effect, Schema } from "effect";
-import { Command, Update } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { readSessionChange } from "./browser-session-change.ts";
 import { workspaceRetryButton } from "./workspace.ts";
 import {
@@ -16,6 +19,8 @@ import { mailReader, messageBody, messageFromEntry } from "./inbox-reader.ts";
 import { mailAvatar } from "./mail-avatar.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 const messageRef = { id: MailMessageId, mailboxId: MailboxId };
 export const Model = Schema.Struct({
   ...messageRef,
@@ -25,7 +30,7 @@ export const Model = Schema.Struct({
 });
 export type Model = typeof Model.Type;
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Completed: { request: Schema.String, entry: Schema.NullOr(MailEntry) },
   SessionExpired: { request: Schema.String },
   Retry: {},
@@ -96,7 +101,7 @@ export const update = (
 ): Update.Return<Model, Message> =>
   model.epoch !== readSessionChange()
     ? { model: unavailable(model) }
-    : Message.match<Update.Return<Model, Message>>(message, {
+    : matchMessage<Update.Return<Model, Message>>()(message, {
         Completed: ({ request, entry }) =>
           request === model.request
             ? { model: { ...model, request: null, entry } }
@@ -113,13 +118,14 @@ const content = <ParentMessage>(
 ) => {
   if (entry)
     return [
-      h.p([h.Class("inbox-preview")], [`To ${entry.to}`]),
+      h.p.class("inbox-preview").children([`To ${entry.to}`]),
       ...messageBody(entry, h),
     ];
-  if (request) return [h.p([h.Role("status")], ["Opening message…"])];
+  if (request)
+    return [h.p.attr("role", "status").children(["Opening message…"])];
   return [
-    h.p([h.Role("alert")], ["This message is unavailable."]),
-    h.div([], [workspaceRetryButton(toParent(Message.Retry()), h)]),
+    h.p.attr("role", "alert").children(["This message is unavailable."]),
+    h.div.children([workspaceRetryButton(toParent(Message.Retry()), h)]),
   ];
 };
 
@@ -136,19 +142,16 @@ export const pane = <ParentMessage>(
       messages: model.entry ? [messageFromEntry(model.entry)] : [],
       before: model.entry
         ? [
-            h.div(
-              [h.Class("inbox-conversation-heading")],
-              [
-                h.a(
-                  [
-                    h.Href(
-                      mailboxUrl(mailMessageLink(model.id), model.mailboxId),
-                    ),
-                  ],
-                  ["Open in Mail"],
-                ),
-              ],
-            ),
+            h.div
+              .class("inbox-conversation-heading")
+              .children([
+                h.a
+                  .attr(
+                    "href",
+                    mailboxUrl(mailMessageLink(model.id), model.mailboxId),
+                  )
+                  .children(["Open in Mail"]),
+              ]),
           ]
         : [],
       active: { id: model.id, content: content(model, toParent, h) },
@@ -156,17 +159,10 @@ export const pane = <ParentMessage>(
         const sender = people?.sender ?? { address, name: "" };
         return {
           name: sender.name,
-          picture: h.span(
-            [h.Class("inbox-profile-avatar"), h.Title(address)],
-            [
-              mailAvatar(
-                h,
-                undefined,
-                sender,
-                toParent(Message.AvatarMounted()),
-              ),
-            ],
-          ),
+          picture: h.span
+            .class("inbox-profile-avatar")
+            .attr("title", address)
+            .children([mailAvatar(h, undefined, sender)]),
         };
       },
     },

@@ -92,7 +92,6 @@ export const composeView = <Parent>(
     key: dialogId,
     props: {
       config: {
-        contentInSlots: true,
         id: dialogId,
         open,
         title: composeTitle(reply),

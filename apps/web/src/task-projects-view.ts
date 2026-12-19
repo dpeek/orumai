@@ -1,3 +1,5 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute } from "@orumai/ui/view-attributes";
 import {
   alert,
   button,
@@ -10,13 +12,14 @@ import {
   sidebarClassNames,
   squareChartGanttIconPaths,
 } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
 import { chatConversationPath } from "./chat-route.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { projectForm } from "./project-detail.ts";
 import * as Projects from "./task-projects.ts";
 import { taskProjectPath } from "./tasks-contract.ts";
 import { viewNavigationRow } from "./view-navigation.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const createProjectButton = <Message>(
   model: Projects.Model,
@@ -28,7 +31,7 @@ export const createProjectButton = <Message>(
       variant: "ghost",
       size: "icon-xs",
       ariaLabel: "Add project",
-      attributes: [h.Title("Add project")],
+      attributes: [attribute("title", "Add project")],
       disabled: model.projects === null || model.loadError,
       dialogId: model.dialog.id,
       onClick: toProjectMessage(Projects.Message.OpenedCreate()),
@@ -70,36 +73,38 @@ export const projectNavigation = <Message>(
         runnerRepositoryName(repositoryUrl),
       )
     : model.projects;
-  if (!projects?.length) return h.empty;
+  if (!projects?.length) return null;
   const projectPath = inChat ? chatConversationPath : taskProjectPath;
   const toMenu = (message: ItemActionMenu.Message) =>
     toProjectMessage(Projects.Message.GotMenu({ surface, message }));
   const items = [
     { action: "edit", label: "Edit", iconPaths: editIconPaths },
   ] as const;
-  return h.ul(
-    [h.Class(sidebarClassNames.list), h.AriaLabel("Projects")],
-    projects.map(({ id, name }) =>
-      viewNavigationRow(
-        {
-          id,
-          name,
-          href: projectPath(id),
-          icon: outlineIcon(
-            h,
-            inChat ? hashIconPaths : squareChartGanttIconPaths,
-          ),
-          current: id === selectedId,
-          menu: model.menus[surface],
-          items,
-          actions: Projects.menu,
-          toMenu,
-          keepActionVisible: surface === "sheet",
-        },
-        h,
+  return h.ul
+    .class(sidebarClassNames.list)
+    .attr("aria-label", "Projects")
+    .children(
+      projects.map(({ id, name }) =>
+        viewNavigationRow(
+          {
+            id,
+            name,
+            href: projectPath(id),
+            icon: outlineIcon(
+              h,
+              inChat ? hashIconPaths : squareChartGanttIconPaths,
+            ),
+            current: id === selectedId,
+            menu: model.menus[surface],
+            items,
+            actions: Projects.menu,
+            toMenu,
+            keepActionVisible: surface === "sheet",
+          },
+          h,
+        ),
       ),
-    ),
-  );
+    );
 };
 
 export const projectDialog = <Message>(

@@ -1,8 +1,16 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  attribute,
+  booleanAttribute,
+  property,
+  listen,
+} from "@orumai/ui/view-attributes";
 import { button, Dialog, field, input } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
 import { taskTitleLimit } from "./tasks-contract.ts";
 import * as Views from "./task-views.ts";
 import { type Message, toViewMessage } from "./tasks.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const renameTaskViewDialog = (
   model: Views.Model,
@@ -23,26 +31,34 @@ export const renameTaskViewDialog = (
         toViewMessage(Views.Message.GotDialog({ message })),
       content: (initialFocus) =>
         rename
-          ? h.form(
-              [h.OnSubmit(toViewMessage(Views.Message.SubmittedName()))],
-              [
+          ? h.form
+              .on("submit", toViewMessage(Views.Message.SubmittedName()))
+              .children([
                 field(
                   "View name",
                   input<Message>(
                     [
                       ...initialFocus,
-                      h.Id("rename-task-view-name"),
-                      h.Type("text"),
-                      h.Required(true),
-                      h.Maxlength(taskTitleLimit),
-                      h.Readonly(pending),
-                      h.Value(rename.name),
-                      h.AriaInvalid(rename.error !== null),
+                      attribute("id", "rename-task-view-name"),
+                      attribute("type", "text"),
+                      booleanAttribute("required", true),
+                      attribute("maxlength", taskTitleLimit),
+                      booleanAttribute("readonly", pending),
+                      property("value", rename.name),
+                      attribute("aria-invalid", rename.error !== null),
                       ...(rename.error
-                        ? [h.AriaDescribedBy("rename-task-view-error")]
+                        ? [
+                            attribute(
+                              "aria-describedby",
+                              "rename-task-view-error",
+                            ),
+                          ]
                         : []),
-                      h.OnInput((name) =>
-                        toViewMessage(Views.Message.ChangedName({ name })),
+                      listen("input", ({ value }: { value: string }) =>
+                        ((name) =>
+                          toViewMessage(Views.Message.ChangedName({ name })))(
+                          value,
+                        ),
                       ),
                     ],
                     h,
@@ -51,10 +67,10 @@ export const renameTaskViewDialog = (
                 ),
                 ...(rename.error
                   ? [
-                      h.p(
-                        [h.Id("rename-task-view-error"), h.Role("alert")],
-                        [rename.error],
-                      ),
+                      h.p
+                        .attr("id", "rename-task-view-error")
+                        .attr("role", "alert")
+                        .children([rename.error]),
                     ]
                   : []),
                 Dialog.footer(
@@ -80,9 +96,8 @@ export const renameTaskViewDialog = (
                   ],
                   h,
                 ),
-              ],
-            )
-          : h.empty,
+              ])
+          : null,
     },
     h,
   );

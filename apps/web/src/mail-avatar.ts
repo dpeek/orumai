@@ -1,10 +1,12 @@
-import { avatar as uiAvatar } from "@orumai/ui";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { avatar } from "@orumai/ui/effect";
 import type { MailPerson } from "./inbox-contract.ts";
 import type { PersonSummary } from "./people-contract.ts";
 import { profileInitials } from "./people.ts";
 import { contactImage } from "./contact-image.ts";
 import { websiteIconPath } from "./website-icon-host.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const mailAvatarAppearance = (
   person: PersonSummary | undefined,
@@ -26,5 +28,4 @@ export const mailAvatar = <Message>(
   h: HtmlBuilder<Message>,
   person: PersonSummary | undefined,
   sender: MailPerson,
-  imageMounted: Message,
-) => uiAvatar({ ...mailAvatarAppearance(person, sender), imageMounted }, h);
+) => avatar(h, mailAvatarAppearance(person, sender), sender.address);

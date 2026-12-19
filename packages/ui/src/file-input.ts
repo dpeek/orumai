@@ -1,9 +1,17 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  applyAttributes,
+  attribute,
+  booleanAttribute,
+  listen,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { Html } from "effect/ui/html";
-import type { HtmlBuilder } from "foldkit/html";
 import { createField, effectField, field } from "./field.ts";
 import { effectOutlineIcon, outlineIcon } from "./icons.ts";
 import { alertColors, controls } from "./tokens.stylex.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   root: { display: "grid", gap: "0.375rem", minInlineSize: 0 },
@@ -86,59 +94,49 @@ export const fileInput = <Message>(
 ) => {
   const disabled = props.disabled === true || props.pending === true;
   const errorId = `${props.id}-error`;
-  return h.div(
-    [
-      h.DataAttribute("slot", "file-input"),
-      h.Class(stylex.props(styles.root).className ?? ""),
-    ],
-    [
+  return h.div
+    .attr("data-slot", "file-input")
+    .class(stylex.props(styles.root).className ?? "")
+    .children([
       field(
         props.label,
-        h.span(
-          [
-            h.DataAttribute("slot", "file-input-trigger"),
-            ...(disabled ? [h.DataAttribute("disabled", "")] : []),
-            h.Class(triggerClassName(!!props.error)),
-          ],
-          [
-            h.input([
-              h.Id(props.id),
-              h.Type("file"),
-              h.Multiple(props.multiple === true),
-              h.Disabled(disabled),
-              h.OnChange(() => props.onChange),
-              h.DataAttribute("slot", "file-input-control"),
-              ...(props.error
-                ? [h.AriaInvalid(true), h.AriaDescribedBy(errorId)]
-                : []),
-              h.Class(controlClassName),
-            ]),
-            outlineIcon(h, [uploadIconPath]),
-            h.span(
-              [h.AriaHidden(true)],
-              [props.multiple ? "Choose files" : "Choose file"],
-            ),
-          ],
-        ),
+        applyAttributes(h.span, [
+          attribute("data-slot", "file-input-trigger"),
+          ...(disabled ? [attribute("data-disabled", "")] : []),
+          attribute("class", triggerClassName(!!props.error)),
+        ]).children([
+          applyAttributes(h.input, [
+            attribute("id", props.id),
+            attribute("type", "file"),
+            booleanAttribute("multiple", props.multiple === true),
+            booleanAttribute("disabled", disabled),
+            listen("change", () => props.onChange),
+            attribute("data-slot", "file-input-control"),
+            ...(props.error
+              ? [
+                  attribute("aria-invalid", true),
+                  attribute("aria-describedby", errorId),
+                ]
+              : []),
+            attribute("class", controlClassName),
+          ]),
+          outlineIcon(h, [uploadIconPath]),
+          h.span
+            .attr("aria-hidden", `${true}`)
+            .children([props.multiple ? "Choose files" : "Choose file"]),
+        ]),
         h,
       ),
-      h.p(
-        [
-          h.Id(errorId),
-          h.Role("alert"),
-          h.Class(stylex.props(styles.feedback, styles.error).className ?? ""),
-        ],
-        props.error ? [props.error] : [],
-      ),
-      h.p(
-        [
-          h.Role("status"),
-          h.Class(stylex.props(styles.feedback).className ?? ""),
-        ],
-        props.pending ? ["Reading files…"] : [],
-      ),
-    ],
-  );
+      h.p
+        .attr("id", errorId)
+        .attr("role", "alert")
+        .class(stylex.props(styles.feedback, styles.error).className ?? "")
+        .children(props.error ? [props.error] : []),
+      h.p
+        .attr("role", "status")
+        .class(stylex.props(styles.feedback).className ?? "")
+        .children(props.pending ? ["Reading files…"] : []),
+    ]);
 };
 
 export const effectFileInput = <Message>(

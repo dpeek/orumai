@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import type { HtmlBuilder } from "foldkit/html";
-import { Scene } from "foldkit/test";
+import type { Html } from "effect/ui/html";
+import { routeScene } from "./route-view-test-support.ts";
 import { vi } from "vitest";
 import {
   creationProblems,
@@ -57,52 +57,60 @@ const studio = {
   tags: [{ id: "studio-tag", name: "Studio tag" }],
 };
 
-it("shows a workspace selector for multiple destinations and keeps the shared notice for one", () => {
-  const form = {
-    update: (model: Draft, id: string) => ({ model: pickWorkspace(model, id) }),
-    view: (model: Draft, h: HtmlBuilder<string>) =>
-      view(
-        model,
-        h,
-        {
-          workspace: (id) => id,
-          tag: () => "",
-          reload: "",
-        },
-        false,
-      ),
-  };
-  const draft = (ids: readonly string[] | null) =>
-    loaded(opened("document", ids, null, null), [personal, studio]);
-  const workspace = Scene.selector("select");
-  Scene.scene(
-    form,
-    Scene.given(draft(null)),
-    Scene.expect(Scene.text("Workspace")).toExist(),
-    Scene.expect(workspace).toHaveValue(""),
-    Scene.expect(Scene.role("alert")).toBeAbsent(),
-    Scene.change(workspace, studio.id),
-    Scene.expect(workspace).toHaveValue(studio.id),
-    Scene.expect(Scene.role("status")).toContainText("Studio is shared"),
-  );
-  Scene.scene(
-    form,
-    Scene.given(draft([studio.id])),
-    Scene.expect(workspace).toBeAbsent(),
-    Scene.expect(Scene.role("status")).toContainText("Studio is shared"),
-  );
-  Scene.scene(
-    form,
-    Scene.given(
-      loaded(opened("document", [studio.id], null, null), [
-        personal,
-        { ...studio, audience: "[]" },
-      ]),
-    ),
-    Scene.expect(workspace).toBeAbsent(),
-    Scene.expect(Scene.role("status")).toHaveText("Studio · Private"),
-  );
-});
+it.effect(
+  "shows a workspace selector for multiple destinations and keeps the shared notice for one",
+  () =>
+    Effect.gen(function* () {
+      const form = {
+        update: (model: Draft, id: string) => ({
+          model: pickWorkspace(model, id),
+        }),
+        view: (model: Draft, h: Html.H<string>) =>
+          view(
+            model,
+            h,
+            {
+              workspace: (id) => id,
+              tag: () => "",
+              reload: "",
+            },
+            false,
+          ),
+      };
+      const draft = (ids: readonly string[] | null) =>
+        loaded(opened("document", ids, null, null), [personal, studio]);
+      const workspace = Locator.tag("select");
+      {
+        const scene = yield* routeScene(form, draft(null));
+        scene.expect(Locator.text("Workspace")).toExist();
+        scene.expect(workspace).toHaveValue("");
+        scene.expect(HtmlLocator.role("alert")).toBeAbsent();
+        scene.change(workspace, studio.id);
+        scene.expect(workspace).toHaveValue(studio.id);
+        scene
+          .expect(HtmlLocator.role("status"))
+          .toHaveText(new RegExp("Studio is shared"));
+      }
+      {
+        const scene = yield* routeScene(form, draft([studio.id]));
+        scene.expect(workspace).toBeAbsent();
+        scene
+          .expect(HtmlLocator.role("status"))
+          .toHaveText(new RegExp("Studio is shared"));
+      }
+      {
+        const scene = yield* routeScene(
+          form,
+          loaded(opened("document", [studio.id], null, null), [
+            personal,
+            { ...studio, audience: "[]" },
+          ]),
+        );
+        scene.expect(workspace).toBeAbsent();
+        scene.expect(HtmlLocator.role("status")).toHaveText("Studio · Private");
+      }
+    }),
+);
 
 const taskModel = Tasks.update(
   Tasks.initial,
@@ -179,12 +187,10 @@ it.effect(
       });
       saved.expect(submit).toHaveAttribute("disabled", false);
       expect(EffectScene.children(saved.view, DropdownMenu)).toHaveLength(3);
-      saved
-        .click(submit)
-        .emitted({
-          _tag: "Interacted",
-          action: { _tag: "Task", message: Tasks.Message.Created() },
-        });
+      saved.click(submit).emitted({
+        _tag: "Interacted",
+        action: { _tag: "Task", message: Tasks.Message.Created() },
+      });
     }),
 );
 
@@ -206,12 +212,10 @@ it.effect(
         ),
       });
       unbound.expect(submit).toHaveAttribute("disabled");
-      choose
-        .change(workspace, studio.id)
-        .emitted({
-          _tag: "Interacted",
-          action: { _tag: "PickedWorkspace", id: studio.id },
-        });
+      choose.change(workspace, studio.id).emitted({
+        _tag: "Interacted",
+        action: { _tag: "PickedWorkspace", id: studio.id },
+      });
       for (const draft of [
         loaded(opened("task", [studio.id], null, null), [personal, studio]),
         loaded(

@@ -1,7 +1,9 @@
 import { Dialog, ItemActionMenu } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { ItemId } from "./items-contract.ts";
 import { Action, Notification } from "./notifications.ts";
 import { readViews, SavedViews, writeView } from "./saved-view-client.ts";
@@ -124,7 +126,7 @@ export const changed = (
     (a, b) => a.id === b.id && a.workspaceId === b.workspaceId,
   );
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Synced: { views: SavedViews },
   Load: {},
   Loaded: { request: Schema.String, views: Schema.NullOr(SavedViews) },
@@ -145,7 +147,7 @@ export const Message = defineMessageUnion({
   Focused: {},
 });
 export type Message = typeof Message.Type;
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Created: { id: ItemId },
   Deleted: TaskViewUndo.fields,
   Notify: { notification: Notification },

@@ -1,8 +1,18 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import {
+  type Attribute,
+  applyAttributes,
+  attribute,
+  key,
+  listen,
+} from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { controls, listRows } from "./tokens.stylex.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   group: {
@@ -291,14 +301,11 @@ export const itemGroup = <Message>(
   children: ReadonlyArray<Html>,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.ul(
-    [
-      h.Role("list"),
-      h.DataAttribute("slot", "item-group"),
-      h.Class(itemClassNames.group),
-    ],
-    [...children],
-  );
+  h.ul
+    .attr("role", "list")
+    .attr("data-slot", "item-group")
+    .class(itemClassNames.group)
+    .children([...children]);
 
 type ItemVariant = "default" | "outline";
 
@@ -324,90 +331,75 @@ export const item = <Message>(
   const descriptionId = `item-description-${props.key}`;
   const { variant = "default" } = props;
   const link = (children: Html[]) =>
-    h.a(
-      [
-        h.DataAttribute("slot", "item-link"),
-        h.Class(stylex.props(styles.link).className ?? ""),
-        h.Href(props.href!),
-        h.AriaLabel(props.title),
-        ...(props.description === undefined
-          ? []
-          : [h.AriaDescribedBy(descriptionId)]),
-        ...(props.linkAttributes ?? []),
-        ...(props.target
-          ? [h.Target(props.target), h.Rel("noopener noreferrer")]
-          : []),
-      ],
-      children,
-    );
-  const title = h.div(
-    [h.DataAttribute("slot", "item-title"), h.Class(itemClassNames.title)],
-    [props.title],
-  );
+    applyAttributes(h.a, [
+      attribute("data-slot", "item-link"),
+      attribute("class", stylex.props(styles.link).className ?? ""),
+      attribute("href", props.href!),
+      attribute("aria-label", props.title),
+      ...(props.description === undefined
+        ? []
+        : [attribute("aria-describedby", descriptionId)]),
+      ...(props.linkAttributes ?? []),
+      ...(props.target
+        ? [
+            attribute("target", props.target),
+            attribute("rel", "noopener noreferrer"),
+          ]
+        : []),
+    ]).children(children);
+  const title = h.div
+    .attr("data-slot", "item-title")
+    .class(itemClassNames.title)
+    .children([props.title]);
   const content = [
     ...(props.media
       ? [
-          h.div(
-            [
-              h.DataAttribute("slot", "item-media"),
-              h.Class(itemClassNames.media),
-            ],
-            [props.media],
-          ),
+          h.div
+            .attr("data-slot", "item-media")
+            .class(itemClassNames.media)
+            .children([props.media]),
         ]
       : []),
-    h.div(
-      [
-        h.DataAttribute("slot", "item-content"),
-        h.Class(itemClassNames.content),
-      ],
-      [
+    h.div
+      .attr("data-slot", "item-content")
+      .class(itemClassNames.content)
+      .children([
         props.href && props.linkTitleOnly ? link([title]) : title,
         ...(props.description === undefined
           ? []
           : [
-              h.div(
-                [
-                  h.Id(descriptionId),
-                  h.DataAttribute("slot", "item-description"),
-                  h.Class(itemClassNames.description),
-                ],
-                [props.description],
-              ),
+              h.div
+                .attr("id", descriptionId)
+                .attr("data-slot", "item-description")
+                .class(itemClassNames.description)
+                .children([props.description]),
             ]),
-      ],
-    ),
+      ]),
   ];
   const body =
     props.href && !props.linkTitleOnly
       ? link(content)
-      : h.div(
-          [h.DataAttribute("slot", "item-body"), h.Class(itemClassNames.body)],
-          content,
-        );
-  return h.li(
-    [
-      h.Key(props.key),
-      h.DataAttribute("slot", "item"),
-      h.DataAttribute("variant", variant),
-      h.Class(itemClassName(variant)),
-      ...(props.attributes ?? []),
-    ],
-    [
-      body,
-      ...(props.action
-        ? [
-            h.div(
-              [
-                h.DataAttribute("slot", "item-actions"),
-                h.Class(itemClassNames.actions),
-              ],
-              [props.action],
-            ),
-          ]
-        : []),
-    ],
-  );
+      : h.div
+          .attr("data-slot", "item-body")
+          .class(itemClassNames.body)
+          .children(content);
+  return applyAttributes(h.li, [
+    key(props.key),
+    attribute("data-slot", "item"),
+    attribute("data-variant", variant),
+    attribute("class", itemClassName(variant)),
+    ...(props.attributes ?? []),
+  ]).children([
+    body,
+    ...(props.action
+      ? [
+          h.div
+            .attr("data-slot", "item-actions")
+            .class(itemClassNames.actions)
+            .children([props.action]),
+        ]
+      : []),
+  ]);
 };
 
 // An Item with an independent avatar/action slot and an expandable body.
@@ -429,77 +421,59 @@ export const itemDisclosure = <Message>(
 ): Html => {
   const panelId = `item-panel-${props.key}`;
   const { toggle, panel, variant = "default" } = props;
-  return h.li(
-    [
-      h.Key(props.key),
-      h.DataAttribute("slot", "item"),
-      h.DataAttribute("variant", variant),
-      h.Class(
-        stylex.props(styles.item, variant === "outline" && styles.outline)
-          .className ?? "",
-      ),
-    ],
-    [
-      h.div(
-        [
-          h.DataAttribute("slot", "item-header"),
-          h.Class(stylex.props(styles.row).className ?? ""),
-        ],
-        [
-          h.div(
-            [
-              h.DataAttribute("slot", "item-media"),
-              h.Class(stylex.props(styles.media).className ?? ""),
-            ],
-            [props.media],
-          ),
+  return h.li
+    .key(props.key)
+    .attr("data-slot", "item")
+    .attr("data-variant", variant)
+    .class(
+      stylex.props(styles.item, variant === "outline" && styles.outline)
+        .className ?? "",
+    )
+    .children([
+      h.div
+        .attr("data-slot", "item-header")
+        .class(stylex.props(styles.row).className ?? "")
+        .children([
+          h.div
+            .attr("data-slot", "item-media")
+            .class(stylex.props(styles.media).className ?? "")
+            .children([props.media]),
           toggle
-            ? h.button(
-                [
-                  h.Type("button"),
-                  h.DataAttribute("slot", "button"),
-                  h.DataAttribute("item-disclosure", ""),
-                  h.Class(
-                    stylex.props(styles.summary, styles.disclosure).className ??
-                      "",
-                  ),
-                  h.AriaLabel(toggle.label),
-                  h.AriaExpanded(panel !== undefined),
-                  ...(panel ? [h.AriaControls(panelId)] : []),
-                  h.OnClick(toggle.onClick),
-                  ...(toggle.attributes ?? []),
-                ],
-                [...props.summary],
-              )
-            : h.div(
-                [h.Class(stylex.props(styles.summary).className ?? "")],
-                [...props.summary],
-              ),
+            ? applyAttributes(h.button, [
+                attribute("type", "button"),
+                attribute("data-slot", "button"),
+                attribute("data-item-disclosure", ""),
+                attribute(
+                  "class",
+                  stylex.props(styles.summary, styles.disclosure).className ??
+                    "",
+                ),
+                attribute("aria-label", toggle.label),
+                attribute("aria-expanded", panel !== undefined),
+                ...(panel ? [attribute("aria-controls", panelId)] : []),
+                listen("click", toggle.onClick),
+                ...(toggle.attributes ?? []),
+              ]).children([...props.summary])
+            : h.div
+                .class(stylex.props(styles.summary).className ?? "")
+                .children([...props.summary]),
           ...(props.trailing?.length
             ? [
-                h.div(
-                  [
-                    h.DataAttribute("slot", "item-actions"),
-                    h.Class(stylex.props(styles.trailing).className ?? ""),
-                  ],
-                  [...props.trailing],
-                ),
+                h.div
+                  .attr("data-slot", "item-actions")
+                  .class(stylex.props(styles.trailing).className ?? "")
+                  .children([...props.trailing]),
               ]
             : []),
-        ],
-      ),
+        ]),
       ...(panel
         ? [
-            h.section(
-              [
-                h.Id(panelId),
-                h.DataAttribute("slot", "item-panel"),
-                h.Class(stylex.props(styles.panel).className ?? ""),
-              ],
-              [panel],
-            ),
+            h.section
+              .attr("id", panelId)
+              .attr("data-slot", "item-panel")
+              .class(stylex.props(styles.panel).className ?? "")
+              .children([panel]),
           ]
         : []),
-    ],
-  );
+    ]);
 };

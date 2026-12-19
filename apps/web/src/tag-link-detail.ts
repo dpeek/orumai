@@ -1,3 +1,5 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import { Link } from "@orumai/core/links";
 import {
   alert,
@@ -8,7 +10,6 @@ import {
   outlineIcon,
 } from "@orumai/ui";
 import { Schema } from "effect";
-import type { Html, HtmlBuilder } from "foldkit/html";
 import {
   itemDetail,
   type ItemDetailInputs,
@@ -30,6 +31,9 @@ import {
   workspace,
 } from "./workspace.ts";
 
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
+
 const tagSections = <Message>(
   index: ItemIndex,
   id: string,
@@ -46,14 +50,11 @@ const tagSections = <Message>(
           index.source?.initial === false
             ? []
             : [
-                h.a(
-                  [
-                    h.Href(settingsSectionPath("tags")),
-                    h.DataAttribute("slot", "button"),
-                    h.Class(buttonClassName({ variant: "quiet", size: "sm" })),
-                  ],
-                  ["Manage tags"],
-                ),
+                h.a
+                  .attr("href", settingsSectionPath("tags"))
+                  .attr("data-slot", "button")
+                  .class(buttonClassName({ variant: "quiet", size: "sm" }))
+                  .children(["Manage tags"]),
               ],
       },
       h,
@@ -66,7 +67,7 @@ const tagSections = <Message>(
         // One item can also have a separate row in Related.
         key: (row) => `tagged-${itemKey(row)}`,
         href: href && ((row) => href(row.id)),
-        empty: h.p([h.Class("tag-empty")], ["No items have this tag."]),
+        empty: h.p.class("tag-empty").children(["No items have this tag."]),
       },
       h,
     ),
@@ -83,16 +84,13 @@ const linkSections = <Message>(
     {
       title: new URL(url).hostname,
       actions: [
-        h.a(
-          [
-            h.Href(url),
-            h.Target("_blank"),
-            h.Rel("noopener noreferrer"),
-            h.DataAttribute("slot", "button"),
-            h.Class(buttonClassName({ variant: "outline", size: "sm" })),
-          ],
-          [outlineIcon(h, Links.openLinkIconPaths), "Open link"],
-        ),
+        h.a
+          .attr("href", url)
+          .attr("target", "_blank")
+          .attr("rel", "noopener noreferrer")
+          .attr("data-slot", "button")
+          .class(buttonClassName({ variant: "outline", size: "sm" }))
+          .children([outlineIcon(h, Links.openLinkIconPaths), "Open link"]),
         button(
           {
             variant: "ghost",
@@ -146,10 +144,9 @@ const tagLinkParts = <ParentMessage>(
   const available =
     index && record && (kind === "tag" || isSavedUrl(record.title));
   const controls = [
-    h.span(
-      [h.Class("tag-link-label")],
-      [outlineIcon(h, itemIcons[kind]), itemLabel(kind)],
-    ),
+    h.span
+      .class("tag-link-label")
+      .children([outlineIcon(h, itemIcons[kind]), itemLabel(kind)]),
   ];
   const feedback = [
     alert(
@@ -177,16 +174,15 @@ const tagLinkParts = <ParentMessage>(
         related,
       }
     : {
-        status: h.p(
-          [h.Role("status")],
-          [
+        status: h.p
+          .attr("role", "status")
+          .children([
             failed
               ? `Could not load this ${kind}.`
               : index
                 ? `This ${kind} is unavailable.`
                 : `Loading ${kind}…`,
-          ],
-        ),
+          ]),
       };
   return { controls, feedback, body };
 };
@@ -241,7 +237,7 @@ export const tagLinkDetail = <ParentMessage>(
         h,
       ),
       hasSelection: true,
-      list: h.empty,
+      list: null,
       detail: itemDetail({ id: inputs.id, kind: inputs.kind, body }, h),
     },
     h,

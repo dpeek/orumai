@@ -1,11 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute, applyAttributes } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import { Autocomplete } from "effect/ui/kit";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import * as Mount from "foldkit/mount";
+import { Mount as ElementMount } from "effect/ui";
 import {
   CommandItem,
   commandMenuStyles as styles,
@@ -13,6 +13,8 @@ import {
 } from "./command-menu-styles.ts";
 import { searchIconPaths } from "./icons.ts";
 import { popupListStyles } from "./popup-list.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Config = Schema.Struct({
   id: Schema.String,
@@ -32,15 +34,10 @@ const Events = UiSchema.TaggedEnum({
   Queried: { query: Schema.String },
   Picked: { value: Schema.String },
 });
-const element = CustomElement.define({
-  tag: "orumai-command-menu",
-  properties: { config: Config },
-  events: { picked: Events.cases.Picked, queried: Events.cases.Queried },
-});
 
 export const CommandMenu = EffectHtml.component({
   name: "OrumaiCommandMenu",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Config }),
   model: Schema.Struct({ query: Schema.String }),
   message: Events,
   events: Events,
@@ -207,29 +204,13 @@ export const CommandMenu = EffectHtml.component({
   },
 });
 
-export const registerCommandMenu = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, CommandMenu, {
-    props: {
-      config: {
-        id: "",
-        items: [],
-        searchLabel: "",
-        listLabel: "",
-        emptyMessage: "",
-        readOnly: false,
-        searchAtTop: true,
-      },
-    },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const createCommandMenu = (
   activation?: Readonly<{ value: string; run: () => void }>,
 ) => {
-  const BindActivation = Mount.defineStream("BindCommandMenuActivation", {
-    messages: [Schema.Never],
-    execute: ({ element: root }) =>
+  const BindActivation = ElementMount.makeStream(
+    "BindCommandMenuActivation",
+    {},
+    (root: Element) =>
       Stream.callback<never>(() =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -279,7 +260,7 @@ export const createCommandMenu = (
           (listeners) => Effect.sync(() => listeners.abort()),
         ),
       ),
-  });
+  );
 
   return <ParentMessage>(
     {
@@ -311,25 +292,31 @@ export const createCommandMenu = (
       ),
     h: HtmlBuilder<ParentMessage>,
   ) => {
-    const view = element.withMessage(h);
-    const commandMenu = view([
-      h.Key(id),
-      h.Class(stylex.props(styles.root).className ?? ""),
-      view.Config({
-        ...config,
-        id,
-        items,
-        searchLabel,
-        listLabel,
-        emptyMessage,
-        searchAtTop,
-        readOnly,
+    const commandMenu = applyAttributes(h.div, [
+      attribute("class", stylex.props(styles.root).className ?? ""),
+    ]).children(
+      CommandMenu(h, {
+        key: id,
+        props: {
+          config: {
+            ...config,
+            id,
+            items,
+            searchLabel,
+            listLabel,
+            emptyMessage,
+            searchAtTop,
+            readOnly,
+          },
+        },
+        onEmit: {
+          Queried: onQuery ? ({ query }) => onQuery(query) : () => undefined,
+          Picked: ({ value }) => onPick(value),
+        },
       }),
-      ...(onQuery ? [view.OnQueried(({ query }) => onQuery(query))] : []),
-      view.OnPicked(({ value }) => onPick(value)),
-    ]);
+    );
     return activation
-      ? h.div([h.OnMount(BindActivation())], [commandMenu])
+      ? h.div.onMount(BindActivation()).children([commandMenu])
       : commandMenu;
   };
 };

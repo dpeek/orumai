@@ -1,9 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import { alert, button, Checkbox, nativeSelect } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema, type View } from "effect/ui";
-import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html as EffectHtml } from "effect/ui/html";
 import {
   ChangeTaskField,
   HiddenTaskFields,
@@ -15,6 +15,8 @@ import {
   type TaskFieldSettings,
 } from "./account-settings.ts";
 import { VaultAutoLock } from "./vault-session.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Action = UiSchema.TaggedEnum({
   SelectedTheme: { value: Schema.String },
@@ -34,12 +36,6 @@ const Config = Schema.Struct({
   busy: Schema.Boolean,
 });
 
-const element = CustomElement.define({
-  tag: "orumai-account-preferences",
-  properties: { config: Schema.NullOr(Config) },
-  events: { interacted: Events.cases.Interacted },
-});
-
 const themeLabels = {
   system: "System",
   light: "Light",
@@ -53,7 +49,7 @@ const taskFieldLabels = {
 
 const Preferences = EffectHtml.component({
   name: "AccountPreferences",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ config: Schema.NullOr(Config) }),
   model: Schema.Void,
   message: Events,
   events: Events,
@@ -189,13 +185,6 @@ const Preferences = EffectHtml.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, Preferences, {
-    props: { config: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const view = <Parent>(
   {
     theme,
@@ -215,23 +204,28 @@ export const view = <Parent>(
   h: HtmlBuilder<Parent>,
   emit: (action: typeof Action.Type) => Parent,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    h.Class("account-preferences"),
-    host.Config({
-      theme: displayedTheme(theme, appearance),
-      themeStatus: appearance._tag,
-      hiddenTaskFields:
-        taskFieldSettings._tag === "Saving"
-          ? {
-              ...hiddenTaskFields,
-              [taskFieldSettings.change.field]: taskFieldSettings.change.hidden,
-            }
-          : hiddenTaskFields,
-      taskFieldStatus: taskFieldSettings._tag,
-      vaultAutoLock,
-      busy,
+  return applyAttributes(h.div, [
+    attribute("class", "account-preferences"),
+  ]).children(
+    Preferences(h, {
+      props: {
+        config: {
+          theme: displayedTheme(theme, appearance),
+          themeStatus: appearance._tag,
+          hiddenTaskFields:
+            taskFieldSettings._tag === "Saving"
+              ? {
+                  ...hiddenTaskFields,
+                  [taskFieldSettings.change.field]:
+                    taskFieldSettings.change.hidden,
+                }
+              : hiddenTaskFields,
+          taskFieldStatus: taskFieldSettings._tag,
+          vaultAutoLock,
+          busy,
+        },
+      },
+      onEmit: { Interacted: ({ action }) => emit(action) },
     }),
-    host.OnInteracted(({ action }) => emit(action)),
-  ]);
+  );
 };

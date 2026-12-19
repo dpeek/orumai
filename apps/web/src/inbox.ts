@@ -1,3 +1,4 @@
+import { matchMessage } from "@orumai/ui/match-message";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
 import {
@@ -14,9 +15,11 @@ import {
   trashIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
-import { Command, Render, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Render from "./route-dom.ts";
+import * as Update from "./route-update.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   CalendarEventId,
   CalendarId,
@@ -56,7 +59,6 @@ import {
   InvitationStatus,
   mailFilterCount,
   MailEntry,
-  MailInvitation,
   MailFolder,
   MailFilters,
   MailboxView,
@@ -314,7 +316,7 @@ export const init = (readOnly = false): Model => ({
 export const isListVisible = (model: Model) =>
   model.selected === null || isWorkspaceSplit(model.layout);
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Opened: {
     ...MailRoute.fields,
     refresh: Schema.optionalKey(Schema.Boolean),
@@ -439,7 +441,7 @@ export const canEmptyTrash = (model: Model) =>
   model.selected === null &&
   Boolean(model.list?.messages.length || model.emptyTrashError);
 
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
 });
@@ -1826,7 +1828,7 @@ const withLayout = (model: Model, layout: Model["layout"]): Model => {
 };
 
 const transition = (model: Model, message: Message): Result =>
-  Message.match<Result>(message, {
+  matchMessage<Result>()(message, {
     ChangedLayoutWidth: ({ wide }) => ({
       model:
         model.layout.wide === wide

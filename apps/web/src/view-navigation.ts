@@ -1,3 +1,6 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import { applyAttributes, key, attribute } from "@orumai/ui/view-attributes";
 import {
   button,
   type DropdownMenu,
@@ -10,7 +13,8 @@ import {
   sidebarRow,
   trashIconPaths,
 } from "@orumai/ui";
-import type { Html, HtmlBuilder } from "foldkit/html";
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const viewNavigationRow = <Action extends string, ParentMessage>(
   {
@@ -40,8 +44,7 @@ export const viewNavigationRow = <Action extends string, ParentMessage>(
   },
   h: HtmlBuilder<ParentMessage>,
 ) =>
-  h.li(
-    [h.Key(id), ...ItemActionMenu.rowAttributes(h)],
+  applyAttributes(h.li, [key(id), ...ItemActionMenu.rowAttributes(h)]).children(
     [
       sidebarRow(
         {
@@ -87,7 +90,7 @@ export const addSavedViewButton = <Message>(
       size: "icon-xs",
       ariaLabel: label,
       disabled,
-      attributes: [h.Id(id), h.Title(label)],
+      attributes: [attribute("id", id), attribute("title", label)],
       onClick,
       children: [plusIcon(h, "14")],
     },
@@ -118,8 +121,7 @@ export const savedViewRows = <Message>(
   h: HtmlBuilder<Message>,
 ) =>
   rows.length
-    ? h.ul(
-        [h.Class(sidebarClassNames.list)],
+    ? h.ul.class(sidebarClassNames.list).children(
         rows.map(({ disabled, readOnly, ...row }) =>
           viewNavigationRow(
             {
@@ -150,7 +152,7 @@ export const savedViewRows = <Message>(
           ),
         ),
       )
-    : h.empty;
+    : null;
 
 export const savedViewActions = <Message>(
   {

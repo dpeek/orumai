@@ -1,7 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { HtmlBuilder } from "foldkit/html";
 import { controls } from "./tokens.stylex.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   time: {
@@ -57,14 +59,11 @@ export const timestamp = <Message>(
   format = relativeTimestamp,
 ) => {
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return h.empty;
-  return h.time(
-    [
-      h.DataAttribute("slot", "timestamp"),
-      h.Datetime(date.toISOString()),
-      h.Title(exact.format(date)),
-      h.Class(stylex.props(styles.time).className ?? ""),
-    ],
-    [format(date, now)],
-  );
+  if (!Number.isFinite(date.getTime())) return null;
+  return h.time
+    .attr("data-slot", "timestamp")
+    .attr("datetime", date.toISOString())
+    .attr("title", exact.format(date))
+    .class(stylex.props(styles.time).className ?? "")
+    .children([format(date, now)]);
 };

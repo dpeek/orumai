@@ -1,14 +1,24 @@
+import { matchMessage } from "@orumai/ui/match-message";
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  attribute,
+  applyAttributes,
+  key,
+  booleanAttribute,
+  property,
+  listen,
+} from "@orumai/ui/view-attributes";
+import { renderSection } from "./render-section.ts";
 import * as CreationDraft from "./creation-draft.ts";
 import { view as creationDraftView } from "./creation-draft-view.ts";
 import {
   CreationWorkspaces,
   creationProblems,
 } from "./creation-destination.ts";
-import { mailSettings, registerMailSettings } from "./mail-settings.ts";
-import { defaultMailboxId } from "./mail-settings-contract.ts";
+import { mailSettings } from "./mail-settings.ts";
 import {
   sameItemReference,
-  workspaceItemReference,
   type WorkspaceItemRef,
 } from "./item-reference-contract.ts";
 import {
@@ -18,35 +28,21 @@ import {
 } from "./mailbox-client.ts";
 import "./mail-editor.ts";
 import "./markdown-editor.ts";
-import { pushSettings, registerPushSettings } from "./push-settings-host.ts";
+import { PushSettings } from "./push-settings.ts";
 import { registerServiceWorker } from "./push-browser.ts";
 import { appName, workspacePath } from "@orumai/core";
 import {
-  layerContentAttribute,
   button,
   calendarIconPaths,
   createCommandMenu,
   Dialog,
-  DropdownMenu,
   linkIconPaths,
   mailIconPaths,
   navigationDrawer,
   outlineIcon,
   peopleIconPaths,
-  plusIcon,
-  registerAlertDialog,
-  registerModalDialog,
-  registerNavigationDrawer,
-  registerCalendarPicker,
-  registerCheckbox,
-  registerColorPicker,
-  registerCombobox,
-  registerCommandMenu,
-  registerPopover,
-  registerSidebarDisclosure,
   sidebarGroup,
   taskIconPaths,
-  Tooltip,
   uploadIconPaths,
 } from "@orumai/ui";
 import { AlertDialog, ToastStack, spinner } from "@orumai/ui/effect";
@@ -54,19 +50,17 @@ import { Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import * as UI from "effect/ui";
 import { defaultToastLimit } from "@orumai/ui/toast-entry";
 import { BrowserHost, Html as EffectHtml } from "effect/ui/html";
-import { Command, Subscription, Update } from "foldkit";
-import { focus } from "foldkit/dom";
-import { withHtmlView, type Html, type HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
+import { routeSubscriptions } from "./route-subscriptions.ts";
+import { focus } from "./route-dom.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { ThemePreference } from "./account-contract.ts";
 import * as AccountPreferences from "./account-preferences.ts";
 import * as AccountProfile from "./account-profile.ts";
 import * as AccountSecurity from "./account-security.ts";
 import * as AccountSettings from "./account-settings.ts";
-import {
-  invitationSettings,
-  registerInvitationSettings,
-} from "./invitation-settings.ts";
+import { invitationSettings } from "./invitation-settings.ts";
 import * as UserDirectory from "./user-directory.ts";
 import * as UserSettings from "./user-settings.ts";
 import { Account, instanceOwnerId } from "./auth-contract.ts";
@@ -78,7 +72,7 @@ import {
   requestedHref,
 } from "./browser-history.ts";
 import { signInForm } from "./sign-in-form.ts";
-import { routeHtml } from "./route-html.ts";
+import { withViewDispatch } from "@orumai/ui/view-attributes";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,
@@ -90,14 +84,8 @@ import {
   readCalendarAccess,
 } from "./calendar-cache.ts";
 import { calendarReplica } from "./calendar-replica.ts";
-import { Events as ChatEvents } from "./chat.ts";
-import * as ChatHost from "./chat-host.ts";
+import { Chat, Events as ChatEvents } from "./chat.ts";
 import { chatConversationPath } from "./chat-route.ts";
-import {
-  compactSwitcherId,
-  projectSectionId,
-  sidebarSwitcherId,
-} from "./chat-view.ts";
 import {
   changedChatChannel,
   chatHistoryInvalidated,
@@ -140,7 +128,6 @@ import {
 import * as PasswordRecovery from "./password-recovery.ts";
 import * as Search from "./search.ts";
 import * as SearchView from "./search-view.ts";
-import * as SearchNavigationView from "./search-navigation-view.ts";
 import * as SearchMail from "./search-mail-detail.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
 import {
@@ -194,11 +181,9 @@ import {
   linksChanged,
 } from "./workspace-change-contract.ts";
 import { itemLabel, type ItemDetailInputs } from "./item-detail.ts";
-import { ItemId } from "./items-contract.ts";
 import {
   itemRelationsChanged,
   privateMailRelationsChanged,
-  type PrivateRelationOrigin,
   taskDependenciesChanged,
 } from "./item-relations-contract.ts";
 import {
@@ -216,7 +201,6 @@ import * as Soup from "./soup.ts";
 import * as People from "./people.ts";
 import { contactPath, contactsListPath } from "./people-contract.ts";
 import * as PeopleDirectory from "./people-directory.ts";
-import * as PeopleView from "./people-view.ts";
 import {
   canAccessSettings,
   settingsNavigation,
@@ -251,7 +235,6 @@ import { FileSelection } from "./files-route.ts";
 import {
   createView as documentCreateView,
   detailView as fileDetailView,
-  register as registerFileView,
   uploadView as fileUploadView,
 } from "./files-view.ts";
 import * as TaskViews from "./task-views.ts";
@@ -275,7 +258,6 @@ import {
 } from "./tasks-contract.ts";
 import { taskListWorkspaces } from "./task-list-workspaces.ts";
 import * as TaskBrowse from "./task-browse-view.ts";
-import { register as registerProjectDetail } from "./project-detail.ts";
 import * as TaskEditor from "./task-editor-view.ts";
 import {
   type NativeListInputs,
@@ -286,7 +268,7 @@ import {
   projectDetailView,
   view as tasksView,
 } from "./tasks-view.ts";
-import { registerVaultSetup, vaultSetup } from "./vault-setup.ts";
+import { vaultSetup } from "./vault-setup.ts";
 import {
   forgetVaultKey,
   readVaultAutoLock,
@@ -317,6 +299,9 @@ import {
   WorkspaceRoute,
   workspaceRouteFor,
 } from "./workspace-route.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const settingsSheetId = "settings-sections";
 const reloadDialogId = "reload-app-dialog";
@@ -405,7 +390,7 @@ const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-const Message = defineMessageUnion({
+const Message = MessageSchema.TaggedEnum({
   RequestedUrl: { href: Schema.String },
   ChangedUrl: { href: Schema.String },
   GotNavigationMessage: { message: AppNavigation.Message },
@@ -1956,7 +1941,7 @@ const usesTaskFallback = (model: Model) =>
     Soup.initialUnavailable(model.soup),
   );
 
-const subscriptions = Subscription.make<Model, Message>()((entry) => ({
+const subscriptions = routeSubscriptions<Model, Message>((entry) => ({
   itemReplicas: entry(
     { accountId: Schema.NullOr(Schema.String), generation: Schema.Int },
     {
@@ -3051,7 +3036,7 @@ const update = (
   model: Model,
   message: Message,
 ): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
+  matchMessage<Update.Return<Model, Message>>()(message, {
     RequestedUrl: ({ href }) => {
       const url = new URL(href);
       const route =
@@ -3733,9 +3718,7 @@ const update = (
         const result = update(model, Message.SessionDenied());
         return { ...result, model: { ...result.model, signInNotice: notice } };
       };
-      const result = AccountSettings.Message.match<
-        Update.Return<Model, Message>
-      >(message, {
+      const result = matchMessage<Update.Return<Model, Message>>()(message, {
         SendCode: () =>
           start(
             "send",
@@ -5142,53 +5125,50 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
   const account = model.account;
   if (!account) return [];
   return [
-    h.div(
-      [h.Class("account-rows")],
-      [
-        AccountProfile.view(model.people, account.email, h, toPeopleMessage),
-        AccountPreferences.view(
-          {
-            theme: account.theme,
-            appearance: model.appearance,
-            hiddenTaskFields: account.hiddenTaskFields,
-            taskFieldSettings: model.taskFieldSettings,
-            vaultAutoLock: isOwner(model) ? model.vaultAutoLock : null,
-            busy: model.pending,
-          },
-          h,
-          (action) => {
-            switch (action._tag) {
-              case "SelectedTheme":
-                return toAppearanceMessage(
-                  AccountSettings.AppearanceMessage.SelectedTheme({
-                    value: action.value,
-                  }),
-                );
-              case "RetriedTheme":
-                return toAppearanceMessage(
-                  AccountSettings.AppearanceMessage.RetriedTheme(),
-                );
-              case "ChangedTaskField":
-                return toTaskFieldMessage(
-                  AccountSettings.TaskFieldMessage.Changed({
-                    field: action.field,
-                    hidden: action.hidden,
-                  }),
-                );
-              case "SelectedVaultAutoLock":
-                return Message.SelectedVaultAutoLock({ value: action.value });
-            }
-          },
-        ),
-        AccountSecurity.view(
-          account,
-          model.accountSettings,
-          model.pending,
-          h,
-          toAccountSettingsMessage,
-        ),
-      ],
-    ),
+    h.div.class("account-rows").children([
+      AccountProfile.view(model.people, account.email, h, toPeopleMessage),
+      AccountPreferences.view(
+        {
+          theme: account.theme,
+          appearance: model.appearance,
+          hiddenTaskFields: account.hiddenTaskFields,
+          taskFieldSettings: model.taskFieldSettings,
+          vaultAutoLock: isOwner(model) ? model.vaultAutoLock : null,
+          busy: model.pending,
+        },
+        h,
+        (action) => {
+          switch (action._tag) {
+            case "SelectedTheme":
+              return toAppearanceMessage(
+                AccountSettings.AppearanceMessage.SelectedTheme({
+                  value: action.value,
+                }),
+              );
+            case "RetriedTheme":
+              return toAppearanceMessage(
+                AccountSettings.AppearanceMessage.RetriedTheme(),
+              );
+            case "ChangedTaskField":
+              return toTaskFieldMessage(
+                AccountSettings.TaskFieldMessage.Changed({
+                  field: action.field,
+                  hidden: action.hidden,
+                }),
+              );
+            case "SelectedVaultAutoLock":
+              return Message.SelectedVaultAutoLock({ value: action.value });
+          }
+        },
+      ),
+      AccountSecurity.view(
+        account,
+        model.accountSettings,
+        model.pending,
+        h,
+        toAccountSettingsMessage,
+      ),
+    ]),
   ];
 };
 
@@ -5210,14 +5190,14 @@ const settingsView = (
   const user = users === null ? undefined : UserSettings.selectedUser(users);
   const content = {
     account: () => accountSettingsView(model, h),
-    notifications: () => [pushSettings(owner, h)],
+    notifications: () => [PushSettings(h, { props: { isOwner: owner } })],
     mail: () => [mailSettings(h)],
-    clients: () => [h.div([h.Id(ConnectedClients.slotId)], [])],
+    clients: () => [h.div.attr("id", ConnectedClients.slotId).children([])],
     workspaces: () =>
       model.workspaceSettingsRoute?.kind === "detail"
-        ? [h.div([h.Id(WorkspaceSettingsHost.slotId)], [])]
-        : [h.div([h.Id(WorkspaceOverviewHost.slotId)], [])],
-    tags: () => [h.div([h.Id(TagSettingsHost.slotId)], [])],
+        ? [h.div.attr("id", WorkspaceSettingsHost.slotId).children([])]
+        : [h.div.attr("id", WorkspaceOverviewHost.slotId).children([])],
+    tags: () => [h.div.attr("id", TagSettingsHost.slotId).children([])],
     invitations: () => [invitationSettings(h)],
     users: () => [],
   }[section]();
@@ -5243,28 +5223,25 @@ const settingsView = (
                   ),
                 ]
               : []),
-            h.div(
-              [h.Class("workspace-drawer-trigger")],
-              [
-                button(
-                  {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    ariaLabel: "Settings sections",
-                    attributes: [
-                      h.Id(`${model.settingsSheet.id}-button`),
-                      h.AriaExpanded(model.settingsSheet.isOpen),
-                    ],
-                    dialogId: model.settingsSheet.id,
-                    onClick: toSettingsSheetMessage(
-                      Dialog.Message.RequestedOpen(),
-                    ),
-                    children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
-                  },
-                  h,
-                ),
-              ],
-            ),
+            h.div.class("workspace-drawer-trigger").children([
+              button(
+                {
+                  variant: "ghost",
+                  size: "icon-sm",
+                  ariaLabel: "Settings sections",
+                  attributes: [
+                    attribute("id", `${model.settingsSheet.id}-button`),
+                    attribute("aria-expanded", model.settingsSheet.isOpen),
+                  ],
+                  dialogId: model.settingsSheet.id,
+                  onClick: toSettingsSheetMessage(
+                    Dialog.Message.RequestedOpen(),
+                  ),
+                  children: [outlineIcon(h, ["M4 6h16M4 12h16M4 18h16"])],
+                },
+                h,
+              ),
+            ]),
           ],
           endControls: users
             ? [
@@ -5275,8 +5252,8 @@ const settingsView = (
                           size: "sm",
                           dialogId: UserDirectory.createDialogId,
                           attributes: [
-                            h.Id(UserDirectory.createTriggerId),
-                            h.AriaExpanded(users.createOpen),
+                            attribute("id", UserDirectory.createTriggerId),
+                            attribute("aria-expanded", users.createOpen),
                           ],
                           onClick: toUserSettingsMessage(
                             UserSettings.Message.RequestedCreate(),
@@ -5318,28 +5295,25 @@ const settingsView = (
         },
         h,
       ),
-      detailHeader: split ? screenHeader({ pane: "detail" }, h) : h.empty,
+      detailHeader: split ? screenHeader({ pane: "detail" }, h) : null,
       sidebar: { switcher: screenSwitcher, content: navigation },
       hasSelection: selectedUserId !== null,
       list: users
-        ? h.submodel({
+        ? renderSection(h, {
             slotId: "user-settings-list",
             view: UserSettings.listView,
             model: users,
             toParentMessage: toUserSettingsMessage,
           })
-        : h.div(
-            [h.Class("workspace-list")],
-            [
-              h.div(
-                [h.Key(section), h.Class("workspace-results")],
-                [h.div([h.Class("settings-content")], content)],
-              ),
-            ],
-          ),
+        : h.div.class("workspace-list").children([
+            h.div
+              .key(section)
+              .class("workspace-results")
+              .children([h.div.class("settings-content").children(content)]),
+          ]),
       detail:
         users && selectedUserId !== null
-          ? h.submodel({
+          ? renderSection(h, {
               slotId: "user-settings-detail",
               view: UserSettings.detailView,
               model: users,
@@ -5409,7 +5383,7 @@ const workspaceView = (
 ): readonly Html[] => {
   if (!model.account || model.page === "components") return [];
   const { title } = pageHeading(model);
-  const error = h.p([h.Role("alert")], [model.error ?? ""]);
+  const error = h.p.attr("role", "alert").children([model.error ?? ""]);
   const menu = model.creationMenuOpen;
   const editor = creationEditor(model);
   const compactSwitcher =
@@ -5429,7 +5403,7 @@ const workspaceView = (
             ),
           h,
         )
-      : h.empty;
+      : null;
   const browseType = collectionType(model);
   const accountId = model.account.id;
   const viewProps = () => {
@@ -5523,9 +5497,10 @@ const workspaceView = (
   };
   const initialReadable = mayUseInitialFallback(model);
   return [
-    h.main(
-      [h.Class("page"), h.AriaLabel(title)],
-      [
+    h.main
+      .class("page")
+      .attr("aria-label", title)
+      .children([
         model.scopedItem || model.itemRoute
           ? model.itemRoute?.kind === "link"
             ? LinksView.detailView(
@@ -5585,76 +5560,13 @@ const workspaceView = (
                     h,
                     toCalendarMessage,
                   ),
-                chat: () =>
-                  h.div(
-                    [h.Id(ChatHost.slotId), h.Class("chat-shell-slot")],
-                    [
-                      h.div(
-                        [h.Hidden(true)],
-                        [
-                          h.div(
-                            [
-                              layerContentAttribute(h),
-                              h.Id(sidebarSwitcherId),
-                              h.Class("chat-shell-slot"),
-                            ],
-                            [screenSwitcher("sidebar")],
-                          ),
-                          h.div(
-                            [
-                              layerContentAttribute(h),
-                              h.Id(compactSwitcherId),
-                              h.Class("chat-shell-slot"),
-                            ],
-                            [screenSwitcher("compact")],
-                          ),
-                          h.div(
-                            [
-                              layerContentAttribute(h),
-                              h.Id(projectSectionId),
-                              h.Class("chat-shell-slot"),
-                            ],
-                            [
-                              isOwner(model)
-                                ? sidebarGroup(
-                                    {
-                                      label: "Projects",
-                                      className: "chat-conversation-list",
-                                      action: createProjectButton(
-                                        model.tasks.projects,
-                                        toProjectMessage,
-                                        h,
-                                      ),
-                                      content: projectNavigation(
-                                        model.tasks.projects,
-                                        model.chatRoute?.id ?? null,
-                                        "chat",
-                                        toProjectMessage,
-                                        h,
-                                      ),
-                                    },
-                                    h,
-                                  )
-                                : h.empty,
-                            ],
-                          ),
-                        ],
-                      ),
-                      isOwner(model)
-                        ? projectDialog(
-                            model.tasks.projects,
-                            toProjectMessage,
-                            h,
-                          )
-                        : h.empty,
-                    ],
-                  ),
+                chat: () => null,
                 tasks:
                   browseType === "tasks"
                     ? browse
                     : () => {
                         const native = nativeTaskInputs(model, h);
-                        return h.submodel({
+                        return renderSection(h, {
                           slotId: "tasks",
                           view: tasksView,
                           model: initialReadable
@@ -5684,7 +5596,7 @@ const workspaceView = (
                     : () => {
                         const scope = fileListSources(model);
                         const savedRoute = model.savedRoute;
-                        return h.submodel({
+                        return renderSection(h, {
                           slotId: "files",
                           view: FilesBrowse.view,
                           model: initialReadable
@@ -5738,7 +5650,7 @@ const workspaceView = (
                 vault: () =>
                   isOwner(model)
                     ? vaultSetup(accountId, model.vaultAutoLock, h)
-                    : h.empty,
+                    : null,
                 contacts: () =>
                   PeopleDirectory.view(
                     model.people.directory,
@@ -5753,9 +5665,60 @@ const workspaceView = (
                   ),
                 settings: () => settingsView(model, screenSwitcher, h),
               }[model.page](),
+        Chat(h, {
+          key: String(model.notifications.generation),
+          props: {
+            accountId,
+            route: model.page === "chat" ? model.chatRoute : null,
+            refreshRevision: model.chatRefreshRevision,
+            historyRevision: model.chatHistoryRevision,
+            projectName: isOwner(model)
+              ? (Projects.find(
+                  model.tasks.projects,
+                  model.chatRoute?.id ?? null,
+                )?.name ?? null)
+              : null,
+          },
+          slots: {
+            sidebarSwitcher: h.div
+              .class("chat-shell-slot")
+              .children(screenSwitcher("sidebar")),
+            compactSwitcher: h.div
+              .class("chat-shell-slot")
+              .children(screenSwitcher("compact")),
+            projects: isOwner(model)
+              ? sidebarGroup(
+                  {
+                    label: "Projects",
+                    className: "chat-conversation-list",
+                    action: createProjectButton(
+                      model.tasks.projects,
+                      toProjectMessage,
+                      h,
+                    ),
+                    content: projectNavigation(
+                      model.tasks.projects,
+                      model.chatRoute?.id ?? null,
+                      "chat",
+                      toProjectMessage,
+                      h,
+                    ),
+                  },
+                  h,
+                )
+              : h.div.attr("hidden", ""),
+          },
+          onEmit: (outcome) =>
+            Message.ChatOutcome({
+              generation: model.notifications.generation,
+              outcome,
+            }),
+        }),
+        model.page === "chat" &&
+          isOwner(model) &&
+          projectDialog(model.tasks.projects, toProjectMessage, h),
         error,
-      ],
-    ),
+      ]),
     PeopleDirectory.editorDialog(
       model.people,
       isOwner(model),
@@ -5812,13 +5775,12 @@ const workspaceView = (
                   },
                   busy,
                 )
-              : h.empty;
-          const withDestination = (content: ReturnType<typeof h.div>) =>
+              : null;
+          const withDestination = (content: Html) =>
             draft
-              ? h.div(
-                  [h.Class("soup-creation-dialog")],
-                  [destinationView(), content],
-                )
+              ? h.div
+                  .class("soup-creation-dialog")
+                  .children([destinationView(), content])
               : content;
           switch (editor) {
             case "event":
@@ -5847,7 +5809,7 @@ const workspaceView = (
               );
             case "document":
               return withDestination(
-                h.submodel({
+                renderSection(h, {
                   slotId: "document-creation",
                   view: documentCreateView,
                   model: model.files,
@@ -5885,7 +5847,7 @@ const workspaceView = (
                 ),
               );
             case null:
-              return h.empty;
+              return null;
           }
         },
         toParentMessage: toCreationDialogMessage,
@@ -5927,16 +5889,16 @@ const savedViewStatus = (model: Model, h: HtmlBuilder<Message>) => {
             ))) ||
         (!model.savedRoute?.fileId &&
           (awaitingAccess || saved?.definition.source === "tasks"));
-  return h.div(
-    [h.Class("saved-view-status")],
-    [
-      h.p(
-        [h.Role("status")],
-        [loading ? "Loading saved view…" : "This saved view is unavailable."],
-      ),
-      loading ? h.empty : h.a([h.Href(searchPath)], ["Go to Search"]),
-    ],
-  );
+  return h.div
+    .class("saved-view-status")
+    .children([
+      h.p
+        .attr("role", "status")
+        .children([
+          loading ? "Loading saved view…" : "This saved view is unavailable.",
+        ]),
+      loading ? null : h.a.attr("href", searchPath).children(["Go to Search"]),
+    ]);
 };
 
 const relationFilter = (
@@ -6015,23 +5977,23 @@ const relatedSlot =
   ): ItemDetailInputs["related"] =>
   (id, collections) =>
     collections?.includes("file") && model.related?.id === id
-      ? h.submodel({
+      ? renderSection(h, {
           slotId: "related-items",
           view: relatedItemsView,
           model: model.related,
           viewInputs: { href },
           toParentMessage: toRelatedMessage,
         })
-      : h.empty;
+      : null;
 
 const noEdges = [] as const;
 const dependencySlot =
   (model: Model, h: HtmlBuilder<Message>, href?: (id: string) => string) =>
   (id: string) => {
-    if (model.dependencies?.id !== id) return h.empty;
+    if (model.dependencies?.id !== id) return null;
     const source = sharedSource(model);
     const index = Soup.snapshot(model.soup, source);
-    return h.submodel({
+    return renderSection(h, {
       slotId: "task-dependencies",
       view: dependencyView,
       model: model.dependencies,
@@ -6056,8 +6018,8 @@ const fallbackDependencySlot = (
     !model.dependencies?.remote ||
     model.dependencies.id !== item.item.id
   )
-    return h.empty;
-  return h.submodel({
+    return null;
+  return renderSection(h, {
     slotId: "fallback-task-dependencies",
     view: dependencyView,
     model: model.dependencies,
@@ -6117,7 +6079,7 @@ const nativeTaskInputs = (
     )
       continue;
     scopedFeedback.push(
-      h.submodel({
+      renderSection(h, {
         slotId: `tasks-feedback-${source.workspaceId}-${source.accessRevision}`,
         view: nativeTaskFeedback,
         model: tasks,
@@ -6162,7 +6124,7 @@ const nativeTaskInputs = (
       ...list,
       scopedSelection: selection,
       scopedBody: () =>
-        h.submodel({
+        renderSection(h, {
           ...binding,
           slotId: slot,
           view: nativeTaskBody,
@@ -6173,7 +6135,7 @@ const nativeTaskInputs = (
           },
         }),
       scopedAction: () =>
-        h.submodel({
+        renderSection(h, {
           ...binding,
           slotId: slot + "-action",
           view: nativeTaskAction,
@@ -6190,15 +6152,15 @@ const nativeTaskInputs = (
           h,
           fallbackDependencySlot(model, h),
         ).detail
-      : h.section(
-          [h.Class("workspace-detail"), h.Role("status")],
-          [fallback ? "This task is unavailable." : "Loading task…"],
-        );
+      : h.section
+          .class("workspace-detail")
+          .attr("role", "status")
+          .children([fallback ? "This task is unavailable." : "Loading task…"]);
   return {
     ...list,
     scopedSelection: selection,
     scopedBody: () => body,
-    scopedAction: () => h.empty,
+    scopedAction: () => null,
   };
 };
 
@@ -6212,13 +6174,16 @@ const embeddedDetailView = (
 ): Html => {
   const detail = model.embeddedDetail;
   const editor = selectedEditor(model);
-  if (!detail || !editor) return h.empty;
+  if (!detail || !editor) return null;
   const scope = sharedSource(model);
   const label = detailWorkspaceLabel(model, scope);
   const navigation = label
     ? () => [
         ...(hostNavigation?.() ?? []),
-        h.span([h.Class("detail-workspace-name"), h.Title(label)], [label]),
+        h.span
+          .class("detail-workspace-name")
+          .attr("title", label)
+          .children([label]),
       ]
     : hostNavigation;
   const taskMessage = scope ? scopedTaskMessage(scope) : toTasksMessage;
@@ -6255,10 +6220,10 @@ const embeddedDetailView = (
             h,
             toPeopleMessage,
           )
-        : h.empty;
+        : null;
     }
     case "task":
-      return h.submodel({
+      return renderSection(h, {
         slotId,
         view: taskDetailView,
         model: editor.tasks,
@@ -6271,7 +6236,7 @@ const embeddedDetailView = (
         toParentMessage: taskMessage,
       });
     case "file":
-      return h.submodel({
+      return renderSection(h, {
         slotId,
         view: fileDetailView,
         model: editor.files,
@@ -6285,7 +6250,7 @@ const embeddedDetailView = (
         toParentMessage: fileMessage,
       });
     case "project":
-      return h.submodel({
+      return renderSection(h, {
         slotId,
         view: projectDetailView,
         model: editor.tasks,
@@ -6317,8 +6282,8 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         className: "item-workspace",
         layout: "stacked",
         hasSelection: true,
-        header: h.empty,
-        list: h.empty,
+        header: null,
+        list: null,
         detail: embeddedDetailView(model, h, () => [
           screenHeaderBack(
             {
@@ -6342,7 +6307,7 @@ const standaloneDetail = (model: Model, h: HtmlBuilder<Message>) => {
         h,
         fallbackDependencySlot(model, h),
       )
-    : h.empty;
+    : null;
 };
 
 const nativeFileDetail = (
@@ -6358,7 +6323,7 @@ const nativeFileDetail = (
     return embeddedDetailView(model, h);
   const item = model.workspaceItem;
   if (item?.item.workspaceId !== workspaceId || item.item.id !== id)
-    return h.empty;
+    return null;
   return WorkspaceItem.pane(
     item.detail && item.detail.item.kind !== "file"
       ? WorkspaceItem.unavailable(item)
@@ -6370,91 +6335,71 @@ const nativeFileDetail = (
 };
 
 const workspaceHosts = (model: Model, h: HtmlBuilder<Message>) => {
-  if (!model.account) return h.empty;
-  const clientsHost = ConnectedClients.host.withMessage(h);
+  if (!model.account) return null;
+  const clientsHost = ConnectedClients.host(h);
   const generation = model.notifications.generation;
   const tagCatalog = catalogFrom(Soup.snapshot(model.soup));
-  return h.div(
-    [],
-    [
-      clientsHost([
-        h.Key(String(generation)),
-        h.Hidden(true),
-        clientsHost.Config({
-          visible:
-            model.page === "settings" && model.settingsSection === "clients",
-          allowBitwarden: isOwner(model),
-          disabled: model.pending,
+  return h.div.children([
+    applyAttributes(clientsHost, [
+      key(String(generation)),
+      booleanAttribute("hidden", true),
+      property("config", {
+        visible:
+          model.page === "settings" && model.settingsSection === "clients",
+        allowBitwarden: isOwner(model),
+        disabled: model.pending,
+      }),
+      listen("outcome", (outcome) =>
+        Message.ConnectedClientsOutcome({ generation, outcome }),
+      ),
+    ]),
+    TagSettingsHost.host(
+      {
+        accountId: model.account.id,
+        visible: model.page === "settings" && model.settingsSection === "tags",
+        readable: mayUseInitialFallback(model),
+        catalog: tagCatalog,
+        needsFallback:
+          Soup.initialUnavailable(model.soup) || tagCatalog?.tags === null,
+      },
+      generation,
+      Message.SessionDenied,
+      h,
+    ),
+    WorkspaceOverviewHost.host(
+      {
+        accountId: model.account.id,
+        visible:
+          model.page === "settings" &&
+          model.workspaceSettingsRoute?.kind === "overview",
+        revision: model.workspaceOverviewRevision,
+      },
+      generation,
+      (count) =>
+        Message.WorkspaceInvitationCountChanged({
+          generation,
+          count,
         }),
-        clientsHost.OnOutcome((outcome) =>
-          Message.ConnectedClientsOutcome({ generation, outcome }),
-        ),
-      ]),
-      TagSettingsHost.host(
-        {
-          accountId: model.account.id,
-          visible:
-            model.page === "settings" && model.settingsSection === "tags",
-          readable: mayUseInitialFallback(model),
-          catalog: tagCatalog,
-          needsFallback:
-            Soup.initialUnavailable(model.soup) || tagCatalog?.tags === null,
-        },
-        generation,
-        Message.SessionDenied,
-        h,
-      ),
-      ChatHost.host(
-        {
-          accountId: model.account.id,
-          route: model.chatRoute,
-          refreshRevision: model.chatRefreshRevision,
-          historyRevision: model.chatHistoryRevision,
-          projectName: isOwner(model)
-            ? (Projects.find(model.tasks.projects, model.chatRoute?.id ?? null)
-                ?.name ?? null)
+      Message.SessionDenied,
+      h,
+    ),
+    WorkspaceSettingsHost.host(
+      {
+        accountId: model.account.id,
+        workspaceId:
+          model.page === "settings" &&
+          model.workspaceSettingsRoute?.kind === "detail"
+            ? model.workspaceSettingsRoute.id
             : null,
-          projectsVisible: isOwner(model),
-        },
-        generation,
-        (outcome) => Message.ChatOutcome({ generation, outcome }),
-        h,
-      ),
-      WorkspaceOverviewHost.host(
-        {
-          accountId: model.account.id,
-          visible:
-            model.page === "settings" &&
-            model.workspaceSettingsRoute?.kind === "overview",
-          revision: model.workspaceOverviewRevision,
-        },
-        generation,
-        (count) =>
-          Message.WorkspaceInvitationCountChanged({
-            generation,
-            count,
-          }),
-        Message.SessionDenied,
-        h,
-      ),
-      WorkspaceSettingsHost.host(
-        {
-          accountId: model.account.id,
-          workspaceId:
-            model.page === "settings" &&
-            model.workspaceSettingsRoute?.kind === "detail"
-              ? model.workspaceSettingsRoute.id
-              : null,
-          revision: model.workspaceDetailRevision,
-          canInviteAccounts: canAccessSettings("invitations", isOwner(model)),
-          initialNames: model.workspaceNames,
-        },
-        generation,
-        (event) => Message.WorkspaceDetailEvent({ generation, event }),
-        h,
-      ),
-    ],
-  );
+        revision: model.workspaceDetailRevision,
+        canInviteAccounts: canAccessSettings("invitations", isOwner(model)),
+        initialNames: model.workspaceNames,
+      },
+      generation,
+      (event) => Message.WorkspaceDetailEvent({ generation, event }),
+      h,
+    ),
+  ]);
 };
 
 const sessionView = (model: Model, h: EffectHtml.H<Message>) => {
@@ -6496,8 +6441,7 @@ const view = (
 ) => {
   const { generation } = model.notifications;
   const { account } = model;
-  const route = <A>(render: (model: Model, h: HtmlBuilder<Message>) => A) =>
-    withHtmlView(send, (builder) => render(model, builder));
+  withViewDispatch(h, send);
   const body = () => {
     if (model.calendar.offlineAccount && model.page === "calendar")
       return h.div.class("app-shell offline-calendar-shell").children(
@@ -6505,15 +6449,11 @@ const view = (
           .class("page")
           .attr("aria-label", "Calendar")
           .children(
-            routeHtml(
-              route((model, h) =>
-                CalendarView.view(
-                  model.calendar,
-                  { screenSwitcher: () => h.empty },
-                  h,
-                  toCalendarMessage,
-                ),
-              ),
+            CalendarView.view(
+              model.calendar,
+              { screenSwitcher: () => null },
+              h,
+              toCalendarMessage,
             ),
           ),
       );
@@ -6553,7 +6493,7 @@ const view = (
           signOutDisabled: signOutDisabled(model),
         },
       ),
-      ...route(workspaceView).map(routeHtml),
+      ...workspaceView(model, h),
     );
   };
   return h.div.children(
@@ -6579,7 +6519,7 @@ const view = (
         },
       }),
     ),
-    routeHtml(route(workspaceHosts)),
+    workspaceHosts(model, h),
     model.account &&
       AlertDialog(h, {
         props: {
@@ -6985,37 +6925,6 @@ const updateWithTheme = (model: Model, message: Message) => {
   return result;
 };
 
-// Keep replica and polling streams keyed by their existing domain equivalence.
-const routeSubscriptions = Object.entries<
-  Subscription.Subscription<Model, Message, any>
->(subscriptions).map(([name, entry]) => {
-  const equivalent =
-    entry.keepAliveEquivalence ??
-    Schema.toEquivalence(entry.dependenciesSchema);
-  let current:
-    | {
-        dependencies: ReturnType<typeof entry.modelToDependencies>;
-        revision: number;
-      }
-    | undefined;
-  return (model: Model) => {
-    const dependencies = entry.modelToDependencies(model);
-    const revision = current
-      ? current.revision +
-        (equivalent(current.dependencies, dependencies) ? 0 : 1)
-      : 0;
-    current = { dependencies, revision };
-    return UI.Subscription.make(name, revision, () =>
-      entry.keepAliveEquivalence
-        ? entry.dependenciesToStream(
-            dependencies,
-            () => current?.dependencies ?? dependencies,
-          )
-        : entry.dependenciesToStream(dependencies),
-    );
-  };
-});
-
 const browserNavigation = UI.Subscription.direct<null, Message>(
   "BrowserNavigation",
   undefined,
@@ -7074,7 +6983,7 @@ const runApp = (container: HTMLElement) => {
           Stream.map(toNavigationMessage),
         ),
       ),
-      ...routeSubscriptions.map((subscription) => subscription(model)),
+      ...subscriptions.map((subscription) => subscription(model)),
     ],
     head: ({ model }) => [UI.Head.title(appTitle(model))],
     view: (h, model) => view(model, h, (message) => send(message)),
@@ -7107,43 +7016,10 @@ const showPageNotFound = () => {
 if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   PasswordRecovery.run(initialUrl.pathname);
 } else if (workspaceRouteFor(initialUrl.pathname, initialUrl.hash.slice(1))) {
-  AccountPreferences.register();
-  AccountProfile.register();
-  AccountSecurity.register();
-  registerAlertDialog();
-  registerModalDialog();
-  registerNavigationDrawer();
-  registerCalendarPicker();
-  CalendarView.register();
-  InboxView.register();
-  registerCheckbox();
-  registerColorPicker();
-  registerCombobox();
-  registerCommandMenu();
   ConnectedClients.register();
-  FilesBrowse.register();
-  registerFileView();
-  LinksView.register();
-  TaskBrowse.register();
-  TaskEditor.register();
-  registerProjectDetail();
-  SearchView.register();
-  SearchNavigationView.register();
-  ChatHost.register();
-  PeopleView.register();
-  registerMailSettings();
-  registerPushSettings();
-  registerVaultSetup();
   TagSettingsHost.register();
-  UserDirectory.register();
-  UserSettings.register();
   WorkspaceOverviewHost.register();
   WorkspaceSettingsHost.register();
-  registerInvitationSettings();
-  DropdownMenu.register();
-  registerPopover();
-  registerSidebarDisclosure();
-  Tooltip.register();
   if (window.isSecureContext && "serviceWorker" in navigator)
     void registerServiceWorker().catch(() => {
       /* Settings exposes registration failures. */

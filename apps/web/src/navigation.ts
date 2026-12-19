@@ -1,3 +1,4 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { vaultPath } from "@orumai/core";
 import {
   buttonClassName,
@@ -12,14 +13,16 @@ import {
   plusIconPaths,
   Popover,
   taskIconPaths,
-  Tooltip,
 } from "@orumai/ui";
-import { DropdownMenu, TooltipGroup } from "@orumai/ui/effect";
+import {
+  DropdownMenu,
+  TooltipGroup,
+  type TooltipGroupItem,
+} from "@orumai/ui/effect";
 import { Schema, Stream } from "effect";
 import type { Html } from "effect/ui/html";
-import type { Update } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import type * as Update from "./route-update.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { calendarPath } from "./calendar-contract.ts";
 import { chatPath } from "./chat-contract.ts";
 import { filesPath } from "./files-contract.ts";
@@ -32,6 +35,8 @@ import { settingsPath, settingsSectionPath } from "./settings-route.ts";
 import { tasksPath } from "./tasks-contract.ts";
 import { workspaceDrawerMedia, workspaceSourceLabel } from "./workspace.ts";
 import type { Page } from "./workspace-route.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const createButtonId = "app-nav-create";
 
@@ -184,7 +189,7 @@ export const init = (): Model => ({
   switcherOpen: false,
 });
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ChangedLayout: { mobile: Schema.Boolean, drawer: Schema.Boolean },
   ChangedOverflowOpen: { open: Schema.Boolean },
   ChangedSwitcherOpen: { open: Schema.Boolean },
@@ -420,7 +425,7 @@ export const navigationView = <ParentMessage>(
       ({ page }) =>
         page !== "settings" && canAccessDestination(page, isOwner, canReadMail),
     )
-    .map((destination): Tooltip.GroupItem => {
+    .map((destination): TooltipGroupItem => {
       const count = destination.page === "mail" ? unreadCount : 0;
       return {
         id: destination.page,
@@ -442,7 +447,7 @@ export const navigationView = <ParentMessage>(
         },
       };
     });
-  const createButton: Tooltip.GroupItem = {
+  const createButton: TooltipGroupItem = {
     id: "create",
     rootClassName: "app-nav-create",
     label: "Create",

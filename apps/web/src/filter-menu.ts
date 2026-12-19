@@ -1,7 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { DropdownMenu } from "@orumai/ui";
 import { DropdownMenu as EffectDropdown } from "@orumai/ui/effect";
 import type { Html } from "effect/ui/html";
-import type { HtmlBuilder } from "foldkit/html";
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const filterIconPaths = ["M4 7h16M7 12h10m-7 5h4"] as const;
 

@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { defineMessageUnion } from "foldkit/message";
+import { UiSchema as MessageSchema } from "effect/ui";
 import { itemsAccountHeader } from "./item-sync-contract.ts";
 import {
   PersonId,
@@ -71,7 +71,7 @@ const Outcome = Schema.Union([
   Schema.TaggedStruct("SignedOut", {}),
 ]);
 
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   Edited: { value: Schema.String },
   Blurred: {},
   Resumed: {},

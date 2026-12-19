@@ -1,6 +1,9 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
-import type { Html, HtmlBuilder } from "foldkit/html";
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   hidden: {
@@ -24,7 +27,7 @@ export const visuallyHiddenStatus = <Message>(
   message: string | null,
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.span(
-    [h.Role("status"), h.Class(hiddenClassName)],
-    message ? [message] : [],
-  );
+  h.span
+    .attr("role", "status")
+    .class(hiddenClassName)
+    .children(message ? [message] : []);

@@ -22,8 +22,6 @@ import {
   ProjectChatId,
   ProjectChatState,
   projectChatActionApi,
-  projectChatAssistantId,
-  projectChatImageApi,
 } from "./project-chat-contract.ts";
 import { matchesShortcut } from "./keyboard-shortcut.ts";
 import { chatView } from "./chat-view.ts";
@@ -41,7 +39,6 @@ export const Props = Schema.Struct({
   refreshRevision: Schema.Int,
   historyRevision: Schema.Int,
   projectName: Schema.NullOr(Schema.String),
-  projectsVisible: Schema.Boolean,
 });
 export type Props = typeof Props.Type;
 
@@ -655,6 +652,7 @@ export const update = (model: Model, message: Message): Step =>
 
 export const Chat = Html.component({
   name: "Chat",
+  slots: ["sidebarSwitcher", "compactSwitcher", "projects"],
   props: Props,
   model: Model,
   message: Message,
@@ -690,5 +688,7 @@ export const Chat = Html.component({
       ),
   ],
   view: (h, model) =>
-    h.props.route && model.active ? chatView(model, h.props, h) : h.div,
+    h.props.route && model.active
+      ? chatView(model, h.props, h)
+      : h.div.attr("hidden", ""),
 });

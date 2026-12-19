@@ -1,3 +1,4 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import {
   alert,
   button,
@@ -6,11 +7,9 @@ import {
   nativeSelect,
   spinner,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { adminRequest } from "./admin-settings-client.ts";
 import {
   exactInboundAddress,
@@ -22,6 +21,8 @@ import {
   mailSettingsApiPath,
   NewMailbox,
 } from "./mail-settings-contract.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Model = Schema.Struct({
   data: Schema.NullOr(MailSettings),
@@ -272,18 +273,5 @@ const MailSettingsScreen = Html.component({
   },
 });
 
-const element = CustomElement.define({
-  tag: "orumai-mail-settings",
-  properties: {},
-  events: {},
-});
-
-export const registerMailSettings = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, MailSettingsScreen, {
-    props: {},
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const mailSettings = <Message>(h: HtmlBuilder<Message>) =>
-  element.withMessage(h)([]);
+  MailSettingsScreen(h, { props: {} });

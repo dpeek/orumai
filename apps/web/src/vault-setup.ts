@@ -1,9 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
 import { alert, button, field, inputClassName } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { BrowserHost, Html, HtmlSubscription } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html, HtmlSubscription } from "effect/ui/html";
 import { createVaultSetup } from "./vault-crypto.ts";
 import { vaultReader } from "./vault-reader.ts";
 import { VaultAutoLock } from "./vault-session.ts";
@@ -18,6 +17,8 @@ import {
   VaultWorkspaceHeader,
 } from "./vault-workspace-header.ts";
 import { workspaceDrawerMedia } from "./workspace.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const formId = "vault-setup";
 const passwordId = "vault-master-password";
@@ -206,7 +207,8 @@ const VaultSetup = Html.component({
             Create.make({ kdfSalt: status.kdfSalt }),
           );
     },
-    Loaded: ($, { status }) => $.evolve({ status, pending: false, error: null }),
+    Loaded: ($, { status }) =>
+      $.evolve({ status, pending: false, error: null }),
     AlreadyInitialized: ($) =>
       $.evolve({
         status: { initialized: true },
@@ -233,7 +235,8 @@ const VaultSetup = Html.component({
           ),
         ],
   view: (h, model) => {
-    const error = model.error && !model.error.field ? model.error.message : null;
+    const error =
+      model.error && !model.error.field ? model.error.message : null;
     if (model.status?.initialized)
       return vaultReader(h).attrs({
         "data-auto-lock": h.props.autoLock,
@@ -307,24 +310,10 @@ const VaultSetup = Html.component({
   },
 });
 
-const element = CustomElement.define({
-  tag: "orumai-vault-setup",
-  properties: { autoLock: VaultAutoLock },
-  events: {},
-});
-
-export const registerVaultSetup = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, VaultSetup, {
-    props: { autoLock: "navigation" },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const vaultSetup = <Message>(
   accountId: string,
   autoLock: VaultAutoLock,
   h: HtmlBuilder<Message>,
 ) => {
-  const view = element.withMessage(h);
-  return view([h.Key(accountId), view.AutoLock(autoLock)]);
+  return VaultSetup(h, { key: accountId, props: { autoLock: autoLock } });
 };

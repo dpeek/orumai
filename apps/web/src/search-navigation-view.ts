@@ -1,3 +1,6 @@
+import { attribute } from "@orumai/ui/view-attributes";
+import { Html as BrowserHtml } from "effect/ui/html";
+import { applyAttributes } from "@orumai/ui/view-attributes";
 import {
   editIconPaths,
   ellipsisIconPaths,
@@ -16,17 +19,17 @@ import {
   sidebarLinks,
   sidebarRow,
 } from "@orumai/ui/effect";
-import { Effect, Layer, Schema } from "effect";
+import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
-import { BrowserHost, Html } from "effect/ui/html";
-import { CustomElement } from "foldkit";
-import type { HtmlBuilder } from "foldkit/html";
+import { Html } from "effect/ui/html";
 import { SavedView, SavedViewDefinition } from "./saved-views-contract.ts";
 import * as SavedViews from "./saved-views.ts";
 import { ItemSource } from "./item-sync-contract.ts";
 import { SearchRoute } from "./search-route.ts";
 import { Facets, facetSections } from "./search-view.ts";
 import * as Search from "./search.ts";
+
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const Rows = Schema.Array(
   Schema.Struct({
@@ -68,15 +71,6 @@ const saved = (message: SavedViews.Message) =>
   Event.SavedViewAction({ message });
 const filter = (message: Search.Message) => Event.FilterAction({ message });
 type Builder = Html.H<typeof Event.Type>;
-
-const element = CustomElement.define({
-  tag: "orumai-search-navigation",
-  properties: { screen: Schema.NullOr(Navigation) },
-  events: {
-    savedviewaction: Event.cases.SavedViewAction,
-    filteraction: Event.cases.FilterAction,
-  },
-});
 
 const addView = (
   { destinations, multiple, surface, disabled }: Navigation,
@@ -208,7 +202,7 @@ const viewRows = (
 
 const SearchNavigationView = Html.component({
   name: "SearchNavigationView",
-  props: Schema.Struct(element.properties),
+  props: Schema.Struct({ screen: Schema.NullOr(Navigation) }),
   model: Schema.Void,
   message: Event,
   events: Event,
@@ -251,23 +245,21 @@ const SearchNavigationView = Html.component({
   },
 });
 
-export const register = () => {
-  if (customElements.get(element.tag)) return;
-  BrowserHost.defineElement(element.tag, SearchNavigationView, {
-    props: { screen: null },
-  }).pipe(Layer.launch, Effect.runFork);
-};
-
 export const navigationView = <Parent>(
   screen: Navigation,
   toSavedView: (message: SavedViews.Message) => NoInfer<Parent>,
   toSearch: (message: Search.Message) => NoInfer<Parent>,
   h: HtmlBuilder<Parent>,
 ) => {
-  const host = element.withMessage(h);
-  return host([
-    host.Screen(screen),
-    host.OnSavedviewaction(({ message }) => toSavedView(message)),
-    host.OnFilteraction(({ message }) => toSearch(message)),
-  ]);
+  return applyAttributes(h.div, [
+    attribute("class", "search-navigation"),
+  ]).children(
+    SearchNavigationView(h, {
+      props: { screen: screen },
+      onEmit: {
+        SavedViewAction: ({ message }) => toSavedView(message),
+        FilterAction: ({ message }) => toSearch(message),
+      },
+    }),
+  );
 };

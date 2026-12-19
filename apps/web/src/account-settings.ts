@@ -1,7 +1,8 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
 import { Effect, Schema } from "effect";
-import { Command } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import * as Command from "./route-command.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
 import {
   ChangedEmail,
   ChangeTaskField,
@@ -15,6 +16,9 @@ import {
   themePreferencePath,
 } from "./account-contract.ts";
 import { Notification } from "./notifications.ts";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const DialogKind = Schema.Literals(["email", "password"]);
 
@@ -55,7 +59,7 @@ export const actionFields = {
   SubmitEmailChange: {},
   ConfirmEmailChange: {},
 };
-export const Message = defineMessageUnion({
+export const Message = MessageSchema.TaggedEnum({
   ...actionFields,
   EmailChangeStarted: { change: PendingEmailChange },
   EmailChanged: ChangedEmail.fields,
@@ -81,7 +85,7 @@ export const initialAppearance: Appearance = { _tag: "Idle" };
 
 const SaveOutcome = Schema.Literals(["saved", "failed", "signed-out"]);
 
-export const AppearanceMessage = defineMessageUnion({
+export const AppearanceMessage = MessageSchema.TaggedEnum({
   SelectedTheme: { value: Schema.String },
   RetriedTheme: {},
   FinishedSavingTheme: {
@@ -102,7 +106,7 @@ export const TaskFieldSettings = Schema.Union([
 type TaskFieldSettings = typeof TaskFieldSettings.Type;
 export const initialTaskFieldSettings: TaskFieldSettings = { _tag: "Idle" };
 
-export const TaskFieldMessage = defineMessageUnion({
+export const TaskFieldMessage = MessageSchema.TaggedEnum({
   Changed: ChangeTaskField.fields,
   FinishedSaving: { request: Schema.String, outcome: SaveOutcome },
 });
@@ -132,7 +136,7 @@ export const applyDocumentTheme = (theme: ThemePreference) => {
 };
 
 export const notificationKey = "account-settings";
-export const OutMessage = defineMessageUnion({
+export const OutMessage = MessageSchema.TaggedEnum({
   Notify: { notification: Notification },
   DismissNotification: { key: Schema.String },
 });
@@ -365,10 +369,9 @@ export const row = <Parent>(
   editor: Html[],
   h: HtmlBuilder<Parent>,
 ) =>
-  h.div(
-    [h.Class("account-row")],
-    [
-      h.div([h.Class("account-label")], [label]),
-      h.div([h.Class("account-editor")], editor),
-    ],
-  );
+  h.div
+    .class("account-row")
+    .children([
+      h.div.class("account-label").children([label]),
+      h.div.class("account-editor").children(editor),
+    ]);

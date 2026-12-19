@@ -1,3 +1,11 @@
+import { Html as BrowserHtml } from "effect/ui/html";
+import type { View } from "effect/ui";
+import {
+  type Attribute,
+  applyAttributes,
+  attribute,
+  key,
+} from "@orumai/ui/view-attributes";
 import {
   backIcon,
   button,
@@ -7,10 +15,12 @@ import {
   toolbar,
 } from "@orumai/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
-import * as Command from "foldkit/command";
-import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-import * as Mount from "foldkit/mount";
+import * as Command from "./route-command.ts";
+import { UiSchema as MessageSchema } from "effect/ui";
+import { Mount as ElementMount } from "effect/ui";
+
+type Html = View.Content<any> | string | false | null | undefined;
+type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 export const creationDialogId = "workspace-create-dialog";
 
@@ -47,37 +57,23 @@ export const workspaceTagGroups = <
 };
 
 // Key the marker by page so each mount asks for more at most once.
-export const observeListEnd = <Message>(
-  element: Element,
-  viewStateChanges: Stream.Stream<Mount.ViewState>,
-  message: Message,
-) =>
-  viewStateChanges.pipe(
-    Stream.switchMap((state) =>
-      state === "Paused"
-        ? Stream.empty
-        : Stream.callback<Message>((queue) =>
-            Effect.acquireRelease(
-              Effect.sync(() => {
-                const observer = new IntersectionObserver(
-                  (entries) => {
-                    if (entries.some((entry) => entry.isIntersecting))
-                      Queue.offerUnsafe(queue, message);
-                  },
-                  {
-                    root: element.parentElement,
-                    rootMargin: "0px 0px 384px",
-                  },
-                );
-                observer.observe(element);
-                return observer;
-              }),
-              (observer) => Effect.sync(() => observer.disconnect()),
-            ).pipe(Effect.andThen(Effect.never)),
-          ),
-    ),
-    Stream.take(1),
-  );
+export const observeListEnd = <Message>(element: Element, message: Message) =>
+  Stream.callback<Message>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((entry) => entry.isIntersecting))
+              Queue.offerUnsafe(queue, message);
+          },
+          { root: element.parentElement, rootMargin: "0px 0px 384px" },
+        );
+        observer.observe(element);
+        return observer;
+      }),
+      (observer) => Effect.sync(() => observer.disconnect()),
+    ).pipe(Effect.andThen(Effect.never)),
+  ).pipe(Stream.take(1));
 
 export const workspaceRetryButton = <Message>(
   onClick: Message,
@@ -89,15 +85,16 @@ export const workspaceRetryButton = <Message>(
   );
 
 export const workspaceListSkeleton = <Message>(h: HtmlBuilder<Message>) =>
-  h.ul(
-    [h.Class("workspace-list-skeleton"), h.AriaHidden(true)],
-    Array.from({ length: 4 }, (_, index) =>
-      h.li(
-        [h.Key(String(index))],
-        [skeleton(index % 2 ? "md" : "lg", h), skeleton("sm", h)],
+  h.ul
+    .class("workspace-list-skeleton")
+    .attr("aria-hidden", `${true}`)
+    .children(
+      Array.from({ length: 4 }, (_, index) =>
+        h.li
+          .key(String(index))
+          .children([skeleton(index % 2 ? "md" : "lg", h), skeleton("sm", h)]),
       ),
-    ),
-  );
+    );
 
 export const screenHeaderClassName = (pane?: "detail", className?: string) =>
   [
@@ -127,44 +124,38 @@ export const screenHeader = <Message>(
   h: HtmlBuilder<Message>,
 ) => {
   const title = props.title
-    ? h.h1(
-        [
-          h.Title(props.title),
-          ...(props.titleIsScreenName
-            ? [h.DataAttribute("workspace-screen-title", "")]
-            : []),
+    ? applyAttributes(h.h1, [
+        attribute("title", props.title),
+        ...(props.titleIsScreenName
+          ? [attribute("data-workspace-screen-title", "")]
+          : []),
+      ]).children([props.title])
+    : null;
+  return applyAttributes(h.header, [
+    attribute("class", screenHeaderClassName(props.pane, props.className)),
+    ...(props.pane === "detail" ? [key("workspace-detail-header")] : []),
+    attribute("tabindex", -1),
+    ...(props.attributes ?? []),
+  ]).children([
+    toolbar(
+      {
+        start: [
+          ...(props.navigation ?? []),
+          props.screenSwitcher?.("compact") ?? null,
+          title,
+          ...(props.controls ?? []),
         ],
-        [props.title],
-      )
-    : h.empty;
-  return h.header(
-    [
-      h.Class(screenHeaderClassName(props.pane, props.className)),
-      ...(props.pane === "detail" ? [h.Key("workspace-detail-header")] : []),
-      h.Tabindex(-1),
-      ...(props.attributes ?? []),
-    ],
-    [
-      toolbar(
-        {
-          start: [
-            ...(props.navigation ?? []),
-            props.screenSwitcher?.("compact") ?? h.empty,
-            title,
-            ...(props.controls ?? []),
-          ],
-          controls: props.viewControls,
-          controlsAfterEnd: props.viewControlsBelow,
-          end: [
-            ...(props.endControls ?? []),
-            ...(props.primaryAction ? [props.primaryAction] : []),
-          ],
-        },
-        h,
-      ),
-      ...(props.feedback ?? []),
-    ],
-  );
+        controls: props.viewControls,
+        controlsAfterEnd: props.viewControlsBelow,
+        end: [
+          ...(props.endControls ?? []),
+          ...(props.primaryAction ? [props.primaryAction] : []),
+        ],
+      },
+      h,
+    ),
+    ...(props.feedback ?? []),
+  ]);
 };
 
 export const screenHeaderBack = <Message>(
@@ -175,27 +166,23 @@ export const screenHeaderBack = <Message>(
   },
   h: HtmlBuilder<Message>,
 ) =>
-  h.a(
-    [
-      h.Href(props.href),
-      h.Class(buttonClassName({ variant: "ghost", size: "icon-sm" })),
-      h.DataAttribute("slot", "button"),
-      h.AriaLabel(props.label),
-      h.Title(props.label),
-      ...(props.attributes ?? []),
-    ],
-    [backIcon(h)],
-  );
+  applyAttributes(h.a, [
+    attribute("href", props.href),
+    attribute("class", buttonClassName({ variant: "ghost", size: "icon-sm" })),
+    attribute("data-slot", "button"),
+    attribute("aria-label", props.label),
+    attribute("title", props.label),
+    ...(props.attributes ?? []),
+  ]).children([backIcon(h)]);
 
 export const workspaceSidebarHeader = <Message>(
   switcher: ScreenSwitcherSlot,
   h: HtmlBuilder<Message>,
   actions: readonly Html[] = [],
 ): Html =>
-  h.div(
-    [h.Class("workspace-sidebar-header")],
-    [switcher("sidebar"), ...actions],
-  );
+  h.div
+    .class("workspace-sidebar-header")
+    .children([switcher("sidebar"), ...actions]);
 
 export const workspace = <Message>(
   props: {
@@ -217,35 +204,33 @@ export const workspace = <Message>(
   },
   h: HtmlBuilder<Message>,
 ): Html =>
-  h.div(
-    [
-      h.Class(
-        `workspace ${props.className}${props.layout ? ` workspace-${props.layout}` : ""}`,
-      ),
-      ...(props.hasSelection ? [h.DataAttribute("panel", "")] : []),
-      ...(props.attributes ?? []),
-    ],
-    [
-      ...(props.sidebar
-        ? [
-            workspaceSidebarHeader(
-              props.sidebar.switcher,
-              h,
-              props.sidebar.actions,
-            ),
-          ]
-        : []),
-      props.header,
-      props.detailHeader ?? h.empty,
-      ...(props.sidebar
-        ? [h.div([h.Class("workspace-sidebar")], [props.sidebar.content])]
-        : []),
-      props.list,
-      ...(props.detail ? [props.detail] : []),
-      ...(props.sheet ? [props.sheet] : []),
-      ...(props.dialog ? [props.dialog] : []),
-    ],
-  );
+  applyAttributes(h.div, [
+    attribute(
+      "class",
+      `workspace ${props.className}${props.layout ? ` workspace-${props.layout}` : ""}`,
+    ),
+    ...(props.hasSelection ? [attribute("data-panel", "")] : []),
+    ...(props.attributes ?? []),
+  ]).children([
+    ...(props.sidebar
+      ? [
+          workspaceSidebarHeader(
+            props.sidebar.switcher,
+            h,
+            props.sidebar.actions,
+          ),
+        ]
+      : []),
+    props.header,
+    props.detailHeader ?? null,
+    ...(props.sidebar
+      ? [h.div.class("workspace-sidebar").children([props.sidebar.content])]
+      : []),
+    props.list,
+    ...(props.detail ? [props.detail] : []),
+    ...(props.sheet ? [props.sheet] : []),
+    ...(props.dialog ? [props.dialog] : []),
+  ]);
 
 export const workspaceDrawerMedia = "(max-width: 64rem)";
 
@@ -273,7 +258,7 @@ export const workspaceLayoutMessages = {
   ChangedLayoutWidth: { wide: Schema.Boolean },
   FinishedSavingSplitView: {},
 };
-const LayoutMessage = defineMessageUnion(workspaceLayoutMessages);
+const LayoutMessage = MessageSchema.TaggedEnum(workspaceLayoutMessages);
 
 export const readWorkspaceLayout = (
   key: string,
@@ -309,10 +294,11 @@ const watchWorkspaceWidth = () => {
 };
 
 // Key workspace roots that share a container so navigation remounts the watcher.
-export const WatchWorkspaceWidth = Mount.defineStream("WatchWorkspaceWidth", {
-  messages: [LayoutMessage.ChangedLayoutWidth],
-  execute: watchWorkspaceWidth,
-});
+export const WatchWorkspaceWidth = ElementMount.makeStream(
+  "WatchWorkspaceWidth",
+  {},
+  () => watchWorkspaceWidth(),
+);
 
 export const workspaceLayoutButton = <Message>(
   layout: typeof WorkspaceLayout.Type,
@@ -320,7 +306,7 @@ export const workspaceLayoutButton = <Message>(
   h: HtmlBuilder<Message>,
   disabled = false,
 ) => {
-  if (!layout.wide) return h.empty;
+  if (!layout.wide) return null;
   const { label, paths } = workspaceLayoutAction(layout.split);
   return button(
     {

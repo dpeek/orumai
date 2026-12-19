@@ -2,7 +2,8 @@ import { mailboxUrl } from "./mail-settings-contract.ts";
 import { Effect, Schema } from "effect";
 import { MailboxId } from "@orumai/core/mail-import";
 import { UiSchema } from "effect/ui";
-import { Command, Update } from "foldkit";
+import * as Command from "./route-command.ts";
+import * as Update from "./route-update.ts";
 import { EditorBody } from "./mail-format.ts";
 import {
   InboxDraft,
