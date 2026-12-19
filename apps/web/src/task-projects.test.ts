@@ -6,7 +6,7 @@ import {
 } from "./item-sync-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import { vi } from "vitest";
-import { chatConversationPath } from "./chat-contract.ts";
+import { chatConversationPath } from "./chat-route.ts";
 import { projectDescriptionLimit } from "./task-projects-contract.ts";
 import {
   initial,

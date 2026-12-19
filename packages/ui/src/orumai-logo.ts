@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import type { Html as EffectHtml } from "effect/ui/html";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { visuallyHiddenStatus } from "./status.ts";
 import { brand } from "./tokens.stylex.ts";
@@ -218,3 +219,22 @@ export const orumaiLogo = <Message>(
     ],
   );
 };
+
+export const orumaiMark = <Message>(h: EffectHtml.H<Message>, id: string) =>
+  h.svg
+    .class(stylex.props(styles.root).className ?? "")
+    .attrs({
+      viewBox: "-140 -140 280 280",
+      width: "24",
+      height: "24",
+      fill: "currentColor",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.defs.children(h.path.attrs({ id, d: petalPath })),
+      petalRotations.map((rotation) =>
+        h.use
+          .key(String(rotation))
+          .attrs({ transform: `rotate(${rotation})`, href: `#${id}` }),
+      ),
+    );

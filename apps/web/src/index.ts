@@ -88,11 +88,20 @@ import {
   readCalendarAccess,
 } from "./calendar-cache.ts";
 import { calendarReplica } from "./calendar-replica.ts";
-import * as Chat from "./chat.ts";
+import { Events as ChatEvents } from "./chat.ts";
+import * as ChatHost from "./chat-host.ts";
+import { chatConversationPath } from "./chat-route.ts";
+import {
+  compactSwitcherId,
+  projectSectionId,
+  sidebarSwitcherId,
+} from "./chat-view.ts";
 import {
   changedChatChannel,
   chatHistoryInvalidated,
   chatMembershipsChanged,
+  chatPath,
+  ChatConversationId,
   isChatChannelChange,
 } from "./chat-contract.ts";
 import {
@@ -118,7 +127,7 @@ import * as LinksView from "./links-view.ts";
 import * as Links from "./links.ts";
 import { fileIndexFallback, needsFileFallback } from "./file-index-fallback.ts";
 import { filesFromItems } from "./item-files.ts";
-import { isShortcut, matchesShortcut } from "./keyboard-shortcut.ts";
+import { isShortcut } from "./keyboard-shortcut.ts";
 import * as Notifications from "./notifications.ts";
 import { notificationView } from "./notification-view.ts";
 import * as AppNavigation from "./navigation.ts";
@@ -371,7 +380,8 @@ const Model = Schema.Struct({
   dependencies: Schema.NullOr(Dependencies.Model),
   people: People.Model,
   calendar: Calendar.Model,
-  chat: Chat.Model,
+  chatRefreshRevision: Schema.Int,
+  chatHistoryRevision: Schema.Int,
   tasks: Tasks.Model,
   files: Files.Model,
   fallbackFileIndex: Schema.NullOr(FileIndex),
@@ -473,7 +483,9 @@ const Message = defineMessageUnion({
   GotDependenciesMessage: { message: Dependencies.Message },
   GotPeopleMessage: { message: People.Message },
   GotCalendarMessage: { message: Calendar.Message },
-  GotChatMessage: { message: Chat.Message },
+  ChatChanged: { id: Schema.NullOr(ChatConversationId) },
+  ChatHistoryInvalidated: {},
+  ChatOutcome: { generation: Schema.Int, outcome: ChatEvents },
   GotTasksMessage: { message: Tasks.Message },
   GotTaskFallback: {
     accountId: Schema.String,
@@ -597,18 +609,6 @@ const foldSettingsSheet = Update.foldChild({
 const refreshWorkspaceOverview = (model: Model): Model => ({
   ...model,
   workspaceOverviewRevision: model.workspaceOverviewRevision + 1,
-});
-
-const toChatMessage = (message: typeof Chat.Message.Type) =>
-  Message.GotChatMessage({ message });
-const foldChat = Update.foldChild({
-  update: Chat.update,
-  read: (model: Model) =>
-    model.account && model.page === "chat"
-      ? Option.some(model.chat)
-      : Option.none(),
-  write: (model, chat) => ({ ...model, chat }),
-  toParentMessage: toChatMessage,
 });
 
 const toInboxMessage = (message: typeof Inbox.Message.Type) =>
@@ -1298,7 +1298,7 @@ const foldTaskFeature = Update.foldChild({
     (model) => {
       if (out._tag === "SessionExpired") return expireReplicaSession(model);
       if (out._tag === "ProjectSaved")
-        return foldChat(model, Chat.Message.Changed({ id: null }));
+        return update(model, Message.ChatChanged({ id: null }));
       if (out._tag === "ViewOutcome")
         return foldTaskViewOutcome(model, out.outcome);
       if (out._tag === "OpenList" && model.embeddedDetail?.kind === "task")
@@ -2140,28 +2140,6 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
           : Stream.empty,
     },
   ),
-  stopChatShortcut: entry(
-    { active: Schema.Boolean },
-    {
-      modelToDependencies: (model) => ({
-        active:
-          model.account !== null &&
-          model.page === "chat" &&
-          Chat.canStop(model.chat),
-      }),
-      dependenciesToStream: ({ active }) =>
-        active
-          ? Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
-              Stream.filter((event) => matchesShortcut(event, "ESCAPE")),
-              Stream.map(() =>
-                toChatMessage(
-                  Chat.Message.RequestedProjectAction({ action: "stop" }),
-                ),
-              ),
-            )
-          : Stream.empty,
-    },
-  ),
   folderSheet: entry(
     { open: Schema.Boolean },
     {
@@ -2229,19 +2207,17 @@ const subscriptions = Subscription.make<Model, Message>()((entry) => ({
                     deployment: change,
                   });
                 if (change === chatHistoryInvalidated)
-                  return toChatMessage(Chat.Message.HistoryInvalidated());
+                  return Message.ChatHistoryInvalidated();
                 if (
                   change === chatMembershipsChanged ||
                   isChatChannelChange(change)
                 )
-                  return toChatMessage(
-                    Chat.Message.Changed({
-                      id:
-                        change === chatMembershipsChanged
-                          ? null
-                          : changedChatChannel(change),
-                    }),
-                  );
+                  return Message.ChatChanged({
+                    id:
+                      change === chatMembershipsChanged
+                        ? null
+                        : changedChatChannel(change),
+                  });
                 switch (change) {
                   case "mail-search-changed":
                     return Message.RecheckedMailSearch();
@@ -2905,8 +2881,6 @@ const loadPage = (
       loadPersonalViews,
     ]);
   if (model.page === "links") return receiveLinks(model);
-  const { chatRoute } = model;
-  if (chatRoute) return foldChat(model, Chat.Message.Opened(chatRoute));
   if (model.calendarRoute)
     return foldCalendar(
       model,
@@ -3046,7 +3020,8 @@ const init: Runtime.RoutingApplicationInit<Model, Message> = (url) => {
     dependencies: null,
     people: People.initial,
     calendar: Calendar.initial(),
-    chat: Chat.initial,
+    chatRefreshRevision: 0,
+    chatHistoryRevision: 0,
     tasks: Tasks.initial,
     files: Files.initial,
     fallbackFileIndex: null,
@@ -3311,7 +3286,6 @@ const update = (
                 route.savedRoute?.id === next.savedRoute?.id
                   ? next.privateFilter
                   : RelationFilter.initialPrivate,
-              chat: route.page === "chat" ? next.chat : Chat.initial,
               pendingCreateAction: null,
               error: null,
             },
@@ -3527,7 +3501,8 @@ const update = (
             : {}),
         },
         calendarRoute: model.calendarRoute,
-        chat: Chat.initial,
+        chatRefreshRevision: 0,
+        chatHistoryRevision: 0,
         chatRoute: model.chatRoute,
         tasks: Tasks.init(account?.id),
         files: Files.init(account?.id),
@@ -3899,7 +3874,40 @@ const update = (
       };
     },
     GotCalendarMessage: ({ message }) => foldCalendar(model, message),
-    GotChatMessage: ({ message }) => foldChat(model, message),
+    ChatChanged: ({ id }) =>
+      model.chatRoute && (id === null || id === model.chatRoute.id)
+        ? {
+            model: {
+              ...model,
+              chatRefreshRevision: model.chatRefreshRevision + 1,
+            },
+          }
+        : { model },
+    ChatHistoryInvalidated: () =>
+      model.chatRoute
+        ? {
+            model: {
+              ...model,
+              chatHistoryRevision: model.chatHistoryRevision + 1,
+            },
+          }
+        : { model },
+    ChatOutcome: ({ generation, outcome }) => {
+      if (generation !== model.notifications.generation) return { model };
+      if (outcome._tag === "SessionExpired") return expireReplicaSession(model);
+      if (!model.chatRoute || model.chatRoute.id !== outcome.from)
+        return { model };
+      const { id, mode } = outcome;
+      return {
+        model,
+        commands: [
+          Navigate({
+            href: id === null ? chatPath : chatConversationPath(id),
+            mode,
+          }),
+        ],
+      };
+    },
     GotTasksMessage: ({ message }) => {
       if (model.page === "tasks" && model.privateFilter.selection) {
         if (message._tag === "SavedViewFilters") return { model };
@@ -5122,12 +5130,7 @@ const accountSettingsView = (model: Model, h: HtmlBuilder<Message>) => {
     h.div(
       [h.Class("account-rows")],
       [
-        AccountProfile.view(
-          model.people,
-          account.email,
-          h,
-          toPeopleMessage,
-        ),
+        AccountProfile.view(model.people, account.email, h, toPeopleMessage),
         AccountPreferences.view(
           {
             theme: account.theme,
@@ -5319,14 +5322,15 @@ const settingsView = (
               ),
             ],
           ),
-      detail: users && selectedUserId !== null
-        ? h.submodel({
-            slotId: "user-settings-detail",
-            view: UserSettings.detailView,
-            model: users,
-            toParentMessage: toUserSettingsMessage,
-          })
-        : undefined,
+      detail:
+        users && selectedUserId !== null
+          ? h.submodel({
+              slotId: "user-settings-detail",
+              view: UserSettings.detailView,
+              model: users,
+              toParentMessage: toUserSettingsMessage,
+            })
+          : undefined,
       sheet: navigationDrawer(
         {
           model: model.settingsSheet,
@@ -5442,7 +5446,7 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
   const editor = creationEditor(model);
   const compactSwitcher =
     model.page === "chat"
-      ? model.navigation.mobile && model.chat.id !== null
+      ? model.navigation.mobile && model.chatRoute?.id != null
       : model.navigation.drawer;
   const screenSwitcher: ScreenSwitcherSlot = (placement) =>
     (placement === "compact") === compactSwitcher
@@ -5670,52 +5674,66 @@ const pageView = (model: Model, h: HtmlBuilder<Message>): Document => {
                         toCalendarMessage,
                       ),
                     chat: () =>
-                      h.submodel({
-                        slotId: "chat",
-                        view: Chat.view,
-                        model: model.chat,
-                        viewInputs: {
-                          accountId: model.account?.id ?? "",
-                          projectName: isOwner(model)
-                            ? (Projects.find(
+                      h.div(
+                        [h.Id(ChatHost.slotId), h.Class("chat-shell-slot")],
+                        [
+                          h.div(
+                            [h.Hidden(true)],
+                            [
+                              h.div(
+                                [
+                                  h.Id(sidebarSwitcherId),
+                                  h.Class("chat-shell-slot"),
+                                ],
+                                [screenSwitcher("sidebar")],
+                              ),
+                              h.div(
+                                [
+                                  h.Id(compactSwitcherId),
+                                  h.Class("chat-shell-slot"),
+                                ],
+                                [screenSwitcher("compact")],
+                              ),
+                              h.div(
+                                [
+                                  h.Id(projectSectionId),
+                                  h.Class("chat-shell-slot"),
+                                ],
+                                [
+                                  isOwner(model)
+                                    ? sidebarGroup(
+                                        {
+                                          label: "Projects",
+                                          className: "chat-conversation-list",
+                                          action: createProjectButton(
+                                            model.tasks.projects,
+                                            toProjectMessage,
+                                            h,
+                                          ),
+                                          content: projectNavigation(
+                                            model.tasks.projects,
+                                            model.chatRoute?.id ?? null,
+                                            "chat",
+                                            toProjectMessage,
+                                            h,
+                                          ),
+                                        },
+                                        h,
+                                      )
+                                    : h.empty,
+                                ],
+                              ),
+                            ],
+                          ),
+                          isOwner(model)
+                            ? projectDialog(
                                 model.tasks.projects,
-                                model.chat.id,
-                              )?.name ?? null)
-                            : null,
-                          screenSwitcher,
-                          projectSection: () =>
-                            isOwner(model)
-                              ? sidebarGroup(
-                                  {
-                                    label: "Projects",
-                                    className: "chat-conversation-list",
-                                    action: createProjectButton(
-                                      model.tasks.projects,
-                                      toProjectMessage,
-                                      h,
-                                    ),
-                                    content: projectNavigation(
-                                      model.tasks.projects,
-                                      model.chat.id,
-                                      "chat",
-                                      toProjectMessage,
-                                      h,
-                                    ),
-                                  },
-                                  h,
-                                )
-                              : h.empty,
-                          projectDialog: () =>
-                            isOwner(model)
-                              ? projectDialog(
-                                  model.tasks.projects,
-                                  toProjectMessage,
-                                  h,
-                                )
-                              : h.empty,
-                        },
-                        toParentMessage: toChatMessage,
-                      }),
+                                toProjectMessage,
+                                h,
+                              )
+                            : h.empty,
+                        ],
+                      ),
                     tasks:
                       browseType === "tasks"
                         ? browse
@@ -6503,6 +6521,24 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
                 Message.SessionDenied,
                 h,
               ),
+              ChatHost.host(
+                {
+                  accountId: model.account.id,
+                  route: model.chatRoute,
+                  refreshRevision: model.chatRefreshRevision,
+                  historyRevision: model.chatHistoryRevision,
+                  projectName: isOwner(model)
+                    ? (Projects.find(
+                        model.tasks.projects,
+                        model.chatRoute?.id ?? null,
+                      )?.name ?? null)
+                    : null,
+                  projectsVisible: isOwner(model),
+                },
+                generation,
+                (outcome) => Message.ChatOutcome({ generation, outcome }),
+                h,
+              ),
               WorkspaceOverviewHost.host(
                 {
                   accountId: model.account.id,
@@ -6513,7 +6549,10 @@ const view = (model: Model, h: HtmlBuilder<Message>): Document => {
                 },
                 generation,
                 (count) =>
-                  Message.WorkspaceInvitationCountChanged({ generation, count }),
+                  Message.WorkspaceInvitationCountChanged({
+                    generation,
+                    count,
+                  }),
                 Message.SessionDenied,
                 h,
               ),
@@ -6972,6 +7011,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerComponentGallery();
   ConnectedClients.register();
   LinksView.register();
+  ChatHost.register();
   registerMailSettings();
   registerPushSettings();
   registerVaultSetup();

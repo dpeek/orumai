@@ -1,7 +1,15 @@
-import { Dialog, alert, button, field, input, item } from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Submodel, Update } from "foldkit";
-import { defineMessageUnion } from "foldkit/message";
+import {
+  ModalDialog,
+  alert,
+  button,
+  field,
+  inputClassName,
+  item,
+} from "@orumai/ui/effect";
+import { Effect, Schema } from "effect";
+import { Command, UiSchema } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import type { ChatStep } from "./chat.ts";
 import {
   ChatDirectMessageLookup,
   ChatDirectRecipient,
@@ -10,7 +18,8 @@ import {
 } from "./chat-contract.ts";
 
 export const Model = Schema.Struct({
-  dialog: Dialog.Model,
+  open: Schema.Boolean,
+  triggerId: Schema.String,
   email: Schema.String,
   request: Schema.NullOr(Schema.String),
   result: Schema.NullOr(Schema.Struct({ recipient: ChatDirectMessageLookup })),
@@ -19,8 +28,13 @@ export const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
+export const dialogId = "chat-direct-message";
+export const createTrigger = "chat-create-direct-message";
+export const findTrigger = "chat-find-account";
+
 export const initial: Model = {
-  dialog: Dialog.init({ id: "chat-direct-message" }),
+  open: false,
+  triggerId: createTrigger,
   email: "",
   request: null,
   result: null,
@@ -28,9 +42,11 @@ export const initial: Model = {
   selected: false,
 };
 
-export const Message = defineMessageUnion({
-  Opened: {},
-  GotDialogMessage: { message: Dialog.Message },
+export const Message = UiSchema.TaggedEnum({
+  Opened: { triggerId: Schema.String },
+  Dismissed: {},
+  Closed: {},
+  SessionExpired: {},
   Edited: { email: Schema.String },
   Submitted: {},
   Resolved: { request: Schema.String, recipient: ChatDirectMessageLookup },
@@ -39,15 +55,16 @@ export const Message = defineMessageUnion({
 });
 type Message = typeof Message.Type;
 
-export const OutMessage = defineMessageUnion({
+export const OutMessage = UiSchema.TaggedEnum({
   SelectedRecipient: { recipient: ChatDirectRecipient },
+  SessionExpired: {},
 });
-type OutMessage = typeof OutMessage.Type;
+export type OutMessage = typeof OutMessage.Type;
 
-const lookup = Command.define("LookupChatDirectRecipient", {
-  args: { email: Schema.String, request: Schema.String },
-  messages: [Message.Resolved, Message.Failed],
-  execute: ({ email, request }) =>
+const Lookup = Command.make(
+  "LookupChatDirectRecipient",
+  { args: { email: Schema.String, request: Schema.String } },
+  ({ email, request }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(chatDirectMessageLookupApi, {
         method: "POST",
@@ -58,163 +75,148 @@ const lookup = Command.define("LookupChatDirectRecipient", {
         body: JSON.stringify({ email }),
         signal,
       });
+      if (response.status === 401) return Message.SessionExpired();
       if (!response.ok) throw new Error("Account lookup failed");
       const recipient = Schema.decodeUnknownSync(ChatDirectMessageLookup)(
         await response.json(),
       );
       return Message.Resolved({ request, recipient });
     }).pipe(Effect.orElseSucceed(() => Message.Failed({ request }))),
-});
-
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
+);
 
 export const update = (
   model: Model,
   message: Message,
-): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
+): ChatStep<Model, Message, OutMessage> => {
   if ("request" in message && model.request !== message.request)
     return { model };
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      Opened: () => foldDialog(model, Dialog.Message.RequestedOpen()),
-      GotDialogMessage: ({ message }) => {
-        const next = foldDialog(model, message);
-        switch (message._tag) {
-          case "CompletedCloseDialog": {
-            const recipient = model.selected && model.result?.recipient;
-            return {
-              ...next,
-              model: { ...initial, dialog: next.model.dialog },
-              ...(recipient
-                ? { outMessage: OutMessage.SelectedRecipient({ recipient }) }
-                : {}),
-            };
-          }
-          case "Unmounted":
-            return {
-              ...next,
-              model: { ...initial, dialog: next.model.dialog },
-            };
-          default:
-            return next;
-        }
-      },
-      Edited: ({ email }) => ({
-        model: { ...model, email, request: null, result: null, error: false },
-      }),
-      Submitted: () => {
-        const email = model.email.trim();
-        if (!model.dialog.isOpen || model.request || !email) return { model };
-        const request = crypto.randomUUID();
-        return {
-          model: { ...model, request, result: null, error: false },
-          commands: [lookup({ email, request })],
-        };
-      },
-      Resolved: ({ recipient }) => ({
-        model: { ...model, request: null, result: { recipient } },
-      }),
-      Failed: () => ({ model: { ...model, request: null, error: true } }),
-      Selected: () =>
-        model.result?.recipient
-          ? foldDialog(
-              { ...model, selected: true },
-              Dialog.Message.RequestedClose(),
-            )
-          : { model },
+  return Message.match(message, {
+    Opened: ({ triggerId }) => ({
+      model: { ...initial, open: true, triggerId },
+    }),
+    Dismissed: () => ({ model: { ...model, request: null, open: false } }),
+    Closed: () => {
+      if (model.open) return { model };
+      const recipient = model.selected && model.result?.recipient;
+      return {
+        model: initial,
+        ...(recipient
+          ? { event: OutMessage.SelectedRecipient({ recipient }) }
+          : {}),
+      };
     },
-  );
+    SessionExpired: () => ({
+      model: initial,
+      event: OutMessage.SessionExpired(),
+    }),
+    Edited: ({ email }) => ({
+      model: { ...model, email, request: null, result: null, error: false },
+    }),
+    Submitted: () => {
+      const email = model.email.trim();
+      if (!model.open || model.request || !email) return { model };
+      const request = crypto.randomUUID();
+      return {
+        model: { ...model, request, result: null, error: false },
+        commands: [Lookup.make({ email, request })],
+      };
+    },
+    Resolved: ({ recipient }) => ({
+      model: { ...model, request: null, result: { recipient } },
+    }),
+    Failed: () => ({ model: { ...model, request: null, error: true } }),
+    Selected: () =>
+      model.open && model.result?.recipient
+        ? { model: { ...model, selected: true, open: false } }
+        : { model },
+  });
 };
 
-export const view = Submodel.defineView<Model, Message, object>(
-  (model, _inputs, h) => {
-    const recipient = model.result?.recipient;
-    return Dialog.view(
-      {
-        model: model.dialog,
+export const view = <Parent>(
+  model: Model,
+  h: Html.H<Parent>,
+  emit: (message: Message) => Parent,
+) => {
+  const recipient = model.result?.recipient;
+  return ModalDialog(h, {
+    key: dialogId,
+    props: {
+      config: {
+        id: dialogId,
         title: "New direct message",
-        toParentMessage: toDialogMessage,
-        content: (initialFocus) =>
-          h.div(
-            [h.Class("chat-channel-editor")],
-            [
-              h.form(
-                [h.Class("chat-channel-form"), h.OnSubmit(Message.Submitted())],
-                [
-                  field(
-                    "Account email",
-                    input(
-                      [
-                        ...initialFocus,
-                        h.Required(true),
-                        h.InputMode("email"),
-                        h.Autocomplete("off"),
-                        h.Maxlength(chatPeopleSearchLimit),
-                        h.Value(model.email),
-                        h.OnInput((email) => Message.Edited({ email })),
-                      ],
-                      h,
-                    ),
-                    h,
-                  ),
-                  button(
-                    {
-                      size: "sm",
-                      type: "submit",
-                      disabled: model.request !== null || !model.email.trim(),
-                      focusableWhenDisabled: true,
-                      children: ["Search"],
-                    },
-                    h,
-                  ),
-                ],
-              ),
-              alert(
-                {
-                  message: model.error
-                    ? "Could not look up the account. Try again."
-                    : null,
-                  severity: "error",
-                  announcement: "alert",
-                },
-                h,
-              ),
-              recipient
-                ? item(
-                    {
-                      key: recipient.id,
-                      title: recipient.name || recipient.email,
-                      ...(recipient.name
-                        ? { description: h.span([], [recipient.email]) }
-                        : {}),
-                      action: button(
-                        {
-                          size: "sm",
-                          variant: "outline",
-                          onClick: Message.Selected(),
-                          children: ["Open conversation"],
-                        },
-                        h,
-                      ),
-                    },
-                    h,
-                  )
-                : model.result
-                  ? h.p([h.Role("status")], ["No matching account."])
-                  : h.empty,
-            ],
-          ),
+        open: model.open,
+        triggerId: model.triggerId,
+        pending: false,
+        contentInSlots: true,
       },
-      h,
-    );
-  },
-);
+    },
+    onEmit: {
+      Dismissed: () => emit(Message.Dismissed()),
+      Closed: () => emit(Message.Closed()),
+    },
+    slots: {
+      headerActions: null,
+      content: h.div.class("chat-channel-editor").children(
+        h.form
+          .class("chat-channel-form")
+          .on("submit", emit(Message.Submitted()), { preventDefault: "always" })
+          .children(
+            field(
+              h,
+              "Account email",
+              h.input
+                .class(inputClassName)
+                .attrs({
+                  "data-slot": "input",
+                  required: "",
+                  inputmode: "email",
+                  autocomplete: "off",
+                  maxlength: String(chatPeopleSearchLimit),
+                  autofocus: "",
+                })
+                .value(model.email)
+                .on("input", ({ value: email }) =>
+                  emit(Message.Edited({ email })),
+                ),
+            ),
+            button(h, {
+              size: "sm",
+              props: {
+                type: "submit",
+                disabled: model.request !== null || !model.email.trim(),
+                focusableWhenDisabled: true,
+              },
+            }).children("Search"),
+          ),
+        alert(
+          {
+            message: model.error
+              ? "Could not look up the account. Try again."
+              : null,
+            severity: "error",
+            announcement: "alert",
+          },
+          h,
+        ),
+        recipient
+          ? item(
+              {
+                key: recipient.id,
+                title: recipient.name || recipient.email,
+                description: recipient.name
+                  ? h.span.children(recipient.email)
+                  : undefined,
+                action: button(h, {
+                  size: "sm",
+                  variant: "outline",
+                  onPress: emit(Message.Selected()),
+                }).children("Open conversation"),
+              },
+              h,
+            )
+          : model.result &&
+              h.p.attr("role", "status").children("No matching account."),
+      ),
+    },
+  });
+};

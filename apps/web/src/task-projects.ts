@@ -7,7 +7,7 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
 import { instanceOwnerId } from "./auth-contract.ts";
-import { chatConversationPath } from "./chat-contract.ts";
+import { chatConversationPath } from "./chat-route.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import { refreshItems } from "./item-replica.ts";
 import { projectsFromItems } from "./item-projects.ts";

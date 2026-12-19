@@ -122,7 +122,7 @@ const tooltipElement = CustomElement.define({
   events: { activated: Events.cases.Activated },
 });
 
-const IconTooltip = EffectHtml.component({
+export const IconTooltip = EffectHtml.component({
   name: "OrumaiIconTooltip",
   props: Schema.Struct({
     ...tooltipElement.properties,

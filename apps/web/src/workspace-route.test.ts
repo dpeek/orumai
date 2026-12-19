@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import { calendarEventPath } from "./calendar-contract.ts";
+import { chatConversationPath } from "./chat-route.ts";
 import {
   collectionHref,
   collectionReturnFor,
@@ -42,6 +43,11 @@ it("parses canonical workspace direct links with feature selections", () => {
   expect(route("/app/components/?review=checkbox").page).toBe("components");
   expect(route("/app/chat").chatRoute).toEqual({ id: null });
   expect(route(`/app/chat/${channel}`).chatRoute).toEqual({ id: channel });
+  for (const id of [item, "new"]) {
+    expect(chatConversationPath(id)).toBe(`/app/chat/${id}`);
+    expect(route(chatConversationPath(id) + "/").chatRoute).toEqual({ id });
+  }
+  expect(routeFor("/app/chat/invalid")).toBeNull();
   expect(route("/app/vault").page).toBe("vault");
   expect(route("/app/calendar")).toMatchObject({
     page: "calendar",

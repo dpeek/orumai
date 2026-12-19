@@ -9,7 +9,8 @@ import {
   taskSelectionFor,
 } from "./collection-location.ts";
 import { CalendarRoute, calendarRouteFor } from "./calendar-contract.ts";
-import { ChatSelection, chatRouteFor } from "./chat-contract.ts";
+import { ChatSelection } from "./chat-contract.ts";
+import { chatRouteFor } from "./chat-route.ts";
 import { FileRoute, fileRouteFor } from "./files-contract.ts";
 import { MailRoute, mailRouteFor } from "./inbox-contract.ts";
 import type { ItemSource } from "./item-sync-contract.ts";

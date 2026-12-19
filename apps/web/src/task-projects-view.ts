@@ -14,7 +14,7 @@ import {
   textarea,
 } from "@orumai/ui";
 import type { HtmlBuilder } from "foldkit/html";
-import { chatConversationPath } from "./chat-contract.ts";
+import { chatConversationPath } from "./chat-route.ts";
 import { runnerRepositoryName } from "./project-chat-contract.ts";
 import {
   baseBranchLimit,

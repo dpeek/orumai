@@ -1,23 +1,6 @@
-import {
-  Tooltip,
-  alert,
-  avatar,
-  button,
-  chatIconPaths,
-  editIconPaths,
-  empty,
-  hashIconPaths,
-  message,
-  navigationLinks,
-  orumaiLogo,
-  sidebarGroup,
-  outlineIcon,
-  plusIcon,
-} from "@orumai/ui";
-import { Effect, Option, Schema } from "effect";
-import { Command, Mount, Navigation, Submodel, Update } from "foldkit";
-import type { Html, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { Effect, Schema, Stream } from "effect";
+import { Command, Subscription, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import * as ChannelEditor from "./chat-channel-editor.ts";
 import * as Composer from "./chat-composer.ts";
 import * as DirectMessageDialog from "./chat-direct-message-dialog.ts";
@@ -29,12 +12,9 @@ import {
   ChatHistory,
   ChatMessage,
   ChatSelection,
-  chatAuthorPhotoApi,
   chatChannelsApi,
-  chatConversationPath,
   chatDirectMessagesApi,
   chatMessagesApi,
-  chatPath,
   newChatDirectMessage,
 } from "./chat-contract.ts";
 import {
@@ -45,16 +25,39 @@ import {
   projectChatAssistantId,
   projectChatImageApi,
 } from "./project-chat-contract.ts";
-import { markdownTemplate } from "./markdown-view.ts";
-import { profileInitials } from "./people.ts";
-import {
-  screenHeader,
-  workspaceSidebarHeader,
-  type ScreenSwitcherInputs,
-} from "./workspace.ts";
+import { matchesShortcut } from "./keyboard-shortcut.ts";
+import { chatView } from "./chat-view.ts";
+
+export type ChatStep<Model, Message, Event = never> = {
+  model: Model;
+  commands?: readonly Command.Command<Message>[];
+  event?: Event;
+};
+
+const Selection = Schema.Struct({ id: ChatSelection });
+export const Props = Schema.Struct({
+  accountId: Schema.String,
+  route: Schema.NullOr(Selection),
+  refreshRevision: Schema.Int,
+  historyRevision: Schema.Int,
+  projectName: Schema.NullOr(Schema.String),
+  projectsVisible: Schema.Boolean,
+});
+export type Props = typeof Props.Type;
+
+export const Events = UiSchema.TaggedEnum({
+  Navigated: {
+    from: ChatSelection,
+    id: ChatSelection,
+    mode: Schema.Literals(["push", "replace"]),
+  },
+  SessionExpired: {},
+});
+type Event = typeof Events.Type;
 
 const HistoryResult = Schema.Union([ChatHistory, Schema.Literal("denied")]);
 export const Model = Schema.Struct({
+  active: Schema.Boolean,
   id: ChatSelection,
   channels: Schema.NullOr(ChatChannels),
   directMessages: Schema.NullOr(ChatDirectMessages),
@@ -63,19 +66,21 @@ export const Model = Schema.Struct({
   project: Schema.NullOr(ProjectChatState),
   projectAction: Schema.NullOr(Schema.String),
   ready: Schema.Boolean,
+  historyInvalidated: Schema.Boolean,
   hasOlder: Schema.Boolean,
   unavailable: Schema.Boolean,
   request: Schema.NullOr(Schema.String),
   queued: Schema.Boolean,
   olderRequest: Schema.NullOr(Schema.String),
   loadError: Schema.NullOr(Schema.String),
-  composer: Composer.Model,
+  drafts: Schema.Record(Schema.String, Composer.Model),
   channelEditor: ChannelEditor.Model,
   directMessageDialog: DirectMessageDialog.Model,
 });
-type Model = typeof Model.Type;
+export type Model = typeof Model.Type;
 
 export const initial: Model = {
+  active: false,
   id: null,
   channels: null,
   directMessages: null,
@@ -84,19 +89,21 @@ export const initial: Model = {
   project: null,
   projectAction: null,
   ready: false,
+  historyInvalidated: false,
   hasOlder: false,
   unavailable: false,
   request: null,
   queued: false,
   olderRequest: null,
   loadError: null,
-  composer: Composer.initial,
+  drafts: {},
   channelEditor: ChannelEditor.initial,
   directMessageDialog: DirectMessageDialog.initial,
 };
 
-export const Message = defineMessageUnion({
-  Opened: { id: ChatSelection },
+export const Message = UiSchema.TaggedEnum({
+  Opened: { route: Schema.NullOr(Selection) },
+  SessionExpired: {},
   Changed: { id: Schema.NullOr(ChatConversationId) },
   HistoryInvalidated: {},
   Loaded: {
@@ -104,40 +111,45 @@ export const Message = defineMessageUnion({
     channels: ChatChannels,
     directMessages: ChatDirectMessages,
     history: Schema.NullOr(HistoryResult),
+    replaceHistory: Schema.Boolean,
   },
   LoadFailed: { request: Schema.String },
   RequestedOlder: {},
   LoadedOlder: { request: Schema.String, history: HistoryResult },
   RequestedProjectAction: { action: ProjectChatAction.fields.action },
   FinishedProjectAction: { request: Schema.String, ok: Schema.Boolean },
-  GotComposerMessage: { message: Composer.Message },
+  GotComposerMessage: { key: Schema.String, message: Composer.Message },
   GotChannelEditorMessage: { message: ChannelEditor.Message },
   GotDirectMessageDialogMessage: { message: DirectMessageDialog.Message },
-  NavigatedToConversation: {},
   Scrolled: {},
-  MountedAuthorAvatar: {},
 });
-type Message = typeof Message.Type;
+export type Message = typeof Message.Type;
 
 const getHistory = async (id: string, search: string, signal: AbortSignal) => {
   const response = await fetch(chatMessagesApi(id) + search, { signal });
-  if (response.status === 401 || response.status === 404)
-    return "denied" as const;
+  if (response.status === 401) throw new SessionExpired();
+  if (response.status === 404) return "denied" as const;
   if (!response.ok) throw new Error("Could not load messages");
   return Schema.decodeUnknownSync(ChatHistory)(await response.json());
 };
 
-const load = Command.define("LoadChat", {
-  args: {
-    request: Schema.String,
-    id: Schema.NullOr(ChatConversationId),
-    after: Schema.NullOr(Schema.Int),
+class SessionExpired extends Error {}
+
+const load = Command.make(
+  "LoadChat",
+  {
+    args: {
+      request: Schema.String,
+      id: Schema.NullOr(ChatConversationId),
+      after: Schema.NullOr(Schema.Int),
+      replaceHistory: Schema.Boolean,
+    },
   },
-  messages: [Message.Loaded, Message.LoadFailed],
-  execute: ({ request, id, after }) =>
+  ({ request, id, after, replaceHistory }) =>
     Effect.tryPromise(async (signal) => {
       const getChannels = async () => {
         const response = await fetch(chatChannelsApi, { signal });
+        if (response.status === 401) throw new SessionExpired();
         if (!response.ok) throw new Error("Could not load channels");
         return Schema.decodeUnknownSync(ChatChannels)(await response.json());
       };
@@ -158,6 +170,7 @@ const load = Command.define("LoadChat", {
       };
       const getDirectMessages = async () => {
         const response = await fetch(chatDirectMessagesApi, { signal });
+        if (response.status === 401) throw new SessionExpired();
         if (!response.ok) throw new Error("Could not load direct messages");
         return Schema.decodeUnknownSync(ChatDirectMessages)(
           await response.json(),
@@ -168,26 +181,60 @@ const load = Command.define("LoadChat", {
         getDirectMessages(),
         getMessages(),
       ]);
-      return Message.Loaded({ request, channels, directMessages, history });
-    }).pipe(Effect.orElseSucceed(() => Message.LoadFailed({ request }))),
-});
+      return Message.Loaded({
+        request,
+        channels,
+        directMessages,
+        history,
+        replaceHistory,
+      });
+    }).pipe(
+      Effect.catch(({ cause }) =>
+        Effect.succeed(
+          cause instanceof SessionExpired
+            ? Message.SessionExpired()
+            : Message.LoadFailed({ request }),
+        ),
+      ),
+    ),
+);
 
-const loadOlder = Command.define("LoadOlderChat", {
-  args: { request: Schema.String, id: ChatConversationId, before: Schema.Int },
-  messages: [Message.LoadedOlder, Message.LoadFailed],
-  execute: ({ request, id, before }) =>
+const loadOlder = Command.make(
+  "LoadOlderChat",
+  {
+    args: {
+      request: Schema.String,
+      id: ChatConversationId,
+      before: Schema.Int,
+    },
+  },
+  ({ request, id, before }) =>
     Effect.tryPromise(async (signal) =>
       Message.LoadedOlder({
         request,
         history: await getHistory(id, `?before=${before}`, signal),
       }),
-    ).pipe(Effect.orElseSucceed(() => Message.LoadFailed({ request }))),
-});
+    ).pipe(
+      Effect.catch(({ cause }) =>
+        Effect.succeed(
+          cause instanceof SessionExpired
+            ? Message.SessionExpired()
+            : Message.LoadFailed({ request }),
+        ),
+      ),
+    ),
+);
 
-const runProjectAction = Command.define("RunProjectChatAction", {
-  args: { id: ProjectChatId, request: Schema.String, input: ProjectChatAction },
-  messages: [Message.FinishedProjectAction],
-  execute: ({ id, request, input }) =>
+const runProjectAction = Command.make(
+  "RunProjectChatAction",
+  {
+    args: {
+      id: ProjectChatId,
+      request: Schema.String,
+      input: ProjectChatAction,
+    },
+  },
+  ({ id, request, input }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(projectChatActionApi(id), {
         method: "POST",
@@ -198,24 +245,25 @@ const runProjectAction = Command.define("RunProjectChatAction", {
         body: JSON.stringify(input),
         signal,
       });
+      if (response.status === 401) return Message.SessionExpired();
       return Message.FinishedProjectAction({ request, ok: response.ok });
     }).pipe(
       Effect.orElseSucceed(() =>
         Message.FinishedProjectAction({ request, ok: false }),
       ),
     ),
-});
+);
 
-const projectBusy = (model: Model) =>
+export const projectBusy = (model: Model) =>
   model.projectAction !== null ||
   model.project?.turn?.status === "queued" ||
   model.project?.turn?.status === "active" ||
   model.project?.turn?.status === "stopping" ||
   model.project?.turn?.status === "interrupted";
 
-const canRefreshRepository = (model: Model) =>
+export const canRefreshRepository = (model: Model) =>
   model.ready &&
-  !Composer.isSending(model.composer) &&
+  !Composer.isSending(composerFor(model)) &&
   model.projectAction === null &&
   (!projectBusy(model) || model.project?.turn?.status === "interrupted");
 
@@ -223,12 +271,12 @@ export const canStop = (model: Model) =>
   model.ready &&
   model.project?.turn?.status === "active" &&
   model.projectAction === null &&
-  !Composer.isSending(model.composer);
+  !Composer.isSending(composerFor(model));
 
-const scroll = Command.define("ScrollChatHistory", {
-  args: { id: ChatConversationId, previous: Schema.NullOr(Schema.Int) },
-  messages: [Message.Scrolled],
-  execute: ({ id, previous }) =>
+const scroll = Command.make(
+  "ScrollChatHistory",
+  { args: { id: ChatConversationId, previous: Schema.NullOr(Schema.Int) } },
+  ({ id, previous }) =>
     Effect.promise(
       () =>
         new Promise<ReturnType<typeof Message.Scrolled>>((resolve) => {
@@ -249,105 +297,70 @@ const scroll = Command.define("ScrollChatHistory", {
           });
         }),
     ),
-});
+);
 
-const refresh = (model: Model): Update.Return<Model, Message> => {
+type Step = ChatStep<Model, Message, Event>;
+
+const refresh = (model: Model): Step => {
+  if (!model.active) return { model };
   if (model.request) return { model: { ...model, queued: true } };
   const request = crypto.randomUUID();
+  const replaceHistory = !model.ready || model.historyInvalidated;
   return {
     model: { ...model, request, queued: false },
     commands: [
-      load({
+      load.make({
         request,
         id: model.id === newChatDirectMessage ? null : model.id,
-        after: model.ready ? (model.messages.at(-1)?.sequence ?? 0) : null,
+        after:
+          model.ready && !replaceHistory
+            ? (model.messages.at(-1)?.sequence ?? 0)
+            : null,
+        replaceHistory,
       }),
     ],
   };
 };
 
-const navigateToConversation = Command.define("NavigateToChatConversation", {
-  args: { id: ChatSelection, mode: Schema.Literals(["push", "replace"]) },
-  messages: [Message.NavigatedToConversation],
-  execute: ({ id, mode }) => {
-    const navigate =
-      mode === "replace" ? Navigation.replaceUrl : Navigation.pushUrl;
-    return navigate(id === null ? chatPath : chatConversationPath(id)).pipe(
-      Effect.as(Message.NavigatedToConversation()),
-    );
-  },
+const navigate = (
+  model: Model,
+  id: string,
+  mode: "push" | "replace",
+): Step => ({
+  model,
+  event: Events.Navigated({ from: model.id, id, mode }),
 });
 
-const openFirstConversation = (model: Model): Update.Return<Model, Message> => {
+const sessionExpired = (): Step => ({
+  model: initial,
+  event: Events.SessionExpired(),
+});
+
+const openFirstConversation = (model: Model): Step => {
   const first = model.channels?.[0] ?? model.directMessages?.[0];
-  return first
-    ? {
-        model,
-        commands: [navigateToConversation({ id: first.id, mode: "replace" })],
-      }
-    : { model };
+  return first ? navigate(model, first.id, "replace") : { model };
 };
 
-const toChannelEditorMessage = (message: typeof ChannelEditor.Message.Type) =>
-  Message.GotChannelEditorMessage({ message });
-const foldChannelEditor = Update.foldChild({
-  update: ChannelEditor.update,
-  read: (model: Model) => Option.some(model.channelEditor),
-  write: (model, channelEditor) => ({ ...model, channelEditor }),
-  toParentMessage: toChannelEditorMessage,
-  foldOutMessage: (message) => (model) =>
-    message._tag === "Created"
-      ? {
-          model,
-          commands: [navigateToConversation({ id: message.id, mode: "push" })],
-        }
-      : refresh(model),
-});
+export const draftKey = (model: Model) =>
+  model.id === newChatDirectMessage && model.recipient
+    ? `new:${model.recipient.id}`
+    : model.id;
 
-const toDirectMessageDialogMessage = (
-  message: typeof DirectMessageDialog.Message.Type,
-) => Message.GotDirectMessageDialogMessage({ message });
-const foldDirectMessageDialog = Update.foldChild({
-  update: DirectMessageDialog.update,
-  read: (model: Model) => Option.some(model.directMessageDialog),
-  write: (model, directMessageDialog) => ({ ...model, directMessageDialog }),
-  toParentMessage: toDirectMessageDialogMessage,
-  foldOutMessage:
-    ({ recipient }) =>
-    (model) => {
-      if (recipient.conversationId)
-        return {
-          model,
-          commands: [
-            navigateToConversation({
-              id: recipient.conversationId,
-              mode: "push",
-            }),
-          ],
-        };
-      if (model.id === newChatDirectMessage)
-        return model.recipient?.id === recipient.id
-          ? { model }
-          : {
-              model: {
-                ...model,
-                recipient,
-                ready: true,
-                composer: Composer.initial,
-              },
-            };
-      return {
-        model: { ...model, recipient },
-        commands: [
-          navigateToConversation({ id: newChatDirectMessage, mode: "push" }),
-        ],
-      };
-    },
-});
+export const composerFor = (model: Model) =>
+  model.drafts[draftKey(model) ?? ""] ?? Composer.initial;
+
+const forgetDraft = (model: Model, key: string) => {
+  const drafts = { ...model.drafts };
+  delete drafts[key];
+  return drafts;
+};
 
 const forgetConversation = (model: Model): Model => ({
   ...initial,
+  active: model.active,
   id: model.id,
+  recipient: model.recipient,
+  drafts: model.id ? forgetDraft(model, model.id) : model.drafts,
   unavailable: true,
   channels: model.channels?.filter(({ id }) => id !== model.id) ?? null,
   directMessages:
@@ -356,76 +369,154 @@ const forgetConversation = (model: Model): Model => ({
   queued: model.queued,
 });
 
-const composerContext = (model: Model): Composer.Context => ({
-  id: model.id,
-  ready: model.ready,
-  recipient: model.recipient,
-  projectBusy: projectBusy(model),
-});
+const channelEditor = (
+  model: Model,
+  message: typeof ChannelEditor.Message.Type,
+): Step => {
+  const result = ChannelEditor.update(model.channelEditor, message);
+  if (result.event?._tag === "SessionExpired") return sessionExpired();
+  const next = { ...model, channelEditor: result.model };
+  const outcome =
+    result.event?._tag === "Created"
+      ? navigate(next, result.event.id, "push")
+      : result.event?._tag === "Renamed"
+        ? refresh(next)
+        : { model: next };
+  return {
+    ...outcome,
+    commands: [
+      ...(result.commands ?? []).map((command) =>
+        Command.map(command, (message) =>
+          Message.GotChannelEditorMessage({ message }),
+        ),
+      ),
+      ...(outcome.commands ?? []),
+    ],
+  };
+};
 
-const toComposerMessage = (message: typeof Composer.Message.Type) =>
-  Message.GotComposerMessage({ message });
-const foldComposer = Update.foldChild({
-  update: (
-    model: typeof Composer.Model.Type,
-    {
-      message,
-      context,
-    }: { message: typeof Composer.Message.Type; context: Composer.Context },
-  ) => Composer.update(model, message, context),
-  read: (model: Model) => Option.some(model.composer),
-  write: (model, composer) => ({ ...model, composer }),
-  toParentMessage: toComposerMessage,
-  foldOutMessage: (message) =>
-    Composer.OutMessage.match<Update.Step<Model, Message>>(message, {
-      MessageSent: () => refresh,
-      StopRequested: () => (model) =>
-        update(model, Message.RequestedProjectAction({ action: "stop" })),
-      FirstDirectMessageSent:
-        ({ id }) =>
-        (model) => ({
-          model,
-          commands: [navigateToConversation({ id, mode: "replace" })],
-        }),
-      RefreshRequested: () => refresh,
-      ConversationUnavailable: () => (model) =>
-        refresh(forgetConversation({ ...model, request: null })),
-    }),
-});
+const directMessageDialog = (
+  model: Model,
+  message: typeof DirectMessageDialog.Message.Type,
+): Step => {
+  const result = DirectMessageDialog.update(model.directMessageDialog, message);
+  if (result.event?._tag === "SessionExpired") return sessionExpired();
+  const next = { ...model, directMessageDialog: result.model };
+  const recipient = result.event?.recipient;
+  if (recipient?.conversationId)
+    return navigate(next, recipient.conversationId, "push");
+  if (recipient) {
+    const selected = { ...next, recipient };
+    return model.id === newChatDirectMessage
+      ? { model: { ...selected, ready: true } }
+      : navigate(selected, newChatDirectMessage, "push");
+  }
+  return {
+    model: next,
+    commands:
+      result.commands?.map((command) =>
+        Command.map(command, (message) =>
+          Message.GotDirectMessageDialogMessage({ message }),
+        ),
+      ) ?? [],
+  };
+};
+
+const composer = (
+  model: Model,
+  key: string,
+  message: typeof Composer.Message.Type,
+): Step => {
+  const current = model.active && key === draftKey(model);
+  if (!current && message._tag !== "Sent" && message._tag !== "ValidatedImages")
+    return { model };
+  const previous = model.drafts[key] ?? Composer.initial;
+  const result = Composer.update(previous, message, {
+    id: message._tag === "Sent" ? message.id : model.id,
+    ready: current && model.ready,
+    recipient: model.recipient,
+    projectBusy: projectBusy(model),
+  });
+  if (result.event?._tag === "SessionExpired") return sessionExpired();
+  const drafts =
+    result.model === previous
+      ? model.drafts
+      : result.model === Composer.initial
+        ? forgetDraft(model, key)
+        : { ...model.drafts, [key]: result.model };
+  const next = { ...model, drafts };
+  if (result.event?._tag === "FirstDirectMessageSent") {
+    const { id } = result.event;
+    const completed = {
+      ...next,
+      drafts: forgetDraft(next, key),
+      recipient:
+        model.recipient && key === `new:${model.recipient.id}`
+          ? { ...model.recipient, conversationId: id }
+          : model.recipient,
+    };
+    return current ? navigate(completed, id, "replace") : { model: completed };
+  }
+  const commands = (result.commands ?? []).map((command) =>
+    Command.map(command, (message) =>
+      Message.GotComposerMessage({ key, message }),
+    ),
+  );
+  if (!current) return { model: next, commands };
+  switch (result.event?._tag) {
+    case "MessageSent":
+    case "RefreshRequested":
+      return refresh(next);
+    case "StopRequested":
+      return update(next, Message.RequestedProjectAction({ action: "stop" }));
+    case "ConversationUnavailable":
+      return refresh(forgetConversation({ ...next, request: null }));
+    default:
+      return { model: next, commands };
+  }
+};
 
 const projectActionFeedback = (model: Model, error: string | null): Model =>
-  foldComposer(model, {
-    message: Composer.Message.ReportedFeedback({ error }),
-    context: composerContext(model),
-  }).model;
+  model.id
+    ? composer(model, model.id, Composer.Message.ReportedFeedback({ error }))
+        .model
+    : model;
 
-export const update = (
-  model: Model,
-  message: Message,
-): Update.Return<Model, Message> =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Opened: ({ id }) => {
-      const recipient = id === newChatDirectMessage ? model.recipient : null;
-      return refresh({
+export const update = (model: Model, message: Message): Step =>
+  Message.match(message, {
+    Opened: ({ route }) => {
+      const id = route?.id ?? null;
+      const next = {
         ...initial,
+        active: route !== null,
         id,
         channels: model.channels,
         directMessages: model.directMessages,
-        recipient,
-        ready: recipient !== null,
-      });
+        drafts: model.drafts,
+        recipient: model.recipient,
+        ready: id === newChatDirectMessage && model.recipient !== null,
+      };
+      if (id === newChatDirectMessage && next.recipient?.conversationId)
+        return navigate(next, next.recipient.conversationId, "replace");
+      return refresh(next);
     },
+    SessionExpired: sessionExpired,
     Changed: ({ id }) =>
       id === null || id === model.id ? refresh(model) : { model },
     HistoryInvalidated: () =>
       refresh({
         ...model,
         request: null,
-        ready: false,
-        messages: [],
-        hasOlder: false,
+        olderRequest: null,
+        historyInvalidated: true,
       }),
-    Loaded: ({ request, channels, directMessages, history }) => {
+    Loaded: ({
+      request,
+      channels,
+      directMessages,
+      history,
+      replaceHistory,
+    }) => {
       if (model.request !== request) return { model };
       const loaded = {
         ...model,
@@ -433,6 +524,7 @@ export const update = (
         directMessages,
         request: null,
         loadError: null,
+        historyInvalidated: false,
       };
       if (history === "denied") {
         const denied = forgetConversation(loaded);
@@ -442,8 +534,9 @@ export const update = (
         model.id === null &&
         (channels.length || directMessages.length) &&
         !model.queued &&
-        !model.channelEditor.dialog.isOpen &&
-        !model.directMessageDialog.dialog.isOpen
+        model.channelEditor.mode === null &&
+        !model.directMessageDialog.open &&
+        !model.directMessageDialog.selected
       )
         return openFirstConversation(loaded);
       const next = history
@@ -452,11 +545,13 @@ export const update = (
             ready: true,
             unavailable: false,
             project: history.project ?? null,
-            messages: [...model.messages, ...history.messages],
-            hasOlder: model.ready ? model.hasOlder : history.hasMore,
+            messages: replaceHistory
+              ? history.messages
+              : [...model.messages, ...history.messages],
+            hasOlder: replaceHistory ? history.hasMore : model.hasOlder,
           }
         : loaded;
-      const result = model.queued ? refresh(next) : { model: next };
+      const result: Step = model.queued ? refresh(next) : { model: next };
       return model.id &&
         model.id !== newChatDirectMessage &&
         history?.messages.length
@@ -464,7 +559,7 @@ export const update = (
             ...result,
             commands: [
               ...(result.commands ?? []),
-              scroll({
+              scroll.make({
                 id: model.id,
                 previous: model.messages.at(-1)?.sequence ?? null,
               }),
@@ -502,7 +597,7 @@ export const update = (
       const request = crypto.randomUUID();
       return {
         model: { ...model, olderRequest: request, loadError: null },
-        commands: [loadOlder({ request, id: model.id, before })],
+        commands: [loadOlder.make({ request, id: model.id, before })],
       };
     },
     LoadedOlder: ({ request, history }) =>
@@ -518,17 +613,15 @@ export const update = (
                 messages: [...history.messages, ...model.messages],
               },
             },
-    GotComposerMessage: ({ message }) =>
-      foldComposer(model, { message, context: composerContext(model) }),
-    GotChannelEditorMessage: ({ message }) => foldChannelEditor(model, message),
+    GotComposerMessage: ({ key, message }) => composer(model, key, message),
+    GotChannelEditorMessage: ({ message }) => channelEditor(model, message),
     GotDirectMessageDialogMessage: ({ message }) =>
-      foldDirectMessageDialog(model, message),
-    NavigatedToConversation: () => ({ model }),
+      directMessageDialog(model, message),
     RequestedProjectAction: ({ action }) => {
       if (
         !Schema.is(ProjectChatId)(model.id) ||
         model.projectAction ||
-        Composer.isSending(model.composer) ||
+        Composer.isSending(composerFor(model)) ||
         (action === "refresh" && !canRefreshRepository(model)) ||
         (action === "stop" && !canStop(model))
       )
@@ -540,7 +633,7 @@ export const update = (
           null,
         ),
         commands: [
-          runProjectAction({
+          runProjectAction.make({
             id: model.id,
             request,
             input: { action, sequence: model.project?.turn?.sequence ?? null },
@@ -558,564 +651,44 @@ export const update = (
           )
         : { model },
     Scrolled: () => ({ model }),
-    MountedAuthorAvatar: () => ({ model }),
   });
 
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
-const messageGroupWindowMs = 10 * 60 * 1000;
-
-const peerLabel = (peer: { name: string | null; email: string | null }) =>
-  peer.name || peer.email || "Orumai account";
-
-const createConversationButton = (
-  label: string,
-  dialogId: string,
-  onClick: Message,
-  h: HtmlBuilder<Message>,
-) =>
-  button(
-    {
-      variant: "ghost",
-      size: "icon-sm",
-      ariaLabel: label,
-      attributes: [h.Title(label)],
-      dialogId,
-      onClick,
-      children: [plusIcon(h, "16")],
-    },
-    h,
-  );
-
-const conversationsView = (
+export const Chat = Html.component({
+  name: "Chat",
+  props: Props,
   model: Model,
-  projects: Html,
-  h: HtmlBuilder<Message>,
-) => {
-  const channels = model.channels
-    ?.filter(({ role }) => role !== "project")
-    .map(({ id, name }) => ({
-      href: chatConversationPath(id),
-      label: name,
-      icon: outlineIcon(h, hashIconPaths),
-      current: id === model.id,
-    }));
-  const directMessages = model.directMessages?.map(({ id, peer }) => ({
-    href: chatConversationPath(id),
-    label: peerLabel(peer),
-    icon: outlineIcon(h, chatIconPaths),
-    current: id === model.id,
-  }));
-  return h.div(
-    [h.Class("chat-conversations workspace-sidebar-groups")],
-    [
-      model.id === null ? loadFeedback(model.loadError, h) : h.empty,
-      (model.channels === null || model.directMessages === null) &&
-      !model.loadError
-        ? h.p(
-            [h.Class("chat-placeholder"), h.Role("status")],
-            ["Loading conversations…"],
-          )
-        : h.empty,
-      sidebarGroup(
-        {
-          label: "Channels",
-          className: "chat-conversation-list",
-          action: createConversationButton(
-            "Create channel",
-            model.channelEditor.dialog.id,
-            toChannelEditorMessage(ChannelEditor.Message.OpenedCreate()),
-            h,
-          ),
-          content: channels?.length
-            ? navigationLinks(
-                {
-                  label: "Channels",
-                  variant: "sidebar",
-                  destinations: channels,
-                },
-                h,
-              )
-            : h.empty,
-        },
-        h,
-      ),
-      projects,
-      sidebarGroup(
-        {
-          label: "Messages",
-          className: "chat-conversation-list",
-          action: createConversationButton(
-            "Create direct message",
-            model.directMessageDialog.dialog.id,
-            toDirectMessageDialogMessage(DirectMessageDialog.Message.Opened()),
-            h,
-          ),
-          content: directMessages?.length
-            ? navigationLinks(
-                {
-                  label: "Messages",
-                  variant: "sidebar",
-                  destinations: directMessages,
-                },
-                h,
-              )
-            : h.empty,
-        },
-        h,
-      ),
-    ],
-  );
-};
-
-const loadFeedback = (error: string | null, h: HtmlBuilder<Message>) =>
-  error
-    ? h.div(
-        [h.Class("chat-load-feedback")],
-        [
-          alert(
-            { message: error, severity: "error", announcement: "alert" },
-            h,
-          ),
-          button(
-            {
-              size: "sm",
-              variant: "outline",
-              onClick: Message.Changed({ id: null }),
-              children: ["Retry"],
-            },
-            h,
-          ),
-        ],
-      )
-    : h.empty;
-
-const plainMessage = (body: string, h: HtmlBuilder<Message>) =>
-  h.p([h.Class("chat-message-text")], [body]);
-
-const normalizeWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
-
-const assistantReply = (body: string, h: HtmlBuilder<Message>) => {
-  const template = markdownTemplate(body);
-  // Keep the original spacing when Markdown only produces plain paragraphs.
-  if (
-    !template.content.querySelector(":not(p)") &&
-    normalizeWhitespace(template.content.textContent) ===
-      normalizeWhitespace(body)
-  )
-    return plainMessage(body, h);
-
-  for (const image of template.content.querySelectorAll("img"))
-    image.replaceWith(image.alt);
-  return h.div(
-    [
-      h.Class("chat-message-text chat-markdown"),
-      h.InnerHTML(template.innerHTML),
-    ],
-    [],
-  );
-};
-
-const oruAvatar = (id: string, sequence: number, h: HtmlBuilder<Message>) =>
-  avatar(
-    {
-      fallback: orumaiLogo({ id: `chat-oru-${id}-${sequence}` }, h),
-      src: null,
-      imageMounted: Message.MountedAuthorAvatar(),
-    },
-    h,
-  );
-
-const chatMessages = (
-  id: string,
-  accountId: string,
-  messages: Model["messages"],
-  liveTurn: (typeof ProjectChatState.Type)["turn"],
-  h: HtmlBuilder<Message>,
-) => {
-  const today = new Date().toDateString();
-  const liveReply = liveTurn && {
-    sequence: liveTurn.sequence + 1,
-    sentAt: liveTurn.sentAt,
-    authorId: projectChatAssistantId,
-    authorName: "Oru",
-    authorEmail: null,
-    body: liveTurn.reply,
-    liveStatus:
-      liveTurn.status === "stopping"
-        ? "Stopping…"
-        : (liveTurn.activity ?? "Thinking"),
-  };
-  const rows: readonly (typeof ChatMessage.Type & { liveStatus?: string })[] =
-    liveReply ? [...messages, liveReply] : messages;
-  return h.ol(
-    [h.Class("chat-messages"), h.Role("list")],
-    rows.map(
-      (
-        {
-          authorId,
-          authorEmail,
-          authorName,
-          authorPhoto,
-          body,
-          images,
-          liveStatus,
-          sentAt,
-          sequence,
-        },
-        index,
-      ) => {
-        const previous = rows[index - 1];
-        const continuation =
-          !liveStatus &&
-          previous?.authorId === authorId &&
-          Math.abs(sentAt - previous.sentAt) <= messageGroupWindowMs;
-        const date = new Date(sentAt);
-        const timestamp = date.toDateString() === today ? time : dateTime;
-        const isAssistant = authorId === projectChatAssistantId;
-        const author =
-          authorName ||
-          (authorId === accountId ? "You" : (authorEmail ?? "Orumai account"));
-        return h.li(
-          [
-            h.Key(String(sequence)),
-            h.Id(`chat-message-${id}-${sequence}`),
-            ...(continuation ? [h.DataAttribute("continuation", "")] : []),
-          ],
-          [
-            message(
-              {
-                author,
-                continuation,
-                avatar: continuation
-                  ? h.empty
-                  : isAssistant
-                    ? oruAvatar(id, sequence, h)
-                    : avatar(
-                        {
-                          fallback: profileInitials(
-                            authorName ?? "",
-                            authorEmail ?? "",
-                          ),
-                          src: authorPhoto
-                            ? chatAuthorPhotoApi(
-                                id,
-                                encodeURIComponent(authorId),
-                                authorPhoto,
-                              )
-                            : null,
-                          fit: "cover",
-                          imageMounted: Message.MountedAuthorAvatar(),
-                        },
-                        h,
-                      ),
-                timestamp: h.time(
-                  [h.Datetime(date.toISOString())],
-                  [timestamp.format(date)],
-                ),
-                status: liveStatus
-                  ? h.span([h.Role("status")], [liveStatus])
-                  : h.empty,
-                content: h.div(
-                  [],
-                  [
-                    body
-                      ? isAssistant
-                        ? assistantReply(body, h)
-                        : plainMessage(body, h)
-                      : h.empty,
-                    images?.length
-                      ? h.div(
-                          [h.Class("chat-sent-images")],
-                          images.map((image) => {
-                            const url = projectChatImageApi(
-                              id,
-                              sequence,
-                              image.id,
-                            );
-                            return h.a(
-                              [
-                                h.Key(image.id),
-                                h.Href(url),
-                                h.Target("_blank"),
-                                h.Rel("noopener"),
-                                h.AriaLabel(`Open ${image.name}`),
-                              ],
-                              [
-                                h.img([
-                                  h.Src(url),
-                                  h.Alt(image.name),
-                                  h.Loading("lazy"),
-                                ]),
-                              ],
-                            );
-                          }),
-                        )
-                      : h.empty,
-                  ],
-                ),
-              },
-              h,
-            ),
-          ],
-        );
-      },
-    ),
-  );
-};
-
-const projectTurnFeedback = (model: Model, h: HtmlBuilder<Message>) => {
-  const turn = model.project?.turn;
-  if (
-    !turn ||
-    turn.status === "completed" ||
-    turn.status === "active" ||
-    turn.status === "stopping"
-  )
-    return h.empty;
-  const labels = {
-    queued: "Waiting for runner",
-    interrupted: "Interrupted",
-    cancelled: "Cancelled",
-    stopped: "Stopped",
-  } as const;
-  const action = (
-    label: string,
-    action: typeof ProjectChatAction.Type.action,
-  ) =>
-    button(
-      {
-        size: "sm",
-        variant: "outline",
-        disabled: model.projectAction !== null,
-        onClick: Message.RequestedProjectAction({ action }),
-        children: [label],
-      },
-      h,
-    );
-  return h.div(
-    [h.Class("chat-project-status")],
-    [
-      h.span([h.Role("status")], [labels[turn.status]]),
-      turn.status === "queued" ? action("Cancel", "cancel") : h.empty,
-      turn.status === "interrupted" ? action("Retry", "retry") : h.empty,
-      turn.status === "interrupted" ? action("Dismiss", "cancel") : h.empty,
-    ],
-  );
-};
-
-const chatHistory = (
-  id: string,
-  accountId: string,
-  model: Model,
-  h: HtmlBuilder<Message>,
-) => {
-  const turn = model.project?.turn;
-  const liveTurn =
-    turn?.status === "active" || turn?.status === "stopping" ? turn : null;
-  return h.div(
-    [
-      h.Id(`chat-history-${id}`),
-      h.Class("chat-history"),
-      h.Tabindex(0),
-      h.Role("log"),
-      h.AriaLabel("Message history"),
-    ],
-    [
-      model.hasOlder
-        ? button(
-            {
-              variant: "outline",
-              size: "sm",
-              disabled: model.olderRequest !== null,
-              onClick: Message.RequestedOlder(),
-              children: ["Load earlier messages"],
-            },
-            h,
-          )
-        : h.empty,
-      model.messages.length || liveTurn
-        ? chatMessages(id, accountId, model.messages, liveTurn, h)
-        : empty(
-            { title: "No messages yet", icon: outlineIcon(h, chatIconPaths) },
-            h,
-          ),
-      projectTurnFeedback(model, h),
-    ],
-  );
-};
-
-const threadContent = (
-  model: Model,
-  accountId: string,
-  h: HtmlBuilder<Message>,
-) => {
-  if (model.unavailable)
-    return h.p(
-      [h.Class("chat-placeholder"), h.Role("status")],
-      ["This conversation is unavailable."],
-    );
-  if (model.id === null) return h.empty;
-  if (model.id === newChatDirectMessage && !model.recipient)
-    return h.div(
-      [h.Class("chat-placeholder")],
-      [
-        button(
-          {
-            size: "sm",
-            variant: "outline",
-            dialogId: DirectMessageDialog.initial.dialog.id,
-            onClick: toDirectMessageDialogMessage(
-              DirectMessageDialog.Message.Opened(),
-            ),
-            children: ["Find an account"],
-          },
-          h,
-        ),
-      ],
-    );
-  if (!model.ready)
-    return model.loadError
-      ? h.empty
-      : h.p(
-          [h.Class("chat-placeholder"), h.Role("status")],
-          ["Loading messages…"],
-        );
-  return h.div(
-    [h.Class("chat-conversation"), h.Key(model.id)],
-    [
-      chatHistory(model.id, accountId, model, h),
-      h.submodel({
-        slotId: "chat-composer",
-        model: model.composer,
-        view: Composer.view,
-        viewInputs: {
-          id: model.id,
-          projectBusy: projectBusy(model),
-          canStop: canStop(model),
-        },
-        toParentMessage: toComposerMessage,
-      }),
-    ],
-  );
-};
-
-type ViewInputs = ScreenSwitcherInputs & {
-  accountId: string;
-  projectName: string | null;
-  projectSection: () => Html;
-  projectDialog: () => Html;
-};
-
-export const view = Submodel.defineView<Model, Message, ViewInputs>(
-  (
-    model,
-    { accountId, projectName, projectSection, projectDialog, screenSwitcher },
-    h,
-  ) => {
-    const channel = model.channels?.find(({ id }) => id === model.id);
-    const peer =
-      model.id === newChatDirectMessage
-        ? model.recipient
-        : model.directMessages?.find(({ id }) => id === model.id)?.peer;
-    const title = channel
-      ? channel.role === "project"
-        ? (projectName ?? channel.name)
-        : `#${channel.name}`
-      : peer
-        ? peerLabel(peer)
-        : model.id === newChatDirectMessage
-          ? "New direct message"
-          : "Chat";
-    const revision = model.project?.revision;
-    return h.div(
-      [
-        h.Class("workspace chat-workspace"),
-        h.DataAttribute("conversation-open", String(model.id !== null)),
-      ],
-      [
-        workspaceSidebarHeader(screenSwitcher, h),
-        conversationsView(model, projectSection(), h),
-        screenHeader(
-          {
-            pane: "detail",
-            title,
-            className: "chat-channel-title",
-            screenSwitcher,
-            controls:
-              channel?.role === "owner"
-                ? [
-                    button(
-                      {
-                        size: "icon-sm",
-                        variant: "ghost",
-                        ariaLabel: "Edit channel",
-                        attributes: [h.Title("Edit channel")],
-                        dialogId: ChannelEditor.dialogId,
-                        onClick: toChannelEditorMessage(
-                          ChannelEditor.Message.OpenedManage({ channel }),
-                        ),
-                        children: [outlineIcon(h, editIconPaths)],
-                      },
-                      h,
-                    ),
-                  ]
-                : [],
-            endControls:
-              channel?.role === "project"
-                ? [
-                    Tooltip.iconTooltip(
-                      {
-                        label: "Refresh repository",
-                        ...(revision
-                          ? {
-                              description: `${revision.branch} · ${revision.commit}`,
-                            }
-                          : {}),
-                        iconPaths: ["M20 7v5h-5m5 0a8 8 0 1 0-2.3 5.7"],
-                        side: "bottom",
-                        align: "end",
-                        trigger: {
-                          _tag: "Button",
-                          disabled: !canRefreshRepository(model),
-                        },
-                        onActivate: Message.RequestedProjectAction({
-                          action: "refresh",
-                        }),
-                      },
-                      h,
-                    ),
-                  ]
-                : [],
-          },
-          h,
-        ),
-        h.section(
-          [h.Class("chat-thread"), h.AriaLabel(title)],
-          [
-            model.id !== null ? loadFeedback(model.loadError, h) : h.empty,
-            threadContent(model, accountId, h),
-          ],
-        ),
-        h.submodel({
-          slotId: ChannelEditor.dialogId,
-          model: model.channelEditor,
-          view: ChannelEditor.view,
-          viewInputs: {},
-          toParentMessage: toChannelEditorMessage,
-        }),
-        h.submodel({
-          slotId: DirectMessageDialog.initial.dialog.id,
-          model: model.directMessageDialog,
-          view: DirectMessageDialog.view,
-          viewInputs: {},
-          toParentMessage: toDirectMessageDialogMessage,
-        }),
-        projectDialog(),
-      ],
-    );
+  message: Message,
+  events: Events,
+}).make({
+  init: ($) => {
+    const result = update(initial, Message.Opened({ route: $.props.route }));
+    return $.set(result.model).run(...(result.commands ?? []));
   },
-);
+  onPropsChange: (props, previous) => {
+    if (
+      props.route?.id !== previous.route?.id ||
+      (props.route === null) !== (previous.route === null)
+    )
+      return Message.Opened({ route: props.route });
+    if (props.historyRevision !== previous.historyRevision)
+      return Message.HistoryInvalidated();
+    if (props.refreshRevision !== previous.refreshRevision)
+      return Message.Changed({ id: null });
+  },
+  update: ($, message) => {
+    const result = update($.model, message);
+    const next = $.set(result.model).run(...(result.commands ?? []));
+    return result.event ? next.emit(result.event) : next;
+  },
+  subscriptions: ({ model }) => [
+    canStop(model) &&
+      Subscription.make("StopChatReply", model.id, () =>
+        Stream.fromEventListener<KeyboardEvent>(document, "keydown").pipe(
+          Stream.filter((event) => matchesShortcut(event, "ESCAPE")),
+          Stream.as(Message.RequestedProjectAction({ action: "stop" })),
+        ),
+      ),
+  ],
+  view: (h, model) =>
+    h.props.route && model.active ? chatView(model, h.props, h) : h.div,
+});

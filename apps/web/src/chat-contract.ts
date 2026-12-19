@@ -11,7 +11,6 @@ import { ItemId } from "./items-contract.ts";
 import { PersonId } from "./people-contract.ts";
 
 export const chatPath = `${workspacePath}/chat`;
-export const chatConversationPath = (id: string) => `${chatPath}/${id}`;
 export const newChatDirectMessage = "new";
 export const chatChannelsApi = "/api/chat/channels";
 export const chatChannelApi = (id: string) =>
@@ -39,15 +38,6 @@ export const ChatConversationId = Schema.Union([ChatChannelId, ProjectChatId]);
 export const ChatSelection = Schema.NullOr(
   Schema.Union([ChatConversationId, Schema.Literal(newChatDirectMessage)]),
 );
-export const chatRouteFor = (pathname: string) => {
-  const path = pathname.replace(/\/$/u, "");
-  if (path === chatPath) return { id: null };
-  const id = path.slice(chatPath.length + 1);
-  return path.startsWith(`${chatPath}/`) && Schema.is(ChatSelection)(id)
-    ? { id }
-    : null;
-};
-
 const ChatChannelRole = Schema.Literals(["owner", "member"]);
 export const ChatChannel = Schema.Struct({
   id: ChatChannelId,

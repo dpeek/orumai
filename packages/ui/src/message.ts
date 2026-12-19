@@ -1,5 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
-import type { Html, HtmlBuilder } from "foldkit/html";
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { avatarSizes, controls } from "./tokens.stylex.ts";
 
 const avatarGap = "0.625rem";
@@ -53,60 +54,49 @@ const styles = stylex.create({
 export const message = <Message>(
   props: {
     author: string;
-    timestamp: Html;
-    status?: Html;
-    content: Html;
-    avatar?: Html;
+    timestamp: View.Input<Message>;
+    status?: View.Input<Message>;
+    content: View.Input<Message>;
+    avatar?: View.Input<Message>;
     continuation?: boolean;
   },
-  h: HtmlBuilder<Message>,
+  h: Html.H<Message>,
 ) =>
-  h.div(
-    [
-      h.DataAttribute("slot", "message"),
-      h.Class(
-        stylex.props(
-          styles.message,
-          Boolean(props.avatar) && styles.withAvatar,
-          props.continuation && styles.continuation,
-        ).className ?? "",
-      ),
-    ],
-    [
-      props.avatar
-        ? h.div(
-            [h.Class(stylex.props(styles.avatar).className ?? "")],
-            [props.avatar],
-          )
-        : h.empty,
-      h.div(
-        [
-          h.DataAttribute("slot", "message-header"),
-          h.Class(
-            stylex.props(
-              styles.header,
-              Boolean(props.avatar) && styles.headerWithAvatar,
-              props.continuation && styles.continuationHeader,
-            ).className ?? "",
-          ),
-        ],
-        [
-          h.strong(
-            [
-              h.DataAttribute("slot", "message-author"),
-              h.Class(
-                stylex.props(
-                  styles.author,
-                  Boolean(props.avatar) && styles.authorWithAvatar,
-                ).className ?? "",
-              ),
-            ],
-            [props.author],
-          ),
+  h.div
+    .attr("data-slot", "message")
+    .class(
+      stylex.props(
+        styles.message,
+        Boolean(props.avatar) && styles.withAvatar,
+        props.continuation && styles.continuation,
+      ).className ?? "",
+    )
+    .children(
+      props.avatar &&
+        h.div
+          .class(stylex.props(styles.avatar).className ?? "")
+          .children(props.avatar),
+      h.div
+        .attr("data-slot", "message-header")
+        .class(
+          stylex.props(
+            styles.header,
+            Boolean(props.avatar) && styles.headerWithAvatar,
+            props.continuation && styles.continuationHeader,
+          ).className ?? "",
+        )
+        .children(
+          h.strong
+            .attr("data-slot", "message-author")
+            .class(
+              stylex.props(
+                styles.author,
+                Boolean(props.avatar) && styles.authorWithAvatar,
+              ).className ?? "",
+            )
+            .children(props.author),
           props.timestamp,
-          props.status ?? h.empty,
-        ],
-      ),
+          props.status,
+        ),
       props.content,
-    ],
-  );
+    );

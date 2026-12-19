@@ -1,16 +1,17 @@
 import {
-  Dialog,
+  ModalDialog,
   alert,
   button,
+  dialogFooterClassName,
   field,
-  input,
+  inputClassName,
   item,
   itemGroup,
-} from "@orumai/ui";
+} from "@orumai/ui/effect";
 import { Effect, Option, Schema } from "effect";
-import { Command, Submodel, Update } from "foldkit";
-import type { ChildAttribute, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { Command, UiSchema } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import type { ChatStep } from "./chat.ts";
 import {
   ChatCandidates,
   ChatChannel,
@@ -27,7 +28,7 @@ import {
 } from "./chat-contract.ts";
 
 const Mode = Schema.Literals(["create", "manage"]);
-const Action = defineMessageUnion({
+const Action = UiSchema.TaggedEnum({
   Create: { name: Schema.String },
   Rename: { name: Schema.String },
   Members: {},
@@ -38,7 +39,7 @@ const Action = defineMessageUnion({
 type Action = typeof Action.Type;
 
 export const Model = Schema.Struct({
-  dialog: Dialog.Model,
+  open: Schema.Boolean,
   mode: Schema.NullOr(Mode),
   channelId: Schema.NullOr(ChatChannelId),
   created: Schema.Boolean,
@@ -55,7 +56,7 @@ export const Model = Schema.Struct({
 type Model = typeof Model.Type;
 
 export const initial: Model = {
-  dialog: Dialog.init({ id: "chat-channel-editor" }),
+  open: false,
   mode: null,
   channelId: null,
   created: false,
@@ -69,12 +70,16 @@ export const initial: Model = {
   error: null,
   status: null,
 };
-export const dialogId = initial.dialog.id;
+export const dialogId = "chat-channel-editor";
+export const createTrigger = "chat-create-channel";
+export const manageTrigger = "chat-manage-channel";
 
-export const Message = defineMessageUnion({
+export const Message = UiSchema.TaggedEnum({
   OpenedCreate: {},
   OpenedManage: { channel: ChatChannel },
-  GotDialogMessage: { message: Dialog.Message },
+  Dismissed: {},
+  Closed: {},
+  SessionExpired: {},
   EditedName: { value: Schema.String },
   SubmittedName: {},
   EditedQuery: { value: Schema.String },
@@ -91,21 +96,12 @@ export const Message = defineMessageUnion({
 });
 type Message = typeof Message.Type;
 
-export const OutMessage = defineMessageUnion({
+export const OutMessage = UiSchema.TaggedEnum({
   Created: { id: ChatChannelId },
   Renamed: {},
+  SessionExpired: {},
 });
-type OutMessage = typeof OutMessage.Type;
-
-const toDialogMessage = (message: typeof Dialog.Message.Type) =>
-  Message.GotDialogMessage({ message });
-const foldDialog = Update.foldChild({
-  update: Dialog.update,
-  read: (model: Model) => Option.some(model.dialog),
-  write: (model, dialog) => ({ ...model, dialog }),
-  toParentMessage: toDialogMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
+export type OutMessage = typeof OutMessage.Type;
 
 const apiError = Schema.Struct({ error: Schema.String });
 const failed = "Could not update the channel. Try again.";
@@ -130,15 +126,10 @@ const requestFor = (id: string, action: Action) =>
       ] as const,
   });
 
-const runAction = Command.define("ManageChatChannel", {
-  args: { request: Schema.String, id: ChatChannelId, action: Action },
-  messages: [
-    Message.LoadedMembers,
-    Message.FoundCandidates,
-    Message.Saved,
-    Message.Failed,
-  ],
-  execute: ({ request, id, action }) =>
+const RunAction = Command.make(
+  "ManageChatChannel",
+  { args: { request: Schema.String, id: ChatChannelId, action: Action } },
+  ({ request, id, action }) =>
     Effect.tryPromise(async (signal) => {
       const [path, method, body] = requestFor(id, action);
       const response = await fetch(path, {
@@ -154,6 +145,7 @@ const runAction = Command.define("ManageChatChannel", {
               ...(body ? { body: JSON.stringify(body) } : {}),
             }),
       });
+      if (response.status === 401) return Message.SessionExpired();
       if (!response.ok) {
         const error = Schema.decodeUnknownOption(apiError)(
           await response.json(),
@@ -179,12 +171,9 @@ const runAction = Command.define("ManageChatChannel", {
     }).pipe(
       Effect.orElseSucceed(() => Message.Failed({ request, error: failed })),
     ),
-});
+);
 
-const submit = (
-  model: Model,
-  action: Action,
-): Update.Return<Model, Message> => {
+const submit = (model: Model, action: Action): ChatStep<Model, Message> => {
   if (model.channelId === null || model.pending !== null) return { model };
   const request = crypto.randomUUID();
   return {
@@ -194,412 +183,357 @@ const submit = (
       error: null,
       status: null,
     },
-    commands: [runAction({ request, id: model.channelId, action })],
+    commands: [RunAction.make({ request, id: model.channelId, action })],
   };
 };
 
 const userLabel = (user: (typeof ChatCandidates.Type)[number]) =>
   user.name || user.email || "Orumai user";
 
+const writing = (model: Model) => {
+  const action = model.pending?.action._tag;
+  return action !== undefined && action !== "Members" && action !== "Search";
+};
+
 export const update = (
   model: Model,
   message: Message,
-): Update.ReturnWithOutMessage<Model, Message, OutMessage> => {
+): ChatStep<Model, Message, OutMessage> => {
   if ("request" in message && message.request !== model.pending?.id)
     return { model };
-  return Message.match<Update.ReturnWithOutMessage<Model, Message, OutMessage>>(
-    message,
-    {
-      OpenedCreate: () =>
-        model.mode === null
-          ? foldDialog(
-              {
-                ...model,
-                mode: "create",
-                channelId: crypto.randomUUID().replaceAll("-", ""),
-              },
-              Dialog.Message.RequestedOpen(),
-            )
-          : { model },
-      OpenedManage: ({ channel }) => {
-        if (model.mode !== null || channel.role !== "owner") return { model };
-        const opened: Model = {
-          ...model,
-          mode: "manage",
-          channelId: channel.id,
-          name: channel.name,
-          savedName: channel.name,
-        };
-        return Update.combine(opened, [
-          (next) => foldDialog(next, Dialog.Message.RequestedOpen()),
-          (next) => submit(next, Action.Members()),
-        ]);
-      },
-      GotDialogMessage: ({ message }) => {
-        const action = model.pending?.action._tag;
-        if (
-          message._tag === "RequestedClose" &&
-          action &&
-          action !== "Members" &&
-          action !== "Search"
-        )
-          return { model };
-        if (
-          message._tag === "CompletedCloseDialog" ||
-          message._tag === "Unmounted"
-        ) {
-          const closed = foldDialog(model, message);
-          return {
-            ...closed,
-            model: { ...initial, dialog: closed.model.dialog },
-            ...(model.created &&
-            model.channelId &&
-            message._tag === "CompletedCloseDialog"
-              ? { outMessage: OutMessage.Created({ id: model.channelId }) }
+  return Message.match(message, {
+    OpenedCreate: () =>
+      model.mode === null
+        ? {
+            model: {
+              ...model,
+              open: true,
+              mode: "create" as const,
+              channelId: crypto.randomUUID().replaceAll("-", ""),
+            },
+          }
+        : { model },
+    OpenedManage: ({ channel }) =>
+      model.mode === null && channel.role === "owner"
+        ? submit(
+            {
+              ...model,
+              open: true,
+              mode: "manage",
+              channelId: channel.id,
+              name: channel.name,
+              savedName: channel.name,
+            },
+            Action.Members(),
+          )
+        : { model },
+    Dismissed: () =>
+      writing(model) ? { model } : { model: { ...model, open: false } },
+    Closed: () =>
+      model.open
+        ? { model }
+        : {
+            model: initial,
+            ...(model.created && model.channelId
+              ? { event: OutMessage.Created({ id: model.channelId }) }
               : {}),
-          };
-        }
-        return foldDialog(model, message);
-      },
-      EditedName: ({ value }) => ({
-        model: { ...model, name: value, error: null, status: null },
-      }),
-      SubmittedName: () => {
-        if (!model.dialog.isOpen || model.mode === null) return { model };
-        const name = Schema.decodeUnknownOption(ChatChannelName)(model.name);
-        if (Option.isNone(name))
-          return { model: { ...model, error: "Enter a channel name." } };
-        return submit(
-          model,
-          model.mode === "create"
-            ? Action.Create({ name: name.value })
-            : Action.Rename({ name: name.value }),
-        );
-      },
-      EditedQuery: ({ value }) => ({
-        model: {
-          ...model,
-          query: value,
-          candidates: null,
-          error: null,
-          status: null,
-        },
-      }),
-      SubmittedQuery: () => {
-        const query = model.query.trim();
-        return model.mode === "manage" && query
-          ? submit(model, Action.Search({ query }))
-          : { model };
-      },
-      RetriedMembers: () =>
-        model.mode === "manage" ? submit(model, Action.Members()) : { model },
-      RequestedAdd: ({ id }) => {
-        const user = model.candidates?.find((candidate) => candidate.id === id);
-        return model.mode === "manage" && user
-          ? submit(model, Action.Add({ user }))
-          : { model };
-      },
-      RequestedRemove: ({ id }) => ({
-        model: { ...model, removing: id, error: null, status: null },
-      }),
-      CanceledRemove: () => ({ model: { ...model, removing: null } }),
-      ConfirmedRemove: () =>
-        model.mode === "manage" && model.removing
-          ? submit(model, Action.Remove({ id: model.removing }))
-          : { model },
-      LoadedMembers: ({ members }) => ({
-        model: { ...model, pending: null, members },
-      }),
-      FoundCandidates: ({ candidates }) => ({
-        model: { ...model, pending: null, candidates },
-      }),
-      Failed: ({ error }) => ({ model: { ...model, pending: null, error } }),
-      Saved: ({ action }) => {
-        const next: Model = { ...model, pending: null };
-        return Action.match<
-          Update.ReturnWithOutMessage<Model, Message, OutMessage>
-        >(action, {
-          Create: () =>
-            foldDialog(
-              { ...next, created: true },
-              Dialog.Message.RequestedClose(),
-            ),
-          Rename: ({ name }) => ({
-            model: {
-              ...next,
-              name,
-              savedName: name,
-              status: "Channel renamed.",
-            },
-            outMessage: OutMessage.Renamed(),
-          }),
-          Members: () => ({ model: next }),
-          Search: () => ({ model: next }),
-          Add: ({ user }) => ({
-            model: {
-              ...next,
-              members: next.members && [
-                ...next.members.filter(({ id }) => id !== user.id),
-                { ...user, role: "member" },
-              ],
-              candidates:
-                next.candidates?.filter(({ id }) => id !== user.id) ?? null,
-              status: `${userLabel(user)} added.`,
-            },
-          }),
-          Remove: ({ id }) => ({
-            model: {
-              ...next,
-              members:
-                next.members?.filter((member) => member.id !== id) ?? null,
-              candidates: null,
-              removing: null,
-              status: "Member removed.",
-            },
-          }),
-        });
-      },
+          },
+    SessionExpired: () => ({
+      model: initial,
+      event: OutMessage.SessionExpired(),
+    }),
+    EditedName: ({ value }) => ({
+      model: { ...model, name: value, error: null, status: null },
+    }),
+    SubmittedName: () => {
+      if (!model.open || model.mode === null) return { model };
+      const name = Schema.decodeUnknownOption(ChatChannelName)(model.name);
+      if (Option.isNone(name))
+        return { model: { ...model, error: "Enter a channel name." } };
+      return submit(
+        model,
+        model.mode === "create"
+          ? Action.Create({ name: name.value })
+          : Action.Rename({ name: name.value }),
+      );
     },
-  );
+    EditedQuery: ({ value }) => ({
+      model: {
+        ...model,
+        query: value,
+        candidates: null,
+        error: null,
+        status: null,
+      },
+    }),
+    SubmittedQuery: () => {
+      const query = model.query.trim();
+      return model.mode === "manage" && query
+        ? submit(model, Action.Search({ query }))
+        : { model };
+    },
+    RetriedMembers: () =>
+      model.mode === "manage" ? submit(model, Action.Members()) : { model },
+    RequestedAdd: ({ id }) => {
+      const user = model.candidates?.find((candidate) => candidate.id === id);
+      return model.mode === "manage" && user
+        ? submit(model, Action.Add({ user }))
+        : { model };
+    },
+    RequestedRemove: ({ id }) => ({
+      model: { ...model, removing: id, error: null, status: null },
+    }),
+    CanceledRemove: () => ({ model: { ...model, removing: null } }),
+    ConfirmedRemove: () =>
+      model.mode === "manage" && model.removing
+        ? submit(model, Action.Remove({ id: model.removing }))
+        : { model },
+    LoadedMembers: ({ members }) => ({
+      model: { ...model, pending: null, members },
+    }),
+    FoundCandidates: ({ candidates }) => ({
+      model: { ...model, pending: null, candidates },
+    }),
+    Failed: ({ error }) => ({ model: { ...model, pending: null, error } }),
+    Saved: ({ action }) => {
+      const next: Model = { ...model, pending: null };
+      return Action.match(action, {
+        Create: () => ({ model: { ...next, open: false, created: true } }),
+        Rename: ({ name }) => ({
+          model: {
+            ...next,
+            name,
+            savedName: name,
+            status: "Channel renamed.",
+          },
+          event: OutMessage.Renamed(),
+        }),
+        Members: () => ({ model: next }),
+        Search: () => ({ model: next }),
+        Add: ({ user }) => ({
+          model: {
+            ...next,
+            members: next.members && [
+              ...next.members.filter(({ id }) => id !== user.id),
+              { ...user, role: "member" as const },
+            ],
+            candidates:
+              next.candidates?.filter(({ id }) => id !== user.id) ?? null,
+            status: `${userLabel(user)} added.`,
+          },
+        }),
+        Remove: ({ id }) => ({
+          model: {
+            ...next,
+            members: next.members?.filter((member) => member.id !== id) ?? null,
+            candidates: null,
+            removing: null,
+            status: "Member removed.",
+          },
+        }),
+      });
+    },
+  });
 };
 
-const nameForm = (
-  model: Model,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: HtmlBuilder<Message>,
-) =>
-  h.form(
-    [h.Class("chat-channel-form"), h.OnSubmit(Message.SubmittedName())],
-    [
-      field(
-        "Channel name",
-        input(
-          [
-            ...initialFocus,
-            h.Required(true),
-            h.Maxlength(chatChannelNameLimit),
-            h.Value(model.name),
-            h.Readonly(model.pending !== null),
-            h.OnInput((value) => Message.EditedName({ value })),
-          ],
-          h,
-        ),
-        h,
-      ),
-      button(
-        {
-          size: "sm",
-          type: "submit",
-          disabled:
-            model.pending !== null ||
-            !model.name.trim() ||
-            model.name.trim() === model.savedName,
-          focusableWhenDisabled: true,
-          children: [model.mode === "create" ? "Create channel" : "Save name"],
-        },
-        h,
-      ),
-    ],
-  );
+const submitOptions = { preventDefault: "always" } as const;
 
-const peopleEditor = (
+export const view = <Parent>(
   model: Model,
-  initialFocus: ReadonlyArray<ChildAttribute>,
-  h: HtmlBuilder<Message>,
+  h: Html.H<Parent>,
+  emit: (message: Message) => Parent,
 ) => {
+  const create = model.mode === "create";
   const pending = model.pending !== null;
   const removing = model.members?.find(({ id }) => id === model.removing);
-  return [
-    h.section(
-      [h.Class("chat-channel-section")],
-      [
-        h.h3([], ["Add people"]),
-        h.p([], ["New members can read the full channel history."]),
-        h.form(
-          [h.Class("chat-channel-form"), h.OnSubmit(Message.SubmittedQuery())],
-          [
-            field(
-              "Name or email",
-              input(
-                [
-                  ...initialFocus,
-                  h.Type("search"),
-                  h.Maxlength(chatPeopleSearchLimit),
-                  h.Value(model.query),
-                  h.Readonly(pending),
-                  h.OnInput((value) => Message.EditedQuery({ value })),
-                ],
-                h,
-              ),
-              h,
-            ),
-            button(
-              {
-                size: "sm",
-                type: "submit",
-                variant: "outline",
-                disabled: pending || !model.query.trim(),
-                focusableWhenDisabled: true,
-                children: ["Search"],
-              },
-              h,
-            ),
-          ],
+  return ModalDialog(h, {
+    key: dialogId,
+    props: {
+      config: {
+        id: dialogId,
+        open: model.open,
+        title: create ? "New channel" : "Manage channel",
+        triggerId: create ? createTrigger : manageTrigger,
+        pending: writing(model),
+        contentInSlots: true,
+      },
+    },
+    onEmit: {
+      Dismissed: () => emit(Message.Dismissed()),
+      Closed: () => emit(Message.Closed()),
+    },
+    slots: {
+      headerActions: null,
+      content: h.div.class("chat-channel-editor").children(
+        alert(
+          { message: model.error, severity: "error", announcement: "alert" },
+          h,
         ),
-        model.candidates?.length
-          ? itemGroup(
-              model.candidates.map((user) =>
-                item(
-                  {
-                    key: user.id,
-                    title: userLabel(user),
-                    ...(user.name && user.email
-                      ? { description: h.span([], [user.email]) }
-                      : {}),
-                    action: button(
-                      {
-                        size: "sm",
-                        variant: "outline",
-                        ariaLabel: `Add ${userLabel(user)}`,
-                        disabled: pending,
-                        onClick: Message.RequestedAdd({ id: user.id }),
-                        children: ["Add"],
-                      },
-                      h,
-                    ),
-                  },
+        !create &&
+          h.section.class("chat-channel-section").children(
+            h.h3.children("Add people"),
+            h.p.children("New members can read the full channel history."),
+            h.form
+              .class("chat-channel-form")
+              .on("submit", emit(Message.SubmittedQuery()), submitOptions)
+              .children(
+                field(
                   h,
-                ),
-              ),
-              h,
-            )
-          : model.candidates
-            ? h.p([h.Role("status")], ["No matching people to add."])
-            : h.empty,
-      ],
-    ),
-    h.section(
-      [h.Class("chat-channel-section")],
-      [
-        h.h3([], ["Members"]),
-        model.members
-          ? itemGroup(
-              model.members.map((user) =>
-                item(
-                  {
-                    key: user.id,
-                    title: userLabel(user),
-                    description: h.span(
-                      [],
-                      [
-                        user.role === "owner"
-                          ? "Owner"
-                          : (user.name && user.email) || "Member",
-                      ],
+                  "Name or email",
+                  h.input
+                    .class(inputClassName)
+                    .attrs({
+                      "data-slot": "input",
+                      type: "search",
+                      maxlength: String(chatPeopleSearchLimit),
+                      readonly: pending ? "" : undefined,
+                      autofocus: "",
+                    })
+                    .value(model.query)
+                    .on("input", ({ value }) =>
+                      emit(Message.EditedQuery({ value })),
                     ),
-                    ...(user.role === "member"
-                      ? {
-                          action: button(
-                            {
-                              size: "sm",
-                              variant: "ghost",
-                              ariaLabel: `Remove ${userLabel(user)}`,
-                              disabled: pending,
-                              onClick: Message.RequestedRemove({ id: user.id }),
-                              children: ["Remove"],
-                            },
-                            h,
-                          ),
-                        }
-                      : {}),
-                  },
-                  h,
                 ),
-              ),
-              h,
-            )
-          : pending
-            ? h.p([h.Role("status")], ["Loading members…"])
-            : button(
-                {
+                button(h, {
                   size: "sm",
                   variant: "outline",
-                  onClick: Message.RetriedMembers(),
-                  children: ["Retry loading members"],
-                },
-                h,
+                  props: {
+                    type: "submit",
+                    disabled: pending || !model.query.trim(),
+                    focusableWhenDisabled: true,
+                  },
+                }).children("Search"),
               ),
-        removing
-          ? h.div(
-              [h.Class("chat-channel-section")],
-              [
-                h.p(
-                  [h.Role("status")],
-                  [`Remove ${userLabel(removing)} from this channel?`],
-                ),
-                Dialog.footer(
-                  [
-                    button(
+            model.candidates?.length
+              ? itemGroup(
+                  model.candidates.map((user) =>
+                    item(
                       {
-                        size: "sm",
-                        variant: "outline",
-                        disabled: pending,
-                        onClick: Message.CanceledRemove(),
-                        children: ["Cancel"],
+                        key: user.id,
+                        title: userLabel(user),
+                        description:
+                          user.name && user.email
+                            ? h.span.children(user.email)
+                            : undefined,
+                        action: button(h, {
+                          size: "sm",
+                          variant: "outline",
+                          props: { disabled: pending },
+                          onPress: emit(Message.RequestedAdd({ id: user.id })),
+                        })
+                          .attr("aria-label", `Add ${userLabel(user)}`)
+                          .children("Add"),
                       },
                       h,
                     ),
-                    button(
-                      {
-                        size: "sm",
-                        variant: "destructive",
-                        disabled: pending,
-                        onClick: Message.ConfirmedRemove(),
-                        children: ["Confirm removal"],
-                      },
-                      h,
-                    ),
-                  ],
+                  ),
                   h,
-                ),
-              ],
-            )
-          : h.empty,
-      ],
-    ),
-  ];
-};
-
-export const view = Submodel.defineView<Model, Message, object>(
-  (model, _inputs, h) =>
-    Dialog.view(
-      {
-        model: model.dialog,
-        title: model.mode === "create" ? "New channel" : "Manage channel",
-        toParentMessage: toDialogMessage,
-        content: (initialFocus) =>
-          h.div(
-            [h.Class("chat-channel-editor")],
-            [
-              alert(
-                {
-                  message: model.error,
-                  severity: "error",
-                  announcement: "alert",
-                },
-                h,
-              ),
-              model.mode === "manage"
-                ? h.div(
-                    [h.Class("chat-channel-editor")],
-                    peopleEditor(model, initialFocus, h),
-                  )
-                : h.empty,
-              nameForm(model, model.mode === "create" ? initialFocus : [], h),
-              model.status ? h.p([h.Role("status")], [model.status]) : h.empty,
-            ],
+                )
+              : model.candidates &&
+                  h.p
+                    .attr("role", "status")
+                    .children("No matching people to add."),
           ),
-      },
-      h,
-    ),
-);
+        !create &&
+          h.section.class("chat-channel-section").children(
+            h.h3.children("Members"),
+            model.members
+              ? itemGroup(
+                  model.members.map((user) =>
+                    item(
+                      {
+                        key: user.id,
+                        title: userLabel(user),
+                        description: h.span.children(
+                          user.role === "owner"
+                            ? "Owner"
+                            : (user.name && user.email) || "Member",
+                        ),
+                        action:
+                          user.role === "member"
+                            ? button(h, {
+                                size: "sm",
+                                variant: "ghost",
+                                props: { disabled: pending },
+                                onPress: emit(
+                                  Message.RequestedRemove({ id: user.id }),
+                                ),
+                              })
+                                .attr("aria-label", `Remove ${userLabel(user)}`)
+                                .children("Remove")
+                            : undefined,
+                      },
+                      h,
+                    ),
+                  ),
+                  h,
+                )
+              : pending
+                ? h.p.attr("role", "status").children("Loading members…")
+                : button(h, {
+                    size: "sm",
+                    variant: "outline",
+                    onPress: emit(Message.RetriedMembers()),
+                  }).children("Retry loading members"),
+            removing &&
+              h.div.class("chat-channel-section").children(
+                h.p
+                  .attr("role", "status")
+                  .children(`Remove ${userLabel(removing)} from this channel?`),
+                h.div
+                  .class(dialogFooterClassName)
+                  .attr("data-slot", "dialog-footer")
+                  .children(
+                    button(h, {
+                      size: "sm",
+                      variant: "outline",
+                      props: { disabled: pending },
+                      onPress: emit(Message.CanceledRemove()),
+                    }).children("Cancel"),
+                    button(h, {
+                      size: "sm",
+                      variant: "destructive",
+                      props: { disabled: pending },
+                      onPress: emit(Message.ConfirmedRemove()),
+                    }).children("Confirm removal"),
+                  ),
+              ),
+          ),
+        h.form
+          .class("chat-channel-form")
+          .on("submit", emit(Message.SubmittedName()), submitOptions)
+          .children(
+            field(
+              h,
+              "Channel name",
+              h.input
+                .class(inputClassName)
+                .attrs({
+                  "data-slot": "input",
+                  required: "",
+                  maxlength: String(chatChannelNameLimit),
+                  readonly: pending ? "" : undefined,
+                  autofocus: create ? "" : undefined,
+                })
+                .value(model.name)
+                .on("input", ({ value }) =>
+                  emit(Message.EditedName({ value })),
+                ),
+            ),
+            button(h, {
+              size: "sm",
+              props: {
+                type: "submit",
+                disabled:
+                  pending ||
+                  !model.name.trim() ||
+                  model.name.trim() === model.savedName,
+                focusableWhenDisabled: true,
+              },
+            }).children(create ? "Create channel" : "Save name"),
+          ),
+        model.status && h.p.attr("role", "status").children(model.status),
+      ),
+    },
+  });
+};

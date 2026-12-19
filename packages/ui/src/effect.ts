@@ -24,6 +24,7 @@ export {
   effectField as field,
   fieldClassNames,
   inputClassName,
+  inputGroupControlClassName,
 } from "./field.ts";
 export { backIconPaths, effectOutlineIcon as outlineIcon } from "./icons.ts";
 export { effectItem as item, effectItemGroup as itemGroup } from "./item.ts";
@@ -43,6 +44,8 @@ export {
 } from "./spinner.ts";
 export { effectSkeleton as skeleton } from "./skeleton.ts";
 export { Stack as ToastStack } from "./toast.ts";
-export { IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
+export { IconTooltip, IconTooltipGroup as TooltipGroup } from "./tooltip.ts";
 export { effectToolbar as toolbar } from "./toolbar.ts";
 export { effectVisuallyHiddenStatus as visuallyHiddenStatus } from "./status.ts";
+export { message } from "./message.ts";
+export { orumaiMark } from "./orumai-logo.ts";

@@ -113,7 +113,6 @@ export {
 export * as ItemActionMenu from "./item-action-menu.ts";
 export { kbd } from "./kbd.ts";
 export { marker } from "./marker.ts";
-export { message } from "./message.ts";
 export { combobox, registerCombobox } from "./combobox.ts";
 export { createNativeSelect, nativeSelect } from "./native-select.ts";
 export {

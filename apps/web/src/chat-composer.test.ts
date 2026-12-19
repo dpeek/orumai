@@ -10,12 +10,9 @@ import {
 } from "./chat-contract.ts";
 import { projectChatStageImageApi } from "./project-chat-contract.ts";
 
-// Reducer tests use Foldkit's state without rendering StyleX components.
-vi.mock("@orumai/ui", async () => {
-  const Dialog = await import("../../../packages/ui/src/dialog-state.ts");
-  return { Dialog };
-});
-vi.mock("./people.ts", () => ({ profileInitials: () => "" }));
+// Reducer tests do not render the StyleX views.
+vi.mock("./chat-view.ts", () => ({ chatView: () => null }));
+vi.mock("@orumai/ui/effect", () => ({}));
 
 const channel = "1".repeat(32);
 const direct = "2".repeat(32);
@@ -29,10 +26,24 @@ const recipient = {
 
 type ChatModel = typeof Chat.Model.Type;
 type ComposerMessage = typeof Composer.Message.Type;
-const reduce = (model: ChatModel, message: ComposerMessage) =>
-  Chat.update(model, Chat.Message.GotComposerMessage({ message }));
+const reduce = (
+  model: ChatModel,
+  message: ComposerMessage,
+  key = Chat.draftKey(model)!,
+) => Chat.update(model, Chat.Message.GotComposerMessage({ key, message }));
+const draft = Chat.composerFor;
+const run = ({ commands }: ReturnType<typeof Chat.update>) => {
+  const command = commands?.[0];
+  if (command?._tag !== "Effect") throw new Error("Expected an Effect command");
+  return Effect.runPromise(command.effect);
+};
+const commandArgs = ({ commands }: ReturnType<typeof Chat.update>) => {
+  const command = commands?.[0];
+  return command && "args" in command ? command.args : undefined;
+};
 const ready = (id: ChatModel["id"]): ChatModel => ({
   ...Chat.initial,
+  active: true,
   id,
   ready: true,
 });
@@ -45,7 +56,7 @@ it("fences completions by conversation and request and clears the current draft 
   const oldSend = submit(edit(ready(channel), "Old conversation"));
   const opened = Chat.update(
     oldSend.model,
-    Chat.Message.Opened({ id: direct }),
+    Chat.Message.Opened({ route: { id: direct } }),
   );
   const loaded = Chat.update(
     opened.model,
@@ -53,27 +64,31 @@ it("fences completions by conversation and request and clears the current draft 
       request: opened.model.request!,
       channels: [],
       directMessages: [],
+      replaceHistory: true,
       history: { messages: [], hasMore: false },
     }),
   );
   const current = submit(edit(loaded.model, "Current conversation")).model;
   const complete = (id: ChatModel["id"], request: string) =>
-    reduce(current, Composer.Message.Sent({ id, request, result: "sent" }));
+    reduce(
+      current,
+      Composer.Message.Sent({ id, request, result: "sent" }),
+      id!,
+    );
 
-  expect(complete(channel, current.composer.draftId!)).toEqual({
-    model: current,
-    commands: [],
-  });
-  expect(complete(direct, oldSend.model.composer.draftId!)).toEqual({
-    model: current,
-    commands: [],
-  });
-  expect(current.composer.draft).toBe("Current conversation");
+  expect(complete(channel, draft(current).draftId!).model).toEqual(current);
+  expect(complete(direct, draft(oldSend.model).draftId!).model).toEqual(
+    current,
+  );
+  const backgroundSent = complete(channel, draft(oldSend.model).draftId!);
+  expect(draft(backgroundSent.model).draft).toBe("Current conversation");
+  expect(backgroundSent.model.drafts[channel]).toBeUndefined();
+  expect(backgroundSent.commands).toEqual([]);
 
-  const sent = complete(direct, current.composer.draftId!);
-  expect(sent.model.composer).toEqual(Composer.initial);
+  const sent = complete(direct, draft(current).draftId!);
+  expect(draft(sent.model)).toEqual(Composer.initial);
   expect(sent.commands?.map(({ name }) => name)).toEqual(["LoadChat"]);
-  expect(sent.commands?.[0]?.args).toMatchObject({ id: direct });
+  expect(commandArgs(sent)).toMatchObject({ id: direct });
 });
 
 it("can stop an active project reply without submitting or losing the draft", () => {
@@ -88,12 +103,12 @@ it("can stop an active project reply without submitting or losing the draft", ()
     ...ready(project),
     project: { revision: null, turn },
   };
-  const draft = edit(active, "Next message");
-  expect(submit(draft).commands).toEqual([]);
+  const drafted = edit(active, "Next message");
+  expect(submit(drafted).commands).toEqual([]);
 
   const stop = Chat.Message.RequestedProjectAction({ action: "stop" });
   const clicked = reduce(active, Composer.Message.RequestedStop());
-  const shortcut = Chat.update(draft, stop);
+  const shortcut = Chat.update(drafted, stop);
   for (const result of [clicked, shortcut]) {
     expect(result.commands).toHaveLength(1);
     expect(result.commands?.[0]).toMatchObject({
@@ -102,7 +117,7 @@ it("can stop an active project reply without submitting or losing the draft", ()
     });
     expect(Chat.update(result.model, stop).commands ?? []).toEqual([]);
   }
-  expect(shortcut.model.composer.draft).toBe("Next message");
+  expect(draft(shortcut.model).draft).toBe("Next message");
   expect(Chat.update(ready(channel), stop).commands ?? []).toEqual([]);
   expect(Chat.update(ready(project), stop).commands ?? []).toEqual([]);
   expect(
@@ -127,36 +142,36 @@ it("replaces the first-DM route once and posts subsequent messages to its conver
     const first = submit(
       edit({ ...ready(newChatDirectMessage), recipient }, "First message"),
     );
-    const completion = await Effect.runPromise(first.commands![0]!.effect);
+    const completion = await run(first);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       chatFirstDirectMessageApi,
     ]);
     expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toEqual({
-      requestId: first.model.composer.draftId,
+      requestId: draft(first.model).draftId,
       body: "First message",
       recipientId: recipient.id,
       email: recipient.email,
     });
     const navigated = Chat.update(first.model, completion);
-    expect(navigated.commands?.[0]?.name).toBe("NavigateToChatConversation");
-    expect(navigated.commands?.[0]?.args).toEqual({
-      id: direct,
-      mode: "replace",
-    });
-    expect(Chat.update(navigated.model, completion).commands).toEqual([]);
+    expect(navigated.event).toEqual(
+      Chat.Events.Navigated({
+        from: newChatDirectMessage,
+        id: direct,
+        mode: "replace",
+      }),
+    );
+    expect(Chat.update(navigated.model, completion).event).toBeUndefined();
     expect(submit(navigated.model).commands).toEqual([]);
 
     const subsequent = submit(edit(ready(direct), "Next message"));
-    const nextCompletion = await Effect.runPromise(
-      subsequent.commands![0]!.effect,
-    );
+    const nextCompletion = await run(subsequent);
     expect(fetch.mock.calls[1]![0]).toBe(chatMessagesApi(direct));
     expect(JSON.parse(fetch.mock.calls[1]![1].body as string)).toEqual({
-      requestId: subsequent.model.composer.draftId,
+      requestId: draft(subsequent.model).draftId,
       body: "Next message",
     });
     expect(
-      Chat.update(subsequent.model, nextCompletion).model.composer.draft,
+      draft(Chat.update(subsequent.model, nextCompletion).model).draft,
     ).toBe("");
   } finally {
     vi.unstubAllGlobals();
@@ -179,23 +194,17 @@ it.each(["upload", "response"] as const)(
         "fixture.png",
         { type: "image/png" },
       );
-      const draft = edit(ready(project), "Screenshot caption");
+      const drafted = edit(ready(project), "Screenshot caption");
       const picked = reduce(
-        draft,
+        drafted,
         Composer.Message.PickedImages({ id: project, files: [file] }),
       );
-      const validated = Chat.update(
-        picked.model,
-        await Effect.runPromise(picked.commands![0]!.effect),
-      );
+      const validated = Chat.update(picked.model, await run(picked));
       const first = submit(validated.model);
-      const request = first.model.composer.draftId!;
-      const [image] = first.model.composer.draftImages;
-      const failed = Chat.update(
-        first.model,
-        await Effect.runPromise(first.commands![0]!.effect),
-      );
-      expect(failed.model.composer).toMatchObject({
+      const request = draft(first.model).draftId!;
+      const [image] = draft(first.model).draftImages;
+      const failed = Chat.update(first.model, await run(first));
+      expect(draft(failed.model)).toMatchObject({
         draft: "Screenshot caption",
         draftId: request,
         draftImages: [image],
@@ -207,19 +216,16 @@ it.each(["upload", "response"] as const)(
       });
 
       const edited = submit(edit(failed.model, "Changed caption"));
-      expect(edited.model.composer.draftId).not.toBe(request);
+      expect(draft(edited.model).draftId).not.toBe(request);
       const removed = reduce(
         failed.model,
         Composer.Message.RemovedImage({ id: image!.id }),
       );
-      expect(submit(removed.model).model.composer.draftId).not.toBe(request);
+      expect(draft(submit(removed.model).model).draftId).not.toBe(request);
 
       fail = false;
       const retried = submit(failed.model);
-      const sent = Chat.update(
-        retried.model,
-        await Effect.runPromise(retried.commands![0]!.effect),
-      );
+      const sent = Chat.update(retried.model, await run(retried));
       const stage = projectChatStageImageApi(project, request, image!.id);
       const post = chatMessagesApi(project);
       expect(fetch.mock.calls.map(([url]) => url)).toEqual(
@@ -233,8 +239,61 @@ it.each(["upload", "response"] as const)(
           body: "Screenshot caption",
           imageIds: [image!.id],
         });
-      expect(sent.model.composer).toEqual(Composer.initial);
-      expect(sent.commands?.[0]?.args).toMatchObject({ id: project });
+      expect(draft(sent.model)).toEqual(Composer.initial);
+      expect(commandArgs(sent)).toMatchObject({ id: project });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it("restores the channel draft and ignores an old history response after switching", () => {
+  const drafted = edit(ready(channel), "Saved channel draft");
+  const refreshing = Chat.update(
+    drafted,
+    Chat.Message.Changed({ id: channel }),
+  );
+  const switched = Chat.update(
+    refreshing.model,
+    Chat.Message.Opened({ route: { id: direct } }),
+  );
+  const old = Chat.update(
+    switched.model,
+    Chat.Message.Loaded({
+      request: refreshing.model.request!,
+      channels: [],
+      directMessages: [],
+      history: { messages: [], hasMore: false },
+      replaceHistory: false,
+    }),
+  );
+  expect(old.model).toBe(switched.model);
+  expect(draft(old.model)).toBe(Composer.initial);
+  const returned = Chat.update(
+    old.model,
+    Chat.Message.Opened({ route: { id: channel } }),
+  );
+  expect(draft(returned.model).draft).toBe("Saved channel draft");
+});
+
+it.each([401, 404])(
+  "distinguishes session expiry from conversation access loss (%i)",
+  async (status) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status })),
+    );
+    try {
+      const submitted = submit(edit(ready(channel), "Private draft"));
+      const result = Chat.update(submitted.model, await run(submitted));
+      expect(draft(result.model)).toBe(Composer.initial);
+      if (status === 401) {
+        expect(result.event).toEqual(Chat.Events.SessionExpired());
+        expect(result.model).toBe(Chat.initial);
+      } else {
+        expect(result.event).toBeUndefined();
+        expect(result.model.unavailable).toBe(true);
+      }
     } finally {
       vi.unstubAllGlobals();
     }
