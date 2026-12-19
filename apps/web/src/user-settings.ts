@@ -1,15 +1,23 @@
 import {
   alert,
-  alertDialog,
+  AlertDialog,
   button,
-  checkbox,
+  Checkbox,
   nativeSelect,
   spinner,
-} from "@orumai/ui";
-import { Effect, Schema } from "effect";
-import { Command, Navigation, Render, Submodel, Update } from "foldkit";
+} from "@orumai/ui/effect";
+import { Effect, Layer, Option, Schema } from "effect";
+import * as UI from "effect/ui";
+import { BrowserHost, Html } from "effect/ui/html";
+import {
+  Command,
+  CustomElement,
+  Navigation,
+  Render,
+  Submodel,
+  Update,
+} from "foldkit";
 import { focus } from "foldkit/dom";
-import type { HtmlBuilder } from "foldkit/html";
 import { defineMessageUnion } from "foldkit/message";
 import * as Mount from "foldkit/mount";
 import {
@@ -39,13 +47,15 @@ import {
 const splitViewKey = "orumai-users-split-view";
 
 const AccountAction = Schema.Literals(["disable", "delete"]);
+const RequestedAccountAction = Schema.Struct({
+  id: Schema.String,
+  kind: AccountAction,
+});
 
 export const Model = Schema.Struct({
   users: Schema.NullOr(PlatformUsers),
   request: Schema.NullOr(Schema.String),
-  action: Schema.NullOr(
-    Schema.Struct({ id: Schema.String, kind: AccountAction }),
-  ),
+  action: Schema.NullOr(RequestedAccountAction),
   deleteStatus: Schema.NullOr(Schema.String),
   selectedId: Schema.NullOr(Schema.String),
   layout: WorkspaceLayout,
@@ -97,17 +107,25 @@ export const isListVisible = (model: Model) =>
 export const selectedUser = (model: Model) =>
   model.users?.find(({ id }) => id === model.selectedId);
 
-export const Message = defineMessageUnion({
-  Opened: { id: Schema.NullOr(Schema.String) },
+const detailMessages = {
   Requested: {},
-  Left: {},
-  ...workspaceLayoutMessages,
-  ToggledSplitView: {},
   RetriedAssignments: {},
   ChoseMailbox: { id: Schema.String },
   AddedMailbox: {},
   EditedGrant: { grant: MailboxGrant },
   RevokedGrant: { mailboxId: MailboxGrant.fields.mailboxId },
+  RequestedAction: RequestedAccountAction.fields,
+  ConfirmedAction: {},
+  DismissedAction: {},
+  ClosedAction: {},
+};
+
+export const Message = defineMessageUnion({
+  ...detailMessages,
+  Opened: { id: Schema.NullOr(Schema.String) },
+  Left: {},
+  ...workspaceLayoutMessages,
+  ToggledSplitView: {},
   LoadedAssignments: {
     assignmentRequest: Schema.String,
     assignments: Schema.NullOr(MailboxAssignments),
@@ -126,10 +144,6 @@ export const Message = defineMessageUnion({
     createRequest: Schema.String,
     error: Schema.NullOr(Schema.String),
   },
-  RequestedAction: { id: Schema.String, kind: AccountAction },
-  ConfirmedAction: {},
-  DismissedAction: {},
-  ClosedAction: {},
   Loaded: {
     request: Schema.String,
     users: Schema.NullOr(PlatformUsers),
@@ -274,7 +288,12 @@ const saveGrant = Command.define("SaveUserMailboxGrant", {
     ).pipe(
       Effect.match({
         onSuccess: () =>
-          Message.SavedGrant({ assignmentRequest, method, grant, error: null }),
+          Message.SavedGrant({
+            assignmentRequest,
+            method,
+            grant,
+            error: null,
+          }),
         onFailure: (error) =>
           Message.SavedGrant({ assignmentRequest, method, grant, error }),
       }),
@@ -554,9 +573,12 @@ export const update = (
         ? { model }
         : {
             model: { ...model, action: null },
-            ...(model.status || model.error
-              ? { commands: [FocusDetail()] }
-              : {}),
+            commands:
+              model.action.kind === "delete" && model.deleteStatus
+                ? [ReturnToUsers()]
+                : model.status || model.error
+                  ? [FocusDetail()]
+                  : [],
           },
     Loaded: ({ users, error }) => {
       const next = { ...model, users, request: null, loadError: error };
@@ -593,7 +615,7 @@ export const update = (
           reload,
           (next) => ({
             model: next,
-            ...(deleted && stillSelected
+            ...(deleted && stillSelected && !model.actionDialogOpen
               ? { commands: [ReturnToUsers()] }
               : {}),
           }),
@@ -605,218 +627,6 @@ export const update = (
   });
 };
 
-const permissions = [
-  ["canRead", "Read"],
-  ["canSendAs", "Send as"],
-  ["canManage", "Manage shared mail"],
-] as const;
-
-const assignmentsView = (
-  model: Model,
-  accountId: string,
-  h: HtmlBuilder<Message>,
-) => {
-  const { assignments, assignmentError } = model;
-  const owner = accountId === instanceOwnerId;
-  const busy = model.assignmentRequest !== null;
-  const rows =
-    assignments?.mailboxes.flatMap((mailbox) => {
-      const grant = assignments.grants.find(
-        ({ mailboxId }) => mailboxId === mailbox.id,
-      );
-      return grant ? [{ mailbox, grant }] : [];
-    }) ?? [];
-  const available =
-    assignments?.mailboxes.filter(
-      ({ id, signInProtected }) =>
-        !signInProtected &&
-        !assignments.grants.some(({ mailboxId }) => mailboxId === id),
-    ) ?? [];
-
-  return h.section(
-    [h.Class("settings-section"), h.AriaLabelledBy("assigned-mailboxes")],
-    [
-      h.h3([h.Id("assigned-mailboxes")], ["Assigned mailboxes"]),
-      alert(
-        { message: assignmentError, severity: "error", announcement: "alert" },
-        h,
-      ),
-      alert(
-        {
-          message: model.assignmentStatus,
-          severity: "success",
-          announcement: "status",
-        },
-        h,
-      ),
-      ...(!assignments
-        ? assignmentError
-          ? [
-              button(
-                {
-                  onClick: Message.RetriedAssignments(),
-                  children: ["Retry loading assignments"],
-                },
-                h,
-              ),
-            ]
-          : [spinner("Loading mailbox assignments…", h)]
-        : [
-            ...(rows.length
-              ? [
-                  h.div(
-                    [
-                      h.Class("settings-mail-table-wrapper"),
-                      h.Role("region"),
-                      h.AriaLabelledBy("assigned-mailboxes"),
-                      h.Tabindex(0),
-                    ],
-                    [
-                      h.table(
-                        [
-                          h.Class("settings-mail-table"),
-                          h.AriaLabelledBy("assigned-mailboxes"),
-                        ],
-                        [
-                          h.thead(
-                            [],
-                            [
-                              h.tr(
-                                [],
-                                [
-                                  h.th([h.Scope("col")], ["Address"]),
-                                  ...permissions.map(([, label]) =>
-                                    h.th([h.Scope("col")], [label]),
-                                  ),
-                                  h.th(
-                                    [h.Scope("col"), h.AriaLabel("Actions")],
-                                    [],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                          h.tbody(
-                            [],
-                            rows.map(({ mailbox, grant }) =>
-                              h.tr(
-                                [h.Key(mailbox.id)],
-                                [
-                                  h.th(
-                                    [h.Scope("row")],
-                                    [
-                                      mailbox.address,
-                                      ...(mailbox.signInProtected
-                                        ? [
-                                            h.div(
-                                              [],
-                                              [
-                                                "Only the owner can read the sign-in mailbox.",
-                                              ],
-                                            ),
-                                          ]
-                                        : []),
-                                    ],
-                                  ),
-                                  ...permissions.map(([permission, label]) =>
-                                    h.td(
-                                      [],
-                                      [
-                                        checkbox(
-                                          {
-                                            id: `mailbox-${mailbox.id}-${permission}`,
-                                            label: `${label} for ${mailbox.address}`,
-                                            checked: grant[permission],
-                                            disabled:
-                                              busy ||
-                                              (permission === "canRead" &&
-                                                mailbox.signInProtected) ||
-                                              (permission === "canSendAs" &&
-                                                !mailbox.sendAvailable),
-                                            onToggle: (checked) =>
-                                              Message.EditedGrant({
-                                                grant: {
-                                                  ...grant,
-                                                  [permission]: checked,
-                                                },
-                                              }),
-                                          },
-                                          h,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  h.td(
-                                    [],
-                                    [
-                                      button(
-                                        {
-                                          variant: "ghost",
-                                          size: "sm",
-                                          ariaLabel: `Revoke ${mailbox.address}`,
-                                          disabled:
-                                            busy ||
-                                            (owner && mailbox.signInProtected),
-                                          onClick: Message.RevokedGrant({
-                                            mailboxId: mailbox.id,
-                                          }),
-                                          children: ["Revoke"],
-                                        },
-                                        h,
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ]
-              : [h.p([], ["No mailboxes assigned."])]),
-            ...(available.length
-              ? [
-                  h.form(
-                    [
-                      h.Class("settings-tag-form"),
-                      h.OnSubmit(Message.AddedMailbox()),
-                    ],
-                    [
-                      nativeSelect(
-                        {
-                          label: "Mailbox to assign",
-                          options: [
-                            { value: "", label: "Choose a mailbox" },
-                            ...available.map(({ id, address }) => ({
-                              value: id,
-                              label: address,
-                            })),
-                          ],
-                          value: model.mailboxToAdd,
-                          disabled: busy,
-                          onChange: (id) => Message.ChoseMailbox({ id }),
-                        },
-                        h,
-                      ),
-                      button(
-                        {
-                          type: "submit",
-                          disabled: busy || !model.mailboxToAdd,
-                          children: ["Assign mailbox"],
-                        },
-                        h,
-                      ),
-                    ],
-                  ),
-                ]
-              : []),
-          ]),
-    ],
-  );
-};
-
 const FocusOpenedDetail = Mount.define("FocusOpenedUserDetail", {
   messages: [Message.Mounted],
   execute: ({ element }) =>
@@ -826,38 +636,6 @@ const FocusOpenedDetail = Mount.define("FocusOpenedUserDetail", {
       return Message.Mounted();
     }),
 });
-
-const usersStatusView = (model: Model, h: HtmlBuilder<Message>) =>
-  model.loadError
-    ? h.div(
-        [h.Class("settings-section")],
-        [
-          alert(
-            {
-              message: model.loadError,
-              severity: "error",
-              announcement: "alert",
-            },
-            h,
-          ),
-          h.div(
-            [],
-            [
-              button(
-                {
-                  variant: "outline",
-                  onClick: Message.Requested(),
-                  children: ["Retry loading users"],
-                },
-                h,
-              ),
-            ],
-          ),
-        ],
-      )
-    : model.users
-      ? h.p([], ["No users yet."])
-      : h.div([h.Class("settings-loading")], [spinner("Loading users…", h)]);
 
 export const listView = Submodel.defineView<Model, Message>((model, h) =>
   UserDirectory.view(
@@ -889,22 +667,420 @@ export const listView = Submodel.defineView<Model, Message>((model, h) =>
   ),
 );
 
+const Detail = Schema.Struct({
+  user: Schema.NullOr(PlatformUsers.value),
+  usersLoaded: Schema.Boolean,
+  listVisible: Schema.Boolean,
+  loadError: Model.fields.loadError,
+  action: Model.fields.action,
+  actionDialogOpen: Model.fields.actionDialogOpen,
+  busy: Schema.Boolean,
+  error: Model.fields.error,
+  status: Model.fields.status,
+  assignments: Model.fields.assignments,
+  assignmentPending: Schema.Boolean,
+  assignmentError: Model.fields.assignmentError,
+  assignmentStatus: Model.fields.assignmentStatus,
+  mailboxToAdd: Model.fields.mailboxToAdd,
+});
+type Detail = typeof Detail.Type;
+
+const Interaction = UI.UiSchema.TaggedEnum(detailMessages);
+const Events = UI.UiSchema.TaggedEnum({
+  Interacted: { interaction: Interaction },
+});
+const DetailMessage = UI.UiSchema.TaggedEnum({
+  Interacted: { interaction: Interaction },
+  RestoreAssignmentsFocus: {},
+});
+type DetailMessage = typeof DetailMessage.Type;
+const interact = (interaction: typeof Interaction.Type) =>
+  DetailMessage.Interacted({ interaction });
+
+const detailElement = CustomElement.define({
+  tag: "orumai-user-detail",
+  properties: { detail: Schema.NullOr(Detail) },
+  events: { interacted: Events.cases.Interacted },
+});
+
 const actionDialogId = "manage-platform-account";
-const actionTriggerId = (kind: "delete" | "disable") =>
+const actionTriggerId = (kind: typeof AccountAction.Type) =>
   `manage-account-${kind}`;
 
+const deleteLabel = (user: Detail["user"]) =>
+  user?.deleting ? "Retry deletion" : "Delete account";
+
+const actionTrigger = (
+  h: Html.H<DetailMessage>,
+  detail: Detail,
+  user: NonNullable<Detail["user"]>,
+  kind: typeof AccountAction.Type,
+) =>
+  button(h, {
+    size: "sm",
+    variant: kind === "delete" ? "destructive" : "outline",
+    props: { disabled: detail.busy },
+    onPress: interact(Interaction.RequestedAction({ id: user.id, kind })),
+  })
+    .id(actionTriggerId(kind))
+    .attrs({
+      "aria-controls": actionDialogId,
+      "aria-haspopup": "dialog",
+      "aria-expanded":
+        detail.actionDialogOpen && detail.action?.kind === kind
+          ? "true"
+          : "false",
+      "aria-label":
+        kind === "disable"
+          ? `Disable account for ${user.email ?? "this user"}`
+          : undefined,
+    })
+    .children(kind === "delete" ? deleteLabel(user) : "Disable account");
+
+const accountDialog = (h: Html.H<DetailMessage>, detail: Detail) => {
+  const { user, action } = detail;
+  if (!action) return undefined;
+  const deleting = action.kind === "delete";
+  const identity = user?.email ?? user?.profile?.name ?? action.id;
+  return AlertDialog(h, {
+    key: actionDialogId,
+    props: {
+      config: {
+        id: actionDialogId,
+        triggerId: actionTriggerId(action.kind),
+        open: detail.actionDialogOpen,
+        title: deleting ? "Permanently delete account?" : "Disable account?",
+        description: deleting
+          ? `Permanently delete ${identity} and their data? Their direct conversations will be deleted for both participants, and their messages will be removed from shared channels.`
+          : `${identity} will lose access. Their sessions and connected credentials will be revoked.`,
+        confirmLabel: deleting ? deleteLabel(user) : "Disable account",
+        pendingLabel: deleting ? "Deleting…" : "Disabling…",
+        pending: detail.busy,
+        disabled: false,
+        error: null,
+      },
+    },
+    onEmit: {
+      Confirmed: () => interact(Interaction.ConfirmedAction()),
+      Dismissed: () => interact(Interaction.DismissedAction()),
+      Closed: () => interact(Interaction.ClosedAction()),
+    },
+  });
+};
+
+const permissions = [
+  ["canRead", "Read"],
+  ["canSendAs", "Send as"],
+  ["canManage", "Manage shared mail"],
+] as const;
+
+const assignedMailboxesId = "assigned-mailboxes";
+const assignMailboxId = "assign-mailbox";
+const retryAssignmentsId = "retry-mailbox-assignments";
+const assignmentsSection = Html.ref("user-mailbox-assignments", "section");
+
+const restoreAssignmentsFocus = UI.Command.make(
+  "RestoreUserMailboxAssignmentsFocus",
+  { args: {} },
+  () =>
+    Effect.gen(function* () {
+      const refs = yield* UI.Renderer.Refs;
+      const section = yield* refs.lookup(assignmentsSection);
+      if (Option.isNone(section)) return;
+      const { ownerDocument } = section.value;
+      if (ownerDocument.activeElement !== ownerDocument.body) return;
+      (
+        ownerDocument.getElementById(assignMailboxId) ??
+        ownerDocument.getElementById(retryAssignmentsId) ??
+        section.value
+      ).focus({ preventScroll: true });
+    }),
+);
+
+const assignmentRows = (
+  h: Html.H<DetailMessage>,
+  { mailboxes, grants }: MailboxAssignments,
+  owner: boolean,
+  pending: boolean,
+) => {
+  const rows = mailboxes.flatMap((mailbox) => {
+    const grant = grants.find(({ mailboxId }) => mailboxId === mailbox.id);
+    return grant ? [{ mailbox, grant }] : [];
+  });
+  if (rows.length === 0) return h.p.children("No mailboxes assigned.");
+
+  return h.div
+    .class("settings-mail-table-wrapper")
+    .attrs({
+      role: "region",
+      "aria-labelledby": assignedMailboxesId,
+      tabindex: "0",
+    })
+    .children(
+      h.table
+        .class("settings-mail-table")
+        .attr("aria-labelledby", assignedMailboxesId)
+        .children(
+          h.thead.children(
+            h.tr.children(
+              h.th.attr("scope", "col").children("Address"),
+              permissions.map(([, label]) =>
+                h.th.attr("scope", "col").children(label),
+              ),
+              h.th.attrs({ scope: "col", "aria-label": "Actions" }),
+            ),
+          ),
+          h.tbody.children(
+            rows.map(({ mailbox, grant }) => {
+              const revokeDisabled = owner && mailbox.signInProtected;
+              return h.tr.key(mailbox.id).children(
+                h.th
+                  .attr("scope", "row")
+                  .children(
+                    mailbox.address,
+                    mailbox.signInProtected &&
+                      h.div.children(
+                        "Only the owner can read the sign-in mailbox.",
+                      ),
+                  ),
+                permissions.map(([permission, label]) =>
+                  h.td.key(permission).children(
+                    Checkbox(h, {
+                      key: `${mailbox.id}-${permission}`,
+                      props: {
+                        controlId: `mailbox-${mailbox.id}-${permission}`,
+                        label: `${label} for ${mailbox.address}`,
+                        hideLabel: true,
+                        checked: grant[permission],
+                        disabled:
+                          (permission === "canRead" &&
+                            mailbox.signInProtected) ||
+                          (permission === "canSendAs" &&
+                            !mailbox.sendAvailable),
+                        readOnly: pending,
+                        accent: null,
+                      },
+                      onEmit: ({ checked }) =>
+                        interact(
+                          Interaction.EditedGrant({
+                            grant: { ...grant, [permission]: checked },
+                          }),
+                        ),
+                    }),
+                  ),
+                ),
+                h.td.children(
+                  button(h, {
+                    variant: "ghost",
+                    size: "sm",
+                    props: {
+                      disabled: pending || revokeDisabled,
+                      focusableWhenDisabled: !revokeDisabled,
+                    },
+                    onPress: interact(
+                      Interaction.RevokedGrant({ mailboxId: mailbox.id }),
+                    ),
+                  })
+                    .attr("aria-label", `Revoke ${mailbox.address}`)
+                    .children("Revoke"),
+                ),
+              );
+            }),
+          ),
+        ),
+    );
+};
+
+const assignmentForm = (
+  h: Html.H<DetailMessage>,
+  { mailboxes, grants }: MailboxAssignments,
+  selected: string,
+  pending: boolean,
+) => {
+  const available = mailboxes.filter(
+    ({ id, signInProtected }) =>
+      !signInProtected && !grants.some(({ mailboxId }) => mailboxId === id),
+  );
+  if (available.length === 0) return undefined;
+  return h.form
+    .class("settings-mailbox-grant-form")
+    .on("submit", interact(Interaction.AddedMailbox()), {
+      preventDefault: "always",
+    })
+    .children(
+      nativeSelect(h, {
+        id: assignMailboxId,
+        label: "Mailbox to assign",
+        options: [
+          { value: "", label: "Choose a mailbox" },
+          ...available.map(({ id, address }) => ({
+            value: id,
+            label: address,
+          })),
+        ],
+        value: selected,
+        disabled: pending,
+        onChange: (id) => interact(Interaction.ChoseMailbox({ id })),
+      }),
+      button(h, {
+        props: {
+          type: "submit",
+          disabled: pending || !selected,
+          focusableWhenDisabled: true,
+        },
+      }).children("Assign mailbox"),
+    );
+};
+
+const assignmentsView = (
+  h: Html.H<DetailMessage>,
+  {
+    assignments,
+    assignmentPending,
+    assignmentError,
+    assignmentStatus,
+    mailboxToAdd,
+  }: Detail,
+  owner: boolean,
+) =>
+  h.section
+    .ref(assignmentsSection)
+    .class("settings-section")
+    .attrs({ "aria-labelledby": assignedMailboxesId, tabindex: "-1" })
+    .children(
+      h.h3.id(assignedMailboxesId).children("Assigned mailboxes"),
+      alert(
+        {
+          message: assignmentError,
+          severity: "error",
+          announcement: "alert",
+        },
+        h,
+      ),
+      alert(
+        {
+          message: assignmentStatus,
+          severity: "success",
+          announcement: "status",
+        },
+        h,
+      ),
+      assignments
+        ? [
+            assignmentRows(h, assignments, owner, assignmentPending),
+            assignmentForm(h, assignments, mailboxToAdd, assignmentPending),
+          ]
+        : assignmentError
+          ? button(h, {
+              variant: "outline",
+              onPress: interact(Interaction.RetriedAssignments()),
+            })
+              .id(retryAssignmentsId)
+              .children("Retry loading assignments")
+          : spinner("Loading mailbox assignments…", h),
+      assignments &&
+        assignmentPending &&
+        spinner("Saving mailbox assignment…", h),
+    );
+
+const usersStatusView = (h: Html.H<DetailMessage>, error: string | null) =>
+  error
+    ? h.div.class("settings-section").children(
+        alert(
+          { message: error, severity: "error", announcement: "alert" },
+          h,
+        ),
+        h.div.children(
+          button(h, {
+            variant: "outline",
+            onPress: interact(Interaction.Requested()),
+          }).children("Retry loading users"),
+        ),
+      )
+    : h.div.class("settings-loading").children(spinner("Loading users…", h));
+
+const UserDetail = Html.component({
+  name: "UserDetail",
+  props: Schema.Struct(detailElement.properties),
+  model: Schema.Void,
+  message: DetailMessage,
+  events: Events,
+}).make({
+  init: () => undefined,
+  onPropsChange: ({ detail }, previous) => {
+    if (!detail || !previous.detail || detail.assignmentPending) return;
+    const before = previous.detail.assignments;
+    const after = detail.assignments;
+    if (
+      previous.detail.assignmentPending ||
+      (before && after && before.grants.length !== after.grants.length)
+    )
+      return DetailMessage.RestoreAssignmentsFocus();
+  },
+  update: {
+    Interacted: ($, event) => $.emit(event),
+    RestoreAssignmentsFocus: ($) =>
+      $.run(UI.Command.asNoop(restoreAssignmentsFocus.make({}))),
+  },
+  view: (h) => {
+    const { detail } = h.props;
+    if (!detail) return h.div;
+    const { user } = detail;
+    const owner = user?.id === instanceOwnerId;
+    return h.div.class("settings-content").children(
+      user
+        ? [
+            h.section
+              .class("settings-section")
+              .attr("aria-labelledby", "selected-user")
+              .children(
+                h.h2
+                  .id("selected-user")
+                  .children(user.email ?? "No sign-in email"),
+                h.div
+                  .class("settings-user-detail-header")
+                  .children(
+                    h.p.children(UserDirectory.userStatus(user)),
+                    user.canDisable &&
+                      actionTrigger(h, detail, user, "disable"),
+                    !owner && actionTrigger(h, detail, user, "delete"),
+                  ),
+                alert(
+                  {
+                    message: detail.error,
+                    severity: "error",
+                    announcement: "alert",
+                  },
+                  h,
+                ),
+                alert(
+                  {
+                    message: detail.status,
+                    severity: "success",
+                    announcement: "status",
+                  },
+                  h,
+                ),
+              ),
+            !user.deleting && assignmentsView(h, detail, owner),
+          ]
+        : detail.usersLoaded
+          ? h.p.children("Account not found.")
+          : !detail.listVisible && usersStatusView(h, detail.loadError),
+      accountDialog(h, detail),
+    );
+  },
+});
+
+export const register = () => {
+  if (customElements.get(detailElement.tag)) return;
+  BrowserHost.defineElement(detailElement.tag, UserDetail, {
+    props: { detail: null },
+  }).pipe(Layer.launch, Effect.runFork);
+};
+
 export const detailView = Submodel.defineView<Model, Message>((model, h) => {
-  const selected = selectedUser(model);
-  const target = model.users?.find(({ id }) => id === model.action?.id);
-  const deleting = model.action?.kind === "delete";
-  const identity =
-    target?.email ?? target?.profile?.name ?? target?.id ?? "This user";
-  const actionLabel = deleting
-    ? target?.deleting
-      ? "Retry deletion"
-      : "Delete account"
-    : "Disable account";
-  const busy = model.request !== null;
+  const host = detailElement.withMessage(h);
   return h.article(
     [
       h.Key(model.selectedId ?? ""),
@@ -914,131 +1090,25 @@ export const detailView = Submodel.defineView<Model, Message>((model, h) => {
       h.OnMount(FocusOpenedDetail()),
     ],
     [
-      h.div(
-        [h.Class("settings-content")],
-        selected
-          ? [
-              h.section(
-                [
-                  h.Class("settings-section"),
-                  h.AriaLabelledBy("selected-user"),
-                ],
-                [
-                  h.h2(
-                    [h.Id("selected-user")],
-                    [selected.email ?? "No sign-in email"],
-                  ),
-                  h.div(
-                    [h.Class("settings-user-detail-header")],
-                    [
-                      h.p([], [UserDirectory.userStatus(selected)]),
-                      ...(selected.canDisable
-                        ? [
-                            button(
-                              {
-                                size: "sm",
-                                variant: "outline",
-                                disabled: busy,
-                                ariaLabel: `Disable account for ${selected.email ?? "this user"}`,
-                                dialogId: actionDialogId,
-                                attributes: [
-                                  h.Id(actionTriggerId("disable")),
-                                  h.AriaExpanded(
-                                    model.actionDialogOpen &&
-                                      model.action?.kind === "disable",
-                                  ),
-                                ],
-                                onClick: Message.RequestedAction({
-                                  id: selected.id,
-                                  kind: "disable",
-                                }),
-                                children: ["Disable account"],
-                              },
-                              h,
-                            ),
-                          ]
-                        : []),
-                      ...(selected.id !== instanceOwnerId
-                        ? [
-                            button(
-                              {
-                                size: "sm",
-                                variant: "destructive",
-                                disabled: busy,
-                                dialogId: actionDialogId,
-                                attributes: [
-                                  h.Id(actionTriggerId("delete")),
-                                  h.AriaExpanded(
-                                    model.actionDialogOpen &&
-                                      model.action?.kind === "delete",
-                                  ),
-                                ],
-                                onClick: Message.RequestedAction({
-                                  id: selected.id,
-                                  kind: "delete",
-                                }),
-                                children: [
-                                  selected.deleting
-                                    ? "Retry deletion"
-                                    : "Delete account",
-                                ],
-                              },
-                              h,
-                            ),
-                          ]
-                        : []),
-                    ],
-                  ),
-                  alert(
-                    {
-                      message: model.error,
-                      severity: "error",
-                      announcement: "alert",
-                    },
-                    h,
-                  ),
-                  alert(
-                    {
-                      message: model.status,
-                      severity: "success",
-                      announcement: "status",
-                    },
-                    h,
-                  ),
-                ],
-              ),
-              ...(selected.deleting
-                ? []
-                : [assignmentsView(model, selected.id, h)]),
-            ]
-          : model.users
-            ? [h.p([], ["Account not found."])]
-            : isListVisible(model)
-              ? []
-              : [usersStatusView(model, h)],
-      ),
-      alertDialog(
-        {
-          id: actionDialogId,
-          ...(model.action
-            ? { triggerId: actionTriggerId(model.action.kind) }
-            : {}),
-          open: model.actionDialogOpen,
-          title: deleting ? "Permanently delete account?" : "Disable account?",
-          description: deleting
-            ? `Permanently delete ${identity} and their data? Their direct conversations will be deleted for both participants, and their messages will be removed from shared channels.`
-            : `${identity} will lose access. Their sessions and connected credentials will be revoked.`,
-          confirmLabel: actionLabel,
-          pendingLabel: deleting ? "Deleting…" : "Disabling…",
-          pending: busy,
-          disabled: false,
-          error: null,
-          onConfirm: Message.ConfirmedAction,
-          onDismiss: Message.DismissedAction,
-          onClosed: Message.ClosedAction,
-        },
-        h,
-      ),
+      host([
+        host.Detail({
+          user: selectedUser(model) ?? null,
+          usersLoaded: model.users !== null,
+          listVisible: isListVisible(model),
+          loadError: model.loadError,
+          action: model.action,
+          actionDialogOpen: model.actionDialogOpen,
+          busy: model.request !== null,
+          error: model.error,
+          status: model.status,
+          assignments: model.assignments,
+          assignmentPending: model.assignmentRequest !== null,
+          assignmentError: model.assignmentError,
+          assignmentStatus: model.assignmentStatus,
+          mailboxToAdd: model.mailboxToAdd,
+        }),
+        host.OnInteracted(({ interaction }) => interaction),
+      ]),
     ],
   );
 });

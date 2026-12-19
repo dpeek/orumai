@@ -6979,6 +6979,7 @@ if (PasswordRecovery.isRecoveryPage(initialUrl.pathname)) {
   registerVaultSetup();
   TagSettingsHost.register();
   UserDirectory.register();
+  UserSettings.register();
   WorkspaceOverviewHost.register();
   registerInvitationSettings();
   DropdownMenu.register();

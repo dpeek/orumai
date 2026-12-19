@@ -86,7 +86,10 @@ const styles = stylex.create({
   trailingLabel: {
     paddingInlineStart: 0,
     fontWeight: 400,
-    minBlockSize: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
+    minBlockSize: {
+      default: "1.75rem",
+      "@media (pointer: coarse)": "2.75rem",
+    },
     boxSizing: "border-box",
     lineHeight: { default: "1.75rem", "@media (pointer: coarse)": "2.75rem" },
     paddingBlock: 0,
@@ -101,6 +104,7 @@ export const CheckboxComponent = EffectHtml.component({
   props: Schema.Struct({
     ...checkboxElement.properties,
     hideLabel: Schema.optionalKey(Schema.Boolean),
+    readOnly: Schema.optionalKey(Schema.Boolean),
   }),
   model: Schema.Void,
   message: CheckboxEvents,
@@ -109,10 +113,18 @@ export const CheckboxComponent = EffectHtml.component({
   init: () => undefined,
   update: { Toggled: ($, event) => $.emit(event) },
   view: (h) => {
-    const { controlId, label, checked, disabled, accent, hideLabel, trailing } =
-      h.props;
+    const {
+      controlId,
+      label,
+      checked,
+      disabled,
+      accent,
+      hideLabel,
+      readOnly,
+      trailing,
+    } = h.props;
     return Checkbox(h, {
-      props: { checked, disabled },
+      props: { checked, disabled, readOnly },
       onEmit: { Toggled: (event) => event },
       view: (parts) =>
         h.div
@@ -144,7 +156,7 @@ export const CheckboxComponent = EffectHtml.component({
                       styles.control,
                       focusRingStyles.control,
                       accent && styles.accent,
-                      disabled && styles.disabled,
+                      (disabled || readOnly) && styles.disabled,
                     ).className ?? "",
                   ),
               )
@@ -154,7 +166,9 @@ export const CheckboxComponent = EffectHtml.component({
                     .indicator(
                       h.span
                         .attr("data-slot", "checkbox-indicator")
-                        .class(stylex.props(styles.indicator).className ?? ""),
+                        .class(
+                          stylex.props(styles.indicator).className ?? "",
+                        ),
                     )
                     .children(
                       h.svg
@@ -182,7 +196,7 @@ export const CheckboxComponent = EffectHtml.component({
                     styles.label,
                     (accent || trailing) && styles.accentLabel,
                     trailing && styles.trailingLabel,
-                    disabled && styles.disabled,
+                    (disabled || readOnly) && styles.disabled,
                   ).className ?? "",
                 )
                 .children(label),
