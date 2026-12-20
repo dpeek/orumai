@@ -1,13 +1,13 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import {
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   field,
   inputClassName,
   ModalDialog,
   outlineIcon,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema, Struct } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html as EffectHtml, HtmlCommand } from "effect/ui/html";
@@ -112,7 +112,7 @@ const Security = EffectHtml.component({
         ...attributes,
         name: attributes.name ?? id,
       });
-      return field(h, label, ref ? input.ref(ref) : input);
+      return field(label, ref ? input.ref(ref) : input, h);
     };
     const passwordField = (
       name: string,

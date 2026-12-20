@@ -1,7 +1,12 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
-import { trashIconPaths, uploadIconPaths } from "@orumai/ui";
-import { avatar, button, DropdownMenu } from "@orumai/ui/effect";
+import {
+  trashIconPaths,
+  uploadIconPaths,
+  avatar,
+  buttonElement as button,
+  ActionMenu as DropdownMenu,
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, Renderer, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";

@@ -5,13 +5,12 @@ import {
   attribute,
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import { Schema } from "effect";
 import type { View } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
 import { Collapsible, CollapsibleEvents } from "effect/ui/kit";
 import { buttonClassName } from "./button.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { effectOutlineIcon } from "./icons.ts";
+import { outlineIcon } from "./icons.ts";
 import { sidebarRowMarker } from "./navigation.stylex.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 import { viewSwitchButton, viewSwitchGroupClassName } from "./view-switch.ts";
@@ -188,10 +187,10 @@ const styles = stylex.create({
   },
 });
 
-type Destination = Readonly<{
+type Destination<Message> = Readonly<{
   href: string;
   label: string;
-  icon?: Html;
+  icon?: View.Input<NoInfer<Message>>;
   current?: boolean;
   unread?: number;
 }>;
@@ -205,56 +204,8 @@ export const sidebarClassNames = {
   groupLabel: stylex.props(styles.groupLabel).className ?? "",
 };
 
-export const effectSidebarLinks = <Message>(
-  label: string,
-  destinations: readonly {
-    href: string;
-    label: string;
-    icon: View.Input<NoInfer<Message>>;
-    current: boolean;
-    unread?: number;
-  }[],
-  h: EffectHtml.H<Message>,
-  additionalContent?: View.Input<NoInfer<Message>>,
-) =>
-  h.nav.attr("aria-label", label).children(
-    h.ul
-      .class(sidebarClassNames.list)
-      .attr("role", "list")
-      .children(
-        ...destinations.map(({ href, label, icon, current, unread }) =>
-          h.li.key(href).children(
-            h.a
-              .attrs({
-                href,
-                "data-slot": "navigation-link",
-                "aria-current": current ? "true" : undefined,
-                "aria-label": unread ? `${label}, ${unread} unread` : undefined,
-              })
-              .class(sidebarItemClassName(current))
-              .children(
-                h.span
-                  .class(sidebarClassNames.label)
-                  .children(
-                    h.span
-                      .class(sidebarClassNames.icon)
-                      .attr("aria-hidden", "true")
-                      .children(icon),
-                    h.span
-                      .class(sidebarClassNames.text)
-                      .attr("title", label)
-                      .children(label),
-                  ),
-                effectUnreadBadge(h, unread),
-              ),
-          ),
-        ),
-      ),
-    additionalContent,
-  );
-
 export const sidebarLabel = <Message>(
-  props: { label: string; icon?: Html; subtitle?: string },
+  props: { label: string; icon?: View.Input<NoInfer<Message>>; subtitle?: string },
   h: HtmlBuilder<Message>,
 ) => {
   const label = h.span
@@ -263,12 +214,7 @@ export const sidebarLabel = <Message>(
     .children([props.label]);
   return h.span.class(sidebarClassNames.label).children([
     ...(props.icon
-      ? [
-          h.span
-            .class(sidebarClassNames.icon)
-            .attr("aria-hidden", `${true}`)
-            .children([props.icon]),
-        ]
+      ? [h.span.class(sidebarClassNames.icon).attr("aria-hidden", `${true}`).children(props.icon)]
       : []),
     props.subtitle
       ? h.span
@@ -288,25 +234,27 @@ export const sidebarLabel = <Message>(
 };
 
 export const sidebarGroup = <Message>(
-  props: { label: string; content: Html; action?: Html; className?: string },
+  props: {
+    label: string;
+    content: View.Input<NoInfer<Message>>;
+    action?: View.Input<NoInfer<Message>>;
+    className?: string;
+  },
   h: HtmlBuilder<Message>,
 ) =>
   applyAttributes(h.section, [
     attribute("aria-label", props.label),
     attribute("data-slot", "sidebar-group"),
     ...(props.className ? [attribute("class", props.className)] : []),
-  ]).children([
+  ]).children(
     h.div
       .class(sidebarClassNames.groupHeader)
       .attr("data-slot", "sidebar-group-header")
-      .children([
-        h.h2.class(sidebarClassNames.groupLabel).children([props.label]),
-        props.action ?? null,
-      ]),
+      .children(h.h2.class(sidebarClassNames.groupLabel).children([props.label]), props.action),
     props.content,
-  ]);
+  );
 
-export const effectSidebarDisclosure = <Message>(
+export const sidebarDisclosure = <Message>(
   {
     id,
     label,
@@ -353,14 +301,7 @@ export const effectSidebarDisclosure = <Message>(
                   ).className ?? "",
                 ),
             )
-            .children(
-              label,
-              effectOutlineIcon(
-                h,
-                [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"],
-                12,
-              ),
-            ),
+            .children(label, outlineIcon(h, [open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6"], 12)),
         );
       return parts
         .root(
@@ -378,8 +319,6 @@ export const effectSidebarDisclosure = <Message>(
     },
   });
 
-export const sidebarDisclosure = effectSidebarDisclosure;
-
 export const sidebarItemClassName = (current: boolean, asButton = false) =>
   stylex.props(
     styles.link,
@@ -395,16 +334,19 @@ export const sidebarRow = <Message>(
     href: string;
     label: string;
     subtitle?: string;
-    icon?: Html;
-    current?: "true" | "page";
+    icon?: View.Input<NoInfer<Message>>;
+    iconPaths?: readonly string[];
+    id?: string;
+    current?: boolean | "true" | "page";
     linkAttributes?: ReadonlyArray<Attribute<Message>>;
-    action?: Html;
+    action?: View.Input<NoInfer<Message>>;
     keepActionVisible?: boolean;
   },
   h: HtmlBuilder<Message>,
-): Html => {
+) => {
   const link = applyAttributes(h.a, [
     ...(props.linkAttributes ?? []),
+    ...(props.id ? [attribute("id", props.id)] : []),
     attribute("href", props.href),
     attribute("data-slot", "navigation-link"),
     ...(props.current ? [attribute("aria-current", props.current)] : []),
@@ -417,9 +359,17 @@ export const sidebarRow = <Message>(
             styles.sidebarLink,
             styles.rowActionLink,
           ).className ?? "")
-        : sidebarItemClassName(props.current !== undefined),
+        : sidebarItemClassName(Boolean(props.current)),
     ),
-  ]).children([sidebarLabel(props, h)]);
+  ]).children([
+    sidebarLabel(
+      {
+        ...props,
+        icon: props.iconPaths ? outlineIcon(h, props.iconPaths) : props.icon,
+      },
+      h,
+    ),
+  ]);
 
   return props.action
     ? h.div
@@ -429,7 +379,7 @@ export const sidebarRow = <Message>(
             sidebarRowMarker,
             styles.rowWithAction,
             styles.rowHover,
-            props.current !== undefined && styles.sidebarSelected,
+            Boolean(props.current) && styles.sidebarSelected,
           ).className ?? "",
         )
         .children([
@@ -441,7 +391,7 @@ export const sidebarRow = <Message>(
                 !props.keepActionVisible && styles.revealRowAction,
               ).className ?? "",
             )
-            .children([props.action]),
+            .children(props.action),
         ])
     : link;
 };
@@ -471,13 +421,13 @@ export const unreadBadge = <Message>(
 export const navigationLinks = <Message>(
   props: {
     label: string;
-    destinations: ReadonlyArray<Destination>;
+    destinations: readonly Destination<Message>[];
     variant: "sidebar" | "tabs" | "pills";
     truncateLabels?: boolean;
-    additionalContent?: Html;
+    additionalContent?: View.Input<NoInfer<Message>>;
   },
   h: HtmlBuilder<Message>,
-): Html => {
+) => {
   const sidebar = props.variant === "sidebar";
   const pills = props.variant === "pills";
   const labelClassName = stylex.props(
@@ -490,7 +440,7 @@ export const navigationLinks = <Message>(
           .class(stylex.props(styles.truncatedLabel).className ?? "")
           .children([label])
       : label;
-  return h.nav.attr("aria-label", props.label).children([
+  return h.nav.attr("aria-label", props.label).children(
     h.ul
       .attr("role", "list")
       .class(
@@ -532,158 +482,26 @@ export const navigationLinks = <Message>(
                 sidebar
                   ? sidebarLabel({ label, icon }, h)
                   : icon
-                    ? h.span
-                        .class(labelClassName ?? "")
-                        .children([icon, renderLabel(label)])
+                    ? h.span.class(labelClassName ?? "").children(icon, renderLabel(label))
                     : renderLabel(label),
                 ...(unread ? [unreadBadge(h, unread)] : []),
               ]),
             ]),
         ),
       ),
-    ...(props.additionalContent ? [props.additionalContent] : []),
-  ]);
-};
-
-const effectUnreadBadge = <Message>(
-  h: EffectHtml.H<Message>,
-  unread?: number,
-) =>
-  unread
-    ? h.span
-        .class(unreadBadgeClassName)
-        .attrs({ "aria-hidden": "true", "data-slot": "navigation-badge" })
-        .children(unreadBadgeText(unread))
-    : undefined;
-
-export const effectPillLinks = <Message>(
-  label: string,
-  destinations: readonly Omit<Destination, "icon">[],
-  h: EffectHtml.H<Message>,
-) =>
-  h.nav.attr("aria-label", label).children(
-    h.ul
-      .attr("role", "list")
-      .class(
-        `${stylex.props(styles.menuReset).className ?? ""} ${viewSwitchGroupClassName}`,
-      )
-      .children(
-        destinations.map(({ href, label, current, unread }) =>
-          h.li.key(href).children(
-            h.a
-              .attrs({
-                href,
-                "data-slot": "navigation-link",
-                "aria-current": current ? "page" : undefined,
-                "aria-label": unread ? `${label}, ${unread} unread` : undefined,
-              })
-              .class(
-                `${buttonClassName(viewSwitchButton)} ${stylex.props(Boolean(unread) && styles.pillBadgeGap).className ?? ""}`,
-              )
-              .children(label, effectUnreadBadge(h, unread)),
-          ),
-        ),
-      ),
+    props.additionalContent,
   );
-
-export const effectSidebarRow = <Message>(
-  props: {
-    href: string;
-    label: string;
-    iconPaths: readonly string[];
-    current: boolean;
-    id?: string;
-    subtitle?: string;
-    action?: View.Input<NoInfer<Message>>;
-    keepActionVisible?: boolean;
-  },
-  h: EffectHtml.H<Message>,
-) => {
-  const label = h.span
-    .class(sidebarClassNames.text)
-    .attr("title", props.label)
-    .children(props.label);
-  const link = h.a
-    .attrs({
-      id: props.id,
-      href: props.href,
-      "aria-current": props.current ? "true" : undefined,
-      "data-slot": "navigation-link",
-    })
-    .class(
-      props.action
-        ? (stylex.props(
-            styles.link,
-            focusRingStyles.inset,
-            styles.sidebarLink,
-            styles.rowActionLink,
-          ).className ?? "")
-        : sidebarItemClassName(props.current),
-    )
-    .children(
-      h.span.class(sidebarClassNames.label).children(
-        h.span
-          .class(sidebarClassNames.icon)
-          .attr("aria-hidden", "true")
-          .children(effectOutlineIcon(h, props.iconPaths)),
-        props.subtitle
-          ? h.span
-              .class(stylex.props(styles.sidebarLabelText).className ?? "")
-              .children(
-                label,
-                h.span
-                  .class(
-                    stylex.props(styles.truncatedLabel, styles.sidebarSubtitle)
-                      .className ?? "",
-                  )
-                  .attr("title", props.subtitle)
-                  .children(props.subtitle),
-              )
-          : label,
-      ),
-    );
-  return props.action
-    ? h.div
-        .class(
-          stylex.props(
-            sidebarRowMarker,
-            styles.rowWithAction,
-            styles.rowHover,
-            props.current && styles.sidebarSelected,
-          ).className ?? "",
-        )
-        .attr("data-slot", "sidebar-row")
-        .children(
-          link,
-          h.div
-            .class(
-              stylex.props(
-                styles.rowAction,
-                !props.keepActionVisible && styles.revealRowAction,
-              ).className ?? "",
-            )
-            .children(props.action),
-        )
-    : link;
 };
 
-export const effectSidebarGroup = <Message>(
-  props: {
-    label: string;
-    content: View.Input<NoInfer<Message>> | undefined;
-    action: View.Input<NoInfer<Message>>;
-  },
-  h: EffectHtml.H<Message>,
-) =>
-  h.section
-    .attrs({ "aria-label": props.label, "data-slot": "sidebar-group" })
-    .children(
-      h.div
-        .class(sidebarClassNames.groupHeader)
-        .attr("data-slot", "sidebar-group-header")
-        .children(
-          h.h2.class(sidebarClassNames.groupLabel).children(props.label),
-          props.action,
-        ),
-      props.content,
-    );
+export const sidebarLinks = <Message>(
+  label: string,
+  destinations: readonly Destination<Message>[],
+  h: HtmlBuilder<Message>,
+  additionalContent?: View.Input<NoInfer<Message>>,
+) => navigationLinks({ label, destinations, variant: "sidebar", additionalContent }, h);
+
+export const pillLinks = <Message>(
+  label: string,
+  destinations: readonly Destination<Message>[],
+  h: HtmlBuilder<Message>,
+) => navigationLinks({ label, destinations, variant: "pills" }, h);

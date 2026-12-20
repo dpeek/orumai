@@ -8,7 +8,7 @@ import {
   WorkspaceOverview,
 } from "./workspace-overview.ts";
 
-vi.mock("@orumai/ui/effect", () => ({}));
+vi.mock("@orumai/ui", () => ({}));
 
 const props = { accountId: "owner", visible: false, revision: 0 };
 const empty = { initialWorkspace: null, workspaces: [], invitations: [] };

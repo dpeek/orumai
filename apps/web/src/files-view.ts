@@ -1,11 +1,12 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import type { View } from "effect/ui";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
-import { filesIconPaths, trashIconPaths } from "@orumai/ui";
 import {
+  filesIconPaths,
+  trashIconPaths,
   alert,
   AlertDialog,
-  button,
+  buttonElement as button,
   buttonClassName,
   Combobox,
   detailHeader,
@@ -15,7 +16,7 @@ import {
   inputClassName,
   outlineIcon,
   textareaClassName,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
@@ -579,8 +580,10 @@ const detail = (screen: Detail, h: H) => {
   const { file, available, previewFailed } = screen;
   return h.div.class("file-view-content").children(
     detailHeader(
-      file.authored ? documentTitle(screen, h) : uploadedFileTitle(screen, h),
-      [],
+      {
+        title: file.authored ? documentTitle(screen, h) : uploadedFileTitle(screen, h),
+        actions: [],
+      },
       h,
     ),
     !file.authored &&
@@ -858,24 +861,40 @@ const upload = (
   }: typeof Screen.cases.Upload.Type,
   h: H,
 ) =>
-  h.form
-    .on("submit", Event.SubmittedUpload(), { preventDefault: "always" })
-    .children(
-      field(
-        h,
-        "File",
-        h.input
-          .class(inputClassName)
-          .attrs({
-            id: createUploadInputId,
-            type: "file",
-            "data-slot": "input",
-            autofocus: "",
-          })
-          .disabled(blocked || busy)
-          .on("change", ({ files }) =>
-            Event.SelectedUpload({ selected: files.length > 0 }),
-          ),
+  h.form.on("submit", Event.SubmittedUpload(), { preventDefault: "always" }).children(
+    field(
+      "File",
+      h.input
+        .class(inputClassName)
+        .attrs({
+          id: createUploadInputId,
+          type: "file",
+          "data-slot": "input",
+          autofocus: "",
+        })
+        .disabled(blocked || busy)
+        .on("change", ({ files }) => Event.SelectedUpload({ selected: files.length > 0 })),
+      h,
+    ),
+    alert({ message: error, severity: "error", announcement: "alert" }, h),
+    h.div
+      .class(dialogFooterClassName)
+      .attr("data-slot", "dialog-footer")
+      .children(
+        button(h, {
+          variant: "outline",
+          props: { disabled: busy },
+          onPress: Event.CanceledUpload(),
+        }).children("Cancel"),
+        button(h, {
+          props: {
+            type: "submit",
+            disabled: blocked || busy || !selected,
+            focusableWhenDisabled: uploading,
+          },
+        })
+          .attr("aria-busy", uploading ? "true" : "false")
+          .children(uploading ? "Uploading…" : "Upload file"),
       ),
       alert({ message: error, severity: "error", announcement: "alert" }, h),
       h.div

@@ -1,6 +1,5 @@
 import { appName, workspacePath } from "@orumai/core";
-import { buttonClassName, fieldClassNames, inputClassName } from "@orumai/ui";
-import { alert } from "@orumai/ui/effect";
+import { buttonClassName, fieldClassNames, inputClassName, alert } from "@orumai/ui";
 import { EmailDelivery } from "@yielded/auth";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { Command, Head, UiSchema } from "effect/ui";

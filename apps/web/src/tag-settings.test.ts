@@ -19,7 +19,6 @@ import {
 import { itemTagCatalog } from "./item-tag-catalog.ts";
 
 vi.mock("@orumai/ui", () => ({}));
-vi.mock("@orumai/ui/effect", () => ({}));
 
 const tag = { id: crypto.randomUUID(), name: "Notes" };
 const index = (version: number, ...tags: (typeof tag)[]): ItemIndex => ({

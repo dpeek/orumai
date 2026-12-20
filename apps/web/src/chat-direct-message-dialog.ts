@@ -1,11 +1,11 @@
 import {
   ModalDialog,
   alert,
-  button,
+  buttonElement as button,
   field,
   inputClassName,
   item,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";
@@ -161,7 +161,6 @@ export const view = <Parent>(
           .on("submit", emit(Message.Submitted()), { preventDefault: "always" })
           .children(
             field(
-              h,
               "Account email",
               h.input
                 .class(inputClassName)
@@ -174,9 +173,8 @@ export const view = <Parent>(
                   autofocus: "",
                 })
                 .value(model.email)
-                .on("input", ({ value: email }) =>
-                  emit(Message.Edited({ email })),
-                ),
+                .on("input", ({ value: email }) => emit(Message.Edited({ email }))),
+              h,
             ),
             button(h, {
               size: "sm",

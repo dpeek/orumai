@@ -1,12 +1,7 @@
 import { appName, defaultServerUrl, workspacePath } from "@orumai/core";
 import { currentExtensionPath } from "@orumai/core/extension-auth";
-import {
-  linkDestinationPath,
-  LinkDestination,
-  linksPath,
-  SaveLink,
-} from "@orumai/core/links";
-import { effectAlert as alert } from "@orumai/ui/alert";
+import { linkDestinationPath, LinkDestination, linksPath, SaveLink } from "@orumai/core/links";
+import { alert } from "@orumai/ui/alert";
 import { buttonClassName } from "@orumai/ui/button";
 import { Effect, Layer, Queue, Schema, Stream } from "effect";
 import { Command, Head, Mount, UiSchema } from "effect/ui";

@@ -1,10 +1,9 @@
-import { CommandMenu } from "@orumai/ui/effect";
+import { CommandMenu, Dialog } from "@orumai/ui";
 import { Scene as EffectScene } from "effect/ui/testing";
 import { Locator } from "effect/ui/testing";
 import { HtmlLocator } from "effect/ui/html/testing";
 import { Effect } from "effect";
 import { expect, it } from "@effect/vitest";
-import { Dialog } from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import { routeScene } from "./route-view-test-support.ts";
 import { vi } from "vitest";

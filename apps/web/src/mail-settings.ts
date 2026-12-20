@@ -1,12 +1,12 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import {
   alert,
-  button,
+  buttonElement as button,
   field,
   inputClassName,
   nativeSelect,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -183,7 +183,6 @@ const MailSettingsScreen = Html.component({
             })
             .children(
               field(
-                h,
                 "Mailbox name",
                 h.input
                   .class(inputClassName)
@@ -196,27 +195,27 @@ const MailSettingsScreen = Html.component({
                   })
                   .value(name)
                   .disabled(busy)
-                  .on("input", ({ value }) =>
-                    Message.ChangedName({ name: value }),
-                  ),
+                  .on("input", ({ value }) => Message.ChangedName({ name: value })),
+                h,
               ),
-              nativeSelect(h, {
-                label: "Receiving domain",
-                value: domain,
-                options: [
-                  { value: "", label: "Choose a domain" },
-                  ...data.domains.map((domain) => ({
-                    value: domain,
-                    label: domain,
-                  })),
-                ],
-                required: true,
-                disabled: busy,
-                onChange: (domain) => Message.ChangedDomain({ domain }),
-              }),
-              button(h, { props: { type: "submit", disabled: busy } }).children(
-                "Create mailbox",
+              nativeSelect(
+                {
+                  label: "Receiving domain",
+                  value: domain,
+                  options: [
+                    { value: "", label: "Choose a domain" },
+                    ...data.domains.map((domain) => ({
+                      value: domain,
+                      label: domain,
+                    })),
+                  ],
+                  required: true,
+                  disabled: busy,
+                  onChange: (domain) => Message.ChangedDomain({ domain }),
+                },
+                h,
               ),
+              button(h, { props: { type: "submit", disabled: busy } }).children("Create mailbox"),
             ),
           address && h.p.attr("role", "status").children(address),
           errorAlert,

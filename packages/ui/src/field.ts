@@ -8,7 +8,7 @@ import {
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
-import { effectSpinnerIcon, spinnerIcon } from "./spinner.ts";
+import { spinnerIcon } from "./spinner.ts";
 import { controls } from "./tokens.stylex.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -83,22 +83,6 @@ export const fieldClassNames = {
   label: stylex.props(styles.label).className ?? "",
 };
 
-export const effectField = <Message>(
-  h: EffectHtml.H<Message>,
-  label: string,
-  control: View.Content<Message>,
-) =>
-  h.label
-    .class(fieldClassNames.root)
-    .attr("data-slot", "field")
-    .children(
-      h.span
-        .class(fieldClassNames.label)
-        .attr("data-slot", "field-label")
-        .children(label),
-      control,
-    );
-
 let nextFieldId = 0;
 
 export const createField = ({
@@ -155,30 +139,24 @@ export const inputGroupControlClassName = (multiline: boolean) =>
 
 export const field = <Message>(
   label: string,
-  control: Html,
+  control: View.Input<NoInfer<Message>>,
   h: HtmlBuilder<Message>,
   controlId?: string,
-): Html => {
-  const root = [
-    attribute("data-slot", "field"),
-    attribute("class", fieldClassNames.root),
-  ];
+) => {
+  const root = [attribute("data-slot", "field"), attribute("class", fieldClassNames.root)];
   const caption = [
     attribute("data-slot", "field-label"),
     attribute("class", fieldClassNames.label),
   ];
   return controlId
-    ? applyAttributes(h.div, root).children([
-        applyAttributes(h.label, [
-          ...caption,
-          attribute("for", controlId),
-        ]).children([label]),
+    ? applyAttributes(h.div, root).children(
+        applyAttributes(h.label, [...caption, attribute("for", controlId)]).children([label]),
         control,
-      ])
-    : applyAttributes(h.label, root).children([
+      )
+    : applyAttributes(h.label, root).children(
         applyAttributes(h.span, caption).children([label]),
         control,
-      ]);
+      );
 };
 
 export const inputClassName = stylex.props(styles.control).className ?? "";
@@ -194,35 +172,6 @@ export const input = <Message>(
   ]);
 
 export const asyncSaveInput = <Message>(
-  options: {
-    attributes: ReadonlyArray<Attribute<Message> | ChildAttribute>;
-    saving: boolean;
-  },
-  h: HtmlBuilder<Message>,
-): Html =>
-  h.span
-    .attr("data-slot", "async-save-input")
-    .class(stylex.props(styles.asyncSave).className ?? "")
-    .children([
-      applyAttributes(h.input, [
-        ...options.attributes,
-        attribute("data-slot", "input"),
-        attribute(
-          "class",
-          stylex.props(styles.control, styles.asyncSaveControl).className ?? "",
-        ),
-      ]),
-      h.span
-        .attr("data-slot", "async-save-indicator")
-        .class(stylex.props(styles.asyncSaveIndicator).className ?? "")
-        .children(options.saving ? [spinnerIcon(h, 16)] : []),
-      h.span
-        .attr("role", "status")
-        .class(stylex.props(styles.asyncSaveStatus).className ?? "")
-        .children(options.saving ? ["Saving…"] : []),
-    ]);
-
-export const effectAsyncSaveInput = <Message>(
   h: EffectHtml.H<Message>,
   control: EffectHtml.H<Message>["input"],
   saving: boolean,
@@ -239,7 +188,7 @@ export const effectAsyncSaveInput = <Message>(
       h.span
         .class(stylex.props(styles.asyncSaveIndicator).className ?? "")
         .attr("data-slot", "async-save-indicator")
-        .children(saving ? effectSpinnerIcon(h, 16) : undefined),
+        .children(saving ? spinnerIcon(h, 16) : undefined),
       h.span
         .class(stylex.props(styles.asyncSaveStatus).className ?? "")
         .attr("role", "status")

@@ -13,12 +13,10 @@ import {
   plusIconPaths,
   Popover,
   taskIconPaths,
-} from "@orumai/ui";
-import {
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   TooltipGroup,
   type TooltipGroupItem,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema, Stream } from "effect";
 import type { Html } from "effect/ui/html";
 import type * as Update from "./route-update.ts";

@@ -8,16 +8,16 @@ import {
   listen,
   applyAttributes,
 } from "@orumai/ui/view-attributes";
-import { sidebarClassNames } from "@orumai/ui";
 import {
+  sidebarClassNames,
   alert,
   backIconPaths,
-  button,
+  buttonElement as button,
   buttonClassName,
   Checkbox,
   Combobox,
   ComboboxConfig,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   inputClassName,
   linkedCollection,
   outlineIcon,
@@ -25,7 +25,7 @@ import {
   spinnerIcon,
   timestamp,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -664,26 +664,30 @@ const resultCollection = (
                 label: kind === "mail" ? "Mail" : itemCatalog[kind].plural,
               })
             : undefined,
-      description: (row) =>
-        aggregate && !view.groupByWorkspace && row.kind !== "mail"
-          ? h.span.children(labelFor(row))
-          : view.grouped && !aggregate
-            ? date(row)
-            : undefined,
-      label: `${title} results`,
-      primary: { key: "title", label: "Title" },
-      columns: optionalColumns(view.grouped, aggregate)
-        .filter(({ key }) => !view.hiddenColumns.includes(key))
-        .map(({ key, label }) => ({
-          key,
-          label,
-          cell: (row: SearchResult) =>
-            key === "kind"
-              ? itemLabel(row.kind)
-              : key === "workspace"
-                ? labelFor(row)
-                : date(row),
-        })),
+      list: {
+        description: (row) =>
+          aggregate && !view.groupByWorkspace && row.kind !== "mail"
+            ? h.span.children(labelFor(row))
+            : view.grouped && !aggregate
+              ? date(row)
+              : undefined,
+      },
+      table: {
+        label: `${title} results`,
+        primary: { key: "title", label: "Title" },
+        columns: optionalColumns(view.grouped, aggregate)
+          .filter(({ key }) => !view.hiddenColumns.includes(key))
+          .map(({ key, label }) => ({
+            key,
+            label,
+            cell: (row: SearchResult) =>
+              key === "kind"
+                ? itemLabel(row.kind)
+                : key === "workspace"
+                  ? labelFor(row)
+                  : date(row),
+          })),
+      },
     },
     h,
   );

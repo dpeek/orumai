@@ -6,9 +6,8 @@ import {
   listen,
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import type { Html } from "effect/ui/html";
-import { createField, effectField, field } from "./field.ts";
-import { effectOutlineIcon, outlineIcon } from "./icons.ts";
+import { createField, field } from "./field.ts";
+import { outlineIcon } from "./icons.ts";
 import { alertColors, controls } from "./tokens.stylex.ts";
 
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
@@ -137,55 +136,6 @@ export const fileInput = <Message>(
         .class(stylex.props(styles.feedback).className ?? "")
         .children(props.pending ? ["Reading files…"] : []),
     ]);
-};
-
-export const effectFileInput = <Message>(
-  h: Html.H<Message>,
-  props: FileInputProps<Message>,
-) => {
-  const disabled = props.disabled === true || props.pending === true;
-  const errorId = `${props.id}-error`;
-  return h.div
-    .class(stylex.props(styles.root).className ?? "")
-    .attr("data-slot", "file-input")
-    .children(
-      effectField(
-        h,
-        props.label,
-        h.span
-          .class(triggerClassName(!!props.error))
-          .attrs({
-            "data-slot": "file-input-trigger",
-            "data-disabled": disabled ? "" : undefined,
-          })
-          .children(
-            h.input
-              .class(controlClassName)
-              .attrs({
-                id: props.id,
-                type: "file",
-                multiple: props.multiple ? "" : undefined,
-                "data-slot": "file-input-control",
-                "aria-invalid": props.error ? "true" : undefined,
-                "aria-describedby": props.error ? errorId : undefined,
-              })
-              .disabled(disabled)
-              .on("change", props.onChange),
-            effectOutlineIcon(h, [uploadIconPath]),
-            h.span
-              .attr("aria-hidden", "true")
-              .children(props.multiple ? "Choose files" : "Choose file"),
-          ),
-      ),
-      h.p
-        .attrs({ id: errorId, role: "alert" })
-        .class(stylex.props(styles.feedback, styles.error).className ?? "")
-        .children(props.error),
-      h.p
-        .attr("role", "status")
-        .class(stylex.props(styles.feedback).className ?? "")
-        .children(props.pending ? "Reading files…" : undefined),
-    );
 };
 
 export const createFileInput = ({

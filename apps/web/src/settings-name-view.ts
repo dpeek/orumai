@@ -1,4 +1,4 @@
-import * as Ui from "@orumai/ui/effect";
+import * as Ui from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import {
   type Draft,
@@ -68,7 +68,7 @@ export const effectView = <Parent>(
     conflict,
   } = editorState(target, options);
   const action = (label: string, message: Message, disabled = false) =>
-    Ui.button(h, {
+    Ui.buttonElement(h, {
       variant: "outline",
       size: "sm",
       props: { disabled: saving || disabled },

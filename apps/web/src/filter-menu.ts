@@ -1,6 +1,5 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import { DropdownMenu } from "@orumai/ui";
-import { DropdownMenu as EffectDropdown } from "@orumai/ui/effect";
+import { DropdownMenu, ActionMenu as EffectDropdown } from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 

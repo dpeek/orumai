@@ -1,6 +1,7 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import {
-  type Attribute,
+  type Attributes,
+  attributeList,
   applyAttributes,
   attribute,
   key,
@@ -8,7 +9,6 @@ import {
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
-import type { Html as EffectHtml } from "effect/ui/html";
 import { controls, listRows } from "./tokens.stylex.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -147,158 +147,8 @@ export const itemClassNames = {
   actions: stylex.props(styles.actions).className ?? "",
 };
 
-export const effectItemGroup = <Message>(
-  children: View.Children<NoInfer<Message>, never>,
-  h: EffectHtml.H<Message>,
-) =>
-  h.ul
-    .attrs({ role: "list", "data-slot": "item-group" })
-    .class(itemClassNames.group)
-    .children(...children);
-
-export const effectItem = <Message>(
-  {
-    key,
-    title,
-    description,
-    media,
-    action,
-    href,
-    attributes,
-    linkAttributes,
-    variant = "default",
-    linkTitleOnly = false,
-  }: {
-    key: string;
-    title: string;
-    description?: View.Input<NoInfer<Message>>;
-    media?: View.Input<NoInfer<Message>>;
-    action?: View.Input<NoInfer<Message>>;
-    href?: string;
-    attributes?: Readonly<Record<string, string | undefined>>;
-    linkAttributes?: Readonly<Record<string, string | undefined>>;
-    variant?: ItemVariant;
-    linkTitleOnly?: boolean;
-  },
-  h: EffectHtml.H<Message>,
-) => {
-  const descriptionId = `item-description-${key}`;
-  const link = h.a
-    .attrs({
-      href,
-      "data-slot": "item-link",
-      "aria-label": title,
-      "aria-describedby": description ? descriptionId : undefined,
-    })
-    .attrs(linkAttributes ?? {})
-    .class(stylex.props(styles.link).className ?? "");
-  const heading = h.div
-    .attr("data-slot", "item-title")
-    .class(itemClassNames.title)
-    .children(title);
-  const body = [
-    media &&
-      h.div
-        .attr("data-slot", "item-media")
-        .class(itemClassNames.media)
-        .children(media),
-    h.div
-      .attr("data-slot", "item-content")
-      .class(itemClassNames.content)
-      .children(
-        href && linkTitleOnly ? link.children(heading) : heading,
-        description &&
-          h.div
-            .attrs({ id: descriptionId, "data-slot": "item-description" })
-            .class(itemClassNames.description)
-            .children(description),
-      ),
-  ];
-  return h.li
-    .key(key)
-    .attrs({ "data-slot": "item", "data-variant": variant })
-    .attrs(attributes ?? {})
-    .class(itemClassName(variant))
-    .children(
-      href && !linkTitleOnly
-        ? link.children(...body)
-        : h.div
-            .attr("data-slot", "item-body")
-            .class(itemClassNames.body)
-            .children(...body),
-      action &&
-        h.div
-          .attr("data-slot", "item-actions")
-          .class(itemClassNames.actions)
-          .children(action),
-    );
-};
-
-export const effectItemDisclosure = <Message>(
-  props: {
-    key: string;
-    media: View.Input<NoInfer<Message>>;
-    summary: View.Input<NoInfer<Message>>;
-    trailing: View.Input<NoInfer<Message>>;
-    toggle?: {
-      label: string;
-      onPress: NoInfer<Message>;
-      attributes?: Readonly<Record<string, string | undefined>>;
-    };
-    panel?: View.Input<NoInfer<Message>>;
-  },
-  h: EffectHtml.H<Message>,
-) => {
-  const { panel, toggle } = props;
-  const panelId = `item-panel-${props.key}`;
-  return h.li
-    .key(props.key)
-    .attrs({ "data-slot": "item", "data-variant": "outline" })
-    .class(stylex.props(styles.item, styles.outline).className ?? "")
-    .children(
-      h.div
-        .attr("data-slot", "item-header")
-        .class(stylex.props(styles.row).className ?? "")
-        .children(
-          h.div
-            .attr("data-slot", "item-media")
-            .class(itemClassNames.media)
-            .children(props.media),
-          toggle
-            ? h.button
-                .attr("type", "button")
-                .class(
-                  stylex.props(styles.summary, styles.disclosure).className ??
-                    "",
-                )
-                .attrs({
-                  "data-slot": "button",
-                  "data-item-disclosure": "",
-                  "aria-label": toggle.label,
-                  "aria-expanded": panel ? "true" : "false",
-                  "aria-controls": panel ? panelId : undefined,
-                  ...toggle.attributes,
-                })
-                .on("click", () => toggle.onPress)
-                .children(props.summary)
-            : h.div
-                .class(stylex.props(styles.summary).className ?? "")
-                .children(props.summary),
-          h.div
-            .attr("data-slot", "item-actions")
-            .class(stylex.props(styles.trailing).className ?? "")
-            .children(props.trailing),
-        ),
-      panel &&
-        h.section
-          .attrs({ id: panelId, "data-slot": "item-panel" })
-          .class(stylex.props(styles.panel).className ?? "")
-          .children(panel),
-    );
-};
-
 export const itemGroup = <Message>(
-  children: ReadonlyArray<Html>,
+  children: View.Children<NoInfer<Message>, never>,
   h: HtmlBuilder<Message>,
 ): Html =>
   h.ul
@@ -316,12 +166,12 @@ export type ItemProps<Message> = Readonly<{
   linkTitleOnly?: boolean;
   variant?: ItemVariant;
   target?: "_blank";
-  media?: Html;
+  media?: View.Input<NoInfer<Message>>;
   title: string;
-  description?: Html;
-  action?: Html;
-  attributes?: ReadonlyArray<Attribute<Message>>;
-  linkAttributes?: ReadonlyArray<Attribute<Message>>;
+  description?: View.Input<NoInfer<Message>>;
+  action?: View.Input<NoInfer<Message>>;
+  attributes?: Attributes<Message>;
+  linkAttributes?: Attributes<Message>;
 }>;
 
 export const item = <Message>(
@@ -336,10 +186,10 @@ export const item = <Message>(
       attribute("class", stylex.props(styles.link).className ?? ""),
       attribute("href", props.href!),
       attribute("aria-label", props.title),
-      ...(props.description === undefined
-        ? []
-        : [attribute("aria-describedby", descriptionId)]),
-      ...(props.linkAttributes ?? []),
+      ...(props.description
+        ? [attribute("aria-describedby", descriptionId)]
+        : []),
+      ...attributeList(props.linkAttributes),
       ...(props.target
         ? [
             attribute("target", props.target),
@@ -353,27 +203,22 @@ export const item = <Message>(
     .children([props.title]);
   const content = [
     ...(props.media
-      ? [
-          h.div
-            .attr("data-slot", "item-media")
-            .class(itemClassNames.media)
-            .children([props.media]),
-        ]
+      ? [h.div.attr("data-slot", "item-media").class(itemClassNames.media).children(props.media)]
       : []),
     h.div
       .attr("data-slot", "item-content")
       .class(itemClassNames.content)
       .children([
         props.href && props.linkTitleOnly ? link([title]) : title,
-        ...(props.description === undefined
-          ? []
-          : [
+        ...(props.description
+          ? [
               h.div
                 .attr("id", descriptionId)
                 .attr("data-slot", "item-description")
                 .class(itemClassNames.description)
-                .children([props.description]),
-            ]),
+                .children(props.description),
+            ]
+          : []),
       ]),
   ];
   const body =
@@ -388,7 +233,7 @@ export const item = <Message>(
     attribute("data-slot", "item"),
     attribute("data-variant", variant),
     attribute("class", itemClassName(variant)),
-    ...(props.attributes ?? []),
+    ...attributeList(props.attributes),
   ]).children([
     body,
     ...(props.action
@@ -396,7 +241,7 @@ export const item = <Message>(
           h.div
             .attr("data-slot", "item-actions")
             .class(itemClassNames.actions)
-            .children([props.action]),
+            .children(props.action),
         ]
       : []),
   ]);
@@ -407,15 +252,15 @@ export const itemDisclosure = <Message>(
   props: {
     key: string;
     variant?: ItemVariant;
-    media: Html;
-    summary: ReadonlyArray<Html>;
-    trailing?: ReadonlyArray<Html>;
+    media: View.Input<NoInfer<Message>>;
+    summary: View.Input<NoInfer<Message>>;
+    trailing?: View.Input<NoInfer<Message>>;
     toggle?: {
       label: string;
       onClick: Message;
-      attributes?: ReadonlyArray<Attribute<Message>>;
+      attributes?: Attributes<Message>;
     };
-    panel?: Html;
+    panel?: View.Input<NoInfer<Message>>;
   },
   h: HtmlBuilder<Message>,
 ): Html => {
@@ -437,7 +282,7 @@ export const itemDisclosure = <Message>(
           h.div
             .attr("data-slot", "item-media")
             .class(stylex.props(styles.media).className ?? "")
-            .children([props.media]),
+            .children(props.media),
           toggle
             ? applyAttributes(h.button, [
                 attribute("type", "button"),
@@ -452,17 +297,15 @@ export const itemDisclosure = <Message>(
                 attribute("aria-expanded", panel !== undefined),
                 ...(panel ? [attribute("aria-controls", panelId)] : []),
                 listen("click", toggle.onClick),
-                ...(toggle.attributes ?? []),
-              ]).children([...props.summary])
-            : h.div
-                .class(stylex.props(styles.summary).className ?? "")
-                .children([...props.summary]),
-          ...(props.trailing?.length
+                ...attributeList(toggle.attributes),
+              ]).children(props.summary)
+            : h.div.class(stylex.props(styles.summary).className ?? "").children(props.summary),
+          ...(props.trailing
             ? [
                 h.div
                   .attr("data-slot", "item-actions")
                   .class(stylex.props(styles.trailing).className ?? "")
-                  .children([...props.trailing]),
+                  .children(props.trailing),
               ]
             : []),
         ]),
@@ -472,7 +315,7 @@ export const itemDisclosure = <Message>(
               .attr("id", panelId)
               .attr("data-slot", "item-panel")
               .class(stylex.props(styles.panel).className ?? "")
-              .children([panel]),
+              .children(panel),
           ]
         : []),
     ]);

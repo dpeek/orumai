@@ -12,14 +12,12 @@ import {
   taskIconPaths,
   trashIconPaths,
   userCheckIconPaths,
-} from "@orumai/ui";
-import {
   alert,
-  button,
+  buttonElement as button,
   collectionLink,
-  collectionTable,
+  collection as collectionTable,
   Combobox,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   empty,
   IconTooltip,
   outlineIcon,
@@ -29,7 +27,7 @@ import {
   skeleton,
   timestamp,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -623,6 +621,8 @@ const list = (screen: typeof Screen.cases.List.Type, h: H) => {
         rows.length || loading
           ? collectionTable<Row, Event>(
               {
+                layout: "table",
+                loading: true,
                 label,
                 rows,
                 className: "task-table",

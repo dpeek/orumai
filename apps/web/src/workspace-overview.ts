@@ -1,12 +1,12 @@
 import {
   alert,
-  button,
+  buttonElement as button,
   field,
   inputClassName,
   item,
   itemGroup,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, UiSchema, View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -139,7 +139,6 @@ const createForm = (h: Html.H<Message>, { name, busy }: Model) =>
     .on("submit", Message.Submitted(), { preventDefault: "always" })
     .children(
       field(
-        h,
         "Workspace name",
         h.input
           .class(inputClassName)
@@ -154,6 +153,7 @@ const createForm = (h: Html.H<Message>, { name, busy }: Model) =>
           })
           .value(name)
           .on("input", ({ value }) => Message.ChangedName({ name: value })),
+        h,
       ),
       button(h, {
         props: { type: "submit", disabled: busy, focusableWhenDisabled: true },

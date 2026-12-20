@@ -1,14 +1,14 @@
 import {
   alert,
   AlertDialog,
-  button,
+  buttonElement as button,
   Checkbox,
   field,
   inputClassName,
   item,
   itemGroup,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, type Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
@@ -719,11 +719,11 @@ const membershipForm = (
     .on("submit", Message.Submitted(), { preventDefault: "always" })
     .children(
       field(
-        h,
         sharing ? "Shared area name" : "Sign-in email",
         sharing
           ? input.id("workspace-shared-area-name")
           : input.id("workspace-invite-email").ref(inviteEmail),
+        h,
       ),
       Checkbox(h, {
         props: {

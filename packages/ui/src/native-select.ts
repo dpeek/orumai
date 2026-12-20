@@ -1,5 +1,4 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import type { View } from "effect/ui";
 import {
   type Attribute,
   type ChildAttribute,
@@ -10,11 +9,9 @@ import {
   listen,
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
-import type { Html as EffectHtml } from "effect/ui/html";
-import { createField, effectField, field } from "./field.ts";
+import { createField, field } from "./field.ts";
 import { controls } from "./tokens.stylex.ts";
 
-type Html = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
@@ -100,94 +97,35 @@ const iconClassName = stylex.props(styles.icon).className ?? "";
 const optionClassName = stylex.props(styles.option).className ?? "";
 const chevronPath = "m6 9 6 6 6-6";
 
-export const effectNativeSelect = <Message>(
-  h: EffectHtml.H<Message>,
-  {
-    label,
-    options,
-    value,
-    id,
-    showLabel = true,
-    disabled,
-    required,
-    onChange,
-  }: NativeSelectProps & {
-    id?: string;
-    showLabel?: boolean;
-    disabled?: boolean;
-    required?: boolean;
-    onChange: (value: string) => NoInfer<Message>;
-  },
-) => {
-  const control = h.span
-    .class(wrapperClassName)
-    .attr("data-slot", "native-select-wrapper")
-    .children(
-      h.select
-        .class(controlClassName)
-        .attrs({
-          id,
-          "data-slot": "native-select",
-          "aria-label": showLabel ? undefined : label,
-          required: required ? "" : undefined,
-        })
-        .value(value)
-        .disabled(disabled ?? false)
-        .on("change", ({ value }) => onChange(value))
-        .children(
-          options.map(({ value, label }) =>
-            h.option
-              .key(value)
-              .class(optionClassName)
-              .attrs({ value, "data-slot": "native-select-option" })
-              .children(label),
-          ),
-        ),
-      h.svg
-        .class(iconClassName)
-        .attrs({
-          "data-slot": "native-select-icon",
-          viewBox: "0 0 24 24",
-          "aria-hidden": "true",
-        })
-        .children(
-          h.path.attrs({
-            d: chevronPath,
-            fill: "none",
-            stroke: "currentColor",
-            "stroke-width": "2",
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-          }),
-        ),
-    );
-  return showLabel ? effectField(h, label, control) : control;
-};
-
 export const nativeSelect = <Message>(
   {
     label,
     options,
     value,
+    id,
     disabled = false,
+    required = false,
     variant = "outline",
     showLabel = true,
     attributes = [],
     onChange,
   }: NativeSelectProps & {
+    id?: string;
     disabled?: boolean;
+    required?: boolean;
     variant?: "outline" | "ghost";
     showLabel?: boolean;
     attributes?: ReadonlyArray<Attribute<Message> | ChildAttribute>;
     onChange: (value: string) => Message;
   },
   h: HtmlBuilder<Message>,
-): Html => {
+) => {
   const control = h.span
     .attr("data-slot", "native-select-wrapper")
     .class(wrapperClassName)
     .children([
       applyAttributes(h.select, [
+        attribute("id", id),
         attribute("data-slot", "native-select"),
         attribute(
           "class",
@@ -198,6 +136,7 @@ export const nativeSelect = <Message>(
         ...(showLabel ? [] : [attribute("aria-label", label)]),
         property("value", value),
         booleanAttribute("disabled", disabled),
+        booleanAttribute("required", required),
         listen("change", ({ value }: { value: string }) => onChange(value)),
         ...attributes,
       ]).children(

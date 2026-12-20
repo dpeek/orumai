@@ -10,15 +10,13 @@ import {
   searchIconPaths,
   sidebarClassNames,
   trashIconPaths,
-} from "@orumai/ui";
-import {
-  button,
-  DropdownMenu,
+  buttonElement as button,
+  ActionMenu as DropdownMenu,
   outlineIcon,
   sidebarDisclosure,
   sidebarLinks,
   sidebarRow,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";

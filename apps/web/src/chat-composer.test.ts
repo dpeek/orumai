@@ -12,7 +12,7 @@ import { projectChatStageImageApi } from "./project-chat-contract.ts";
 
 // Reducer tests do not render the StyleX views.
 vi.mock("./chat-view.ts", () => ({ chatView: () => null }));
-vi.mock("@orumai/ui/effect", () => ({}));
+vi.mock("@orumai/ui", () => ({}));
 
 const channel = "1".repeat(32);
 const direct = "2".repeat(32);

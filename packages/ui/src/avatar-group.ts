@@ -6,7 +6,6 @@ import {
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
-import type { Html as EffectHtml } from "effect/ui/html";
 import { controls } from "./tokens.stylex.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -99,44 +98,4 @@ export const avatarGroup = <Message>(
           ]
         : []),
     ]);
-};
-
-export const effectAvatarGroup = <Message>(
-  avatars: ReadonlyArray<
-    Omit<Avatar, "picture"> & { picture: View.Input<NoInfer<Message>> }
-  >,
-  h: EffectHtml.H<Message>,
-  label: string,
-  limit = avatars.length,
-) => {
-  const hidden = avatars.slice(limit);
-  return h.div
-    .attrs({ "data-slot": "avatar-group", role: "group", "aria-label": label })
-    .class(stylex.props(styles.group, styles.interactiveGroup).className ?? "")
-    .children(
-      avatars.slice(0, limit).map(({ key, picture }) =>
-        h.span
-          .key(key)
-          .class(
-            stylex.props(
-              styles.member,
-              styles.overlap,
-              styles.interactiveMember,
-            ).className ?? "",
-          )
-          .children(picture),
-      ),
-      hidden.length > 0 &&
-        h.span
-          .attrs({
-            "data-slot": "avatar-group-overflow",
-            title: hidden.map(({ label }) => label).join("\n"),
-            "aria-hidden": "true",
-          })
-          .class(
-            stylex.props(styles.member, styles.overlap, styles.overflow)
-              .className ?? "",
-          )
-          .children(`+${hidden.length}`),
-    );
 };

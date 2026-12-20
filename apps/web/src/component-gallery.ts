@@ -17,8 +17,6 @@ import {
   themeBoundaryClassName,
   ToastStackEntry,
   trashIconPaths,
-} from "@orumai/ui";
-import {
   alert,
   AlertDialog,
   buttonIconClassNames,
@@ -27,7 +25,7 @@ import {
   Combobox,
   CommandMenu,
   dialogFooterClassName,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   ModalDialog,
   NavigationDrawer,
   PopoverPanel,
@@ -36,7 +34,7 @@ import {
   spinnerRotationClassName,
   ToastStack,
   TooltipGroup,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { defaultToastLimit } from "@orumai/ui/toast-entry";
 import { Effect, Schema, Stream } from "effect";
 import { Command, Mount, UiSchema, type View } from "effect/ui";

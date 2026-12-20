@@ -10,7 +10,7 @@ import {
 } from "@orumai/core/cli-auth";
 import { linksReadScope } from "@orumai/core/links";
 import { mailImportScope } from "@orumai/core/mail-import";
-import { alert, button, spinner } from "@orumai/ui/effect";
+import { alert, buttonElement as button, spinner } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";

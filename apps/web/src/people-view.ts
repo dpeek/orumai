@@ -6,13 +6,11 @@ import {
   ItemActionMenu,
   peopleIconPaths,
   trashIconPaths,
-} from "@orumai/ui";
-import {
   alert,
   avatar,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   empty,
   field,
   inputClassName,
@@ -21,7 +19,7 @@ import {
   nativeSelect,
   outlineIcon,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import {
   Command,
@@ -472,7 +470,6 @@ const nameInput = (
   focus: boolean,
 ) =>
   field(
-    h,
     "Display name",
     h.input
       .class(inputClassName)
@@ -485,6 +482,7 @@ const nameInput = (
         readonly: pending ? "" : undefined,
       })
       .onMount(InitName({ name, focus })),
+    h,
   ).key("display-name");
 
 const formActions = (
@@ -584,21 +582,24 @@ const profileForm = (
         }),
       inline ? profileHeader(h, heading, photo, actions) : photo,
       isOwner &&
-        nativeSelect(h, {
-          label: "Contact type",
-          value: kind,
-          options: [
-            { value: "person", label: "Person" },
-            { value: "company", label: "Company" },
-          ],
-          disabled: pending || Boolean(person?.self),
-          onChange: (value) =>
-            interact(
-              People.Message.ChangedKind({
-                kind: value === "company" ? "company" : "person",
-              }),
-            ),
-        }).key("contact-type"),
+        nativeSelect(
+          {
+            label: "Contact type",
+            value: kind,
+            options: [
+              { value: "person", label: "Person" },
+              { value: "company", label: "Company" },
+            ],
+            disabled: pending || Boolean(person?.self),
+            onChange: (value) =>
+              interact(
+                People.Message.ChangedKind({
+                  kind: value === "company" ? "company" : "person",
+                }),
+              ),
+          },
+          h,
+        ).key("contact-type"),
       h.input.attrs({ type: "hidden", name: "kind", value: kind }),
       nameInput(h, name, pending, true),
       kind === "person" &&
@@ -732,23 +733,25 @@ const editor = (h: Builder, screen: typeof Screen.cases.Editor.Type) => {
             })
             .children(
               h.p.children(screen.address),
-              nativeSelect(h, {
-                label: "Link to",
-                value: person?.id ?? "",
-                options: [
-                  { value: "", label: "New person" },
-                  ...screen.linkPeople.map((person) => ({
-                    value: person.id,
-                    label:
-                      person.name && People.primaryEmail(person)
-                        ? `${person.name} · ${People.primaryEmail(person)}`
-                        : People.displayName(person),
-                  })),
-                ],
-                disabled: pending,
-                onChange: (id) =>
-                  interact(People.Message.SelectedLinkPerson({ id })),
-              }),
+              nativeSelect(
+                {
+                  label: "Link to",
+                  value: person?.id ?? "",
+                  options: [
+                    { value: "", label: "New person" },
+                    ...screen.linkPeople.map((person) => ({
+                      value: person.id,
+                      label:
+                        person.name && People.primaryEmail(person)
+                          ? `${person.name} · ${People.primaryEmail(person)}`
+                          : People.displayName(person),
+                    })),
+                  ],
+                  disabled: pending,
+                  onChange: (id) => interact(People.Message.SelectedLinkPerson({ id })),
+                },
+                h,
+              ),
               !person && nameInput(h, screen.suggestedName, pending, false),
               formActions(h, pending, false, false, true),
             )

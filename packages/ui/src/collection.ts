@@ -1,21 +1,15 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import {
-  type Attribute,
+  type Attributes,
   applyAttributes,
   attribute,
+  attributeList,
   key,
 } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
-import type { Html as EffectHtml } from "effect/ui/html";
-import {
-  effectItem,
-  effectItemGroup,
-  item,
-  itemGroup,
-  type ItemProps,
-} from "./item.ts";
-import { effectSkeleton, skeleton } from "./skeleton.ts";
+import { item, itemGroup, type ItemProps } from "./item.ts";
+import { skeleton } from "./skeleton.ts";
 import { controls, listRows } from "./tokens.stylex.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -118,8 +112,8 @@ const classNames = (base?: string, extra?: string) =>
 type CollectionLinkProps<Message> = {
   href: string;
   title: string;
-  media?: Html;
-  attributes?: readonly Attribute<Message>[];
+  media?: View.Input<NoInfer<Message>>;
+  attributes?: Attributes<Message>;
   className?: string;
 };
 
@@ -127,7 +121,7 @@ type CollectionLinkProps<Message> = {
 export const collectionLink = <Message>(
   props: CollectionLinkProps<Message>,
   h: HtmlBuilder<Message>,
-): Html =>
+) =>
   applyAttributes(h.a, [
     attribute("data-slot", "collection-link"),
     attribute(
@@ -136,14 +130,14 @@ export const collectionLink = <Message>(
     ),
     attribute("href", props.href),
     attribute("title", props.title),
-    ...(props.attributes ?? []),
+    ...attributeList(props.attributes),
   ]).children([
     ...(props.media
       ? [
           h.span
             .class(stylex.props(styles.media).className ?? "")
             .attr("aria-hidden", `${true}`)
-            .children([props.media]),
+            .children(props.media),
         ]
       : []),
     h.span
@@ -201,7 +195,7 @@ type CollectionProps<Row, Message> = CollectionRows<Row> &
         label: string;
         className?: string;
         rowClassName?: string;
-        rowAttributes?: (row: Row) => readonly Attribute<Message>[];
+        rowAttributes?: (row: Row) => Attributes<Message>;
         columns: readonly CollectionColumn<Row>[];
         loading?: boolean;
       }
@@ -314,7 +308,7 @@ export const collection = <Row, Message>(
     applyAttributes(h.tr, [
       key(props.key(row)),
       rowClass,
-      ...(props.rowAttributes?.(row) ?? []),
+      ...attributeList(props.rowAttributes?.(row)),
     ]).children(
       cells.map(({ attributes, cell }) =>
         applyAttributes(h.td, attributes).children([cell(row)]),
@@ -369,10 +363,10 @@ export const linkedCollection = <Row, Message>(
   props: CollectionRows<Row> & {
     layout: "list" | "table";
     link: (row: Row) => CollectionLinkProps<Message>;
-    rowAttributes?: (row: Row) => readonly Attribute<Message>[];
+    rowAttributes?: (row: Row) => Attributes<Message>;
     list?: {
       description?: (row: Row) => Html | undefined;
-      linkAttributes?: (row: Row) => readonly Attribute<Message>[];
+      linkAttributes?: (row: Row) => Attributes<Message>;
       loading?: Html;
     };
     table: {
@@ -400,8 +394,8 @@ export const linkedCollection = <Row, Message>(
             description: list?.description?.(row),
             attributes: rowAttributes?.(row),
             linkAttributes: [
-              ...(attributes ?? []),
-              ...(list?.linkAttributes?.(row) ?? []),
+              ...attributeList(attributes),
+              ...attributeList(list?.linkAttributes?.(row)),
             ],
           };
         },
@@ -417,277 +411,6 @@ export const linkedCollection = <Row, Message>(
       columns: [
         { ...table.primary, cell: (row) => collectionLink(link(row), h) },
         ...table.columns,
-      ],
-    },
-    h,
-  );
-};
-
-type EffectColumn<Row, Message> = Omit<
-  CollectionColumn<Row>,
-  "cell" | "placeholder"
-> & {
-  cell: (row: Row) => View.Input<NoInfer<Message>>;
-  placeholder?: (index: number) => View.Input<NoInfer<Message>>;
-};
-
-export const effectCollectionLink = <Message>(
-  props: {
-    href: string;
-    title: string;
-    className?: string;
-    media?: View.Input<NoInfer<Message>>;
-    attributes?: Readonly<Record<string, string | undefined>>;
-  },
-  h: EffectHtml.H<Message>,
-) =>
-  h.a
-    .class(classNames(stylex.props(styles.link).className, props.className))
-    .attrs({
-      href: props.href,
-      title: props.title,
-      "data-slot": "collection-link",
-      ...props.attributes,
-    })
-    .children(
-      "media" in props &&
-        h.span
-          .class(stylex.props(styles.media).className ?? "")
-          .attr("aria-hidden", "true")
-          .children(props.media),
-      h.span
-        .class(stylex.props(styles.title).className ?? "")
-        .children(props.title),
-    );
-
-export const effectCollectionTable = <Row, Message>(
-  {
-    label,
-    className,
-    rowClassName,
-    rows,
-    key,
-    columns,
-    rowAttributes,
-    groupBy,
-  }: Ordering<Row> & {
-    label: string;
-    className?: string;
-    rowClassName?: string;
-    key: (row: Row) => string;
-    columns: readonly EffectColumn<Row, Message>[];
-    rowAttributes?: (row: Row) => Readonly<Record<string, string | undefined>>;
-  },
-  h: EffectHtml.H<Message>,
-) => {
-  const columnClass = (column: EffectColumn<Row, Message>, header: boolean) =>
-    classNames(
-      stylex.props(
-        styles.cell,
-        header ? styles.columnHeading : styles.dataCell,
-        column.key === "actions" && styles.actions,
-      ).className,
-      column.className,
-    );
-  const rowClass = classNames(
-    stylex.props(stylex.defaultMarker(), styles.row).className,
-    rowClassName,
-  );
-  const placeholders = () =>
-    h.tbody.children(
-      Array.from({ length: 4 }, (_, index) =>
-        h.tr.key(String(index)).children(
-          columns.map((column) =>
-            h.td
-              .key(column.key)
-              .attr("data-column", column.key)
-              .class(columnClass(column, false))
-              .children(
-                column.placeholder
-                  ? column.placeholder(index)
-                  : effectSkeleton("md", h),
-              ),
-          ),
-        ),
-      ),
-    );
-  return h.table
-    .class(classNames(stylex.props(styles.table).className, className))
-    .attrs({
-      "data-slot": "collection-table",
-      "aria-hidden": rows.length ? undefined : "true",
-      "aria-label": rows.length ? label : undefined,
-    })
-    .children(
-      h.thead.children(
-        h.tr.children(
-          columns.map((column) =>
-            h.th
-              .key(column.key)
-              .class(columnClass(column, true))
-              .attrs({
-                "data-column": column.key,
-                scope: "col",
-                "aria-label": column.hideLabel ? column.label : undefined,
-              })
-              .children(column.hideLabel ? undefined : column.label),
-          ),
-        ),
-      ),
-      rows.length
-        ? collectionGroups({ rows, groupBy }).map((group) =>
-            h.tbody.key(group.key).children(
-              group.label &&
-                h.tr.children(
-                  h.th
-                    .attrs({
-                      scope: "rowgroup",
-                      "aria-label": `${group.label}, ${group.rows.length}`,
-                    })
-                    .class(stylex.props(styles.groupHeading).className ?? "")
-                    .children(
-                      group.label,
-                      h.span
-                        .class(stylex.props(styles.groupCount).className ?? "")
-                        .children(String(group.rows.length)),
-                    ),
-                ),
-              group.rows.map((row) =>
-                h.tr
-                  .key(key(row))
-                  .class(rowClass)
-                  .attrs(rowAttributes?.(row) ?? {})
-                  .children(
-                    columns.map((column) =>
-                      h.td
-                        .key(column.key)
-                        .attr("data-column", column.key)
-                        .class(columnClass(column, false))
-                        .children(column.cell(row)),
-                    ),
-                  ),
-              ),
-            ),
-          )
-        : placeholders(),
-    );
-};
-
-export const effectLinkedCollection = <Row, Message>(
-  {
-    layout,
-    key,
-    rows,
-    groupBy,
-    link,
-    rowAttributes,
-    action,
-    description,
-    empty,
-    loading,
-    listSkeleton,
-    label,
-    primary,
-    columns,
-  }: {
-    layout: "list" | "table";
-    key: (row: Row) => string;
-    rows: readonly Row[];
-    groupBy?: Ordering<Row>["groupBy"];
-    link: (row: Row) => {
-      href: string;
-      title: string;
-      media: View.Input<NoInfer<Message>>;
-      attributes: Readonly<Record<string, string | undefined>>;
-    };
-    rowAttributes?: (row: Row) => Readonly<Record<string, string | undefined>>;
-    action?: (row: Row) => View.Input<NoInfer<Message>>;
-    description?: (row: Row) => View.Input<NoInfer<Message>>;
-    empty?: View.Input<NoInfer<Message>>;
-    loading?: boolean;
-    listSkeleton?: View.Input<NoInfer<Message>>;
-    label: string;
-    primary: { key: string; label: string };
-    columns: readonly EffectColumn<Row, Message>[];
-  },
-  h: EffectHtml.H<Message>,
-) => {
-  if (!rows.length && !loading) return empty;
-  const heading = (label: string, count: number) => [
-    label,
-    h.span
-      .class(stylex.props(styles.groupCount).className ?? "")
-      .children(String(count)),
-  ];
-  const headingAttrs = (label: string, count: number) => ({
-    "aria-label": `${label}, ${count}`,
-  });
-  const list = (rows: readonly Row[]) =>
-    effectItemGroup(
-      rows.map((row) => {
-        const { attributes, ...destination } = link(row);
-        return effectItem(
-          {
-            ...destination,
-            key: key(row),
-            attributes: rowAttributes?.(row),
-            linkAttributes: attributes,
-            action: action?.(row),
-            description: description?.(row),
-          },
-          h,
-        );
-      }),
-      h,
-    );
-  if (layout === "list") {
-    if (!rows.length) return listSkeleton;
-    return groupBy
-      ? h.div
-          .attr("data-slot", "collection-groups")
-          .class(stylex.props(styles.groups).className ?? "")
-          .children(
-            ...collectionGroups({ rows, groupBy }).map(({ key, label, rows }) =>
-              h.section
-                .key(key)
-                .attr("aria-label", label ?? undefined)
-                .children(
-                  label &&
-                    h.h2
-                      .attrs(headingAttrs(label, rows.length))
-                      .class(stylex.props(styles.groupHeading).className ?? "")
-                      .children(...heading(label, rows.length)),
-                  list(rows),
-                ),
-            ),
-          )
-      : list(rows);
-  }
-
-  return effectCollectionTable<Row, Message>(
-    {
-      label,
-      rows,
-      key,
-      rowAttributes,
-      groupBy,
-      columns: [
-        { ...primary, cell: (row) => effectCollectionLink(link(row), h) },
-        ...columns,
-        ...(action
-          ? [
-              {
-                key: "actions",
-                label: "Actions",
-                hideLabel: true,
-                cell: (row: Row) =>
-                  h.div
-                    .class(stylex.props(styles.action).className ?? "")
-                    .children(action(row)),
-                placeholder: () => undefined,
-              },
-            ]
-          : []),
       ],
     },
     h,

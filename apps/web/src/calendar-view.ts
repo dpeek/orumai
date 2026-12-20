@@ -14,16 +14,14 @@ import {
   plusIconPaths,
   Popover,
   sidebarClassNames,
-} from "@orumai/ui";
-import {
   alert,
   AlertDialog,
-  button,
+  buttonElement as button,
   CalendarPicker,
   Checkbox,
   ColorPicker,
   dialogFooterClassName,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   field,
   inputClassName,
   nativeSelect,
@@ -31,7 +29,7 @@ import {
   outlineIcon,
   PopoverPanel,
   textareaClassName,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Component, Mount, UiSchema, View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -1027,16 +1025,14 @@ const eventEditorView = (
     attributes: Record<string, string | undefined>,
   ) =>
     field(
-      h,
       label,
       h.input
         .class(inputClassName)
         .attrs({ "data-slot": "input", ...attributes })
         .value(draft[fieldName])
         .disabled(busy)
-        .on("input", ({ value }) =>
-          interact(Message.ChangedText({ field: fieldName, value })),
-        ),
+        .on("input", ({ value }) => interact(Message.ChangedText({ field: fieldName, value }))),
+      h,
     );
   const dateInput = {
     type: draft.allDay ? "date" : "datetime-local",
@@ -1057,16 +1053,19 @@ const eventEditorView = (
           maxlength: "250",
           autofocus: "",
         }),
-        nativeSelect(h, {
-          label: "Calendar",
-          value: editor.calendarId,
-          options: calendars.map(({ id, name }) => ({
-            value: id,
-            label: name,
-          })),
-          disabled: busy || occurrence,
-          onChange: (id) => interact(Message.ChangedEventCalendar({ id })),
-        }),
+        nativeSelect(
+          {
+            label: "Calendar",
+            value: editor.calendarId,
+            options: calendars.map(({ id, name }) => ({
+              value: id,
+              label: name,
+            })),
+            disabled: busy || occurrence,
+            onChange: (id) => interact(Message.ChangedEventCalendar({ id })),
+          },
+          h,
+        ),
         Checkbox(h, {
           key: "all-day",
           props: {
@@ -1097,22 +1096,24 @@ const eventEditorView = (
           ),
         !draft.allDay && h.p.class("calendar-muted").children(draft.timeZone),
         !occurrence &&
-          nativeSelect(h, {
-            label: "Repeat",
-            value: repeat?.frequency ?? "",
-            options: repeatOptions,
-            disabled: busy,
-            onChange: (value) =>
-              interact(
-                Message.ChangedFrequency({
-                  frequency: isFrequency(value) ? value : null,
-                }),
-              ),
-          }),
+          nativeSelect(
+            {
+              label: "Repeat",
+              value: repeat?.frequency ?? "",
+              options: repeatOptions,
+              disabled: busy,
+              onChange: (value) =>
+                interact(
+                  Message.ChangedFrequency({
+                    frequency: isFrequency(value) ? value : null,
+                  }),
+                ),
+            },
+            h,
+          ),
         !occurrence &&
           repeat &&
           field(
-            h,
             "Repeat until (optional)",
             h.input
               .class(inputClassName)
@@ -1123,13 +1124,11 @@ const eventEditorView = (
               })
               .value(repeat.until ?? "")
               .disabled(busy)
-              .on("input", ({ value: until }) =>
-                interact(Message.ChangedRepeatEnd({ until })),
-              ),
+              .on("input", ({ value: until }) => interact(Message.ChangedRepeatEnd({ until }))),
+            h,
           ),
         draftInput("Location", "location", { type: "text", maxlength: "500" }),
         field(
-          h,
           "Notes",
           h.textarea
             .class(textareaClassName)
@@ -1139,6 +1138,7 @@ const eventEditorView = (
             .on("input", ({ value }) =>
               interact(Message.ChangedText({ field: "description", value })),
             ),
+          h,
         ),
         canSetReminder &&
           Checkbox(h, {
@@ -1218,7 +1218,6 @@ const textField = (
   },
 ) =>
   field(
-    h,
     label,
     h.input
       .class(inputClassName)
@@ -1232,6 +1231,7 @@ const textField = (
       .value(value)
       .disabled(disabled)
       .on("input", ({ value }) => interact(change(value))),
+    h,
   );
 
 const managementView = (
@@ -1399,7 +1399,6 @@ const managementView = (
               )
               .children(
                 field(
-                  h,
                   `Calendar file (.ics, up to ${calendarImportLimitLabel})`,
                   h.input
                     .class(inputClassName)
@@ -1412,6 +1411,7 @@ const managementView = (
                       autofocus: "",
                     })
                     .disabled(busy),
+                  h,
                 ),
                 footer(
                   h,
@@ -1468,19 +1468,22 @@ const CalendarView = Html.component({
               .attr("aria-live", "polite")
               .children(scheduleTitle(view, date)),
           ViewSelect: ({ view, disabled }) =>
-            nativeSelect(h, {
-              label: "Calendar view",
-              showLabel: false,
-              options: viewChoices,
-              value: view,
-              disabled,
-              onChange: (value) =>
-                interact(
-                  Message.ChangedView({
-                    view: Calendar.isScheduleView(value) ? value : view,
-                  }),
-                ),
-            }),
+            nativeSelect(
+              {
+                label: "Calendar view",
+                showLabel: false,
+                options: viewChoices,
+                value: view,
+                disabled,
+                onChange: (value) =>
+                  interact(
+                    Message.ChangedView({
+                      view: Calendar.isScheduleView(value) ? value : view,
+                    }),
+                  ),
+              },
+              h,
+            ),
           Schedule: (screen) => scheduleView(screen, h),
           Management: (screen) => managementView(screen, h),
           EventEditor: (screen) => eventEditorView(screen, h),

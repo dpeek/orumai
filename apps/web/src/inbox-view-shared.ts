@@ -1,5 +1,10 @@
-import { DropdownMenu as Menu, ellipsisIconPaths } from "@orumai/ui";
-import { avatar, avatarGroup, DropdownMenu } from "@orumai/ui/effect";
+import {
+  DropdownMenu as Menu,
+  ellipsisIconPaths,
+  avatar,
+  avatarGroup,
+  ActionMenu as DropdownMenu,
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";

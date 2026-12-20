@@ -9,7 +9,7 @@ import {
   Revoke,
 } from "./connected-clients.ts";
 
-vi.mock("@orumai/ui/effect", () => ({}));
+vi.mock("@orumai/ui", () => ({}));
 
 const cli = {
   type: "CLI" as const,

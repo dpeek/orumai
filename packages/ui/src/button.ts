@@ -188,8 +188,8 @@ export const buttonClassName = (
       styles.smallTouchTarget,
   ).className ?? "";
 
-export const effectButton = <Message>(
-  h: EffectHtml.H<Message>,
+export const buttonElement = <Message>(
+  h: Parameters<typeof Button<Message>>[0],
   options: Pick<ButtonProps<never>, "variant" | "size"> & {
     props?: EffectButtonProps;
     onPress?: NoInfer<Message>;
@@ -250,7 +250,9 @@ export const button = <Message>(
 ): Html => {
   const { onClick, loading = false } = props;
   const control = View.build(
-    Button(native, {
+    buttonElement<boolean>(native, {
+      variant: props.variant,
+      size: props.size,
       props: {
         type: props.type,
         disabled: props.disabled || loading,
@@ -260,7 +262,8 @@ export const button = <Message>(
     }),
     [],
   );
-  const { type, disabled, ...attributes } = control.attrs;
+  const { type, disabled, class: className, "data-slot": slot, ...attributes } =
+    control.attrs;
   const cancelsClick = control.eventOptions.click?.preventDefault === "always";
   return applyAttributes(h.button, [
     attribute("type", type ?? "button"),
@@ -274,7 +277,7 @@ export const button = <Message>(
     // A focusable busy button must have no native submit action, including before hydration.
     ...(cancelsClick ? [attribute("type", "button")] : []),
     booleanAttribute("disabled", disabled !== undefined),
-    attribute("data-slot", "button"),
+    attribute("data-slot", slot),
     ...(loading ? [attribute("aria-busy", true)] : []),
     ...(props.ariaLabel ? [attribute("aria-label", props.ariaLabel)] : []),
     ...(props.dialogId
@@ -283,6 +286,6 @@ export const button = <Message>(
           attribute("aria-controls", props.dialogId),
         ]
       : []),
-    attribute("class", buttonClassName(props)),
+    attribute("class", className),
   ]).children(buttonContent(h, props));
 };

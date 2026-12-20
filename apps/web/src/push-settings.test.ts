@@ -15,13 +15,9 @@ import {
   enableNotifications,
 } from "./push-browser.ts";
 
-vi.mock("@orumai/ui", () => ({
-  itemClassName: () => "",
-  itemClassNames: {},
-}));
-vi.mock("@orumai/ui/effect", async () => {
+vi.mock("@orumai/ui", async () => {
   const { Button } = await import("effect/ui/kit");
-  return { button: Button };
+  return { itemClassName: () => "", itemClassNames: {}, buttonElement: Button };
 });
 
 const button = (name: string) => HtmlLocator.role("button", { name });

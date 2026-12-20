@@ -7,7 +7,6 @@
     ".": "./src/index.ts",
     "./alert": "./src/alert.ts",
     "./button": "./src/button.ts",
-    "./effect": "./src/effect.ts",
     "./field": "./src/field.ts",
     "./theme.css": "./src/theme.css",
     "./toast-entry": "./src/toast-entry.ts",

@@ -2,7 +2,6 @@ import { Html as BrowserHtml } from "effect/ui/html";
 import { applyAttributes, attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
-import type { Html as EffectHtml } from "effect/ui/html";
 import { controls } from "./tokens.stylex.ts";
 
 type Html = View.Content<any> | string | false | null | undefined;
@@ -49,29 +48,13 @@ export const toolbarClassName = (variant: "transparent" | "compact-surface") =>
 const startClassName = stylex.props(styles.slot).className ?? "";
 const endClassName = stylex.props(styles.slot, styles.end).className ?? "";
 
-export const effectToolbar = <Message>(
-  h: EffectHtml.H<Message>,
-  start: View.Children<Message, never>,
-  end: View.Input<Message>,
-) =>
-  h.div
-    .attr("data-slot", "toolbar")
-    .class(toolbarClassName("transparent"))
-    .children(
-      h.div
-        .attr("data-slot", "toolbar-start")
-        .class(startClassName)
-        .children(start),
-      h.div.attr("data-slot", "toolbar-end").class(endClassName).children(end),
-    );
-
 // Crease UI Toolbar layout. Omit the label for layout-only use.
 export const toolbar = <Message>(
   props: {
     label?: string;
     start: readonly Html[];
     controls?: readonly Html[];
-    end: readonly Html[];
+    end: View.Input<NoInfer<Message>>;
     controlsAfterEnd?: boolean;
   },
   h: HtmlBuilder<Message>,
@@ -89,7 +72,7 @@ export const toolbar = <Message>(
     .key("toolbar-end")
     .attr("data-slot", "toolbar-end")
     .class(endClassName)
-    .children([...props.end]);
+    .children(props.end);
   return applyAttributes(h.div, [
     ...(props.label === undefined
       ? []

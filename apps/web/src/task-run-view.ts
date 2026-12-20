@@ -1,4 +1,4 @@
-import { detailSection, outlineIcon, spinnerIcon } from "@orumai/ui/effect";
+import { detailSection, outlineIcon, spinnerIcon } from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import type { TaskRun } from "./task-run-contract.ts";
 import { runDisplay, runReason } from "./task-run-display.ts";

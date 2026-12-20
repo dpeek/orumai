@@ -1,13 +1,13 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import {
   alert,
-  button,
+  buttonElement as button,
   empty,
   item,
   itemGroup,
   outlineIcon,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { CliTokenList, cliTokensPath } from "@orumai/core/cli-auth";
 import {
   ExtensionAccessList,

@@ -1,18 +1,14 @@
 import type { Html as RouteHtml } from "effect/ui/html";
 import { matchMessage } from "@orumai/ui/match-message";
-import {
-  attribute,
-  booleanAttribute,
-  onMount,
-} from "@orumai/ui/view-attributes";
+import { attribute, booleanAttribute, onMount } from "@orumai/ui/view-attributes";
 import {
   alert,
   AlertDialog,
-  button,
+  buttonElement as button,
   Checkbox,
   nativeSelect,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import * as UI from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -908,20 +904,23 @@ const assignmentForm = (
       preventDefault: "always",
     })
     .children(
-      nativeSelect(h, {
-        id: assignMailboxId,
-        label: "Mailbox to assign",
-        options: [
-          { value: "", label: "Choose a mailbox" },
-          ...available.map(({ id, address }) => ({
-            value: id,
-            label: address,
-          })),
-        ],
-        value: selected,
-        disabled: pending,
-        onChange: (id) => interact(Interaction.ChoseMailbox({ id })),
-      }),
+      nativeSelect(
+        {
+          id: assignMailboxId,
+          label: "Mailbox to assign",
+          options: [
+            { value: "", label: "Choose a mailbox" },
+            ...available.map(({ id, address }) => ({
+              value: id,
+              label: address,
+            })),
+          ],
+          value: selected,
+          disabled: pending,
+          onChange: (id) => interact(Interaction.ChoseMailbox({ id })),
+        },
+        h,
+      ),
       button(h, {
         props: {
           type: "submit",

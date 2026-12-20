@@ -12,7 +12,7 @@ import {
 } from "./workspace-settings.ts";
 import type { WorkspaceDetail } from "./workspaces-contract.ts";
 
-vi.mock("@orumai/ui/effect", () => ({}));
+vi.mock("@orumai/ui", () => ({}));
 
 const id = crypto.randomUUID();
 const props = {

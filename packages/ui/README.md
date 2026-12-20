@@ -3,25 +3,31 @@
 See [Components and style system](STYLE_SYSTEM.md) for Crease component adoption,
 StyleX tokens, and theme guidance.
 
+Import shared controls from `@orumai/ui`. Use `buttonElement` when composing
+a button with Effect UI parts. The `button` helper uses the same control for
+common button layouts with icons and loading states.
+
 ## Dialogs
 
-Use `ModalDialog` from `@orumai/ui/effect` with a stable ID and an `open`
+Use `ModalDialog` from `@orumai/ui` with a stable ID and an `open`
 value from the parent model. Pass the form through the `content` slot and use
 `onEmit.Dismissed` to handle Escape and backdrop clicks. Effect UI manages
 focus restoration, the backdrop, and scroll lock.
 
 ```ts
-import { button, ModalDialog } from "@orumai/ui/effect";
+import { buttonElement, ModalDialog } from "@orumai/ui";
 
 ModalDialog(h, {
   props: {
     config: { id: "edit-label", title: "Edit label", open: model.editing, pending: false },
   },
   slots: {
-    content: h.form.on("submit", Message.Saved()).children(
-      h.label.children("Label", h.input.attr("autofocus", "")),
-      button(h, { type: "submit" }).children("Save"),
-    ),
+    content: h.form
+      .on("submit", Message.Saved())
+      .children(
+        h.label.children("Label", h.input.attr("autofocus", "")),
+        buttonElement(h, { type: "submit" }).children("Save"),
+      ),
   },
   onEmit: { Dismissed: () => Message.Closed(), Closed: () => undefined },
 });
@@ -52,7 +58,7 @@ below for outcomes that would otherwise go unnoticed.
 
 ## Toast notifications
 
-`ToastStack` from `@orumai/ui/effect` uses Effect UI's ToastProvider with Orumai's
+`ToastStack` from `@orumai/ui` uses Effect UI's ToastProvider with Orumai's
 StyleX tokens and buttons.
 
 Use toasts selectively for explicit user actions when they add useful information

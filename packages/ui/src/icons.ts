@@ -127,22 +127,6 @@ export const trashIconPaths = [
 ] as const;
 
 export const outlineIcon = <Message>(
-  h: HtmlBuilder<Message>,
-  paths: readonly string[],
-) =>
-  h.svg
-    .attr("viewBox", "0 0 24 24")
-    .attr("width", "16")
-    .attr("height", "16")
-    .attr("fill", "none")
-    .attr("stroke", "currentColor")
-    .attr("stroke-width", "2")
-    .attr("stroke-linecap", "round")
-    .attr("stroke-linejoin", "round")
-    .attr("aria-hidden", `${true}`)
-    .children(paths.map((path) => h.path.attr("d", path).children([])));
-
-export const effectOutlineIcon = <Message>(
   h: EffectHtml.H<Message>,
   paths: readonly string[],
   size = 16,

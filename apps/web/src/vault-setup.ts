@@ -1,5 +1,5 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import { alert, button, field, inputClassName } from "@orumai/ui/effect";
+import { alert, buttonElement as button, field, inputClassName } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
@@ -154,7 +154,6 @@ const passwordField = (
     .join(" ");
   return h.div.class("vault-setup-field").children(
     field(
-      h,
       label,
       h.input.class(inputClassName).attrs({
         id,
@@ -168,6 +167,7 @@ const passwordField = (
         readonly: model.pending ? "" : undefined,
         "data-slot": "input",
       }),
+      h,
     ),
     alert(
       {

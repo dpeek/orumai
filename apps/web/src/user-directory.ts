@@ -3,7 +3,7 @@ import { type Attribute, applyAttributes } from "@orumai/ui/view-attributes";
 import {
   alert,
   avatar,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   field,
   inputClassName,
@@ -11,7 +11,7 @@ import {
   itemGroup,
   ModalDialog,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -112,7 +112,6 @@ const createUserDialog = (
             .on("submit", Events.Submitted(), { preventDefault: "always" })
             .children(
               field(
-                h,
                 "Email address",
                 h.input.class(inputClassName).attrs({
                   name: "email",
@@ -124,9 +123,9 @@ const createUserDialog = (
                   autofocus: "",
                   "data-slot": "input",
                 }),
+                h,
               ),
               field(
-                h,
                 "Initial password",
                 h.input.class(inputClassName).attrs({
                   name: "new-password",
@@ -138,6 +137,7 @@ const createUserDialog = (
                   "aria-describedby": "create-user-password-hint",
                   "data-slot": "input",
                 }),
+                h,
               ),
               h.p
                 .id("create-user-password-hint")

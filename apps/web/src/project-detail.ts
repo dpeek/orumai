@@ -2,10 +2,12 @@ import { attribute } from "@orumai/ui/view-attributes";
 import { Html as BrowserHtml } from "effect/ui/html";
 import type { View } from "effect/ui";
 import { applyAttributes } from "@orumai/ui/view-attributes";
-import { chatIconPaths, Dialog, editIconPaths } from "@orumai/ui";
 import {
+  chatIconPaths,
+  Dialog,
+  editIconPaths,
   alert,
-  button,
+  buttonElement as button,
   buttonClassName,
   detailHeader,
   detailProperties,
@@ -18,7 +20,7 @@ import {
   outlineIcon,
   textareaClassName,
   timestamp,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -119,7 +121,6 @@ const formView = (
             dispatch(Projects.Message.ChangedField({ field: key, value }));
           return h.div.key(key).children(
             field(
-              h,
               label,
               key === "description"
                 ? h.textarea
@@ -137,6 +138,7 @@ const formView = (
                     })
                     .value(form.fields[key])
                     .on("input", change),
+              h,
             ),
             error &&
               h.p
@@ -178,21 +180,23 @@ const detail = (
 ) =>
   h.div.class("project-overview").children(
     detailHeader(
-      project.name,
-      [
-        chat &&
-          h.a
-            .class(buttonClassName({ variant: "outline", size: "sm" }))
-            .attrs({ href: chat, "data-slot": "button" })
-            .children(outlineIcon(h, chatIconPaths), "Project chat"),
-        button(h, {
-          variant: "ghost",
-          size: "sm",
-          onPress: dispatch(Projects.Message.OpenedEdit({ id: project.id })),
-        })
-          .attrs({ "aria-haspopup": "dialog", "aria-controls": dialogId })
-          .children(outlineIcon(h, editIconPaths), "Edit project"),
-      ],
+      {
+        title: project.name,
+        actions: [
+          chat &&
+            h.a
+              .class(buttonClassName({ variant: "outline", size: "sm" }))
+              .attrs({ href: chat, "data-slot": "button" })
+              .children(outlineIcon(h, chatIconPaths), "Project chat"),
+          button(h, {
+            variant: "ghost",
+            size: "sm",
+            onPress: dispatch(Projects.Message.OpenedEdit({ id: project.id })),
+          })
+            .attrs({ "aria-haspopup": "dialog", "aria-controls": dialogId })
+            .children(outlineIcon(h, editIconPaths), "Edit project"),
+        ],
+      },
       h,
     ),
     project.description &&

@@ -6,6 +6,9 @@ export type Attribute<Message = never> = (
   element: View.ElementBuilder<Message, any>,
 ) => View.ElementBuilder<Message, any>;
 export type ChildAttribute = Attribute<any>;
+export type Attributes<Message> =
+  | readonly Attribute<Message>[]
+  | Readonly<Record<string, string | undefined>>;
 
 export const attribute =
   (
@@ -19,6 +22,15 @@ export const booleanAttribute =
   (name: string, value: boolean): Attribute<any> =>
   (element) =>
     element.attr(name, value ? "" : undefined);
+
+export const attributeList = <Message>(
+  attributes?: Attributes<Message>,
+): readonly Attribute<Message>[] =>
+  attributes === undefined
+    ? []
+    : Array.isArray(attributes)
+      ? attributes
+      : Object.entries(attributes).map(([name, value]) => attribute(name, value));
 
 export const property =
   (name: string, value: unknown): Attribute<any> =>

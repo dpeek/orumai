@@ -16,11 +16,9 @@ import {
   ItemActionMenu,
   outlineIcon as shellIcon,
   visuallyHiddenStatus as shellStatus,
-} from "@orumai/ui";
-import {
   alert,
-  button,
-  DropdownMenu,
+  buttonElement as button,
+  ActionMenu as DropdownMenu,
   empty,
   linkedCollection,
   NavigationDrawer,
@@ -29,7 +27,7 @@ import {
   skeleton,
   timestamp,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -350,14 +348,8 @@ const results = (screen: typeof Screen.cases.Results.Type, h: Builder) => {
         {
           rows,
           layout,
-          loading,
-          label,
-          primary: { key: "name", label: "Name" },
-          key: ({ target }) =>
-            target._tag === "Workspace" ? workspaceItemKey(target) : target.id,
-          groupBy: grouped
-            ? ({ kind }) => ({ key: kind, label: groupLabels[kind] })
-            : undefined,
+          key: ({ target }) => (target._tag === "Workspace" ? workspaceItemKey(target) : target.id),
+          groupBy: grouped ? ({ kind }) => ({ key: kind, label: groupLabels[kind] }) : undefined,
           link: ({ target, title, kind, href, current }) => ({
             href,
             title,
@@ -437,39 +429,55 @@ const results = (screen: typeof Screen.cases.Results.Type, h: Builder) => {
               },
             });
           },
-          description: ({ workspace, size, tags }) =>
-            (workspace || size || tags.length > 0) &&
-            h.div
-              .class("file-row-metadata")
-              .children(
-                workspace && h.span.children(workspace),
-                size && h.span.children(size),
-                ...tags.map(({ id, name }) =>
-                  h.span.key(id).class("task-tag").children(name),
+          list: {
+            description: ({ workspace, size, tags }) =>
+              (workspace || size || tags.length > 0) &&
+              h.div
+                .class("file-row-metadata")
+                .children(
+                  workspace && h.span.children(workspace),
+                  size && h.span.children(size),
+                  ...tags.map(({ id, name }) => h.span.key(id).class("task-tag").children(name)),
                 ),
-              ),
-          columns: [
-            ...(multipleWorkspaces
-              ? [
-                  {
-                    key: "workspace",
-                    label: "Workspace",
-                    cell: (row: (typeof rows)[number]) =>
-                      h.span.children(row.workspace ?? ""),
-                  },
-                ]
-              : []),
-            ...optionalColumns(grouped)
-              .filter(({ key }) => !hiddenColumns.includes(key))
-              .map(({ key, label }) => ({
-                key,
-                label,
-                cell: (row: (typeof rows)[number]) =>
-                  key === "type"
-                    ? h.span.children(fileTypes[row.kind].label)
-                    : timestamp(row.updatedAt, now, h),
-              })),
-          ],
+            loading: loading
+              ? h.ul
+                  .class("workspace-list-skeleton")
+                  .attr("aria-hidden", "true")
+                  .children(
+                    ...Array.from({ length: 4 }, (_, index) =>
+                      h.li
+                        .key(String(index))
+                        .children(skeleton(index % 2 ? "md" : "lg", h), skeleton("sm", h)),
+                    ),
+                  )
+              : undefined,
+          },
+          table: {
+            label,
+            primary: { key: "name", label: "Name" },
+            loading,
+            columns: [
+              ...(multipleWorkspaces
+                ? [
+                    {
+                      key: "workspace",
+                      label: "Workspace",
+                      cell: (row: (typeof rows)[number]) => h.span.children(row.workspace ?? ""),
+                    },
+                  ]
+                : []),
+              ...optionalColumns(grouped)
+                .filter(({ key }) => !hiddenColumns.includes(key))
+                .map(({ key, label }) => ({
+                  key,
+                  label,
+                  cell: (row: (typeof rows)[number]) =>
+                    key === "type"
+                      ? h.span.children(fileTypes[row.kind].label)
+                      : timestamp(row.updatedAt, now, h),
+                })),
+            ],
+          },
           empty:
             emptyState &&
             empty(
@@ -494,19 +502,6 @@ const results = (screen: typeof Screen.cases.Results.Type, h: Builder) => {
                   : undefined,
               },
               h,
-            ),
-          listSkeleton: h.ul
-            .class("workspace-list-skeleton")
-            .attr("aria-hidden", "true")
-            .children(
-              ...Array.from({ length: 4 }, (_, index) =>
-                h.li
-                  .key(String(index))
-                  .children(
-                    skeleton(index % 2 ? "md" : "lg", h),
-                    skeleton("sm", h),
-                  ),
-              ),
             ),
         },
         h,

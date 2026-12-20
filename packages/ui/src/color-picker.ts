@@ -6,7 +6,7 @@ import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount, UiSchema, type Component } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { effectButton } from "./button.ts";
+import { buttonElement } from "./button.ts";
 import {
   clamp,
   colorFormats,
@@ -16,7 +16,7 @@ import {
 } from "./color-picker-color.ts";
 import { inputClassName } from "./field.ts";
 import { focusRingStyles } from "./focus-ring.ts";
-import { effectOutlineIcon } from "./icons.ts";
+import { outlineIcon } from "./icons.ts";
 import { buttonId, Panel, panelId, popoverClassNames } from "./popover.ts";
 import { controls } from "./tokens.stylex.ts";
 
@@ -297,7 +297,7 @@ export const ColorPicker = Html.component({
     const saturation = Math.round(s * 100);
     const brightness = Math.round(v * 100);
     return h.div.class(popoverClassNames.root).children(
-      effectButton(h, {
+      buttonElement(h, {
         variant: "ghost",
         size: "icon-sm",
         onPress: Message.ChangedOpen({ open: !open }),
@@ -392,7 +392,7 @@ export const ColorPicker = Html.component({
                 ),
               h.div.class(stylex.props(styles.hueRow).className ?? "").children(
                 eyeDropper() &&
-                  effectButton(h, {
+                  buttonElement(h, {
                     variant: "outline",
                     size: "icon-sm",
                     onPress: Message.PickedFromScreen(),
@@ -400,7 +400,7 @@ export const ColorPicker = Html.component({
                     .disabled(disabled)
                     .attr("aria-label", "Pick a colour from the screen")
                     .children(
-                      effectOutlineIcon(h, [
+                      outlineIcon(h, [
                         "m14 6 4 4m-6-2 4 4M4 20l1-5L17 3a2.1 2.1 0 0 1 3 3L8 18z",
                       ]),
                     ),

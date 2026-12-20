@@ -5,18 +5,16 @@ import {
   plusIconPaths,
   sidebarClassNames,
   sidebarItemClassName,
-} from "@orumai/ui";
-import {
   alert,
   avatar,
-  button,
+  buttonElement as button,
   empty,
   IconTooltip,
   message,
   orumaiMark,
   outlineIcon,
   toolbar,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import * as ChannelEditor from "./chat-channel-editor.ts";
@@ -512,47 +510,48 @@ export const chatView = (
         .attr("tabindex", "-1")
         .children(
           toolbar(
-            h,
-            [
-              h.div.class("chat-shell-slot").children(h.slots.compactSwitcher),
-              h.h1.attr("title", title).children(title),
-              channel?.role === "owner" &&
-                dialogTrigger(h, {
-                  id: ChannelEditor.manageTrigger,
-                  dialogId: ChannelEditor.dialogId,
-                  label: "Edit channel",
-                  icon: editIconPaths,
-                  onPress: toChannelEditor(
-                    ChannelEditor.Message.OpenedManage({ channel }),
-                  ),
-                }),
-            ],
-            channel?.role === "project" &&
-              IconTooltip(h, {
-                key: "refresh-repository",
-                props: {
-                  tooltip: {
-                    label: "Refresh repository",
-                    ...(revision
-                      ? {
-                          description: `${revision.branch} · ${revision.commit}`,
-                        }
-                      : {}),
-                    iconPaths: ["M20 7v5h-5m5 0a8 8 0 1 0-2.3 5.7"],
-                    side: "bottom",
-                    align: "end",
-                    trigger: {
-                      _tag: "Button",
-                      disabled: !canRefreshRepository(model),
-                      activates: true,
+            {
+              start: [
+                h.div.class("chat-shell-slot").children(h.slots.compactSwitcher),
+                h.h1.attr("title", title).children(title),
+                channel?.role === "owner" &&
+                  dialogTrigger(h, {
+                    id: ChannelEditor.manageTrigger,
+                    dialogId: ChannelEditor.dialogId,
+                    label: "Edit channel",
+                    icon: editIconPaths,
+                    onPress: toChannelEditor(ChannelEditor.Message.OpenedManage({ channel })),
+                  }),
+              ],
+              end: [
+                channel?.role === "project" &&
+                  IconTooltip(h, {
+                    key: "refresh-repository",
+                    props: {
+                      tooltip: {
+                        label: "Refresh repository",
+                        ...(revision
+                          ? {
+                              description: `${revision.branch} · ${revision.commit}`,
+                            }
+                          : {}),
+                        iconPaths: ["M20 7v5h-5m5 0a8 8 0 1 0-2.3 5.7"],
+                        side: "bottom",
+                        align: "end",
+                        trigger: {
+                          _tag: "Button",
+                          disabled: !canRefreshRepository(model),
+                          activates: true,
+                        },
+                      },
                     },
-                  },
-                },
-                onEmit: {
-                  Activated: () =>
-                    Message.RequestedProjectAction({ action: "refresh" }),
-                },
-              }),
+                    onEmit: {
+                      Activated: () => Message.RequestedProjectAction({ action: "refresh" }),
+                    },
+                  }),
+              ],
+            },
+            h,
           ),
         ),
       h.section

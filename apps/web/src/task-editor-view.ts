@@ -2,17 +2,18 @@ import type { View } from "effect/ui";
 import { attribute } from "@orumai/ui/view-attributes";
 import { Html as BrowserHtml } from "effect/ui/html";
 import { applyAttributes } from "@orumai/ui/view-attributes";
-import { documentTypography, trashIconPaths } from "@orumai/ui";
 import {
+  documentTypography,
+  trashIconPaths,
   alert,
   AlertDialog,
   alertDialogConfig,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   nativeSelect,
   outlineIcon,
   spinnerIcon,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -285,27 +286,25 @@ const destination = (
     draft.loading
       ? h.p.attr("role", "status").children("Loading workspaces…")
       : choose &&
-          nativeSelect(h, {
-            label: "Workspace",
-            value: workspace?.id ?? "",
-            disabled: busy,
-            options: [
-              ...(!workspace
-                ? [{ value: "", label: "Choose a workspace" }]
-                : []),
-              ...options.map((option) => {
-                const name = workspaceSourceLabel(option, options);
-                return {
-                  value: option.id,
-                  label:
-                    option.audience === privateAudience
-                      ? name
-                      : `${name} · Shared`,
-                };
-              }),
-            ],
-            onChange: (id) => Event.PickedWorkspace({ id }),
-          }),
+          nativeSelect(
+            {
+              label: "Workspace",
+              value: workspace?.id ?? "",
+              disabled: busy,
+              options: [
+                ...(!workspace ? [{ value: "", label: "Choose a workspace" }] : []),
+                ...options.map((option) => {
+                  const name = workspaceSourceLabel(option, options);
+                  return {
+                    value: option.id,
+                    label: option.audience === privateAudience ? name : `${name} · Shared`,
+                  };
+                }),
+              ],
+              onChange: (id) => Event.PickedWorkspace({ id }),
+            },
+            h,
+          ),
     shared &&
       h.p
         .class("creation-audience")

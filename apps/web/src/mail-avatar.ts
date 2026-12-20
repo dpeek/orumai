@@ -1,5 +1,5 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import { avatar } from "@orumai/ui/effect";
+import { avatar } from "@orumai/ui";
 import type { MailPerson } from "./inbox-contract.ts";
 import type { PersonSummary } from "./people-contract.ts";
 import { profileInitials } from "./people.ts";

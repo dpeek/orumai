@@ -1,14 +1,15 @@
-import { ItemActionMenu, mailIconPaths } from "@orumai/ui";
 import {
+  ItemActionMenu,
+  mailIconPaths,
   alert,
-  button,
+  buttonElement as button,
   empty,
   item,
   itemGroup,
   outlineIcon,
   timestamp,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount } from "effect/ui";
 import * as Filters from "./inbox-filters.ts";

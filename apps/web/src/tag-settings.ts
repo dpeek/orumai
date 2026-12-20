@@ -1,11 +1,13 @@
-import { editIconPaths, ellipsisIconPaths, trashIconPaths } from "@orumai/ui";
 import {
+  editIconPaths,
+  ellipsisIconPaths,
+  trashIconPaths,
   alert,
   AlertDialog,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   dialogFormClassName,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   field,
   inputClassName,
   item,
@@ -13,7 +15,7 @@ import {
   ModalDialog,
   spinner,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema, Stream } from "effect";
 import {
   Command,
@@ -372,7 +374,6 @@ const tagNameField = (
   attrs: Record<string, string | undefined>,
 ) =>
   field(
-    h,
     "Tag name",
     h.input
       .class(inputClassName)
@@ -384,6 +385,7 @@ const tagNameField = (
       })
       .value(name)
       .on("input", ({ value }) => changed(value)),
+    h,
   );
 
 const dialogs = (h: Html.H<Message>, model: Model) => {

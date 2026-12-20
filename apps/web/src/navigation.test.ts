@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { DropdownMenu } from "@orumai/ui/effect";
+import { ActionMenu as DropdownMenu } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Html } from "effect/ui/html";
 import { HtmlScene } from "effect/ui/html/testing";

@@ -1,14 +1,14 @@
 import {
   ModalDialog,
   alert,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   field,
   fieldClassNames,
   fileInput,
   inputClassName,
   nativeSelect,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import { dialogId, fileInputId, Message, type Model } from "./inbox-compose.ts";
 import { inboxComposeLimits } from "./inbox-contract.ts";
@@ -37,7 +37,6 @@ export const composeView = <Parent>(
   const headerField = (name: keyof Model["headers"], label: string) => {
     const recipient = name !== "subject";
     return field(
-      h,
       label,
       h.input
         .class(inputClassName)
@@ -54,9 +53,8 @@ export const composeView = <Parent>(
           autofocus: name === "to" && !focusMessage ? "" : undefined,
         })
         .value(model.headers[name])
-        .on("input", ({ value }) =>
-          emit(Message.EditedHeader({ field: name, value })),
-        ),
+        .on("input", ({ value }) => emit(Message.EditedHeader({ field: name, value }))),
+      h,
     );
   };
   const removeButton = (name: string, message: typeof Message.Type) =>
@@ -120,13 +118,16 @@ export const composeView = <Parent>(
           .attr("method", "post")
           .on("submit", emit(Message.Submitted()), { preventDefault: "always" })
           .children(
-            nativeSelect(h, {
-              label: "From",
-              value: senderReady ? from : "",
-              options: senderOptions(senders, model.from),
-              disabled: pending || senders.length === 0,
-              onChange: (from) => emit(Message.ChangedSender({ from })),
-            }),
+            nativeSelect(
+              {
+                label: "From",
+                value: senderReady ? from : "",
+                options: senderOptions(senders, model.from),
+                disabled: pending || senders.length === 0,
+                onChange: (from) => emit(Message.ChangedSender({ from })),
+              },
+              h,
+            ),
             model.loadingSenders
               ? h.p.attr("role", "status").children("Loading senders…")
               : model.senders === null &&
@@ -158,17 +159,19 @@ export const composeView = <Parent>(
                     emit(Message.EditedBody({ body })),
                   ),
               ),
-            fileInput(h, {
-              id: fileInputId,
-              label: "Attach files (10 MB total)",
-              multiple: true,
-              disabled: pending,
-              pending: preparing,
-              error: model.fileError,
-              onChange: emit(Message.PickedFiles()),
-            }),
-            attachments.length > 0 &&
-              h.ul.class("inbox-compose-attachments").children(attachments),
+            fileInput(
+              {
+                id: fileInputId,
+                label: "Attach files (10 MB total)",
+                multiple: true,
+                disabled: pending,
+                pending: preparing,
+                error: model.fileError,
+                onChange: emit(Message.PickedFiles()),
+              },
+              h,
+            ),
+            attachments.length > 0 && h.ul.class("inbox-compose-attachments").children(attachments),
             alert(
               {
                 message:

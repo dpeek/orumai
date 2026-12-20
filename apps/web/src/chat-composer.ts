@@ -1,5 +1,11 @@
-import { inputGroupControlClassName, IconTooltip } from "@orumai/ui/effect";
-import { alert, button, buttonClassName, outlineIcon } from "@orumai/ui/effect";
+import {
+  inputGroupControlClassName,
+  IconTooltip,
+  alert,
+  buttonElement as button,
+  buttonClassName,
+  outlineIcon,
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";

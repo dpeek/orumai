@@ -8,17 +8,17 @@ import {
   applyAttributes,
 } from "@orumai/ui/view-attributes";
 import { renderSection } from "./render-section.ts";
-import { Dialog } from "@orumai/ui";
 import {
+  Dialog,
   AlertDialog,
   backIconPaths,
-  button,
+  buttonElement as button,
   NavigationDrawer,
   pillLinks,
   sidebarLinks,
   outlineIcon,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";

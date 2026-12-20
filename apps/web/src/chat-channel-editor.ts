@@ -1,13 +1,13 @@
 import {
   ModalDialog,
   alert,
-  button,
+  buttonElement as button,
   dialogFooterClassName,
   field,
   inputClassName,
   item,
   itemGroup,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import type { Html } from "effect/ui/html";
@@ -377,7 +377,6 @@ export const view = <Parent>(
               .on("submit", emit(Message.SubmittedQuery()), submitOptions)
               .children(
                 field(
-                  h,
                   "Name or email",
                   h.input
                     .class(inputClassName)
@@ -389,9 +388,8 @@ export const view = <Parent>(
                       autofocus: "",
                     })
                     .value(model.query)
-                    .on("input", ({ value }) =>
-                      emit(Message.EditedQuery({ value })),
-                    ),
+                    .on("input", ({ value }) => emit(Message.EditedQuery({ value }))),
+                  h,
                 ),
                 button(h, {
                   size: "sm",
@@ -503,7 +501,6 @@ export const view = <Parent>(
           .on("submit", emit(Message.SubmittedName()), submitOptions)
           .children(
             field(
-              h,
               "Channel name",
               h.input
                 .class(inputClassName)
@@ -515,9 +512,8 @@ export const view = <Parent>(
                   autofocus: create ? "" : undefined,
                 })
                 .value(model.name)
-                .on("input", ({ value }) =>
-                  emit(Message.EditedName({ value })),
-                ),
+                .on("input", ({ value }) => emit(Message.EditedName({ value }))),
+              h,
             ),
             button(h, {
               size: "sm",

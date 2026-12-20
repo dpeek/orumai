@@ -1,16 +1,18 @@
 import { Html as BrowserHtml } from "effect/ui/html";
-import { ellipsisIconPaths, mailIconPaths, trashIconPaths } from "@orumai/ui";
 import {
+  ellipsisIconPaths,
+  mailIconPaths,
+  trashIconPaths,
   alert,
   AlertDialog,
-  button,
-  DropdownMenu,
+  buttonElement as button,
+  ActionMenu as DropdownMenu,
   field,
   inputClassName,
   item,
   itemGroup,
   spinner,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -439,7 +441,6 @@ const InvitationSettings = Html.component({
             .on("submit", Message.Submitted(), { preventDefault: "always" })
             .children(
               field(
-                h,
                 "Email address",
                 h.input
                   .class(inputClassName)
@@ -454,9 +455,8 @@ const InvitationSettings = Html.component({
                     "data-slot": "input",
                   })
                   .value(model.email)
-                  .on("input", ({ value }) =>
-                    Message.ChangedEmail({ email: value }),
-                  ),
+                  .on("input", ({ value }) => Message.ChangedEmail({ email: value })),
+                h,
               ),
               button(h, {
                 props: {

@@ -13,13 +13,11 @@ import {
   signalLowIconPaths,
   signalMediumIconPaths,
   userCheckIconPaths,
-} from "@orumai/ui";
-import {
   CalendarPicker,
   Combobox,
-  DropdownMenu as PropertyMenu,
+  ActionMenu as PropertyMenu,
   PopoverPanel,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import {
   canPickTaskProperties,

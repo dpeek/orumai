@@ -1,12 +1,9 @@
-import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import { Schema } from "effect";
 import type { View } from "effect/ui";
 import type { Html as EffectHtml } from "effect/ui/html";
 import { Avatar as EffectAvatar } from "effect/ui/kit";
 import { avatarSizes, controls } from "./tokens.stylex.ts";
-
-type Html = View.Content<any> | string | false | null | undefined;
 
 const revealAvatarImage = (element: HTMLImageElement) => {
   const reveal = () => element.setAttribute("data-loaded", "");
@@ -82,7 +79,7 @@ export const SmallAvatar = Schema.Struct({
   className: Schema.optionalKey(Schema.String),
 });
 
-export const effectAvatar = <Message>(
+export const avatar = <Message>(
   h: EffectHtml.H<Message>,
   {
     fallback,
@@ -138,7 +135,7 @@ export const smallAvatar = <Message>(
   h: EffectHtml.H<Message>,
   props: typeof SmallAvatar.Type,
   key: string,
-) => effectAvatar(h, { ...props, size: "sm", fit: "cover" }, key);
+) => avatar(h, { ...props, size: "sm", fit: "cover" }, key);
 
 export const createAvatar = ({
   fallback,

@@ -1,5 +1,4 @@
-import { itemClassName, itemClassNames } from "@orumai/ui";
-import { button } from "@orumai/ui/effect";
+import { itemClassName, itemClassNames, buttonElement as button } from "@orumai/ui";
 import { Effect, Schema, Stream } from "effect";
 import { Command, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";

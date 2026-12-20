@@ -44,8 +44,10 @@ import {
   sidebarGroup,
   taskIconPaths,
   uploadIconPaths,
+  AlertDialog,
+  ToastStack,
+  spinner,
 } from "@orumai/ui";
-import { AlertDialog, ToastStack, spinner } from "@orumai/ui/effect";
 import { Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import * as UI from "effect/ui";
 import { defaultToastLimit } from "@orumai/ui/toast-entry";

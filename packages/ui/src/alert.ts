@@ -2,13 +2,11 @@ import { Html as BrowserHtml } from "effect/ui/html";
 import { applyAttributes, key, attribute } from "./view-attributes.ts";
 import * as stylex from "@stylexjs/stylex";
 import type { View } from "effect/ui";
-import type { Html as EffectHtml } from "effect/ui/html";
 import { outlineIcon } from "./icons.ts";
 import { alertColors, controls } from "./tokens.stylex.ts";
 
 // Adapted from CreaseUI's StyleX Alert. See ../THIRD_PARTY_NOTICES.md.
 
-type Html = View.Content<any> | string | false | null | undefined;
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
@@ -82,61 +80,6 @@ const rootClassName = (severity: AlertSeverity, empty: boolean) =>
 const iconClassName = stylex.props(styles.icon).className ?? "";
 const titleClassName = stylex.props(styles.title).className ?? "";
 
-export const effectAlert = <Message>(
-  {
-    message,
-    severity,
-    announcement,
-    messageId,
-    action,
-  }: AlertContent & {
-    action?: View.Input<NoInfer<Message>>;
-  },
-  h: EffectHtml.H<Message>,
-) =>
-  h.div
-    .class(rootClassName(severity, !message))
-    .attrs({ "data-slot": "alert", "data-severity": severity })
-    .children(
-      message &&
-        h.svg
-          .class(iconClassName)
-          .attrs({
-            "data-slot": "alert-icon",
-            "aria-hidden": "true",
-            viewBox: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            "stroke-width": "2",
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-          })
-          .children(...icons[severity].map((path) => h.path.attr("d", path))),
-      h.div
-        .key("title")
-        .class(titleClassName)
-        .attrs({
-          id: messageId,
-          "data-slot": "alert-title",
-          role: announcement === "static" ? undefined : announcement,
-          "aria-live":
-            announcement === "static"
-              ? undefined
-              : announcement === "alert"
-                ? "assertive"
-                : "polite",
-          "aria-atomic": announcement === "static" ? undefined : "true",
-        })
-        .children(message ?? ""),
-      message &&
-        action &&
-        h.div
-          .key("action")
-          .attr("data-slot", "alert-action")
-          .class(stylex.props(styles.action).className ?? "")
-          .children(action),
-    );
-
 export const alert = <Message>(
   {
     message,
@@ -144,9 +87,9 @@ export const alert = <Message>(
     announcement,
     messageId,
     action,
-  }: AlertContent & Readonly<{ action?: Html | undefined }>,
+  }: AlertContent & Readonly<{ action?: View.Input<NoInfer<Message>> }>,
   h: HtmlBuilder<Message>,
-): Html =>
+) =>
   h.div
     .attr("data-slot", "alert")
     .attr("data-severity", severity)
@@ -181,7 +124,7 @@ export const alert = <Message>(
               .key("action")
               .attr("data-slot", "alert-action")
               .class(stylex.props(styles.action).className ?? "")
-              .children([action]),
+              .children(action),
           ]
         : []),
     ]);

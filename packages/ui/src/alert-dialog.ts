@@ -5,7 +5,7 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
 import { Button, Dialog } from "effect/ui/kit";
-import { effectAlert } from "./alert.ts";
+import { alert } from "./alert.ts";
 import { buttonClassName } from "./button.ts";
 import { dialogStyles, modalStyles } from "./dialog-surface.ts";
 import { focusRingStyles } from "./focus-ring.ts";
@@ -140,7 +140,7 @@ export const Confirmation = EffectHtml.component({
                           )
                           .children(config.description),
                       ),
-                    effectAlert(
+                    alert(
                       {
                         message: config.error,
                         severity: "error",

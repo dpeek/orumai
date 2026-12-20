@@ -1,9 +1,6 @@
-import { Html as BrowserHtml } from "effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
 import type { Html as EffectHtml } from "effect/ui/html";
 import { controls } from "./tokens.stylex.ts";
-
-type HtmlBuilder<Message> = BrowserHtml.H<Message>;
 
 const styles = stylex.create({
   time: {
@@ -34,7 +31,7 @@ const relativeTimestamp = (date: Date, now: number) => {
   return absolute.format(date);
 };
 
-export const effectTimestamp = <Message>(
+export const timestamp = <Message>(
   value: number,
   now: number,
   h: EffectHtml.H<Message>,
@@ -50,20 +47,4 @@ export const effectTimestamp = <Message>(
     })
     .class(stylex.props(styles.time).className ?? "")
     .children(format(date, now));
-};
-
-export const timestamp = <Message>(
-  value: number,
-  now: number,
-  h: HtmlBuilder<Message>,
-  format = relativeTimestamp,
-) => {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  return h.time
-    .attr("data-slot", "timestamp")
-    .attr("datetime", date.toISOString())
-    .attr("title", exact.format(date))
-    .class(stylex.props(styles.time).className ?? "")
-    .children([format(date, now)]);
 };

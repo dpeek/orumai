@@ -1,6 +1,6 @@
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute, applyAttributes } from "@orumai/ui/view-attributes";
-import { alert, button, Checkbox, nativeSelect } from "@orumai/ui/effect";
+import { alert, buttonElement as button, Checkbox, nativeSelect } from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema, type View } from "effect/ui";
 import { Html as EffectHtml } from "effect/ui/html";
@@ -87,20 +87,22 @@ const Preferences = EffectHtml.component({
     return h.div.children(
       row(
         h.label.attr("for", themeId).children("Theme"),
-        nativeSelect(h, {
-          id: themeId,
-          label: "Theme",
-          showLabel: false,
-          value: theme,
-          options: ThemePreference.literals.map((value) => ({
-            value,
-            label: themeLabels[value],
-          })),
-          disabled: busy || themeStatus === "Saving",
-          onChange: (value) => interact(Action.SelectedTheme({ value })),
-        }),
-        themeStatus === "Saving" &&
-          h.p.attr("role", "status").children("Saving theme…"),
+        nativeSelect(
+          {
+            id: themeId,
+            label: "Theme",
+            showLabel: false,
+            value: theme,
+            options: ThemePreference.literals.map((value) => ({
+              value,
+              label: themeLabels[value],
+            })),
+            disabled: busy || themeStatus === "Saving",
+            onChange: (value) => interact(Action.SelectedTheme({ value })),
+          },
+          h,
+        ),
+        themeStatus === "Saving" && h.p.attr("role", "status").children("Saving theme…"),
         alert(
           {
             message:
@@ -168,18 +170,20 @@ const Preferences = EffectHtml.component({
       vaultAutoLock !== null &&
         row(
           h.label.attr("for", autoLockId).children("Vault auto-lock"),
-          nativeSelect(h, {
-            id: autoLockId,
-            label: "Vault auto-lock",
-            showLabel: false,
-            value: vaultAutoLock,
-            options: [
-              { value: "navigation", label: "Lock on navigation" },
-              { value: "sign-out", label: "Lock on sign out" },
-            ],
-            onChange: (value) =>
-              interact(Action.SelectedVaultAutoLock({ value })),
-          }),
+          nativeSelect(
+            {
+              id: autoLockId,
+              label: "Vault auto-lock",
+              showLabel: false,
+              value: vaultAutoLock,
+              options: [
+                { value: "navigation", label: "Lock on navigation" },
+                { value: "sign-out", label: "Lock on sign out" },
+              ],
+              onChange: (value) => interact(Action.SelectedVaultAutoLock({ value })),
+            },
+            h,
+          ),
         ),
     );
   },

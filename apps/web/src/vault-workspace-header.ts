@@ -1,13 +1,13 @@
-import { plusIconPaths } from "@orumai/ui";
 import {
+  plusIconPaths,
   backIconPaths,
-  button,
-  DropdownMenu,
+  buttonElement as button,
+  ActionMenu as DropdownMenu,
   NavigationDrawer,
-  NavigationPopover,
+  Popover,
   outlineIcon,
   toolbar,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Exit, Schema, Scope, Stream } from "effect";
 import { Mount, UiSchema, type View } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";
@@ -105,22 +105,22 @@ const screenHeader = <Message>(
     .attr("tabindex", "-1")
     .children(
       toolbar(
+        {
+          start: [
+            ...(navigation ?? []),
+            compactSwitcher,
+            title
+              ? h.h1
+                  .attrs({
+                    title,
+                    "data-workspace-screen-title": titleIsScreenName ? "" : undefined,
+                  })
+                  .children(title)
+              : undefined,
+          ],
+          end,
+        },
         h,
-        [
-          ...(navigation ?? []),
-          compactSwitcher,
-          title
-            ? h.h1
-                .attrs({
-                  title,
-                  "data-workspace-screen-title": titleIsScreenName
-                    ? ""
-                    : undefined,
-                })
-                .children(title)
-            : undefined,
-        ],
-        end,
       ),
     );
 
@@ -177,15 +177,18 @@ export const VaultWorkspaceHeader = Html.component({
   },
   view: (h, { filters, switcherOpen }) => {
     const state = h.props;
-    const switcher = NavigationPopover(h, {
-      id: "screen-switcher",
-      open: switcherOpen,
-      label: "Switch screen",
-      triggerText: "Vault",
-      triggerLabel: "Vault, switch screen",
-      links: destinations,
-      onOpenChange: (open) => Message.ChangedSwitcherOpen({ open }),
-    });
+    const switcher = Popover.navigation(
+      {
+        id: "screen-switcher",
+        open: switcherOpen,
+        label: "Switch screen",
+        triggerText: "Vault",
+        triggerLabel: "Vault, switch screen",
+        links: destinations,
+        onOpenChange: (open) => Message.ChangedSwitcherOpen({ open }),
+      },
+      h,
+    );
     const split = state.layout && isWorkspaceSplit(state.layout);
     const iconButton = (
       label: string,

@@ -3,16 +3,14 @@ import {
   ellipsisIconPaths,
   Popover,
   trashIconPaths,
-} from "@orumai/ui";
-import {
-  button,
+  buttonElement as button,
   buttonClassName,
   itemDisclosure,
   nativeSelect,
   outlineIcon,
   PopoverPanel,
   timestamp,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Effect, Schema, Struct } from "effect";
 import { Component, Mount } from "effect/ui";
 import * as Attachments from "./inbox-attachments.ts";
@@ -690,18 +688,21 @@ const invitationCard = (
             .attr("role", "status")
             .children("This event was removed from your calendar.")
         : h.div.class("inbox-invitation-actions").children(
-            nativeSelect(h, {
-              label: "Calendar",
-              showLabel: false,
-              value: control?.calendarId ?? defaultCalendarId,
-              disabled: busy,
-              options: calendars.map(({ id, name }) => ({
-                value: id,
-                label: name,
-              })),
-              onChange: (calendarId) =>
-                interact(Message.ChoseInvitationCalendar({ part, calendarId })),
-            }),
+            nativeSelect(
+              {
+                label: "Calendar",
+                showLabel: false,
+                value: control?.calendarId ?? defaultCalendarId,
+                disabled: busy,
+                options: calendars.map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                })),
+                onChange: (calendarId) =>
+                  interact(Message.ChoseInvitationCalendar({ part, calendarId })),
+              },
+              h,
+            ),
             save(busy ? "Adding…" : "Add to Calendar", "outline"),
           ),
     error,
@@ -774,13 +775,16 @@ const quickReply = (
     })
     .children(
       draft.target && [
-        nativeSelect(h, {
-          label: "From",
-          value: senderReady ? from : "",
-          options: senderOptions(model.senders, draft.from),
-          disabled: sending || !model.senders.length,
-          onChange: (from) => emit(QuickReply.Message.ChangedSender({ from })),
-        }),
+        nativeSelect(
+          {
+            label: "From",
+            value: senderReady ? from : "",
+            options: senderOptions(model.senders, draft.from),
+            disabled: sending || !model.senders.length,
+            onChange: (from) => emit(QuickReply.Message.ChangedSender({ from })),
+          },
+          h,
+        ),
         !senderReady &&
           h.p.children(
             model.senders.length
@@ -914,6 +918,7 @@ export const readerView = (model: Reader, h: H) => {
                 const row = itemDisclosure(
                   {
                     key: id,
+                    variant: "outline",
                     media: profileAvatar(h, {
                       key: `sender/${id}`,
                       address,
@@ -946,9 +951,7 @@ export const readerView = (model: Reader, h: H) => {
                       messages.length > 1
                         ? {
                             label: `Message from ${address || "unknown sender"}, ${messageDateFormat.format(time)}${unread ? ", unread" : ""}`,
-                            onPress: interact(
-                              Message.ToggledMessage({ id, folder }),
-                            ),
+                            onClick: interact(Message.ToggledMessage({ id, folder })),
                             attributes: {
                               "data-thread-message-id": id,
                               "aria-describedby": preview

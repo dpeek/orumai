@@ -24,7 +24,7 @@ import { creationScreen, TaskEditor } from "./task-editor-view.ts";
 import { Effect } from "effect";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Scene as EffectScene } from "effect/ui/testing";
-import { Combobox, DropdownMenu } from "@orumai/ui/effect";
+import { Combobox, ActionMenu as DropdownMenu } from "@orumai/ui";
 
 vi.mock(
   import.meta.resolve("@stylexjs/stylex", import.meta.resolve("@orumai/ui")),

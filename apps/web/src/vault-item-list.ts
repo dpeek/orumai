@@ -3,8 +3,11 @@ import {
   itemClassName,
   itemClassNames,
   trashIconPaths,
+  avatar,
+  Checkbox,
+  ActionMenu as DropdownMenu,
+  outlineIcon,
 } from "@orumai/ui";
-import { avatar, Checkbox, DropdownMenu, outlineIcon } from "@orumai/ui/effect";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { BrowserHost, Html } from "effect/ui/html";

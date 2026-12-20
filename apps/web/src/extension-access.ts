@@ -9,7 +9,7 @@ import {
   ExtensionScope,
   vaultExtensionApprovalHash,
 } from "@orumai/core/extension-auth";
-import { alert, button, buttonClassName } from "@orumai/ui/effect";
+import { alert, buttonElement as button, buttonClassName } from "@orumai/ui";
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";

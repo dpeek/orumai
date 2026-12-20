@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { DropdownMenu, Combobox } from "@orumai/ui/effect";
+import { ActionMenu as DropdownMenu, Combobox } from "@orumai/ui";
 import { Effect } from "effect";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";

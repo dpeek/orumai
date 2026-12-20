@@ -1,9 +1,4 @@
-import {
-  alert,
-  button,
-  fieldClassNames,
-  inputClassName,
-} from "@orumai/ui/effect";
+import { alert, buttonElement as button, fieldClassNames, inputClassName } from "@orumai/ui";
 import type { Html } from "effect/ui/html";
 import { signInFormId } from "./browser-session.ts";
 import { forgotPasswordPage } from "./password-recovery-contract.ts";

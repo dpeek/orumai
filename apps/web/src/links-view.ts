@@ -9,16 +9,14 @@ import {
   linkIconPaths,
   navigationLinks,
   outlineIcon as shellIcon,
-} from "@orumai/ui";
-import {
   alert,
   avatar,
-  button,
+  buttonElement as button,
   buttonClassName,
   detailHeader,
   detailProperties,
   dialogFooterClassName,
-  DropdownMenu,
+  ActionMenu as DropdownMenu,
   empty,
   field,
   inputClassName,
@@ -27,7 +25,7 @@ import {
   outlineIcon,
   skeleton,
   visuallyHiddenStatus,
-} from "@orumai/ui/effect";
+} from "@orumai/ui";
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -266,7 +264,6 @@ const create = (
     })
     .children(
       field(
-        h,
         "Link URL",
         h.input
           .class(inputClassName)
@@ -288,9 +285,8 @@ const create = (
             readonly: disabled || saving ? "" : undefined,
           })
           .value(draft.url)
-          .on("input", ({ value: url }) =>
-            interact(Links.Message.EditedCreateUrl({ url })),
-          ),
+          .on("input", ({ value: url }) => interact(Links.Message.EditedCreateUrl({ url }))),
+        h,
       ),
       draft.validationError &&
         h.p
@@ -323,23 +319,25 @@ const create = (
 const detail = ({ url, savedAt }: typeof View.cases.Detail.Type, h: Builder) =>
   h.div.class("link-detail-fields").children(
     detailHeader(
-      new URL(url).hostname,
-      [
-        h.a
-          .attrs({
-            href: url,
-            target: "_blank",
-            rel: "noopener noreferrer",
-            "data-slot": "button",
-          })
-          .class(buttonClassName({ variant: "outline", size: "sm" }))
-          .children(outlineIcon(h, Links.openLinkIconPaths), "Open link"),
-        button(h, {
-          variant: "ghost",
-          size: "sm",
-          onPress: interact(Links.Message.RequestedCopyUrl({ url })),
-        }).children(outlineIcon(h, Links.copyUrlIconPaths), "Copy URL"),
-      ],
+      {
+        title: new URL(url).hostname,
+        actions: [
+          h.a
+            .attrs({
+              href: url,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              "data-slot": "button",
+            })
+            .class(buttonClassName({ variant: "outline", size: "sm" }))
+            .children(outlineIcon(h, Links.openLinkIconPaths), "Open link"),
+          button(h, {
+            variant: "ghost",
+            size: "sm",
+            onPress: interact(Links.Message.RequestedCopyUrl({ url })),
+          }).children(outlineIcon(h, Links.copyUrlIconPaths), "Copy URL"),
+        ],
+      },
       h,
     ),
     detailProperties(
