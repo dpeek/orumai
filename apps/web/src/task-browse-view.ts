@@ -727,7 +727,7 @@ export const TaskBrowse = Html.component({
 export type Dispatch<Parent> = (
   message: Tasks.Message,
   source: ItemSource | null,
-) => Parent;
+) => Parent | undefined;
 const hosted = <Parent>(
   screen: typeof Screen.Type,
   h: HtmlBuilder<Parent>,

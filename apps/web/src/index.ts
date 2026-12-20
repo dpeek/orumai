@@ -72,7 +72,7 @@ import {
   requestedHref,
 } from "./browser-history.ts";
 import { signInForm } from "./sign-in-form.ts";
-import { withViewDispatch } from "@orumai/ui/view-attributes";
+import { viewDispatch, withViewDispatch } from "@orumai/ui/view-attributes";
 import {
   markBrowserSessionChanged,
   sessionChangeKey,
@@ -5394,20 +5394,24 @@ const workspaceView = (
     model.page === "chat"
       ? model.navigation.mobile && model.chatRoute?.id != null
       : model.navigation.drawer;
-  const screenSwitcher: ScreenSwitcherSlot = (placement) =>
-    (placement === "compact") === compactSwitcher
-      ? AppNavigation.screenSwitcherView(
-          model.page,
-          model.navigation.switcherOpen,
-          isOwner(model),
-          canReadMail(model),
-          (open) =>
-            toNavigationMessage(
-              AppNavigation.Message.ChangedSwitcherOpen({ open }),
-            ),
-          h,
-        )
-      : null;
+  const switcherPlacement = compactSwitcher ? "compact" : "sidebar";
+  const placeSwitcher =
+    (render: () => Html): ScreenSwitcherSlot =>
+    (placement) =>
+      placement === switcherPlacement ? render() : null;
+  const screenSwitcher = placeSwitcher(() =>
+    AppNavigation.screenSwitcherView(
+      model.page,
+      model.navigation.switcherOpen,
+      isOwner(model),
+      canReadMail(model),
+      (open) =>
+        toNavigationMessage(
+          AppNavigation.Message.ChangedSwitcherOpen({ open }),
+        ),
+      h,
+    ),
+  );
   const browseType = collectionType(model);
   const accountId = model.account.id;
   const viewProps = () => {
@@ -5581,16 +5585,25 @@ const workspaceView = (
                                 layout: model.tasks.layout,
                                 sort: model.tasks.sort,
                               },
-                          viewInputs: {
-                            screenSwitcher,
+                          slots: {
+                            screenSwitcher: screenSwitcher(switcherPlacement),
+                            relationFilter: relationFilter(
+                              model,
+                              h,
+                              native.scope.workspaces,
+                            ),
+                          },
+                          viewInputs: (slots) => ({
+                            screenSwitcher: placeSwitcher(
+                              () => slots.screenSwitcher,
+                            ),
                             related: relatedSlot(model, h),
                             dependencies: dependencySlot(model, h),
                             itemSyncFailed: routeItems(model.soup).failed,
-                            relationFilter: () =>
-                              relationFilter(model, h, native.scope.workspaces),
+                            relationFilter: () => slots.relationFilter,
                             ...taskViewInputs(model),
                             ...native,
-                          },
+                          }),
                           toParentMessage: toTasksMessage,
                         });
                       },
@@ -5618,7 +5631,17 @@ const workspaceView = (
                                 relationSource: model.files.relationSource,
                                 relationMembers: model.files.relationMembers,
                               },
-                          viewInputs: {
+                          slots: {
+                            screenSwitcher: screenSwitcher(switcherPlacement),
+                            relationFilter: relationFilter(
+                              model,
+                              h,
+                              undefined,
+                              scope,
+                            ),
+                            savedViews: savedViewsControl(viewProps(), h),
+                          },
+                          viewInputs: (slots) => ({
                             scope,
                             selection: model.fileSelection
                               ? FileSelection.Workspace(model.fileSelection)
@@ -5636,18 +5659,19 @@ const workspaceView = (
                                   ),
                                 }
                               : {}),
-                            screenSwitcher,
+                            screenSwitcher: placeSwitcher(
+                              () => slots.screenSwitcher,
+                            ),
                             related: relatedSlot(model, h),
-                            relationFilter: () =>
-                              relationFilter(model, h, undefined, scope),
-                            savedViews: () => savedViewsControl(viewProps(), h),
+                            relationFilter: () => slots.relationFilter,
+                            savedViews: () => slots.savedViews,
                             ...(savedRoute
                               ? {
                                   savedViewHref: (id?: string) =>
                                     selectedSavedViewHref(savedRoute, id),
                                 }
                               : {}),
-                          },
+                          }),
                           toParentMessage: toFilesMessage,
                         });
                       },
@@ -6103,10 +6127,15 @@ const nativeTaskInputs = (
         tasks,
         { ...props, ...inputs, scope },
         h,
-        (message, source) =>
-          source?.initial === false
-            ? scopedTaskMessage(source)(message)
-            : toTasksMessage(message),
+        (message, source) => {
+          // The shell routes each row action to its workspace's reducer.
+          viewDispatch(h)?.(
+            source?.initial === false
+              ? scopedTaskMessage(source)(message)
+              : toTasksMessage(message),
+          );
+          return undefined;
+        },
       ),
   };
   if (!selection) return list;
