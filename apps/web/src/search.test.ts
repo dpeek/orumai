@@ -380,6 +380,7 @@ it("keeps private Related selections out of URLs and saved views and never falls
     }),
   ).model;
   expect(failed.failed).toBe(true);
+  expect(Search.mailResultsUnavailable(failed)).toBe(false);
   expect(Search.resultsFor(failed)).toEqual([]);
   const revoked = Search.update(filtered, select(null));
   expect(revoked.commands).toHaveLength(0);
@@ -889,15 +890,23 @@ it("browses Mail alongside local items and only fetches another page on demand",
       mailUnavailable: true,
       indexIncomplete: false,
     });
+    expect(Search.mailResultsUnavailable(offline)).toBe(true);
+    const tasksOnly = Search.update(
+      offline,
+      Search.Message.SelectedType({ type: "tasks" }),
+    );
+    expect(Search.mailResultsUnavailable(tasksOnly.model)).toBe(false);
     expect(Search.resultsFor(offline)).toMatchObject([{ kind: "task" }]);
     mailFailed = false;
     const retry = Search.update(offline, Search.Message.RetriedSearch());
+    expect(Search.mailResultsUnavailable(retry.model)).toBe(false);
     expect(Search.resultsFor(retry.model)).toEqual(Search.resultsFor(offline));
     const recovered = Search.update(
       retry.model,
       await Effect.runPromise(retry.commands![0]!.effect),
     ).model;
     expect(recovered.serverResponse?.mailUnavailable).toBe(false);
+    expect(Search.mailResultsUnavailable(recovered)).toBe(false);
     expect(Search.resultsFor(recovered)).toEqual(Search.resultsFor(first));
     expect(offsets).toEqual([0, searchLimit, 0, 0, 0, 0]);
     const noMail = Search.update(
@@ -1042,6 +1051,7 @@ it("retries only the missing page, keeping mixed results until access or the que
       await Effect.runPromise(pending.commands![0]!.effect),
     ).model;
     expect(failed.failed).toBe(true);
+    expect(Search.mailResultsUnavailable(failed)).toBe(false);
     expect(Search.resultsFor(failed)).toEqual(Search.resultsFor(first));
     const retry = Search.update(failed, second);
     const loaded = await Effect.runPromise(retry.commands![0]!.effect);
@@ -1621,6 +1631,7 @@ it.each([
     });
     const failed = Search.update(cold, unavailable).model;
     expect(failed.failed).toBe(true);
+    expect(Search.mailResultsUnavailable(failed)).toBe(false);
     expect(
       Search.update(failed, Search.Message.RetriedSearch()).commands,
     ).toHaveLength(1);
@@ -1724,6 +1735,7 @@ it("keeps local results through failed mail requests, retries and renames", () =
     Search.Message.Loaded({ request: pending.request!, response: null }),
   ).model;
   expect(failed.failed).toBe(true);
+  expect(Search.mailResultsUnavailable(failed)).toBe(true);
   expect(Search.resultsFor(failed).map(({ id }) => id)).toEqual([
     doc.id,
     task.id,

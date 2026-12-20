@@ -1,9 +1,6 @@
 import { expect, it, vi } from "@effect/vitest";
 import { Database } from "bun:sqlite";
 import { Schema } from "effect";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   searchSelectionFor,
   searchSelectionHash,
@@ -25,6 +22,7 @@ import {
 } from "../search-contract.ts";
 import { setItemReferenceRelation } from "./item-relations-store.ts";
 import {
+  expectD1ReadDepth,
   password,
   setupWorker,
   workspaceActorFixture,
@@ -55,25 +53,7 @@ it("prepares scoped item detail and relationship reads at D1's expression-depth 
     catalogItemsFormat,
   );
 
-  const directory = await mkdtemp(join(tmpdir(), "workspace-item-depth-"));
-  try {
-    const path = join(directory, "fixture.sqlite");
-    await Bun.write(path, sqlite.serialize());
-    const statements = prepare.mock.calls.map(([sql]: [string]) => sql);
-    expect(statements.length).toBeGreaterThan(0);
-    const result = Bun.spawnSync(
-      ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null", path],
-      {
-        // SQLite applies expression limits when it prepares each statement.
-        stdin: new TextEncoder().encode(
-          `.limit expr_depth 100\n${statements.join(";\n")};\n`,
-        ),
-      },
-    );
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  await expectD1ReadDepth(sqlite, prepare.mock.calls);
 });
 
 it("keeps Mail conversation identity independent of the selected message and supports existing links", () => {

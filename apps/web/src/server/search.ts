@@ -275,6 +275,8 @@ const aggregateSearch = async (
       access.accessRevision,
       access.workspaceId,
     );
+  // Look up the related item by key and join it once per workspace. Nesting
+  // its visibility checks in the relationship filters exceeds D1's depth limit.
   const withRelation = `${withScope},
     ${privateMatches ? `private_related AS (${privateMatches.sql} SELECT * FROM private_matches),` : ""}
 
@@ -282,9 +284,9 @@ const aggregateSearch = async (
       ? AS projects, ? AS relatedWorkspace, ? AS relatedId, ? AS linked, ? AS ready,
       ? AS referencesJson),
     relation_sources AS (
-      SELECT w.id, i.kind FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
-      CROSS JOIN args a
-      WHERE i.id = a.relatedId AND ${visible}
+      SELECT w.id, i.kind FROM args a CROSS JOIN readable w
+      JOIN workspace_items i ON i.workspace_id = w.id AND i.id = a.relatedId
+      WHERE a.relatedId IS NOT NULL AND ${visible}
         AND (w.id = a.relatedWorkspace OR (a.relatedWorkspace IS NULL AND w.initial))
         AND (a.linked OR w.writable)
     )`;
@@ -298,17 +300,17 @@ const aggregateSearch = async (
     relationship === "tasks" && kinds.includes("task")
       ? `UNION ALL
             SELECT 1 FROM workspace_item_edges e
-            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'task'
+            WHERE i.kind = 'task' AND source.kind = 'task'
               AND e.workspace_id = w.id AND e.kind = 'dependency'
               AND ((e.source_id = i.id AND e.target_id = a.relatedId)
                 OR (e.target_id = i.id AND e.source_id = a.relatedId))
             UNION ALL
             SELECT 1 FROM workspace_tasks t
-            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'project'
+            WHERE i.kind = 'task' AND source.kind = 'project'
               AND t.workspace_id = w.id AND t.item_id = i.id AND t.project_id = a.relatedId
             UNION ALL
             SELECT 1 FROM workspace_item_tags tag
-            WHERE i.kind = 'task' AND (SELECT kind FROM relation_sources) = 'tag'
+            WHERE i.kind = 'task' AND source.kind = 'tag'
               AND tag.workspace_id = w.id AND tag.item_id = i.id AND tag.tag_id = a.relatedId`
       : "";
   const matching = `${withRelation},
@@ -331,6 +333,7 @@ const aggregateSearch = async (
         w.id AS workspaceId, w.name AS workspaceName, NULL AS mailboxId, NULL AS threadId
       FROM readable w JOIN workspace_items i ON i.workspace_id = w.id
       CROSS JOIN args a
+      LEFT JOIN relation_sources source ON source.id = w.id
       WHERE (a.selected IS NULL OR w.id IN (SELECT value FROM json_each(a.selected)))
         AND ${authorizedFilters}
         AND i.kind IN (SELECT value FROM json_each(a.kinds))
@@ -377,7 +380,7 @@ const aggregateSearch = async (
             ))
         ))
         AND (a.relatedId IS NULL OR (
-          w.id IN (SELECT id FROM relation_sources)
+          source.id IS NOT NULL
           AND i.id <> a.relatedId
           AND a.linked = EXISTS (
             SELECT 1 FROM workspace_item_relations r WHERE r.workspace_id = w.id

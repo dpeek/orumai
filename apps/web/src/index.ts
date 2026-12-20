@@ -813,6 +813,10 @@ const foldNotifications = Update.foldChild({
   toParentMessage: toNotificationMessage,
   foldOutMessage: (action: Notifications.Action) => (model) => {
     switch (action._tag) {
+      case "RetryMailSearch":
+        return mailSearchFailed(model)
+          ? foldSearch(model, Search.Message.RetriedSearch())
+          : { model };
       case "ReloadApp":
         if (model.reloadDialogOpen) return { model };
         return hasUnsavedChanges(model)
@@ -6892,6 +6896,33 @@ const validateFileSelection =
     };
   };
 
+const mailSearchFailed = (model: Model) =>
+  !!(model.search.serverResponse?.mailUnavailable || model.search.failed) &&
+  showsSearchCollection(model) &&
+  Search.mailResultsUnavailable(searchContext(model));
+
+const selectMailSearchFeedback =
+  (previous: Model): Update.Step<Model, Message> =>
+  (model) => {
+    const failed = mailSearchFailed(model);
+    if (failed === mailSearchFailed(previous)) return { model };
+    const key = "search-mail";
+    return applyNotification(
+      model,
+      failed
+        ? {
+            _tag: "Notify",
+            notification: {
+              key,
+              variant: "Error",
+              title: "Mail results are unavailable.",
+              action: Notifications.Action.RetryMailSearch(),
+            },
+          }
+        : { _tag: "DismissNotification", key },
+    );
+  };
+
 const updateWithTheme = (model: Model, message: Message) => {
   const result = Update.combine(model, [
     (current) => update(current, message),
@@ -6908,6 +6939,7 @@ const updateWithTheme = (model: Model, message: Message) => {
     selectRelationChoices,
     selectDependencies,
     selectMembers,
+    selectMailSearchFeedback(model),
   ]);
   const theme = themeFor(result.model);
   // Apply the preference before rendering the next workspace frame.

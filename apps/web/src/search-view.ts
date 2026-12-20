@@ -532,19 +532,18 @@ const resultsFor = (
     ({ id }) => model.soup.workspaceSync[id]?.status === "syncing",
   );
   const remaining = Search.remoteKinds(model);
+  const mailUnavailable = Search.mailResultsUnavailable(model);
   const mailOnly = !searchKinds(model.filters.type, model.filters.types).length;
   const failure =
     !model.privateRelation && stale.length && model.filters.type !== "mail"
       ? `Sync unavailable for ${stale.map(({ name }) => name).join(", ")}.`
       : response?.unavailable
         ? "A workspace used by these filters is unavailable."
-        : response?.mailUnavailable
-          ? "Mail results are unavailable."
-          : model.failed && !hasMore
-            ? model.privateRelation
-              ? "Related results are unavailable."
-              : `${resultKinds.format(remaining.map(itemLabel)) || "Search"} results are unavailable.`
-            : null;
+        : model.failed && !hasMore && !mailUnavailable
+          ? model.privateRelation
+            ? "Related results are unavailable."
+            : `${resultKinds.format(remaining.map(itemLabel)) || "Search"} results are unavailable.`
+          : null;
   const status = Search.restoringTags(model)
     ? "Loading tags…"
     : !model.privateRelation && !requested(model.filters)
@@ -555,6 +554,7 @@ const resultsFor = (
         ? "Searching…"
         : !rows.length &&
             !failure &&
+            !mailUnavailable &&
             !response?.indexIncomplete &&
             !response?.mailIncomplete &&
             (response || !remaining.length)

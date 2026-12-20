@@ -7,7 +7,11 @@ import {
 } from "../account-invitation-contract.ts";
 import { filesAccountHeader } from "../files-contract.ts";
 import { queryItems, relatedItems, searchItemIndex } from "../item-query.ts";
-import { itemsAccountHeader, type ItemIndex } from "../item-sync-contract.ts";
+import {
+  itemReadHeaders,
+  itemsAccountHeader,
+  type ItemIndex,
+} from "../item-sync-contract.ts";
 import { createTaskProject } from "./task-projects-store.ts";
 import { writeTaskView } from "./task-views-store.ts";
 import { tagsApi } from "../items-contract.ts";
@@ -26,7 +30,11 @@ import { readItemPage } from "./item-sync.ts";
 import { setItemRelation } from "./item-relations-store.ts";
 import { createTag } from "./items-store.ts";
 import { createTask } from "./tasks-store.ts";
-import { password, setupWorker } from "./worker-test-fixture.ts";
+import {
+  expectD1ReadDepth,
+  password,
+  setupWorker,
+} from "./worker-test-fixture.ts";
 
 const itemIndex = async (
   db: Parameters<typeof readItemPage>[0],
@@ -582,6 +590,24 @@ it("searches scoped titles and the newest matching message per owned conversatio
   await write({ _tag: "Restore", id, receipt }, 602);
   expect((await search("type=views")).results).toEqual([]);
   expect(ids(await search(`relatedTo=${id}`))).toEqual([completed]);
+});
+
+it("prepares Mail and workspace searches at D1's expression-depth limit", async () => {
+  using sqlite = new Database(":memory:");
+  const { env, cookies, signIn, request } = await setupWorker(sqlite);
+  const cookie = cookies(await signIn(password));
+  const prepare = vi.spyOn(env.DB, "prepare");
+  for (const filters of [
+    "type=mail",
+    "type=all&q=planning",
+    `type=tasks&workspaceRelated=${crypto.randomUUID()}/${crypto.randomUUID()}`,
+  ]) {
+    const response = await request(`${searchApi}?workspace=all&${filters}`, {
+      headers: { cookie, ...itemReadHeaders },
+    });
+    expect(response.status).toBe(200);
+  }
+  await expectD1ReadDepth(sqlite, prepare.mock.calls);
 });
 
 it("pages an empty search across readable mailboxes in a stable conversation order", async () => {

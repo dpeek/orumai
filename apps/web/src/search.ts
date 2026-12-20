@@ -593,6 +593,19 @@ export const remoteKinds = (model: Context): SearchResult["kind"][] => {
   return kinds;
 };
 
+export const mailResultsUnavailable = (model: Context) => {
+  if (model.request || model.privateRelation || !model.mailAvailable)
+    return false;
+  if (model.serverResponse?.mailUnavailable)
+    return searchIncludesMail(model.filters);
+  // A single-source search can also be waiting only on Mail when the
+  // workspace items are already available locally.
+  if (!model.failed || (model.soup.sources && model.filters.workspaceIds))
+    return false;
+  const kinds = remoteKinds(model);
+  return kinds.length === 1 && kinds[0] === "mail";
+};
+
 export const queryFilters = (model: Model): SearchFilters =>
   model.collectionView.sort === "title" ||
   model.collectionView.sort === "workspace"
