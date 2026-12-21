@@ -1,20 +1,13 @@
-import {
-  DropdownMenu,
-  Popover,
-  trashIconPaths,
-  buttonElement as button,
-  buttonClassName,
-  nativeSelect,
-  outlineIcon,
-  PopoverPanel,
-} from "@orumai/ui";
+import { buttonElement as button, nativeSelect, outlineIcon } from "@orumai/ui";
 import { Schema, Struct } from "effect";
-import * as Attachments from "./inbox-attachments.ts";
+import * as Tools from "./inbox-message-tools.ts";
+import {
+  messageTools,
+  messageToolFeedback,
+} from "./inbox-message-tools-view.ts";
 import * as Compose from "./inbox-compose.ts";
 import {
-  inboxAttachmentApi,
   type ConversationMessage,
-  type InboxAttachment,
   InboxEntry,
   MailEntry,
   MailInvitation,
@@ -31,19 +24,16 @@ import {
 import { senderOptions } from "./inbox-send.ts";
 import * as Inbox from "./inbox.ts";
 import {
-  actionMenu,
   interact,
   participantAvatars,
   profileAvatar,
   type H,
 } from "./inbox-view-shared.ts";
 import { mailEditor } from "./mail-editor-contract.ts";
-import { mailboxUrl } from "./mail-settings-contract.ts";
 import { groupParticipants } from "./mail-avatar.ts";
 import { normalizePersonEmail } from "./people-contract.ts";
 import { calendarEventPath, defaultCalendarId } from "./calendar-contract.ts";
 import { calendarDays } from "./calendar-time.ts";
-import { fileSize } from "./file-display.ts";
 import {
   ConversationActions,
   conversationDetailToolbar,
@@ -87,7 +77,6 @@ export const conversationToolbar = (
 export const Reader = Schema.Struct({
   ...Inbox.Model.mapFields(
     Struct.pick([
-      "mailboxId",
       "folder",
       "readOnly",
       "thread",
@@ -97,25 +86,17 @@ export const Reader = Schema.Struct({
       "selected",
       "middleRevealed",
       "entry",
+      "messageTools",
       "entryRequest",
       "entryError",
       "readFailed",
-      "imageRequest",
-      "imageError",
-      "showPlainText",
       "invitationControls",
-      "attachmentPopover",
-      "messageMenu",
       "quickReply",
       "senders",
     ]),
   ).fields,
   composeReplyId: Inbox.Model.fields.selected,
-  unread: Schema.Boolean,
-  readPending: Schema.Boolean,
-  deletePending: Schema.Boolean,
-  restorePending: Schema.Boolean,
-  restoring: Schema.Boolean,
+  toolOptions: Schema.NullOr(Tools.ViewOptions),
   indexing: Schema.Boolean,
   canReply: Schema.Boolean,
   canForward: Schema.Boolean,
@@ -123,7 +104,6 @@ export const Reader = Schema.Struct({
 type Reader = typeof Reader.Type;
 
 export const readerProjection = (model: Inbox.Model): Reader => ({
-  mailboxId: model.mailboxId,
   folder: model.folder,
   readOnly: model.readOnly,
   thread: model.thread,
@@ -133,25 +113,15 @@ export const readerProjection = (model: Inbox.Model): Reader => ({
   selected: model.selected,
   middleRevealed: model.middleRevealed,
   entry: model.entry,
+  messageTools: model.messageTools,
+  toolOptions: Inbox.messageToolOptions(model),
   entryRequest: model.entryRequest,
   entryError: model.entryError,
   readFailed: model.readFailed,
-  imageRequest: model.imageRequest,
-  imageError: model.imageError,
-  showPlainText: model.showPlainText,
   invitationControls: model.invitationControls,
-  attachmentPopover: model.attachmentPopover,
-  messageMenu: model.messageMenu,
   quickReply: model.quickReply,
   senders: model.senders,
   composeReplyId: model.compose.reply?.originalId ?? null,
-  unread: Inbox.entryUnread(model),
-  readPending: Boolean(model.entry && model.readRequests[model.entry.id]),
-  deletePending: model.deleteRequest !== null,
-  restorePending: model.recovery.request !== null,
-  restoring: Boolean(
-    model.active && model.recovery.restoring === model.active.id,
-  ),
   indexing: model.list?.indexing ?? false,
   canReply: Inbox.replyTarget(model) !== null,
   canForward: Boolean(
@@ -161,189 +131,7 @@ export const readerProjection = (model: Inbox.Model): Reader => ({
   ),
 });
 
-const downloadAttachment = (
-  attachment: InboxAttachment,
-  id: string,
-  model: Reader,
-  h: H,
-) =>
-  h.a
-    .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
-    .attrs({
-      href: mailboxUrl(
-        inboxAttachmentApi(id, attachment.part, model.folder === "trash"),
-        model.mailboxId,
-      ),
-      download: attachment.name,
-      "data-slot": "button",
-      "aria-label": `Download ${attachment.name}`,
-      title: `Download ${attachment.name}`,
-    })
-    .children(outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"]));
-
-const attachmentActions = (model: Reader, h: H) => {
-  const entry = model.entry;
-  if (!entry?.attachments?.length || entry.id !== model.active?.id)
-    return undefined;
-  const popover = model.attachmentPopover;
-  const label = `Attachments (${entry.attachments.length})`;
-  const buttonId = Popover.buttonId(popover.id);
-  const emit = (message: typeof Popover.Message.Type) =>
-    interact(Inbox.toAttachmentPopoverMessage(message));
-  return h.div.children(
-    button(h, {
-      variant: "ghost",
-      size: "icon-sm",
-      onPress: emit(
-        popover.isOpen
-          ? Popover.Message.RequestedClose()
-          : Popover.Message.RequestedOpen(),
-      ),
-    })
-      .attrs({
-        id: buttonId,
-        "aria-label": label,
-        "aria-expanded": popover.isOpen ? "true" : "false",
-        "aria-controls": popover.id,
-      })
-      .children(
-        outlineIcon(h, [
-          "m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.5-8.5",
-        ]),
-      ),
-    PopoverPanel(h, {
-      props: {
-        panelId: popover.id,
-        anchorId: buttonId,
-        label,
-        labelledBy: "",
-        open: popover.isOpen,
-        placement: "bottom-end",
-        topLayer: true,
-        backdrop: false,
-        panelClassName: "",
-        compact: false,
-        focusSelector: "",
-        focusPanel: true,
-        sideOffset: 6,
-      },
-      slots: {
-        content: h.section
-          .class("inbox-attachments")
-          .attr("aria-label", "Attachments")
-          .children(
-            h.ul.children(
-              entry.attachments.map((attachment) =>
-                h.li.key(String(attachment.part)).children(
-                  h.div
-                    .class("inbox-attachment-details")
-                    .children(
-                      h.strong.children(attachment.name),
-                      h.span.children(fileSize(attachment.size)),
-                    ),
-                  button(h, {
-                    variant: "ghost",
-                    size: "icon-sm",
-                    props: { disabled: !attachment.preview },
-                    onPress: interact(
-                      Inbox.toAttachmentMessage(
-                        Attachments.Message.Opened({
-                          id: entry.id,
-                          part: attachment.part,
-                        }),
-                      ),
-                    ),
-                  })
-                    .attrs({
-                      "aria-label": `Preview ${attachment.name}`,
-                      title: attachment.preview
-                        ? `Preview ${attachment.name}`
-                        : "Preview unavailable for this file type",
-                      "aria-haspopup": "dialog",
-                      "aria-controls": Attachments.initial.dialog.id,
-                    })
-                    .children(
-                      outlineIcon(h, [
-                        "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z",
-                        "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
-                      ]),
-                    ),
-                  downloadAttachment(attachment, entry.id, model, h),
-                ),
-              ),
-            ),
-          ),
-      },
-      onEmit: {
-        CloseRequested: ({ focusLeft }) =>
-          emit(
-            focusLeft
-              ? Popover.Message.BlurredPanel()
-              : Popover.Message.RequestedClose(),
-          ),
-      },
-    }),
-  );
-};
-
-type MessageAction =
-  | "toggleUnread"
-  | "download"
-  | "restore"
-  | "loadBlockedImages"
-  | "retryImages"
-  | "togglePlainText";
-
-const messageTools = (model: Reader, h: H) => {
-  const { active, entry } = model;
-  if (!active) return undefined;
-  const trash = model.folder === "trash";
-  const items: DropdownMenu.Item<MessageAction>[] = [];
-  if (entry?.id === active.id && entry.html) {
-    items.push({
-      action: "togglePlainText",
-      label: model.showPlainText ? "Show formatted email" : "Show plain text",
-      iconPaths: ["M4 5h16M4 10h16M4 15h10M4 20h10"],
-    });
-    if (entry.remoteImages?.blocked)
-      items.push({
-        action: "loadBlockedImages",
-        label: "Load blocked images",
-        iconPaths: ["M3 3h18v18H3zM3 16l5-5 4 4 4-6 5 7M7 7h.01"],
-        disabled: model.imageRequest !== null,
-      });
-    if (model.imageError)
-      items.push({
-        action: "retryImages",
-        label: "Retry loading images",
-        iconPaths: ["M3 12a9 9 0 1 1 2.7 6.4M3 12V5m0 7h7"],
-        disabled: model.imageRequest !== null,
-      });
-  }
-  if (active.folder === "inbox") {
-    if (!trash && entry?.id === active.id && "receivedAt" in entry)
-      items.push({
-        action: "toggleUnread",
-        label: model.unread ? "Mark read" : "Mark unread",
-        disabled: model.readPending,
-        iconPaths: [Inbox.readIconPath],
-      });
-    items.push({
-      action: "download",
-      label: "Download .eml",
-      iconPaths: [
-        "M12 3v12m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4",
-      ],
-    });
-  }
-  if (trash)
-    items.push({
-      action: "restore",
-      label: model.restoring ? "Restoring…" : "Restore message",
-      disabled: model.restorePending,
-      iconPaths: [Inbox.restoreIconPath],
-    });
-
+const composeTools = (model: Reader, h: H) => {
   const compose = (
     mode: Parameters<typeof Compose.composeTriggerId>[0],
     label: string,
@@ -360,52 +148,34 @@ const messageTools = (model: Reader, h: H) => {
       })
       .children(outlineIcon(h, paths));
 
-  return h.div.class("inbox-message-tools").children(
-    attachmentActions(model, h),
-    model.canReply && [
-      compose(
-        "reply",
-        "Reply",
-        ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"],
-        Message.RequestedReply(),
-      ),
-      compose(
-        "reply-all",
-        "Reply all",
-        ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
-        Message.RequestedReplyAll(),
-      ),
-    ],
-    !trash &&
-      model.canForward &&
-      compose(
-        "forward",
-        "Forward",
-        ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
-        Message.RequestedForward(),
-      ),
-    !trash &&
-      !model.readOnly &&
-      button(h, {
-        variant: "ghost",
-        size: "icon-sm",
-        props: { disabled: model.deletePending },
-        onPress: interact(Message.RequestedMessageDelete({ id: active.id })),
-      })
-        .attrs({
-          "aria-label": "Delete message",
-          title: "Delete message",
-          "data-message-delete": "",
-        })
-        .children(outlineIcon(h, trashIconPaths)),
-    actionMenu(h, {
-      id: model.messageMenu.id,
-      open: model.messageMenu.isOpen,
-      label: "Message actions",
-      items,
-      emit: (message) => interact(Inbox.toMessageMenuMessage(message)),
-    }),
-  );
+  return [
+    ...(model.canReply
+      ? [
+          compose(
+            "reply",
+            "Reply",
+            ["m10 7-5 5 5 5", "M5 12h9a5 5 0 0 1 5 5v2"],
+            Message.RequestedReply(),
+          ),
+          compose(
+            "reply-all",
+            "Reply all",
+            ["M7 7l-5 5 5 5", "m12 7-5 5 5 5", "M7 12h9a5 5 0 0 1 5 5v2"],
+            Message.RequestedReplyAll(),
+          ),
+        ]
+      : []),
+    ...(model.folder !== "trash" && model.canForward
+      ? [
+          compose(
+            "forward",
+            "Forward",
+            ["m14 7 5 5-5 5", "M19 12h-9a5 5 0 0 0-5 5v2"],
+            Message.RequestedForward(),
+          ),
+        ]
+      : []),
+  ];
 };
 
 const invitationDateFormat = new Intl.DateTimeFormat(undefined, {
@@ -635,7 +405,7 @@ const entryContent = (model: Reader, h: H) => {
         .on("click", () => interact(Message.RetriedEntry()))
         .children("Retry"),
     ],
-    entry && messageBody(entry, h, model),
+    entry && messageBody(entry, h, model.messageTools),
     entry && "receivedAt" in entry && entry.invitationCalendars
       ? (entry.invitations ?? []).map((invitation) =>
           invitationCard(invitation, entry.invitationCalendars!, model, h),
@@ -737,7 +507,7 @@ const quickReply = (
 };
 
 export const readerView = (model: Reader, h: H) => {
-  const { active, selected } = model;
+  const { active, selected, entry, toolOptions } = model;
   if (!selected) return undefined;
   const messages = readerMessages(model.thread?.messages, model.entry);
   const profiles = findProfiles(model.thread?.profiles);
@@ -756,6 +526,14 @@ export const readerView = (model: Reader, h: H) => {
         model.composeReplyId,
       ]);
   const firstHidden = middle > 0 ? messages[1]?.id : undefined;
+  const options = entry && toolOptions && { ...toolOptions, entry };
+  const emit = (message: Tools.Message) =>
+    interact(
+      Message.GotMessageTools({
+        key: options ? Tools.targetKey(options.target) : "",
+        message,
+      }),
+    );
   return mailReader(
     {
       key: selected,
@@ -788,8 +566,21 @@ export const readerView = (model: Reader, h: H) => {
       ],
       active: active && {
         id: active.id,
-        content: [entryContent(model, h)],
-        actions: messageTools(model, h),
+        content: [
+          ...(options
+            ? messageToolFeedback(model.messageTools, options, emit, h)
+            : []),
+          entryContent(model, h),
+        ],
+        actions:
+          options &&
+          messageTools(
+            model.messageTools,
+            options,
+            emit,
+            h,
+            composeTools(model, h),
+          ),
       },
       sender: ({ id, folder, people }, address) => {
         const person = profiles.get(normalizePersonEmail(address));

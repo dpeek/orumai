@@ -1942,8 +1942,11 @@ button {
   gap: 0.25rem;
 }
 
-.inbox-message-tools [data-message-delete]:is(:hover, :focus-visible) {
-  color: light-dark(#a42020, #ff9797);
+@media (pointer: coarse) {
+  :is(.inbox-message-tools, .inbox-attachments) [data-slot="button"] {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }
 
 @media (max-width: 35rem) {

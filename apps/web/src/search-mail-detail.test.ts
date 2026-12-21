@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { DropdownMenu } from "@orumai/ui";
 import * as Inbox from "./inbox.ts";
+import * as Tools from "./inbox-message-tools.ts";
+import * as Attachments from "./inbox-attachments.ts";
 import { Effect } from "effect";
 import { html as inertHtml } from "./route-view-test-support.ts";
 import { afterEach, vi } from "vitest";
@@ -38,6 +40,14 @@ vi.mock("@orumai/ui", async () => {
       ...rowMenu,
       create: () => ({ update: rowMenu.createUpdate() }),
     },
+    ActionMenu: (_h: unknown, { props }: { props: unknown }) =>
+      JSON.stringify(props),
+    PopoverPanel: (_h: unknown, { slots }: { slots: unknown }) =>
+      JSON.stringify(slots),
+    outlineIcon: vi.fn(),
+    buttonElement: (h: typeof inertHtml, props: unknown) =>
+      h.button.attr("data-props", JSON.stringify(props)),
+    ellipsisIconPaths: [],
     button: vi.fn(),
     buttonClassName: () => "",
     ellipsisIcon: vi.fn(),
@@ -61,7 +71,7 @@ const content = {
   from: "sender@example.org",
   to: "recipient@example.org",
   text: "Agenda",
-  preview: "complete",
+  preview: "complete" as const,
 };
 const received = { ...content, id, mailboxId, receivedAt: 1, unread: true };
 const sent = { ...content, id: sentId, sentAt: 2, text: "Sent agenda" };
@@ -149,7 +159,7 @@ it("expands the older matching message and opens another message without writing
     });
 });
 
-it("shows a single sent match using the Mail sandbox without message actions", async () => {
+it("shows a single sent match with display options and the Mail sandbox", async () => {
   const fetch = vi.fn(async (url: string) =>
     Response.json(
       url.includes("/conversations/")
@@ -167,8 +177,9 @@ it("shows a single sent match using the Mail sandbox without message actions", a
   expect(html).toContain("HTML agenda");
   expect(html).toContain(mailHtmlSandbox);
   expect(html).toContain("no-referrer");
+  expect(html).toContain("Show plain text");
   expect(html).not.toMatch(
-    /Delete message|Message actions|Reply|data-thread-message-id/,
+    /Delete message|Mark message|Download \.eml|Reply|data-thread-message-id/,
   );
   expect(pane(model, send, inertHtml).openInMail).toBe(
     `/app/mail/all/${sentId}?mailbox=team#message`,
@@ -499,4 +510,189 @@ it("uses Mail's batch Undo with the original mailbox after deletion in Search", 
     `/api/inbox/trash/batches/${batchId}/restore?mailbox=team`,
     expect.objectContaining({ method: "POST" }),
   );
+});
+
+const tool = (model: Step["model"], message: Tools.Message) =>
+  Message.Tools({
+    key: Tools.targetKey({
+      ...model.active!,
+      mailboxId: model.mailboxId,
+      trash: false,
+    }),
+    message,
+  });
+const pick = (model: Step["model"], item: string) =>
+  update(
+    model,
+    tool(
+      model,
+      Tools.Message.Menu({
+        message: DropdownMenu.Message.SelectedItem({ item }),
+      }),
+    ),
+  );
+
+it("marks the expanded older message in either mailbox without changing the other message", async () => {
+  const fetch = vi.fn(async () =>
+    Response.json({
+      latestIncomingId: latest,
+      unreadIncomingIds: [latest],
+      unread: false,
+      unreadCount: 1,
+      version: 2,
+      changed: true,
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  for (const mailboxId of ["team", "personal"]) {
+    const model = {
+      ...withThread(
+        { allowed: true, manage: false, readOnly: true },
+        mailboxId,
+      ),
+      entry: { ...received, mailboxId },
+    };
+    const result = await complete(pick(model, "toggleUnread"));
+    expect(result.model.entry).toMatchObject({ unread: false });
+    expect(result.model.thread?.messages.at(-1)?.unread).toBe(true);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/inbox/${id}/read?mailbox=${mailboxId}`,
+      expect.objectContaining({ method: "PATCH", body: '{"unread":false}' }),
+    );
+    expect(pick(model, "delete").commands).toBeUndefined();
+  }
+});
+
+it("deletes an expanded sent message by its own folder and keeps the matching result", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  const model = {
+    ...withThread(),
+    active: { id: sentId, folder: "sent" as const },
+    entry: sent,
+  };
+  expect(pick(model, "download").commands).toBeUndefined();
+  expect(pick(model, "toggleUnread").commands).toBeUndefined();
+  const failure = await complete(pick(model, "delete"));
+  expect(failure.feedback).toMatchObject({
+    notification: { variant: "Error" },
+  });
+  expect(failure.model.active?.id).toBe(sentId);
+  expect(failure.model.thread?.messages).toHaveLength(3);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const success = await complete(pick(failure.model, "delete"));
+  expect(fetch).toHaveBeenLastCalledWith(
+    `/api/inbox/sent/${sentId}?mailbox=team`,
+    expect.objectContaining({ method: "DELETE" }),
+  );
+  expect(success.removedMessage).toBe(sentId);
+  expect(success.model.active?.id).toBe(id);
+  expect(success.model.thread?.messages.map(({ id }) => id)).toEqual([
+    id,
+    latest,
+  ]);
+  expect(success.feedback).toMatchObject({
+    notification: { action: { id: sentId, mailboxId, _tag: "RestoreMail" } },
+  });
+});
+
+it("keeps unsupported previews separate from downloadable parts and drops stale failures", async () => {
+  const attachments = [
+    {
+      part: 0,
+      name: "notes.txt",
+      size: 20,
+      mediaType: "text/plain",
+      preview: "text" as const,
+    },
+    {
+      part: 1,
+      name: "archive.zip",
+      size: 40,
+      mediaType: "application/zip",
+      preview: null,
+    },
+  ];
+  const model = { ...withThread(), entry: { ...received, attachments } };
+  expect(render(model)).toContain("Attachments (2)");
+  expect(render(model)).toContain("Preview unavailable for archive.zip");
+  expect(render(model)).toContain("Download archive.zip");
+  expect(render({ ...model, entry: received })).not.toContain("Attachments (");
+
+  const preview = (part: number) =>
+    update(
+      model,
+      tool(
+        model,
+        Tools.Message.Attachment({
+          message: Attachments.Message.Opened({ id, part }),
+        }),
+      ),
+    );
+  expect(preview(1).model.messageTools.attachment.dialog.isOpen).toBe(false);
+  const visible = preview(0).model;
+  expect(visible.messageTools.attachment.dialog.isOpen).toBe(true);
+  const changed = update(visible, Message.ToggledMessage({ id: sentId })).model;
+  const revoked = setAccess(visible, { ...ownerAccess, allowed: false }).model;
+  expect(changed.messageTools.attachment.dialog.isOpen).toBe(false);
+  expect(revoked.messageTools.attachment.dialog.isOpen).toBe(false);
+
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  const downloading = update(
+    model,
+    tool(model, Tools.Message.DownloadAttachment({ part: 1 })),
+  );
+  const failed = await complete(downloading);
+  expect(fetch).toHaveBeenLastCalledWith(
+    `/api/inbox/${id}/attachments/1?mailbox=team`,
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  expect(failed.model.messageTools.downloadError).toContain(
+    "Could not download archive.zip",
+  );
+  expect(
+    (await complete(pick(model, "download"))).model.messageTools.downloadError,
+  ).toContain(".eml");
+  expect(fetch).toHaveBeenLastCalledWith(
+    `/api/inbox/${id}/original?mailbox=team`,
+    expect.objectContaining({ cache: "no-store" }),
+  );
+  const pending = await Effect.runPromise(downloading.commands![0]!.effect);
+  expect(update(changed, pending).model.messageTools.downloadError).toBeNull();
+});
+
+it("requests remote images only with consent, preserves it for retry and resets it on selection", async () => {
+  const remoteImages = { available: 1, blocked: 1, loaded: 0, unavailable: 0 };
+  const model = {
+    ...withThread(),
+    entry: { ...received, html: "<p>Formatted</p>", remoteImages },
+  };
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  expect(render(model)).toContain("Load blocked images");
+  expect(pick(model, "togglePlainText").model.messageTools.showPlainText).toBe(
+    true,
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  const failed = await complete(pick(model, "loadBlockedImages"));
+  expect(failed.model.messageTools.imageError).toBe(true);
+  const retry = pick(failed.model, "retryImages");
+  expect(retry.commands?.[0]?.args).toMatchObject({
+    id,
+    mailboxId,
+    includeBlocked: true,
+  });
+  expect(fetch).toHaveBeenLastCalledWith(
+    `/api/inbox/${id}?images=all&mailbox=team`,
+    expect.objectContaining({ headers: { "x-effect-auth-csrf": "1" } }),
+  );
+  const shifted = update(
+    retry.model,
+    Message.ToggledMessage({ id: sentId }),
+  ).model;
+  expect(shifted.messageTools.includeBlocked).toBe(false);
+  expect(
+    update(shifted, await Effect.runPromise(retry.commands![0]!.effect)).model,
+  ).toBe(shifted);
 });

@@ -1,17 +1,12 @@
 import { matchMessage } from "@orumai/ui/match-message";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import { MailboxId } from "@orumai/core/mail-import";
-import {
-  mailFetch,
-  selectedMailbox,
-  selectedMailboxUrl,
-} from "./mailbox-client.ts";
+import { mailFetch, selectedMailbox } from "./mailbox-client.ts";
 import {
   Dialog,
   DropdownMenu,
   ItemActionMenu,
   noiseIconPath,
-  Popover,
   trashIconPaths,
 } from "@orumai/ui";
 import { Effect, Option, Schema } from "effect";
@@ -25,7 +20,7 @@ import {
   CalendarId,
   defaultCalendarId,
 } from "./calendar-contract.ts";
-import * as Attachments from "./inbox-attachments.ts";
+import * as Tools from "./inbox-message-tools.ts";
 import * as Filters from "./inbox-filters.ts";
 import * as Recovery from "./inbox-recovery.ts";
 import * as Compose from "./inbox-compose.ts";
@@ -48,9 +43,7 @@ import {
   inboxComposeLimits,
   inboxInvitationApi,
   InboxEntry,
-  MailRemoteImages,
   InboxMessageId,
-  inboxOriginalApi,
   inboxReadApi,
   InboxReadStatus,
   InboxSenders,
@@ -150,17 +143,9 @@ type RowAction =
   | "toggleUnread"
   | "delete"
   | "restore";
-type MessageAction =
-  | "toggleUnread"
-  | "download"
-  | "restore"
-  | "loadBlockedImages"
-  | "retryImages"
-  | "togglePlainText";
 type ConversationAction =
   typeof SenderPriority.Type | "toggleUnread" | "delete";
 export const conversationMenu = DropdownMenu.create<ConversationAction>();
-const messageMenu = DropdownMenu.create<MessageAction>();
 const rowMenu = ItemActionMenu.create<RowAction>();
 const rowActions = ItemActionMenu.init("mail-row-actions");
 export const emptyTrashDialogId = "mail-empty-trash";
@@ -181,7 +166,6 @@ export const Model = Schema.Struct({
   filters: Filters.Model,
   folderSheet: Dialog.Model,
   conversationMenu: DropdownMenu.Model,
-  messageMenu: DropdownMenu.Model,
   rowActions: ItemActionMenu.Model,
   list: Schema.NullOr(MailPage),
   listRequest: Schema.NullOr(
@@ -213,6 +197,7 @@ export const Model = Schema.Struct({
     Schema.Struct({
       request: Schema.String,
       userInitiated: Schema.Boolean,
+      mailboxId: Schema.optionalKey(Schema.NullOr(MailboxId)),
       unread: Schema.Boolean,
       previousUnread: Schema.Boolean,
       countsInInbox: Schema.Boolean,
@@ -242,11 +227,7 @@ export const Model = Schema.Struct({
   ),
   entryRequest: Schema.NullOr(Schema.String),
   entryError: Schema.NullOr(Schema.String),
-  imageRequest: Schema.NullOr(Schema.String),
-  imageError: Schema.Boolean,
-  showPlainText: Schema.Boolean,
-  attachmentPreview: Attachments.Model,
-  attachmentPopover: Popover.Model,
+  messageTools: Tools.Model,
   deleteRequest: Schema.NullOr(
     Schema.Struct({
       id: MailMessageId,
@@ -277,7 +258,6 @@ export const initial: Model = {
   filters: Filters.initial,
   folderSheet: Dialog.init({ id: "mail-folders" }),
   conversationMenu: DropdownMenu.init({ id: "mail-conversation-actions" }),
-  messageMenu: DropdownMenu.init({ id: "mail-message-actions" }),
   rowActions,
   list: null,
   listRequest: null,
@@ -305,11 +285,7 @@ export const initial: Model = {
   invitationControls: {},
   entryRequest: null,
   entryError: null,
-  imageRequest: null,
-  imageError: false,
-  showPlainText: false,
-  attachmentPreview: Attachments.initial,
-  attachmentPopover: Popover.init({ id: "mail-attachments" }),
+  messageTools: Tools.reset("mail"),
   deleteRequest: null,
   emptyTrashDialogOpen: false,
   emptyTrashRequest: null,
@@ -320,6 +296,15 @@ export const initial: Model = {
   recovery: Recovery.initial,
   quickReply: QuickReply.initial,
 };
+
+export const setManageableMailboxes = (
+  model: Model,
+  manageableMailboxIds: readonly string[],
+): Model =>
+  model.manageableMailboxIds.length === manageableMailboxIds.length &&
+  manageableMailboxIds.every((id) => model.manageableMailboxIds.includes(id))
+    ? model
+    : { ...model, manageableMailboxIds, messageTools: Tools.reset("mail") };
 
 export const init = (readOnly = false): Model => ({
   ...initial,
@@ -349,8 +334,6 @@ export const Message = MessageSchema.TaggedEnum({
   },
   GotComposeMessage: { message: Compose.Message },
   GotQuickReplyMessage: { message: QuickReply.Message },
-  GotAttachmentMessage: { message: Attachments.Message },
-  GotAttachmentPopoverMessage: { message: Popover.Message },
   LiveChanged: LiveChange.fields,
   RequestedMore: { folder: MailboxView, cursor: Schema.String },
   RetriedEntry: {},
@@ -370,7 +353,6 @@ export const Message = MessageSchema.TaggedEnum({
   RequestedReply: {},
   RequestedReplyAll: {},
   RequestedForward: {},
-  DownloadStarted: {},
   RequestedMessageDelete: { id: MailMessageId },
   DeletedEntry: {
     id: MailMessageId,
@@ -385,9 +367,10 @@ export const Message = MessageSchema.TaggedEnum({
   EmptiedTrash: { request: Schema.String },
   EmptyTrashFailed: { request: Schema.String },
   GotConversationMenuMessage: { message: DropdownMenu.Message },
-  GotMessageMenuMessage: { message: DropdownMenu.Message },
+  GotMessageTools: { key: Schema.String, message: Tools.Message },
   GotRowMenuMessage: { message: ItemActionMenu.Message },
   UnmountedList: {},
+  LeftReader: {},
   ActivatedNotification: { action: Action },
   ArchiveChanged: { request: Schema.String },
   ArchiveFailed: { request: Schema.String, error: Schema.String },
@@ -423,13 +406,6 @@ export const Message = MessageSchema.TaggedEnum({
     request: Schema.String,
     error: Schema.String,
   },
-  LoadedImages: {
-    request: Schema.String,
-    id: MailMessageId,
-    html: Schema.String,
-    remoteImages: MailRemoteImages,
-  },
-  ImagesFailed: { request: Schema.String },
   EntryFailed: { request: Schema.String, missing: Schema.Boolean },
   SessionExpired: { request: Schema.String },
   FocusUpdated: {},
@@ -499,7 +475,7 @@ export const deletionNotice = (
     ...(mailboxId && { mailboxId }),
   }),
 });
-const readKey = (id: string) => `mail-read:${id}`;
+export const readKey = (id: string) => `mail-read:${id}`;
 export const priorityKey = (address: string) =>
   `mail-sender-priority:${address}`;
 const sent = (
@@ -517,31 +493,6 @@ const sent = (
           : "Success",
     title: sentNotice(message.saved, message.completion),
   });
-
-export const toAttachmentMessage = (
-  message: typeof Attachments.Message.Type,
-) =>
-  message._tag === "SessionExpired"
-    ? Message.SessionExpired({ request: message.request })
-    : Message.GotAttachmentMessage({ message });
-
-const foldAttachments = Update.foldChild({
-  update: Attachments.update,
-  read: (model: Model) => Option.some(model.attachmentPreview),
-  write: (model, attachmentPreview) => ({ ...model, attachmentPreview }),
-  toParentMessage: toAttachmentMessage,
-});
-
-export const toAttachmentPopoverMessage = (
-  message: typeof Popover.Message.Type,
-) => Message.GotAttachmentPopoverMessage({ message });
-const foldAttachmentPopover = Update.foldChild({
-  update: Popover.update,
-  read: (model: Model) => Option.some(model.attachmentPopover),
-  write: (model, attachmentPopover) => ({ ...model, attachmentPopover }),
-  toParentMessage: toAttachmentPopoverMessage,
-  foldOutMessage: () => (model) => ({ model }),
-});
 
 const toRecoveryMessage = (message: typeof Recovery.Message.Type) =>
   message._tag === "SessionExpired"
@@ -621,13 +572,6 @@ const foldFolderSheet = Update.foldChild({
   write: (model, folderSheet) => ({ ...model, folderSheet }),
   toParentMessage: (message) => Message.GotFolderSheetMessage({ message }),
   foldOutMessage: () => (model) => ({ model }),
-});
-
-const FocusAttachmentButton = Command.define("FocusMailAttachments", {
-  messages: [Message.FocusUpdated],
-  execute: focus(`#${Popover.buttonId(initial.attachmentPopover.id)}`, {
-    preventScroll: true,
-  }).pipe(Effect.ignore, Effect.as(Message.FocusUpdated())),
 });
 
 const FocusList = Command.define("FocusInboxConversationList", {
@@ -769,7 +713,7 @@ export const SetUnread = Command.define("SetInboxUnread", {
     id: InboxMessageId,
     unread: Schema.Boolean,
     conversation: Schema.optionalKey(Schema.Literal(true)),
-    mailboxId: Schema.optionalKey(MailboxId),
+    mailboxId: Schema.optionalKey(Schema.NullOr(MailboxId)),
   },
   messages: [
     Message.UpdatedReadStatus,
@@ -779,7 +723,10 @@ export const SetUnread = Command.define("SetInboxUnread", {
   execute: ({ request, id, unread, mailboxId, conversation }) =>
     Effect.tryPromise(async (signal) => {
       const response = await fetch(
-        mailboxUrl(inboxReadApi(id), mailboxId ?? selectedMailbox()),
+        mailboxUrl(
+          inboxReadApi(id),
+          mailboxId === undefined ? selectedMailbox() : mailboxId,
+        ),
         {
           method: "PATCH",
           headers: {
@@ -873,39 +820,11 @@ const LoadEntry = Command.define("LoadInboxEntry", {
     ),
 });
 
-const LoadImages = Command.define("LoadMailImages", {
-  args: {
-    request: Schema.String,
-    ...MessageLocation.fields,
-    includeBlocked: Schema.Boolean,
-    trash: Schema.Boolean,
-  },
-  messages: [
-    Message.LoadedImages,
-    Message.ImagesFailed,
-    Message.SessionExpired,
-  ],
-  execute: ({ request, id, folder, includeBlocked, trash }) =>
-    Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(
-        `${trash ? `${trashApiPath}/${id}` : mailMessageApi(folder, id)}?images=${includeBlocked ? "all" : "safe"}`,
-        { cache: "no-store", signal, headers: { "x-effect-auth-csrf": "1" } },
-      );
-      if (response.status === 401) return Message.SessionExpired({ request });
-      if (!response.ok) return Message.ImagesFailed({ request });
-      const preview = Schema.decodeUnknownSync(
-        Schema.Struct({ html: Schema.String, remoteImages: MailRemoteImages }),
-      )(await response.json());
-      return Message.LoadedImages({ request, id, ...preview });
-    }).pipe(
-      Effect.catch(() => Effect.succeed(Message.ImagesFailed({ request }))),
-    ),
-});
-
 const SaveInvitation = Command.define("SaveMailInvitation", {
   args: {
     id: InboxMessageId,
     part: Schema.Number,
+    mailboxId: Schema.NullOr(Schema.String),
     write: CalendarInvitationWrite,
     request: Schema.String,
   },
@@ -914,21 +833,24 @@ const SaveInvitation = Command.define("SaveMailInvitation", {
     Message.InvitationFailed,
     Message.SessionExpired,
   ],
-  execute: ({ id, part, write, request }) => {
+  execute: ({ id, part, write, request, mailboxId }) => {
     const failure =
       "removeRevision" in write
         ? "Could not remove this event. Try again."
         : "Could not save this invitation. Try again.";
     return Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(inboxInvitationApi(id, part), {
-        method: "POST",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          "x-effect-auth-csrf": "1",
+      const response = await fetch(
+        mailboxUrl(inboxInvitationApi(id, part), mailboxId),
+        {
+          method: "POST",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            "x-effect-auth-csrf": "1",
+          },
+          body: JSON.stringify(write),
         },
-        body: JSON.stringify(write),
-      });
+      );
       if (response.status === 401) return Message.SessionExpired({ request });
       if (!response.ok && response.status !== 409)
         return Message.InvitationFailed({
@@ -973,7 +895,7 @@ export const DeleteEntry = Command.define("DeleteInboxEntry", {
     request: Schema.String,
     ...MessageLocation.fields,
     conversationView: Schema.optionalKey(MailboxView),
-    mailboxId: Schema.optionalKey(MailboxId),
+    mailboxId: Schema.optionalKey(Schema.NullOr(MailboxId)),
   },
   messages: [
     Message.DeletedEntry,
@@ -985,7 +907,7 @@ export const DeleteEntry = Command.define("DeleteInboxEntry", {
       const response = await fetch(
         mailboxUrl(
           conversationView ? conversationApi(id) : mailMessageApi(folder, id),
-          mailboxId ?? selectedMailbox(),
+          mailboxId === undefined ? selectedMailbox() : mailboxId,
         ),
         {
           method: "DELETE",
@@ -1106,23 +1028,6 @@ export const SaveSenderRule = Command.define("SaveMailSenderRule", {
     ),
 });
 
-const DownloadOriginal = Command.define("DownloadInboxOriginal", {
-  args: { id: InboxMessageId, trash: Schema.Boolean },
-  messages: [Message.DownloadStarted],
-  execute: ({ id, trash }) =>
-    Effect.sync(() => {
-      const link = document.createElement("a");
-      link.href = selectedMailboxUrl(
-        trash ? `${trashApiPath}/${id}/original` : inboxOriginalApi(id),
-      );
-      link.download = id;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      return Message.DownloadStarted();
-    }),
-});
-
 const loadList = (
   model: Model,
   cursor: string | null,
@@ -1206,43 +1111,97 @@ const loadEntry = (model: Model): Update.Return<Model, Message> => {
   };
 };
 
-const loadImages = (
+const entryMailbox = (entry: Model["entry"]) =>
+  entry && "mailboxId" in entry ? entry.mailboxId : undefined;
+
+const messageMailbox = (model: Model, id: string) =>
+  model.mailboxId ??
+  (model.entry?.id === id ? entryMailbox(model.entry) : undefined) ??
+  model.thread?.messages.find((message) => message.id === id)?.mailboxId ??
+  null;
+
+const sameMailbox = (
+  first: string | null | undefined,
+  second: string | null | undefined,
+) => !first || !second || first === second;
+
+const canDeleteMessage = (model: Model, mailboxId: string | null) =>
+  model.folder !== "trash" &&
+  !model.readOnly &&
+  (mailboxId === null || canArchiveIn(model, mailboxId));
+
+export const messageToolOptions = (
   model: Model,
-  includeBlocked = false,
-): Update.Return<Model, Message> => {
-  if (
-    !model.active ||
-    model.entry?.id !== model.active.id ||
-    model.imageRequest
-  )
-    return { model };
-  const request = crypto.randomUUID();
+): typeof Tools.ViewOptions.Type | null => {
+  const { active, entry } = model;
+  if (!active || entry?.id !== active.id) return null;
+  const mailboxId = messageMailbox(model, active.id);
+  const trash = model.folder === "trash";
   return {
-    model: { ...model, imageRequest: request, imageError: false },
-    commands: [
-      LoadImages({
-        request,
-        ...model.active,
-        includeBlocked,
-        trash: model.folder === "trash",
-      }),
-    ],
+    target: { ...active, mailboxId, trash },
+    unread: !trash && "receivedAt" in entry ? entryUnread(model) : undefined,
+    readPending: Boolean(model.readRequests[active.id]),
+    canDelete: canDeleteMessage(model, mailboxId),
+    deletePending: model.deleteRequest !== null,
+    canRestore: trash && !model.readOnly,
+    restorePending: model.recovery.request !== null,
+    restoring: model.recovery.restoring === active.id,
   };
+};
+
+const updateMessageTools = (
+  model: Model,
+  key: string,
+  message: Tools.Message,
+): Result => {
+  const options = messageToolOptions(model);
+  if (!options || !model.entry || Tools.targetKey(options.target) !== key)
+    return { model };
+  const result = Tools.update(
+    model.messageTools,
+    { ...options, entry: model.entry },
+    message,
+  );
+  const next = {
+    ...model,
+    entry: result.images ? { ...model.entry, ...result.images } : model.entry,
+    messageTools: result.model,
+  };
+  const { id, mailboxId } = options.target;
+  switch (result.action) {
+    case "delete":
+      return transition(next, Message.RequestedMessageDelete({ id }));
+    case "toggleUnread":
+      return setUnread(next, [id], !options.unread, true);
+    case "restore":
+      return foldRecovery(
+        next,
+        Recovery.Message.Restore({
+          id,
+          subject: model.entry.subject,
+          ...(mailboxId && { mailboxId }),
+        }),
+      );
+    default:
+      return {
+        model: next,
+        ...(result.commands && {
+          commands: Command.mapMessages(result.commands, (message) =>
+            Message.GotMessageTools({ key, message }),
+          ),
+        }),
+      };
+  }
 };
 
 const selectMessage = (model: Model, active: Model["active"]) =>
   loadEntry({
     ...model,
     active,
-    messageMenu: initial.messageMenu,
     entry: null,
     entryRequest: null,
     entryError: null,
-    imageRequest: null,
-    imageError: false,
-    showPlainText: false,
-    attachmentPreview: Attachments.initial,
-    attachmentPopover: Popover.init({ id: "mail-attachments" }),
+    messageTools: Tools.reset("mail"),
   });
 
 const refreshThread = (model: Model): Update.Return<Model, Message> => {
@@ -1412,7 +1371,10 @@ const projectThread = (model: Model): Model["thread"] => {
     ...model.thread,
     messages: model.thread.messages.map((message) => {
       const change = model.readRequests[message.id];
-      return change ? { ...message, unread: change.unread } : message;
+      return change &&
+        sameMailbox(change.mailboxId, message.mailboxId ?? model.mailboxId)
+        ? { ...message, unread: change.unread }
+        : message;
     }),
   };
 };
@@ -1420,8 +1382,8 @@ const projectThread = (model: Model): Model["thread"] => {
 const nextReadCommand = (model: Model) => {
   const item = Object.entries(model.readRequests)[0];
   if (!item) return [];
-  const [id, { request, unread }] = item;
-  return [SetUnread({ id, request, unread })];
+  const [id, { request, unread, mailboxId }] = item;
+  return [SetUnread({ id, request, unread, mailboxId })];
 };
 
 const setUnread = (
@@ -1452,6 +1414,7 @@ const setUnread = (
     readRequests[id] = {
       request: crypto.randomUUID(),
       userInitiated,
+      mailboxId: row?.mailboxId ?? messageMailbox(model, id),
       unread,
       previousUnread: !unread,
       countsInInbox: !archived,
@@ -1525,26 +1488,35 @@ const reconcileReadStatus = (
   model: Model,
   id: string,
   status: ReadStatus,
+  mailboxId: string | null | undefined,
 ): Model => {
   const { latestIncomingId, unreadIncomingIds } = status;
   const unreadIds = new Set(unreadIncomingIds);
   const { list, thread, entry } = model;
   const summary = thread?.summary;
   const updatedSummary =
-    summary?.latestIncomingId === latestIncomingId
+    summary?.latestIncomingId === latestIncomingId &&
+    sameMailbox(summary.mailboxId ?? model.mailboxId, mailboxId)
       ? withUnreadIds(summary, unreadIncomingIds)
       : summary;
   const messages = list?.messages.map((row) =>
-    "latestIncomingId" in row && row.latestIncomingId === latestIncomingId
+    "latestIncomingId" in row &&
+    row.latestIncomingId === latestIncomingId &&
+    sameMailbox(row.mailboxId ?? model.mailboxId, mailboxId)
       ? withUnreadIds(row, unreadIncomingIds)
       : row,
   );
   const related = thread?.messages.some(
-    (message) => message.id === latestIncomingId || message.id === id,
+    (message) =>
+      (message.id === latestIncomingId || message.id === id) &&
+      sameMailbox(message.mailboxId ?? model.mailboxId, mailboxId),
   );
   const readRequests = { ...model.readRequests };
   for (const [pendingId, change] of Object.entries(readRequests)) {
-    if (change.latestIncomingId === latestIncomingId)
+    if (
+      change.latestIncomingId === latestIncomingId &&
+      sameMailbox(change.mailboxId, mailboxId)
+    )
       readRequests[pendingId] = {
         ...change,
         previousUnread: unreadIds.has(pendingId),
@@ -1561,14 +1533,18 @@ const reconcileReadStatus = (
             ...thread,
             ...(updatedSummary ? { summary: updatedSummary } : {}),
             messages: thread.messages.map((message) =>
-              message.folder === "inbox"
+              message.folder === "inbox" &&
+              sameMailbox(message.mailboxId ?? model.mailboxId, mailboxId)
                 ? { ...message, unread: unreadIds.has(message.id) }
                 : message,
             ),
           }
         : thread,
     entry:
-      entry && "receivedAt" in entry && (entry.id === id || related)
+      entry &&
+      "receivedAt" in entry &&
+      (entry.id === id || related) &&
+      sameMailbox(messageMailbox(model, entry.id), mailboxId)
         ? {
             ...entry,
             unread: entry.id === id ? status.unread : unreadIds.has(entry.id),
@@ -1689,10 +1665,6 @@ export const toConversationMenuMessage = (
   message: typeof DropdownMenu.Message.Type,
 ) => Message.GotConversationMenuMessage({ message });
 
-export const toMessageMenuMessage = (
-  message: typeof DropdownMenu.Message.Type,
-) => Message.GotMessageMenuMessage({ message });
-
 const toRowMenuMessage = (message: ItemActionMenu.Message) =>
   Message.GotRowMenuMessage({ message });
 
@@ -1747,56 +1719,6 @@ const foldConversationMenu = Update.foldChild({
         );
       return Schema.is(SenderPriority)(value) && sender
         ? changeSenderPriority(model, sender, value)
-        : { model };
-    },
-});
-
-const foldMessageMenu = Update.foldChild({
-  update: messageMenu.update,
-  read: (model: Model) => Option.some(model.messageMenu),
-  write: (model, messageMenu) => ({ ...model, messageMenu }),
-  toParentMessage: toMessageMenuMessage,
-  foldOutMessage:
-    ({ value }) =>
-    (model) => {
-      const { active, entry } = model;
-      if (!active) return { model };
-      if (value === "togglePlainText")
-        return entry?.html
-          ? { model: { ...model, showPlainText: !model.showPlainText } }
-          : { model };
-      if (value === "loadBlockedImages")
-        return entry?.remoteImages?.blocked
-          ? loadImages(model, true)
-          : { model };
-      if (value === "retryImages") return loadImages(model);
-      if (value === "restore")
-        return model.folder === "trash"
-          ? foldRecovery(
-              model,
-              Recovery.Message.Restore({
-                id: active.id,
-                subject: entry?.subject,
-              }),
-            )
-          : { model };
-      if (model.folder === "trash" && value !== "download") return { model };
-      if (active.folder !== "inbox") return { model };
-      if (value === "download") {
-        return {
-          model,
-          commands: [
-            DownloadOriginal({
-              id: active.id,
-              trash: model.folder === "trash",
-            }),
-          ],
-        };
-      }
-      return value === "toggleUnread" &&
-        entry?.id === active.id &&
-        "receivedAt" in entry
-        ? setUnread(model, [entry.id], !entryUnread(model), true)
         : { model };
     },
 });
@@ -1964,7 +1886,8 @@ const transition = (model: Model, message: Message): Result =>
         ? dismissNotification(result, deleteKey(deletion.id, true))
         : result;
     },
-    GotMessageMenuMessage: ({ message }) => foldMessageMenu(model, message),
+    GotMessageTools: ({ key, message }) =>
+      updateMessageTools(model, key, message),
     GotRowMenuMessage: ({ message }) => {
       const result = foldRowMenu(model, message);
       const deletion = result.model.deleteRequest;
@@ -1972,6 +1895,9 @@ const transition = (model: Model, message: Message): Result =>
         ? dismissNotification(result, deleteKey(deletion.id, true))
         : result;
     },
+    LeftReader: () => ({
+      model: { ...model, messageTools: Tools.reset("mail") },
+    }),
     UnmountedList: () => ({
       model: { ...model, rowActions, emptyTrashDialogOpen: false },
     }),
@@ -2022,7 +1948,6 @@ const transition = (model: Model, message: Message): Result =>
               focusMessage,
               filters: Filters.resetMenu(base.filters),
               conversationMenu: initial.conversationMenu,
-              messageMenu: initial.messageMenu,
               rowActions,
               emptyTrashDialogOpen: false,
               middleRevealed: false,
@@ -2034,11 +1959,7 @@ const transition = (model: Model, message: Message): Result =>
               entry: null,
               entryRequest: null,
               entryError: null,
-              imageRequest: null,
-              imageError: false,
-              showPlainText: false,
-              attachmentPreview: Attachments.initial,
-              attachmentPopover: Popover.init({ id: "mail-attachments" }),
+              messageTools: Tools.reset("mail"),
             };
       const previous = id === null ? base.selected : null;
       const list = refresh
@@ -2068,35 +1989,6 @@ const transition = (model: Model, message: Message): Result =>
         : model.listError?.background
           ? loadList(model, null)
           : withUnread(withThread(loadList(model, null))),
-    GotAttachmentPopoverMessage: ({ message }) =>
-      foldAttachmentPopover(model, message),
-    GotAttachmentMessage: ({ message }) => {
-      if (
-        message._tag === "Opened" &&
-        (model.entry?.id !== message.id ||
-          !model.entry.attachments?.some(
-            ({ part, preview }) => part === message.part && preview !== null,
-          ))
-      )
-        return { model };
-      const result = foldAttachments(
-        message._tag === "Opened"
-          ? { ...model, attachmentPopover: initial.attachmentPopover }
-          : model,
-        message,
-      );
-      // The preview action is removed with the popover. Restore focus to its
-      // trigger after the dialog releases modal isolation.
-      return message._tag === "GotDialogMessage" &&
-        message.message._tag === "CompletedCloseDialog" &&
-        !result.model.attachmentPreview.dialog.isOpen &&
-        !result.model.attachmentPopover.isOpen
-        ? {
-            ...result,
-            commands: [...(result.commands ?? []), FocusAttachmentButton()],
-          }
-        : result;
-    },
     RefreshedUnread: () => refreshUnread(model),
     RefreshedComposeSenders: ({ senders, senderIdentities }) => {
       const next = { ...model, senders, senderIdentities };
@@ -2163,9 +2055,7 @@ const transition = (model: Model, message: Message): Result =>
             active: null,
             entry: null,
             entryRequest: null,
-            imageRequest: null,
-            attachmentPreview: Attachments.initial,
-            attachmentPopover: Popover.init({ id: "mail-attachments" }),
+            messageTools: Tools.reset("mail"),
           }
         : updated;
       const refreshed = withUnread(withThread(refreshList(next)));
@@ -2448,13 +2338,18 @@ const transition = (model: Model, message: Message): Result =>
         }),
       );
     },
-    DownloadStarted: () => ({ model }),
     RequestedMessageDelete: ({ id }) => {
       const { active, entry } = model;
-      if (active?.id !== id || model.deleteRequest || model.folder === "trash")
+      const mailboxId = messageMailbox(model, id);
+      if (
+        active?.id !== id ||
+        model.deleteRequest ||
+        !canDeleteMessage(model, mailboxId)
+      )
         return { model };
       const deletion = {
         ...active,
+        ...(mailboxId && { mailboxId }),
         subject:
           model.thread?.messages.find((message) => message.id === id)
             ?.subject ||
@@ -2464,7 +2359,7 @@ const transition = (model: Model, message: Message): Result =>
       };
       return {
         model: { ...model, deleteRequest: deletion },
-        commands: [DeleteEntry(deletion)],
+        commands: [DeleteEntry({ ...deletion, mailboxId })],
       };
     },
     DeletedEntry: ({ id, request, conversation }) => {
@@ -2478,18 +2373,25 @@ const transition = (model: Model, message: Message): Result =>
       const removed = new Set(
         model.folder === "trash" ? [] : (conversation?.ids ?? [id]),
       );
+      const removedHere = (id: string, mailboxId?: string | null) =>
+        removed.has(id) &&
+        sameMailbox(deletion.mailboxId, mailboxId ?? messageMailbox(model, id));
       const selectedRemoved =
-        model.selected !== null && removed.has(model.selected);
+        model.selected !== null && removedHere(model.selected);
       const list = model.list && {
         ...model.list,
         messages: model.list.messages.filter(
-          (message) => !removed.has(message.id),
+          (message) =>
+            !removedHere(
+              message.id,
+              "mailboxId" in message ? message.mailboxId : undefined,
+            ),
         ),
       };
       const thread = model.thread && {
         ...model.thread,
         messages: model.thread.messages.filter(
-          (message) => !removed.has(message.id),
+          (message) => !removedHere(message.id, message.mailboxId),
         ),
       };
       const next: Model = {
@@ -2499,9 +2401,8 @@ const transition = (model: Model, message: Message): Result =>
         threadRequest: null,
         listRequest: null,
         deleteRequest: null,
-        ...(model.active && removed.has(model.active.id)
+        ...(model.active && removedHere(model.active.id)
           ? {
-              messageMenu: initial.messageMenu,
               active:
                 model.selected && !selectedRemoved
                   ? {
@@ -2512,11 +2413,7 @@ const transition = (model: Model, message: Message): Result =>
               entry: null,
               entryRequest: null,
               entryError: null,
-              imageRequest: null,
-              imageError: false,
-              showPlainText: false,
-              attachmentPreview: Attachments.initial,
-              attachmentPopover: Popover.init({ id: "mail-attachments" }),
+              messageTools: Tools.reset("mail"),
             }
           : {}),
       };
@@ -2675,7 +2572,12 @@ const transition = (model: Model, message: Message): Result =>
     UpdatedReadStatus: ({ request, id, status }) => {
       const change = model.readRequests[id];
       if (change?.request !== request) return { model };
-      const next = reconcileReadStatus(finishReadStatus(model, id), id, status);
+      const next = reconcileReadStatus(
+        finishReadStatus(model, id),
+        id,
+        status,
+        change.mailboxId,
+      );
       const updated =
         status.changed && status.version > next.liveVersion
           ? advanceLiveVersion(
@@ -2705,8 +2607,15 @@ const transition = (model: Model, message: Message): Result =>
       if (change?.request !== request) return { model };
       const next = finishReadStatus(model, id);
       // Opening an unread message marks it read automatically; keep that failure in context.
-      if (!change.userInitiated)
-        return withUnread(completeRead({ ...next, readFailed: id }));
+      if (!change.userInitiated) {
+        const readFailed = sameMailbox(
+          change.mailboxId,
+          messageMailbox(model, id),
+        )
+          ? id
+          : next.readFailed;
+        return withUnread(completeRead({ ...next, readFailed }));
+      }
       return notify(withUnread(completeRead(next)), {
         key: readKey(id),
         variant: "Error",
@@ -2752,21 +2661,22 @@ const transition = (model: Model, message: Message): Result =>
         entry,
         invitationControls:
           model.entry?.id === entry.id ? model.invitationControls : {},
+        messageTools:
+          model.entry?.id === entry.id &&
+          messageMailbox(model, entry.id) ===
+            messageMailbox({ ...model, entry }, entry.id) &&
+          (!model.messageTools.attachment.preview ||
+            entry.attachments?.some(
+              ({ part, preview }) =>
+                part === model.messageTools.attachment.preview?.part && preview,
+            ))
+            ? model.messageTools
+            : Tools.reset("mail"),
         entryRequest: null,
-        imageRequest: null,
-        imageError: false,
       };
-      const read =
-        model.folder !== "trash" && "receivedAt" in entry && entry.unread
-          ? setUnread(next, [entry.id], false)
-          : { model: next };
-      const images = entry.remoteImages?.available
-        ? loadImages(read.model)
-        : { model: read.model };
-      return {
-        model: images.model,
-        commands: [...(read.commands ?? []), ...(images.commands ?? [])],
-      };
+      return model.folder !== "trash" && "receivedAt" in entry && entry.unread
+        ? setUnread(next, [entry.id], false)
+        : { model: next };
     },
     ChoseInvitationCalendar: ({ part, calendarId }) => {
       const entry = model.entry;
@@ -2853,7 +2763,15 @@ const transition = (model: Model, message: Message): Result =>
             [part]: { calendarId, request, error: null },
           },
         },
-        commands: [SaveInvitation({ id: entry.id, part, write, request })],
+        commands: [
+          SaveInvitation({
+            id: entry.id,
+            part,
+            write,
+            request,
+            mailboxId: messageMailbox(model, entry.id),
+          }),
+        ],
       };
     },
     InvitationSaved: ({ part, request, status, notice }) => {
@@ -2895,21 +2813,6 @@ const transition = (model: Model, message: Message): Result =>
             },
           };
     },
-    LoadedImages: ({ request, id, html, remoteImages }) =>
-      request === model.imageRequest && model.entry?.id === id
-        ? {
-            model: {
-              ...model,
-              entry: { ...model.entry, html, remoteImages },
-              imageRequest: null,
-              imageError: false,
-            },
-          }
-        : { model },
-    ImagesFailed: ({ request }) =>
-      request === model.imageRequest
-        ? { model: { ...model, imageRequest: null, imageError: true } }
-        : { model },
     EntryFailed: ({ request, missing }) =>
       request !== model.entryRequest
         ? { model }
@@ -3152,7 +3055,10 @@ export const readerModel = (snapshot: Model): Model => {
     list: visibleList(snapshot),
     thread: projectThread(snapshot),
     entry:
-      pending && entry && "receivedAt" in entry
+      pending &&
+      entry &&
+      "receivedAt" in entry &&
+      sameMailbox(pending.mailboxId, messageMailbox(snapshot, entry.id))
         ? { ...entry, unread: pending.unread }
         : entry,
   };

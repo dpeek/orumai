@@ -1,7 +1,7 @@
 import { matchMessage } from "@orumai/ui/match-message";
 import { Html as BrowserHtml } from "effect/ui/html";
-import { mailFetch, selectedMailboxUrl } from "./mailbox-client.ts";
-import { buttonClassName, Dialog, outlineIcon } from "@orumai/ui";
+import { mailboxUrl } from "./mail-settings-contract.ts";
+import { buttonElement as button, Dialog, outlineIcon } from "@orumai/ui";
 import { fileSize, renderPdf } from "./file-display.ts";
 import { Effect, Option, Schema } from "effect";
 import * as Update from "./route-update.ts";
@@ -10,7 +10,6 @@ import { Mount as ElementMount, type View } from "effect/ui";
 import {
   AttachmentPart,
   type InboxAttachment,
-  inboxAttachmentApi,
   inboxAttachmentPreviewApi,
   inboxAttachmentTextPreviewLimit,
   MailMessageId,
@@ -44,12 +43,13 @@ export const initial: Model = {
 
 export const Message = MessageSchema.TaggedEnum({
   Opened: Location,
+  Download: { part: AttachmentPart },
   GotDialogMessage: { message: Dialog.Message },
   Ready: { request: Schema.String },
   Failed: { request: Schema.String },
   SessionExpired: { request: Schema.String },
 });
-type Message = typeof Message.Type;
+export type Message = typeof Message.Type;
 
 const toDialogMessage = (message: typeof Dialog.Message.Type) =>
   Message.GotDialogMessage({ message });
@@ -95,6 +95,7 @@ export const update = (model: Model, message: Message) =>
           : model,
     }),
     SessionExpired: () => ({ model }),
+    Download: () => ({ model }),
   });
 
 const RenderDocument = ElementMount.make(
@@ -105,15 +106,16 @@ const RenderDocument = ElementMount.make(
       request: Schema.String,
       kind: Schema.Literals(["pdf", "text"]),
       trash: Schema.Boolean,
+      mailboxId: Schema.NullOr(Schema.String),
     },
   },
-  (element: Element, { id, part, request, kind, trash }) =>
+  (element: Element, { id, part, request, kind, trash, mailboxId }) =>
     Effect.tryPromise(async (signal) => {
-      const response = await mailFetch(
-        inboxAttachmentPreviewApi(id, part, trash),
+      const response = await fetch(
+        mailboxUrl(inboxAttachmentPreviewApi(id, part, trash), mailboxId),
         {
           cache: "no-store",
-          signal,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
         },
       );
       if (response.status === 401) return Message.SessionExpired({ request });
@@ -131,29 +133,31 @@ const RenderDocument = ElementMount.make(
     }).pipe(Effect.catch(() => Effect.succeed(Message.Failed({ request })))),
 );
 
-const downloadLink = (
+export const downloadIconPaths = ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"];
+
+export const downloadButton = <Message>(
   h: HtmlBuilder<Message>,
-  id: string,
   attachment: InboxAttachment,
-  trash: boolean,
-) =>
-  h.a
-    .attr(
-      "href",
-      selectedMailboxUrl(inboxAttachmentApi(id, attachment.part, trash)),
-    )
-    .attr("download", attachment.name)
-    .attr("data-slot", "button")
-    .attr("aria-label", `Download ${attachment.name}`)
-    .attr("title", `Download ${attachment.name}`)
-    .class(buttonClassName({ variant: "ghost", size: "icon-sm" }))
-    .children([outlineIcon(h, ["M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"])]);
+  busy: boolean,
+  onPress: Message,
+) => {
+  const label = `Download ${attachment.name}`;
+  return button(h, {
+    variant: "ghost",
+    size: "icon-sm",
+    props: { disabled: busy },
+    onPress,
+  })
+    .attrs({ "aria-label": label, title: label })
+    .children(outlineIcon(h, downloadIconPaths));
+};
 
 const previewContent = (
   h: HtmlBuilder<Message>,
   attachment: InboxAttachment,
   preview: State,
   trash: boolean,
+  mailboxId: string | null,
 ) => {
   const { id, part, request, status } = preview;
   const content: Array<View.Content<Message> | string> = [
@@ -174,7 +178,10 @@ const previewContent = (
               .class("inbox-attachment-image")
               .attr(
                 "src",
-                selectedMailboxUrl(inboxAttachmentPreviewApi(id, part, trash)),
+                mailboxUrl(
+                  inboxAttachmentPreviewApi(id, part, trash),
+                  mailboxId,
+                ),
               )
               .attr("alt", attachment.name)
               .on("load", Message.Ready({ request }))
@@ -191,6 +198,7 @@ const previewContent = (
                     request,
                     kind: attachment.preview,
                     trash,
+                    mailboxId,
                   }),
                 )
                 .children([]),
@@ -223,11 +231,19 @@ export const previewView = (
     attachments,
     state: { dialog, preview },
     trash,
+    mailboxId,
+    triggerId,
+    busy,
+    error,
   }: {
     id: string;
     attachments: readonly InboxAttachment[];
     state: Model;
     trash: boolean;
+    mailboxId: string | null;
+    triggerId: string;
+    busy: boolean;
+    error: string | null;
   },
   h: HtmlBuilder<Message>,
 ) => {
@@ -238,11 +254,24 @@ export const previewView = (
       model: dialog,
       size: "extra-wide",
       focusClose: true,
+      triggerId,
       title: selected ? selected.name : "",
-      headerActions: selected ? [downloadLink(h, id, selected, trash)] : [],
+      headerActions: selected
+        ? [
+            downloadButton(
+              h,
+              selected,
+              busy,
+              Message.Download({ part: selected.part }),
+            ),
+          ]
+        : [],
       content: () =>
         selected && preview
-          ? previewContent(h, selected, preview, trash)
+          ? h.div.children(
+              error && h.p.attr("role", "alert").children(error),
+              previewContent(h, selected, preview, trash, mailboxId),
+            )
           : null,
       toParentMessage: toDialogMessage,
     },

@@ -7,7 +7,6 @@ import {
   onMount,
   applyAttributes,
 } from "@orumai/ui/view-attributes";
-import { renderSection } from "./render-section.ts";
 import {
   Dialog,
   AlertDialog,
@@ -22,7 +21,6 @@ import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { map as mapMount } from "effect/ui/Mount";
-import * as Attachments from "./inbox-attachments.ts";
 import { composeView } from "./inbox-compose-view.ts";
 import {
   conversationToolbar,
@@ -362,7 +360,6 @@ export const view = <Parent>(
           }),
         )
       : null;
-  const entry = model.entry;
   return workspace(
     {
       className: "inbox",
@@ -440,22 +437,7 @@ export const view = <Parent>(
             })
           : undefined,
       ),
-      dialog: trash
-        ? hosted(Screen.EmptyTrash({ trash }))
-        : entry?.attachments?.length
-          ? renderSection(h, {
-              slotId: `inbox-attachments-${entry.id}`,
-              view: Attachments.previewView,
-              model: {
-                id: entry.id,
-                attachments: entry.attachments,
-                state: model.attachmentPreview,
-                trash: folder === "trash",
-              },
-              toParentMessage: (message) =>
-                emit(Inbox.toAttachmentMessage(message)),
-            })
-          : undefined,
+      dialog: trash ? hosted(Screen.EmptyTrash({ trash })) : undefined,
     },
     h,
   );

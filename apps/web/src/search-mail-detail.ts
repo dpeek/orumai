@@ -1,5 +1,10 @@
 import { DropdownMenu } from "@orumai/ui";
 import * as Inbox from "./inbox.ts";
+import * as Tools from "./inbox-message-tools.ts";
+import {
+  messageToolFeedback,
+  messageTools,
+} from "./inbox-message-tools-view.ts";
 import { matchMessage } from "@orumai/ui/match-message";
 import { Html as BrowserHtml } from "effect/ui/html";
 import { attribute } from "@orumai/ui/view-attributes";
@@ -42,7 +47,7 @@ import {
 } from "./mail-avatar.ts";
 import { mailboxUrl } from "./mail-settings-contract.ts";
 import { normalizePersonEmail } from "./people-contract.ts";
-import { focus } from "./route-dom.ts";
+import { afterCommit, focus } from "./route-dom.ts";
 import { RestoreSearchScroll, searchScroll } from "./search-scroll.ts";
 
 type HtmlBuilder<Message> = BrowserHtml.H<Message>;
@@ -60,7 +65,13 @@ const Access = Schema.Struct({
 type Access = typeof Access.Type;
 const Action = Schema.Union([
   SenderPriority,
-  Schema.Literals(["archive", "toggleUnread", "delete"]),
+  Schema.Literals([
+    "archive",
+    "toggleUnread",
+    "delete",
+    "messageRead",
+    "messageDelete",
+  ]),
 ]);
 
 export const Model = Schema.Struct({
@@ -75,10 +86,12 @@ export const Model = Schema.Struct({
   middleRevealed: Schema.Boolean,
   access: Access,
   menu: DropdownMenu.Model,
+  messageTools: Tools.Model,
   mutation: Schema.NullOr(
     Schema.Struct({
       request: Schema.String,
       action: Action,
+      target: Schema.optionalKey(Tools.Target),
       subject: Schema.String,
     }),
   ),
@@ -99,6 +112,7 @@ export const Message = MessageSchema.TaggedEnum({
   FocusUpdated: {},
   Archive: {},
   Menu: { message: DropdownMenu.Message },
+  Tools: { key: Schema.String, message: Tools.Message },
   Mutated: { request: Schema.String, completion: Inbox.Message },
 });
 export type Message = typeof Message.Type;
@@ -183,16 +197,19 @@ const FocusSummary = Command.define("FocusSearchMailMessage", {
   args: { key: Schema.String, id: MailMessageId, epoch: Model.fields.epoch },
   messages: [Message.FocusUpdated],
   execute: ({ key, id, epoch }) =>
-    Effect.suspend(() =>
-      available(epoch)
-        ? focus(
-            `[data-search-mail-reader="${CSS.escape(key)}"] ${summarySelector(id)}`,
-            {
-              preventScroll: true,
-            },
-          )
-        : Effect.void,
-    ).pipe(Effect.as(Message.FocusUpdated())),
+    afterCommit.pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (!available(epoch)) return Effect.void;
+          const reader = `[data-search-mail-reader="${CSS.escape(key)}"]`;
+          const summary = `${reader} ${summarySelector(id)}`;
+          return focus(document.querySelector(summary) ? summary : reader, {
+            preventScroll: true,
+          });
+        }),
+      ),
+      Effect.as(Message.FocusUpdated()),
+    ),
 });
 
 const ShowMatch = Mount.make(
@@ -213,7 +230,12 @@ const loadEntry = (model: Model): Update.Return<Model, Message> => {
   if (!model.active) return { model };
   const request = crypto.randomUUID();
   return {
-    model: { ...model, request, entry: null },
+    model: {
+      ...model,
+      request,
+      entry: null,
+      messageTools: Tools.reset("search-mail"),
+    },
     commands: [
       Load({
         ...model.active,
@@ -251,6 +273,7 @@ export const open = (
     middleRevealed: false,
     menu: DropdownMenu.init({ id: "search-mail-conversation-actions" }),
     mutation: null,
+    messageTools: Tools.reset("search-mail"),
     access,
   };
   return access.allowed
@@ -266,6 +289,7 @@ export const unavailable = (model: Model): Model => ({
   threadRequest: null,
   threadFailed: false,
   mutation: null,
+  messageTools: Tools.reset("search-mail"),
   menu: { ...model.menu, isOpen: false },
 });
 
@@ -274,10 +298,11 @@ export const sessionExpired = (model: Model, request: string) =>
   model.access.allowed &&
   (model.request === request ||
     model.threadRequest === request ||
-    model.mutation?.request === request);
+    model.mutation?.request === request ||
+    Tools.hasRequest(model.messageTools, request));
 
 export const refresh = (model: Model): Result =>
-  !available(model.epoch) || !model.access.allowed || !model.access.allowed
+  !available(model.epoch) || !model.access.allowed
     ? { model: unavailable(model) }
     : model.mutation || model.threadRequest
       ? { model }
@@ -300,6 +325,7 @@ export const setAccess = (
     ...model,
     access,
     mutation: null,
+    messageTools: Tools.reset("search-mail"),
     menu: { ...model.menu, isOpen: false },
   };
   if (!access.allowed) return { model: unavailable(next) };
@@ -337,6 +363,36 @@ type Result = Update.Return<Model, Message> & {
   feedback?: Inbox.OutMessage;
   refreshMail?: true;
   deleted?: typeof TrashedConversation.Type;
+  removedMessage?: string;
+};
+
+const submitMutation = (
+  model: Model,
+  mutation: NonNullable<Model["mutation"]>,
+  command: Command.Command<Inbox.Message>,
+): Result => {
+  const { request } = mutation;
+  return {
+    model: { ...model, mutation, menu: { ...model.menu, isOpen: false } },
+    commands: [
+      Command.mapMessage(
+        {
+          ...command,
+          effect: Effect.suspend(() =>
+            available(model.epoch)
+              ? command.effect
+              : Effect.succeed(Inbox.Message.FocusUpdated()),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: "15 seconds",
+              orElse: () => Effect.succeed(Inbox.Message.FocusUpdated()),
+            }),
+          ),
+        },
+        (completion) => Message.Mutated({ request, completion }),
+      ),
+    ],
+  };
 };
 
 const mutate = (model: Model, action: typeof Action.Type): Result => {
@@ -351,7 +407,7 @@ const mutate = (model: Model, action: typeof Action.Type): Result => {
   )
     return { model };
   const request = crypto.randomUUID();
-  const { mailboxId, epoch } = model;
+  const { mailboxId } = model;
   const subject = conversationSubject(model.thread.messages);
   let command: Command.Command<Inbox.Message> | undefined;
   if (action === "archive" && archive)
@@ -379,32 +435,78 @@ const mutate = (model: Model, action: typeof Action.Type): Result => {
       mailboxId,
       ...(!read.unread && { conversation: true }),
     });
-  if (!command) return { model };
+  return command
+    ? submitMutation(model, { request, action, subject }, command)
+    : { model };
+};
+
+const toolOptions = (model: Model): Tools.Options | null => {
+  const { active, entry, mailboxId, access } = model;
+  if (!access.allowed || !active || entry?.id !== active.id) return null;
+  const unread = model.thread?.messages.find(
+    ({ id }) => entry.id === id,
+  )?.unread;
   return {
-    model: {
-      ...model,
-      mutation: { request, action, subject },
-      menu: { ...model.menu, isOpen: false },
-    },
-    commands: [
-      Command.mapMessage(
-        {
-          ...command,
-          effect: Effect.suspend(() =>
-            available(epoch)
-              ? command.effect
-              : Effect.succeed(Inbox.Message.FocusUpdated()),
-          ).pipe(
-            Effect.timeoutOrElse({
-              duration: "15 seconds",
-              orElse: () => Effect.succeed(Inbox.Message.FocusUpdated()),
-            }),
-          ),
-        },
-        (completion) => Message.Mutated({ request, completion }),
-      ),
-    ],
+    target: { ...active, mailboxId, trash: false },
+    entry,
+    unread:
+      "receivedAt" in entry ? (unread ?? entry.unread ?? false) : undefined,
+    readPending: model.mutation !== null,
+    canDelete: access.manage && !access.readOnly,
+    deletePending: model.mutation !== null,
+    canRestore: false,
   };
+};
+
+const updateTools = (
+  model: Model,
+  { key, message }: Extract<Message, { _tag: "Tools" }>,
+): Result => {
+  const options = toolOptions(model);
+  if (!options || key !== Tools.targetKey(options.target)) return { model };
+  const result = Tools.update(model.messageTools, options, message);
+  const entry = options.entry;
+  const next = {
+    ...model,
+    entry: result.images ? { ...entry, ...result.images } : entry,
+    messageTools: result.model,
+  };
+  const target = options.target;
+  const request = crypto.randomUUID();
+  const subject = entry.subject || "(no subject)";
+  switch (result.action) {
+    case "toggleUnread":
+      return submitMutation(
+        next,
+        { request, action: "messageRead", target, subject },
+        Inbox.SetUnread({
+          id: target.id,
+          mailboxId: model.mailboxId,
+          request,
+          unread: !options.unread,
+        }),
+      );
+    case "delete":
+      return submitMutation(
+        next,
+        { request, action: "messageDelete", target, subject },
+        Inbox.DeleteEntry({
+          id: target.id,
+          folder: target.folder,
+          mailboxId: model.mailboxId,
+          request,
+        }),
+      );
+    default:
+      return {
+        model: next,
+        ...(result.commands && {
+          commands: Command.mapMessages(result.commands, (message) =>
+            Message.Tools({ key, message }),
+          ),
+        }),
+      };
+  }
 };
 
 const completeMutation = (
@@ -412,8 +514,8 @@ const completeMutation = (
   { request, completion }: Extract<Message, { _tag: "Mutated" }>,
 ): Result => {
   const mutation = model.mutation;
-  if (mutation?.request !== request || !model.thread) return { model };
-  const { action, subject } = mutation;
+  if (mutation?.request !== request) return { model };
+  const { action, subject, target } = mutation;
   const { archive, read, sender } = targets(model);
   const next = { ...model, mutation: null };
   const refresh = (
@@ -425,13 +527,17 @@ const completeMutation = (
     ...(refreshMail ? { refreshMail: true } : {}),
   });
   const key =
-    action === "archive"
-      ? Inbox.archiveKey(archive?.id ?? model.id)
-      : action === "delete"
-        ? Inbox.deleteKey(model.id, true)
-        : action === "toggleUnread"
-          ? `mail-conversation-read:${model.id}`
-          : Inbox.priorityKey(sender?.address ?? model.id);
+    action === "messageRead" && target
+      ? Inbox.readKey(target.id)
+      : action === "messageDelete" && target
+        ? Inbox.deleteKey(target.id)
+        : action === "archive"
+          ? Inbox.archiveKey(archive?.id ?? model.id)
+          : action === "delete"
+            ? Inbox.deleteKey(model.id, true)
+            : action === "toggleUnread"
+              ? `mail-conversation-read:${model.id}`
+              : Inbox.priorityKey(sender?.address ?? model.id);
   if (
     completion._tag === "DeletedEntry" &&
     completion.conversation?.ids.includes(model.id)
@@ -450,14 +556,70 @@ const completeMutation = (
       }),
     };
 
+  if (
+    action === "messageDelete" &&
+    target &&
+    completion._tag === "DeletedEntry" &&
+    completion.id === target.id
+  ) {
+    next.thread = next.thread && {
+      ...next.thread,
+      messages: next.thread.messages.filter(({ id }) => id !== target.id),
+    };
+    if (next.active?.id === target.id) {
+      next.active =
+        target.id === next.id
+          ? null
+          : {
+              id: next.id,
+              folder: Schema.is(SentMessageId)(next.id) ? "sent" : "inbox",
+            };
+      next.entry = null;
+      next.request = null;
+      next.messageTools = Tools.reset("search-mail");
+    }
+    const result =
+      target.id === next.id
+        ? { model: next }
+        : Update.combine(next, [
+            loadThread,
+            ...(next.active && !next.entry && !next.request ? [loadEntry] : []),
+          ]);
+    return {
+      ...result,
+      ...(model.active?.id === target.id &&
+        next.active && {
+          commands: [
+            ...(result.commands ?? []),
+            FocusSummary({
+              key: readerKey(next),
+              id: next.active.id,
+              epoch: next.epoch,
+            }),
+          ],
+        }),
+      removedMessage: target.id,
+      refreshMail: true,
+      feedback: Inbox.OutMessage.Notify({
+        notification: Inbox.deletionNotice(
+          target.id,
+          subject,
+          undefined,
+          model.mailboxId,
+        ),
+      }),
+    };
+  }
+
   const dismiss = Inbox.OutMessage.DismissNotification({ key });
-  if (completion._tag === "ArchiveChanged" && archive) {
+  if (completion._tag === "ArchiveChanged" && archive && model.thread) {
     next.thread = { ...model.thread, archived: archive.archived };
     return refresh(dismiss, true);
   }
   if (
     completion._tag === "SenderRuleSaved" &&
     sender &&
+    model.thread &&
     Schema.is(SenderPriority)(action)
   ) {
     next.thread = {
@@ -468,7 +630,7 @@ const completeMutation = (
   }
   if (completion._tag === "UpdatedReadStatus") {
     const unread = new Set(completion.status.unreadIncomingIds);
-    next.thread = {
+    next.thread = model.thread && {
       ...model.thread,
       messages: model.thread.messages.map((message) =>
         message.folder === "inbox"
@@ -476,6 +638,15 @@ const completeMutation = (
           : message,
       ),
     };
+    if (next.entry && "receivedAt" in next.entry)
+      next.entry = {
+        ...next.entry,
+        unread:
+          next.entry.id === completion.id
+            ? completion.status.unread
+            : (next.thread?.messages.find(({ id }) => id === next.entry?.id)
+                ?.unread ?? next.entry.unread),
+      };
     return refresh(dismiss, true);
   }
   const title =
@@ -483,11 +654,13 @@ const completeMutation = (
       ? completion._tag === "ArchiveFailed"
         ? completion.error
         : "Could not update Archive. Try again."
-      : action === "delete"
+      : action === "delete" || action === "messageDelete"
         ? "Could not confirm the deletion. Check Trash before trying again."
         : action === "toggleUnread"
           ? `Could not mark conversation ${read?.unread ? "unread" : "read"}. Try again.`
-          : "Could not update sender priority. Try again.";
+          : action === "messageRead"
+            ? "Could not update message read status. Try again."
+            : "Could not update sender priority. Try again.";
   // A timeout or partial read change can leave the server ahead of the last snapshot.
   return refresh(
     Inbox.OutMessage.Notify({
@@ -534,7 +707,15 @@ export const update = (model: Model, message: Message): Result =>
           );
           if (!message) return { model };
           return model.active?.id === id
-            ? { model: { ...model, active: null, entry: null, request: null } }
+            ? {
+                model: {
+                  ...model,
+                  active: null,
+                  entry: null,
+                  request: null,
+                  messageTools: Tools.reset("search-mail"),
+                },
+              }
             : loadEntry({ ...model, active: { id, folder: message.folder } });
         },
         RevealedMiddle: () => {
@@ -562,18 +743,19 @@ export const update = (model: Model, message: Message): Result =>
             ? mutate(next, menu.outMessage.value)
             : { model: next };
         },
+        Tools: (message) => updateTools(model, message),
         Mutated: (message) => completeMutation(model, message),
       });
 
 const content = <ParentMessage>(
-  { request, entry }: Model,
+  { request, entry, messageTools }: Model,
   toParent: (message: Message) => ParentMessage,
   h: HtmlBuilder<ParentMessage>,
 ) => {
   if (entry)
     return [
       h.p.class("inbox-preview").children([`To ${entry.to}`]),
-      ...messageBody(entry, h),
+      ...messageBody(entry, h, messageTools),
     ];
   if (request)
     return [h.p.attr("role", "status").children(["Opening message…"])];
@@ -589,6 +771,14 @@ export const pane = <ParentMessage>(
   h: HtmlBuilder<ParentMessage>,
 ) => {
   const { active, entry, thread } = model;
+  const options = toolOptions(model);
+  const emit = (message: Tools.Message) =>
+    toParent(
+      Message.Tools({
+        key: options ? Tools.targetKey(options.target) : "",
+        message,
+      }),
+    );
   const messages = readerMessages(thread?.messages, entry);
   const profiles = findProfiles(thread?.profiles);
   const middle = model.middleRevealed
@@ -634,7 +824,14 @@ export const pane = <ParentMessage>(
         ],
         active: active && {
           id: active.id,
-          content: content(model, toParent, h),
+          content: [
+            ...(options
+              ? messageToolFeedback(model.messageTools, options, emit, h)
+              : []),
+            ...content(model, toParent, h),
+          ],
+          actions:
+            options && messageTools(model.messageTools, options, emit, h),
         },
         sender: ({ people }, address) => {
           const sender = people?.sender ?? { address, name: "" };

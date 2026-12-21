@@ -12,7 +12,9 @@ vi.mock("@orumai/ui", async () => {
     ...dropdown,
     create: () => ({ update: dropdown.createUpdate() }),
   };
+  const { trashIconPaths } = await import("../../../packages/ui/src/icons.ts");
   return {
+    trashIconPaths,
     Dialog,
     DropdownMenu: menu,
     ItemActionMenu: {
@@ -23,7 +25,15 @@ vi.mock("@orumai/ui", async () => {
   };
 });
 import { DropdownMenu } from "@orumai/ui";
-import { initial, Message, update } from "./inbox.ts";
+import {
+  initial,
+  Message,
+  messageToolOptions,
+  update,
+  type Model,
+} from "./inbox.ts";
+
+import * as Tools from "./inbox-message-tools.ts";
 
 const id = "0-8199999999990-00000000-0000-4000-8000-000000000000.eml";
 const remoteImages = { available: 1, blocked: 1, loaded: 0, unavailable: 0 };
@@ -48,26 +58,41 @@ const opened = () =>
     },
     Message.LoadedEntry({ request: "body-request", entry }),
   );
-const action = (value: string) =>
-  Message.GotMessageMenuMessage({
-    message: DropdownMenu.Message.SelectedItem({ item: value }),
+const tool = (model: Model, message: Tools.Message) =>
+  Message.GotMessageTools({
+    key: Tools.targetKey(messageToolOptions(model)!.target),
+    message,
   });
+const action = (model: Model, item: string) =>
+  tool(
+    model,
+    Tools.Message.Menu({
+      message: DropdownMenu.Message.SelectedItem({ item }),
+    }),
+  );
 
-it("shows the body before images arrive, retaining the current read state", () => {
-  const result = opened();
-  expect(result.model.entry?.html).toBe(entry.html);
+it("loads images explicitly and keeps the current read state when they arrive", () => {
+  const openedMessage = opened();
+  expect(openedMessage.model.entry?.html).toBe(entry.html);
+  expect(openedMessage.commands).toBeUndefined();
+  const result = update(
+    openedMessage.model,
+    action(openedMessage.model, "loadImages"),
+  );
   expect(result.commands?.[0]?.args).toMatchObject({
     id,
     includeBlocked: false,
   });
   const complete = update(
     { ...result.model, entry: { ...entry, unread: false } },
-    Message.LoadedImages({
-      request: result.model.imageRequest!,
-      id,
-      html: "<p>With image</p>",
-      remoteImages: { ...remoteImages, loaded: 1 },
-    }),
+    tool(
+      result.model,
+      Tools.Message.ImagesLoaded({
+        request: result.model.messageTools.imageRequest!,
+        html: "<p>With image</p>",
+        remoteImages: { ...remoteImages, loaded: 1 },
+      }),
+    ),
   );
   expect(complete.model.entry).toMatchObject({
     html: "<p>With image</p>",
@@ -77,32 +102,34 @@ it("shows the body before images arrive, retaining the current read state", () =
 
 it("switches between plain and formatted views through the menu and resets for another message", () => {
   let model = opened().model;
-  model = update(model, action("togglePlainText")).model;
-  expect(model.showPlainText).toBe(true);
-  model = update(model, action("togglePlainText")).model;
-  expect(model.showPlainText).toBe(false);
-  model = update(model, action("togglePlainText")).model;
+  model = update(model, action(model, "togglePlainText")).model;
+  expect(model.messageTools.showPlainText).toBe(true);
+  model = update(model, action(model, "togglePlainText")).model;
+  expect(model.messageTools.showPlainText).toBe(false);
+  model = update(model, action(model, "togglePlainText")).model;
   const switched = update(
     model,
     Message.ToggledMessage({ id: id.replace("9990", "9991"), folder: "inbox" }),
   ).model;
-  expect(switched.showPlainText).toBe(false);
-  expect(switched.imageRequest).toBeNull();
+  expect(switched.messageTools.showPlainText).toBe(false);
+  expect(switched.messageTools.imageRequest).toBeNull();
   const late = update(
     switched,
-    Message.LoadedImages({
-      request: model.imageRequest!,
-      id,
-      html: "Old message",
-      remoteImages,
-    }),
+    tool(
+      model,
+      Tools.Message.ImagesLoaded({
+        request: model.messageTools.imageRequest!,
+        html: "Old message",
+        remoteImages,
+      }),
+    ),
   );
   expect(late.model).toBe(switched);
 });
 
 it("only loads blocked images through the explicit menu action and ignores duplicate requests", () => {
-  const model = { ...opened().model, imageRequest: null };
-  const result = update(model, action("loadBlockedImages"));
+  const model = opened().model;
+  const result = update(model, action(model, "loadBlockedImages"));
   expect(
     result.commands?.some(
       (command) =>
@@ -112,8 +139,8 @@ it("only loads blocked images through the explicit menu action and ignores dupli
     ),
   ).toBe(true);
   expect(
-    update(result.model, action("loadBlockedImages")).commands,
-  ).not.toContainEqual(result.commands?.at(-1));
+    update(result.model, action(model, "loadBlockedImages")).commands,
+  ).toBeUndefined();
   expect(result.model.entry?.html).toBe(entry.html);
 });
 
@@ -135,11 +162,8 @@ it("opens Trash messages directly without loading a conversation or changing rea
   );
   expect(loaded.model.readRequests).toEqual({});
   expect(loaded.model.entry).toMatchObject({ unread: true });
-  expect(loaded.commands?.[0]?.args).toMatchObject({
-    trash: true,
-    includeBlocked: false,
-  });
-  const restoring = update(loaded.model, action("restore"));
+  expect(loaded.commands).toBeUndefined();
+  const restoring = update(loaded.model, action(loaded.model, "restore"));
   expect(restoring.model.recovery.restoring).toBe(id);
   const stale = update(
     restoring.model,

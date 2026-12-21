@@ -1,3 +1,4 @@
+import { targetKey, Message as ToolsMessage } from "./inbox-message-tools.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { toastTimeout } from "@orumai/ui/toast-entry";
 import { vi } from "vitest";
@@ -659,10 +660,16 @@ it.each([false, true])(
   },
 );
 
-const menuAction = (item: string) =>
-  Inbox.Message.GotMessageMenuMessage({
-    message: DropdownMenu.Message.SelectedItem({ item }),
-  });
+const toggleMessageRead = (model: Inbox.Model) =>
+  Inbox.update(
+    model,
+    Inbox.Message.GotMessageTools({
+      key: targetKey(Inbox.messageToolOptions(model)!.target),
+      message: ToolsMessage.Menu({
+        message: DropdownMenu.Message.SelectedItem({ item: "toggleUnread" }),
+      }),
+    }),
+  );
 const priorityAction = Inbox.Message.GotConversationMenuMessage({
   message: DropdownMenu.Message.SelectedItem({ item: "noise" }),
 });
@@ -700,10 +707,11 @@ it.each([true, false])(
   "reports only explicit read-status failures after navigation (unread=%s)",
   (unread) => {
     const state = reader();
-    const pending = Inbox.update(
-      { ...state, entry: { ...mailEntry, unread: !unread }, thread: null },
-      menuAction("toggleUnread"),
-    );
+    const pending = toggleMessageRead({
+      ...state,
+      entry: { ...mailEntry, unread: !unread },
+      thread: null,
+    });
     const request = pending.model.readRequests[first]!.request;
     expect(pending.model.readRequests[first]).toMatchObject({
       userInitiated: true,
@@ -762,7 +770,7 @@ it("keeps automatic mark-read failures inline and ignores mismatched or old comp
   const saved = Inbox.update(loaded.model, confirmedRead(request, false));
   expect(applyOutcome(saved.outMessage).entries).toEqual([]);
   expect(saved.model.entry).toMatchObject({ unread: false });
-  const manualRetry = Inbox.update(failed.model, menuAction("toggleUnread"));
+  const manualRetry = toggleMessageRead(failed.model);
   expect(manualRetry.model.readFailed).toBeNull();
   expect(manualRetry.model.readRequests[first]!.userInitiated).toBe(true);
 });
@@ -782,24 +790,21 @@ it("inserts a newly unread conversation in place and only catches up for other v
     participants: [],
     profiles: [],
   };
-  const pending = Inbox.update(
-    {
-      ...state,
-      liveVersion: 41,
-      unreadSummary: {
-        unreadCount: 7,
-        unreadByPriority: { signal: 2, noise: 5 },
-        version: 41,
-      },
-      list: { address: null, cursor: "next", messages: [] },
-      filters: {
-        ...state.filters,
-        selection: { ...state.filters.selection, status: "unread" },
-      },
-      thread: { ...state.thread!, summary },
+  const pending = toggleMessageRead({
+    ...state,
+    liveVersion: 41,
+    unreadSummary: {
+      unreadCount: 7,
+      unreadByPriority: { signal: 2, noise: 5 },
+      version: 41,
     },
-    menuAction("toggleUnread"),
-  ).model;
+    list: { address: null, cursor: "next", messages: [] },
+    filters: {
+      ...state.filters,
+      selection: { ...state.filters.selection, status: "unread" },
+    },
+    thread: { ...state.thread!, summary },
+  }).model;
   expect(Inbox.visibleUnreadCount(pending)).toBe(7);
   expect(Inbox.visibleUnreadCount({ ...pending, readOnly: true })).toBe(8);
   const request = pending.readRequests[first]!.request;
@@ -846,7 +851,7 @@ it("keeps the newest unread split through delayed read responses and failed writ
     { ...reader(), unreadSummary: initialSummary },
     Inbox.Message.RefreshedUnread(),
   ).model;
-  const pending = Inbox.update(state, menuAction("toggleUnread")).model;
+  const pending = toggleMessageRead(state).model;
   const request = pending.readRequests[first]!.request;
   const newerSummary = {
     unreadCount: 4,
@@ -866,7 +871,7 @@ it("keeps the newest unread split through delayed read responses and failed writ
   ).model;
   expect(stale.unreadSummary).toEqual(newerSummary);
 
-  const retry = Inbox.update(stale, menuAction("toggleUnread")).model;
+  const retry = toggleMessageRead(stale).model;
   const failed = Inbox.update(
     retry,
     Inbox.Message.ReadStatusFailed({
@@ -884,7 +889,7 @@ it("keeps the newest unread split through delayed read responses and failed writ
     }),
   ).model;
   expect(refreshed.unreadSummary).toEqual(newerSummary);
-  const retried = Inbox.update(refreshed, menuAction("toggleUnread")).model;
+  const retried = toggleMessageRead(refreshed).model;
   const saved = Inbox.update(
     retried,
     confirmedRead(retried.readRequests[first]!.request, false, {
@@ -902,10 +907,11 @@ it("keeps the newest unread split through delayed read responses and failed writ
 
 it("silently clears an explicit read failure when reopening successfully marks the message read", () => {
   const unreadEntry = { ...mailEntry, unread: true };
-  const pending = Inbox.update(
-    { ...reader(), entry: unreadEntry, thread: null },
-    menuAction("toggleUnread"),
-  );
+  const pending = toggleMessageRead({
+    ...reader(),
+    entry: unreadEntry,
+    thread: null,
+  });
   const failed = Inbox.update(
     pending.model,
     Inbox.Message.ReadStatusFailed({
@@ -956,16 +962,13 @@ it("keeps sender priority failures tied to the original sender after navigation 
 });
 
 it("tracks independent read-status requests and leaves unrelated errors untouched", () => {
-  const firstPending = Inbox.update(reader(), menuAction("toggleUnread")).model;
-  const secondPending = Inbox.update(
-    {
-      ...firstPending,
-      active: { id: second, folder: "inbox" },
-      entry: { ...mailEntry, id: second, subject: "Other message" },
-      thread: null,
-    },
-    menuAction("toggleUnread"),
-  ).model;
+  const firstPending = toggleMessageRead(reader()).model;
+  const secondPending = toggleMessageRead({
+    ...firstPending,
+    active: { id: second, folder: "inbox" },
+    entry: { ...mailEntry, id: second, subject: "Other message" },
+    thread: null,
+  }).model;
   const failedFirst = Inbox.update(
     secondPending,
     Inbox.Message.ReadStatusFailed({

@@ -134,6 +134,7 @@ import * as Search from "./search.ts";
 import * as SearchView from "./search-view.ts";
 import { rememberSearchScroll } from "./search-scroll.ts";
 import * as SearchMail from "./search-mail-detail.ts";
+import * as MessageTools from "./inbox-message-tools.ts";
 import * as WorkspaceItem from "./workspace-item-detail.ts";
 import {
   SearchFilters,
@@ -2390,6 +2391,22 @@ const removeDeletedSearchResults = (
     ids.map((id) => searchSelectionHash({ mailboxId, id })),
   );
   const selected = model.searchSelection;
+  const response = model.search.serverResponse;
+  const filtered = {
+    ...model.search,
+    request: null,
+    serverResponse: response && {
+      ...response,
+      results: response.results.filter(
+        (row) =>
+          row.kind !== "mail" ||
+          row.mailboxId !== mailboxId ||
+          !ids.includes(row.id),
+      ),
+    },
+  };
+  if (selected && !removed.has(searchSelectionHash(selected)))
+    return { model: { ...model, search: filtered } };
   const rows = Array.from(
     document.querySelectorAll<HTMLAnchorElement>(
       ".search-workspace .workspace-results a[href]",
@@ -2410,24 +2427,11 @@ const removeDeletedSearchResults = (
     ...state
   } = history.state ?? {};
   history.replaceState(state, "", pathname + search);
-  const response = model.search.serverResponse;
   const next: Model = {
     ...model,
     searchMail: null,
     searchSelection: null,
-    search: {
-      ...model.search,
-      request: null,
-      serverResponse: response && {
-        ...response,
-        results: response.results.filter(
-          (row) =>
-            row.kind !== "mail" ||
-            row.mailboxId !== mailboxId ||
-            !ids.includes(row.id),
-        ),
-      },
-    },
+    search: filtered,
   };
   return focus
     ? foldSearch(next, Search.Message.ReturnedToList({ selection: focus }))
@@ -3376,6 +3380,10 @@ const update = (
         );
       return Update.combine(model, [
         leaveEmbeddedDetail,
+        (next) =>
+          next.page === "mail" && route.page !== "mail"
+            ? foldInbox(next, Inbox.Message.LeftReader())
+            : { model: next },
         closeProjectEditor,
         (next) =>
           next.page === "tasks" && !showsSearchCollection(next)
@@ -3810,7 +3818,13 @@ const update = (
         sameMailboxes(model.sharedMailboxes, mailboxes)
       )
         return Update.combine(
-          { ...model, inbox: { ...model.inbox, manageableMailboxIds } },
+          {
+            ...model,
+            inbox: Inbox.setManageableMailboxes(
+              model.inbox,
+              manageableMailboxIds,
+            ),
+          },
           [(current) => foldInbox(current, refreshed), selectSearchMailAccess],
         );
       const next: Model = {
@@ -4734,27 +4748,29 @@ const update = (
     GotSearchMailMessage: ({ message }) => {
       const detail = model.searchMail;
       if (!detail) return { model };
-      if (
-        (message._tag === "SessionExpired" ||
-          (message._tag === "Mutated" &&
-            message.completion._tag === "SessionExpired")) &&
-        SearchMail.sessionExpired(detail, message.request)
-      )
+      const expired =
+        message._tag === "Tools"
+          ? MessageTools.expiredRequest(message.message)
+          : message._tag === "SessionExpired" ||
+              (message._tag === "Mutated" &&
+                message.completion._tag === "SessionExpired")
+            ? message.request
+            : null;
+      if (expired && SearchMail.sessionExpired(detail, expired))
         return update(model, Message.SessionDenied());
       const result = SearchMail.update(detail, message);
       const { feedback } = result;
+      const deleted =
+        result.deleted?.ids ??
+        (result.removedMessage ? [result.removedMessage] : null);
       return Update.combine(model, [
         () => applySearchMail(model, result),
         ...(feedback
           ? [(current: Model) => applyNotification(current, feedback)]
           : []),
         (current) =>
-          result.deleted
-            ? removeDeletedSearchResults(
-                current,
-                detail.mailboxId,
-                result.deleted.ids,
-              )
+          deleted
+            ? removeDeletedSearchResults(current, detail.mailboxId, deleted)
             : { model: current },
         (current) =>
           result.refreshMail
@@ -5122,6 +5138,8 @@ const update = (
       };
     },
     GotInboxMessage: ({ message }) => {
+      if (message._tag === "GotMessageTools" && model.page !== "mail")
+        return { model };
       if (message._tag === "RequestedPerson")
         return isOwner(model)
           ? foldPeople(
@@ -5167,6 +5185,12 @@ const update = (
           ],
         };
       }
+      const expired =
+        message._tag === "GotMessageTools"
+          ? MessageTools.expiredRequest(message.message)
+          : null;
+      if (expired && MessageTools.hasRequest(model.inbox.messageTools, expired))
+        return update(model, Message.SessionDenied());
       const deleting = model.inbox.deleteRequest;
       const moving = model.inbox.archiveRequest;
       if (
@@ -5174,7 +5198,6 @@ const update = (
         (message.request === model.inbox.listRequest?.id ||
           message.request === model.inbox.filters.contactsRequest ||
           message.request === model.inbox.entryRequest ||
-          message.request === model.inbox.imageRequest ||
           message.request === model.inbox.recovery.request ||
           message.request === model.inbox.threadRequest ||
           message.request === model.inbox.unreadRequest ||
@@ -5185,7 +5208,6 @@ const update = (
           message.request === model.inbox.compose.loadingSenders ||
           message.request === model.inbox.quickReply.request ||
           message.request === model.inbox.senderRuleRequest?.request ||
-          message.request === model.inbox.attachmentPreview.preview?.request ||
           message.request === model.inbox.emptyTrashRequest ||
           message.request === deleting?.request ||
           message.request === moving?.request)
@@ -5277,6 +5299,9 @@ const update = (
         Boolean(deleting.conversationView) === Boolean(message.conversation) &&
         model.mailRoute?.id &&
         model.mailRoute.folder !== "trash" &&
+        (!deleting.mailboxId ||
+          !model.mailRoute.mailboxId ||
+          deleting.mailboxId === model.mailRoute.mailboxId) &&
         (message.conversation?.ids ?? [message.id]).includes(model.mailRoute.id)
       ) {
         return {
